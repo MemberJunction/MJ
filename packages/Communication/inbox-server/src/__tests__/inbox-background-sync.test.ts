@@ -1,6 +1,7 @@
 import { MJInboxAccountEntityServer } from '../entities/MJInboxAccountEntityServer.server.js';
 import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { MJGlobal } from '@memberjunction/global';
 import {
   DatabaseProviderBase,
   type IMetadataProvider,
@@ -24,6 +25,7 @@ import {
   ClearInMemoryReauthNotificationClaim,
   CreateAccountSyncLeaseOwner,
   ForceExpireInMemoryAccountSyncLeaseForTest,
+  ForceExpireInMemoryReauthClaimForTest,
   InboxAccountSyncLeaseLostError,
   MarkReauthNotificationDelivered,
   ReleaseAccountSyncLease,
@@ -38,12 +40,14 @@ import {
   ComputeEffectiveAccountSyncIntervalMinutes,
   ComputeNextBackgroundSyncAt,
   SanitizeInboxSyncErrorMessage,
+  SendOnceOnlyReauthNotification,
 } from '../engine/inbox-background-sync-policy.js';
 import {
   ExtractRetryAfterSecondsFromError,
   InboxChannelError,
   ParseRetryAfterSeconds,
   PersistNormalizedSyncItems,
+  OutlookGraphInboxProvider,
   TeamsDelegatedChatInboxProvider,
 } from '../registries/base-channel-provider.js';
 import { InboxService } from '../engine/inbox-service.js';
@@ -440,7 +444,7 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
       svc as unknown as { loadIncompleteIngestionMessageIds: () => Promise<{ MessageIDs: string[]; QueryFailed: boolean }> },
       'loadIncompleteIngestionMessageIds',
     ).mockResolvedValue({ MessageIDs: [], QueryFailed: false });
-    vi.spyOn(svc as unknown as { loadPendingRuleRetryMessageIds: () => Promise<string[]> }, 'loadPendingRuleRetryMessageIds').mockResolvedValue([]);
+    vi.spyOn(svc as unknown as { loadPendingRuleRetryMessageIds: () => Promise<{ MessageIDs: string[]; QueryFailed: boolean }> }, 'loadPendingRuleRetryMessageIds').mockResolvedValue({ MessageIDs: [], QueryFailed: false });
     vi.spyOn(svc as unknown as { ReconcilePendingSnoozeMirrors: () => Promise<void> }, 'ReconcilePendingSnoozeMirrors').mockResolvedValue(undefined);
     vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockImplementation((ch) => ({
       SyncAccount: async (ctx: { Account: MJInboxAccountEntity; Principal: { ContextUser: UserInfo } }) => {
@@ -1159,6 +1163,21 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
     const pagedReconcileProvider = {
       ProviderType: 'InMemory',
       EntityByName: () => undefined,
+      GetEntityObject: vi.fn(async (entityName: string) => {
+        if (entityName === 'MJ: User Notifications') {
+          const row: Record<string, unknown> = {
+            LatestResult: { CompleteMessage: '' },
+            Save: async () => {
+              if (typeof row['ResourceRecordID'] === 'string') {
+                deliveredIds.push(row['ResourceRecordID']);
+              }
+              return true;
+            },
+          };
+          return row;
+        }
+        return { Save: async () => true, LatestResult: { CompleteMessage: '' } };
+      }),
       RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; MaxRows?: number }) => {
         if (params.EntityName === 'MJ: Inbox Channel Types') {
           return { Success: true, Results: [{ ID: outlookChId, DriverClass: 'OutlookGraph', IsActive: true }] };
@@ -1639,9 +1658,9 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
       'loadIncompleteIngestionMessageIds',
     ).mockResolvedValue({ MessageIDs: [], QueryFailed: false });
     vi.spyOn(
-      svc as unknown as { loadPendingRuleRetryMessageIds: () => Promise<string[]> },
+      svc as unknown as { loadPendingRuleRetryMessageIds: () => Promise<{ MessageIDs: string[]; QueryFailed: boolean }> },
       'loadPendingRuleRetryMessageIds',
-    ).mockResolvedValue([]);
+    ).mockResolvedValue({ MessageIDs: [], QueryFailed: false });
     vi.spyOn(
       svc as unknown as { ReconcilePendingSnoozeMirrors: () => Promise<void> },
       'ReconcilePendingSnoozeMirrors',
@@ -1661,5 +1680,1243 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
     const resumedAutoRes = await svc.SyncAccount(fakeProvider, alice, ACCT_A_ID, false, { Mode: 'auto_foreground' });
     expect(resumedAutoRes.Success).toBe(true);
     expect(driverSyncSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('Round 4 Regressions A (R4-H01, R4-H05, R4-M02, R4-M05, R4-M12): existing-message & ingestion lease fencing, expired-claim once-only reauth delivery, >5000 reconciliation continuation, case-distinct PG policy cache, and background principal isolation', async () => {
+    const alice = makeUser(USER_A_ID, 'Alice');
+    const bob = makeUser(USER_B_ID, 'Bob');
+    const sysUser = makeUser(SYSTEM_USER_ID, 'System');
+    const svc = new InboxService();
+
+    // --- Gate 1a (R4-H01): Suspend an EXISTING-message update, replace the lease, resume stale worker -> 0 stale writes! ---
+    const leaseProv = {
+      ProviderType: 'InMemory',
+      EntityByName: () => undefined,
+      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+    } as unknown as IMetadataProvider;
+    AllowInMemoryAccountSyncLeaseForTestProvider(leaseProv);
+
+    const w1 = CreateAccountSyncLeaseOwner('r4-h01-w1');
+    const w2 = CreateAccountSyncLeaseOwner('r4-h01-w2');
+    expect((await AcquireAccountSyncLease(leaseProv, alice, ACCT_A_ID, w1, 60)).Acquired).toBe(true);
+
+    const existingMsgId = '55555555-0000-4000-8000-000000000001';
+    const existingThrId = '55555555-0000-4000-8000-000000000002';
+    const staleWrites: string[] = [];
+    let w1HookCalled = false;
+    const existingMsgProvider = {
+      ProviderType: 'InMemory',
+      EntityByName: () => undefined,
+      RunView: vi.fn(async (params: { EntityName: string; ResultType?: string }) => {
+        if (params.EntityName === 'MJ: Inbox Messages') {
+          if (params.ResultType === 'entity_object') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: existingMsgId,
+                  ThreadID: existingThrId,
+                  ProviderMessageID: 'prov-msg-existing-1',
+                  MetadataJSON: '{}',
+                  IsRead: false,
+                  Save: async () => {
+                    staleWrites.push('existing-message-write');
+                    return true;
+                  },
+                  LatestResult: { CompleteMessage: '' },
+                },
+              ],
+            };
+          }
+          return {
+            Success: true,
+            Results: [
+              {
+                ID: existingMsgId,
+                ThreadID: existingThrId,
+                ProviderMessageID: 'prov-msg-existing-1',
+                BodyPlainText: null,
+                BodyHTML: null,
+                SenderName: null,
+                RecipientsJSON: null,
+                MetadataJSON: '{}',
+                IsRead: false,
+              },
+            ],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
+      GetEntityObject: vi.fn(async () => ({
+        Save: async () => {
+          staleWrites.push('unexpected-entity-write');
+          return true;
+        },
+        LatestResult: { CompleteMessage: '' },
+      })),
+    } as unknown as IMetadataProvider;
+    AllowInMemoryAccountSyncLeaseForTestProvider(existingMsgProvider);
+
+    await expect(
+      PersistNormalizedSyncItems(
+        {
+          Provider: existingMsgProvider,
+          Principal: { UserID: alice.ID, ContextUser: alice, IsSystem: false as const },
+          ChannelType: { ID: 'ch-1', DriverClass: 'OutlookGraph', CapabilitiesJSON: null } as unknown as MJInboxChannelTypeEntity,
+          Account: { ID: ACCT_A_ID, OwnerUserID: alice.ID, AccountScope: 'Personal', DisplayLabel: 'Alice' } as unknown as MJInboxAccountEntity,
+          HmacSecret: 'test-secret',
+          LeaseOwner: w1,
+          OnBeforeExistingMessagePersistForTest: async () => {
+            w1HookCalled = true;
+            // Worker B replaces the lease while Worker A is suspended before saving the existing message!
+            ForceExpireInMemoryAccountSyncLeaseForTest(leaseProv, ACCT_A_ID);
+            expect((await AcquireAccountSyncLease(leaseProv, alice, ACCT_A_ID, w2, 60)).Acquired).toBe(true);
+          },
+          AssertLeaseHeldInTransaction: async () => {
+            // Simulates DB row-locked check failing after Worker B replaced the lease
+            return !w1HookCalled;
+          },
+        },
+        [
+          {
+            ProviderThreadID: 'prov-thr-1',
+            ProviderMessageID: 'prov-msg-existing-1',
+            SourceChannelKind: 'Email',
+            Direction: 'Inbound',
+            AuthoredBy: 'External Sender',
+            SenderName: 'Backfilled Sender',
+            SenderAddress: 'sender@example.com',
+            Recipients: [],
+            Subject: 'Existing Msg',
+            BodyPlainText: 'Updated body',
+            BodyHTML: null,
+            SentAt: new Date(),
+            ReceivedAt: new Date(),
+            IsRead: true,
+            CursorTimestampMs: Date.now(),
+          },
+        ],
+        'r4-h01-existing-barrier',
+      ),
+    ).rejects.toThrow(InboxAccountSyncLeaseLostError);
+    expect(w1HookCalled).toBe(true);
+    expect(staleWrites).toHaveLength(0);
+
+    // --- Gate 1b (R4-H01): Ingestion metadata update fenced by LeaseGuard -> 0 stale writes after takeover! ---
+    const staleIngestionSaves: string[] = [];
+    const ingestionMsg = {
+      ID: existingMsgId,
+      ThreadID: existingThrId,
+      MetadataJSON: '{}',
+      Save: async () => {
+        staleIngestionSaves.push('stale-ingestion-save');
+        return true;
+      },
+      LatestResult: { CompleteMessage: '' },
+    };
+    const ingestionProv = {
+      ProviderType: 'InMemory',
+      EntityByName: () => undefined,
+      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [ingestionMsg] }),
+    } as unknown as IMetadataProvider;
+    await expect(
+      (
+        svc as unknown as {
+          persistMessageMetadataJsonTransform: (
+            p: IMetadataProvider,
+            u: UserInfo,
+            m: unknown,
+            fn: (base: string | null | undefined) => Record<string, unknown>,
+            shared: boolean,
+            opts: { LeaseGuard: { AccountID: string; LeaseOwner: string; AssertLeaseHeldInTransaction: () => Promise<boolean> } },
+          ) => Promise<boolean>;
+        }
+      ).persistMessageMetadataJsonTransform(
+        ingestionProv,
+        alice,
+        ingestionMsg,
+        () => ({ triageCompletedAt: new Date().toISOString() }),
+        false,
+        {
+          LeaseGuard: {
+            AccountID: ACCT_A_ID,
+            LeaseOwner: w1,
+            AssertLeaseHeldInTransaction: async () => false,
+          },
+        },
+      ),
+    ).rejects.toThrow(InboxAccountSyncLeaseLostError);
+    expect(staleIngestionSaves).toHaveLength(0);
+
+    // --- Gate 6 (R4-H05): Suspend Worker A before atomic reauth delivery, expire claim, Worker B delivers -> exact 1 delivery! ---
+    const notifEpisode = 'eeeeeeee-0000-4000-8000-000000000405';
+    const reauthAcctId = '99990000-0000-4000-8000-000000000405';
+    const persistedNotifRows: Array<{ ResourceRecordID: string; ResourceConfiguration: string }> = [];
+    let externalFanoutCalls = 0;
+    const reauthNotifProvider = {
+      ProviderType: 'InMemory',
+      EntityByName: () => undefined,
+      RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+        if (params.EntityName === 'MJ: User Notifications') {
+          const matches = persistedNotifRows.filter(
+            (r) => r.ResourceRecordID === reauthAcctId && r.ResourceConfiguration.includes(notifEpisode),
+          );
+          return { Success: true, Results: matches.map((_, idx) => ({ ID: `notif-${idx}` })) };
+        }
+        return { Success: true, Results: [] };
+      }),
+      GetEntityObject: vi.fn(async () => {
+        const row: Record<string, unknown> = {
+          LatestResult: { CompleteMessage: '' },
+          Save: async () => {
+            persistedNotifRows.push({
+              ResourceRecordID: String(row['ResourceRecordID'] ?? ''),
+              ResourceConfiguration: String(row['ResourceConfiguration'] ?? ''),
+            });
+            return true;
+          },
+        };
+        return row;
+      }),
+    } as unknown as IMetadataProvider;
+    AllowInMemoryAccountSyncLeaseForTestProvider(reauthNotifProvider);
+    ClearInMemoryReauthNotificationClaim(reauthNotifProvider, reauthAcctId);
+
+    const extFanoutSpy = vi
+      .spyOn(NotificationEngine.Instance, 'SendNotification')
+      .mockImplementation(async () => {
+        externalFanoutCalls++;
+        return { success: true, deliveryChannels: { inApp: false, email: true, sms: false } } as Awaited<
+          ReturnType<typeof NotificationEngine.Instance.SendNotification>
+        >;
+      });
+    vi.spyOn(NotificationEngine.Instance, 'Config').mockResolvedValue(undefined);
+
+    // Verify stale snapshot episode mismatch is rejected before claiming
+    const claimA = await ClaimReauthNotificationDelivery(reauthNotifProvider, sysUser, reauthAcctId, 60, Date.now(), notifEpisode);
+    expect(claimA.Claimed).toBe(true);
+    expect(claimA.ClaimExpiresAt).toBeInstanceOf(Date);
+    // Different episode while claim held -> rejected
+    const staleClaim = await ClaimReauthNotificationDelivery(
+      reauthNotifProvider,
+      sysUser,
+      reauthAcctId,
+      60,
+      Date.now(),
+      'eeeeeeee-0000-4000-8000-999999999999',
+    );
+    expect(staleClaim.Claimed).toBe(false);
+
+    let workerBResult = false;
+    const workerAResult = await SendOnceOnlyReauthNotification({
+      Provider: reauthNotifProvider,
+      OwnerUser: alice,
+      AccountID: reauthAcctId,
+      AccountDisplayLabel: 'Alice Outlook',
+      ReauthEpisodeID: notifEpisode,
+      ClaimExpiresAt: claimA.ClaimExpiresAt!,
+      MarkDeliveredAtomically: true,
+      OnBeforeDeliveryCommitForTest: async () => {
+        // Expire Worker A's claim while Worker A is suspended immediately before atomic commit!
+        ForceExpireInMemoryReauthClaimForTest(reauthNotifProvider, reauthAcctId);
+        // Worker B acquires a replacement claim and delivers atomically!
+        const claimB = await ClaimReauthNotificationDelivery(reauthNotifProvider, sysUser, reauthAcctId, 60, Date.now(), notifEpisode);
+        expect(claimB.Claimed).toBe(true);
+        workerBResult = await SendOnceOnlyReauthNotification({
+          Provider: reauthNotifProvider,
+          OwnerUser: alice,
+          AccountID: reauthAcctId,
+          AccountDisplayLabel: 'Alice Outlook',
+          ReauthEpisodeID: notifEpisode,
+          ClaimExpiresAt: claimB.ClaimExpiresAt!,
+          MarkDeliveredAtomically: true,
+        });
+      },
+    });
+    expect(workerBResult).toBe(true);
+    expect(workerAResult).toBe(false); // Worker A aborted because its claim was superseded!
+    expect(persistedNotifRows).toHaveLength(1);
+    expect(externalFanoutCalls).toBe(1);
+    extFanoutSpy.mockRestore();
+
+    // --- R4-M02: ReconcileReauthAccounts continues cleanly past 5,000 rows and sets Truncated=true on sweep 1 ---
+    const chM02Id = 'cccc0000-0000-4000-8000-000000004402';
+    const all5005 = Array.from({ length: 5005 }, (_, i) => ({
+      ID: `94020000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+      ChannelTypeID: chM02Id,
+      OwnerUserID: USER_A_ID,
+      UserConnectedAccountID: null,
+      DisplayLabel: `Pending ${i + 1}`,
+      AddressOrHandle: `p${i + 1}@example.com`,
+      HealthStatus: 'Reauth Required',
+      ReauthNotifiedAt: null,
+      ReauthNotificationPending: true,
+      ReauthEpisodeID: `eeee4402-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+      ReauthNotificationClaimExpiresAt: null,
+      LastReauthEpisodeConnectedAt: null,
+    }));
+    const visitedM02Ids = new Set<string>();
+    const origUserCacheM02 = (globalThis as { ___SINGLETON__UserCache?: unknown }).___SINGLETON__UserCache;
+    (globalThis as { ___SINGLETON__UserCache?: unknown }).___SINGLETON__UserCache = {
+      Users: [alice, sysUser],
+      FindUser: async () => alice,
+      GetSystemUser: () => sysUser,
+    };
+    const m02Prov = {
+      ProviderType: 'InMemory',
+      EntityByName: () => undefined,
+      GetEntityObject: vi.fn(async () => {
+        const row: Record<string, unknown> = {
+          LatestResult: { CompleteMessage: '' },
+          Save: async () => {
+            if (typeof row['ResourceRecordID'] === 'string') {
+              visitedM02Ids.add(row['ResourceRecordID']);
+            }
+            return true;
+          },
+        };
+        return row;
+      }),
+      RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; MaxRows?: number }) => {
+        if (params.EntityName === 'MJ: Inbox Channel Types') {
+          return { Success: true, Results: [{ ID: chM02Id, DriverClass: 'OutlookGraph', IsActive: true }] };
+        }
+        if (params.EntityName === 'MJ: Inbox Accounts') {
+          const f = params.ExtraFilter ?? '';
+          if (f.includes('ReauthNotificationPending = 1')) {
+            const m = /AND ID > '([^']+)'/.exec(f);
+            const cursor = m ? m[1] : null;
+            return {
+              Success: true,
+              Results: all5005.filter((r) => !cursor || r.ID > cursor).slice(0, params.MaxRows ?? 100),
+            };
+          }
+          return { Success: true, Results: [] };
+        }
+        return { Success: true, Results: [] };
+      }),
+    } as unknown as IMetadataProvider;
+    AllowInMemoryAccountSyncLeaseForTestProvider(m02Prov);
+    const noopFanout = vi.spyOn(NotificationEngine.Instance, 'SendNotification').mockResolvedValue({
+      success: true,
+      deliveryChannels: { inApp: false, email: false, sms: false },
+    } as Awaited<ReturnType<typeof NotificationEngine.Instance.SendNotification>>);
+    vi.spyOn(NotificationEngine.Instance, 'Config').mockResolvedValue(undefined);
+    try {
+      const sweep1 = await svc.ReconcileReauthAccounts(m02Prov, sysUser, { ChannelDriverClasses: ['OutlookGraph'] });
+      expect(sweep1.PendingNotificationsDelivered).toBe(5000);
+      expect(sweep1.Truncated).toBe(true);
+      expect(visitedM02Ids.has(all5005[5004]!.ID)).toBe(false);
+
+      const sweep2 = await svc.ReconcileReauthAccounts(m02Prov, sysUser, { ChannelDriverClasses: ['OutlookGraph'] });
+      expect(sweep2.PendingNotificationsDelivered).toBe(5);
+      expect(Boolean(sweep2.Truncated)).toBe(false);
+      expect(visitedM02Ids.has(all5005[5004]!.ID)).toBe(true); // Row #5,005 reached cleanly!
+    } finally {
+      (globalThis as { ___SINGLETON__UserCache?: unknown }).___SINGLETON__UserCache = origUserCacheM02;
+      noopFanout.mockRestore();
+    }
+
+    // --- R4-M05: PostgreSQL case-distinct Database & Schema names MUST NOT alias policy cache keys! ---
+    const makePgProv = (database: string, schema: string, defaultInterval: number) => {
+      const dp = Object.create(DatabaseProviderBase.prototype) as DatabaseProviderBase;
+      Object.defineProperties(dp, {
+        PlatformKey: { value: 'postgresql', configurable: true },
+        MJCoreSchemaName: { value: schema, configurable: true },
+        ConfigData: { value: { Host: 'pg-case.local', Port: 5432, Database: database }, configurable: true },
+        RunView: {
+          value: vi.fn().mockResolvedValue({
+            Success: true,
+            Results: [
+              { Name: 'Inbox.BackgroundSyncDefaultIntervalMinutes', Value: String(defaultInterval) },
+              { Name: 'Inbox.BackgroundSyncMinIntervalMinutes', Value: '5' },
+            ],
+          }),
+          configurable: true,
+        },
+      });
+      return dp;
+    };
+    const pgUpper = makePgProv('AppDB', 'TenantA', 12);
+    const pgLower = makePgProv('appdb', 'tenanta', 27);
+    const polUpper = await ResolveOrgBackgroundSyncPolicy(pgUpper, alice);
+    const polLower = await ResolveOrgBackgroundSyncPolicy(pgLower, alice);
+    expect(polUpper.DefaultIntervalMinutes).toBe(12);
+    expect(polLower.DefaultIntervalMinutes).toBe(27);
+
+    // --- R4-M12: BackgroundSyncPrincipalUserID confers ZERO interactive authority, while background SyncAccount succeeds ---
+    const sharedAcct = {
+      ID: '77770000-0000-4000-8000-000000004412',
+      ChannelTypeID: 'ch-shared-1',
+      AccountScope: 'Org Shared',
+      OwnerUserID: USER_A_ID,
+      IsActive: true,
+      DisplayLabel: 'Support Shared',
+      AddressOrHandle: 'support@example.com',
+      SyncPolicyJSON: JSON.stringify({ BackgroundSyncPrincipalUserID: USER_B_ID }),
+      HealthStatus: 'Healthy',
+      SyncConfigRevision: 1,
+      BackgroundSyncIntervalMinutes: null,
+      LastSyncedAt: null,
+      NextBackgroundSyncAt: null,
+      UserConnectedAccountID: null,
+    } as unknown as MJInboxAccountEntity;
+    const m12Prov = {
+      ProviderType: 'InMemory',
+      EntityByName: () => undefined,
+      RunView: vi.fn(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Inbox Accounts') {
+          return { Success: true, Results: [sharedAcct] };
+        }
+        if (params.EntityName === 'MJ: Inbox Channel Types') {
+          return {
+            Success: true,
+            Results: [{ ID: 'ch-shared-1', DriverClass: 'SharedMailbox', IsActive: true, DisplayName: 'Shared' }],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
+      GetEntityObject: vi.fn(async () => ({
+        Load: async () => true,
+        ...sharedAcct,
+        Save: async () => true,
+        LatestResult: { CompleteMessage: '' },
+      })),
+    } as unknown as IMetadataProvider;
+    AllowInMemoryAccountSyncLeaseForTestProvider(m12Prov);
+
+    // Interactive UpdateAccountSyncPolicy as Bob (who is ONLY BackgroundSyncPrincipalUserID) MUST fail!
+    const unauthUpdateRes = await svc.UpdateAccountSyncPolicy(m12Prov, bob, {
+      AccountID: sharedAcct.ID,
+      BackgroundSyncIntervalMinutes: 10,
+    });
+    expect(unauthUpdateRes.Success).toBe(false);
+    expect(unauthUpdateRes.ErrorMessage ?? '').toMatch(/not authorized|access|permission|denied/i);
+
+    // Background SyncAccount as Bob MUST succeed via runInBackgroundSyncPrincipalScope!
+    vi.spyOn(
+      svc as unknown as { loadIncompleteIngestionMessageIds: () => Promise<{ MessageIDs: string[]; QueryFailed: boolean }> },
+      'loadIncompleteIngestionMessageIds',
+    ).mockResolvedValue({ MessageIDs: [], QueryFailed: false });
+    vi.spyOn(
+      svc as unknown as { loadPendingRuleRetryMessageIds: () => Promise<{ MessageIDs: string[]; QueryFailed: boolean }> },
+      'loadPendingRuleRetryMessageIds',
+    ).mockResolvedValue({ MessageIDs: [], QueryFailed: false });
+    vi.spyOn(
+      svc as unknown as { ReconcilePendingSnoozeMirrors: () => Promise<void> },
+      'ReconcilePendingSnoozeMirrors',
+    ).mockResolvedValue(undefined);
+    vi.spyOn(
+      svc as unknown as {
+        commitAccountSyncBookkeeping: () => Promise<{ Committed: boolean; Reason: string; ShouldSendReauthNotification: boolean }>;
+      },
+      'commitAccountSyncBookkeeping',
+    ).mockResolvedValue({ Committed: true, Reason: 'OK', ShouldSendReauthNotification: false });
+    vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue({
+      SyncAccount: async () => ({ SyncedThreads: 1, SyncedMessages: 1, NewMessageIDs: [] }),
+    } as unknown as ReturnType<typeof svc.ChannelRegistry.ResolveDriver>);
+
+    const bgRes = await svc.SyncAccount(m12Prov, bob, sharedAcct.ID, false, { Mode: 'background' });
+    expect(bgRes.Success).toBe(true);
+  });
+
+  it('Round 4 Regressions B (R4-H02, R4-H03, R4-H04): blocks extension dispatch after failed triage, prevents duplicate MessageArrived on partial extension crash, prevents 500 correlation rows from starving inbound recovery, and preserves durable stage markers across catalog failures', async () => {
+    const alice = makeUser(USER_A_ID, 'Alice');
+    const svc = new InboxService();
+    const acct = {
+      ID: ACCT_A_ID,
+      OwnerUserID: alice.ID,
+      AccountScope: 'Personal',
+      DisplayLabel: 'Alice Outlook',
+      SyncPolicyJSON: null,
+    } as unknown as MJInboxAccountEntity;
+    const ch = {
+      ID: 'ch-outlook-1',
+      DriverClass: 'OutlookGraph',
+      CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache' }),
+    } as unknown as MJInboxChannelTypeEntity;
+    const thr = {
+      ID: '33330000-0000-4000-8000-000000000001',
+      AccountID: ACCT_A_ID,
+      Subject: 'Durable Ingestion Test',
+      Status: 'Open',
+      DeletionState: 'Active',
+      IsExternalAudience: true,
+      Save: async () => true,
+      LatestResult: { CompleteMessage: '' },
+    };
+
+    const makeMutableMessage = (id: string, meta: Record<string, unknown>, extra?: Record<string, unknown>) => {
+      const m: Record<string, unknown> = {
+        ID: id,
+        ThreadID: thr.ID,
+        Direction: 'Inbound',
+        AuthoredBy: 'External Sender',
+        ProviderMessageID: 'prov-msg-1',
+        SenderAddress: 'external@othercorp.com',
+        SenderName: 'External Person',
+        Subject: 'External Inquiry',
+        BodyPlainText: 'Please review',
+        MetadataJSON: JSON.stringify(meta),
+        LatestResult: { CompleteMessage: '' },
+        ...extra,
+      };
+      m['Save'] = async () => true;
+      return m;
+    };
+
+    const runPipeline = (
+      p: IMetadataProvider,
+      newIds: string[],
+      retryIds: string[] = [],
+    ) =>
+      (
+        svc as unknown as {
+          runIngestionPipeline: (
+            p: IMetadataProvider,
+            u: UserInfo,
+            a: MJInboxAccountEntity,
+            c: MJInboxChannelTypeEntity,
+            n: string[],
+            tags?: Record<string, string[]>,
+            r?: string[],
+          ) => Promise<{ Errors: string[] }>;
+        }
+      ).runIngestionPipeline(p, alice, acct, ch, newIds, undefined, retryIds);
+
+    // --- Gate 2 & Gate 3 (R4-H02): Failed triage NEVER dispatches extensions; partial extension crash NEVER duplicates MessageArrived ---
+    const msgH02 = makeMutableMessage('44020000-0000-4000-8000-000000000001', {
+      triagePendingReason: 'INGESTION_PENDING',
+      triagePendingSince: new Date().toISOString(),
+      externalAudience: true,
+    });
+    const dispatchedEvents: string[] = [];
+    let workflowMode: 'throw' | 'succeed' = 'throw';
+    let extAudMode: 'throw' | 'succeed' = 'throw';
+
+    const h02Provider = {
+      ProviderType: 'InMemory',
+      EntityByName: () => undefined,
+      RunView: vi.fn(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Inbox Messages') return { Success: true, Results: [msgH02] };
+        if (params.EntityName === 'MJ: Inbox Threads') return { Success: true, Results: [thr] };
+        if (params.EntityName === 'MJ: Inbox Entity Resolvers') return { Success: true, Results: [] };
+        if (params.EntityName === 'MJ: Inbox Agent Extensions') {
+          return {
+            Success: true,
+            Results: [
+              { ID: 'ext-1', EventType: 'MessageArrived', IsActive: true },
+              { ID: 'ext-2', EventType: 'ExternalAudienceDetected', IsActive: true },
+            ],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
+    } as unknown as IMetadataProvider;
+
+    const activeMsgRegistry = new Map<string, Record<string, unknown>>([[String(msgH02['ID']), msgH02]]);
+    vi.spyOn(
+      svc as unknown as { loadAccessibleMessage: (p: IMetadataProvider, u: UserInfo, id: string) => Promise<unknown> },
+      'loadAccessibleMessage',
+    ).mockImplementation(async (_p, _u, id) => activeMsgRegistry.get(id) ?? null);
+    vi.spyOn(
+      svc as unknown as { LoadAccessibleThread: (p: IMetadataProvider, u: UserInfo, id: string) => Promise<unknown> },
+      'LoadAccessibleThread',
+    ).mockResolvedValue({ Thread: thr, IsSharedGrant: false });
+    const wfSpy = vi
+      .spyOn(
+        (svc as unknown as { triageWorkflowRunner: { Execute: () => Promise<unknown> } }).triageWorkflowRunner,
+        'Execute',
+      )
+      .mockImplementation(async () => {
+        if (workflowMode === 'throw') {
+          throw new Error('Transient triage workflow failure');
+        }
+        // Clear pending reason as a real successful triage pass does
+        const m = JSON.parse(String(msgH02['MetadataJSON'] ?? '{}')) as Record<string, unknown>;
+        delete m['triagePendingReason'];
+        msgH02['MetadataJSON'] = JSON.stringify(m);
+        return { Success: true, Disposition: 'Triage', PendingReason: null, Errors: [], SemanticAIAllowed: true };
+      });
+    const dispatchSpy = vi
+      .spyOn(svc.AgentExtensionRegistry, 'DispatchEvent')
+      .mockImplementation(async (_principal, _descriptors, eventObj) => {
+        const evName = (eventObj as { EventName?: string })?.EventName ?? String(eventObj);
+        dispatchedEvents.push(evName);
+        if (evName === 'ExternalAudienceDetected' && extAudMode === 'throw') {
+          throw new Error('Simulated crash after MessageArrived succeeded');
+        }
+        return { Invoked: 1, Outcomes: [], Errors: [] } as unknown as Awaited<ReturnType<typeof svc.AgentExtensionRegistry.DispatchEvent>>;
+      });
+    vi.spyOn(
+      svc as unknown as { buildPrincipalScopedTools: () => Record<string, unknown> },
+      'buildPrincipalScopedTools',
+    ).mockReturnValue({});
+    vi.spyOn(
+      svc as unknown as { stampMessageCorrelationIfEnabled: () => Promise<string> },
+      'stampMessageCorrelationIfEnabled',
+    ).mockResolvedValue('inapplicable');
+
+    // Pass 1: Triage throws after postTriageExtensionsPending is persisted -> stamps CORE_SAVE_FAILED, NO triageCompletedAt, 0 extensions!
+    const p1 = await runPipeline(h02Provider, [String(msgH02['ID'])]);
+    expect(p1.Errors.length).toBeGreaterThan(0);
+    const meta1 = JSON.parse(String(msgH02['MetadataJSON'])) as Record<string, unknown>;
+    expect(meta1['postTriageExtensionsPending']).toBe(true);
+    expect(meta1['triagePendingReason']).toBe('CORE_SAVE_FAILED');
+    expect(meta1['triageCompletedAt']).toBeUndefined();
+    expect(dispatchedEvents).toHaveLength(0);
+
+    // Pass 2 (Gate 2): Recovery pass while workflow STILL throws -> MUST NOT treat CORE_SAVE_FAILED as completed triage!
+    const p2 = await runPipeline(h02Provider, [String(msgH02['ID'])]);
+    expect(p2.Errors.length).toBeGreaterThan(0);
+    expect(dispatchedEvents).toHaveLength(0);
+
+    // Pass 3 (Gate 3): Workflow succeeds -> triageCompletedAt stamped -> MessageArrived succeeds -> ExternalAudienceDetected throws!
+    workflowMode = 'succeed';
+    const p3 = await runPipeline(h02Provider, [String(msgH02['ID'])]);
+    expect(p3.Errors.length).toBeGreaterThan(0);
+    const meta3 = JSON.parse(String(msgH02['MetadataJSON'])) as Record<string, unknown>;
+    expect(meta3['triageCompletedAt']).toBeTruthy();
+    expect(meta3['messageArrivedExtensionsDispatchedAt']).toBeTruthy();
+    expect(meta3['externalAudienceExtensionsDispatchedAt']).toBeUndefined();
+    expect(dispatchedEvents).toEqual(['MessageArrived', 'ExternalAudienceDetected']);
+
+    // Pass 4 (Gate 3): Recovery pass after crash -> MUST skip MessageArrived (exact 1 call total!) and finish ExternalAudienceDetected!
+    extAudMode = 'succeed';
+    const p4 = await runPipeline(h02Provider, [String(msgH02['ID'])]);
+    expect(p4.Errors).toHaveLength(0);
+    const meta4 = JSON.parse(String(msgH02['MetadataJSON'])) as Record<string, unknown>;
+    expect(meta4['externalAudienceExtensionsDispatchedAt']).toBeTruthy();
+    expect(meta4['postTriageExtensionsPending']).toBeUndefined();
+    expect(dispatchedEvents.filter((e) => e === 'MessageArrived')).toHaveLength(1);
+    expect(dispatchedEvents.filter((e) => e === 'ExternalAudienceDetected')).toHaveLength(2);
+
+    // --- Gate 4 (R4-H03): 500 permanently inapplicable correlation markers MUST NOT starve later INGESTION_PENDING message ---
+    const corrRows = Array.from({ length: 500 }, (_, i) => ({
+      ID: `44030000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+      MetadataJSON: JSON.stringify({ triageCompletedAt: '2026-12-30T00:00:00Z', correlationWritebackPending: true }),
+    }));
+    const laterInboundRow = {
+      ID: '44030000-0000-4000-8000-000000000501',
+      MetadataJSON: JSON.stringify({ triagePendingReason: 'INGESTION_PENDING' }),
+    };
+    const all501 = [...corrRows, laterInboundRow];
+    const h03DiscoveryProv = {
+      ProviderType: 'InMemory',
+      EntityByName: () => undefined,
+      RunView: vi.fn(async (params: { ExtraFilter?: string; MaxRows?: number }) => {
+        const f = params.ExtraFilter ?? '';
+        const matches = all501.filter((r) => {
+          if (f.includes('correlationWritebackPending') && !f.includes('INGESTION_PENDING')) {
+            return r.MetadataJSON.includes('correlationWritebackPending');
+          }
+          if (f.includes('INGESTION_PENDING')) {
+            return r.MetadataJSON.includes('INGESTION_PENDING');
+          }
+          return true;
+        });
+        return { Success: true, Results: matches.slice(0, params.MaxRows ?? 500) };
+      }),
+    } as unknown as IMetadataProvider;
+    const discRes = await (
+      svc as unknown as {
+        loadIncompleteIngestionMessageIds: (
+          p: IMetadataProvider,
+          u: UserInfo,
+          a: string,
+        ) => Promise<{ MessageIDs: string[]; QueryFailed: boolean }>;
+      }
+    ).loadIncompleteIngestionMessageIds(h03DiscoveryProv, alice, ACCT_A_ID);
+    expect(discRes.QueryFailed).toBe(false);
+    // Partitioned discovery MUST include laterInboundRow #501 even with 500 preceding correlation rows!
+    expect(discRes.MessageIDs).toContain(laterInboundRow.ID);
+
+    // Correlation-only recovery clears terminal 'inapplicable' marker atomically without invoking triage!
+    const wfCallsBeforeCorr = wfSpy.mock.calls.length;
+    const msgCorrInapp = makeMutableMessage('44030000-0000-4000-8000-000000000601', {
+      triageCompletedAt: '2026-12-30T00:00:00Z',
+      correlationWritebackPending: true,
+    });
+    activeMsgRegistry.set(String(msgCorrInapp['ID']), msgCorrInapp);
+    const h03RunProv = {
+      ProviderType: 'InMemory',
+      EntityByName: () => undefined,
+      RunView: vi.fn(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Inbox Messages') return { Success: true, Results: [msgCorrInapp] };
+        if (params.EntityName === 'MJ: Inbox Threads') return { Success: true, Results: [thr] };
+        return { Success: true, Results: [] };
+      }),
+    } as unknown as IMetadataProvider;
+    const corrRes = await runPipeline(h03RunProv, [String(msgCorrInapp['ID'])]);
+    expect(corrRes.Errors).toHaveLength(0);
+    expect(wfSpy.mock.calls.length).toBe(wfCallsBeforeCorr); // Did NOT re-run triage!
+    const metaCorr = JSON.parse(String(msgCorrInapp['MetadataJSON'])) as Record<string, unknown>;
+    expect(metaCorr['correlationWritebackPending']).toBeUndefined();
+
+    // --- Gate 5 (R4-H04): Failed resolver & extension catalogs preserve durable markers across triage, then execute on recovery! ---
+    const msgH04 = makeMutableMessage('44040000-0000-4000-8000-000000000001', {
+      triagePendingReason: 'INGESTION_PENDING',
+      triagePendingSince: new Date().toISOString(),
+    });
+    activeMsgRegistry.set(String(msgH04['ID']), msgH04);
+    let catalogsSucceed = false;
+    let semanticRan = false;
+    vi.spyOn(svc.ResolverRegistry, 'ResolveDriver').mockReturnValue({
+      ResolveCandidates: async () => [],
+    } as unknown as ReturnType<typeof svc.ResolverRegistry.ResolveDriver>);
+    const semSpy = vi
+      .spyOn(
+        svc as unknown as { resolveSemanticMentions: () => Promise<void> },
+        'resolveSemanticMentions',
+      )
+      .mockImplementation(async () => {
+        semanticRan = true;
+      });
+    const h04Prov = {
+      ProviderType: 'InMemory',
+      EntityByName: () => undefined,
+      RunView: vi.fn(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Inbox Messages') return { Success: true, Results: [msgH04] };
+        if (params.EntityName === 'MJ: Inbox Threads') return { Success: true, Results: [thr] };
+        if (params.EntityName === 'MJ: Inbox Governance Policies') {
+          return {
+            Success: true,
+            Results: [
+              {
+                ID: 'pol-org-1',
+                Name: 'Org Default',
+                ScopeLevel: 'Organization',
+                Priority: 10,
+                IsActive: true,
+                EnableAITriage: true,
+                ConfigJSON: JSON.stringify({}),
+              },
+            ],
+          };
+        }
+        if (params.EntityName === 'MJ: Inbox Entity Resolvers') {
+          if (!catalogsSucceed) return { Success: false, ErrorMessage: 'Resolver DB timeout', Results: [] };
+          return {
+            Success: true,
+            Results: [
+              {
+                ID: 'F47A5166-58E5-4C70-9510-3BF4D9F9EB26',
+                DriverClass: 'SemanticSpan',
+                IsEnabled: true,
+                Priority: 1,
+              },
+            ],
+          };
+        }
+        if (params.EntityName === 'MJ: Inbox Agent Extensions') {
+          if (!catalogsSucceed) return { Success: false, ErrorMessage: 'Extension DB timeout', Results: [] };
+          return {
+            Success: true,
+            Results: [{ ID: 'ext-h04', EventType: 'MessageArrived', IsActive: true }],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
+    } as unknown as IMetadataProvider;
+
+    const h04Pass1 = await runPipeline(h04Prov, [String(msgH04['ID'])]);
+    expect(h04Pass1.Errors.length).toBeGreaterThan(0);
+    const metaH04Pass1 = JSON.parse(String(msgH04['MetadataJSON'])) as Record<string, unknown>;
+    expect(metaH04Pass1['entityResolversPending']).toBe(true);
+    expect(metaH04Pass1['semanticResolutionPending']).toBe(true);
+    expect(metaH04Pass1['postTriageExtensionsPending']).toBe(true);
+
+    catalogsSucceed = true;
+    const h04Pass2 = await runPipeline(h04Prov, [String(msgH04['ID'])]);
+    expect(h04Pass2.Errors).toHaveLength(0);
+    expect(semanticRan).toBe(true);
+    const metaH04Pass2 = JSON.parse(String(msgH04['MetadataJSON'])) as Record<string, unknown>;
+    expect(metaH04Pass2['entityResolversPending']).toBeUndefined();
+    expect(metaH04Pass2['semanticResolutionPending']).toBeUndefined();
+    expect(metaH04Pass2['semanticResolutionCompletedAt']).toBeTruthy();
+    expect(metaH04Pass2['postTriageExtensionsPending']).toBeUndefined();
+
+    // Verify loadPendingRuleRetryMessageIds surfaces DB failure instead of returning empty
+    const failRetryProv = {
+      ProviderType: 'InMemory',
+      EntityByName: () => undefined,
+      RunView: vi.fn().mockResolvedValue({ Success: false, ErrorMessage: 'DB unavailable', Results: [] }),
+    } as unknown as IMetadataProvider;
+    const retryRes = await (
+      svc as unknown as {
+        loadPendingRuleRetryMessageIds: (
+          p: IMetadataProvider,
+          u: UserInfo,
+          a: string,
+        ) => Promise<{ MessageIDs: string[]; QueryFailed: boolean; ErrorMessage?: string }>;
+      }
+    ).loadPendingRuleRetryMessageIds(failRetryProv, alice, ACCT_A_ID);
+    expect(retryRes.QueryFailed).toBe(true);
+    expect(retryRes.MessageIDs).toHaveLength(0);
+
+    semSpy.mockRestore();
+    dispatchSpy.mockRestore();
+    wfSpy.mockRestore();
+  });
+
+  it('Round 4 Regressions C (R4-H08, R4-H09, R4-M06, R4-M07): Teams 251-msg durable continuation & cyclic nextLink hold, Gmail detail historyId isolation & read-reconcile hold, Outlook 429 throttle stop, and briefing empty failed final partition', async () => {
+    const alice = makeUser(USER_A_ID, 'Alice');
+    const origFetch = globalThis.fetch;
+
+    try {
+      // --- Gate 9 (R4-H08): Teams 251 messages in Chat A (00:51..01:00 on pages 1..10, 00:30 on page 11!) + intervening 00:40 in Chat B ---
+      const teams = new TeamsDelegatedChatInboxProvider();
+      vi.spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider').mockImplementation(
+        async (_comm: unknown, _u: unknown, _p: unknown, opts?: { ConnectedAccountID?: string | null }) =>
+          ({
+            ConnectedAccountID: opts?.ConnectedAccountID ?? 'uca-r4-test',
+            AccessToken: 'tok-r4-teams',
+            ExternalEmail: 'alice@example.com',
+          }) as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>,
+      );
+
+      const persistedProviderMsgIds: string[] = [];
+      let nextEntitySeq = 1;
+      const teamsMockProv = {
+        ProviderType: 'InMemory',
+        EntityByName: () => undefined,
+        RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+        GetEntityObject: vi.fn(async (entityName: string) => {
+          const id = `44080000-0000-4000-8000-${String(nextEntitySeq++).padStart(12, '0')}`;
+          const obj: Record<string, unknown> = {
+            ID: id,
+            NewRecord: () => undefined,
+            LatestResult: { CompleteMessage: '' },
+            Save: async () => {
+              if (entityName === 'MJ: Inbox Messages' && typeof obj['ProviderMessageID'] === 'string') {
+                persistedProviderMsgIds.push(obj['ProviderMessageID']);
+              }
+              return true;
+            },
+          };
+          return obj;
+        }),
+      } as unknown as IMetadataProvider;
+
+      const t00 = '2026-12-30T00:00:00.000Z';
+      const t30 = '2026-12-30T00:30:00.000Z';
+      const t40 = '2026-12-30T00:40:00.000Z';
+      const t60 = '2026-12-30T01:00:00.000Z';
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/me?$select')) {
+          return new Response(JSON.stringify({ id: 'me-1', displayName: 'Alice', mail: 'alice@example.com' }), { status: 200 });
+        }
+        if (url.includes('/me/chats?')) {
+          return new Response(
+            JSON.stringify({
+              value: [
+                { id: 'chat-A', chatType: 'oneOnOne', lastUpdatedDateTime: t60 },
+                { id: 'chat-B', chatType: 'oneOnOne', lastUpdatedDateTime: t40 },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/members')) {
+          return new Response(
+            JSON.stringify({
+              value: [
+                { id: 'm1', userId: 'me-1', displayName: 'Alice', email: 'alice@example.com' },
+                { id: 'm2', userId: 'u-bob', displayName: 'Bob', email: 'bob@example.com' },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/chats/chat-A/messages')) {
+          const pm = /page=(\d+)/.exec(url);
+          const pageNum = pm ? Number(pm[1]) : 1;
+          if (pageNum <= 10) {
+            // Pages 1..10: 25 messages each spanning 01:00 down to 00:51
+            const baseMs = Date.parse('2026-12-30T01:00:00.000Z') - (pageNum - 1) * 50_000;
+            const msgs = Array.from({ length: 25 }, (_, i) => ({
+              id: `chatA-p${pageNum}-m${i + 1}`,
+              messageType: 'message',
+              createdDateTime: new Date(baseMs - i * 1000).toISOString(),
+              from: { user: { id: 'u-bob', displayName: 'Bob' } },
+              body: { contentType: 'text', content: `A p${pageNum} m${i + 1}` },
+            }));
+            return new Response(
+              JSON.stringify({
+                value: msgs,
+                '@odata.nextLink': `https://graph.microsoft.com/v1.0/me/chats/chat-A/messages?page=${pageNum + 1}`,
+              }),
+              { status: 200 },
+            );
+          }
+          // Page 11: the 251st message at 00:30 (older than Chat B's 00:40)!
+          return new Response(
+            JSON.stringify({
+              value: [
+                {
+                  id: 'chatA-msg-251-at-0030',
+                  messageType: 'message',
+                  createdDateTime: t30,
+                  from: { user: { id: 'u-bob', displayName: 'Bob' } },
+                  body: { contentType: 'text', content: 'Critical 00:30 message on page 11' },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/chats/chat-B/messages')) {
+          return new Response(
+            JSON.stringify({
+              value: [
+                {
+                  id: 'chatB-msg-at-0040',
+                  messageType: 'message',
+                  createdDateTime: t40,
+                  from: { user: { id: 'u-bob', displayName: 'Bob' } },
+                  body: { contentType: 'text', content: 'Chat B 00:40 message' },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ value: [] }), { status: 200 });
+      }) as typeof globalThis.fetch;
+
+      const teamsCtxBase = {
+        Provider: teamsMockProv,
+        Principal: { UserID: alice.ID, ContextUser: alice, IsSystem: false as const },
+        ChannelType: { ID: 'ch-teams', Name: 'Teams', DriverClass: 'TeamsDelegatedChat', IsActive: true, CapabilitiesJSON: null } as unknown as MJInboxChannelTypeEntity,
+        HmacSecret: 'test-secret',
+      };
+
+      // Sweep 1: hits 10-page cap on Chat A -> MUST hold syncedAt at 00:00 (NOT advance to 00:40!) and persist pendingChatMessageLinks
+      const sweep1Teams = await teams.SyncAccount(
+        {
+          ...teamsCtxBase,
+          Account: {
+            ID: ACCT_A_ID,
+            OwnerUserID: alice.ID,
+            AccountScope: 'Personal',
+            IsActive: true,
+            UserConnectedAccountID: 'uca-teams-h08',
+            SyncCursorJSON: JSON.stringify({ syncedAt: t00 }),
+          } as unknown as MJInboxAccountEntity,
+        },
+        false,
+      );
+      const cur1 = JSON.parse(sweep1Teams.NextCursorJSON ?? '{}') as {
+        syncedAt?: string;
+        pendingChatMessageLinks?: Record<string, string>;
+      };
+      expect(cur1.syncedAt).toBe(t00);
+      expect(cur1.pendingChatMessageLinks?.['chat-A']).toContain('page=11');
+      expect(persistedProviderMsgIds.some((id) => id.includes('chatA-msg-251-at-0030'))).toBe(false);
+
+      // Sweep 2: resumes from persisted pendingChatMessageLinks['chat-A'], recovers the 00:30 message, and advances syncedAt to 01:00!
+      const sweep2Teams = await teams.SyncAccount(
+        {
+          ...teamsCtxBase,
+          Account: {
+            ID: ACCT_A_ID,
+            OwnerUserID: alice.ID,
+            AccountScope: 'Personal',
+            IsActive: true,
+            UserConnectedAccountID: 'uca-teams-h08',
+            SyncCursorJSON: sweep1Teams.NextCursorJSON,
+          } as unknown as MJInboxAccountEntity,
+        },
+        false,
+      );
+      const cur2 = JSON.parse(sweep2Teams.NextCursorJSON ?? '{}') as {
+        syncedAt?: string;
+        pendingChatMessageLinks?: Record<string, string>;
+      };
+      expect(persistedProviderMsgIds.some((id) => id.includes('chatA-msg-251-at-0030'))).toBe(true);
+      expect(cur2.syncedAt).toBe(t60);
+      expect(cur2.pendingChatMessageLinks).toBeUndefined();
+
+      // Cyclic @odata.nextLink on chat messages -> MUST hold syncedAt anchored as incomplete!
+      const cyclicLink = 'https://graph.microsoft.com/v1.0/me/chats/chat-A/messages?cyclic=1';
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/me?$select')) return new Response(JSON.stringify({ id: 'me-1', mail: 'alice@example.com' }), { status: 200 });
+        if (url.includes('/me/chats?')) return new Response(JSON.stringify({ value: [{ id: 'chat-A', chatType: 'oneOnOne', lastUpdatedDateTime: t60 }] }), { status: 200 });
+        if (url.includes('/members')) return new Response(JSON.stringify({ value: [{ id: 'm1', userId: 'me-1', email: 'alice@example.com' }] }), { status: 200 });
+        if (url.includes('/messages')) {
+          return new Response(
+            JSON.stringify({
+              value: [{ id: 'm-cyc', messageType: 'message', createdDateTime: t40, from: { user: { id: 'u-bob', displayName: 'Bob' } }, body: { contentType: 'text', content: 'Cyc' } }],
+              '@odata.nextLink': cyclicLink,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ value: [] }), { status: 200 });
+      }) as typeof globalThis.fetch;
+      const cycRes = await teams.SyncAccount(
+        {
+          ...teamsCtxBase,
+          Account: {
+            ID: ACCT_A_ID,
+            OwnerUserID: alice.ID,
+            AccountScope: 'Personal',
+            IsActive: true,
+            UserConnectedAccountID: 'uca-teams-h08',
+            SyncCursorJSON: JSON.stringify({ syncedAt: t00 }),
+          } as unknown as MJInboxAccountEntity,
+        },
+        false,
+      );
+      expect((JSON.parse(cycRes.NextCursorJSON ?? '{}') as { syncedAt?: string }).syncedAt).toBe(t00);
+
+      // R4-M06: Teams /me HTTP 503 with Retry-After preserves RetryAfterSeconds!
+      globalThis.fetch = vi.fn(async () => new Response('Service Unavailable', { status: 503, headers: { 'Retry-After': '45' } })) as typeof globalThis.fetch;
+      let err503: unknown;
+      try {
+        await teams.SyncAccount(
+          {
+            ...teamsCtxBase,
+            Account: {
+              ID: ACCT_A_ID,
+              OwnerUserID: alice.ID,
+              AccountScope: 'Personal',
+              IsActive: true,
+              UserConnectedAccountID: 'uca-teams-h08',
+              SyncCursorJSON: JSON.stringify({ syncedAt: t00 }),
+            } as unknown as MJInboxAccountEntity,
+          },
+          false,
+        );
+      } catch (e) {
+        err503 = e;
+      }
+      expect(err503).toBeInstanceOf(InboxChannelError);
+      expect((err503 as InboxChannelError).RetryAfterSeconds).toBe(45);
+
+      // --- Gate 10 (R4-H09): Gmail detail fetch returning historyId 102 MUST NOT advance completed history.list boundary 100! ---
+      const gmail = new GmailOAuthInboxProvider();
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/gmail/v1/users/me/history')) {
+          return new Response(
+            JSON.stringify({
+              historyId: '100',
+              history: [{ id: '100', messagesAdded: [{ message: { id: 'gm-1' } }] }],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/gmail/v1/users/me/messages/gm-1')) {
+          return new Response(
+            JSON.stringify({
+              id: 'gm-1',
+              threadId: 'gthr-1',
+              historyId: '102', // Newer concurrent historyId on detail read!
+              internalDate: String(Date.parse(t40)),
+              labelIds: ['INBOX', 'UNREAD'],
+              payload: {
+                headers: [
+                  { name: 'From', value: 'Bob <bob@example.com>' },
+                  { name: 'To', value: 'Alice <alice@example.com>' },
+                  { name: 'Subject', value: 'Gmail Detail Race' },
+                ],
+                mimeType: 'text/plain',
+                body: { data: Buffer.from('Hello').toString('base64url') },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }) as typeof globalThis.fetch;
+
+      const gmailRes = await gmail.SyncAccount(
+        {
+          Provider: teamsMockProv,
+          Principal: { UserID: alice.ID, ContextUser: alice, IsSystem: false as const },
+          ChannelType: { ID: 'ch-gmail', Name: 'Gmail', DriverClass: 'GmailOAuth', IsActive: true, CapabilitiesJSON: null } as unknown as MJInboxChannelTypeEntity,
+          Account: {
+            ID: ACCT_A_ID,
+            OwnerUserID: alice.ID,
+            AccountScope: 'Personal',
+            IsActive: true,
+            AddressOrHandle: 'alice@example.com',
+            UserConnectedAccountID: 'uca-gmail-h09',
+            SyncCursorJSON: JSON.stringify({ historyId: '95' }),
+          } as unknown as MJInboxAccountEntity,
+          HmacSecret: 'test-secret',
+        },
+        false,
+      );
+      expect((JSON.parse(gmailRes.NextCursorJSON ?? '{}') as { historyId?: string }).historyId).toBe('100');
+
+      // Gate 10b (R4-H09): Failed read-state reconciliation holds Gmail historyId at '95' instead of advancing to '100'!
+      const failingReadProv = {
+        ProviderType: 'InMemory',
+        EntityByName: () => undefined,
+        RunView: vi.fn(async () => ({ Success: false, ErrorMessage: 'Read reconcile lookup failed', Results: [] })),
+      } as unknown as IMetadataProvider;
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/gmail/v1/users/me/history')) {
+          return new Response(
+            JSON.stringify({
+              historyId: '100',
+              history: [{ id: '99', labelsRemoved: [{ message: { id: 'gm-read-1' }, labelIds: ['UNREAD'] }] }],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/gmail/v1/users/me/messages/gm-read-1')) {
+          return new Response(JSON.stringify({ id: 'gm-read-1', historyId: '103', labelIds: ['INBOX'] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }) as typeof globalThis.fetch;
+      const gmailReadFailRes = await gmail.SyncAccount(
+        {
+          Provider: failingReadProv,
+          Principal: { UserID: alice.ID, ContextUser: alice, IsSystem: false as const },
+          ChannelType: { ID: 'ch-gmail', Name: 'Gmail', DriverClass: 'GmailOAuth', IsActive: true, CapabilitiesJSON: null } as unknown as MJInboxChannelTypeEntity,
+          Account: {
+            ID: ACCT_A_ID,
+            OwnerUserID: alice.ID,
+            AccountScope: 'Personal',
+            IsActive: true,
+            AddressOrHandle: 'alice@example.com',
+            UserConnectedAccountID: 'uca-gmail-h09',
+            SyncCursorJSON: JSON.stringify({ historyId: '95' }),
+          } as unknown as MJInboxAccountEntity,
+          HmacSecret: 'test-secret',
+        },
+        false,
+      );
+      expect((JSON.parse(gmailReadFailRes.NextCursorJSON ?? '{}') as { historyId?: string }).historyId).toBe('95');
+
+      // --- R4-M06: Outlook delta 429 stops unread batch AND attachment backfill, and propagates RetryAfterSeconds = 120 ---
+      const origCreateInstance = MJGlobal.Instance.ClassFactory.CreateInstance.bind(MJGlobal.Instance.ClassFactory);
+      const graphCreateSpy = vi
+        .spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance')
+        .mockImplementation(((baseClass: unknown, key?: string, ...rest: unknown[]) => {
+          if (key === 'Microsoft Graph') {
+            return {
+              GetMessages: async () => ({ Success: true, Messages: [], SourceData: { value: [] } }),
+            };
+          }
+          return origCreateInstance(baseClass as never, key, ...rest);
+        }) as typeof MJGlobal.Instance.ClassFactory.CreateInstance);
+      const outlook = new OutlookGraphInboxProvider();
+      const outlookUrls: string[] = [];
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        outlookUrls.push(url);
+        if (url.includes('isRead,lastModifiedDateTime') || url.includes('/delta')) {
+          return new Response(JSON.stringify({ error: { code: 'TooManyRequests' } }), {
+            status: 429,
+            headers: { 'Retry-After': '120' },
+          });
+        }
+        if (url.includes('/mailFolders')) {
+          return new Response(JSON.stringify({ value: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ value: [] }), { status: 200 });
+      }) as typeof globalThis.fetch;
+      const outlookMockProv = {
+        ProviderType: 'InMemory',
+        EntityByName: () => undefined,
+        RunView: vi.fn(async () => ({
+          Success: true,
+          Results: [{ ID: 'msg-att-1', ThreadID: 'thr-1', ProviderMessageID: 'p-att-1', MetadataJSON: '{}' }],
+        })),
+      } as unknown as IMetadataProvider;
+      const outlookRes = await outlook.SyncAccount(
+        {
+          Provider: outlookMockProv,
+          Principal: { UserID: alice.ID, ContextUser: alice, IsSystem: false as const },
+          ChannelType: { ID: 'ch-outlook', Name: 'Outlook', DriverClass: 'OutlookGraph', IsActive: true, CapabilitiesJSON: null } as unknown as MJInboxChannelTypeEntity,
+          Account: {
+            ID: ACCT_A_ID,
+            OwnerUserID: alice.ID,
+            AccountScope: 'Personal',
+            IsActive: true,
+            AddressOrHandle: 'alice@example.com',
+            UserConnectedAccountID: 'uca-outlook-m06',
+            SyncCursorJSON: JSON.stringify({ syncedAt: t00 }),
+          } as unknown as MJInboxAccountEntity,
+          HmacSecret: 'test-secret',
+        },
+        false,
+      );
+      expect(outlookRes.ErrorHealthStatus).toBe('Throttled');
+      expect(outlookRes.RetryAfterSeconds).toBe(120);
+      // Optional unread batch ($batch) and attachment backfill (/attachments) MUST NOT have been called after delta 429!
+      expect(outlookUrls.some((u) => u.includes('/$batch'))).toBe(false);
+      expect(outlookUrls.some((u) => u.includes('/attachments'))).toBe(false);
+      graphCreateSpy.mockRestore();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    // --- R4-M07: Briefing summary detects HasIncompletePartitions on an EMPTY failed final page ---
+    const m07ChSpy = vi.spyOn(InboxService.prototype, 'ListChannels').mockResolvedValue({
+      ChannelTypes: [],
+      Accounts: [],
+    } as unknown as Awaited<ReturnType<InboxService['ListChannels']>>);
+    const m07ListSpy = vi.spyOn(InboxService.prototype, 'ListThreads').mockImplementation(async (_p, _u, filters) => {
+      const start = filters.StartRow ?? 0;
+      if (start === 0) {
+        return {
+          Threads: Array.from({ length: 250 }, (_, i) => ({
+            GetAll: () => ({
+              ID: `thr-m07-${i}`,
+              Subject: `Row ${i}`,
+              Snippet: '',
+              LastMessageAt: new Date().toISOString(),
+              UnreadCount: 0,
+              Priority: 'Normal',
+              TriageStatus: 'Needs Review',
+              AccountID: ACCT_A_ID,
+            }),
+          })) as unknown as Awaited<ReturnType<InboxService['ListThreads']>>['Threads'],
+          ThreadSummaries: [],
+          TotalCount: undefined as unknown as number,
+          UnderlyingPageCount: 250,
+          HasMoreRawRows: true,
+          HasIncompletePartitions: false,
+        };
+      }
+      // Final page is empty (0 rows) with HasMoreRawRows=false AND HasIncompletePartitions=true!
+      return {
+        Threads: [],
+        ThreadSummaries: [],
+        TotalCount: 0,
+        UnderlyingPageCount: 0,
+        HasMoreRawRows: false,
+        HasIncompletePartitions: true,
+      };
+    });
+    const m07Action = new GetInboxBriefingSummaryAction();
+    const m07Params: Array<{ Name: string; Type: 'Input' | 'Output' | 'Both'; Value: unknown }> = [
+      { Name: 'HorizonDays', Value: 1, Type: 'Input' },
+      { Name: 'MaxItems', Value: 10, Type: 'Input' },
+    ];
+    const m07Res = await m07Action.Run({
+      Action: { ID: 'act-r4-m07', Name: 'Get Inbox Briefing Summary' } as never,
+      Filters: [],
+      ContextUser: alice,
+      Provider: { EntityByName: () => undefined } as unknown as IMetadataProvider,
+      Params: m07Params,
+    });
+    expect(m07Res.Success).toBe(true);
+    expect(m07ListSpy).toHaveBeenCalledTimes(2);
+    const m07Summary = m07Params.find((pr) => pr.Name === 'BriefingSummaryJSON')?.Value as {
+      HorizonCountsTruncated?: boolean;
+    };
+    expect(m07Summary?.HorizonCountsTruncated).toBe(true);
+    m07ListSpy.mockRestore();
+    m07ChSpy.mockRestore();
   });
 });

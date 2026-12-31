@@ -82,65 +82,59 @@ RETURNS TABLE(
 $mjfn$
 #variable_conflict use_column
 DECLARE
-    _v_safe_seconds INTEGER;
-    _v_now          TIMESTAMPTZ;
-    _v_exp          TIMESTAMPTZ;
-    _v_owner        VARCHAR(150);
-    _v_locked       BOOLEAN := FALSE;
+    _v_safe_duration INTEGER;
+    _v_now           TIMESTAMPTZ;
+    _v_new_expires   TIMESTAMPTZ;
+    _v_owner         VARCHAR(150);
+    _v_expires       TIMESTAMPTZ;
+    _v_locked_id     UUID;
 BEGIN
     IF p_AccountID IS NULL OR p_LeaseOwner IS NULL OR LENGTH(BTRIM(p_LeaseOwner)) = 0 THEN
         RETURN QUERY SELECT 0::INTEGER, NULL::VARCHAR(150), NULL::TIMESTAMPTZ;
         RETURN;
     END IF;
 
-    _v_safe_seconds := CASE
-        WHEN p_LeaseDurationSeconds IS NULL OR p_LeaseDurationSeconds < 30 THEN 30
-        WHEN p_LeaseDurationSeconds > 3600 THEN 3600
-        ELSE p_LeaseDurationSeconds
-    END;
+    _v_safe_duration := LEAST(3600, GREATEST(30, COALESCE(p_LeaseDurationSeconds, 420)));
 
     SET LOCAL lock_timeout = '5s';
+    PERFORM set_config('mj.inbox_op_write', '1', true);
 
-    -- Acquire exclusive row lock first, then sample wall-clock time AFTER lock wait completes (R2-M04).
-    SELECT TRUE INTO _v_locked
-    FROM "__mj"."InboxAccount"
-    WHERE "ID" = p_AccountID
-    FOR UPDATE;
-
-    IF NOT COALESCE(_v_locked, FALSE) THEN
-        RETURN QUERY SELECT 0::INTEGER, NULL::VARCHAR(150), NULL::TIMESTAMPTZ;
-        RETURN;
-    END IF;
+    SELECT "ID"
+      INTO _v_locked_id
+      FROM "__mj"."InboxAccount"
+     WHERE "ID" = p_AccountID
+       FOR UPDATE;
 
     _v_now := clock_timestamp();
-    _v_exp := _v_now + make_interval(secs => _v_safe_seconds);
+    _v_new_expires := _v_now + make_interval(secs => _v_safe_duration);
 
-    UPDATE "__mj"."InboxAccount" AS "a"
+    UPDATE "__mj"."InboxAccount"
        SET "SyncLeaseOwner"     = p_LeaseOwner,
-           "SyncLeaseExpiresAt" = _v_exp
-     WHERE "a"."ID" = p_AccountID
-       AND "a"."IsActive" = TRUE
+           "SyncLeaseExpiresAt" = _v_new_expires,
+           "__mj_UpdatedAt"     = NOW()
+     WHERE "ID" = p_AccountID
+       AND "IsActive" = TRUE
+       AND ("SyncLeaseOwner" IS NULL OR "SyncLeaseExpiresAt" IS NULL OR "SyncLeaseExpiresAt" <= _v_now)
        AND (
-           "a"."SyncLeaseOwner" IS NULL
-           OR "a"."SyncLeaseExpiresAt" IS NULL
-           OR "a"."SyncLeaseExpiresAt" <= _v_now
-           OR "a"."SyncLeaseOwner" = p_LeaseOwner
-       )
-       AND (
-           COALESCE(p_RequireBackgroundDue, FALSE) = FALSE
+           NOT COALESCE(p_RequireBackgroundDue, FALSE)
            OR (
-               "a"."HealthStatus" <> 'Reauth Required'
-               AND ("a"."NextBackgroundSyncAt" IS NULL OR "a"."NextBackgroundSyncAt" <= _v_now)
-               AND ("a"."ProviderRetryAfterUntil" IS NULL OR "a"."ProviderRetryAfterUntil" <= _v_now)
+               "HealthStatus" <> 'Reauth Required'
+               AND ("NextBackgroundSyncAt" IS NULL OR "NextBackgroundSyncAt" <= _v_now)
+               AND ("ProviderRetryAfterUntil" IS NULL OR "ProviderRetryAfterUntil" <= _v_now)
            )
        )
-    RETURNING "a"."SyncLeaseOwner", "a"."SyncLeaseExpiresAt"
-         INTO _v_owner, _v_exp;
+    RETURNING "SyncLeaseOwner", "SyncLeaseExpiresAt"
+         INTO _v_owner, _v_expires;
 
     IF FOUND THEN
-        RETURN QUERY SELECT 1::INTEGER, _v_owner, _v_exp;
+        RETURN QUERY SELECT 1::INTEGER, _v_owner, _v_expires;
     ELSE
-        RETURN QUERY SELECT 0::INTEGER, NULL::VARCHAR(150), NULL::TIMESTAMPTZ;
+        SELECT "SyncLeaseOwner", "SyncLeaseExpiresAt"
+          INTO _v_owner, _v_expires
+          FROM "__mj"."InboxAccount"
+         WHERE "ID" = p_AccountID;
+
+        RETURN QUERY SELECT 0::INTEGER, _v_owner, _v_expires;
     END IF;
 END;
 $mjfn$ LANGUAGE plpgsql;
@@ -157,47 +151,42 @@ RETURNS TABLE(
 $mjfn$
 #variable_conflict use_column
 DECLARE
-    _v_safe_seconds INTEGER;
-    _v_now          TIMESTAMPTZ;
-    _v_exp          TIMESTAMPTZ;
-    _v_locked       BOOLEAN := FALSE;
+    _v_safe_duration INTEGER;
+    _v_now           TIMESTAMPTZ;
+    _v_new_expires   TIMESTAMPTZ;
+    _v_expires       TIMESTAMPTZ;
+    _v_locked_id     UUID;
 BEGIN
     IF p_AccountID IS NULL OR p_LeaseOwner IS NULL OR LENGTH(BTRIM(p_LeaseOwner)) = 0 THEN
         RETURN QUERY SELECT 0::INTEGER, NULL::TIMESTAMPTZ;
         RETURN;
     END IF;
 
-    _v_safe_seconds := CASE
-        WHEN p_LeaseDurationSeconds IS NULL OR p_LeaseDurationSeconds < 30 THEN 30
-        WHEN p_LeaseDurationSeconds > 3600 THEN 3600
-        ELSE p_LeaseDurationSeconds
-    END;
+    _v_safe_duration := LEAST(3600, GREATEST(30, COALESCE(p_LeaseDurationSeconds, 420)));
 
     SET LOCAL lock_timeout = '5s';
+    PERFORM set_config('mj.inbox_op_write', '1', true);
 
-    SELECT TRUE INTO _v_locked
-    FROM "__mj"."InboxAccount"
-    WHERE "ID" = p_AccountID
-    FOR UPDATE;
-
-    IF NOT COALESCE(_v_locked, FALSE) THEN
-        RETURN QUERY SELECT 0::INTEGER, NULL::TIMESTAMPTZ;
-        RETURN;
-    END IF;
+    SELECT "ID"
+      INTO _v_locked_id
+      FROM "__mj"."InboxAccount"
+     WHERE "ID" = p_AccountID
+       FOR UPDATE;
 
     _v_now := clock_timestamp();
-    _v_exp := _v_now + make_interval(secs => _v_safe_seconds);
+    _v_new_expires := _v_now + make_interval(secs => _v_safe_duration);
 
-    UPDATE "__mj"."InboxAccount" AS "a"
-       SET "SyncLeaseExpiresAt" = _v_exp
-     WHERE "a"."ID" = p_AccountID
-       AND "a"."SyncLeaseOwner" = p_LeaseOwner
-       AND "a"."SyncLeaseExpiresAt" > _v_now
-    RETURNING "a"."SyncLeaseExpiresAt"
-         INTO _v_exp;
+    UPDATE "__mj"."InboxAccount"
+       SET "SyncLeaseExpiresAt" = _v_new_expires,
+           "__mj_UpdatedAt"     = NOW()
+     WHERE "ID" = p_AccountID
+       AND "SyncLeaseOwner" = p_LeaseOwner
+       AND "SyncLeaseExpiresAt" > _v_now
+    RETURNING "SyncLeaseExpiresAt"
+         INTO _v_expires;
 
     IF FOUND THEN
-        RETURN QUERY SELECT 1::INTEGER, _v_exp;
+        RETURN QUERY SELECT 1::INTEGER, _v_expires;
     ELSE
         RETURN QUERY SELECT 0::INTEGER, NULL::TIMESTAMPTZ;
     END IF;
@@ -212,7 +201,7 @@ RETURNS TABLE("Released" INTEGER) AS
 $mjfn$
 #variable_conflict use_column
 DECLARE
-    _v_row_count INTEGER;
+    _v_rows INTEGER := 0;
 BEGIN
     IF p_AccountID IS NULL OR p_LeaseOwner IS NULL OR LENGTH(BTRIM(p_LeaseOwner)) = 0 THEN
         RETURN QUERY SELECT 0::INTEGER;
@@ -220,15 +209,17 @@ BEGIN
     END IF;
 
     SET LOCAL lock_timeout = '5s';
+    PERFORM set_config('mj.inbox_op_write', '1', true);
 
-    UPDATE "__mj"."InboxAccount" AS "a"
+    UPDATE "__mj"."InboxAccount"
        SET "SyncLeaseOwner"     = NULL,
-           "SyncLeaseExpiresAt" = NULL
-     WHERE "a"."ID" = p_AccountID
-       AND "a"."SyncLeaseOwner" = p_LeaseOwner;
+           "SyncLeaseExpiresAt" = NULL,
+           "__mj_UpdatedAt"     = NOW()
+     WHERE "ID" = p_AccountID
+       AND "SyncLeaseOwner" = p_LeaseOwner;
 
-    GET DIAGNOSTICS _v_row_count = ROW_COUNT;
-    RETURN QUERY SELECT CASE WHEN _v_row_count > 0 THEN 1::INTEGER ELSE 0::INTEGER END;
+    GET DIAGNOSTICS _v_rows = ROW_COUNT;
+    RETURN QUERY SELECT CASE WHEN _v_rows > 0 THEN 1::INTEGER ELSE 0::INTEGER END;
 END;
 $mjfn$ LANGUAGE plpgsql;
 
@@ -242,6 +233,7 @@ RETURNS TABLE(
 $mjfn$
 #variable_conflict use_column
 DECLARE
+    _v_now  TIMESTAMPTZ := clock_timestamp();
     _v_held INTEGER := 0;
 BEGIN
     IF p_AccountID IS NULL OR p_LeaseOwner IS NULL OR LENGTH(BTRIM(p_LeaseOwner)) = 0 THEN
@@ -251,20 +243,16 @@ BEGIN
 
     SET LOCAL lock_timeout = '5s';
 
-    -- R3-H02: Attaches row lock to caller active RunInEntityTransaction so stale workers
-    -- cannot commit thread/message writes after lease expiry or replacement.
-    PERFORM 1
-       FROM "__mj"."InboxAccount"
-      WHERE "ID" = p_AccountID
-        AND "SyncLeaseOwner" = p_LeaseOwner
-        AND "SyncLeaseExpiresAt" > clock_timestamp()
-        FOR UPDATE;
+    SELECT CASE
+               WHEN "IsActive" = TRUE AND "SyncLeaseOwner" = p_LeaseOwner AND "SyncLeaseExpiresAt" > _v_now THEN 1
+               ELSE 0
+           END
+      INTO _v_held
+      FROM "__mj"."InboxAccount"
+     WHERE "ID" = p_AccountID
+       FOR UPDATE;
 
-    IF FOUND THEN
-        _v_held := 1;
-    END IF;
-
-    RETURN QUERY SELECT _v_held;
+    RETURN QUERY SELECT COALESCE(_v_held, 0)::INTEGER;
 END;
 $mjfn$ LANGUAGE plpgsql;
 
@@ -299,7 +287,8 @@ RETURNS TABLE(
     "Reason"                        VARCHAR(60),
     "ShouldSendReauthNotification"  INTEGER,
     "ResultingNextBackgroundSyncAt" TIMESTAMPTZ,
-    "ReauthEpisodeID"               UUID
+    "ReauthEpisodeID"               UUID,
+    "ClaimExpiresAt"                TIMESTAMPTZ
 ) AS
 $mjfn$
 #variable_conflict use_column
@@ -334,11 +323,12 @@ DECLARE
     _v_row_count         INTEGER := 0;
 BEGIN
     IF p_AccountID IS NULL OR p_LeaseOwner IS NULL OR LENGTH(BTRIM(p_LeaseOwner)) = 0 THEN
-        RETURN QUERY SELECT 0::INTEGER, 'INVALID_ARGS'::VARCHAR(60), 0::INTEGER, NULL::TIMESTAMPTZ, NULL::UUID;
+        RETURN QUERY SELECT 0::INTEGER, 'INVALID_ARGS'::VARCHAR(60), 0::INTEGER, NULL::TIMESTAMPTZ, NULL::UUID, NULL::TIMESTAMPTZ;
         RETURN;
     END IF;
 
     SET LOCAL lock_timeout = '5s';
+    PERFORM set_config('mj.inbox_op_write', '1', true);
 
     SELECT TRUE,
            "SyncLeaseOwner",
@@ -369,81 +359,81 @@ BEGIN
     _v_now := clock_timestamp();
 
     IF NOT COALESCE(_v_found, FALSE) THEN
-        RETURN QUERY SELECT 0::INTEGER, 'NOT_FOUND'::VARCHAR(60), 0::INTEGER, NULL::TIMESTAMPTZ, NULL::UUID;
+        RETURN QUERY SELECT 0::INTEGER, 'NOT_FOUND'::VARCHAR(60), 0::INTEGER, NULL::TIMESTAMPTZ, NULL::UUID, NULL::TIMESTAMPTZ;
         RETURN;
     END IF;
 
-    -- R2-H03: Atomic lease fencing inside the same locked transaction
     IF _v_live_owner IS NULL OR _v_live_owner <> p_LeaseOwner OR _v_live_exp IS NULL OR _v_live_exp <= _v_now THEN
-        RETURN QUERY SELECT 0::INTEGER, 'LEASE_LOST'::VARCHAR(60), 0::INTEGER, NULL::TIMESTAMPTZ, NULL::UUID;
+        RETURN QUERY SELECT 0::INTEGER, 'LEASE_LOST'::VARCHAR(60), 0::INTEGER, NULL::TIMESTAMPTZ, NULL::UUID, NULL::TIMESTAMPTZ;
         RETURN;
     END IF;
 
-    -- R3-H07: Verify immutable UserConnectedAccountID binding equality across ALL outcomes
-    IF COALESCE(p_CheckConnectedAccountBinding, TRUE) = TRUE
+    IF COALESCE(p_CheckConnectedAccountBinding, TRUE)
        AND (
-            (p_ExpectedConnectedAccountID IS NOT NULL AND (_v_live_uca_id IS NULL OR _v_live_uca_id <> p_ExpectedConnectedAccountID))
-            OR (p_ExpectedConnectedAccountID IS NULL AND _v_live_uca_id IS NOT NULL)
+           (p_ExpectedConnectedAccountID IS NOT NULL AND (_v_live_uca_id IS NULL OR _v_live_uca_id <> p_ExpectedConnectedAccountID))
+           OR (p_ExpectedConnectedAccountID IS NULL AND _v_live_uca_id IS NOT NULL)
        ) THEN
-        RETURN QUERY SELECT 0::INTEGER, 'BINDING_CHANGED'::VARCHAR(60), 0::INTEGER, NULL::TIMESTAMPTZ, NULL::UUID;
+        RETURN QUERY SELECT 0::INTEGER, 'BINDING_CHANGED'::VARCHAR(60), 0::INTEGER, NULL::TIMESTAMPTZ, NULL::UUID, NULL::TIMESTAMPTZ;
         RETURN;
     END IF;
 
-    -- R2-H06 / R3-H07: Atomic reconnect-generation fencing across ALL outcomes (success, error, and reauth)
     IF _v_live_uca_id IS NOT NULL THEN
         SELECT "Status", "ConnectedAt"
           INTO _v_uca_status, _v_uca_connected_at
           FROM "__mj"."UserConnectedAccount"
-         WHERE "ID" = _v_live_uca_id;
+         WHERE "ID" = _v_live_uca_id
+           FOR UPDATE;
 
         IF _v_uca_status = 'Connected'
            AND _v_uca_connected_at IS NOT NULL
            AND (
-                (p_ExpectedConnectedAt IS NOT NULL AND _v_uca_connected_at >= p_ExpectedConnectedAt + INTERVAL '1 millisecond')
-                OR (p_ExpectedConnectedAt IS NULL AND COALESCE(p_EnterReauthEpisode, FALSE) = TRUE)
+               (p_ExpectedConnectedAt IS NOT NULL AND _v_uca_connected_at >= p_ExpectedConnectedAt + INTERVAL '1 millisecond')
+               OR (p_ExpectedConnectedAt IS NULL AND COALESCE(p_CheckConnectedAccountBinding, TRUE))
            ) THEN
-            RETURN QUERY SELECT 0::INTEGER, 'RECONNECTED'::VARCHAR(60), 0::INTEGER, NULL::TIMESTAMPTZ, NULL::UUID;
+            RETURN QUERY SELECT 0::INTEGER, 'RECONNECTED'::VARCHAR(60), 0::INTEGER, NULL::TIMESTAMPTZ, NULL::UUID, NULL::TIMESTAMPTZ;
             RETURN;
         END IF;
     END IF;
 
-    -- R2-M16: Preserve the longest active provider Retry-After cooldown
     _v_eff_cooldown := CASE
-        WHEN COALESCE(p_ClearProviderRetryAfter, FALSE) = TRUE THEN NULL
+        WHEN COALESCE(p_ClearProviderRetryAfter, FALSE) THEN NULL
         WHEN p_ProviderRetryAfterUntil IS NOT NULL AND (_v_live_cooldown IS NULL OR p_ProviderRetryAfterUntil > _v_live_cooldown) THEN p_ProviderRetryAfterUntil
         WHEN _v_live_cooldown IS NOT NULL AND _v_live_cooldown > _v_now THEN _v_live_cooldown
         ELSE NULL
     END;
 
-    -- R2-H12 / R3-M09: Separate explicit CursorResetRevision from general SyncConfigRevision
     _v_config_changed := (_v_live_rev <> p_ExpectedConfigRevision);
-    _v_cursor_changed := (p_ExpectedCursorResetRevision IS NOT NULL AND _v_live_cursor_rev <> p_ExpectedCursorResetRevision);
-    _v_apply_next_sync := COALESCE(p_UpdateNextBackgroundSyncAt, FALSE);
-    _v_safe_min := CASE WHEN p_MinIntervalMinutes IS NULL OR p_MinIntervalMinutes < 1 THEN 1 ELSE p_MinIntervalMinutes END;
-    _v_safe_def := CASE WHEN p_FallbackIntervalMinutes IS NULL OR p_FallbackIntervalMinutes < _v_safe_min THEN _v_safe_min ELSE p_FallbackIntervalMinutes END;
+    _v_cursor_changed := CASE
+        WHEN p_ExpectedCursorResetRevision IS NOT NULL THEN (_v_live_cursor_rev <> p_ExpectedCursorResetRevision)
+        ELSE (_v_config_changed AND _v_live_cursor_rev > 0)
+    END;
+    _v_apply_next_sync := FALSE;
 
-    IF COALESCE(p_EnterReauthEpisode, FALSE) = TRUE THEN
-        _v_eff_next_sync := NULL;
+    _v_safe_min := GREATEST(1, COALESCE(p_MinIntervalMinutes, 1));
+    _v_safe_def := GREATEST(_v_safe_min, COALESCE(p_FallbackIntervalMinutes, _v_safe_min));
+    _v_eff_min := CASE
+        WHEN COALESCE(p_AllowUserOverride, TRUE) AND _v_live_bg_interval IS NOT NULL AND _v_live_bg_interval >= _v_safe_min THEN _v_live_bg_interval
+        ELSE _v_safe_def
+    END;
+
+    IF COALESCE(p_EnterReauthEpisode, FALSE) THEN
         _v_apply_next_sync := TRUE;
+        _v_eff_next_sync := NULL;
     ELSIF _v_cursor_changed THEN
         _v_apply_next_sync := TRUE;
-        _v_eff_next_sync := _v_eff_cooldown;
+        _v_eff_next_sync := CASE WHEN _v_eff_cooldown IS NOT NULL AND _v_eff_cooldown > _v_now THEN _v_eff_cooldown ELSE NULL END;
     ELSIF _v_config_changed AND p_HealthStatus = 'Healthy' THEN
         _v_apply_next_sync := TRUE;
-        _v_eff_min := CASE
-            WHEN COALESCE(p_AllowUserOverride, TRUE) AND _v_live_bg_interval IS NOT NULL AND _v_live_bg_interval >= _v_safe_min THEN _v_live_bg_interval
-            WHEN COALESCE(p_AllowUserOverride, TRUE) AND _v_live_bg_interval IS NOT NULL THEN _v_safe_min
-            ELSE _v_safe_def
-        END;
-        _v_eff_next_sync := COALESCE(p_LastSyncedAt, _v_now) + make_interval(mins => _v_eff_min);
+        _v_eff_next_sync := _v_now + make_interval(mins => _v_eff_min);
         IF _v_eff_cooldown IS NOT NULL AND _v_eff_cooldown > _v_eff_next_sync THEN
             _v_eff_next_sync := _v_eff_cooldown;
         END IF;
-    ELSIF _v_apply_next_sync THEN
+    ELSIF COALESCE(p_UpdateNextBackgroundSyncAt, FALSE) THEN
+        _v_apply_next_sync := TRUE;
         _v_eff_next_sync := p_NextBackgroundSyncAt;
         IF _v_config_changed AND _v_eff_next_sync IS NOT NULL THEN
             _v_min_floor := _v_now + make_interval(mins => _v_safe_min);
-            IF _v_min_floor > _v_eff_next_sync THEN
+            IF _v_eff_next_sync < _v_min_floor THEN
                 _v_eff_next_sync := _v_min_floor;
             END IF;
         END IF;
@@ -452,19 +442,13 @@ BEGIN
         END IF;
     END IF;
 
-    -- R3-H05: Immutable ReauthEpisodeID + atomic delivery claim preventing duplicate notifications
-    _v_safe_claim_sec := CASE
-        WHEN p_NotificationClaimSeconds IS NULL OR p_NotificationClaimSeconds < 30 THEN 30
-        WHEN p_NotificationClaimSeconds > 900 THEN 900
-        ELSE p_NotificationClaimSeconds
-    END;
-
-    IF COALESCE(p_EnterReauthEpisode, FALSE) = TRUE THEN
+    _v_safe_claim_sec := LEAST(900, GREATEST(30, COALESCE(p_NotificationClaimSeconds, 120)));
+    IF COALESCE(p_EnterReauthEpisode, FALSE) THEN
         IF _v_live_notified_at IS NULL THEN
             _v_eff_episode_id := COALESCE(_v_live_episode_id, gen_random_uuid());
             IF _v_live_episode_id IS NULL OR _v_live_claim_exp IS NULL OR _v_live_claim_exp <= _v_now THEN
                 _v_should_notify := 1;
-                _v_new_claim_exp := _v_now + make_interval(secs => _v_safe_claim_sec);
+                _v_new_claim_exp := date_trunc('milliseconds', _v_now) + make_interval(secs => _v_safe_claim_sec);
             ELSE
                 _v_should_notify := 0;
                 _v_new_claim_exp := _v_live_claim_exp;
@@ -476,93 +460,103 @@ BEGIN
         END IF;
     END IF;
 
-    UPDATE "__mj"."InboxAccount" AS "a"
-       SET "HealthStatus"                 = p_HealthStatus,
-           "LastSyncError"                = CASE WHEN COALESCE(p_UpdateLastSyncError, FALSE) THEN p_LastSyncError ELSE "a"."LastSyncError" END,
-           "SyncCursorJSON"               = CASE WHEN COALESCE(p_UpdateCursor, FALSE) AND NOT _v_cursor_changed THEN p_SyncCursorJSON ELSE "a"."SyncCursorJSON" END,
-           "LastSyncedAt"                 = COALESCE(p_LastSyncedAt, "a"."LastSyncedAt"),
-           "LastBackgroundSyncAt"         = COALESCE(p_LastBackgroundSyncAt, "a"."LastBackgroundSyncAt"),
-           "NextBackgroundSyncAt"         = CASE WHEN _v_apply_next_sync THEN _v_eff_next_sync ELSE "a"."NextBackgroundSyncAt" END,
-           "ConsecutiveSyncErrors"        = CASE WHEN COALESCE(p_ConsecutiveSyncErrors, 0) < 0 THEN 0 ELSE COALESCE(p_ConsecutiveSyncErrors, 0) END,
-           "ProviderRetryAfterUntil"      = _v_eff_cooldown,
-           "ReauthNotifiedAt"             = CASE WHEN p_HealthStatus = 'Healthy' THEN NULL ELSE "a"."ReauthNotifiedAt" END,
-           "ReauthNotificationPending"    = CASE
+    UPDATE "__mj"."InboxAccount"
+       SET "HealthStatus"                     = p_HealthStatus,
+           "LastSyncError"                    = CASE WHEN COALESCE(p_UpdateLastSyncError, FALSE) THEN p_LastSyncError ELSE "LastSyncError" END,
+           "SyncCursorJSON"                   = CASE WHEN COALESCE(p_UpdateCursor, FALSE) AND NOT _v_cursor_changed THEN p_SyncCursorJSON ELSE "SyncCursorJSON" END,
+           "LastSyncedAt"                     = COALESCE(p_LastSyncedAt, "LastSyncedAt"),
+           "LastBackgroundSyncAt"             = COALESCE(p_LastBackgroundSyncAt, "LastBackgroundSyncAt"),
+           "NextBackgroundSyncAt"             = CASE WHEN _v_apply_next_sync THEN _v_eff_next_sync ELSE "NextBackgroundSyncAt" END,
+           "ConsecutiveSyncErrors"            = GREATEST(0, COALESCE(p_ConsecutiveSyncErrors, 0)),
+           "ProviderRetryAfterUntil"          = _v_eff_cooldown,
+           "ReauthNotifiedAt"                 = CASE WHEN p_HealthStatus = 'Healthy' THEN NULL ELSE "ReauthNotifiedAt" END,
+           "ReauthNotificationPending"        = CASE
                WHEN p_HealthStatus = 'Healthy' THEN FALSE
-               WHEN COALESCE(p_EnterReauthEpisode, FALSE) AND "a"."ReauthNotifiedAt" IS NULL THEN TRUE
-               ELSE "a"."ReauthNotificationPending"
+               WHEN COALESCE(p_EnterReauthEpisode, FALSE) AND "ReauthNotifiedAt" IS NULL THEN TRUE
+               ELSE "ReauthNotificationPending"
            END,
-           "LastReauthEpisodeConnectedAt" = CASE
+           "LastReauthEpisodeConnectedAt"     = CASE
                WHEN p_HealthStatus = 'Healthy' THEN NULL
-               WHEN COALESCE(p_EnterReauthEpisode, FALSE) THEN COALESCE(_v_uca_connected_at, p_ExpectedConnectedAt, "a"."LastReauthEpisodeConnectedAt")
-               ELSE "a"."LastReauthEpisodeConnectedAt"
+               WHEN COALESCE(p_EnterReauthEpisode, FALSE) THEN COALESCE(_v_uca_connected_at, p_ExpectedConnectedAt, "LastReauthEpisodeConnectedAt")
+               ELSE "LastReauthEpisodeConnectedAt"
            END,
-           "ReauthEpisodeID"              = CASE
+           "ReauthEpisodeID"                  = CASE
                WHEN p_HealthStatus = 'Healthy' THEN NULL
                WHEN COALESCE(p_EnterReauthEpisode, FALSE) THEN _v_eff_episode_id
-               ELSE "a"."ReauthEpisodeID"
+               ELSE "ReauthEpisodeID"
            END,
            "ReauthNotificationClaimExpiresAt" = CASE
                WHEN p_HealthStatus = 'Healthy' THEN NULL
                WHEN COALESCE(p_EnterReauthEpisode, FALSE) THEN _v_new_claim_exp
-               ELSE "a"."ReauthNotificationClaimExpiresAt"
+               ELSE "ReauthNotificationClaimExpiresAt"
            END,
-           "__mj_UpdatedAt"               = NOW()
-     WHERE "a"."ID" = p_AccountID
-       AND "a"."SyncLeaseOwner" = p_LeaseOwner
-       AND "a"."SyncLeaseExpiresAt" > _v_now;
+           "__mj_UpdatedAt"                   = NOW()
+     WHERE "ID" = p_AccountID
+       AND "SyncLeaseOwner" = p_LeaseOwner
+       AND "SyncLeaseExpiresAt" > _v_now;
 
     GET DIAGNOSTICS _v_row_count = ROW_COUNT;
 
     IF _v_row_count > 0 THEN
-        RETURN QUERY SELECT 1::INTEGER, 'OK'::VARCHAR(60), _v_should_notify, _v_eff_next_sync, _v_eff_episode_id;
+        RETURN QUERY SELECT 1::INTEGER, 'OK'::VARCHAR(60), _v_should_notify, _v_eff_next_sync, _v_eff_episode_id,
+            CASE WHEN _v_should_notify = 1 THEN _v_new_claim_exp ELSE NULL::TIMESTAMPTZ END;
     ELSE
-        RETURN QUERY SELECT 0::INTEGER, 'LEASE_LOST'::VARCHAR(60), 0::INTEGER, NULL::TIMESTAMPTZ, NULL::UUID;
+        RETURN QUERY SELECT 0::INTEGER, 'LEASE_LOST'::VARCHAR(60), 0::INTEGER, NULL::TIMESTAMPTZ, NULL::UUID, NULL::TIMESTAMPTZ;
     END IF;
 END;
 $mjfn$ LANGUAGE plpgsql;
 
 CREATE OR REPLACE FUNCTION "__mj"."spInboxClaimReauthNotificationDelivery"(
     IN p_AccountID            UUID,
-    IN p_ClaimDurationSeconds INTEGER DEFAULT 120
+    IN p_ClaimDurationSeconds INTEGER DEFAULT 120,
+    IN p_ExpectedEpisodeID    UUID DEFAULT NULL
 )
 RETURNS TABLE(
-    "Claimed"         INTEGER,
-    "ReauthEpisodeID" UUID,
-    "ClaimExpiresAt"  TIMESTAMPTZ
+    "Claimed"                INTEGER,
+    "ReauthEpisodeID"        UUID,
+    "ClaimExpiresAt"         TIMESTAMPTZ,
+    "OwnerUserID"            UUID,
+    "DisplayLabel"           VARCHAR(255),
+    "AddressOrHandle"        VARCHAR(255),
+    "ChannelTypeID"          UUID,
+    "UserConnectedAccountID" UUID,
+    "LastSyncError"          TEXT
 ) AS
 $mjfn$
 #variable_conflict use_column
 DECLARE
-    _v_safe_seconds   INTEGER;
-    _v_found          BOOLEAN := FALSE;
-    _v_active         BOOLEAN;
-    _v_health         VARCHAR(30);
-    _v_pending        BOOLEAN;
-    _v_notified_at    TIMESTAMPTZ;
-    _v_claim_exp      TIMESTAMPTZ;
-    _v_episode_id     UUID;
-    _v_uca_id         UUID;
-    _v_ep_conn_at     TIMESTAMPTZ;
-    _v_now            TIMESTAMPTZ;
-    _v_uca_status     VARCHAR(50);
-    _v_uca_conn_at    TIMESTAMPTZ;
-    _v_reconnected    BOOLEAN := FALSE;
-    _v_res_episode    UUID := NULL;
-    _v_res_exp        TIMESTAMPTZ := NULL;
-    _v_claimed        INTEGER := 0;
+    _v_safe_seconds INTEGER;
+    _v_found        BOOLEAN := FALSE;
+    _v_active       BOOLEAN := FALSE;
+    _v_health       VARCHAR(30) := NULL;
+    _v_pending      BOOLEAN := FALSE;
+    _v_notified_at  TIMESTAMPTZ := NULL;
+    _v_claim_exp    TIMESTAMPTZ := NULL;
+    _v_episode_id   UUID := NULL;
+    _v_owner_uid    UUID := NULL;
+    _v_label        VARCHAR(255) := NULL;
+    _v_handle       VARCHAR(255) := NULL;
+    _v_ch_id        UUID := NULL;
+    _v_uca_id       UUID := NULL;
+    _v_last_err     TEXT := NULL;
+    _v_ep_conn_at   TIMESTAMPTZ := NULL;
+    _v_now          TIMESTAMPTZ;
+    _v_uca_status   VARCHAR(50) := NULL;
+    _v_uca_conn_at  TIMESTAMPTZ := NULL;
+    _v_reconnected  BOOLEAN := FALSE;
+    _v_claimed      INTEGER := 0;
+    _v_res_episode  UUID := NULL;
+    _v_res_exp      TIMESTAMPTZ := NULL;
 BEGIN
     IF p_AccountID IS NULL THEN
-        RETURN QUERY SELECT 0::INTEGER, NULL::UUID, NULL::TIMESTAMPTZ;
+        RETURN QUERY SELECT 0::INTEGER, NULL::UUID, NULL::TIMESTAMPTZ, NULL::UUID, NULL::VARCHAR(255), NULL::VARCHAR(255), NULL::UUID, NULL::UUID, NULL::TEXT;
         RETURN;
     END IF;
 
-    _v_safe_seconds := CASE
-        WHEN p_ClaimDurationSeconds IS NULL OR p_ClaimDurationSeconds < 30 THEN 30
-        WHEN p_ClaimDurationSeconds > 900 THEN 900
-        ELSE p_ClaimDurationSeconds
-    END;
+    _v_safe_seconds := LEAST(900, GREATEST(30, COALESCE(p_ClaimDurationSeconds, 120)));
 
     SET LOCAL lock_timeout = '5s';
+    PERFORM set_config('mj.inbox_op_write', '1', true);
 
     SELECT TRUE,
            "IsActive",
@@ -571,7 +565,12 @@ BEGIN
            "ReauthNotifiedAt",
            "ReauthNotificationClaimExpiresAt",
            "ReauthEpisodeID",
+           "OwnerUserID",
+           "DisplayLabel",
+           "AddressOrHandle",
+           "ChannelTypeID",
            "UserConnectedAccountID",
+           "LastSyncError",
            "LastReauthEpisodeConnectedAt"
       INTO _v_found,
            _v_active,
@@ -580,7 +579,12 @@ BEGIN
            _v_notified_at,
            _v_claim_exp,
            _v_episode_id,
+           _v_owner_uid,
+           _v_label,
+           _v_handle,
+           _v_ch_id,
            _v_uca_id,
+           _v_last_err,
            _v_ep_conn_at
       FROM "__mj"."InboxAccount"
      WHERE "ID" = p_AccountID
@@ -593,12 +597,14 @@ BEGIN
        AND _v_health = 'Reauth Required'
        AND COALESCE(_v_pending, FALSE) = TRUE
        AND _v_notified_at IS NULL
+       AND (p_ExpectedEpisodeID IS NULL OR _v_episode_id = p_ExpectedEpisodeID)
        AND (_v_claim_exp IS NULL OR _v_claim_exp <= _v_now) THEN
         IF _v_uca_id IS NOT NULL THEN
             SELECT "Status", "ConnectedAt"
               INTO _v_uca_status, _v_uca_conn_at
               FROM "__mj"."UserConnectedAccount"
-             WHERE "ID" = _v_uca_id;
+             WHERE "ID" = _v_uca_id
+               FOR UPDATE;
 
             IF _v_uca_status = 'Connected'
                AND _v_uca_conn_at IS NOT NULL
@@ -609,7 +615,7 @@ BEGIN
 
         IF NOT _v_reconnected THEN
             _v_res_episode := COALESCE(_v_episode_id, gen_random_uuid());
-            _v_res_exp := _v_now + make_interval(secs => _v_safe_seconds);
+            _v_res_exp := date_trunc('milliseconds', _v_now) + make_interval(secs => _v_safe_seconds);
 
             UPDATE "__mj"."InboxAccount"
                SET "ReauthEpisodeID"                  = _v_res_episode,
@@ -620,6 +626,7 @@ BEGIN
                AND "HealthStatus" = 'Reauth Required'
                AND "ReauthNotificationPending" = TRUE
                AND "ReauthNotifiedAt" IS NULL
+               AND (p_ExpectedEpisodeID IS NULL OR "ReauthEpisodeID" = p_ExpectedEpisodeID)
                AND ("ReauthNotificationClaimExpiresAt" IS NULL OR "ReauthNotificationClaimExpiresAt" <= _v_now);
 
             IF FOUND THEN
@@ -631,7 +638,77 @@ BEGIN
         END IF;
     END IF;
 
-    RETURN QUERY SELECT _v_claimed, _v_res_episode, _v_res_exp;
+    RETURN QUERY SELECT
+        _v_claimed,
+        _v_res_episode,
+        _v_res_exp,
+        CASE WHEN _v_claimed = 1 THEN _v_owner_uid ELSE NULL::UUID END,
+        CASE WHEN _v_claimed = 1 THEN _v_label ELSE NULL::VARCHAR(255) END,
+        CASE WHEN _v_claimed = 1 THEN _v_handle ELSE NULL::VARCHAR(255) END,
+        CASE WHEN _v_claimed = 1 THEN _v_ch_id ELSE NULL::UUID END,
+        CASE WHEN _v_claimed = 1 THEN _v_uca_id ELSE NULL::UUID END,
+        CASE WHEN _v_claimed = 1 THEN _v_last_err ELSE NULL::TEXT END;
+END;
+$mjfn$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION "__mj"."spInboxAssertReauthClaimHeld"(
+    IN p_AccountID              UUID,
+    IN p_ExpectedEpisodeID      UUID,
+    IN p_ExpectedClaimExpiresAt TIMESTAMPTZ
+)
+RETURNS TABLE(
+    "Held" INTEGER
+) AS
+$mjfn$
+#variable_conflict use_column
+DECLARE
+    _v_now         TIMESTAMPTZ := clock_timestamp();
+    _v_held        INTEGER := 0;
+    _v_uca_id      UUID := NULL;
+    _v_ep_conn_at  TIMESTAMPTZ := NULL;
+    _v_uca_status  VARCHAR(50) := NULL;
+    _v_uca_conn_at TIMESTAMPTZ := NULL;
+BEGIN
+    IF p_AccountID IS NULL OR p_ExpectedEpisodeID IS NULL OR p_ExpectedClaimExpiresAt IS NULL THEN
+        RETURN QUERY SELECT 0::INTEGER;
+        RETURN;
+    END IF;
+
+    SET LOCAL lock_timeout = '5s';
+
+    SELECT CASE
+               WHEN "IsActive" = TRUE
+                AND "HealthStatus" = 'Reauth Required'
+                AND "ReauthNotificationPending" = TRUE
+                AND "ReauthNotifiedAt" IS NULL
+                AND "ReauthEpisodeID" = p_ExpectedEpisodeID
+                AND date_trunc('milliseconds', "ReauthNotificationClaimExpiresAt") = date_trunc('milliseconds', p_ExpectedClaimExpiresAt)
+                AND "ReauthNotificationClaimExpiresAt" > _v_now
+               THEN 1
+               ELSE 0
+           END,
+           "UserConnectedAccountID",
+           "LastReauthEpisodeConnectedAt"
+      INTO _v_held, _v_uca_id, _v_ep_conn_at
+      FROM "__mj"."InboxAccount"
+     WHERE "ID" = p_AccountID
+       FOR UPDATE;
+
+    IF COALESCE(_v_held, 0) = 1 AND _v_uca_id IS NOT NULL THEN
+        SELECT "Status", "ConnectedAt"
+          INTO _v_uca_status, _v_uca_conn_at
+          FROM "__mj"."UserConnectedAccount"
+         WHERE "ID" = _v_uca_id
+           FOR UPDATE;
+
+        IF _v_uca_status = 'Connected'
+           AND _v_uca_conn_at IS NOT NULL
+           AND (_v_ep_conn_at IS NULL OR _v_uca_conn_at >= _v_ep_conn_at + INTERVAL '1 millisecond') THEN
+            _v_held := 0;
+        END IF;
+    END IF;
+
+    RETURN QUERY SELECT COALESCE(_v_held, 0)::INTEGER;
 END;
 $mjfn$ LANGUAGE plpgsql;
 
@@ -655,6 +732,7 @@ BEGIN
     END IF;
 
     SET LOCAL lock_timeout = '5s';
+    PERFORM set_config('mj.inbox_op_write', '1', true);
 
     SELECT TRUE INTO _v_locked
       FROM "__mj"."InboxAccount"
@@ -692,14 +770,16 @@ RETURNS TABLE(
 $mjfn$
 #variable_conflict use_column
 DECLARE
-    _v_locked      BOOLEAN := FALSE;
-    _v_live_uca    UUID := NULL;
-    _v_live_ep     UUID := NULL;
-    _v_ep_conn_at  TIMESTAMPTZ := NULL;
-    _v_uca_status  VARCHAR(50) := NULL;
-    _v_uca_conn_at TIMESTAMPTZ := NULL;
-    _v_now         TIMESTAMPTZ;
-    _v_reset       INTEGER := 0;
+    _v_found           BOOLEAN := FALSE;
+    _v_live_uca_id     UUID := NULL;
+    _v_live_cooldown   TIMESTAMPTZ := NULL;
+    _v_live_episode_id UUID := NULL;
+    _v_live_ep_conn_at TIMESTAMPTZ := NULL;
+    _v_uca_status      VARCHAR(50) := NULL;
+    _v_uca_conn_at     TIMESTAMPTZ := NULL;
+    _v_now             TIMESTAMPTZ;
+    _v_next_sync       TIMESTAMPTZ;
+    _v_reset           INTEGER := 0;
 BEGIN
     IF p_AccountID IS NULL OR p_ConnectedAccountID IS NULL THEN
         RETURN QUERY SELECT 0::INTEGER;
@@ -707,28 +787,42 @@ BEGIN
     END IF;
 
     SET LOCAL lock_timeout = '5s';
+    PERFORM set_config('mj.inbox_op_write', '1', true);
 
-    SELECT TRUE, "UserConnectedAccountID", "ReauthEpisodeID", "LastReauthEpisodeConnectedAt"
-      INTO _v_locked, _v_live_uca, _v_live_ep, _v_ep_conn_at
+    SELECT TRUE,
+           "UserConnectedAccountID",
+           "ProviderRetryAfterUntil",
+           "ReauthEpisodeID",
+           "LastReauthEpisodeConnectedAt"
+      INTO _v_found,
+           _v_live_uca_id,
+           _v_live_cooldown,
+           _v_live_episode_id,
+           _v_live_ep_conn_at
       FROM "__mj"."InboxAccount"
      WHERE "ID" = p_AccountID
        FOR UPDATE;
 
-    IF COALESCE(_v_locked, FALSE)
-       AND _v_live_uca = p_ConnectedAccountID
-       AND (p_ExpectedEpisodeID IS NULL OR _v_live_ep = p_ExpectedEpisodeID) THEN
+    _v_now := clock_timestamp();
+
+    IF COALESCE(_v_found, FALSE)
+       AND _v_live_uca_id = p_ConnectedAccountID
+       AND (p_ExpectedEpisodeID IS NULL OR _v_live_episode_id IS NULL OR _v_live_episode_id = p_ExpectedEpisodeID) THEN
         SELECT "Status", "ConnectedAt"
           INTO _v_uca_status, _v_uca_conn_at
           FROM "__mj"."UserConnectedAccount"
-         WHERE "ID" = p_ConnectedAccountID;
+         WHERE "ID" = p_ConnectedAccountID
+           FOR UPDATE;
 
         IF _v_uca_status = 'Connected'
-           AND (
-                _v_ep_conn_at IS NULL
-                OR (_v_uca_conn_at IS NOT NULL AND _v_uca_conn_at >= _v_ep_conn_at + INTERVAL '1 millisecond')
-           ) THEN
-            _v_now := clock_timestamp();
-            UPDATE "__mj"."InboxAccount" AS "a"
+           AND _v_uca_conn_at IS NOT NULL
+           AND (_v_live_ep_conn_at IS NULL OR _v_uca_conn_at >= _v_live_ep_conn_at + INTERVAL '1 millisecond') THEN
+            _v_next_sync := CASE
+                WHEN _v_live_cooldown IS NOT NULL AND _v_live_cooldown > _v_now THEN _v_live_cooldown
+                ELSE NULL
+            END;
+
+            UPDATE "__mj"."InboxAccount"
                SET "HealthStatus"                     = 'Healthy',
                    "LastSyncError"                    = NULL,
                    "ConsecutiveSyncErrors"            = 0,
@@ -737,15 +831,11 @@ BEGIN
                    "LastReauthEpisodeConnectedAt"     = NULL,
                    "ReauthEpisodeID"                  = NULL,
                    "ReauthNotificationClaimExpiresAt" = NULL,
-                   "NextBackgroundSyncAt"             = CASE
-                       WHEN "a"."ProviderRetryAfterUntil" IS NOT NULL AND "a"."ProviderRetryAfterUntil" > _v_now THEN "a"."ProviderRetryAfterUntil"
-                       ELSE NULL
-                   END,
+                   "NextBackgroundSyncAt"             = _v_next_sync,
                    "__mj_UpdatedAt"                   = NOW()
-             WHERE "a"."ID" = p_AccountID
-               AND "a"."UserConnectedAccountID" = p_ConnectedAccountID
-               AND (p_ExpectedEpisodeID IS NULL OR "a"."ReauthEpisodeID" = p_ExpectedEpisodeID)
-               AND ("a"."HealthStatus" = 'Reauth Required' OR "a"."ReauthNotifiedAt" IS NOT NULL OR "a"."ReauthNotificationPending" = TRUE);
+             WHERE "ID" = p_AccountID
+               AND "UserConnectedAccountID" = p_ConnectedAccountID
+               AND (p_ExpectedEpisodeID IS NULL OR "ReauthEpisodeID" IS NULL OR "ReauthEpisodeID" = p_ExpectedEpisodeID);
             IF FOUND THEN
                 _v_reset := 1;
             END IF;
@@ -757,17 +847,21 @@ END;
 $mjfn$ LANGUAGE plpgsql;
 
 CREATE OR REPLACE FUNCTION "__mj"."spInboxUpdateAccountSyncConfig"(
-    IN p_AccountID                   UUID,
-    IN p_UpdateSyncPolicy            BOOLEAN DEFAULT FALSE,
-    IN p_SyncPolicyJSON              TEXT DEFAULT NULL,
-    IN p_ResetCursor                 BOOLEAN DEFAULT FALSE,
-    IN p_UpdateBgInterval            BOOLEAN DEFAULT FALSE,
-    IN p_BackgroundSyncIntervalMinutes INTEGER DEFAULT NULL,
-    IN p_UpdateIsActive              BOOLEAN DEFAULT FALSE,
-    IN p_IsActive                    BOOLEAN DEFAULT NULL,
-    IN p_UpdateNextBackgroundSyncAt  BOOLEAN DEFAULT FALSE,
-    IN p_NextBackgroundSyncAt        TIMESTAMPTZ DEFAULT NULL,
-    IN p_ExpectedConfigRevision      INTEGER DEFAULT NULL
+    IN p_AccountID                      UUID,
+    IN p_UpdateSyncPolicy               BOOLEAN DEFAULT FALSE,
+    IN p_SyncPolicyJSON                 TEXT DEFAULT NULL,
+    IN p_ResetCursor                    BOOLEAN DEFAULT FALSE,
+    IN p_UpdateBgInterval               BOOLEAN DEFAULT FALSE,
+    IN p_BackgroundSyncIntervalMinutes  INTEGER DEFAULT NULL,
+    IN p_UpdateIsActive                 BOOLEAN DEFAULT FALSE,
+    IN p_IsActive                       BOOLEAN DEFAULT NULL,
+    IN p_UpdateNextBackgroundSyncAt     BOOLEAN DEFAULT FALSE,
+    IN p_NextBackgroundSyncAt           TIMESTAMPTZ DEFAULT NULL,
+    IN p_ExpectedConfigRevision         INTEGER DEFAULT NULL,
+    IN p_RecalculateNextSyncFromInterval BOOLEAN DEFAULT FALSE,
+    IN p_DefaultIntervalMinutes         INTEGER DEFAULT 5,
+    IN p_MinIntervalMinutes             INTEGER DEFAULT 1,
+    IN p_AllowUserOverride              BOOLEAN DEFAULT TRUE
 )
 RETURNS TABLE(
     "Updated"              INTEGER,
@@ -785,10 +879,17 @@ DECLARE
     _v_live_rev        INTEGER;
     _v_live_cursor_rev INTEGER;
     _v_live_next       TIMESTAMPTZ;
+    _v_live_last_sync  TIMESTAMPTZ;
+    _v_live_bg_int     INTEGER;
     _v_now             TIMESTAMPTZ;
     _v_active_cooldown TIMESTAMPTZ;
     _v_should_write_nx BOOLEAN;
     _v_eff_next_sync   TIMESTAMPTZ := NULL;
+    _v_safe_min        INTEGER;
+    _v_safe_def        INTEGER;
+    _v_target_bg       INTEGER;
+    _v_eff_mins        INTEGER;
+    _v_anchor          TIMESTAMPTZ;
     _v_new_rev         INTEGER;
     _v_new_cursor_rev  INTEGER;
     _v_new_next        TIMESTAMPTZ;
@@ -799,9 +900,12 @@ BEGIN
     END IF;
 
     SET LOCAL lock_timeout = '5s';
+    PERFORM set_config('mj.inbox_op_write', '1', true);
 
-    SELECT TRUE, "HealthStatus", "ProviderRetryAfterUntil", "SyncConfigRevision", "CursorResetRevision", "NextBackgroundSyncAt"
-      INTO _v_found, _v_live_health, _v_live_cooldown, _v_live_rev, _v_live_cursor_rev, _v_live_next
+    SELECT TRUE, "HealthStatus", "ProviderRetryAfterUntil", "SyncConfigRevision", "CursorResetRevision",
+           "NextBackgroundSyncAt", "LastSyncedAt", "BackgroundSyncIntervalMinutes"
+      INTO _v_found, _v_live_health, _v_live_cooldown, _v_live_rev, _v_live_cursor_rev,
+           _v_live_next, _v_live_last_sync, _v_live_bg_int
       FROM "__mj"."InboxAccount"
      WHERE "ID" = p_AccountID
        FOR UPDATE;
@@ -823,12 +927,26 @@ BEGIN
     END;
     _v_should_write_nx := (
         _v_live_health <> 'Reauth Required'
-        AND (COALESCE(p_ResetCursor, FALSE) OR COALESCE(p_UpdateNextBackgroundSyncAt, FALSE))
+        AND (COALESCE(p_ResetCursor, FALSE) OR COALESCE(p_UpdateNextBackgroundSyncAt, FALSE) OR COALESCE(p_RecalculateNextSyncFromInterval, FALSE))
     );
 
     IF _v_should_write_nx THEN
         IF COALESCE(p_ResetCursor, FALSE) THEN
             _v_eff_next_sync := _v_active_cooldown;
+        ELSIF COALESCE(p_RecalculateNextSyncFromInterval, FALSE) THEN
+            _v_safe_min := GREATEST(1, COALESCE(p_MinIntervalMinutes, 1));
+            _v_safe_def := GREATEST(_v_safe_min, COALESCE(p_DefaultIntervalMinutes, _v_safe_min));
+            _v_target_bg := CASE WHEN COALESCE(p_UpdateBgInterval, FALSE) THEN p_BackgroundSyncIntervalMinutes ELSE _v_live_bg_int END;
+            _v_eff_mins := CASE
+                WHEN COALESCE(p_AllowUserOverride, TRUE) AND _v_target_bg IS NOT NULL AND _v_target_bg > 0 THEN
+                    LEAST(1440, GREATEST(_v_safe_min, _v_target_bg))
+                ELSE _v_safe_def
+            END;
+            _v_anchor := COALESCE(_v_live_last_sync, _v_now);
+            _v_eff_next_sync := _v_anchor + make_interval(mins => _v_eff_mins);
+            IF _v_active_cooldown IS NOT NULL AND _v_active_cooldown > _v_eff_next_sync THEN
+                _v_eff_next_sync := _v_active_cooldown;
+            END IF;
         ELSE
             _v_eff_next_sync := CASE
                 WHEN _v_active_cooldown IS NOT NULL AND (p_NextBackgroundSyncAt IS NULL OR _v_active_cooldown > p_NextBackgroundSyncAt) THEN _v_active_cooldown
@@ -858,6 +976,32 @@ BEGIN
 END;
 $mjfn$ LANGUAGE plpgsql;
 
+-- R4-H07: Database-enforced BEFORE UPDATE trigger preventing generic CRUD (spUpdateInboxAccount)
+-- from overwriting live HealthStatus and ensuring generic policy/activation updates increment SyncConfigRevision.
+CREATE OR REPLACE FUNCTION "__mj"."fn_InboxAccount_GuardOperationalUpdate"()
+RETURNS TRIGGER AS
+$mjtrg$
+BEGIN
+    IF COALESCE(current_setting('mj.inbox_op_write', true), '') <> '1' THEN
+        NEW."HealthStatus" := OLD."HealthStatus";
+        IF (
+            NEW."SyncPolicyJSON" IS DISTINCT FROM OLD."SyncPolicyJSON"
+            OR NEW."IsActive" IS DISTINCT FROM OLD."IsActive"
+            OR NEW."BackgroundSyncIntervalMinutes" IS DISTINCT FROM OLD."BackgroundSyncIntervalMinutes"
+        ) AND NEW."SyncConfigRevision" = OLD."SyncConfigRevision" THEN
+            NEW."SyncConfigRevision" := OLD."SyncConfigRevision" + 1;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$mjtrg$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS "TR_InboxAccount_GuardOperationalUpdate" ON "__mj"."InboxAccount";
+CREATE TRIGGER "TR_InboxAccount_GuardOperationalUpdate"
+BEFORE UPDATE ON "__mj"."InboxAccount"
+FOR EACH ROW
+EXECUTE FUNCTION "__mj"."fn_InboxAccount_GuardOperationalUpdate"();
+
 -- Grants for spInboxAcquireAccountSyncLease (cdp_UI only; PUBLIC/cdp_Developer/cdp_Integration revoked)
 DO $$
 DECLARE
@@ -878,10 +1022,13 @@ BEGIN
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
             EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');
         END IF;
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig);
-        END IF;
     END LOOP;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spInboxAcquireAccountSyncLease" TO "cdp_UI"';
+    END IF;
 END $$;
 
 -- Grants for spInboxRenewAccountSyncLease (cdp_UI only; PUBLIC/cdp_Developer/cdp_Integration revoked)
@@ -904,10 +1051,13 @@ BEGIN
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
             EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');
         END IF;
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig);
-        END IF;
     END LOOP;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spInboxRenewAccountSyncLease" TO "cdp_UI"';
+    END IF;
 END $$;
 
 -- Grants for spInboxReleaseAccountSyncLease (cdp_UI only; PUBLIC/cdp_Developer/cdp_Integration revoked)
@@ -930,114 +1080,13 @@ BEGIN
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
             EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');
         END IF;
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig);
-        END IF;
     END LOOP;
 END $$;
-
--- Grants for spInboxCommitAccountSyncBookkeeping (cdp_UI only; PUBLIC/cdp_Developer/cdp_Integration revoked)
 DO $$
-DECLARE
-    r RECORD;
 BEGIN
-    FOR r IN
-        SELECT p.oid::regprocedure AS sig
-        FROM pg_catalog.pg_proc p
-        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = '__mj'
-          AND p.proname = 'spInboxCommitAccountSyncBookkeeping'
-          AND p.prokind IN ('f', 'p')
-    LOOP
-        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
-        END IF;
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');
-        END IF;
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig);
-        END IF;
-    END LOOP;
-END $$;
-
--- Grants for spInboxMarkReauthNotificationDelivered (cdp_UI only; PUBLIC/cdp_Developer/cdp_Integration revoked)
-DO $$
-DECLARE
-    r RECORD;
-BEGIN
-    FOR r IN
-        SELECT p.oid::regprocedure AS sig
-        FROM pg_catalog.pg_proc p
-        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = '__mj'
-          AND p.proname = 'spInboxMarkReauthNotificationDelivered'
-          AND p.prokind IN ('f', 'p')
-    LOOP
-        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
-        END IF;
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');
-        END IF;
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig);
-        END IF;
-    END LOOP;
-END $$;
-
--- Grants for spInboxResetAccountAfterReconnect (cdp_UI only; PUBLIC/cdp_Developer/cdp_Integration revoked)
-DO $$
-DECLARE
-    r RECORD;
-BEGIN
-    FOR r IN
-        SELECT p.oid::regprocedure AS sig
-        FROM pg_catalog.pg_proc p
-        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = '__mj'
-          AND p.proname = 'spInboxResetAccountAfterReconnect'
-          AND p.prokind IN ('f', 'p')
-    LOOP
-        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
-        END IF;
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');
-        END IF;
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig);
-        END IF;
-    END LOOP;
-END $$;
-
--- Grants for spInboxUpdateAccountSyncConfig (cdp_UI only; PUBLIC/cdp_Developer/cdp_Integration revoked)
-DO $$
-DECLARE
-    r RECORD;
-BEGIN
-    FOR r IN
-        SELECT p.oid::regprocedure AS sig
-        FROM pg_catalog.pg_proc p
-        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = '__mj'
-          AND p.proname = 'spInboxUpdateAccountSyncConfig'
-          AND p.prokind IN ('f', 'p')
-    LOOP
-        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
-        END IF;
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');
-        END IF;
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig);
-        END IF;
-    END LOOP;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spInboxReleaseAccountSyncLease" TO "cdp_UI"';
+    END IF;
 END $$;
 
 -- Grants for spInboxAssertAccountSyncLeaseHeld (cdp_UI only; PUBLIC/cdp_Developer/cdp_Integration revoked)
@@ -1060,10 +1109,187 @@ BEGIN
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
             EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');
         END IF;
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig);
+    END LOOP;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spInboxAssertAccountSyncLeaseHeld" TO "cdp_UI"';
+    END IF;
+END $$;
+
+-- Grants for spInboxCommitAccountSyncBookkeeping (cdp_UI only; PUBLIC/cdp_Developer/cdp_Integration revoked)
+DO $$
+DECLARE
+    r RECORD;
+BEGIN
+    FOR r IN
+        SELECT p.oid::regprocedure AS sig
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = '__mj'
+          AND p.proname = 'spInboxCommitAccountSyncBookkeeping'
+          AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');
         END IF;
     END LOOP;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spInboxCommitAccountSyncBookkeeping" TO "cdp_UI"';
+    END IF;
+END $$;
+
+-- Grants for spInboxClaimReauthNotificationDelivery (cdp_UI only; PUBLIC/cdp_Developer/cdp_Integration revoked)
+DO $$
+DECLARE
+    r RECORD;
+BEGIN
+    FOR r IN
+        SELECT p.oid::regprocedure AS sig
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = '__mj'
+          AND p.proname = 'spInboxClaimReauthNotificationDelivery'
+          AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');
+        END IF;
+    END LOOP;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spInboxClaimReauthNotificationDelivery" TO "cdp_UI"';
+    END IF;
+END $$;
+
+-- Grants for spInboxAssertReauthClaimHeld (cdp_UI only; PUBLIC/cdp_Developer/cdp_Integration revoked)
+DO $$
+DECLARE
+    r RECORD;
+BEGIN
+    FOR r IN
+        SELECT p.oid::regprocedure AS sig
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = '__mj'
+          AND p.proname = 'spInboxAssertReauthClaimHeld'
+          AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');
+        END IF;
+    END LOOP;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spInboxAssertReauthClaimHeld" TO "cdp_UI"';
+    END IF;
+END $$;
+
+-- Grants for spInboxMarkReauthNotificationDelivered (cdp_UI only; PUBLIC/cdp_Developer/cdp_Integration revoked)
+DO $$
+DECLARE
+    r RECORD;
+BEGIN
+    FOR r IN
+        SELECT p.oid::regprocedure AS sig
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = '__mj'
+          AND p.proname = 'spInboxMarkReauthNotificationDelivered'
+          AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');
+        END IF;
+    END LOOP;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spInboxMarkReauthNotificationDelivered" TO "cdp_UI"';
+    END IF;
+END $$;
+
+-- Grants for spInboxResetAccountAfterReconnect (cdp_UI only; PUBLIC/cdp_Developer/cdp_Integration revoked)
+DO $$
+DECLARE
+    r RECORD;
+BEGIN
+    FOR r IN
+        SELECT p.oid::regprocedure AS sig
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = '__mj'
+          AND p.proname = 'spInboxResetAccountAfterReconnect'
+          AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');
+        END IF;
+    END LOOP;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spInboxResetAccountAfterReconnect" TO "cdp_UI"';
+    END IF;
+END $$;
+
+-- Grants for spInboxUpdateAccountSyncConfig (cdp_UI only; PUBLIC/cdp_Developer/cdp_Integration revoked)
+DO $$
+DECLARE
+    r RECORD;
+BEGIN
+    FOR r IN
+        SELECT p.oid::regprocedure AS sig
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = '__mj'
+          AND p.proname = 'spInboxUpdateAccountSyncConfig'
+          AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');
+        END IF;
+    END LOOP;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spInboxUpdateAccountSyncConfig" TO "cdp_UI"';
+    END IF;
 END $$;
 
 -- Grants for spInboxClaimReauthNotificationDelivery (cdp_UI only; PUBLIC/cdp_Developer/cdp_Integration revoked)
@@ -2139,6 +2365,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     schema_name   TEXT,
     fn_name       TEXT,
     fn_oid        OID,
+    depth         INT,
     identity_args TEXT,
     prokind       CHAR(1),
     owner_oid     OID,
@@ -2212,11 +2439,61 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Capture effective target ACL via coalesce(pp.proacl, acldefault('f', pp.proowner))
   -- so both explicit ACLs and proacl IS NULL get an exact target, and after recreate we
   -- revoke all non-owner grantees added by ALTER DEFAULT PRIVILEGES before replaying.
-  INSERT INTO _vw_regen_fn_deps (schema_name, fn_name, fn_oid, identity_args, prokind, owner_oid, owner_name, definition, grants_sql)
-  SELECT DISTINCT
+  INSERT INTO _vw_regen_fn_deps (schema_name, fn_name, fn_oid, depth, identity_args, prokind, owner_oid, owner_name, definition, grants_sql)
+  WITH RECURSIVE target_views(view_oid, reltype_oid) AS (
+      SELECT c.oid, c.reltype
+      FROM pg_class c
+      WHERE c.oid IN (SELECT view_oid FROM _vw_regen_dep_oids)
+         OR c.oid = (SELECT tc.oid FROM pg_class tc
+                     JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+                     WHERE tn.nspname = '__mj'
+                       AND tc.relname = 'vwInboxAccounts'
+                       AND tc.relkind IN ('v', 'm'))
+  ),
+  target_types(type_oid) AS (
+      SELECT reltype_oid FROM target_views WHERE reltype_oid IS NOT NULL AND reltype_oid <> 0
+      UNION
+      SELECT t.oid FROM pg_type t JOIN target_views tv ON t.typelem = tv.reltype_oid
+  ),
+  dep_procs(fn_oid, depth) AS (
+      SELECT DISTINCT pp.oid, 1
+      FROM pg_proc pp
+      WHERE pp.prokind IN ('f', 'p')
+        AND (
+            pp.prorettype IN (SELECT type_oid FROM target_types)
+            OR EXISTS (SELECT 1 FROM unnest(pp.proargtypes::oid[]) a WHERE a IN (SELECT type_oid FROM target_types))
+            OR (pp.proallargtypes IS NOT NULL AND EXISTS (SELECT 1 FROM unnest(pp.proallargtypes) a WHERE a IN (SELECT type_oid FROM target_types)))
+            OR EXISTS (
+                SELECT 1 FROM pg_depend d
+                WHERE d.classid = 'pg_proc'::regclass
+                  AND d.objid = pp.oid
+                  AND (
+                      (d.refclassid = 'pg_class'::regclass AND d.refobjid IN (SELECT view_oid FROM target_views))
+                      OR (d.refclassid = 'pg_type'::regclass AND d.refobjid IN (SELECT type_oid FROM target_types))
+                  )
+            )
+        )
+      UNION
+      SELECT DISTINCT d.objid, dp.depth + 1
+      FROM dep_procs dp
+      JOIN pg_depend d
+        ON d.classid = 'pg_proc'::regclass
+       AND d.refclassid = 'pg_proc'::regclass
+       AND d.refobjid = dp.fn_oid
+       AND d.objid <> dp.fn_oid
+      JOIN pg_proc pp2 ON pp2.oid = d.objid AND pp2.prokind IN ('f', 'p')
+      WHERE dp.depth < 16
+  ),
+  ranked_procs AS (
+      SELECT fn_oid, MAX(depth) AS depth
+      FROM dep_procs
+      GROUP BY fn_oid
+  )
+  SELECT
       pn.nspname,
       pp.proname,
       pp.oid,
+      rp.depth,
       pg_catalog.pg_get_function_identity_arguments(pp.oid),
       pp.prokind,
       pp.proowner,
@@ -2236,24 +2513,9 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> pp.proowner
           AND g.privilege_type IN ('EXECUTE')
       ), ARRAY[]::TEXT[])
-  FROM pg_proc pp
-  JOIN pg_namespace pn ON pn.oid = pp.pronamespace
-  WHERE pp.prokind IN ('f', 'p')
-    AND EXISTS (
-      SELECT 1
-      FROM pg_class c
-      WHERE (c.oid IN (SELECT view_oid FROM _vw_regen_dep_oids)
-             OR c.oid = (SELECT tc.oid FROM pg_class tc
-                         JOIN pg_namespace tn ON tn.oid = tc.relnamespace
-                         WHERE tn.nspname = '__mj'
-                           AND tc.relname = 'vwInboxAccounts'
-                           AND tc.relkind IN ('v', 'm')))
-        AND (pp.prorettype = c.reltype
-             OR EXISTS (SELECT 1 FROM pg_depend d
-                        WHERE d.classid = 'pg_proc'::regclass
-                          AND d.objid = pp.oid
-                          AND d.refobjid = c.oid))
-  );
+  FROM ranked_procs rp
+  JOIN pg_proc pp ON pp.oid = rp.fn_oid
+  JOIN pg_namespace pn ON pn.oid = pp.pronamespace;
 
   -- Pre-flight ownership check: refuse 42P16 CASCADE before dropping anything if the
   -- target view or any captured dependent view or routine is owned by a role whose
@@ -2441,7 +2703,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs without swallowing errors; exact ACL replay
   -- revokes all non-owner grantees added by default privileges (including PUBLIC)
   -- before replaying the captured target grants.
-  FOR rec IN SELECT schema_name, fn_name, identity_args, prokind, owner_oid, owner_name, definition, grants_sql FROM _vw_regen_fn_deps LOOP
+  FOR rec IN SELECT schema_name, fn_name, identity_args, prokind, owner_oid, owner_name, definition, grants_sql FROM _vw_regen_fn_deps ORDER BY depth, fn_name LOOP
     BEGIN
       EXECUTE rec.definition;
     EXCEPTION WHEN OTHERS THEN
@@ -2891,7 +3153,8 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateInboxAccount" TO "cdp_UI"';
         EXECUTE 'GRANT UPDATE ON TABLE "__mj"."InboxAccount" TO "cdp_UI"';
-        EXECUTE 'GRANT SELECT ("ID", "ChannelTypeID", "OwnerUserID", "UserConnectedAccountID", "CredentialID", "AccountScope", "DisplayLabel", "AddressOrHandle", "SyncCursorJSON", "SyncPolicyJSON", "HealthStatus", "LastSyncError", "LastSyncedAt", "IsActive", "AgentID", "SyncLeaseOwner", "SyncLeaseExpiresAt", "LastBackgroundSyncAt", "NextBackgroundSyncAt", "ConsecutiveSyncErrors", "ReauthNotifiedAt", "ReauthNotificationPending", "LastReauthEpisodeConnectedAt", "SyncConfigRevision", "ProviderRetryAfterUntil", "BackgroundSyncIntervalMinutes") ON TABLE "__mj"."InboxAccount" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID", "ChannelTypeID", "OwnerUserID", "UserConnectedAccountID", "CredentialID", "AccountScope", "DisplayLabel", "AddressOrHandle", "SyncCursorJSON", "SyncPolicyJSON", "HealthStatus", "LastSyncError", "LastSyncedAt", "IsActive", "AgentID", "SyncLeaseOwner", "SyncLeaseExpiresAt", "LastBackgroundSyncAt", "NextBackgroundSyncAt", "ConsecutiveSyncErrors", "ReauthNotifiedAt", "ReauthNotificationPending", "LastReauthEpisodeConnectedAt", "ReauthEpisodeID", "ReauthNotificationClaimExpiresAt", "SyncConfigRevision", "CursorResetRevision", "ProviderRetryAfterUntil", "BackgroundSyncIntervalMinutes") ON TABLE "__mj"."InboxAccount" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID", "Status", "ConnectedAt") ON TABLE "__mj"."UserConnectedAccount" TO "cdp_UI"';
     END IF;
 END $$;
 
@@ -2952,7 +3215,8 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateInboxAccount" TO "cdp_UI"';
         EXECUTE 'GRANT UPDATE ON TABLE "__mj"."InboxAccount" TO "cdp_UI"';
-        EXECUTE 'GRANT SELECT ("ID", "ChannelTypeID", "OwnerUserID", "UserConnectedAccountID", "CredentialID", "AccountScope", "DisplayLabel", "AddressOrHandle", "SyncCursorJSON", "SyncPolicyJSON", "HealthStatus", "LastSyncError", "LastSyncedAt", "IsActive", "AgentID", "SyncLeaseOwner", "SyncLeaseExpiresAt", "LastBackgroundSyncAt", "NextBackgroundSyncAt", "ConsecutiveSyncErrors", "ReauthNotifiedAt", "ReauthNotificationPending", "LastReauthEpisodeConnectedAt", "SyncConfigRevision", "ProviderRetryAfterUntil", "BackgroundSyncIntervalMinutes") ON TABLE "__mj"."InboxAccount" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID", "ChannelTypeID", "OwnerUserID", "UserConnectedAccountID", "CredentialID", "AccountScope", "DisplayLabel", "AddressOrHandle", "SyncCursorJSON", "SyncPolicyJSON", "HealthStatus", "LastSyncError", "LastSyncedAt", "IsActive", "AgentID", "SyncLeaseOwner", "SyncLeaseExpiresAt", "LastBackgroundSyncAt", "NextBackgroundSyncAt", "ConsecutiveSyncErrors", "ReauthNotifiedAt", "ReauthNotificationPending", "LastReauthEpisodeConnectedAt", "ReauthEpisodeID", "ReauthNotificationClaimExpiresAt", "SyncConfigRevision", "CursorResetRevision", "ProviderRetryAfterUntil", "BackgroundSyncIntervalMinutes") ON TABLE "__mj"."InboxAccount" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID", "Status", "ConnectedAt") ON TABLE "__mj"."UserConnectedAccount" TO "cdp_UI"';
     END IF;
 END $$;
 

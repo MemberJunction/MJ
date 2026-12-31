@@ -5,6 +5,7 @@ import {
     type IRunViewProvider,
     RunView,
     type UserInfo,
+    DatabaseProviderBase,
     WellKnownUserSource,
 } from '@memberjunction/core';
 import type { MJInboxAccountEntity } from '@memberjunction/core-entities';
@@ -195,5 +196,110 @@ describe('MJUserConnectedAccountEntityServer re-authentication reset on linked I
         expect(await entity.Save()).toBe(true);
         expect(entity.ConnectedAt).toBeInstanceOf(Date);
         expect(entity.ConnectedAt!.getTime()).toBeGreaterThanOrEqual(priorConnectedAt.getTime() + 2);
+    });
+
+    it('R4-H06 & R4-M09: enforces DB-serialized monotonic ConnectedAt against live row, passes captured ReauthEpisodeID to guarded reset, and sanitizes prerequisite lookup errors', async () => {
+        const systemUser = makeUser(SYSTEM_USER_ID, 'System', 'Owner');
+        const liveDbConnectedAt = new Date(Date.now() + 120_000);
+        const capturedEpisodeId = 'eeeeeeee-1111-4111-8111-111111111111';
+        const execSqlCalls: Array<{ sql: string; params: unknown[] | undefined }> = [];
+        let txDepth = 0;
+
+        const linkedAcct = {
+            ID: INBOX_ACCOUNT_1_ID,
+            HealthStatus: 'Reauth Required',
+            ReauthEpisodeID: capturedEpisodeId,
+            ReauthNotifiedAt: new Date('2026-12-30T01:00:00Z'),
+            ConsecutiveSyncErrors: 2,
+            LastSyncError: 'HTTP 401',
+            NextBackgroundSyncAt: null,
+            Save: vi.fn().mockResolvedValue(true),
+            LatestResult: { CompleteMessage: '' },
+        } as unknown as MJInboxAccountEntity;
+
+        const runViewSpy = vi.fn().mockResolvedValue({ Success: true, Results: [linkedAcct] });
+        const makeDbFake = (rv: ReturnType<typeof vi.fn>) => {
+            const p = Object.create(DatabaseProviderBase.prototype) as IMetadataProvider & IRunViewProvider;
+            Object.defineProperties(p, {
+                ProviderType: { value: 'Database', configurable: true },
+                PlatformKey: { value: 'postgresql', configurable: true },
+                MJCoreSchemaName: { value: '__mj', configurable: true },
+                SupportsEntityTransactions: { value: true, configurable: true },
+                BeginEntityTransaction: {
+                    value: vi.fn(async () => {
+                        txDepth++;
+                        return {
+                            IsNested: false,
+                            Commit: vi.fn(async () => { txDepth--; }),
+                            Rollback: vi.fn(async () => { txDepth--; }),
+                        };
+                    }),
+                    configurable: true,
+                },
+                ExecuteSQL: {
+                    value: vi.fn(async (sql: string, params?: unknown[]) => {
+                        execSqlCalls.push({ sql, params });
+                        if (sql.includes('FOR UPDATE')) {
+                            return [{ ConnectedAt: liveDbConnectedAt }];
+                        }
+                        if (sql.includes('spInboxResetAccountAfterReconnect')) {
+                            return [{ ResetApplied: true }];
+                        }
+                        return [];
+                    }),
+                    configurable: true,
+                },
+                Entities: { value: [], configurable: true },
+                RunView: { value: rv, configurable: true },
+            });
+            return p;
+        };
+        const fakeProvider = makeDbFake(runViewSpy);
+
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(systemUser);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewSpy } as unknown as RunView);
+        vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+
+        const staleOld = new Date('2026-01-01T00:00:00Z');
+        const entity = makeConnectedAccountInstance({
+            status: 'Connected',
+            previousStatus: 'Error',
+            connectedAtDirty: true,
+            connectedAt: new Date('2026-01-02T00:00:00Z'),
+            oldConnectedAt: staleOld,
+            lastRefreshedDirty: false,
+            contextUser: systemUser,
+            provider: fakeProvider,
+        });
+
+        expect(await entity.Save()).toBe(true);
+        expect(txDepth).toBe(0);
+        expect(entity.ConnectedAt!.getTime()).toBeGreaterThanOrEqual(liveDbConnectedAt.getTime() + 2);
+        const resetCall = execSqlCalls.find((c) => c.sql.includes('spInboxResetAccountAfterReconnect'));
+        expect(resetCall).toBeDefined();
+        expect(resetCall!.params).toContain(capturedEpisodeId);
+
+        const runViewErrSpy = vi.fn().mockResolvedValue({
+            Success: false,
+            ErrorMessage: 'Query failed: Bearer eyJhbGciOiJIUzI1NiJ9.supersecret.sig access_token=rawTok999',
+            Results: [],
+        });
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewErrSpy } as unknown as RunView);
+        const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const entity2 = makeConnectedAccountInstance({
+            status: 'Connected',
+            previousStatus: 'Error',
+            connectedAtDirty: true,
+            connectedAt: new Date(),
+            oldConnectedAt: staleOld,
+            lastRefreshedDirty: false,
+            contextUser: systemUser,
+            provider: makeDbFake(runViewErrSpy),
+        });
+        expect(await entity2.Save()).toBe(true);
+        const allErrText = consoleErrSpy.mock.calls.map((c) => c.map(String).join(' ')).join('\n');
+        expect(allErrText).not.toContain('eyJhbGciOiJIUzI1NiJ9');
+        expect(allErrText).not.toContain('rawTok999');
     });
 });

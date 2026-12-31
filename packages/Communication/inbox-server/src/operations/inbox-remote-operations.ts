@@ -230,15 +230,10 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
   }
 }
 
-/** Extended input for `Inbox.SyncAccount` distinguishing automatic browser fallback polling from manual clicks (R3-H09). */
-export interface InboxSyncAccountInputWithMode extends InboxSyncAccountInput {
-  Automatic?: boolean;
-}
-
 @RegisterClass(BaseRemotableOperation, 'Inbox.SyncAccount')
 export class InboxSyncAccountServerOperation extends InboxSyncAccountOperation {
   protected async InternalExecute(
-    input: InboxSyncAccountInputWithMode,
+    input: InboxSyncAccountInput,
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSyncAccountOutput> {

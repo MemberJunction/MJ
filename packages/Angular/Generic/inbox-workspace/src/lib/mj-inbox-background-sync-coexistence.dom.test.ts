@@ -71,8 +71,8 @@ describe('MJInboxConnectedWorkspaceComponent open-browser background sync coexis
       .spyOn(InboxRemoteDataAdapter.prototype, 'ListChannels')
       .mockResolvedValue({ ChannelTypes: [], Accounts: [updatedAccount] });
     const refreshInPlaceSpy = vi
-      .spyOn(comp as unknown as { refreshWorkspaceInPlace: () => Promise<void> }, 'refreshWorkspaceInPlace')
-      .mockResolvedValue(undefined);
+      .spyOn(comp as unknown as { refreshWorkspaceInPlace: () => Promise<boolean> }, 'refreshWorkspaceInPlace')
+      .mockResolvedValue(true);
 
     (comp as unknown as { onAutoSyncTick: () => void }).onAutoSyncTick();
     await vi.waitFor(() => {
@@ -95,8 +95,8 @@ describe('MJInboxConnectedWorkspaceComponent open-browser background sync coexis
       Accounts: [disabledAccount],
     });
     const refreshInPlaceSpy = vi
-      .spyOn(comp as unknown as { refreshWorkspaceInPlace: () => Promise<void> }, 'refreshWorkspaceInPlace')
-      .mockResolvedValue(undefined);
+      .spyOn(comp as unknown as { refreshWorkspaceInPlace: () => Promise<boolean> }, 'refreshWorkspaceInPlace')
+      .mockResolvedValue(true);
 
     (comp as unknown as { onAutoSyncTick: () => void }).onAutoSyncTick();
     await vi.waitFor(() => {
@@ -132,8 +132,8 @@ describe('MJInboxConnectedWorkspaceComponent open-browser background sync coexis
       () => new Promise((resolve) => { resolveChannels = resolve; }),
     );
     const refreshInPlaceSpy = vi
-      .spyOn(comp as unknown as { refreshWorkspaceInPlace: () => Promise<void> }, 'refreshWorkspaceInPlace')
-      .mockResolvedValue(undefined);
+      .spyOn(comp as unknown as { refreshWorkspaceInPlace: () => Promise<boolean> }, 'refreshWorkspaceInPlace')
+      .mockResolvedValue(true);
 
     const quietPromise = (comp as unknown as { refreshAccountsAndWorkspaceQuietly: (f: boolean) => Promise<void> }).refreshAccountsAndWorkspaceQuietly(true);
     // Permission revocation advances epoch before ListChannels resolves
@@ -154,8 +154,8 @@ describe('MJInboxConnectedWorkspaceComponent open-browser background sync coexis
       .spyOn(InboxRemoteDataAdapter.prototype, 'ListChannels')
       .mockResolvedValue({ ChannelTypes: [], Accounts: [account] });
     const refreshInPlaceSpy = vi
-      .spyOn(comp as unknown as { refreshWorkspaceInPlace: () => Promise<void> }, 'refreshWorkspaceInPlace')
-      .mockResolvedValue(undefined);
+      .spyOn(comp as unknown as { refreshWorkspaceInPlace: () => Promise<boolean> }, 'refreshWorkspaceInPlace')
+      .mockResolvedValue(true);
     const syncAllSpy = vi.spyOn(comp, 'SyncAllActiveAccounts').mockResolvedValue(undefined);
 
     (comp as unknown as { subscribeToSpaceGrantRevokedEvents: () => void }).subscribeToSpaceGrantRevokedEvents();
@@ -248,9 +248,9 @@ describe('MJInboxConnectedWorkspaceComponent open-browser background sync coexis
       Accounts: [healthyUncovered],
     });
     vi.spyOn(
-      comp as unknown as { refreshWorkspaceInPlace: () => Promise<void> },
+      comp as unknown as { refreshWorkspaceInPlace: () => Promise<boolean> },
       'refreshWorkspaceInPlace',
-    ).mockResolvedValue(undefined);
+    ).mockResolvedValue(true);
 
     await comp.SyncAllActiveAccounts({ Silent: true, AccountIDs: [healthyUncovered.ID] });
     expect(adapterSyncSpy).toHaveBeenCalledWith(healthyUncovered.ID, false, true);
@@ -274,7 +274,7 @@ describe('MJInboxConnectedWorkspaceComponent open-browser background sync coexis
       ChannelTypes: [],
       Accounts: [coveredAfter],
     });
-    vi.spyOn(comp as unknown as { refreshWorkspaceInPlace: () => Promise<void> }, 'refreshWorkspaceInPlace').mockResolvedValue(undefined);
+    vi.spyOn(comp as unknown as { refreshWorkspaceInPlace: () => Promise<boolean> }, 'refreshWorkspaceInPlace').mockResolvedValue(true);
 
     await comp.SyncAllActiveAccounts({ Silent: true });
     expect(comp.WorkspaceData.Accounts[0].BackgroundSyncJobEnabled).toBe(true);
@@ -302,8 +302,8 @@ describe('MJInboxConnectedWorkspaceComponent open-browser background sync coexis
       .spyOn(InboxRemoteDataAdapter.prototype, 'ListChannels')
       .mockResolvedValue({ ChannelTypes: [], Accounts: [account] });
     const refreshInPlaceSpy = vi
-      .spyOn(comp as unknown as { refreshWorkspaceInPlace: () => Promise<void> }, 'refreshWorkspaceInPlace')
-      .mockResolvedValue(undefined);
+      .spyOn(comp as unknown as { refreshWorkspaceInPlace: () => Promise<boolean> }, 'refreshWorkspaceInPlace')
+      .mockResolvedValue(true);
 
     (comp as unknown as { subscribeToSpaceGrantRevokedEvents: () => void }).subscribeToSpaceGrantRevokedEvents();
     MJGlobal.Instance.RaiseEvent({
@@ -353,11 +353,11 @@ describe('MJInboxConnectedWorkspaceComponent open-browser background sync coexis
       const refreshInPlaceSpy = vi
         .spyOn(
           comp as unknown as {
-            refreshWorkspaceInPlace: (quiet: boolean, forceRehydrateSelected?: boolean) => Promise<void>;
+            refreshWorkspaceInPlace: (quiet: boolean, forceRehydrateSelected?: boolean) => Promise<boolean>;
           },
           'refreshWorkspaceInPlace',
         )
-        .mockResolvedValue(undefined);
+        .mockResolvedValue(true);
 
       // 1. Fingerprint detects DisplayLabel and DriverClass changes
       const fpFn = (
@@ -387,6 +387,42 @@ describe('MJInboxConnectedWorkspaceComponent open-browser background sync coexis
       expect(listChannelsSpy).toHaveBeenCalledTimes(2);
       expect(comp.WorkspaceData.Accounts[0].DisplayLabel).toBe('Renamed Label');
       expect(refreshInPlaceSpy).toHaveBeenCalledWith(true, true);
+
+      comp.ngOnDestroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('R4-M08: retries forced quiet refresh when inner refreshWorkspaceInPlace returns false (thread-list failure) and resets retry counter only after full success', async () => {
+    vi.useFakeTimers();
+    try {
+      const account = makeAccount({ DisplayLabel: 'Alice Outlook', DriverClass: 'OutlookGraph' });
+      const { comp } = makeHarness([account]);
+
+      const listChannelsSpy = vi.spyOn(InboxRemoteDataAdapter.prototype, 'ListChannels').mockResolvedValue({
+        ChannelTypes: [],
+        Accounts: [makeAccount({ DisplayLabel: 'Alice Outlook', DriverClass: 'OutlookGraph' })],
+      });
+      const refreshInPlaceSpy = vi
+        .spyOn(
+          comp as unknown as {
+            refreshWorkspaceInPlace: (quiet: boolean, forceRehydrateSelected?: boolean) => Promise<boolean>;
+          },
+          'refreshWorkspaceInPlace',
+        )
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+
+      await (comp as unknown as { refreshAccountsAndWorkspaceQuietly: (f: boolean) => Promise<void> }).refreshAccountsAndWorkspaceQuietly(true);
+      expect(listChannelsSpy).toHaveBeenCalledTimes(1);
+      expect(refreshInPlaceSpy).toHaveBeenCalledTimes(1);
+      expect((comp as unknown as { quietRefreshRetryCount: number }).quietRefreshRetryCount).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(listChannelsSpy).toHaveBeenCalledTimes(2);
+      expect(refreshInPlaceSpy).toHaveBeenCalledTimes(2);
+      expect((comp as unknown as { quietRefreshRetryCount: number }).quietRefreshRetryCount).toBe(0);
 
       comp.ngOnDestroy();
     } finally {

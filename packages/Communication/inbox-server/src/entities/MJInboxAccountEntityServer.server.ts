@@ -2,7 +2,6 @@ import {
   BaseEntity,
   BaseEntityResult,
   CompositeKey,
-  RunView,
   ValidationErrorInfo,
   ValidationErrorType,
   type EntityDeleteOptions,
@@ -107,11 +106,10 @@ export class MJInboxAccountEntityServer extends MJInboxAccountEntity {
         if (healthField && (!healthField.Value || healthField.Value === '')) {
           this.HealthStatus = 'Healthy';
         }
-      } else if (this.ID && this.ContextCurrentUser) {
-        // R3-M02: Preserve live HealthStatus on generic non-operational updates (e.g. DisplayLabel edit
-        // from a stale snapshot) so a concurrent background sync health transition is never clobbered.
-        await this.preserveLiveHealthStatusOnStaleUpdate();
       }
+      // R4-H07: Live HealthStatus preservation and SyncConfigRevision bumping on generic updates
+      // are enforced atomically inside the database by TR_InboxAccount_GuardOperationalUpdate
+      // whenever session flag mj_inbox_op_write <> 1 (eliminating read-before-write races).
     }
     return super.Save(options);
   }
@@ -149,30 +147,5 @@ export class MJInboxAccountEntityServer extends MJInboxAccountEntity {
       }
     }
     return forbidden;
-  }
-
-  private async preserveLiveHealthStatusOnStaleUpdate(): Promise<void> {
-    if (!this.ID || !this.ContextCurrentUser || !this.RunViewProviderToUse) return;
-    try {
-      const safeId = this.ID.replace(/'/g, "''");
-      const rv = new RunView(this.RunViewProviderToUse);
-      const res = await rv.RunView<{ HealthStatus?: MJInboxAccountEntity['HealthStatus'] }>(
-        {
-          EntityName: 'MJ: Inbox Accounts',
-          ExtraFilter: `ID = '${safeId}'`,
-          Fields: ['HealthStatus'],
-          MaxRows: 1,
-          BypassCache: true,
-          ResultType: 'simple',
-        },
-        this.ContextCurrentUser,
-      );
-      const liveHealth = res.Success ? res.Results[0]?.HealthStatus : undefined;
-      if (liveHealth && liveHealth !== this.HealthStatus) {
-        this.HealthStatus = liveHealth;
-      }
-    } catch {
-      // Non-fatal: caller retains existing snapshot value if live probe is unavailable
-    }
   }
 }

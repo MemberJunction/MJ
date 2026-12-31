@@ -205,13 +205,12 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
 
             const coverageUnknown = inboxCoverage.Status === 'unknown';
             if (coverageUnknown) {
+                // R4-M04: Never suppress overlapping surfaces when Inbox coverage could not be verified;
+                // preserve Work Surface Poll fallback until affirmative per-user coverage is proven.
                 LogError(
-                    `[WorkSurfacePollScheduledJob] Inbox coverage lookup failed (${inboxCoverage.ErrorMessage ?? 'unknown error'}); conservatively deferring overlapping mail/Teams surfaces while continuing Calendar/Slack/GoogleChat.`
+                    `[WorkSurfacePollScheduledJob] Inbox coverage lookup failed (${inboxCoverage.ErrorMessage ?? 'unknown error'}); preserving Work Surface Poll fallback for all surfaces until coverage is verified.`
                 );
             }
-            const unknownConservativeSkipSet = coverageUnknown
-                ? new Set(Object.keys(WORK_SURFACE_TO_INBOX_DRIVER_MAP))
-                : undefined;
 
             const totals = {
                 UsersProcessed: 0,
@@ -240,11 +239,10 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
             }> = [];
             for (let idx = 0; idx < candidateUserIds.length; idx++) {
                 const userId = candidateUserIds[idx];
-                const coveredForUser = coverageUnknown
-                    ? unknownConservativeSkipSet
-                    : inboxCoverage.InboxBackgroundSyncActive
-                      ? inboxCoverage.CoveredSurfacesByUser.Get(userId)
-                      : undefined;
+                const coveredForUser =
+                    !coverageUnknown && inboxCoverage.InboxBackgroundSyncActive
+                        ? inboxCoverage.CoveredSurfacesByUser.Get(userId)
+                        : undefined;
                 const userOptedInCodes = discovery.EnabledSurfacesByUser?.Get(userId);
                 const candidateSurfacesForUser =
                     userOptedInCodes && userOptedInCodes.length > 0 ? userOptedInCodes : effectiveSurfaceCodes;
@@ -820,67 +818,93 @@ async function loadUserInboxCoveredSurfaceMap(
     coverage: Awaited<ReturnType<typeof ResolveActiveInboxBackgroundSyncCoverage>>
 ): Promise<{ Success: boolean; Map: UUIDMap<Set<string>>; ErrorMessage?: string }> {
     const coveredByUser = new UUIDMap<Set<string>>();
-    const userIn = eligibleUserIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',');
     const channelIn = [...channelIdToMapping.Keys()].map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    const USER_INVENTORY_CHUNK_SIZE = 200; // bounds SQL IN(...) list size for large org user batches (R4-M04)
 
-    const [acctRes, ucaTypesRes, ucaRes] = await Promise.all([
-        rv.RunView<{ ID: string; OwnerUserID: string | null; ChannelTypeID: string; UserConnectedAccountID?: string | null }>(
+    const ucaTypesRes = await rv
+        .RunView<{ ID: string; Name?: string | null; Code?: string | null }>(
             {
-                EntityName: 'MJ: Inbox Accounts',
-                ExtraFilter: `IsActive = 1 AND HealthStatus <> 'Reauth Required' AND ChannelTypeID IN (${channelIn}) AND OwnerUserID IN (${userIn})`,
-                Fields: ['ID', 'OwnerUserID', 'ChannelTypeID', 'UserConnectedAccountID'],
-                BypassCache: true,
+                EntityName: 'MJ: User Connected Account Types',
+                Fields: ['ID', 'Name', 'Code'],
                 ResultType: 'simple',
             },
             systemUser
-        ),
-        rv
-            .RunView<{ ID: string; Name?: string | null; Code?: string | null }>(
+        )
+        .catch(() => ({ Success: false, Results: [] as Array<{ ID: string; Name?: string | null; Code?: string | null }> }));
+
+    const allAccounts: Array<{ ID: string; OwnerUserID: string | null; ChannelTypeID: string; UserConnectedAccountID?: string | null }> = [];
+    const allUcas: Array<{ ID: string; UserID: string; TypeID: string }> = [];
+    let ucaQuerySuccess = true;
+
+    for (let i = 0; i < eligibleUserIDs.length; i += USER_INVENTORY_CHUNK_SIZE) {
+        const chunk = eligibleUserIDs.slice(i, i + USER_INVENTORY_CHUNK_SIZE);
+        const userIn = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        const [acctRes, ucaRes] = await Promise.all([
+            rv.RunView<{ ID: string; OwnerUserID: string | null; ChannelTypeID: string; UserConnectedAccountID?: string | null }>(
                 {
-                    EntityName: 'MJ: User Connected Account Types',
-                    Fields: ['ID', 'Name', 'Code'],
-                    ResultType: 'simple',
-                },
-                systemUser
-            )
-            .catch(() => ({ Success: false, Results: [] as Array<{ ID: string; Name?: string | null; Code?: string | null }> })),
-        rv
-            .RunView<{ ID: string; UserID: string; TypeID: string }>(
-                {
-                    EntityName: 'MJ: User Connected Accounts',
-                    ExtraFilter: `Status = 'Connected' AND UserID IN (${userIn})`,
-                    Fields: ['ID', 'UserID', 'TypeID'],
+                    EntityName: 'MJ: Inbox Accounts',
+                    ExtraFilter: `IsActive = 1 AND HealthStatus <> 'Reauth Required' AND ChannelTypeID IN (${channelIn}) AND OwnerUserID IN (${userIn})`,
+                    Fields: ['ID', 'OwnerUserID', 'ChannelTypeID', 'UserConnectedAccountID'],
                     BypassCache: true,
                     ResultType: 'simple',
                 },
                 systemUser
-            )
-            .catch(() => ({ Success: false, Results: [] as Array<{ ID: string; UserID: string; TypeID: string }> })),
-    ]);
-
-    if (!acctRes.Success) {
-        return { Success: false, Map: coveredByUser, ErrorMessage: acctRes.ErrorMessage || 'Failed to load MJ: Inbox Accounts' };
+            ),
+            rv
+                .RunView<{ ID: string; UserID: string; TypeID: string }>(
+                    {
+                        EntityName: 'MJ: User Connected Accounts',
+                        ExtraFilter: `Status = 'Connected' AND UserID IN (${userIn})`,
+                        Fields: ['ID', 'UserID', 'TypeID'],
+                        BypassCache: true,
+                        ResultType: 'simple',
+                    },
+                    systemUser
+                )
+                .catch(() => ({ Success: false, Results: [] as Array<{ ID: string; UserID: string; TypeID: string }> })),
+        ]);
+        if (!acctRes.Success) {
+            return { Success: false, Map: coveredByUser, ErrorMessage: acctRes.ErrorMessage || 'Failed to load MJ: Inbox Accounts' };
+        }
+        allAccounts.push(...acctRes.Results);
+        if (!ucaRes.Success) {
+            ucaQuerySuccess = false;
+        } else {
+            allUcas.push(...ucaRes.Results);
+        }
     }
 
-    // Map TypeID -> provider family ('microsoft' | 'google')
-    const ucaTypeFamily = new UUIDMap<'microsoft' | 'google'>();
+    // Map TypeID -> provider family ('microsoft' | 'google' | 'other_known')
+    const ucaTypeFamily = new UUIDMap<'microsoft' | 'google' | 'other_known'>();
+    const recognizedFamilies = new Set<'microsoft' | 'google'>();
     if (ucaTypesRes.Success) {
         for (const t of ucaTypesRes.Results) {
             const label = `${t.Name ?? ''} ${t.Code ?? ''}`.toLowerCase();
-            if (label.includes('microsoft') || label.includes('office') || label.includes('outlook') || label.includes('azure')) {
+            if (label.includes('microsoft') || label.includes('office') || label.includes('outlook') || label.includes('azure') || label.includes('teams') || label.includes('entra')) {
                 ucaTypeFamily.Set(t.ID, 'microsoft');
+                recognizedFamilies.add('microsoft');
             } else if (label.includes('google') || label.includes('gmail')) {
                 ucaTypeFamily.Set(t.ID, 'google');
+                recognizedFamilies.add('google');
+            } else if (/slack|zoom|salesforce|hubspot|github|jira|linear|notion|asana|dropbox|box|calendly|stripe/.test(label)) {
+                ucaTypeFamily.Set(t.ID, 'other_known');
             }
         }
     }
 
-    // Active connected account IDs grouped by user -> family
+    // Active connected account IDs grouped by user -> family; track any user with an unrecognized UCA type
     const activeUcasByUserFamily = new UUIDMap<Map<'microsoft' | 'google', UUIDSet>>();
-    if (ucaRes.Success && ucaTypeFamily.Size > 0) {
-        for (const uca of ucaRes.Results) {
+    const usersWithUnrecognizedUcaType = new UUIDSet();
+    if (ucaQuerySuccess && ucaTypesRes.Success) {
+        for (const uca of allUcas) {
+            if (!uca.UserID || !uca.ID) continue;
             const fam = ucaTypeFamily.Get(uca.TypeID);
-            if (!fam || !uca.UserID || !uca.ID) continue;
+            if (!fam) {
+                // R4-M04: Unrecognized/unmapped UCA type -> refuse to suppress family surfaces for this user.
+                usersWithUnrecognizedUcaType.Add(uca.UserID);
+                continue;
+            }
+            if (fam === 'other_known') continue;
             let famMap = activeUcasByUserFamily.Get(uca.UserID);
             if (!famMap) {
                 famMap = new Map<'microsoft' | 'google', UUIDSet>();
@@ -897,7 +921,7 @@ async function loadUserInboxCoveredSurfaceMap(
 
     // Track covered Inbox accounts per (user, surface): both total count and covered UCA IDs
     const coveredInfoByUser = new UUIDMap<Map<string, { HasUnboundCovered: boolean; CoveredUcaIds: UUIDSet }>>();
-    for (const acct of acctRes.Results) {
+    for (const acct of allAccounts) {
         const uid = acct.OwnerUserID?.trim();
         const mapping = acct.ChannelTypeID ? channelIdToMapping.Get(acct.ChannelTypeID) : undefined;
         if (!uid || !mapping) continue;
@@ -921,31 +945,32 @@ async function loadUserInboxCoveredSurfaceMap(
         }
     }
 
-    // R3-H08: Require affirmative proof of connected-account inventory before suppressing any
-    // family-backed surface. If either type discovery or connection discovery failed, preserve
-    // Work Surface Poll fallback rather than suppressing unproven personal connections.
-    const ucaInventoryVerified = ucaTypesRes.Success && ucaRes.Success;
+    // R3-H08 / R4-M04: Require affirmative proof of a complete, recognized connected-account inventory
+    // (including non-empty recognized family membership and zero unrecognized UCA types for that user)
+    // before suppressing any family-backed surface!
+    const ucaInventoryVerified = ucaTypesRes.Success && ucaQuerySuccess;
 
     for (const [uid, surfaceMap] of coveredInfoByUser) {
         const userFamilies = activeUcasByUserFamily.Get(uid);
         for (const [surface, info] of surfaceMap.entries()) {
             const fam = SURFACE_TO_PROVIDER_FAMILY[surface];
             if (fam) {
-                if (!ucaInventoryVerified) {
+                if (!ucaInventoryVerified || !recognizedFamilies.has(fam) || usersWithUnrecognizedUcaType.Has(uid)) {
                     continue;
                 }
                 const requiredUcas = userFamilies ? userFamilies.get(fam) : undefined;
-                if (requiredUcas && requiredUcas.Size > 0) {
-                    let allCovered = true;
-                    for (const ucaId of requiredUcas) {
-                        if (!info.CoveredUcaIds.Has(ucaId)) {
-                            allCovered = false;
-                            break;
-                        }
+                if (!requiredUcas || requiredUcas.Size === 0) {
+                    continue;
+                }
+                let allCovered = true;
+                for (const ucaId of requiredUcas) {
+                    if (!info.CoveredUcaIds.Has(ucaId)) {
+                        allCovered = false;
+                        break;
                     }
-                    if (!allCovered) {
-                        continue;
-                    }
+                }
+                if (!allCovered) {
+                    continue;
                 }
             }
             let set = coveredByUser.Get(uid);

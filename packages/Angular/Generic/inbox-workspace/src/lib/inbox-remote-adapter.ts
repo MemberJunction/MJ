@@ -2219,13 +2219,12 @@ export class InboxRemoteDataAdapter {
     forceFullSync = false,
     automatic = false,
   ): Promise<InboxSyncAccountResult> {
-    const payload: { AccountID: string; ForceFullSync: boolean; Automatic?: boolean } = {
-      AccountID: accountID,
-      ForceFullSync: forceFullSync,
-      ...(automatic ? { Automatic: true } : {}),
-    };
     const res = await new InboxSyncAccountOperation().Execute(
-      payload,
+      {
+        AccountID: accountID,
+        ForceFullSync: forceFullSync,
+        ...(automatic ? { Automatic: true } : {}),
+      },
       { provider: this.provider },
     );
     if (!res.Success || !res.Output) {

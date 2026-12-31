@@ -958,6 +958,10 @@ export class GetInboxBriefingSummaryAction extends BaseAction {
       if (currentPage.ErrorCode === 'AGENT_NOT_BOUND' && currentPage.BindingDenial) {
         return failAgentNotBound(params, currentPage.BindingDenial);
       }
+      // R4-M07: Accumulate incomplete-partition failure state BEFORE breaking on an empty final page!
+      if (currentPage.HasIncompletePartitions) {
+        hasIncompletePartitions = true;
+      }
       const nextRawCount =
         typeof currentPage.UnderlyingPageCount === 'number'
           ? currentPage.UnderlyingPageCount

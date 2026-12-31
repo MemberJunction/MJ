@@ -79,11 +79,17 @@ export class InboxAccountSyncLeaseLostError extends Error {
   }
 }
 
-/** Outcome returned by {@link ClaimReauthNotificationDelivery} (`spInboxClaimReauthNotificationDelivery`, R3-H05). */
+/** Outcome returned by {@link ClaimReauthNotificationDelivery} (`spInboxClaimReauthNotificationDelivery`, R3-H05 / R4-H05). */
 export interface ClaimReauthNotificationDeliveryResult {
   Claimed: boolean;
   ReauthEpisodeID: string | null;
   ClaimExpiresAt: Date | null;
+  OwnerUserID?: string | null;
+  DisplayLabel?: string | null;
+  AddressOrHandle?: string | null;
+  ChannelTypeID?: string | null;
+  UserConnectedAccountID?: string | null;
+  LastSyncError?: string | null;
 }
 
 export interface CommitAccountSyncBookkeepingParams {
@@ -120,6 +126,8 @@ export interface CommitAccountSyncBookkeepingResult {
   ShouldSendReauthNotification: boolean;
   ResultingNextBackgroundSyncAt: Date | null;
   ReauthEpisodeID: string | null;
+  /** Expiration timestamp of the exclusive notification claim acquired on episode entry (`R4-H05`). */
+  ClaimExpiresAt?: Date | null;
   ErrorMessage?: string;
 }
 
@@ -136,6 +144,11 @@ export interface UpdateAccountSyncConfigParams {
   UpdateNextBackgroundSyncAt?: boolean;
   NextBackgroundSyncAt?: Date | null;
   ExpectedConfigRevision?: number | null;
+  /** When `true`, computes `NextBackgroundSyncAt` atomically from the live locked `LastSyncedAt` (`R4-M11`). */
+  RecalculateNextSyncFromInterval?: boolean;
+  DefaultIntervalMinutes?: number;
+  MinIntervalMinutes?: number;
+  AllowUserOverride?: boolean;
 }
 
 /** Outcome returned by {@link UpdateInboxAccountSyncConfig}. */
@@ -207,6 +220,15 @@ export function ClearInMemoryReauthNotificationClaim(provider: IMetadataProvider
   inMemoryReauthClaimsByProvider.get(provider)?.delete(NormalizeUUID(accountId));
 }
 
+/** Forces an in-memory reauth notification claim to expire immediately (unit-test helper for R4-H05 race tests). */
+export function ForceExpireInMemoryReauthClaimForTest(provider: IMetadataProvider, accountId: string): void {
+  if (provider instanceof DatabaseProviderBase) return;
+  const existing = inMemoryReauthClaimsByProvider.get(provider)?.get(NormalizeUUID(accountId));
+  if (existing && !existing.Delivered) {
+    existing.ExpiresAtMs = 0;
+  }
+}
+
 const EXPLICIT_TEST_IN_MEMORY_LEASE_PROVIDERS = new WeakSet<IMetadataProvider>();
 
 /**
@@ -266,6 +288,7 @@ type GuardedInboxSyncProcName =
   | 'spInboxAssertAccountSyncLeaseHeld'
   | 'spInboxCommitAccountSyncBookkeeping'
   | 'spInboxClaimReauthNotificationDelivery'
+  | 'spInboxAssertReauthClaimHeld'
   | 'spInboxMarkReauthNotificationDelivered'
   | 'spInboxResetAccountAfterReconnect'
   | 'spInboxUpdateAccountSyncConfig';
@@ -543,6 +566,7 @@ export async function CommitAccountSyncBookkeeping(
     ShouldSendReauthNotification?: number | string;
     ResultingNextBackgroundSyncAt?: Date | string | null;
     ReauthEpisodeID?: string | null;
+    ClaimExpiresAt?: Date | string | null;
   }>(
     sql,
     [
@@ -597,6 +621,7 @@ export async function CommitAccountSyncBookkeeping(
     ShouldSendReauthNotification: Number(first?.ShouldSendReauthNotification ?? 0) === 1,
     ResultingNextBackgroundSyncAt: parseOptionalDate(first?.ResultingNextBackgroundSyncAt),
     ReauthEpisodeID: ep,
+    ClaimExpiresAt: parseOptionalDate(first?.ClaimExpiresAt),
   };
 }
 
@@ -610,9 +635,10 @@ export async function ClaimReauthNotificationDelivery(
   accountId: string,
   claimDurationSeconds: number = 120,
   nowMs: number = Date.now(),
-  fallbackEpisodeId?: string | null,
+  expectedEpisodeId?: string | null,
 ): Promise<ClaimReauthNotificationDeliveryResult> {
   const safeSec = Math.max(30, Math.min(900, Math.floor(claimDurationSeconds || 120)));
+  const normalizedExpectedEp = expectedEpisodeId?.trim() || null;
   if (!(provider instanceof DatabaseProviderBase)) {
     const map = getProviderReauthClaimMap(provider);
     const key = NormalizeUUID(accountId);
@@ -620,7 +646,10 @@ export async function ClaimReauthNotificationDelivery(
     if (existing && (existing.Delivered || existing.ExpiresAtMs > nowMs)) {
       return { Claimed: false, ReauthEpisodeID: null, ClaimExpiresAt: null };
     }
-    const episodeId = existing?.EpisodeID ?? fallbackEpisodeId ?? randomUUID();
+    if (existing && normalizedExpectedEp && existing.EpisodeID.toLowerCase() !== normalizedExpectedEp.toLowerCase()) {
+      return { Claimed: false, ReauthEpisodeID: null, ClaimExpiresAt: null };
+    }
+    const episodeId = existing?.EpisodeID ?? normalizedExpectedEp ?? randomUUID();
     const expMs = nowMs + safeSec * 1000;
     map.set(key, { EpisodeID: episodeId, ExpiresAtMs: expMs, Delivered: false });
     return { Claimed: true, ReauthEpisodeID: episodeId, ClaimExpiresAt: new Date(expMs) };
@@ -628,14 +657,21 @@ export async function ClaimReauthNotificationDelivery(
   const sql = buildProcCall(provider, 'spInboxClaimReauthNotificationDelivery', [
     'AccountID',
     'ClaimDurationSeconds',
+    'ExpectedEpisodeID',
   ]);
   const rows = await provider.ExecuteSQL<{
     Claimed?: number | string;
     ReauthEpisodeID?: string | null;
     ClaimExpiresAt?: Date | string | null;
+    OwnerUserID?: string | null;
+    DisplayLabel?: string | null;
+    AddressOrHandle?: string | null;
+    ChannelTypeID?: string | null;
+    UserConnectedAccountID?: string | null;
+    LastSyncError?: string | null;
   }>(
     sql,
-    [accountId, safeSec],
+    [accountId, safeSec, normalizedExpectedEp],
     { isMutation: true, description: 'Inbox spInboxClaimReauthNotificationDelivery' },
     contextUser,
   );
@@ -648,7 +684,50 @@ export async function ClaimReauthNotificationDelivery(
     Claimed: claimed,
     ReauthEpisodeID: claimed ? ep : null,
     ClaimExpiresAt: claimed ? parseOptionalDate(first?.ClaimExpiresAt) : null,
+    OwnerUserID: claimed ? (first?.OwnerUserID ?? null) : null,
+    DisplayLabel: claimed ? (first?.DisplayLabel ?? null) : null,
+    AddressOrHandle: claimed ? (first?.AddressOrHandle ?? null) : null,
+    ChannelTypeID: claimed ? (first?.ChannelTypeID ?? null) : null,
+    UserConnectedAccountID: claimed ? (first?.UserConnectedAccountID ?? null) : null,
+    LastSyncError: claimed ? (first?.LastSyncError ?? null) : null,
   };
+}
+
+/**
+ * Verifies inside the caller's active `RunInEntityTransaction` that this worker's exact reauth
+ * notification claim (`expectedEpisodeId` + `expectedClaimExpiresAt`) is still live, unnotified,
+ * and not superseded by reconnection (`spInboxAssertReauthClaimHeld`, R4-H05).
+ */
+export async function AssertReauthNotificationClaimHeldInTransaction(
+  provider: IMetadataProvider,
+  contextUser: UserInfo,
+  accountId: string,
+  expectedEpisodeId: string,
+  expectedClaimExpiresAt: Date,
+  nowMs: number = Date.now(),
+): Promise<boolean> {
+  if (!accountId || !expectedEpisodeId || !(expectedClaimExpiresAt instanceof Date) || !Number.isFinite(expectedClaimExpiresAt.getTime())) {
+    return false;
+  }
+  if (!(provider instanceof DatabaseProviderBase)) {
+    const map = inMemoryReauthClaimsByProvider.get(provider);
+    const existing = map?.get(NormalizeUUID(accountId));
+    if (!existing || existing.Delivered) return false;
+    if (existing.EpisodeID.toLowerCase() !== expectedEpisodeId.toLowerCase()) return false;
+    return existing.ExpiresAtMs === expectedClaimExpiresAt.getTime() && existing.ExpiresAtMs > nowMs;
+  }
+  const sql = buildProcCall(provider, 'spInboxAssertReauthClaimHeld', [
+    'AccountID',
+    'ExpectedEpisodeID',
+    'ExpectedClaimExpiresAt',
+  ]);
+  const rows = await provider.ExecuteSQL<{ Held?: number | string }>(
+    sql,
+    [accountId, expectedEpisodeId, toDbTimestampParam(expectedClaimExpiresAt)],
+    { isMutation: true, description: 'Inbox spInboxAssertReauthClaimHeld' },
+    contextUser,
+  );
+  return Array.isArray(rows) && Number(rows[0]?.Held ?? 0) === 1;
 }
 
 /**
@@ -748,6 +827,10 @@ export async function UpdateInboxAccountSyncConfig(
     'UpdateNextBackgroundSyncAt',
     'NextBackgroundSyncAt',
     'ExpectedConfigRevision',
+    'RecalculateNextSyncFromInterval',
+    'DefaultIntervalMinutes',
+    'MinIntervalMinutes',
+    'AllowUserOverride',
   ]);
   const rows = await provider.ExecuteSQL<{
     Updated?: number | string;
@@ -771,6 +854,10 @@ export async function UpdateInboxAccountSyncConfig(
       params.ExpectedConfigRevision !== undefined && params.ExpectedConfigRevision !== null
         ? Math.max(0, Math.floor(params.ExpectedConfigRevision))
         : null,
+      toDbBit(provider, params.RecalculateNextSyncFromInterval),
+      Math.max(1, Math.floor(params.DefaultIntervalMinutes ?? 5)),
+      Math.max(1, Math.floor(params.MinIntervalMinutes ?? 1)),
+      toDbBit(provider, params.AllowUserOverride ?? true),
     ],
     { isMutation: true, description: 'Inbox spInboxUpdateAccountSyncConfig' },
     contextUser,

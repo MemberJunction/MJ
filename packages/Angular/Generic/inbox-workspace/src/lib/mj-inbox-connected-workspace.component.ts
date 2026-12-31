@@ -1193,11 +1193,18 @@ export class MJInboxConnectedWorkspaceComponent
         };
         this.cdr.markForCheck();
       }
-      this.quietRefreshRetryCount = 0;
       if (accountsChanged || forceWorkspaceRefresh) {
-        // R3-M13: Forward selected-thread rehydration intent on forced invalidation refreshes
-        await this.refreshWorkspaceInPlace(true, forceWorkspaceRefresh && Boolean(this.activeSelectedThreadID));
+        // R3-M13 / R4-M08: Forward selected-thread rehydration intent and verify workspace refresh succeeded
+        // BEFORE clearing the retry counter so transient thread-list errors trigger bounded retry!
+        const refreshed = await this.refreshWorkspaceInPlace(
+          true,
+          forceWorkspaceRefresh && Boolean(this.activeSelectedThreadID),
+        );
+        if (!refreshed) {
+          throw new Error('Inbox workspace in-place thread refresh failed.');
+        }
       }
+      this.quietRefreshRetryCount = 0;
     } catch {
       // R3-M13: Retain failed forced-refresh intent for bounded retry so invalidation never leaves scrubbed/stale state
       if (
@@ -1382,9 +1389,9 @@ export class MJInboxConnectedWorkspaceComponent
   private async refreshWorkspaceInPlace(
     replaceCurrentPage = false,
     forceRehydrateSelected = false,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const provider = this.resolveProvider();
-    if (!provider || this.isDestroyed) return;
+    if (!provider || this.isDestroyed) return true;
     const seq = ++this.viewQuerySeq;
     const revEpoch = this.hydrationRevocationEpoch;
     const readSeqAtStart = this.readStateMutationSeq;
@@ -1417,7 +1424,7 @@ export class MJInboxConnectedWorkspaceComponent
             true,
             this.activeHasAttachmentsOnly,
           );
-      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
+      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return true;
 
       this.loadedRowCount = page.Threads.length;
       if (page.ViewCounts) {
@@ -1443,7 +1450,7 @@ export class MJInboxConnectedWorkspaceComponent
             forceRehydrateSelected,
           )
         : { Kind: 'none' as const };
-      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
+      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return true;
 
       if (hydratedSelection.Kind === 'missing') {
         const scrubbedMissing = mergedThreads.map((t) =>
@@ -1452,7 +1459,7 @@ export class MJInboxConnectedWorkspaceComponent
         this.commitThreadsIfChanged(scrubbedMissing, page.TotalCount);
         this.recoverFromMissingDeepLinkThread(selectedId!);
         this.settlePendingInitializationIfNeeded(seq, revEpoch);
-        return;
+        return true;
       }
 
       const freshMerged =
@@ -1472,6 +1479,7 @@ export class MJInboxConnectedWorkspaceComponent
       }
       // R8-M1: Settle pending initialization and clear any stuck loading state once authorized rows commit!
       this.settlePendingInitializationIfNeeded(seq, revEpoch);
+      return true;
     } catch (err) {
       // R8-M1: Never leave IsLoading stranded true if a replacement refresh after invalidation fails!
       if (!this.isDestroyed && seq === this.viewQuerySeq && this.hydrationRevocationEpoch === revEpoch && this.WorkspaceData.IsLoading) {
@@ -1480,6 +1488,7 @@ export class MJInboxConnectedWorkspaceComponent
         this.WorkspaceData = { ...this.WorkspaceData, IsLoading: false, LoadError: message };
         this.cdr.markForCheck();
       }
+      return false;
     }
   }
 

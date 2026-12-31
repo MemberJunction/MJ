@@ -531,6 +531,8 @@ export interface InboxReauthReconcileOutcome {
     AccountsResetAfterReconnect: number;
     PendingNotificationsDelivered: number;
     Errors: string[];
+    /** `true` when Pass A or Pass B reached its bounded page cap and persisted a continuation cursor (`R4-M02`). */
+    Truncated?: boolean;
 }
 
 /**
@@ -604,6 +606,7 @@ interface BackgroundSyncBatchTotals {
     SyncedThreads: number;
     SyncedMessages: number;
     ReauthNotificationsSent: number;
+    ReauthReconciliationTruncated: boolean;
     Failures: string[];
 }
 
@@ -618,12 +621,45 @@ interface IndependentProviderCapable {
 
 interface DiscoveryContinuationCursor {
     Phase: 'unscheduled' | 'overdue';
-    LastID: string;
+    LastID: string | null;
     LastNextIso?: string;
+    /** Exact raw timestamp string from the DB when available (prevents sub-ms Date truncation loops, R4-M03). */
+    LastNextRaw?: string;
 }
 
-/** Per-job in-memory continuation cursor when >10,000 ineligible rows precede eligible rows (R2-H09). */
-const discoveryContinuationByJobId = new Map<string, DiscoveryContinuationCursor>();
+/** Scoped continuation cursors keyed by DB/provider identity + schedule ID + configuration fingerprint (R2-H09 / R4-M03). */
+const discoveryContinuationByScopeKey = new Map<string, DiscoveryContinuationCursor>();
+const discoveryContinuationByProvider = new WeakMap<IMetadataProvider, Map<string, DiscoveryContinuationCursor>>();
+
+function resolveDriverContinuationScope(
+    provider: IMetadataProvider,
+    scheduleId: string,
+    settings: NormalizedBackgroundSyncSettings
+): { Store: Map<string, DiscoveryContinuationCursor>; Key: string } {
+    const configKey = JSON.stringify({
+        drivers: settings.ChannelDriverClasses ? [...settings.ChannelDriverClasses].sort() : null,
+        accounts: settings.AccountIDs ? [...settings.AccountIDs].sort() : null,
+    });
+    const suffix = `${scheduleId}|${configKey}`;
+    const cfg = (provider as { PlatformKey?: string; MJCoreSchemaName?: string; ConfigData?: { Host?: string; Database?: string; Port?: number } });
+    const platform = typeof cfg.PlatformKey === 'string' ? cfg.PlatformKey.trim().toLowerCase() : '';
+    const host = typeof cfg.ConfigData?.Host === 'string' ? cfg.ConfigData.Host.trim().toLowerCase() : '';
+    const db = typeof cfg.ConfigData?.Database === 'string' ? cfg.ConfigData.Database.trim() : '';
+    const schema = typeof cfg.MJCoreSchemaName === 'string' ? cfg.MJCoreSchemaName.trim() : '__mj';
+    const port = typeof cfg.ConfigData?.Port === 'number' && Number.isFinite(cfg.ConfigData.Port) ? String(cfg.ConfigData.Port) : '';
+    if (platform && host && db) {
+        return {
+            Store: discoveryContinuationByScopeKey,
+            Key: `${platform}:${host}:${port}:${db}:${schema}|${suffix}`,
+        };
+    }
+    let provMap = discoveryContinuationByProvider.get(provider);
+    if (!provMap) {
+        provMap = new Map<string, DiscoveryContinuationCursor>();
+        discoveryContinuationByProvider.set(provider, provMap);
+    }
+    return { Store: provMap, Key: suffix };
+}
 
 /**
  * Scheduled job driver that sweeps active Unified Inbox accounts (most overdue first) and
@@ -686,6 +722,9 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
                 });
                 totals.ReauthAccountsReset += reconcileOutcome.AccountsResetAfterReconnect;
                 totals.ReauthNotificationsSent += reconcileOutcome.PendingNotificationsDelivered;
+                if (reconcileOutcome.Truncated) {
+                    totals.ReauthReconciliationTruncated = true;
+                }
                 for (const errMsg of reconcileOutcome.Errors) {
                     totals.Failures.push(`ReauthReconcile: ${SanitizeInboxBackgroundSyncError(errMsg)}`);
                 }
@@ -800,9 +839,10 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
         totals: BackgroundSyncBatchTotals
     ): Promise<Array<{ Account: DueInboxAccountCandidate; Owner: UserInfo }>> {
         const rv = RunView.FromMetadataProvider(provider);
+        const contScope = resolveDriverContinuationScope(provider, jobKey, settings);
         const activeChannels = await loadActiveInboxChannelMap(rv, systemUser, settings.ChannelDriverClasses);
         if (activeChannels.Size === 0) {
-            discoveryContinuationByJobId.delete(jobKey);
+            contScope.Store.delete(contScope.Key);
             return [];
         }
 
@@ -832,7 +872,7 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
 
         const seen = new UUIDSet();
         const eligible: Array<{ Account: DueInboxAccountCandidate; Owner: UserInfo }> = [];
-        const savedCursor = discoveryContinuationByJobId.get(jobKey);
+        const savedCursor = contScope.Store.get(contScope.Key);
         let pagesScanned = 0;
 
         // Phase 1: Unscheduled due accounts (NextBackgroundSyncAt IS NULL)
@@ -872,7 +912,7 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
                 );
                 if (res.Results.length < pageSize) break;
                 if (pagesScanned >= MAX_DISCOVERY_SCAN_PAGES_PER_SWEEP && eligible.length < settings.BatchSize) {
-                    discoveryContinuationByJobId.set(jobKey, { Phase: 'unscheduled', LastID: lastUnscheduledId });
+                    contScope.Store.set(contScope.Key, { Phase: 'unscheduled', LastID: lastUnscheduledId });
                     return eligible;
                 }
             }
@@ -880,21 +920,24 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
             // final page), Phase 2 will execute 0 queries this sweep — persist the phase transition to
             // 'overdue' so the next sweep starts directly in Phase 2 instead of re-scanning Phase 1 forever!
             if (pagesScanned >= MAX_DISCOVERY_SCAN_PAGES_PER_SWEEP && eligible.length < settings.BatchSize) {
-                discoveryContinuationByJobId.set(jobKey, { Phase: 'overdue', LastID: null });
+                contScope.Store.set(contScope.Key, { Phase: 'overdue', LastID: null });
                 return eligible;
             }
         }
 
         // Phase 2: Overdue scheduled accounts (NextBackgroundSyncAt <= now, oldest first)
-        let lastOverdueNextIso: string | null =
-            savedCursor?.Phase === 'overdue' ? (savedCursor.LastNextIso ?? null) : null;
+        let lastOverdueNextToken: string | null =
+            savedCursor?.Phase === 'overdue' ? (savedCursor.LastNextRaw ?? savedCursor.LastNextIso ?? null) : null;
         let lastOverdueId: string | null = savedCursor?.Phase === 'overdue' ? savedCursor.LastID : null;
+        let prevOverdueTailKey: string | null = null;
         while (pagesScanned < MAX_DISCOVERY_SCAN_PAGES_PER_SWEEP && eligible.length < settings.BatchSize) {
             pagesScanned++;
             const keyset =
-                lastOverdueNextIso && lastOverdueId
-                    ? ` AND (NextBackgroundSyncAt > '${EscapeSQLString(lastOverdueNextIso)}' OR (NextBackgroundSyncAt = '${EscapeSQLString(lastOverdueNextIso)}' AND ID > '${EscapeSQLString(lastOverdueId)}'))`
-                    : '';
+                lastOverdueNextToken && lastOverdueId
+                    ? ` AND (NextBackgroundSyncAt > '${EscapeSQLString(lastOverdueNextToken)}' OR (NextBackgroundSyncAt = '${EscapeSQLString(lastOverdueNextToken)}' AND ID > '${EscapeSQLString(lastOverdueId)}'))`
+                    : lastOverdueNextToken
+                      ? ` AND NextBackgroundSyncAt >= '${EscapeSQLString(lastOverdueNextToken)}'`
+                      : '';
             const res = await rv.RunView<RawDueAccountRow>(
                 {
                     EntityName: 'MJ: Inbox Accounts',
@@ -914,8 +957,11 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
             }
             if (res.Results.length === 0) break;
             const tail = res.Results[res.Results.length - 1];
-            lastOverdueId = tail.ID;
-            lastOverdueNextIso = normalizeIsoTimestamp(tail.NextBackgroundSyncAt);
+            const rawTailTs =
+                typeof tail.NextBackgroundSyncAt === 'string' && tail.NextBackgroundSyncAt.trim().length > 0
+                    ? tail.NextBackgroundSyncAt.trim()
+                    : normalizeIsoTimestamp(tail.NextBackgroundSyncAt);
+            const curTailKey = `${rawTailTs ?? ''}|${tail.ID}`;
             const mapped = mapRawDueAccounts(res.Results, activeChannels, seen);
             totals.AccountsDiscovered += mapped.length;
             await this.filterPageForEligiblePrincipals(
@@ -926,19 +972,35 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
                 provider,
                 totals
             );
+            // R4-M03: Explicit non-progress guard — if sub-ms DB timestamp rounding ever causes an
+            // identical tail key or zero newly-seen rows on a full page, advance strictly by +1ms!
+            if (curTailKey === prevOverdueTailKey || mapped.length === 0) {
+                const parsedMs = rawTailTs ? Date.parse(rawTailTs) : Number.NaN;
+                if (Number.isFinite(parsedMs)) {
+                    lastOverdueNextToken = new Date(parsedMs + 1).toISOString();
+                    lastOverdueId = null;
+                    prevOverdueTailKey = null;
+                    continue;
+                }
+                break;
+            }
+            prevOverdueTailKey = curTailKey;
+            lastOverdueId = tail.ID;
+            lastOverdueNextToken = rawTailTs;
             if (res.Results.length < pageSize) break;
             if (pagesScanned >= MAX_DISCOVERY_SCAN_PAGES_PER_SWEEP && eligible.length < settings.BatchSize) {
-                discoveryContinuationByJobId.set(jobKey, {
+                contScope.Store.set(contScope.Key, {
                     Phase: 'overdue',
                     LastID: lastOverdueId,
-                    LastNextIso: lastOverdueNextIso ?? undefined,
+                    LastNextIso: normalizeIsoTimestamp(tail.NextBackgroundSyncAt) ?? undefined,
+                    LastNextRaw: lastOverdueNextToken ?? undefined,
                 });
                 return eligible;
             }
         }
 
         // Completed a full scan cleanly — reset continuation cursor to head for next sweep
-        discoveryContinuationByJobId.delete(jobKey);
+        contScope.Store.delete(contScope.Key);
         return eligible;
     }
 
@@ -1129,6 +1191,7 @@ function createEmptyTotals(): BackgroundSyncBatchTotals {
         SyncedThreads: 0,
         SyncedMessages: 0,
         ReauthNotificationsSent: 0,
+        ReauthReconciliationTruncated: false,
         Failures: [],
     };
 }

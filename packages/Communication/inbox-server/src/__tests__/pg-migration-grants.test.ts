@@ -132,6 +132,7 @@ const GUARDED_SYNC_LEASE_PROCS = [
   'spInboxAssertAccountSyncLeaseHeld',
   'spInboxCommitAccountSyncBookkeeping',
   'spInboxClaimReauthNotificationDelivery',
+  'spInboxAssertReauthClaimHeld',
   'spInboxMarkReauthNotificationDelivered',
   'spInboxResetAccountAfterReconnect',
   'spInboxUpdateAccountSyncConfig',
@@ -814,10 +815,28 @@ describe('PostgreSQL & SQL Server Inbox migration role grants & guarded outbox s
     expect(ss310005).toBeDefined();
     expect(pg310005).toBeDefined();
 
-    // R3-H01: PG _vw_regen_deps replay SELECT includes indexes_sql and dependent function failure raises EXCEPTION
+    // R3-H01 / R4-H10: PG _vw_regen_deps replay preserves matview indexes, captures composite-type/row-arg/transitive routines recursively, and raises on restore failure
     expect(pg310005!.sql).toMatch(/SELECT[\s\S]{0,300}indexes_sql[\s\S]{0,200}FROM _vw_regen_deps/i);
     expect(pg310005!.sql).not.toMatch(/RAISE NOTICE 'Could not recreate dependent function/i);
     expect(pg310005!.sql).toMatch(/RAISE EXCEPTION 'Failed to restore dependent function/i);
+    expect(pg310005!.sql).toMatch(/WITH RECURSIVE\s+target_views\s*\(view_oid,\s*reltype_oid\)/i);
+    expect(pg310005!.sql).toMatch(/target_types\s*\(type_oid\)/i);
+    expect(pg310005!.sql).toMatch(/dep_procs\s*\(fn_oid,\s*depth\)/i);
+    expect(pg310005!.sql).toMatch(/proargtypes|proallargtypes/i);
+    expect(pg310005!.sql).toMatch(/d\.refclassid\s*=\s*'pg_proc'::regclass/i);
+    // R4-H05: Guarded spInboxAssertReauthClaimHeld exists in both SQL Server & PostgreSQL
+    expect(ss310005!.sql).toContain('spInboxAssertReauthClaimHeld');
+    expect(pg310005!.sql).toContain('spInboxAssertReauthClaimHeld');
+
+    // R4-H07: Both SQL Server and PG ship TR_InboxAccount_GuardOperationalUpdate preserving live HealthStatus and bumping SyncConfigRevision on generic updates
+    expect(ss310005!.sql).toContain('TR_InboxAccount_GuardOperationalUpdate');
+    expect(pg310005!.sql).toContain('TR_InboxAccount_GuardOperationalUpdate');
+
+    // R4-M10: PG unconditional cdp_UI column SELECT grant covers ReauthEpisodeID, ReauthNotificationClaimExpiresAt, CursorResetRevision, and UserConnectedAccount columns
+    expect(pg310005!.sql).toContain('"ReauthEpisodeID"');
+    expect(pg310005!.sql).toContain('"ReauthNotificationClaimExpiresAt"');
+    expect(pg310005!.sql).toContain('"CursorResetRevision"');
+    expect(pg310005!.sql).toMatch(/GRANT SELECT \("ID", "Status", "ConnectedAt"\) ON TABLE "__mj"\."UserConnectedAccount" TO "cdp_UI"/);
 
     // R3-L06: PG migration synchronizes EntityIndex & EntityIndexField for both new InboxAccount indexes
     expect(pg310005!.sql).toContain('IDX_InboxAccount_BackgroundSyncDue');

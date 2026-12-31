@@ -814,4 +814,81 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
         expect(res.Success).toBe(true);
         expect(heartbeatCalled).toBeGreaterThanOrEqual(1);
     });
+
+    it('R4-M02 & R4-M03: scopes continuation cursors by config/provider, guards sub-ms overdue non-progress, and surfaces ReauthReconciliationTruncated telemetry', async () => {
+        const scheduleId = 'sched-r4-m03-scope-test';
+        const chOutlook = 'cccc0000-0000-4000-8000-000000000001';
+        const chGmail = 'cccc0000-0000-4000-8000-000000000002';
+        const seenFilters: string[] = [];
+        const tiedTs = '2026-12-30T10:00:00.123456Z';
+        const provider = {
+            ProviderType: 'Database',
+            PlatformKey: 'postgresql',
+            MJCoreSchemaName: '__mj',
+            ConfigData: { Host: 'db-r4-m03.local', Database: 'MJ_R4M03_A', Port: 5432 },
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Inbox Channel Types') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: chOutlook, DriverClass: 'OutlookGraph', IsActive: true },
+                            { ID: chGmail, DriverClass: 'GmailOAuth', IsActive: true },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Inbox Accounts') {
+                    const f = params.ExtraFilter ?? '';
+                    seenFilters.push(f);
+                    if (f.includes('NextBackgroundSyncAt IS NULL')) {
+                        return { Success: true, Results: [] };
+                    }
+                    const nowFuture = new Date(Date.now() + 300_000).toISOString();
+                    const rows = Array.from({ length: 250 }, (_, idx) => ({
+                        ID: `aaaa0000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+                        ChannelTypeID: f.includes(chGmail) ? chGmail : chOutlook,
+                        AccountScope: 'Personal',
+                        OwnerUserID: '11111111-1111-4111-8111-111111111111',
+                        UserConnectedAccountID: null,
+                        CredentialID: null,
+                        AgentID: null,
+                        SyncPolicyJSON: null,
+                        DisplayLabel: `Locked ${idx}`,
+                        NextBackgroundSyncAt: tiedTs,
+                        SyncLeaseOwner: 'other-worker',
+                        SyncLeaseExpiresAt: nowFuture,
+                    }));
+                    return { Success: true, Results: rows };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        const driver = new InboxBackgroundSyncScheduledJobDriver({
+            ReconcileReauthAccounts: async () => ({
+                AccountsResetAfterReconnect: 0,
+                PendingNotificationsDelivered: 5000,
+                Errors: [],
+                Truncated: true,
+            }),
+            ResolveAccountOwner: async () => null,
+            ExecuteAccountSync: async () => ({ Success: true, SyncedThreads: 0, SyncedMessages: 0 }),
+        });
+
+        const ctx1 = makeContext({ BatchSize: 5, MaxConcurrency: 1, ChannelDriverClasses: ['OutlookGraph'] });
+        ctx1.Schedule = { ...ctx1.Schedule, ID: scheduleId } as MJScheduledJobEntity;
+        ctx1.Provider = provider;
+        const res1 = await driver.Execute(ctx1);
+        expect(res1.Success).toBe(true);
+        expect(res1.Details?.ReauthReconciliationTruncated).toBe(true);
+
+        const filterCountBeforeRun2 = seenFilters.length;
+        const ctx2 = makeContext({ BatchSize: 5, MaxConcurrency: 1, ChannelDriverClasses: ['GmailOAuth'] });
+        ctx2.Schedule = { ...ctx2.Schedule, ID: scheduleId } as MJScheduledJobEntity;
+        ctx2.Provider = provider;
+        const res2 = await driver.Execute(ctx2);
+        expect(res2.Success).toBe(true);
+        const run2Phase2Filters = seenFilters.slice(filterCountBeforeRun2).filter((f) => !f.includes('NextBackgroundSyncAt IS NULL'));
+        expect(run2Phase2Filters.length).toBeGreaterThanOrEqual(1);
+        expect(run2Phase2Filters[0]).not.toContain('aaaa0000-0000-4000-8000-000000000250');
+    });
 });

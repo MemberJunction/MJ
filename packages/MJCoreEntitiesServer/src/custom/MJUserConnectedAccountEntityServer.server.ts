@@ -353,6 +353,37 @@ export async function PurgeBindingsForConnectedAccount(
  * 3. Unconditionally deletes the child `MJ: User Connected Account Tokens` row whenever `Status`
  *    transitions to `'Disconnected'` or when the account is deleted.
  */
+const connectedAccountSaveLocks = new WeakMap<IMetadataProvider, Map<string, Promise<unknown>>>();
+
+async function withProviderConnectedAccountLock<T>(
+    provider: IMetadataProvider,
+    accountId: string,
+    work: () => Promise<T>
+): Promise<T> {
+    let byId = connectedAccountSaveLocks.get(provider);
+    if (!byId) {
+        byId = new Map<string, Promise<unknown>>();
+        connectedAccountSaveLocks.set(provider, byId);
+    }
+    const key = accountId.trim().toLowerCase();
+    const prior = byId.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    const nextTail = prior.catch(() => undefined).then(() => gate);
+    byId.set(key, nextTail);
+    await prior.catch(() => undefined);
+    try {
+        return await work();
+    } finally {
+        release();
+        if (byId.get(key) === nextTail) {
+            byId.delete(key);
+        }
+    }
+}
+
 @RegisterClass(BaseEntity, USER_CONNECTED_ACCOUNT_ENTITY_NAME)
 export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEntity {
     public override async Load(
@@ -475,16 +506,15 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
             const connectedAtFieldOnIdChange =
                 typeof this.GetFieldByName === 'function' ? this.GetFieldByName('ConnectedAt') : undefined;
             const shouldResetReauthOnIdChange = this.Status === 'Connected';
-            // R3-H07: Always advance ConnectedAt strictly monotonically on identity change / reconnect
-            // so stale workers and ReconcileReauthAccounts detect a strictly newer generation.
-            if (shouldResetReauthOnIdChange) {
-                this.ensureMonotonicConnectedAt(connectedAtFieldOnIdChange);
-            }
             try {
-                await RunInEntityTransaction(
+                const runIdChangeTx = () => RunInEntityTransaction(
                     provider as Parameters<typeof RunInEntityTransaction>[0],
                     async () => {
                         await PurgeBindingsForConnectedAccount(provider, this.ID);
+                        // R4-H06: Compute monotonic ConnectedAt under row-level DB serialization inside the active transaction.
+                        if (shouldResetReauthOnIdChange) {
+                            await this.ensureMonotonicConnectedAtInTransaction(provider, connectedAtFieldOnIdChange);
+                        }
                         const saved = await super.Save(options);
                         if (!saved) {
                             throw new Error(
@@ -494,6 +524,11 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
                         }
                     }
                 );
+                if (this.ID) {
+                    await withProviderConnectedAccountLock(provider, this.ID, runIdChangeTx);
+                } else {
+                    await runIdChangeTx();
+                }
                 if (shouldResetReauthOnIdChange && this.ID) {
                     await this.resetLinkedInboxAccountsAfterReauth(provider);
                 }
@@ -514,18 +549,30 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
             this.Status === 'Connected' &&
             (transitionedToConnected || Boolean(connectedAtField?.Dirty));
 
-        // R2-H06/H07 / R3-H07: Always ensure ConnectedAt strictly increases monotonically on EVERY
-        // reconnection save (whether Status transitioned or ConnectedAt was updated directly) so
-        // stale workers and ReconcileReauthAccounts never collide on identical millisecond timestamps.
-        if (shouldResetInboxReauth) {
-            this.ensureMonotonicConnectedAt(connectedAtField);
-        }
-
         if (transitioningToPurgeState && !this.DisconnectedAt) {
             this.DisconnectedAt = new Date();
         }
 
-        const saved = await super.Save(options);
+        // R4-H06: On every live-DB reconnect save, serialize ConnectedAt advancement under a DB row lock
+        // inside RunInEntityTransaction so two concurrent saves from independently stale snapshots always
+        // commit strictly monotonically increasing ConnectedAt generations!
+        let saved: boolean;
+        if (shouldResetInboxReauth && this.ID && provider instanceof DatabaseProviderBase) {
+            saved = await withProviderConnectedAccountLock(provider, this.ID, () =>
+                RunInEntityTransaction(
+                    provider as Parameters<typeof RunInEntityTransaction>[0],
+                    async () => {
+                        await this.ensureMonotonicConnectedAtInTransaction(provider, connectedAtField);
+                        return super.Save(options);
+                    }
+                )
+            );
+        } else {
+            if (shouldResetInboxReauth) {
+                this.ensureMonotonicConnectedAt(connectedAtField, Number.NaN);
+            }
+            saved = await super.Save(options);
+        }
         if (saved && shouldResetInboxReauth && this.ID) {
             await this.resetLinkedInboxAccountsAfterReauth(provider);
         }
@@ -533,12 +580,41 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
     }
 
     /**
-     * Automatically clears `ReauthNotifiedAt`, resets `ConsecutiveSyncErrors`, and restores
-     * `HealthStatus = 'Healthy'` on any linked `MJ: Inbox Accounts` rows when the user's
-     * connected OAuth account is re-authenticated (`Status = 'Connected'`).
+     * Reads and row-locks the live `UserConnectedAccount.ConnectedAt` inside the caller's active
+     * transaction (`UPDLOCK, ROWLOCK` / `FOR UPDATE`) before advancing `this.ConnectedAt` strictly
+     * past BOTH the live committed generation and the entity's snapshot `OldValue` (`R4-H06`).
      */
-    private ensureMonotonicConnectedAt(
+    private async ensureMonotonicConnectedAtInTransaction(
+        provider: IMetadataProvider,
         connectedAtField: { OldValue?: unknown; Value?: unknown; Dirty?: boolean } | undefined
+    ): Promise<void> {
+        let liveDbMs = Number.NaN;
+        if (this.ID && provider instanceof DatabaseProviderBase) {
+            const systemUser = await resolveStrictSystemUser(provider, `locking ConnectedAt generation for ${this.ID}`);
+            const schema = provider.ConfigData?.MJCoreSchemaName?.trim() || '__mj';
+            const isPg = provider.PlatformKey === 'postgresql';
+            const sql = isPg
+                ? `SELECT "ConnectedAt" FROM "${schema.replace(/"/g, '""')}"."UserConnectedAccount" WHERE "ID" = $1 FOR UPDATE`
+                : `SELECT [ConnectedAt] FROM [${schema.replace(/\]/g, ']]')}].[UserConnectedAccount] WITH (UPDLOCK, ROWLOCK) WHERE [ID] = @p0`;
+            const rows = await provider.ExecuteSQL<{ ConnectedAt?: Date | string | null }>(
+                sql,
+                [this.ID],
+                { isMutation: true, description: 'Lock UserConnectedAccount ConnectedAt generation' },
+                systemUser
+            );
+            const raw = Array.isArray(rows) ? rows[0]?.ConnectedAt : undefined;
+            if (raw instanceof Date) {
+                liveDbMs = raw.getTime();
+            } else if (raw) {
+                liveDbMs = Date.parse(String(raw));
+            }
+        }
+        this.ensureMonotonicConnectedAt(connectedAtField, liveDbMs);
+    }
+
+    private ensureMonotonicConnectedAt(
+        connectedAtField: { OldValue?: unknown; Value?: unknown; Dirty?: boolean } | undefined,
+        liveDbMs: number
     ): void {
         const parseMs = (raw: unknown): number =>
             raw instanceof Date ? raw.getTime() : raw ? Date.parse(String(raw)) : Number.NaN;
@@ -546,8 +622,12 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
         const curMs = parseMs(this.ConnectedAt);
         const nowMs = Date.now();
         const candidateMs = Number.isFinite(curMs) && connectedAtField?.Dirty ? curMs : nowMs;
-        // Guarantee at least +2ms forward progress over prior ConnectedAt so 1ms DB truncation-safe checks always see a strictly newer generation.
-        const minNextMs = Number.isFinite(prevMs) ? prevMs + 2 : nowMs;
+        // Guarantee at least +2ms forward progress over both live DB and snapshot prior ConnectedAt
+        // so 1ms DB truncation-safe checks always observe a strictly newer generation.
+        const baselinePrevMs = Number.isFinite(liveDbMs)
+            ? (Number.isFinite(prevMs) ? Math.max(liveDbMs, prevMs) : liveDbMs)
+            : prevMs;
+        const minNextMs = Number.isFinite(baselinePrevMs) ? baselinePrevMs + 2 : nowMs;
         const nextMs = Math.max(candidateMs, minNextMs);
         if (!Number.isFinite(curMs) || nextMs > curMs) {
             this.ConnectedAt = new Date(nextMs);
@@ -568,8 +648,9 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
                 systemUser
             );
             if (!res.Success) {
+                const safeErr = redactSensitiveRevocationError(res.ErrorMessage ?? 'unknown error');
                 LogError(
-                    `MJUserConnectedAccountEntityServer could not query linked Inbox accounts for connected account ${this.ID} (${res.ErrorMessage ?? 'unknown error'}); background ReconcileReauthAccounts will reconcile via ConnectedAt generation.`
+                    `MJUserConnectedAccountEntityServer could not query linked Inbox accounts for connected account ${this.ID} (${safeErr}); background ReconcileReauthAccounts will reconcile via ConnectedAt generation.`
                 );
                 return;
             }
@@ -589,7 +670,7 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
                             : `EXEC [${schema.replace(/\]/g, '\]\]')}].[spInboxResetAccountAfterReconnect] @AccountID = @p0, @ConnectedAccountID = @p1, @ExpectedEpisodeID = @p2`;
                         const rows = await provider.ExecuteSQL<{ Reset?: number | string }>(
                             sql,
-                            [inboxAccount.ID, this.ID, null],
+                            [inboxAccount.ID, this.ID, inboxAccount.ReauthEpisodeID ?? null],
                             { isMutation: true, description: 'Inbox spInboxResetAccountAfterReconnect' },
                             systemUser
                         );

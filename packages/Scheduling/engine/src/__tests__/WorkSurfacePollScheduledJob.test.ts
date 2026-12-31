@@ -401,7 +401,8 @@ describe('WorkSurfacePollScheduledJob (ScheduledJobWorkSurfacePoll)', () => {
         });
         const unknownRes = await unknownJob.Execute(makeContext({ MaxUsersPerRun: 5 }));
         expect(unknownRes.Success).toBe(true);
-        expect(unknownPolledSurfaces).toEqual([['Slack', 'MicrosoftCalendar', 'GoogleChat']]);
+        // R4-M04: Unknown Inbox coverage preserves fallback polling for ALL surfaces instead of silently skipping mail/Teams!
+        expect(unknownPolledSurfaces).toEqual([['MicrosoftMail', 'Gmail', 'TeamsChat', 'Slack', 'MicrosoftCalendar', 'GoogleChat']]);
         expect(unknownRes.Details?.InboxCoverageStatus).toBe('unknown');
     });
 
@@ -412,7 +413,7 @@ describe('WorkSurfacePollScheduledJob (ScheduledJobWorkSurfacePoll)', () => {
                 OrgEnabledSurfaceCodes: ['MicrosoftCalendar'],
                 EligibleUserIDs: ['u1', 'u2', 'u3', 'u4', 'u5', 'u6', 'u7', 'u8'],
             }),
-            DiscoverInboxCoveredSurfaces: async () => ({
+            DiscoverInboxCoverage: async () => ({
                 Status: 'inactive',
                 InboxBackgroundSyncActive: false,
                 CoveredSurfacesByUser: new UUIDMap<Set<string>>(),
@@ -569,6 +570,89 @@ describe('WorkSurfacePollScheduledJob (ScheduledJobWorkSurfacePoll)', () => {
         const res = await driver.Execute(makeContext({ MaxUsersPerRun: 1 }));
         expect(res.Success).toBe(true);
         expect(polledOrder).toEqual([starvedUser]);
+    });
+
+    it('R4-M04: refuses suppression when user has an unrecognized UCA type or empty family inventory, and chunks >200 users in inventory queries', async () => {
+        const aliceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+        const jobId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
+        const chOutlookId = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1';
+        const msTypeId = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1';
+        const mysteryTypeId = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd9';
+        const ucaMsId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1';
+        const ucaMysteryId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee9';
+        const sysUser = { ID: '11111111-1111-4111-8111-111111111111', Name: 'System', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+
+        const acctQuerySizes: number[] = [];
+        const provider = {
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Scheduled Job Types') {
+                    return { Success: true, Results: [{ ID: 'jt-1' }] };
+                }
+                if (params.EntityName === 'MJ: Scheduled Jobs') {
+                    return { Success: true, Results: [{ ID: jobId, Configuration: null }] };
+                }
+                if (params.EntityName === 'MJ: Inbox Channel Types') {
+                    return { Success: true, Results: [{ ID: chOutlookId, DriverClass: 'OutlookGraph', IsActive: true }] };
+                }
+                if (params.EntityName === 'MJ: Inbox Accounts') {
+                    const matches = (params.ExtraFilter ?? '').match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) ?? [];
+                    acctQuerySizes.push(matches.length);
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'ffffffff-ffff-4fff-8fff-fffffffffff1',
+                                OwnerUserID: aliceId,
+                                ChannelTypeID: chOutlookId,
+                                UserConnectedAccountID: ucaMsId,
+                                HealthStatus: 'Healthy',
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: User Connected Account Types') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: msTypeId, Name: 'Microsoft 365', Code: 'MS365' },
+                            { ID: mysteryTypeId, Name: 'Custom Enterprise Mail', Code: 'CUSTOM_MAIL' },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: User Connected Accounts') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: ucaMsId, UserID: aliceId, TypeID: msTypeId, Status: 'Connected' },
+                            { ID: ucaMysteryId, UserID: aliceId, TypeID: mysteryTypeId, Status: 'Connected' },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        // 1. Alice has an unrecognized UCA type -> MUST NOT suppress MicrosoftMail!
+        const resUnrec = await DiscoverInboxCoveredWorkSurfaces({
+            Provider: provider,
+            ContextUser: sysUser,
+            EligibleUserIDs: [aliceId],
+        });
+        expect(resUnrec.CoveredSurfacesByUser.Get(aliceId)?.has('MicrosoftMail') ?? false).toBe(false);
+
+        // 2. 250 eligible users -> inventory queries MUST be chunked into <= 200 user IDs per IN clause!
+        acctQuerySizes.length = 0;
+        const users250 = Array.from(
+            { length: 250 },
+            (_, idx) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(idx + 1).padStart(12, '0')}`,
+        );
+        await DiscoverInboxCoveredWorkSurfaces({
+            Provider: provider,
+            ContextUser: sysUser,
+            EligibleUserIDs: users250,
+        });
+        expect(acctQuerySizes.length).toBe(2);
+        expect(Math.max(...acctQuerySizes)).toBeLessThanOrEqual(201);
     });
 });
 

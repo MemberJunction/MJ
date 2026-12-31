@@ -1,14 +1,17 @@
 import {
   DatabaseProviderBase,
   LogError,
+  RunInEntityTransaction,
   RunView,
   WellKnownUserSource,
+  type IEntityDataProvider,
   type IMetadataProvider,
   type UserInfo,
 } from '@memberjunction/core';
-import type {
-  MJInboxAccountEntity,
-  MJUserNotificationEntity,
+import {
+  UserInfoEngine,
+  type MJInboxAccountEntity,
+  type MJUserNotificationEntity,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString } from '@memberjunction/global';
 import { NotificationEngine } from '@memberjunction/notifications';
@@ -23,6 +26,10 @@ import {
   ExtractRetryAfterSecondsFromError,
   InboxChannelError,
 } from '../registries/base-channel-provider.js';
+import {
+  AssertReauthNotificationClaimHeldInTransaction,
+  MarkReauthNotificationDelivered,
+} from './inbox-account-sync-lease.js';
 
 /** `MJ: Application Settings.Name` for the org default background sync interval (minutes). */
 export const INBOX_BG_SYNC_DEFAULT_INTERVAL_SETTING = 'Inbox.BackgroundSyncDefaultIntervalMinutes';
@@ -117,6 +124,14 @@ export interface SendInboxReauthNotificationParams {
   ErrorMessage?: string | null;
   /** Immutable episode UUID used as notification idempotency key across crashes/reconcilers (R3-H05). */
   ReauthEpisodeID?: string | null;
+  /** Exact claim expiration timestamp acquired by this worker for transactional claim fencing (`R4-H05`). */
+  ClaimExpiresAt?: Date | null;
+  /** Authoritative connected account ID bound to the episode (`R4-H05`). */
+  ExpectedConnectedAccountID?: string | null;
+  /** When `true`, atomically asserts claim, inserts durable notification, and marks episode delivered inside one DB transaction (`R4-H05`). */
+  MarkDeliveredAtomically?: boolean;
+  /** Optional unit/integration test hook invoked immediately prior to the atomic claim-fenced delivery commit (`R4-H05`). */
+  OnBeforeDeliveryCommitForTest?: () => Promise<void>;
 }
 
 type CachedOrgSettings = Pick<
@@ -146,7 +161,9 @@ function resolveDatabasePolicyCacheKey(provider: IMetadataProvider): string | nu
     return null;
   }
   const port = typeof cfg?.Port === 'number' && Number.isFinite(cfg.Port) ? String(cfg.Port) : '';
-  return `${platform}:${host}:${port}:${db}:${schema}`.toLowerCase();
+  // R4-M05: Lowercase only case-insensitive identity components (platform & host); preserve exact
+  // case for database and schema identifiers so PostgreSQL case-distinct names never alias.
+  return `${platform.toLowerCase()}:${host.toLowerCase()}:${port}:${db}:${schema}`;
 }
 
 function readCachedOrgSettings(provider: IMetadataProvider): CachedOrgSettings | undefined {
@@ -519,38 +536,43 @@ export function ClassifyInboxSyncFailure(
  * (type `Inbox Reauth Required`), falling back to a direct in-app `MJ: User Notifications`
  * row when the notification type has not yet been seeded in the instance.
  */
+async function checkExistingReauthEpisodeNotification(
+  provider: IMetadataProvider,
+  systemUser: UserInfo,
+  ownerUserId: string,
+  accountId: string,
+  episodeId: string,
+  failClosed: boolean,
+): Promise<'exists' | 'absent' | 'error'> {
+  try {
+    const rv = RunView.FromMetadataProvider(provider);
+    const existingRes = await rv.RunView<{ ID: string }>(
+      {
+        EntityName: 'MJ: User Notifications',
+        Fields: ['ID'],
+        ExtraFilter:
+          `UserID = '${EscapeSQLString(ownerUserId)}' AND ` +
+          `ResourceRecordID = '${EscapeSQLString(accountId)}' AND ` +
+          `ResourceConfiguration LIKE '%${EscapeSQLString(episodeId)}%'`,
+        MaxRows: 1,
+        BypassCache: true,
+        ResultType: 'simple',
+      },
+      systemUser,
+    );
+    if (!existingRes.Success) {
+      return failClosed ? 'error' : 'absent';
+    }
+    return existingRes.Results.length > 0 ? 'exists' : 'absent';
+  } catch {
+    return failClosed ? 'error' : 'absent';
+  }
+}
+
 export async function SendOnceOnlyReauthNotification(
   params: SendInboxReauthNotificationParams,
 ): Promise<boolean> {
   const episodeId = params.ReauthEpisodeID?.trim() || null;
-  // R3-H05: Idempotency check — if a prior worker crashed AFTER creating the notification row for
-  // this immutable ReauthEpisodeID and BEFORE marking ReauthNotifiedAt, treat it as already delivered.
-  if (episodeId) {
-    try {
-      const systemUser = await WellKnownUserSource.Instance.GetSystemUserOr(params.Provider, params.OwnerUser);
-      const rv = RunView.FromMetadataProvider(params.Provider);
-      const existingRes = await rv.RunView<{ ID: string }>(
-        {
-          EntityName: 'MJ: User Notifications',
-          Fields: ['ID'],
-          ExtraFilter:
-            `UserID = '${EscapeSQLString(params.OwnerUser.ID)}' AND ` +
-            `ResourceRecordID = '${EscapeSQLString(params.AccountID)}' AND ` +
-            `ResourceConfiguration LIKE '%${EscapeSQLString(episodeId)}%'`,
-          MaxRows: 1,
-          BypassCache: true,
-          ResultType: 'simple',
-        },
-        systemUser,
-      );
-      if (existingRes.Success && existingRes.Results.length > 0) {
-        return true;
-      }
-    } catch {
-      // Fall through to delivery if deduplication probe is unsupported on a test provider
-    }
-  }
-
   const accountLabel = params.AccountDisplayLabel?.trim() || params.AddressOrHandle?.trim() || 'Connected Inbox Account';
   const channelNote = params.ChannelDisplayName?.trim() ? ` (${params.ChannelDisplayName.trim()})` : '';
   const title = `Reconnect ${accountLabel}${channelNote}`;
@@ -564,51 +586,209 @@ export async function SendOnceOnlyReauthNotification(
     ...(episodeId ? { ReauthEpisodeID: episodeId } : {}),
   };
 
+  // Pre-warm NotificationEngine metadata OUTSIDE any short-lived DB claim transaction so
+  // optional NotificationTypeID lookup and post-commit external channel fan-out never hold row locks.
+  let notificationTypeId: string | null = null;
+  let engineReady = false;
   try {
     await NotificationEngine.Instance.Config(false, params.OwnerUser, params.Provider);
-    const result = await NotificationEngine.Instance.SendNotification(
-      {
-        userId: params.OwnerUser.ID,
-        typeNameOrId: INBOX_REAUTH_NOTIFICATION_TYPE,
-        title,
-        message,
-        resourceEntityName: 'MJ: Inbox Accounts',
-        resourceRecordId: params.AccountID,
-        resourceConfiguration: resourceConfigObj,
-        templateData: {
-          accountLabel,
-          accountId: params.AccountID,
-          addressOrHandle: params.AddressOrHandle ?? '',
-          channelName: params.ChannelDisplayName ?? '',
-        },
-      },
-      params.OwnerUser,
+    engineReady = true;
+    const matchedType = UserInfoEngine.Instance.NotificationTypes?.find(
+      (t) => t.Name?.toLowerCase() === INBOX_REAUTH_NOTIFICATION_TYPE.toLowerCase(),
     );
-    if (result.success) {
-      return true;
+    if (matchedType?.ID) {
+      notificationTypeId = matchedType.ID;
     }
-  } catch (err) {
-    LogError(
-      `Inbox reauth NotificationEngine delivery fell back to direct in-app notification for account '${params.AccountID}': ${SanitizeInboxSyncErrorMessage(err instanceof Error ? err.message : String(err))}`,
-    );
+  } catch {
+    engineReady = false;
   }
 
-  return writeDirectInAppReauthNotification(params, title, message, resourceConfigObj);
+  // R4-H05: Durable ACID claim-fenced delivery path. Asserts exact claim ownership under a DB row
+  // lock, performs fail-closed episode deduplication, writes the durable in-app notification row,
+  // and marks the episode delivered inside ONE atomic transaction so expired-claim suspensions can
+  // NEVER produce duplicate notifications or duplicate external channel sends.
+  if (params.MarkDeliveredAtomically && episodeId && params.ClaimExpiresAt) {
+    if (params.OnBeforeDeliveryCommitForTest) {
+      await params.OnBeforeDeliveryCommitForTest();
+    }
+    const systemUser = await WellKnownUserSource.Instance.GetSystemUserOr(params.Provider, params.OwnerUser);
+    const isLiveDb = params.Provider instanceof DatabaseProviderBase;
+
+    const executeAtomicDelivery = async (): Promise<'delivered_new' | 'already_delivered' | 'claim_lost'> => {
+      const held = await AssertReauthNotificationClaimHeldInTransaction(
+        params.Provider,
+        systemUser,
+        params.AccountID,
+        episodeId,
+        params.ClaimExpiresAt!,
+      );
+      if (!held) {
+        return 'claim_lost';
+      }
+      const dedup = await checkExistingReauthEpisodeNotification(
+        params.Provider,
+        systemUser,
+        params.OwnerUser.ID,
+        params.AccountID,
+        episodeId,
+        isLiveDb,
+      );
+      if (dedup === 'error') {
+        throw new Error(`Fail-closed reauth notification deduplication query failed for account '${params.AccountID}'.`);
+      }
+      if (dedup === 'exists') {
+        await MarkReauthNotificationDelivered(
+          params.Provider,
+          systemUser,
+          params.AccountID,
+          episodeId,
+          params.ExpectedConnectedAccountID ?? null,
+        );
+        return 'already_delivered';
+      }
+      const saved = await writeDirectInAppReauthNotification(
+        params,
+        systemUser,
+        title,
+        message,
+        resourceConfigObj,
+        notificationTypeId,
+      );
+      if (!saved) {
+        throw new Error(`Failed to persist durable reauth notification row for account '${params.AccountID}'.`);
+      }
+      const marked = await MarkReauthNotificationDelivered(
+        params.Provider,
+        systemUser,
+        params.AccountID,
+        episodeId,
+        params.ExpectedConnectedAccountID ?? null,
+      );
+      if (!marked) {
+        throw new Error(`Failed to mark reauth notification episode '${episodeId}' delivered for account '${params.AccountID}'.`);
+      }
+      return 'delivered_new';
+    };
+
+    try {
+      const outcome = isLiveDb
+        ? await RunInEntityTransaction(
+            params.Provider as unknown as IEntityDataProvider,
+            executeAtomicDelivery,
+          )
+        : await executeAtomicDelivery();
+
+      if (outcome === 'claim_lost') {
+        return false;
+      }
+      if (outcome === 'delivered_new' && engineReady) {
+        // Fan out strictly to optional non-in-app channels (email/SMS/push/messaging) AFTER the
+        // atomic DB transaction has committed for the sole winning worker; `allowedDeliveryChannels: { inApp: false }`
+        // guarantees zero duplicate in-app notification rows.
+        try {
+          await NotificationEngine.Instance.SendNotification(
+            {
+              userId: params.OwnerUser.ID,
+              typeNameOrId: INBOX_REAUTH_NOTIFICATION_TYPE,
+              title,
+              message,
+              resourceEntityName: 'MJ: Inbox Accounts',
+              resourceRecordId: params.AccountID,
+              resourceConfiguration: resourceConfigObj,
+              allowedDeliveryChannels: { inApp: false },
+              templateData: {
+                accountLabel,
+                accountId: params.AccountID,
+                addressOrHandle: params.AddressOrHandle ?? '',
+                channelName: params.ChannelDisplayName ?? '',
+              },
+            },
+            params.OwnerUser,
+          );
+        } catch (extErr) {
+          LogError(
+            `Inbox reauth optional external channel fan-out failed after durable in-app commit for account '${params.AccountID}': ${SanitizeInboxSyncErrorMessage(extErr instanceof Error ? extErr.message : String(extErr))}`,
+          );
+        }
+      }
+      return true;
+    } catch (err) {
+      LogError(
+        `Inbox reauth atomic notification delivery aborted for account '${params.AccountID}': ${SanitizeInboxSyncErrorMessage(err instanceof Error ? err.message : String(err))}`,
+      );
+      return false;
+    }
+  }
+
+  // Legacy non-transactional call path (unit tests without ClaimExpiresAt): still enforce fail-closed dedup on live DB.
+  const systemUser = await WellKnownUserSource.Instance.GetSystemUserOr(params.Provider, params.OwnerUser);
+  if (episodeId) {
+    const dedup = await checkExistingReauthEpisodeNotification(
+      params.Provider,
+      systemUser,
+      params.OwnerUser.ID,
+      params.AccountID,
+      episodeId,
+      params.Provider instanceof DatabaseProviderBase,
+    );
+    if (dedup === 'error') {
+      return false;
+    }
+    if (dedup === 'exists') {
+      return true;
+    }
+  }
+
+  if (engineReady) {
+    try {
+      const result = await NotificationEngine.Instance.SendNotification(
+        {
+          userId: params.OwnerUser.ID,
+          typeNameOrId: INBOX_REAUTH_NOTIFICATION_TYPE,
+          title,
+          message,
+          resourceEntityName: 'MJ: Inbox Accounts',
+          resourceRecordId: params.AccountID,
+          resourceConfiguration: resourceConfigObj,
+          templateData: {
+            accountLabel,
+            accountId: params.AccountID,
+            addressOrHandle: params.AddressOrHandle ?? '',
+            channelName: params.ChannelDisplayName ?? '',
+          },
+        },
+        params.OwnerUser,
+      );
+      if (result.success) {
+        return true;
+      }
+    } catch (err) {
+      LogError(
+        `Inbox reauth NotificationEngine delivery fell back to direct in-app notification for account '${params.AccountID}': ${SanitizeInboxSyncErrorMessage(err instanceof Error ? err.message : String(err))}`,
+      );
+    }
+  }
+
+  return writeDirectInAppReauthNotification(params, systemUser, title, message, resourceConfigObj, notificationTypeId);
 }
 
 async function writeDirectInAppReauthNotification(
   params: SendInboxReauthNotificationParams,
+  systemUser: UserInfo,
   title: string,
   message: string,
   resourceConfigObj: Record<string, string>,
+  notificationTypeId?: string | null,
 ): Promise<boolean> {
   try {
-    const systemUser = await WellKnownUserSource.Instance.GetSystemUserOr(params.Provider, params.OwnerUser);
     const notif = await params.Provider.GetEntityObject<MJUserNotificationEntity>(
       'MJ: User Notifications',
       systemUser,
     );
     notif.UserID = params.OwnerUser.ID;
+    if (notificationTypeId) {
+      notif.NotificationTypeID = notificationTypeId;
+    }
     notif.Title = title;
     notif.Message = message;
     notif.Unread = true;
