@@ -39,12 +39,7 @@ function buildAssetsInput(
 }
 
 /**
- * Read the `PlatformMetadata` param, accepted as an object or as a JSON string —
- * both forms arrive, from typed callers and from agent/UI inputs respectively.
- *
- * Unparseable JSON throws rather than being dropped: metadata carries things like
- * LinkedIn @mention annotations, and posting the text without them silently
- * publishes something different from what the caller composed.
+ * Validates and defaults the Buffer `schedulingType` input (`'automatic'` or `'notification'`).
  */
 function parseSchedulingType(value: unknown): BufferSchedulingType {
   if (value === null || value === undefined || value === '') return 'automatic';
@@ -52,6 +47,14 @@ function parseSchedulingType(value: unknown): BufferSchedulingType {
   throw new Error("SchedulingType must be 'automatic' or 'notification'");
 }
 
+/**
+ * Read the `PlatformMetadata` param, accepted as an object or as a JSON string —
+ * both forms arrive, from typed callers and from agent/UI inputs respectively.
+ *
+ * Unparseable JSON throws rather than being dropped: metadata carries things like
+ * LinkedIn @mention annotations, and posting the text without them silently
+ * publishes something different from what the caller composed.
+ */
 function parsePlatformMetadata(value: unknown): Record<string, unknown> | undefined {
   if (value === null || value === undefined || value === '') return undefined;
   if (typeof value === 'string') {
@@ -153,9 +156,10 @@ export class BufferCreatePostAction extends BufferBaseAction {
       const succeeded = results
         .filter((r): r is PromiseSettledResult<BufferPost> & { status: 'fulfilled' } => r.status === 'fulfilled')
         .map((r) => summarizePost(r.value));
-      const failed = results
+      const rejectedReasons = results
         .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
-        .map((r) => this.formatBufferError(r.reason));
+        .map((r) => r.reason);
+      const failed = rejectedReasons.map((reason) => this.formatBufferError(reason));
 
       const summary = {
         totalCreated: succeeded.length,
@@ -171,7 +175,13 @@ export class BufferCreatePostAction extends BufferBaseAction {
       this.setOutputParam(Params, 'Summary', summary);
 
       if (succeeded.length === 0) {
-        return { Success: false, ResultCode: 'CREATE_FAILED', Message: `Failed to create posts: ${failed.join('; ')}`, Params };
+        const mappedCodes = new Set(rejectedReasons.map((reason) => this.mapBufferError(reason)));
+        const resultCode = mappedCodes.has('TIMEOUT')
+          ? 'TIMEOUT'
+          : mappedCodes.size === 1 && mappedCodes.has('RATE_LIMIT')
+            ? 'RATE_LIMIT'
+            : 'CREATE_FAILED';
+        return { Success: false, ResultCode: resultCode, Message: `Failed to create posts: ${failed.join('; ')}`, Params };
       }
 
       const msg =

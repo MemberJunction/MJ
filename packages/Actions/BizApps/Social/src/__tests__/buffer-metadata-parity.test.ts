@@ -40,46 +40,78 @@ vi.mock('@memberjunction/actions-base', () => ({
   ActionParam: class ActionParam {},
 }));
 
-import { BufferCreatePostAction } from '../providers/buffer/actions/create-post.action';
-import { BufferDeletePostAction } from '../providers/buffer/actions/delete-post.action';
-import { BufferGetAnalyticsAction } from '../providers/buffer/actions/get-analytics.action';
-import { BufferGetChannelsAction } from '../providers/buffer/actions/get-channels.action';
-import { BufferGetPendingPostsAction } from '../providers/buffer/actions/get-pending-posts.action';
-import { BufferGetSentPostsAction } from '../providers/buffer/actions/get-sent-posts.action';
-import { BufferReorderQueueAction } from '../providers/buffer/actions/reorder-queue.action';
-import { BufferSearchPostsAction } from '../providers/buffer/actions/search-posts.action';
+import * as BufferActionExports from '../providers/buffer/actions/index';
 
 interface MetadataParamRecord {
-  fields?: { Name?: string; Type?: string };
+  fields?: { Name?: string; Type?: string; ValueType?: string; IsRequired?: boolean };
   primaryKey?: { ID?: string };
   deleteRecord?: { delete?: boolean; deletedAt?: string };
+}
+
+interface MetadataResultCodeRecord {
+  fields?: { ResultCode?: string; IsSuccess?: boolean };
+  primaryKey?: { ID?: string };
 }
 
 interface MetadataActionRecord {
   fields?: { Name?: string; DriverClass?: string };
   primaryKey?: { ID?: string };
-  relatedEntities?: { 'MJ: Action Params'?: MetadataParamRecord[] };
+  relatedEntities?: {
+    'MJ: Action Params'?: MetadataParamRecord[];
+    'MJ: Action Result Codes'?: MetadataResultCodeRecord[];
+  };
 }
+
+type BufferActionCtor = { new (): { Params: Array<{ Name: string; Type: string }> } };
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const METADATA_FILE = resolve(__dirname, '../../../../../../metadata/actions/.biz-apps-social.json');
 
-const BUFFER_CLASSES: Record<string, { new (): { Params: Array<{ Name: string; Type: string }> } }> = {
-  BufferCreatePostAction,
-  BufferDeletePostAction,
-  BufferGetAnalyticsAction,
-  BufferGetChannelsAction,
-  BufferGetPendingPostsAction,
-  BufferGetSentPostsAction,
-  BufferReorderQueueAction,
-  BufferSearchPostsAction,
+// Derive the Buffer action registry directly from providers/buffer/actions/index.ts exports.
+const BUFFER_CLASSES: Record<string, BufferActionCtor> = Object.fromEntries(
+  Object.entries(BufferActionExports).filter(
+    ([name, val]) => name.startsWith('Buffer') && name.endsWith('Action') && typeof val === 'function',
+  ),
+) as Record<string, BufferActionCtor>;
+
+const OBJECT_PARAM_NAMES = new Set([
+  'PlatformMetadata',
+  'CreatedPosts',
+  'Summary',
+  'Posts',
+  'Channels',
+  'Analytics',
+]);
+
+const COMMON_GQL_CODES = [
+  'SUCCESS',
+  'MISSING_PARAM',
+  'INVALID_TOKEN',
+  'INVALID_CREDENTIAL',
+  'INSUFFICIENT_PERMISSIONS',
+  'POST_NOT_FOUND',
+  'RATE_LIMIT',
+  'TIMEOUT',
+  'PLATFORM_ERROR',
+];
+
+const REQUIRED_RESULT_CODES_BY_DRIVER: Record<string, string[]> = {
+  BufferCreatePostAction: [...COMMON_GQL_CODES, 'INVALID_MEDIA', 'CREATE_FAILED'],
+  BufferDeletePostAction: [...COMMON_GQL_CODES, 'DELETE_FAILED'],
+  BufferGetChannelsAction: [...COMMON_GQL_CODES],
+  BufferGetPendingPostsAction: [...COMMON_GQL_CODES],
+  BufferGetSentPostsAction: [...COMMON_GQL_CODES],
+  BufferSearchPostsAction: [...COMMON_GQL_CODES],
+  BufferGetAnalyticsAction: ['NOT_SUPPORTED'],
+  BufferReorderQueueAction: ['NOT_SUPPORTED'],
 };
 
 describe('Buffer action metadata parity (.biz-apps-social.json)', () => {
   const allActions = JSON.parse(readFileSync(METADATA_FILE, 'utf8')) as MetadataActionRecord[];
   const bufferActions = allActions.filter((a) => (a.fields?.Name ?? '').includes('(Buffer)'));
 
-  it('covers all 8 Buffer actions with valid exported DriverClass registrations', () => {
+  it('covers all 8 Buffer actions derived from exports with valid DriverClass registrations', () => {
+    expect(Object.keys(BUFFER_CLASSES)).toHaveLength(8);
     expect(bufferActions).toHaveLength(8);
     const driverClasses = bufferActions.map((a) => a.fields?.DriverClass).sort();
     expect(driverClasses).toEqual(Object.keys(BUFFER_CLASSES).sort());
@@ -88,7 +120,7 @@ describe('Buffer action metadata parity (.biz-apps-social.json)', () => {
     expect(getProfiles?.fields?.DriverClass).toBe('BufferGetChannelsAction');
   });
 
-  it('matches every active MJ: Action Params name and Type 1-to-1 with each class Params getter and commits no deletedAt timestamps', () => {
+  it('matches every active MJ: Action Params name, Type, IsRequired, and ValueType 1-to-1 and commits no deletedAt timestamps', () => {
     for (const actionRec of bufferActions) {
       const driverClass = actionRec.fields?.DriverClass ?? '';
       const Ctor = BUFFER_CLASSES[driverClass];
@@ -101,7 +133,16 @@ describe('Buffer action metadata parity (.biz-apps-social.json)', () => {
       for (const p of paramRows) {
         if (p.deleteRecord?.delete) {
           expect(p.deleteRecord.deletedAt, `Never commit deletedAt on ${actionRec.fields?.Name} -> ${p.fields?.Name}`).toBeUndefined();
+          continue;
         }
+        const pName = p.fields?.Name ?? '';
+        // CompanyIntegrationID is mandatory in BufferBaseAction.ensureAuthenticated on all 8 actions
+        if (pName === 'CompanyIntegrationID') {
+          expect(p.fields?.IsRequired, `CompanyIntegrationID must be IsRequired: true on ${actionRec.fields?.Name}`).toBe(true);
+        }
+        // Object/object-array params use Simple Object; primitives/string arrays use Scalar; never Other
+        const expectedValueType = OBJECT_PARAM_NAMES.has(pName) ? 'Simple Object' : 'Scalar';
+        expect(p.fields?.ValueType, `ValueType mismatch on ${actionRec.fields?.Name} -> ${pName}`).toBe(expectedValueType);
       }
 
       const active = paramRows
@@ -110,6 +151,21 @@ describe('Buffer action metadata parity (.biz-apps-social.json)', () => {
         .sort();
 
       expect(active, `Param mismatch on ${actionRec.fields?.Name} (${driverClass})`).toEqual(expected);
+    }
+  });
+
+  it('declares every ResultCode returned by each Buffer action (including RATE_LIMIT and TIMEOUT)', () => {
+    for (const actionRec of bufferActions) {
+      const driverClass = actionRec.fields?.DriverClass ?? '';
+      const requiredCodes = REQUIRED_RESULT_CODES_BY_DRIVER[driverClass];
+      expect(requiredCodes, `Missing expected result code list for ${driverClass}`).toBeDefined();
+
+      const declared = new Set(
+        (actionRec.relatedEntities?.['MJ: Action Result Codes'] ?? []).map((rc) => rc.fields?.ResultCode),
+      );
+      for (const code of requiredCodes) {
+        expect(declared.has(code), `Missing ResultCode '${code}' on ${actionRec.fields?.Name} (${driverClass})`).toBe(true);
+      }
     }
   });
 });

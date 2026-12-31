@@ -139,8 +139,8 @@ function inputs(values: Record<string, unknown>, outputs: string[] = []): Action
   return params;
 }
 
-async function run(action: object, params: ActionParam[]): Promise<ActionResultSimple> {
-  const runParams = { Params: params, ContextUser: contextUser } as unknown as RunActionParams;
+async function run(action: object, params: ActionParam[], abortSignal?: AbortSignal): Promise<ActionResultSimple> {
+  const runParams = { Params: params, ContextUser: contextUser, AbortSignal: abortSignal } as unknown as RunActionParams;
   return (action as RunnableAction).InternalRunAction(runParams);
 }
 
@@ -635,5 +635,75 @@ describe('BufferSearchPostsAction', () => {
     const posts = outParam(result, 'Posts') as Array<{ id: string }>;
     expect(posts).toHaveLength(1);
     expect(posts[0].id).toBe('hit');
+  });
+});
+
+// ─── AbortSignal & Rate-Limit ResultCode Propagation ────────────────────────
+
+describe('Buffer AbortSignal timeout & CreatePost RATE_LIMIT/TIMEOUT codes', () => {
+  it('returns TIMEOUT immediately without calling HttpPost when AbortSignal is already aborted', async () => {
+    const action = new BufferCreatePostAction();
+    const controller = new AbortController();
+    controller.abort();
+
+    const result = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Never post' }, ['CreatedPosts', 'Summary']),
+      controller.signal,
+    );
+
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('TIMEOUT');
+    expect(http.standalone.HttpPost).not.toHaveBeenCalled();
+  });
+
+  it('aborts a 429 retry sleep immediately on AbortSignal and returns TIMEOUT without double-posting', async () => {
+    const action = new BufferCreatePostAction();
+    const controller = new AbortController();
+    const err429 = new Error('Too Many Requests') as Error & { Status: number; Headers: Record<string, string>; Data: unknown };
+    err429.Status = 429;
+    err429.Headers = { 'retry-after': '3600' };
+    err429.Data = { message: 'rate limited' };
+    Object.defineProperty(err429, '__isHttpError', { value: true });
+
+    http.standalone.HttpPost.mockRejectedValue(err429);
+    // Simulate a long handleRateLimit sleep that only resolves if never aborted
+    vi.spyOn(action as never, 'handleRateLimit').mockImplementation(
+      () => new Promise<void>(() => undefined) as never,
+    );
+
+    const pending = run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'No double post' }, ['CreatedPosts', 'Summary']),
+      controller.signal,
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    controller.abort();
+    const result = await pending;
+
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('TIMEOUT');
+    expect(http.standalone.HttpPost).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns RATE_LIMIT (not CREATE_FAILED) from BufferCreatePostAction when all channels exhaust 429 retries', async () => {
+    const action = new BufferCreatePostAction();
+    const err429 = new Error('Too Many Requests') as Error & { Status: number; Headers: Record<string, string>; Data: unknown };
+    err429.Status = 429;
+    err429.Headers = { 'retry-after': '1' };
+    err429.Data = { message: 'rate limited' };
+    Object.defineProperty(err429, '__isHttpError', { value: true });
+
+    http.standalone.HttpPost.mockRejectedValue(err429);
+    vi.spyOn(action as never, 'handleRateLimit').mockResolvedValue(undefined as never);
+
+    const result = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Rate limited' }, ['CreatedPosts', 'Summary']),
+    );
+
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('RATE_LIMIT');
+    expect(http.standalone.HttpPost).toHaveBeenCalledTimes(4); // 1 initial + 3 retries
   });
 });

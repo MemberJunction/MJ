@@ -264,6 +264,8 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
    * CompanyIntegration's own token for the rest of this action run.
    */
   private _credentialAccessToken: string | null = null;
+  /** Optional cancellation/timeout signal passed by ActionEngine via `RunActionParams.AbortSignal`. */
+  private _abortSignal: AbortSignal | undefined = undefined;
 
   // -----------------------------------------------------------------------
   // Action helpers — reduce boilerplate in subclasses
@@ -283,6 +285,7 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
    * Returns null on success, or an error result.
    */
   protected async ensureAuthenticated(params: RunActionParams): Promise<ActionResultSimple | null> {
+    this._abortSignal = params.AbortSignal;
     const companyIntegrationId = this.getParamValue(params.Params, 'CompanyIntegrationID');
     if (!companyIntegrationId) {
       return { Success: false, ResultCode: 'MISSING_PARAM', Message: 'CompanyIntegrationID is required', Params: params.Params };
@@ -445,7 +448,7 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
   // GraphQL execution
   // -----------------------------------------------------------------------
 
-  /** Execute a GraphQL query or mutation against the Buffer API with bounded HTTP 429 retries. */
+  /** Execute a GraphQL query or mutation against the Buffer API with bounded, abortable HTTP 429 retries. */
   protected async executeGraphQL<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
     const token = this.getAccessToken();
     if (!token) {
@@ -453,6 +456,9 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
     }
 
     for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
+      if (this._abortSignal?.aborted) {
+        throw new BufferGraphQLError('Buffer API request aborted before dispatch', { code: 'TIMEOUT' });
+      }
       try {
         const response = await HttpPost<GraphQLResponse<T>>(
           this.apiBaseUrl,
@@ -484,7 +490,7 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
           }
           const retryAfter = error.Headers['retry-after'];
           const seconds = retryAfter ? parseInt(String(retryAfter)) || 60 : 60;
-          await this.handleRateLimit(seconds);
+          await this.waitForRateLimitOrAbort(seconds);
           continue;
         }
 
@@ -495,6 +501,35 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
     throw new BufferGraphQLError(`Buffer API rate limit exceeded after ${MAX_RATE_LIMIT_RETRIES} retries`, {
       code: 'RATE_LIMIT',
     });
+  }
+
+  /**
+   * Waits for a 429 retry window while honoring `RunActionParams.AbortSignal` so timed-out or
+   * cancelled actions return `TIMEOUT` immediately instead of waking and double-posting.
+   */
+  private async waitForRateLimitOrAbort(seconds: number): Promise<void> {
+    const signal = this._abortSignal;
+    if (!signal) {
+      await this.handleRateLimit(seconds);
+      return;
+    }
+    if (signal.aborted) {
+      throw new BufferGraphQLError('Buffer API retry aborted', { code: 'TIMEOUT' });
+    }
+    let onAbort: (() => void) | undefined;
+    try {
+      await Promise.race([
+        this.handleRateLimit(seconds),
+        new Promise<never>((_resolve, reject) => {
+          onAbort = () => reject(new BufferGraphQLError('Buffer API retry aborted', { code: 'TIMEOUT' }));
+          signal.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]);
+    } finally {
+      if (onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+    }
   }
 
   private throwOnGraphQLErrors<T>(body: GraphQLResponse<T>): void {
@@ -818,6 +853,7 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
     if (code === 'FORBIDDEN') return 'INSUFFICIENT_PERMISSIONS';
     if (code === 'NOT_FOUND') return 'POST_NOT_FOUND';
     if (code === 'RATE_LIMIT') return 'RATE_LIMIT';
+    if (code === 'TIMEOUT') return 'TIMEOUT';
     return 'PLATFORM_ERROR';
   }
 

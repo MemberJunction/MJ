@@ -288,20 +288,20 @@ All platforms authenticate via OAuth 2.0 credentials stored in the MemberJunctio
 
 ### Buffer
 
-**API**: Buffer API v1 | **Rate Limits**: 600 requests per hour
+**API**: Buffer GraphQL API v2 (`https://api.buffer.com`) | **Rate Limits**: Bounded HTTP 429 retry with `AbortSignal` support
 
 | Action | Class | Description |
 |---|---|---|
-| Create Post | `BufferCreatePostAction` | Create posts across connected profiles |
-| Get Profiles | `BufferGetProfilesAction` | List connected social profiles |
-| Get Pending Posts | `BufferGetPendingPostsAction` | Retrieve queued/scheduled posts |
-| Get Sent Posts | `BufferGetSentPostsAction` | Retrieve published posts |
-| Get Analytics | `BufferGetAnalyticsAction` | Retrieve engagement analytics |
-| Reorder Queue | `BufferReorderQueueAction` | Reorder posts in the publishing queue |
-| Delete Post | `BufferDeletePostAction` | Remove a post from the queue |
-| Search Posts | `BufferSearchPostsAction` | Client-side search across sent posts |
+| Create Post | `BufferCreatePostAction` | Create posts across connected channels (`ChannelIDs`, `SchedulingType`, `ScheduledTime`, `PlatformMetadata`) |
+| Get Channels | `BufferGetChannelsAction` | List connected Buffer channels for the organization (metadata action name: `Get Profiles (Buffer)`) |
+| Get Pending Posts | `BufferGetPendingPostsAction` | Retrieve queued/scheduled posts (`ChannelID`, `Limit`, `After`) |
+| Get Sent Posts | `BufferGetSentPostsAction` | Retrieve published posts (`ChannelID`, `Limit`, `After`, `StartDate`, `EndDate`) |
+| Get Analytics | `BufferGetAnalyticsAction` | Returns `NOT_SUPPORTED` (Buffer GraphQL API does not currently expose post analytics) |
+| Reorder Queue | `BufferReorderQueueAction` | Returns `NOT_SUPPORTED` (Buffer GraphQL API does not currently expose queue reordering) |
+| Delete Post | `BufferDeletePostAction` | Remove a post by `PostID` via GraphQL `deletePost` |
+| Search Posts | `BufferSearchPostsAction` | Client-side search across Buffer posts (`Query`, `ChannelIDs`, `Hashtags`, `StartDate`, `EndDate`, `Limit`, `Offset`) |
 
-**Media**: Form-data upload returning media URLs for attachment to updates.
+**Media**: URL-referenced `AssetInput` entries (`ImageURLs`, `VideoURLs`, `MediaLink` / `MediaDescription`) passed on `createPost`.
 
 ## Common Interfaces
 
@@ -444,9 +444,10 @@ const result = await engine.RunAction('TwitterSearchTweetsAction', [
 ```typescript
 const result = await engine.RunAction('BufferCreatePostAction', [
     { Name: 'CompanyIntegrationID', Value: 'integration-uuid' },
-    { Name: 'ProfileIDs', Value: ['twitter-profile-id', 'linkedin-profile-id'] },
+    { Name: 'ChannelIDs', Value: ['twitter-channel-id', 'linkedin-channel-id'] },
     { Name: 'Content', Value: 'Big announcement coming soon!' },
-    { Name: 'ScheduledAt', Value: new Date('2025-03-15T10:00:00Z') }
+    { Name: 'ScheduledTime', Value: '2026-03-15T10:00:00Z' },
+    { Name: 'SchedulingType', Value: 'automatic' }
 ], contextUser);
 ```
 

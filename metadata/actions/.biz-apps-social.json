@@ -22,7 +22,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "Description": "The CompanyIntegration ID for Buffer OAuth credentials",
-            "IsRequired": false
+            "IsRequired": true
           },
           "primaryKey": {
             "ID": "16484397-D6BD-4AC4-B95E-A258ECB5A364"
@@ -206,7 +206,7 @@
             "ActionID": "@parent:ID",
             "Name": "PlatformMetadata",
             "Type": "Input",
-            "ValueType": "Other",
+            "ValueType": "Simple Object",
             "IsArray": false,
             "Description": "Optional per-service metadata passed through to Buffer, accepted as an object or a JSON string. Carries things like LinkedIn @mention annotations. Unparseable JSON fails the action rather than being dropped, because posting the text without its annotations publishes something different from what the caller composed.",
             "IsRequired": false
@@ -381,7 +381,7 @@
             "ActionID": "@parent:ID",
             "Name": "CreatedPosts",
             "Type": "Output",
-            "ValueType": "Other",
+            "ValueType": "Simple Object",
             "IsArray": true,
             "IsRequired": false,
             "Description": "Array of created Buffer post summaries"
@@ -395,7 +395,7 @@
             "ActionID": "@parent:ID",
             "Name": "Summary",
             "Type": "Output",
-            "ValueType": "Other",
+            "ValueType": "Simple Object",
             "IsArray": false,
             "IsRequired": false,
             "Description": "Creation summary including counts, channels, and per-channel errors"
@@ -480,6 +480,83 @@
             "lastModified": "2025-12-30T23:06:57.815Z",
             "checksum": "320b40b2e00161603951d43a1d73fbbdfcb03c1de655399d7369a6f3850fcfa3"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "A required input parameter (such as CompanyIntegrationID) was not provided"
+          },
+          "primaryKey": {
+            "ID": "069F1DE3-3C0E-410E-B164-6A4CF76A500B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CREDENTIAL",
+            "IsSuccess": false,
+            "Description": "Supplied CredentialID could not be resolved or is inactive"
+          },
+          "primaryKey": {
+            "ID": "F642E836-DD1C-49EB-A176-F692C25FFCAF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_PERMISSIONS",
+            "IsSuccess": false,
+            "Description": "Buffer account lacks permission for the requested operation"
+          },
+          "primaryKey": {
+            "ID": "4AB687D6-6A38-4711-924D-95548E6DE89D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POST_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested Buffer post was not found"
+          },
+          "primaryKey": {
+            "ID": "24772473-4CE5-4894-B413-63F647094490"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "TIMEOUT",
+            "IsSuccess": false,
+            "Description": "Buffer action aborted or timed out via AbortSignal"
+          },
+          "primaryKey": {
+            "ID": "B36628DE-F6E9-4EB7-9F5E-4734311EE22E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PLATFORM_ERROR",
+            "IsSuccess": false,
+            "Description": "Buffer API or input validation error occurred"
+          },
+          "primaryKey": {
+            "ID": "F1AB2703-CDBC-4878-85EF-FD430C3A0AF2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CREATE_FAILED",
+            "IsSuccess": false,
+            "Description": "Failed to create post on all target Buffer channels"
+          },
+          "primaryKey": {
+            "ID": "B02E9513-C47B-480E-9A0A-500DC4DC294D"
+          }
         }
       ]
     },
@@ -514,7 +591,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "Description": "The CompanyIntegration ID for Buffer OAuth credentials",
-            "IsRequired": false
+            "IsRequired": true
           },
           "primaryKey": {
             "ID": "073E0931-28D2-4ED3-A5F5-E4EE5D0DC95C"
@@ -634,7 +711,7 @@
             "ActionID": "@parent:ID",
             "Name": "Summary",
             "Type": "Output",
-            "ValueType": "Other",
+            "ValueType": "Simple Object",
             "IsArray": false,
             "IsRequired": false,
             "Description": "Deletion summary"
@@ -704,6 +781,83 @@
             "lastModified": "2025-12-30T23:06:57.963Z",
             "checksum": "b4638c389e439ebb70a6c56eb34e4799f5cce46f5b80e3eb1fa8402b47f829f2"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "A required input parameter (such as CompanyIntegrationID) was not provided"
+          },
+          "primaryKey": {
+            "ID": "C3950202-105B-4004-B431-96A1D486E435"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CREDENTIAL",
+            "IsSuccess": false,
+            "Description": "Supplied CredentialID could not be resolved or is inactive"
+          },
+          "primaryKey": {
+            "ID": "10D4219F-4FC0-4F4A-B94E-A95EE8A9A183"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_PERMISSIONS",
+            "IsSuccess": false,
+            "Description": "Buffer account lacks permission for the requested operation"
+          },
+          "primaryKey": {
+            "ID": "0A34225C-6180-4D9E-954F-BFFAADD93C0C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "RATE_LIMIT",
+            "IsSuccess": false,
+            "Description": "Buffer API rate limit exceeded after bounded retries"
+          },
+          "primaryKey": {
+            "ID": "7AD07664-9490-4CF9-84C2-96630B36595A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "TIMEOUT",
+            "IsSuccess": false,
+            "Description": "Buffer action aborted or timed out via AbortSignal"
+          },
+          "primaryKey": {
+            "ID": "7DC9E2CA-7D41-45C1-8297-D5819528BFC1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PLATFORM_ERROR",
+            "IsSuccess": false,
+            "Description": "Buffer API or input validation error occurred"
+          },
+          "primaryKey": {
+            "ID": "544CC541-64A7-4630-B1DD-94896C829D86"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "DELETE_FAILED",
+            "IsSuccess": false,
+            "Description": "Buffer deletePost mutation did not delete the target post"
+          },
+          "primaryKey": {
+            "ID": "5AD65FC1-6256-455E-A338-33894FFB92E6"
+          }
         }
       ]
     },
@@ -738,7 +892,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "Description": "The CompanyIntegration ID for Buffer OAuth credentials",
-            "IsRequired": false
+            "IsRequired": true
           },
           "primaryKey": {
             "ID": "122A5E30-FED2-454B-937E-355AEACE327E"
@@ -821,7 +975,7 @@
             "ActionID": "@parent:ID",
             "Name": "Analytics",
             "Type": "Output",
-            "ValueType": "Other",
+            "ValueType": "Simple Object",
             "IsArray": false,
             "Description": "Analytics data for the period",
             "IsRequired": false
@@ -969,6 +1123,17 @@
             "lastModified": "2025-12-30T23:06:58.098Z",
             "checksum": "7f6045780374f1dcbb1202232b8fc7070e6f924e0d5e510f5aad9d97ace0c907"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_SUPPORTED",
+            "IsSuccess": false,
+            "Description": "Operation is not currently exposed by the Buffer GraphQL API"
+          },
+          "primaryKey": {
+            "ID": "71B4665E-EB74-419B-9574-9E0D959F1111"
+          }
         }
       ]
     },
@@ -1003,7 +1168,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "Description": "The CompanyIntegration ID for Buffer OAuth credentials",
-            "IsRequired": false
+            "IsRequired": true
           },
           "primaryKey": {
             "ID": "A5468F19-84FD-4407-BA1A-6DFA43E52350"
@@ -1172,7 +1337,7 @@
             "ActionID": "@parent:ID",
             "Name": "Posts",
             "Type": "Output",
-            "ValueType": "Other",
+            "ValueType": "Simple Object",
             "IsArray": true,
             "IsRequired": false,
             "Description": "Array of pending posts in Buffer"
@@ -1186,7 +1351,7 @@
             "ActionID": "@parent:ID",
             "Name": "Summary",
             "Type": "Output",
-            "ValueType": "Other",
+            "ValueType": "Simple Object",
             "IsArray": false,
             "IsRequired": false,
             "Description": "Pending posts summary including pagination metadata"
@@ -1256,6 +1421,72 @@
             "lastModified": "2025-12-30T23:06:58.219Z",
             "checksum": "7f6045780374f1dcbb1202232b8fc7070e6f924e0d5e510f5aad9d97ace0c907"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "A required input parameter (such as CompanyIntegrationID) was not provided"
+          },
+          "primaryKey": {
+            "ID": "3F9AB409-F26A-4BB4-9A83-AB00400A5607"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CREDENTIAL",
+            "IsSuccess": false,
+            "Description": "Supplied CredentialID could not be resolved or is inactive"
+          },
+          "primaryKey": {
+            "ID": "E12B97D0-DEB3-4210-9E75-06A619BB4623"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_PERMISSIONS",
+            "IsSuccess": false,
+            "Description": "Buffer account lacks permission for the requested operation"
+          },
+          "primaryKey": {
+            "ID": "D32866CF-F58B-4532-B8FB-444B032E3699"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POST_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested Buffer post was not found"
+          },
+          "primaryKey": {
+            "ID": "880641E9-124D-4613-908F-DD2B2687D3DA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "TIMEOUT",
+            "IsSuccess": false,
+            "Description": "Buffer action aborted or timed out via AbortSignal"
+          },
+          "primaryKey": {
+            "ID": "B1C35145-B1EB-4FF5-8DA2-05884F3ACD0F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PLATFORM_ERROR",
+            "IsSuccess": false,
+            "Description": "Buffer API or input validation error occurred"
+          },
+          "primaryKey": {
+            "ID": "C82BD72D-0850-4D3E-9565-3812950C398A"
+          }
         }
       ]
     },
@@ -1290,7 +1521,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "Description": "The CompanyIntegration ID for Buffer OAuth credentials",
-            "IsRequired": false
+            "IsRequired": true
           },
           "primaryKey": {
             "ID": "5336DB7A-C293-425B-89A1-BEB5026563FC"
@@ -1381,7 +1612,7 @@
             "ActionID": "@parent:ID",
             "Name": "Channels",
             "Type": "Output",
-            "ValueType": "Other",
+            "ValueType": "Simple Object",
             "IsArray": true,
             "IsRequired": false,
             "Description": "Array of Buffer channels connected to the organization"
@@ -1395,7 +1626,7 @@
             "ActionID": "@parent:ID",
             "Name": "Summary",
             "Type": "Output",
-            "ValueType": "Other",
+            "ValueType": "Simple Object",
             "IsArray": false,
             "IsRequired": false,
             "Description": "Channel summary grouped by service"
@@ -1465,6 +1696,72 @@
             "lastModified": "2025-12-30T23:06:58.354Z",
             "checksum": "7f6045780374f1dcbb1202232b8fc7070e6f924e0d5e510f5aad9d97ace0c907"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "A required input parameter (such as CompanyIntegrationID) was not provided"
+          },
+          "primaryKey": {
+            "ID": "0A9F1F29-64E6-4563-9A75-B0B5959DFA9C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CREDENTIAL",
+            "IsSuccess": false,
+            "Description": "Supplied CredentialID could not be resolved or is inactive"
+          },
+          "primaryKey": {
+            "ID": "A7C6F5C0-DF7F-4951-99D2-F0782AEFEAE5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_PERMISSIONS",
+            "IsSuccess": false,
+            "Description": "Buffer account lacks permission for the requested operation"
+          },
+          "primaryKey": {
+            "ID": "F903D150-9964-4FD2-9C77-BBA54C90A406"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POST_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested Buffer post was not found"
+          },
+          "primaryKey": {
+            "ID": "64BB1EBE-41EC-4E15-8CBA-DA67E9B73FD3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "TIMEOUT",
+            "IsSuccess": false,
+            "Description": "Buffer action aborted or timed out via AbortSignal"
+          },
+          "primaryKey": {
+            "ID": "76936EDE-2EC9-4237-AEFD-804CC7C23EE8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PLATFORM_ERROR",
+            "IsSuccess": false,
+            "Description": "Buffer API or input validation error occurred"
+          },
+          "primaryKey": {
+            "ID": "3479038C-B27B-428C-A14C-AA7966D1D730"
+          }
         }
       ]
     },
@@ -1499,7 +1796,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "Description": "The CompanyIntegration ID for Buffer OAuth credentials",
-            "IsRequired": false
+            "IsRequired": true
           },
           "primaryKey": {
             "ID": "14CE0CE0-FF59-4E88-BEF4-CD9545896379"
@@ -1731,7 +2028,7 @@
             "ActionID": "@parent:ID",
             "Name": "Posts",
             "Type": "Output",
-            "ValueType": "Other",
+            "ValueType": "Simple Object",
             "IsArray": true,
             "IsRequired": false,
             "Description": "Array of sent posts from Buffer"
@@ -1745,7 +2042,7 @@
             "ActionID": "@parent:ID",
             "Name": "Summary",
             "Type": "Output",
-            "ValueType": "Other",
+            "ValueType": "Simple Object",
             "IsArray": false,
             "IsRequired": false,
             "Description": "Sent posts summary including pagination metadata"
@@ -1815,6 +2112,72 @@
             "lastModified": "2025-12-30T23:06:58.489Z",
             "checksum": "7f6045780374f1dcbb1202232b8fc7070e6f924e0d5e510f5aad9d97ace0c907"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "A required input parameter (such as CompanyIntegrationID) was not provided"
+          },
+          "primaryKey": {
+            "ID": "591B6C99-A5D4-4904-8C2B-4F926FFBB5B7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CREDENTIAL",
+            "IsSuccess": false,
+            "Description": "Supplied CredentialID could not be resolved or is inactive"
+          },
+          "primaryKey": {
+            "ID": "611B8279-F78F-4804-B3E8-E5EE73F75B89"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_PERMISSIONS",
+            "IsSuccess": false,
+            "Description": "Buffer account lacks permission for the requested operation"
+          },
+          "primaryKey": {
+            "ID": "473AD19D-079A-48F8-9A7F-5DFF358EAE98"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POST_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested Buffer post was not found"
+          },
+          "primaryKey": {
+            "ID": "5C180B57-6516-4F51-A34F-9DC8A7CFCE56"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "TIMEOUT",
+            "IsSuccess": false,
+            "Description": "Buffer action aborted or timed out via AbortSignal"
+          },
+          "primaryKey": {
+            "ID": "3D3BC85C-85E5-4308-B0EC-C9C9F669DD56"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PLATFORM_ERROR",
+            "IsSuccess": false,
+            "Description": "Buffer API or input validation error occurred"
+          },
+          "primaryKey": {
+            "ID": "19AFC13E-9EBC-4E70-A5D6-AE8846617DA7"
+          }
         }
       ]
     },
@@ -1849,7 +2212,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "Description": "The CompanyIntegration ID for Buffer OAuth credentials",
-            "IsRequired": false
+            "IsRequired": true
           },
           "primaryKey": {
             "ID": "C83CE5F4-DA61-493E-AD36-35AE932560A3"
@@ -2004,7 +2367,7 @@
             "ActionID": "@parent:ID",
             "Name": "Summary",
             "Type": "Output",
-            "ValueType": "Other",
+            "ValueType": "Simple Object",
             "IsArray": false,
             "IsRequired": false,
             "Description": "Reorder summary (currently NOT_SUPPORTED by Buffer GraphQL API)"
@@ -2074,6 +2437,17 @@
             "lastModified": "2025-12-30T23:06:58.630Z",
             "checksum": "a8137c94a7a2296c81e78e628b21470290b3d1fc82c6f18cdd2bdee7dacaaef6"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_SUPPORTED",
+            "IsSuccess": false,
+            "Description": "Operation is not currently exposed by the Buffer GraphQL API"
+          },
+          "primaryKey": {
+            "ID": "CFA995FF-0AA4-4F14-9EF8-BF90A2E0315A"
+          }
         }
       ]
     },
@@ -2108,7 +2482,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "Description": "The CompanyIntegration ID for Buffer OAuth credentials",
-            "IsRequired": false
+            "IsRequired": true
           },
           "primaryKey": {
             "ID": "DB1281C1-3C23-4C18-9C6C-5C72BF11964A"
@@ -2231,7 +2605,7 @@
             "ActionID": "@parent:ID",
             "Name": "Posts",
             "Type": "Output",
-            "ValueType": "Other",
+            "ValueType": "Simple Object",
             "IsArray": true,
             "Description": "Array of matching posts",
             "IsRequired": false
@@ -2352,7 +2726,7 @@
             "ActionID": "@parent:ID",
             "Name": "Summary",
             "Type": "Output",
-            "ValueType": "Other",
+            "ValueType": "Simple Object",
             "IsArray": false,
             "IsRequired": false,
             "Description": "Search summary including match count"
@@ -2421,6 +2795,72 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.769Z",
             "checksum": "7f6045780374f1dcbb1202232b8fc7070e6f924e0d5e510f5aad9d97ace0c907"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "A required input parameter (such as CompanyIntegrationID) was not provided"
+          },
+          "primaryKey": {
+            "ID": "A4366BC9-83CC-4F1E-9642-B4BF36EDCDB8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CREDENTIAL",
+            "IsSuccess": false,
+            "Description": "Supplied CredentialID could not be resolved or is inactive"
+          },
+          "primaryKey": {
+            "ID": "DAC05335-4E9C-4CF4-83D0-667F6170C462"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_PERMISSIONS",
+            "IsSuccess": false,
+            "Description": "Buffer account lacks permission for the requested operation"
+          },
+          "primaryKey": {
+            "ID": "F78860DD-5EAA-4642-8624-3CD5C21F2B50"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POST_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested Buffer post was not found"
+          },
+          "primaryKey": {
+            "ID": "C686C37E-38EC-4A2C-B89E-B5408B3983E6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "TIMEOUT",
+            "IsSuccess": false,
+            "Description": "Buffer action aborted or timed out via AbortSignal"
+          },
+          "primaryKey": {
+            "ID": "B4AEA878-00D9-434D-9884-1E9534567AB4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PLATFORM_ERROR",
+            "IsSuccess": false,
+            "Description": "Buffer API or input validation error occurred"
+          },
+          "primaryKey": {
+            "ID": "E418A36D-063C-4FF0-A0E9-9ECA8AA81ACC"
           }
         }
       ]
