@@ -583,7 +583,7 @@ describe('a saved query that writes a value tag inside a SQL string literal is r
         seed('SELECT ID, Name FROM vwProjects WHERE OwnerID = {{ Owner | sqlString }}');
         const result = await provider.Run({ QueryID: 'q-1', Parameters: { Owner: "O'Brien" } }, staff);
         expect(result.Success).toBe(true);
-        expect(provider.Executed).toEqual(["SELECT TOP 10001 ID, Name FROM vwProjects WHERE OwnerID = 'O''Brien'"]);
+        expect(provider.Executed).toEqual(["SELECT ID, Name FROM vwProjects WHERE OwnerID = 'O''Brien'"]);
     });
 });
 
@@ -636,7 +636,7 @@ describe('a saved query that writes a value tag inside a quoted identifier is re
         seed('SELECT ID, {{ Col | sqlIdentifier }} FROM vwProjects');
         const result = await provider.Run({ QueryID: 'q-1', Parameters: { Col: 'Name' } }, staff);
         expect(result.Success).toBe(true);
-        expect(provider.Executed).toEqual(['SELECT TOP 10001 ID, [Name] FROM vwProjects']);
+        expect(provider.Executed).toEqual(['SELECT ID, [Name] FROM vwProjects']);
     });
 
     it('lists a string-literal tag and an identifier tag in one refusal', async () => {

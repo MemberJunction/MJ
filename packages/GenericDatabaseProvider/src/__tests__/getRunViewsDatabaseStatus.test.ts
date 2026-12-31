@@ -11,6 +11,7 @@ vi.mock('@memberjunction/encryption', () => ({
 }));
 
 import { GenericDatabaseProviderTestBase } from './helpers/GenericDatabaseProviderTestBase';
+import { RunWithReadLimitsBudget } from '../ReadLimits.js';
 import { ClearAllDataHooks, RegisterDataHook, EntityInfo, ExecuteSQLOptions, RunViewParams, UserInfo } from '@memberjunction/core';
 import type { SaveSQLResult, DeleteSQLResult } from '../GenericDatabaseProvider';
 
@@ -87,11 +88,11 @@ describe('GenericDatabaseProvider.GetRunViewsDatabaseStatus', () => {
 
     it('bounds both differential reads with one overflow row', async () => {
         provider.Rows = [];
-        await provider.ProbeDelta(user);
+        await RunWithReadLimitsBudget(() => provider.ProbeDelta(user));
         expect(provider.Statements).toHaveLength(2);
         for (const sql of provider.Statements) expect(sql).toMatch(/LIMIT 3$/);
         provider.Rows = [{}, {}, {}];
-        await expect(provider.ProbeDelta(user)).rejects.toThrow(/Read limit exceeded/);
+        await expect(RunWithReadLimitsBudget(() => provider.ProbeDelta(user))).rejects.toThrow(/Read limit exceeded/);
     });
 
     it('counts rows and reads the newest timestamp from the database, one entry per view in order', async () => {

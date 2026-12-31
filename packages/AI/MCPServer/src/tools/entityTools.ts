@@ -23,7 +23,7 @@ import {
     UserInfo
 } from "@memberjunction/core";
 import { SerializeValidationErrors } from '@memberjunction/global';
-import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
+import { ClientClauseScreen, RunWithReadLimitsBudget } from '@memberjunction/generic-database-provider';
 import { z } from "zod";
 import type { AddToolFn, ToolConfig } from '../Server.js';
 import { RunViewForClient } from './viewQueryFailure.js';
@@ -76,13 +76,13 @@ export function AddEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
             }
             const rv = new RunView();
             // Plain rows, never entity objects: what goes on the wire is the row, projected below.
-            const result = await RunViewForClient(rv.RunView<Record<string, unknown>>({
+            const result = await RunWithReadLimitsBudget(() => RunViewForClient(rv.RunView<Record<string, unknown>>({
                 EntityName: entity.Name,
                 ExtraFilter: extraFilter,
                 OrderBy: orderBy,
                 Fields: props.fields ? props.fields as string[] : undefined,
                 ResultType: 'simple',
-            }, sessionUser), entity.Name);
+            }, sessionUser), entity.Name));
             if (!result.Success) return JSON.stringify({ Success: false, Results: [], ErrorMessage: result.ErrorMessage });
             const rows = ProjectEntityValueRowsForUser(md, entity, result.Results, sessionUser);
             return JSON.stringify({ ...result, Results: rows });

@@ -1930,8 +1930,12 @@ describe('RenderedSQL in ExecuteQueryFromSpec', () => {
     it('rejects an oversized batch before scheduling database work', async () => {
         const size = LimitsConfigResolver.Instance.ReadPolicy.MaxBatchItems + 1;
         const execute = vi.spyOn(provider, 'ExecuteSQL');
-        const queries = await provider.RunQueries(Array.from({ length: size }, () => ({ QueryName: 'Example' })), mockUser);
-        const views = await provider.RunViews(Array.from({ length: size }, () => ({ EntityName: 'MJ: Users' })), mockUser);
+        const queries = await RunWithReadLimitsBudget(() =>
+            provider.RunQueries(Array.from({ length: size }, () => ({ QueryName: 'Example' })), mockUser)
+        );
+        const views = await RunWithReadLimitsBudget(() =>
+            provider.RunViews(Array.from({ length: size }, () => ({ EntityName: 'MJ: Users' })), mockUser)
+        );
         for (const results of [queries, views]) {
             expect(results).toHaveLength(size);
             for (const result of results) {

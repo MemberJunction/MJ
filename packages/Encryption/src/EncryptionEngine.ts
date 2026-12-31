@@ -825,18 +825,10 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
                 (error.message === ENCRYPTION_KEY_UNAVAILABLE_PUBLIC_MESSAGE || /not found|missing|does not exist/i.test(error.message))) {
                 reason = 'Missing';
             }
-            WithoutDiagnosticCapture(() => LogErrorEx({
-                message: ENCRYPTION_KEY_UNAVAILABLE_PUBLIC_MESSAGE,
-                category: 'Encryption',
-                severity: 'warning',
-                metadata: {
-                    KeyID: config.keyId,
-                    Operation: operation,
-                    Reason: reason,
-                    ErrorClass: error instanceof Error ? error.constructor.name : 'Unknown'
-                },
-            }));
-            ReportEncryptionKeyUnavailable(diagnostic);
+            ReportEncryptionKeyUnavailable(diagnostic, {
+                Reason: reason,
+                ErrorClass: error instanceof Error ? error.constructor.name : 'Unknown',
+            });
             throw diagnostic;
         }
     }

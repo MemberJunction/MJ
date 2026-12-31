@@ -9,7 +9,7 @@
  *
  * @module @memberjunction/server
  */
-import { ActionEngineServer } from '@memberjunction/actions';
+import { ActionEngineServer, RunAsActionRoot } from '@memberjunction/actions';
 import { ActionParam } from '@memberjunction/actions-base';
 import { BuildActionOutputObject } from '@memberjunction/ai-core-plus';
 import { LogError } from '@memberjunction/core';
@@ -26,7 +26,7 @@ export class TaskGraphActionRunner implements TaskActionRunner {
                 return { Success: false, ErrorMessage: `Action ${params.ActionID} is not in the engine's metadata.` };
             }
 
-            const result = await WithTaskActionDispatch(params.TaskID, () => ActionEngineServer.Instance.RunAction({
+            const result = await RunAsActionRoot(() => WithTaskActionDispatch(params.TaskID, () => ActionEngineServer.Instance.RunAction({
                 Action: action,
                 Provider: params.Provider,
                 ContextUser: params.ContextUser,
@@ -36,7 +36,7 @@ export class TaskGraphActionRunner implements TaskActionRunner {
                 // the time the dispatcher picks the task up. Re-evaluating here would ask a
                 // transition question with nothing to answer it, and fail closed on every retry.
                 Filters: [],
-            }));
+            })));
 
             const output = this.buildOutput(result.Params, result.Message);
             const unstorable = this.findUnstorableOutput(output);

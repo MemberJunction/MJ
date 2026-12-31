@@ -19,8 +19,8 @@ const explorer = cosmiconfigSync('mj', { searchStrategy: 'global' });
 
 const userHandlingInfoSchema = z.object({
   autoCreateNewUsers: z.boolean().optional().default(false),
-  /** When true (default), external JWT sign-ins must carry a verified email assertion unless the provider is explicitly exempted. */
-  requireVerifiedEmail: z.boolean().optional().default(true),
+  /** When true, external JWT sign-ins must carry a verified email assertion unless the provider is explicitly exempted. */
+  requireVerifiedEmail: z.boolean().optional().default(false),
   /** Provider names or issuer URLs allowed to omit email_verified under requireVerifiedEmail (explicit false is always refused). */
   verifiedEmailOptionalProviders: z.array(z.string()).optional().default([]),
   /** When true, auto-provisioning is restricted to the domains in `newUserAuthorizedDomains`. */
@@ -1158,6 +1158,8 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
   // User handling defaults
   userHandling: {
     autoCreateNewUsers: true,
+    requireVerifiedEmail: false,
+    verifiedEmailOptionalProviders: [],
     newUserLimitedToAuthorizedDomains: false,
     newUserAuthorizedDomains: [],
     // 'UI' ONLY, deliberately (issue #4260). Auto-provisioning is on by default above, with no

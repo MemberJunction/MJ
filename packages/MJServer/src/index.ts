@@ -71,9 +71,10 @@ import { ActionEngineServer } from '@memberjunction/actions';
 import { RuntimeSchemaManager } from '@memberjunction/schema-engine';
 import { SetPromptUsagePolicy } from '@memberjunction/ai-agents';
 import { SetMessageSendPolicy } from '@memberjunction/core-actions';
+import { SetTemplatePromptUsagePolicy } from '@memberjunction/templates';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { EncryptionEngine, ReportEncryptionKeyUnavailable, ENCRYPTION_KEY_UNAVAILABLE } from '@memberjunction/encryption';
-import { PrepareSubscriptionOperation } from './SubscriptionOperation.js';
+import { PrepareSubscriptionOperation, RefuseWebSocketExecute } from './SubscriptionOperation.js';
 import { CreateServerActionExecutionPolicy } from './services/ActionExecutionPolicy.js';
 import { ResolveSchemaPoolCredentials } from './services/PoolVerification.js';
 import { UsageReservations } from './services/UsageReservations.js';
@@ -531,6 +532,7 @@ const setupComplete$ = new ReplaySubject(1);
   });
   SetPromptUsagePolicy(usage);
   SetMessageSendPolicy(usage);
+  SetTemplatePromptUsagePolicy(usage);
   CredentialEngine.Instance.SetEncryptionDiagnosticResolver({
     ReportUnavailable(encryptedValue) {
       const { keyId } = EncryptionEngine.Instance.ParseEncryptedValue(encryptedValue);
@@ -1392,6 +1394,7 @@ const setupComplete$ = new ReplaySubject(1);
         Variables: msg.payload.variables,
         Limits: configInfo.graphqlQueryLimits,
       }),
+      execute: () => RefuseWebSocketExecute(),
       // context() now just reads the already-validated payload — no I/O, no logging
       context: async (ctx) => {
         // No RequestOrigin here: the upgrade request's Origin is not carried onto subscription contexts.

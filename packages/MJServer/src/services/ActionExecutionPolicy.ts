@@ -5,7 +5,7 @@ import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import { RunView, type UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { IsValidUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, IsValidUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { GetCurrentTaskGraphActionContext } from '@memberjunction/task-graph';
 
 const taskDispatch = new AsyncLocalStorage<{ TaskID?: string }>();
@@ -31,23 +31,27 @@ function matchesTask({ ActionID, Principal }: ActionAuthorizationRequest): boole
 }
 
 async function matchesAgent(request: ActionAuthorizationRequest, reader: UserInfo): Promise<boolean> {
-    const { AgentID, ActionID, Principal } = request;
+    const { AgentID, ActionID, Principal, RuntimeAdded } = request;
     if (!AgentID || !IsValidUUID(AgentID) || !IsValidUUID(ActionID) ||
         !UUIDsEqual(AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID(), AgentID) ||
         !await AIAgentPermissionHelper.HasPermission(AgentID, Principal.User, 'run')) return false;
 
     const rv = RunView.FromMetadataProvider(Principal.Provider);
-    const agents = await rv.RunView<{ ID: string; BaseAgentID: string | null; Status: string }>({
-        EntityName: 'MJ: AI Agents', Fields: ['ID', 'BaseAgentID', 'Status'], ResultType: 'simple', BypassCache: true,
-    }, reader);
-    if (!agents.Success) return false;
-    const byID = new UUIDMap<typeof agents.Results[number]>();
-    for (const agent of agents.Results) byID.Set(agent.ID, agent);
+    // Walk only this agent's BaseAgentID inheritance chain instead of scanning the full MJ: AI Agents table.
     const chain = new UUIDSet();
     let cursor: string | null = AgentID;
     while (cursor) {
         if (!IsValidUUID(cursor) || chain.Has(cursor)) return false;
-        const agent = byID.Get(cursor);
+        const loaded = await rv.RunView<{ ID: string; BaseAgentID: string | null; Status: string }>({
+            EntityName: 'MJ: AI Agents',
+            ExtraFilter: `ID='${cursor}'`,
+            Fields: ['ID', 'BaseAgentID', 'Status'],
+            MaxRows: 1,
+            ResultType: 'simple',
+            BypassCache: true,
+        }, reader);
+        if (!loaded.Success) return false;
+        const agent = IndexByUUID(loaded.Results).Get(cursor);
         if (!agent || agent.Status !== 'Active') return false;
         chain.Add(cursor);
         cursor = agent.BaseAgentID;
@@ -55,23 +59,34 @@ async function matchesAgent(request: ActionAuthorizationRequest, reader: UserInf
 
     const agentFilter = `AgentID IN ('${[...chain].join("','")}')`;
     const bindingFilter = `${agentFilter} AND ActionID='${ActionID}'`;
-    const [actions, steps, skills, links] = await rv.RunViews<{
-        AgentID: string; Status: string; SkillID: string;
+    // Check direct agent-action bindings and active action steps first (common hot path);
+    // explicit bindings (including revocations) take precedence over runtime-added or skill actions.
+    const [actions, steps] = await rv.RunViews<{
+        AgentID: string; Status: string;
     }>([
-        { EntityName: 'MJ: AI Agent Actions', ExtraFilter: bindingFilter, Fields: ['AgentID', 'Status'] },
-        { EntityName: 'MJ: AI Agent Steps', ExtraFilter: bindingFilter + " AND Status='Active' AND StepType='Action'", Fields: ['AgentID'] },
-        { EntityName: 'MJ: AI Agent Skills', ExtraFilter: agentFilter, Fields: ['AgentID', 'SkillID', 'Status'] },
-        { EntityName: 'MJ: AI Skill Actions', ExtraFilter: `ActionID='${ActionID}' AND ExposeToModel = 1`, Fields: ['SkillID'] },
-    ].map(view => ({ ...view, ResultType: 'simple' as const, BypassCache: true })), reader);
-    if (!actions?.Success || !steps?.Success || !skills?.Success || !links?.Success) return false;
+        { EntityName: 'MJ: AI Agent Actions', ExtraFilter: bindingFilter, Fields: ['AgentID', 'Status'], ResultType: 'simple', BypassCache: true },
+        { EntityName: 'MJ: AI Agent Steps', ExtraFilter: bindingFilter + " AND Status='Active' AND StepType='Action'", Fields: ['AgentID'], ResultType: 'simple', BypassCache: true },
+    ], reader);
+    if (!actions?.Success || !steps?.Success) return false;
 
-    // The nearest explicit binding wins, including a revocation of an inherited grant.
+    // The nearest explicit binding wins, including a revocation of an inherited grant or runtime/skill addition.
     const grants = new UUIDMap<boolean>();
     for (const row of actions.Results) grants.Set(row.AgentID, row.Status === 'Active' && grants.Get(row.AgentID) !== false);
     for (const id of chain) {
         if (grants.Has(id)) return grants.Get(id) === true;
     }
+    // Trusted server-supplied `ExecuteAgentParams.actionChanges` (`mode: 'add'`) binds an action to
+    // this live run when no explicit revocation exists along the agent's inheritance chain.
+    if (RuntimeAdded === true) return true;
     if (steps.Results.some(row => chain.Has(row.AgentID))) return true;
+
+    const [skills, links] = await rv.RunViews<{
+        AgentID: string; Status: string; SkillID: string;
+    }>([
+        { EntityName: 'MJ: AI Agent Skills', ExtraFilter: agentFilter, Fields: ['AgentID', 'SkillID', 'Status'], ResultType: 'simple', BypassCache: true },
+        { EntityName: 'MJ: AI Skill Actions', ExtraFilter: `ActionID='${ActionID}' AND ExposeToModel = 1`, Fields: ['SkillID'], ResultType: 'simple', BypassCache: true },
+    ], reader);
+    if (!skills?.Success || !links?.Success) return false;
 
     const byAgent = new UUIDMap<typeof skills.Results>();
     for (const skill of skills.Results) {

@@ -1,6 +1,7 @@
 import { EvaluateRecipientPolicy, GetMessageSendPolicy, type MessageSendReservation } from './MessageSendPolicy';
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { BaseAction } from "@memberjunction/actions";
+import { Metadata } from "@memberjunction/core";
 import { RegisterClass } from "@memberjunction/global";
 import { CommunicationEngine } from "@memberjunction/communication-engine";
 import { Message } from "@memberjunction/communication-types";
@@ -40,7 +41,8 @@ export class SendSingleMessageAction extends BaseAction {
 
         const refused = { Success: false, ResultCode: 'MESSAGE_REFUSED', Message: 'Message could not be authorized.' };
         const policy = GetMessageSendPolicy();
-        if (!policy || !params.ContextUser?.ID?.trim() || !params.Provider || typeof messageType.Value !== 'string') return refused;
+        const providerForPolicy = params.Provider ?? Metadata.Provider; // global-provider-ok: standalone CLI hosts may not attach params.Provider
+        if (!policy || !params.ContextUser?.ID?.trim() || !providerForPolicy || typeof messageType.Value !== 'string') return refused;
         const recipients = EvaluateRecipientPolicy(to.Value, messageType.Value);
         if (!recipients) return refused;
 
@@ -69,7 +71,7 @@ export class SendSingleMessageAction extends BaseAction {
         let reservation: MessageSendReservation;
         try {
             reservation = await policy.Reserve({
-                User: params.ContextUser, Provider: params.Provider, Recipients: recipients, MessageType: mt.Name
+                User: params.ContextUser, Provider: providerForPolicy, Recipients: recipients, MessageType: mt.Name
             });
         } catch {
             return refused;

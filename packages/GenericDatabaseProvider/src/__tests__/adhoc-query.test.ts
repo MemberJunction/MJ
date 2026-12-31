@@ -5,7 +5,7 @@ vi.mock('sql-formatter', () => ({
     format: (sql: string) => sql,
 }));
 
-import { DatabasePlatform, DeleteSQLResult, ExecuteSQLOptions, QueryExecutionSpec, RunQueryParams, RunQueryResult, SaveSQLResult, UserInfo } from '@memberjunction/core';
+import { DatabasePlatform, DeleteSQLResult, ExecuteSQLOptions, QueryExecutionSpec, RunQueryParams, RunQueryResult, SaveSQLResult, ServerOperationScopeManager, UserInfo } from '@memberjunction/core';
 import { SystemUserID } from '../systemUser';
 
 /**
@@ -132,6 +132,18 @@ describe('ad-hoc SQL with MaxRows is paged in the database', () => {
         expect(provider.Executed).toEqual(['SELECT TOP 10001 1 AS a']);
         expect(result.Results).toEqual([{ a: 1 }, { a: 2 }, { a: 3 }]);
         expect(result.TotalRowCount).toBe(3);
+    });
+
+    it('inside RunWithUnboundedRead does not cap unpaged ad-hoc SQL for a non-system caller', async () => {
+        const provider = new AdhocTestProvider('sqlserver');
+        provider.Answers = [[{ a: 1 }, { a: 2 }]];
+        const reader = new UserInfo(undefined, { ID: 'reader', UserRoles: [] });
+        const result = await ServerOperationScopeManager.Instance.RunWithUnboundedRead(() =>
+            provider.RunAdhoc({ SQL: 'SELECT 1 AS a' }, reader)
+        );
+        expect(provider.Executed).toEqual(['SELECT 1 AS a']);
+        expect(result.Success).toBe(true);
+        expect(result.Results).toEqual([{ a: 1 }, { a: 2 }]);
     });
 });
 

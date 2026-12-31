@@ -73,10 +73,34 @@ describe('API key lifecycle', () => {
         expect(await record.Delete()).toBe(false);
     });
 
-    it('requires an active, matching assignment target for Owners', async () => {
-        const record = key(other, self, true, 'Owner');
-        expect(await record.Save()).toBe(false);
-        record.ProviderToUse.GetEntityObject.mockResolvedValue({ ID: other, UserID: self, Load: async () => true, IsActive: true });
-        expect(await record.Save()).toBe(true);
+    it('requires an active, matching assignment target for Owners on create, reassign, or reactivate, but allows revoking a deactivated user key', async () => {
+        // Reassigning from self to inactive other user must fail
+        const reassign = key(other, self, true, 'Owner');
+        expect(await reassign.Save()).toBe(false);
+        reassign.ProviderToUse.GetEntityObject.mockResolvedValue({ ID: other, UserID: self, Load: async () => true, IsActive: true });
+        expect(await reassign.Save()).toBe(true);
+
+        // Revoking an existing key belonging to a deactivated user must succeed
+        const revokeDeactivated = key(other, other, true, 'Owner');
+        revokeDeactivated.Status = 'Revoked';
+        revokeDeactivated.ProviderToUse.GetEntityObject.mockImplementation(async (entityName: string) => {
+            if (entityName === 'MJ: API Keys') {
+                return { ID: keyID, UserID: other, Status: 'Active', Load: async () => true };
+            }
+            return { ID: other, IsActive: false, Load: async () => true };
+        });
+        expect(await revokeDeactivated.Save()).toBe(true);
+
+        // Reactivating a revoked key belonging to a deactivated user must fail
+        const reactivateDeactivated = key(other, other, true, 'Owner');
+        reactivateDeactivated.original.Status = 'Revoked';
+        reactivateDeactivated.Status = 'Active';
+        reactivateDeactivated.ProviderToUse.GetEntityObject.mockImplementation(async (entityName: string) => {
+            if (entityName === 'MJ: API Keys') {
+                return { ID: keyID, UserID: other, Status: 'Revoked', Load: async () => true };
+            }
+            return { ID: other, IsActive: false, Load: async () => true };
+        });
+        expect(await reactivateDeactivated.Save()).toBe(false);
     });
 });

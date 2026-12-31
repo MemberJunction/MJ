@@ -54,7 +54,7 @@ import {
     ResolveDecisionState,
     type TaskGraphDecisionAnswer,
 } from '@memberjunction/ai-core-plus';
-import { DatabaseProviderBase, IMetadataProvider, IRunQueryProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, IMetadataProvider, IRunQueryProvider, LogError, LogStatus, RunView, ServerOperationScopeManager, UserInfo } from '@memberjunction/core';
 import { IShutdownable, IsValidUUID, NormalizeUUID, ShutdownRegistry, UUIDsEqual } from '@memberjunction/global';
 import { MJTaskEntity, MJTaskDependencyEntity, MJAIAgentRunEntity, MJAIAgentRequestEntity, MJAIAgentRunStepEntity } from '@memberjunction/core-entities';
 import type { MJTaskEntity_ITaskStepConfiguration, MJTaskEntity_ITaskLoopIteration } from '@memberjunction/core-entities';
@@ -1091,6 +1091,19 @@ export class TaskGraphDispatcher implements IShutdownable {
      * would otherwise let a slow database multiply in-flight work past the cap.
      */
     private async pollOnce(): Promise<void> {
+        let runAsServerWork: (<T>(fn: () => T) => T) | undefined;
+        try {
+            const scopeMgr = ServerOperationScopeManager?.Instance;
+            if (scopeMgr && typeof scopeMgr.RunAsServerWork === 'function') {
+                runAsServerWork = (fn) => scopeMgr.RunAsServerWork(fn);
+            }
+        } catch {
+            // Partial unit-test mocks of @memberjunction/core may omit ServerOperationScopeManager.
+        }
+        return runAsServerWork ? runAsServerWork(() => this.pollOnceBody()) : this.pollOnceBody();
+    }
+
+    private async pollOnceBody(): Promise<void> {
         if (!this.running || this.polling) return;
 
         this.polling = true;

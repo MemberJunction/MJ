@@ -562,13 +562,13 @@ authProviders: [
 ]
 ```
 
-Turn `requireVerifiedEmail` on for providers that let people sign up with an unverified address (for example Auth0 database connections, Okta self-service registration, Cognito). When it is off, a token that omits both `email_verified` and `xms_edov` is accepted.
+Turn `requireVerifiedEmail` on for providers that let people sign up with an unverified address (for example Auth0 database connections, Okta self-service registration, Cognito). You can also enable global verification via `userHandling.requireVerifiedEmail: true` (default `false` so existing Entra ID and local-dev deployments retain their existing behavior), and exempt enterprise IdPs that omit verification claims (such as Entra ID tenants carrying only `preferred_username`) via `userHandling.verifiedEmailOptionalProviders` (e.g., `['azure']` or issuer URLs). When both global and per-provider `requireVerifiedEmail` are off, a token that omits both `email_verified` and `xms_edov` is accepted.
 
-**Where to set `requireVerifiedEmail`.** In `mj.config.cjs` the value must be a boolean; any other value stops the server at startup. In `AdditionalConfiguration`, `true` turns the strict rule on; any other value except `false` (for example the text `"true"`) also turns it on and logs an error. A missing value leaves it off.
+**Where to set per-provider `requireVerifiedEmail`.** In `mj.config.cjs` the value must be a boolean; any other value stops the server at startup. In `AdditionalConfiguration`, `true` turns the strict rule on; any other value except `false` (for example the text `"true"`) also turns it on and logs an error. A missing value leaves it off.
 
 - **`mj.config.cjs`:** add `requireVerifiedEmail: true` to the provider entry, as in the example above.
-- **Environment variables only:** providers that are configured only through environment variables (for example `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`) cannot turn the option on. To turn it on, declare the provider in the `authProviders` array of `mj.config.cjs` or add a row to the `MJ: Authentication Providers` table. An `authProviders` array in the config file replaces the providers from environment variables.
-- **`MJ: Authentication Providers` table:** put `{"requireVerifiedEmail": true}` in `AdditionalConfiguration`. A row with the same `Name` as a provider from the config file replaces that provider, so the option then follows the row, not the config file.
+- **Environment variables only:** providers that are configured only through environment variables (for example `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`) cannot turn the per-provider option on, and a metadata row in `MJ: Authentication Providers` sharing the env-discovered `Name` (such as `'auth0'`) is skipped so database writes cannot override server-configured providers. To turn it on, declare the provider in the `authProviders` array of `mj.config.cjs`, or enable global `userHandling.requireVerifiedEmail: true` (or remove the env variables if you manage the provider purely via `MJ: Authentication Providers`). An `authProviders` array in the config file replaces the providers from environment variables.
+- **`MJ: Authentication Providers` table:** put `{"requireVerifiedEmail": true}` in `AdditionalConfiguration`. Providers declared in the config file take precedence over database rows sharing the same `Name` (a metadata row with a duplicate `Name` is ignored so database writes cannot override configured providers).
 
 **Which claim gives the address.** The values below come from each provider class's `extractUserInfo`.
 
@@ -577,10 +577,10 @@ Turn `requireVerifiedEmail` on for providers that let people sign up with an unv
 | `auth0` | `email`; when it is missing, `preferred_username` | Only `email`, with `email_verified` (or `xms_edov`) true |
 | `okta` | `email`; when it is missing, `preferred_username` | Only `email`, with `email_verified` (or `xms_edov`) true |
 | `cognito` | `email`; when it is missing, `cognito:username` | Only `email`, with `email_verified` (boolean or `"true"`) true |
-| `msal` (Microsoft Entra ID) | `email`; when it is missing, `preferred_username` | Only `email`, with `xms_edov` (or `email_verified`) true. Configure Entra ID to emit the `xms_edov` optional claim before turning this on; tenants that omit both claims should leave `requireVerifiedEmail` off. |
+| `msal` (Microsoft Entra ID) | `email`; when it is missing, `preferred_username` | Only `email`, with `xms_edov` (or `email_verified`) true. Configure Entra ID to emit the `xms_edov` optional claim before turning this on; tenants that omit both claims should leave per-provider `requireVerifiedEmail` off (and add `'azure'` to `userHandling.verifiedEmailOptionalProviders` if global verification is enabled). |
 | `google` | `email` | Only `email`, with `email_verified` true |
 | `workos` | `email` (from the WorkOS JWT Template); when it is missing, `preferred_username` | Only `email`, with `email_verified` true |
-| `magic-link`, `local` | `email` (the server makes these tokens itself) | Magic-link tokens (`mj_magic_link: true`) are accepted when verification claims are omitted |
+| `magic-link`, `local` | `email` (the server makes these tokens itself) | Magic-link (`mj_magic_link: true`) and local-dev (`local`) tokens are treated as verified internal identities when verification claims are omitted |
 
 The MCP server (`@memberjunction/ai-mcp-server`) applies the same claim normalizer and per-provider rule to bearer tokens and to the upstream token of its OAuth proxy. In the proxy, the default rule also accepts `unique_name` and `upn` after `preferred_username`.
 

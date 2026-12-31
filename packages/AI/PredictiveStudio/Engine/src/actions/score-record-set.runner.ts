@@ -32,6 +32,7 @@ import type { RecordRef, RecordProcessorContext, RecordResult } from '@memberjun
 
 import { MLModelInferenceProcessor } from '../scoring/ml-model-inference-processor';
 import { RunViewMLModelLoader, MJSidecarPredictor } from '../scoring/seams';
+import { RunPredictiveUnboundedRead } from '../util/unbounded-read';
 import { ReadCapExceededError } from '../feature-assembly/read-cap-error';
 import type { MLInferenceDeps, IArtifactLoader } from '../scoring/types';
 import type { MLInferenceResultPayload } from '../scoring/ml-model-inference-processor';
@@ -220,7 +221,7 @@ export class ProductionScoreRecordSetRunner implements IScoreRecordSetRunner {
     for (let i = 0; i < recordIds.length; i += ProductionScoreRecordSetRunner.ID_CHUNK_SIZE) {
       chunks.push(recordIds.slice(i, i + ProductionScoreRecordSetRunner.ID_CHUNK_SIZE));
     }
-    const results = await rv.RunViews<BaseEntity>(
+    const results = await RunPredictiveUnboundedRead(() => rv.RunViews<BaseEntity>(
       chunks.map((chunk) => ({
         EntityName: entityInfo.Name,
         ExtraFilter: this.primaryKeyInFilter(entityInfo, chunk),
@@ -228,7 +229,7 @@ export class ProductionScoreRecordSetRunner implements IScoreRecordSetRunner {
         ResultType: 'entity_object' as const,
       })),
       contextUser,
-    );
+    ));
     return results.flatMap((res) => this.toRecordRefs(res, `entity '${entityInfo.Name}'`, (row) => this.entityToRecordRef(row, entityInfo.ID)));
   }
 
@@ -277,7 +278,7 @@ export class ProductionScoreRecordSetRunner implements IScoreRecordSetRunner {
     provider: IMetadataProvider,
   ): Promise<RecordRef[]> {
     const cap = ProductionScoreRecordSetRunner.explicitCap(maxRows);
-    const result = await RunView.FromMetadataProvider(provider).RunView<BaseEntity>(
+    const result = await RunPredictiveUnboundedRead(() => RunView.FromMetadataProvider(provider).RunView<BaseEntity>(
       {
         EntityName: entityName,
         ExtraFilter: extraFilter,
@@ -288,7 +289,7 @@ export class ProductionScoreRecordSetRunner implements IScoreRecordSetRunner {
         ResultType: 'entity_object',
       },
       contextUser,
-    );
+    ));
     const entityId = this.resolveEntityId(entityName, provider);
     const refs = this.toRecordRefs(result, `entity '${entityName}'`, (row) => this.entityToRecordRef(row, entityId));
     if (cap !== undefined && refs.length > cap) {
@@ -308,10 +309,10 @@ export class ProductionScoreRecordSetRunner implements IScoreRecordSetRunner {
     contextUser: UserInfo | undefined,
     provider: IMetadataProvider,
   ): Promise<RecordRef[]> {
-    const result = await RunView.FromMetadataProvider(provider).RunView<BaseEntity>(
+    const result = await RunPredictiveUnboundedRead(() => RunView.FromMetadataProvider(provider).RunView<BaseEntity>(
       { ViewID: params.ViewID, IgnoreMaxRows: true, ResultType: 'entity_object' },
       contextUser,
-    );
+    ));
     return this.toRecordRefs(result, `view '${params.ViewID}'`, (row) => this.entityToRecordRef(row));
   }
 

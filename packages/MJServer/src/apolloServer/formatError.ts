@@ -23,6 +23,7 @@ const requestFailures = new Map<string, string>([
     ['FEATURE_DISABLED', 'This feature is disabled.'],
     ['IMPERSONATION_READ_ONLY', 'This session is read-only.'],
     ['OPERATION_LIMIT_EXCEEDED', 'GraphQL operation limit exceeded.'],
+    ['REMOTE_BROWSER_REFUSED', 'Remote browser viewing is not permitted.'],
     ['CREATE_ENTITY_ERROR', 'The record could not be created.'],
     ['SAVE_ENTITY_ERROR', 'The record could not be saved.'],
     ['DELETE_ENTITY_ERROR', 'The record could not be deleted.'],
@@ -67,6 +68,12 @@ export function StripSQLFromGraphQLError<T>(formatted: GraphQLFormattedError, or
             extensions: writeExtensions(code, formatted.extensions ?? {}),
         };
     }
+    if (source instanceof Error && IsClientSafeRefusal(source) && code === 'REMOTE_BROWSER_REFUSED') {
+        return {
+            message: cleanMessage(source.message), path: formatted.path, locations: formatted.locations,
+            extensions: { code: 'REMOTE_BROWSER_REFUSED' },
+        };
+    }
     const authCode = code === 'UNAUTHORIZED' ? 'FORBIDDEN' : code;
     const failure = ResolvePublicOperationError({
         Operation: 'Other',
@@ -78,7 +85,7 @@ export function StripSQLFromGraphQLError<T>(formatted: GraphQLFormattedError, or
     const isSafeGraphQLProtocolMessage =
         (code === 'GRAPHQL_VALIDATION_FAILED' || code === 'BAD_USER_INPUT') &&
         !ContainsExecutedSQL(formatted.message) &&
-        /^(?:Cannot query field |Unknown type |Variable "|Field "|Expected type |Argument |Fragment |Syntax Error:)/.test(formatted.message);
+        /^(?:Cannot query field |Unknown type |Unknown argument |Variable "|Field "|Expected type |Argument |Fragment |Syntax Error:)/.test(formatted.message);
     const requestMessage = failure.Code === 'OPERATION_FAILED' && typeof code === 'string'
         ? (isSafeGraphQLProtocolMessage ? formatted.message : requestFailures.get(code))
         : undefined;

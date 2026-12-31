@@ -314,4 +314,60 @@ describe('AgentDataPreloader PerAgent cache', () => {
             queryEngineSpy.mockRestore();
         }
     });
+
+    it('projects preloaded cached entity rows through field-level security for the acting user', async () => {
+        dataSources.length = 0;
+        dataSources.push({
+            AgentID: AGENT_ID,
+            Name: 'ENTITIES_FLS',
+            Status: 'Active',
+            ExecutionOrder: 1,
+            SourceType: 'RunView',
+            EntityName: 'MJ: Entities',
+            OrderBy: 'Name ASC',
+            FieldsToRetrieve: JSON.stringify(['Name', 'Description', 'BaseTable']),
+            ResultType: 'simple',
+            DestinationType: 'Data',
+            DestinationPath: null,
+            CachePolicy: 'None',
+            CacheTimeoutSeconds: 0,
+        });
+
+        const deniedRoleId = '11111111-1111-4111-8111-111111111111';
+        const entitiesMeta = new EntityInfo({
+            ID: '22222222-2222-4222-8222-222222222222',
+            Name: 'MJ: Entities',
+            EnableFieldLevelSecurity: true,
+            AllowCreateAPI: false,
+            AllowUpdateAPI: false,
+            AllowDeleteAPI: false,
+            Permissions: [{ RoleID: deniedRoleId, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false, Type: 'Allow' }],
+            Fields: [
+                { ID: 'f-1', Name: 'Name', IsPrimaryKey: true, Type: 'nvarchar', EntityFieldPermissions: [{ ID: 'p-1', EntityFieldID: 'f-1', RoleID: deniedRoleId, ReadAccess: 'Allow' }] },
+                { ID: 'f-2', Name: 'Description', IsPrimaryKey: false, Type: 'nvarchar', EntityFieldPermissions: [{ ID: 'p-2', EntityFieldID: 'f-2', RoleID: deniedRoleId, ReadAccess: 'Allow' }] },
+                {
+                    ID: 'f-3',
+                    Name: 'BaseTable',
+                    IsPrimaryKey: false,
+                    Type: 'nvarchar',
+                    EntityFieldPermissions: [{ ID: 'p-3', EntityFieldID: 'f-3', RoleID: deniedRoleId, ReadAccess: 'Deny' }],
+                },
+            ],
+        });
+        const flsProvider = {
+            Entities: [{ Name: 'Contacts', Description: 'Public desc', BaseTable: 'SecretBaseTable' }],
+            EntityByName: (name: string) => (name === 'MJ: Entities' ? entitiesMeta : undefined),
+        } as unknown as IMetadataProvider;
+
+        const restrictedUser = {
+            ID: 'user-fls',
+            Name: 'Restricted',
+            Type: 'User',
+            IsActive: true,
+            UserRoles: [{ UserID: 'user-fls', RoleID: deniedRoleId, Role: 'Restricted' }],
+        } as unknown as UserInfo;
+
+        const res = await AgentDataPreloader.Instance.PreloadAgentData(AGENT_ID, restrictedUser, undefined, flsProvider);
+        expect(res.data.ENTITIES_FLS).toEqual([{ Name: 'Contacts', Description: 'Public desc' }]);
+    });
 });

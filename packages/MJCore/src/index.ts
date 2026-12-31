@@ -40,6 +40,7 @@ export * from "./generic/remoteOperationDispatch";
 export * from "./generic/entityInfo";
 export * from "./generic/PublicOperationError";
 export * from "./generic/limitsConfig";
+export * from "./generic/serverOperationScope";
 export * from "./generic/alternateBaseViews";
 export * from "./generic/geoFields";
 export * from "./generic/listMembershipFilter";

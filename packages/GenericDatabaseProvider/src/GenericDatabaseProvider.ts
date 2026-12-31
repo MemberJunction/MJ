@@ -105,6 +105,7 @@ import {
     BuildViewPropertyFilter,
     IsPostRunViewProtectedEntity,
     RecordChangeFieldSecurityProjector,
+    ServerOperationScopeManager,
 } from '@memberjunction/core';
 
 import { BytesToBase64, EscapeSQLString, GroupByUUID, IndexByUUID, IsByteArray, IsEncryptedSentinel, IsValidUUID, MJGlobal, NormalizeUUID, ScanSQLForScreening, SQLExpressionValidator, UUIDsEqual, UUIDSet } from '@memberjunction/global';
@@ -150,8 +151,12 @@ import { TransactionFrameTracker } from './TransactionFrameTracker';
 import { TransactionAffinity, type TransactionMembership } from './TransactionAffinity.js';
 import { CountOnlyBatchCoalescer, CountOnlyRow, IsCoalescibleCountBatch } from './countOnlyBatch';
 import { ClientClauseScreen, type ClientClauseScreeningProvider } from './clientClauseScreen.js';
-import { GetOrCreateReadLimits, ReadLimitError, ReadLimits } from './ReadLimits.js';
+import { GetEnforcedReadLimits, GetOrCreateReadLimits, ReadLimitError, ReadLimits } from './ReadLimits.js';
+import { NodeAsyncServerOperationScopeTracker } from './NodeAsyncServerOperationScopeTracker.js';
 import { IsSystemUser } from './systemUser.js';
+
+// Install the concurrency-safe AsyncLocalStorage tracker for ServerOperationScopeManager on Node hosts.
+ServerOperationScopeManager.Instance.SetTracker(new NodeAsyncServerOperationScopeTracker());
 import { CreateSnapshots, FieldsLackingStoredValue, RecordChangeSnapshots, WidenDeleteSnapshot, WidenUpdateSnapshots } from './recordChangeSnapshot.js';
 import { EncryptionEngine, IsEncryptionKeyUnavailable, ReportEncryptionKeyUnavailable } from '@memberjunction/encryption';
 import { GeoCodeSyncService, GeocodeResult } from '@memberjunction/geo-core';
@@ -3174,7 +3179,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 (params.MaxRows != null && params.MaxRows > 0) ||
                 (params.IgnoreMaxRows !== true && (
                     Boolean(params.AfterKey) ||
-                    (entityInfo.UserViewMaxRows != null && entityInfo.UserViewMaxRows > 0 && entityInfo.UserViewMaxRows < limits.Policy.MaxViewRows)
+                    (entityInfo.UserViewMaxRows != null && entityInfo.UserViewMaxRows > 0)
                 ));
             const fetchRows = rowLimit === Infinity
                 ? 0
@@ -5594,9 +5599,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 return this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
             }
             const since = clientMaxUpdatedDate.toISOString();
-            const updatedRows = await this.getUpdatedRowsSince<T>(params, entityInfo, since, whereSQL, contextUser);
-            const rowLimit = GetOrCreateReadLimits().ViewRows(params, contextUser, entityInfo.UserViewMaxRows);
-            const deletedRecordIDs = await this.getDeletedRecordIDsSince(entityInfo.ID, since, contextUser, rowLimit);
+            let updatedRows: T[];
+            let deletedRecordIDs: string[];
+            try {
+                updatedRows = await this.getUpdatedRowsSince<T>(params, entityInfo, since, whereSQL, contextUser);
+                const rowLimit = GetOrCreateReadLimits().ViewRows(params, contextUser, entityInfo.UserViewMaxRows);
+                deletedRecordIDs = await this.getDeletedRecordIDsSince(entityInfo.ID, since, contextUser, rowLimit);
+            } catch (diffErr) {
+                if (diffErr instanceof ReadLimitError) {
+                    LogStatus(`Differential skipped for ${entityInfo.Name}: delta exceeded read limit. Falling back to full refresh.`);
+                    return this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
+                }
+                throw diffErr;
+            }
 
             // Validation: detect hidden deletes not tracked in RecordChanges
             const newInserts = updatedRows.filter(row => {
@@ -6889,7 +6904,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     protected async InternalRunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
-        const limits = GetOrCreateReadLimits();
+        // Ad-hoc SQL is always bounded for non-system callers (unless inside an explicit unbounded server read scope).
+        const limits = params.SQL ? GetEnforcedReadLimits() : GetOrCreateReadLimits();
         try {
             const max = limits.QueryRows(params.MaxRows, contextUser);
             const result = await this.executeReadQuery(params, contextUser, limits);
@@ -6917,7 +6933,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     ErrorMessage: 'Ad-hoc SQL has no approved query definition and cannot run when RequireApproved is set.',
                 };
             }
-            return this.ExecuteAdhocQuery(params, contextUser);
+            return this.ExecuteAdhocQuery(params, contextUser, limits);
         }
 
         let finalSQL: string | undefined;
@@ -7223,7 +7239,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * Executes an ad-hoc SQL query directly, with security validation.
      * SQL must be a SELECT or WITH (CTE) statement — mutations are rejected.
      */
-    protected async ExecuteAdhocQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
+    protected async ExecuteAdhocQuery(params: RunQueryParams, contextUser?: UserInfo, limits?: ReadLimits): Promise<RunQueryResult> {
         try {
             const validator = SQLExpressionValidator.Instance;
             const validation = validator.ValidateFullQuery(params.SQL!, this.PlatformKey);
@@ -7235,7 +7251,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 return ReadLimits.QueryFailure({ QueryName: 'Ad-Hoc Query' }, MarkClientSafeRefusal(new Error(reason)));
             }
 
-            const { rows, totalRowCount, executionTime } = await this.runAdhocSQL(params, contextUser);
+            const effectiveLimits = limits ?? GetEnforcedReadLimits();
+            const { rows, totalRowCount, executionTime } = await this.runAdhocSQL(params, contextUser, effectiveLimits);
 
             return {
                 Success: true,
@@ -7269,23 +7286,24 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private async runAdhocSQL(
         params: RunQueryParams,
         contextUser?: UserInfo,
+        limits: ReadLimits = GetEnforcedReadLimits(),
     ): Promise<{ rows: Record<string, unknown>[]; totalRowCount: number; executionTime: number }> {
         const usePaging = QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
         const startRow = QueryPagingEngine.ResolveStartRow(params.StartRow);
+        const maxRows = limits.QueryRows(undefined, contextUser);
         const rendered = GenericDatabaseProvider.renderReadQuery(params.SQL!, {
             Platform: this.PlatformKey as DatabasePlatform,
             ContextUser: contextUser,
             RequireReadStatement: true,
             ...(usePaging ? { Paging: { StartRow: startRow, MaxRows: params.MaxRows! } }
                 // One extra row lets the caller distinguish overflow from a complete read.
-                : IsSystemUser(contextUser) ? {} : { MaxRows: GetOrCreateReadLimits().Policy.MaxQueryRows + 1 }),
+                : Number.isFinite(maxRows) ? { MaxRows: maxRows + 1 } : {}),
         });
         this.AssertAdhocReadAllowed(rendered.Trace.AfterTemplates, contextUser);
         const options = this.adhocSQLOptions(params);
         if (!usePaging) {
             const { result, executionTime } = await this.executeQueryWithTiming(rendered.FinalSQL, contextUser, undefined, options);
-            const limits = GetOrCreateReadLimits();
-            limits.AssertRows(result.length, limits.QueryRows(undefined, contextUser));
+            limits.AssertRows(result.length, maxRows);
             const { paginatedResult, totalRowCount } = this.applyQueryPagination(result, params);
             return { rows: paginatedResult, totalRowCount, executionTime };
         }
@@ -7576,7 +7594,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     ): Promise<RunQueryResult> {
         let finalSQL: string | undefined;
         try {
-            const limits = GetOrCreateReadLimits();
+            // Ad-hoc SQL is always bounded for non-system callers (unless inside an explicit unbounded server read scope).
+            const limits = GetEnforcedReadLimits();
             if (!IsSystemUser(contextUser)) limits.ChargeBatchItems(1);
             const max = limits.QueryRows(spec.MaxRows, contextUser);
             const resolved = this.resolveSpecParameters({ ...spec, MaxRows: Number.isFinite(max) ? ReadLimits.FetchRows(max, spec.MaxRows) : undefined }, contextUser);

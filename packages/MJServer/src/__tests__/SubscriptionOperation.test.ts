@@ -1,6 +1,6 @@
 import { buildSchema, parse } from 'graphql';
 import { describe, expect, it, vi } from 'vitest';
-import { PrepareSubscriptionOperation, type SubscriptionOperationInput } from '../SubscriptionOperation.js';
+import { PrepareSubscriptionOperation, RefuseWebSocketExecute, type SubscriptionOperationInput } from '../SubscriptionOperation.js';
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
@@ -45,5 +45,14 @@ describe('PrepareSubscriptionOperation', () => {
             Query: 'subscription { event { a: name b: name } }',
             Limits: { MaxAliases: 1 },
         })).toMatchObject([{ extensions: { code: 'OPERATION_LIMIT_EXCEEDED' } }]);
+    });
+
+    it('RefuseWebSocketExecute rejects non-subscription execution as defense in depth', () => {
+        expect(RefuseWebSocketExecute()).toEqual({
+            errors: [expect.objectContaining({
+                message: 'Only subscriptions are supported over WebSocket.',
+                extensions: { code: 'BAD_USER_INPUT' },
+            })],
+        });
     });
 });

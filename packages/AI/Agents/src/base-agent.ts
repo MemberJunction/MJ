@@ -249,6 +249,7 @@ import type { AgentTaintedSource } from '@memberjunction/ai-core-plus';
 // mapping strings, so these must be the same functions rather than two copies that agree today.
 import { GetValueFromPath, SetMappedValue } from '@memberjunction/ai-core-plus';
 import { AgentDataPreloader } from './AgentDataPreloader';
+import { IsRuntimeAddedAction } from './runtime-action-changes';
 import { ClientToolRequestManager } from './ClientToolRequestManager';
 import { BuildClientToolResultMessage, ResolveClientToolResultMaxChars, ReplaceMediaBlocksWithStubs, IsMediaBlock, IMAGE_BLOCK_TOKEN_ESTIMATE, WrapUntrustedExternalData } from './client-tool-results';
 import {
@@ -14148,7 +14149,7 @@ The context is now within limits. Please retry your request with the recovered c
             const engine = ActionEngineServer.Instance;
             const agentID = params.agent?.ID ?? '';
             const dispatchAction = () => (typeof engine.RunAgentAction === 'function'
-                ? engine.RunAgentAction(runParams, agentID)
+                ? engine.RunAgentAction(runParams, agentID, IsRuntimeAddedAction(params, actionEntity.ID))
                 : engine.RunAction(runParams));
             const result = await (typeof AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext === 'function'
                 ? AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(agentID, dispatchAction)

@@ -19,6 +19,7 @@ import { ProviderBase } from "./providerBase";
 import { DatabaseProviderBase } from "./databaseProviderBase";
 import { TransformSimpleObjectToEntityObject, CanonicalPrimaryKeyValue } from "./util";
 import { WellKnownUserSource } from "./wellKnownUserSource";
+import { ServerOperationScopeManager } from "./serverOperationScope";
 /**
  * Property configuration for the BaseEngine class to automatically load/set properties on the class.
  */
@@ -2394,7 +2395,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         try {
             const p = this.RunViewProviderToUse;
             const rv = new RunView(p);
-            result = await rv.RunView(this.BuildRunViewParamsForConfig(config, bypassCache), contextUser);
+            result = await ServerOperationScopeManager.Instance.RunWithUnboundedRead(
+                () => rv.RunView(this.BuildRunViewParamsForConfig(config, bypassCache), contextUser)
+            );
         } finally {
             this.decrementInFlightFullRefresh(config.PropertyName);
         }
@@ -2569,7 +2572,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 const p = this.RunViewProviderToUse;
                 const rv = new RunView(p);
                 const viewConfigs = configs.map(c => this.BuildRunViewParamsForConfig(c, bypassCache));
-                results = await rv.RunViews(viewConfigs, contextUser);
+                results = await ServerOperationScopeManager.Instance.RunWithUnboundedRead(
+                    () => rv.RunViews(viewConfigs, contextUser)
+                );
             } finally {
                 for (const c of configs) {
                     this.decrementInFlightFullRefresh(c.PropertyName);

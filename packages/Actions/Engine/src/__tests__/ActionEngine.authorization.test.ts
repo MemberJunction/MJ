@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import type { MJActionEntityExtended, RunActionParams } from '@memberjunction/actions-base';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { ActionEngineServer } from '../generic/ActionEngine';
+import { WithActionExecution } from '../generic/ActionExecutionContext';
 
 class Probe extends ActionEngineServer {
     public readonly Prepare = vi.fn();
@@ -59,5 +60,55 @@ describe('authoritative action gate', () => {
         request.Action = { ID: action.ID, Status: 'Disabled' } as MJActionEntityExtended;
         expect((await engine.RunAction(request)).ResultCode).toBe('ACTION_NOT_ACTIVE');
         expect(Check).not.toHaveBeenCalled();
+    });
+
+    it('RunNestedAction requires full authorization outside an outer action, inherits the outer grant for the same principal, and refuses cross-user/cross-provider calls', async () => {
+        const { engine, Check, request } = fixture();
+        const provider = request.Provider!;
+        const user = request.ContextUser;
+        // 1. Outside an outer action, RunNestedAction enforces the policy just like RunAction.
+        const standalone = await engine.RunNestedAction(request);
+        expect(standalone.ResultCode).toBe('ACTION_NOT_AUTHORIZED');
+        expect(Check).toHaveBeenCalledTimes(1);
+        expect(engine.Prepare).not.toHaveBeenCalled();
+
+        // 2. Inside an active outer action for the same principal & provider, RunNestedAction inherits
+        //    the outer grant without failing on a separate top-level policy refusal.
+        Check.mockClear();
+        const nested = await WithActionExecution(
+            { User: user, Provider: provider },
+            { Check: async () => null },
+            () => engine.RunNestedAction({ ...request, SkipActionLog: true }),
+            undefined,
+            undefined,
+            action
+        );
+        expect(nested.ResultCode).not.toBe('ACTION_NOT_AUTHORIZED');
+        expect(Check).not.toHaveBeenCalled();
+        expect(engine.Prepare).toHaveBeenCalledOnce();
+
+        // 3. Inside an active outer action, switching user or provider is refused.
+        engine.Prepare.mockClear();
+        const otherUser = await WithActionExecution(
+            { User: user, Provider: provider },
+            { Check: async () => null },
+            () => engine.RunNestedAction({ ...request, ContextUser: { ID: 'other-user' } as UserInfo }),
+            undefined,
+            undefined,
+            action
+        );
+        expect(otherUser.ResultCode).toBe('ACTION_NOT_AUTHORIZED');
+        expect(engine.Prepare).not.toHaveBeenCalled();
+
+        const otherProvider = await WithActionExecution(
+            { User: user, Provider: provider },
+            { Check: async () => null },
+            () => engine.RunNestedAction({ ...request, Provider: {} as IMetadataProvider }),
+            undefined,
+            undefined,
+            action
+        );
+        expect(otherProvider.ResultCode).toBe('ACTION_NOT_AUTHORIZED');
+        expect(engine.Prepare).not.toHaveBeenCalled();
     });
 });

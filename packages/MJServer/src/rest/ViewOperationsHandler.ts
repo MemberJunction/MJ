@@ -3,7 +3,7 @@ import {
     RunViewResult, UserInfo, type IRunViewProvider 
 } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
-import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
+import { ClientClauseScreen, RunWithReadLimitsBudget } from '@memberjunction/generic-database-provider';
 import { ProjectRowsForCaller } from '../generic/fieldSecurityTransport.js';
 import { AssertReadBatchSize, ViewErrorMessage, ClientSafeViewFailure, ClientSafeViewResult } from '../generic/viewQueryFailure.js';
 
@@ -16,6 +16,7 @@ export class ViewOperationsHandler {
      * Run a view and return results
      */
     static async RunView(params: RunViewParams, user: UserInfo): Promise<{ success: boolean, result?: RunViewResult, error?: string }> {
+        return RunWithReadLimitsBudget(async () => {
         try {
             // Validate entity exists
             const md = new Metadata(); // global-provider-ok: REST endpoint — no per-request provider injection in REST middleware yet
@@ -48,6 +49,7 @@ export class ViewOperationsHandler {
             LogError(error);
             return MarkClientSafeRefusal({ success: false, error: ViewErrorMessage(error) });
         }
+        });
     }
 
     /** @deprecated Use {@link RunView}. */
@@ -59,6 +61,7 @@ export class ViewOperationsHandler {
      * Run multiple views in batch
      */
     static async RunViews(paramsArray: RunViewParams[], user: UserInfo): Promise<{ success: boolean, results?: RunViewResult[], error?: string }> {
+        return RunWithReadLimitsBudget(async () => {
         try {
             AssertReadBatchSize(paramsArray.length);
             // Validate and sanitize each set of parameters against the provider that runs the views
@@ -101,6 +104,7 @@ export class ViewOperationsHandler {
             LogError(error);
             return MarkClientSafeRefusal({ success: false, error: ViewErrorMessage(error) });
         }
+        });
     }
 
     /** @deprecated Use {@link RunViews}. */
@@ -112,6 +116,7 @@ export class ViewOperationsHandler {
      * List entities with optional filtering
      */
     static async ListEntities(params: RunViewParams, user: UserInfo): Promise<RunViewResult> {
+        return RunWithReadLimitsBudget(async () => {
         try {
             // Check entity exists and user has permission
             const md = new Metadata(); // global-provider-ok: REST endpoint — no per-request provider injection in REST middleware yet
@@ -136,6 +141,7 @@ export class ViewOperationsHandler {
             LogError(error);
             throw MarkClientSafeRefusal(new Error(ViewErrorMessage(error)));
         }
+        });
     }
 
     /** @deprecated Use {@link ListEntities}. */
@@ -147,6 +153,7 @@ export class ViewOperationsHandler {
      * Get available views for an entity
      */
     static async GetEntityViews(entityName: string, user: UserInfo): Promise<{ success: boolean, views?: any[], error?: string }> {
+        return RunWithReadLimitsBudget(async () => {
         try {
             // Validate entity exists
             const md = new Metadata(); // global-provider-ok: REST endpoint — no per-request provider injection in REST middleware yet
@@ -198,6 +205,7 @@ export class ViewOperationsHandler {
             LogError(error);
             return MarkClientSafeRefusal({ success: false, error: ViewErrorMessage(error) });
         }
+        });
     }
 
     /** @deprecated Use {@link GetEntityViews}. */

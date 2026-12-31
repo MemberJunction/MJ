@@ -1375,7 +1375,7 @@ describe('GenericDatabaseProvider — server-set parameters and Context (#4789 A
     it('applies the value server code sets, and does not hand it back as an applied parameter', async () => {
         const result = await provider.testInternalRunQuery({ QueryID: 'q-chapter', ServerParameters: { ChapterID: 3 } }, mockUser);
         expect(result.Success).toBe(true);
-        expect(provider.executeSQLCalls[0].sql).toBe('SELECT TOP 10001 * FROM Members WHERE ChapterID = 3');
+        expect(provider.executeSQLCalls[0].sql).toBe('SELECT * FROM Members WHERE ChapterID = 3');
         expect(result.AppliedParameters).toEqual({});
     });
 
