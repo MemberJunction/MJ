@@ -566,15 +566,17 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
 
   /**
    * Waits for a 429 retry window while honoring `RunActionParams.AbortSignal` so timed-out or
-   * cancelled actions stop waiting and return `TIMEOUT` immediately, always clearing the timer in
-   * `finally` so a long `Retry-After` cannot hold the process open. Note: if a mutation is aborted
-   * while already in flight, its server-side outcome on Buffer is ambiguous.
+   * cancelled actions stop waiting and return `TIMEOUT` immediately, clearing the timer on abort
+   * (and removing the abort listener when the timer fires) so a long `Retry-After` cannot hold the
+   * process open. Note: if a mutation is aborted while already in flight, its server-side outcome
+   * on Buffer is ambiguous.
    */
   protected async waitForRateLimitOrAbort(seconds: number): Promise<void> {
     const signal = this._abortSignal;
     if (signal?.aborted) {
       throw new BufferGraphQLError('Buffer API retry aborted', { code: 'TIMEOUT' });
     }
+    LogStatus(`Buffer API rate limit hit. Waiting ${seconds} second(s) before retry...`);
     const ms = Math.max(0, seconds) * 1000;
     await new Promise<void>((resolve, reject) => {
       let onAbort: (() => void) | undefined;

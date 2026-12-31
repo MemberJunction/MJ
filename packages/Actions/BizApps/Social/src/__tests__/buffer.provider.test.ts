@@ -827,7 +827,17 @@ describe('Buffer AbortSignal timeout & CreatePost RATE_LIMIT/TIMEOUT codes', () 
     http.standalone.HttpPost.mockClear();
     const badRes = await run(action, inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Bad', PostNow: 'maybe' }));
     expect(badRes.Success).toBe(false);
+    expect(badRes.ResultCode).toBe('PLATFORM_ERROR');
     expect(badRes.Message).toContain('PostNow');
+    expect(http.standalone.HttpPost).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-integer Limit/Offset values with PLATFORM_ERROR', async () => {
+    const action = new BufferSearchPostsAction();
+    const badLimit = await run(action, inputs({ CompanyIntegrationID: 'ci-1', Limit: 'not-a-number' }));
+    expect(badLimit.Success).toBe(false);
+    expect(badLimit.ResultCode).toBe('PLATFORM_ERROR');
+    expect(badLimit.Message).toContain('Limit');
     expect(http.standalone.HttpPost).not.toHaveBeenCalled();
   });
 
