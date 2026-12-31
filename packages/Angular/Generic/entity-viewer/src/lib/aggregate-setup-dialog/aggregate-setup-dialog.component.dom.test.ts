@@ -32,4 +32,28 @@ describe('AggregateSetupDialogComponent (DOM)', () => {
     expect(closed.length).toBe(1);
     expect(saved.length).toBe(0);
   });
+
+  it('offers no field hidden from the user, in any of its lists', () => {
+    const entity = new EntityInfo({
+      ID: 'E-AGG-02',
+      Name: 'Invoices',
+      Fields: ['Amount:decimal', 'Cost:decimal', 'Due:date', 'Paid:date', 'Title:nvarchar', 'RecordName:nvarchar'].map((f, i) => {
+        const [Name, Type] = f.split(':');
+        return { ID: `F${i}`, Name, Type, Sequence: i + 1 };
+      }),
+    });
+    const dialog = renderComponentFixture(AggregateSetupDialogComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.Entity = entity;
+        c.DeniedFields = new Set(['cost', 'paid', 'recordname']);
+      },
+    }).componentInstance;
+    const names = (fields: { Name: string }[]) => fields.map((f) => f.Name);
+
+    expect(names(dialog.NumericFields)).toEqual(['Amount']);
+    expect(names(dialog.DateFields)).toEqual(['Due']);
+    expect(names(dialog.StringFields)).toEqual(['Title']);
+    expect(names(dialog.AllFields)).toEqual(['Amount', 'Due', 'Title']);
+  });
 });

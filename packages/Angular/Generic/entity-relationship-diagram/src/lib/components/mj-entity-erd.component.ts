@@ -396,7 +396,7 @@ export class MJEntityERDComponent extends BaseAngularComponent implements OnChan
 
   /**
    * Optional per-entity map of denied field names omitted for FLS-restricted viewers.
-   * When omitted, automatically derived from `EntityInfo.GetDeniedReadFields(this.ProviderToUse.CurrentUser)`.
+   * When omitted, automatically derived from `EntityInfo.GetEffectiveDeniedReadFields(this.ProviderToUse.CurrentUser)`.
    */
   @Input()
   public set DeniedFieldsByEntityId(value: ReadonlyMap<string, ReadonlySet<string>> | undefined) {

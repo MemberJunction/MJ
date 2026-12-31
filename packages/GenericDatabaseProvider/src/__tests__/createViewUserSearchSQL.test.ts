@@ -389,6 +389,7 @@ describe('createViewUserSearchSQL — the custom-format denylist follows field-l
         Object.assign(e, {
             EnableFieldLevelSecurity: true,
             GetDeniedReadFields: () => new Set(denied.map(d => d.toLowerCase())),
+            GetEffectiveDeniedReadFields: () => new Set(denied.map(d => d.toLowerCase())),
         });
         return e;
     }
@@ -694,6 +695,7 @@ describe('createViewUserSearchSQL — the empty-predicate fallback (MJ#4581)', (
         Object.assign(e, {
             EnableFieldLevelSecurity: true,
             GetDeniedReadFields: () => new Set(['name']),
+            GetEffectiveDeniedReadFields: () => new Set(['name']),
         });
         expect(provider.buildSQL(e, 'Union Pacific', someUser)).toBe('(1=0)');
     });

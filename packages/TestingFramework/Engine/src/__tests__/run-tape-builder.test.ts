@@ -139,6 +139,33 @@ describe('run-tape-builder', () => {
         expect(runViewFn).toHaveBeenCalledWith(expect.anything(), user);
     });
 
+    it.each([
+        ['MJ: AI Agent Runs', 'MJ: AI Agent Runs'],
+        ['MJ: AI Agent Runs', 'MJ: AI Agent Run Steps'],
+        ['MJ: AI Prompt Runs', 'MJ: AI Prompt Runs'],
+    ] as const)('LoadAndBuildRunTape of %s says reads were restricted when %s has declared columns only', async (source, declaring) => {
+        const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: async (params: { EntityName: string }) => ({
+                Success: true,
+                Results: params.EntityName === 'MJ: AI Agent Run Steps' ? [] : [{ ID: RUN_ID, Status: 'Completed', Success: true }],
+            }),
+        } as unknown as RunView);
+        const load = async (names: string[]) => LoadAndBuildRunTape({
+            SourceEntity: source,
+            SourceRunId: RUN_ID,
+            Provider: {
+                EntityByName: (name: string) => ({
+                    FieldLevelSecurityApplies: false, EffectiveReadFieldSecurityApplies: names.includes(name),
+                    GetEffectiveDeniedReadFields: () => new Set<string>(), Fields: [],
+                }),
+            } as unknown as IMetadataProvider,
+            ContextUser: { ID: 'u1', UserRoles: [] } as unknown as UserInfo,
+        });
+        expect((await load([declaring]))?.EntityFlsApplied).toBe(true);
+        expect((await load([]))?.EntityFlsApplied).toBe(false);
+        spy.mockRestore();
+    });
+
     it('scrubs PII and secrets inside StepName and records the redacted path', () => {
         const fakeKey = ['sk', 'stepnamekey0123456789abcdefgh'].join('-');
         const tape = BuildAgentRunTape({

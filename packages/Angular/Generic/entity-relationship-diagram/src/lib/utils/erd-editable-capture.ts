@@ -48,7 +48,7 @@ export interface SaveAsEditableDiagramRequestEvent {
 /**
  * Builds a viewer-authorized v2 `DiagramDocument` (`Preset: 'erd'`) from a set of
  * `EntityInfo` objects. Strictly removes entities without `CanRead` and fields in
- * `GetDeniedReadFields(currentUser)`, and excludes any FK touching a denied field
+ * `GetEffectiveDeniedReadFields(currentUser)`, and excludes any FK touching a denied field
  * or entity so restricted schema metadata never leaks into saved Library diagrams.
  */
 export function BuildAuthorizedErdCaptureScope(
@@ -155,7 +155,7 @@ export function BuildAuthorizedErdCaptureScope(
 
 function collectDeniedFieldNamesLower(entity: EntityInfo, currentUser: UserInfo | null | undefined): Set<string> {
   if (!currentUser) return new Set<string>();
-  const denied = entity.GetDeniedReadFields(currentUser);
+  const denied = entity.GetEffectiveDeniedReadFields(currentUser);
   const result = new Set<string>();
   for (const name of denied) {
     result.add(name.trim().toLowerCase());

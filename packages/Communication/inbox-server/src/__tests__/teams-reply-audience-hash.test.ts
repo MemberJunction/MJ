@@ -341,7 +341,7 @@ function createTestProvider(
   Object.defineProperty(providerDouble, 'Entities', { value: [], writable: true });
   providerDouble.EntityByName = (name: string) =>
     name.trim().toLowerCase() === 'mj: conversations'
-      ? ({ ID: '00000000-0000-4000-8000-00000000c001', Name: 'MJ: Conversations', FieldLevelSecurityApplies: false } as unknown as ReturnType<IMetadataProvider['EntityByName']>)
+      ? ({ ID: '00000000-0000-4000-8000-00000000c001', Name: 'MJ: Conversations', FieldLevelSecurityApplies: false, EffectiveReadFieldSecurityApplies: false } as unknown as ReturnType<IMetadataProvider['EntityByName']>)
       : undefined;
   providerDouble.RunView = executeRunView as IRunViewProvider['RunView'];
   providerDouble.RunViews = (async (paramsList: RunViewParams[]) => {

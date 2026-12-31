@@ -216,6 +216,7 @@ function makeMembersEntity(): EntityInfo {
         TrackRecordChanges: false,
         EnableFieldLevelSecurity: false,
         FieldLevelSecurityApplies: false,
+        EffectiveReadFieldSecurityApplies: false,
         HasBinaryFields: false,
         Fields: fields,
         EncryptedFields: [],
@@ -230,6 +231,7 @@ function makeMembersEntity(): EntityInfo {
         GetEffectiveRowFilterWhereClause: () => '',
         GetUserRowLevelSecurityWhereClause: () => '',
         GetDeniedReadFields: () => new Set<string>(),
+        GetEffectiveDeniedReadFields: () => new Set<string>(),
     } as unknown as EntityInfo;
 }
 
@@ -403,7 +405,9 @@ describe('GenericDatabaseProvider parameterized RunView (BindExtraFilterParamete
         const restrictedEntity: EntityInfo = Object.assign(Object.create(Object.getPrototypeOf(base)), base, {
             EnableFieldLevelSecurity: true,
             FieldLevelSecurityApplies: true,
+            EffectiveReadFieldSecurityApplies: true,
             GetDeniedReadFields: () => new Set(['score']),
+            GetEffectiveDeniedReadFields: () => new Set(['score']),
         });
         const provider = new ParameterizedRunViewTestProvider([restrictedEntity], GetDialect('postgresql'));
 

@@ -227,9 +227,9 @@ export class EntityViewDocumentBlock extends BaseDocumentBlock {
         }
 
         // Determine allowed fields after FLS denied-read filtering
-        // fls-guard: filter EntityView live block columns and rows using GetDeniedReadFields + ProjectEntityValueRowsForUser
-        const deniedFields = entityInfo.FieldLevelSecurityApplies
-            ? new Set(Array.from(entityInfo.GetDeniedReadFields(user)).map((f) => f.trim().toLowerCase()))
+        // fls-guard: filter EntityView live block columns and rows using GetEffectiveDeniedReadFields + ProjectEntityValueRowsForUser
+        const deniedFields = entityInfo.EffectiveReadFieldSecurityApplies
+            ? new Set(Array.from(entityInfo.GetEffectiveDeniedReadFields(user)).map((f) => f.trim().toLowerCase()))
             : new Set<string>();
 
         if (typeof spec.OrderBy === 'string' && spec.OrderBy.trim().length > 0) {
@@ -487,8 +487,8 @@ export class SavedQueryDocumentBlock extends BaseDocumentBlock {
         const deniedColumnNames = new Set<string>();
         for (const entityInfo of referencedEntities) {
             // fls-guard: project SavedQuery live block rows against referenced entity FLS
-            if (entityInfo.FieldLevelSecurityApplies) {
-                for (const denied of entityInfo.GetDeniedReadFields(user)) {
+            if (entityInfo.EffectiveReadFieldSecurityApplies) {
+                for (const denied of entityInfo.GetEffectiveDeniedReadFields(user)) {
                     deniedColumnNames.add(denied.trim().toLowerCase());
                 }
                 rows = (ProjectEntityValueRowsForUser(provider, entityInfo, rows, user) ?? []) as BlockRecord[];
@@ -2346,11 +2346,11 @@ function scrubFrozenSnapshotForViewer(
         };
     }
     const visibleSnapshot = { Allowed: true, EntityName: identity.EntityName, Columns: snap.Columns, Rows: snap.Rows };
-    if (!entityInfo.FieldLevelSecurityApplies) {
+    if (!entityInfo.EffectiveReadFieldSecurityApplies) {
         return visibleSnapshot;
     }
     // fls-guard: project FrozenBlockSnapshot rows and columns against viewer FLS before returning
-    const deniedFields = new Set(Array.from(entityInfo.GetDeniedReadFields(user)).map((f) => f.trim().toLowerCase()));
+    const deniedFields = new Set(Array.from(entityInfo.GetEffectiveDeniedReadFields(user)).map((f) => f.trim().toLowerCase()));
     if (deniedFields.size === 0) {
         return visibleSnapshot;
     }
