@@ -5,6 +5,7 @@
  */
 
 export * from './types.js';
+export * from './build-delegate.js';
 export * from './registry.js';
 export * from './hashing.js';
 export * from './validation.js';

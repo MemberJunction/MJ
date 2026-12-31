@@ -361,6 +361,41 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             }
         }
 
+        // Enforce two-layer build authorization (BuilderRoleID + BaseRecordDigestBuildDelegate)
+        // before starting or joining any new build. Pure cache hits above remain gated by ReaderRoleID.
+        const triggerSource: 'Interactive' | 'Process' = buildOptions?.ProcessRunID ? 'Process' : 'Interactive';
+        const buildAuth = await RecordDigestSecurityService.CanBuildRecordDigest({
+            DigestType: digestType,
+            TargetEntityName: entityInfo.Name,
+            TargetRecordID: input.RecordID,
+            ForceRefresh: Boolean(input.ForceRefresh),
+            TriggerSource: triggerSource,
+            Caller: caller,
+            Provider: md,
+            SystemUser: systemUser,
+        });
+        if (!buildAuth.Authorized) {
+            // Non-forced GetOrBuild with an authorized stale cached digest returns the cached digest
+            // at $0 with BuildSkippedReason set (leaving LimitReason 1-to-1 with CK_RecordDigest_LimitReason).
+            if (!input.ForceRefresh && document.LatestDigestID) {
+                const latest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
+                if (await latest.Load(document.LatestDigestID)) {
+                    const epochOk = (await RecordDigestSecurityService.VerifyEpochVectorCurrent(latest.EpochVectorJSON, md, systemUser)).Authorized;
+                    if (epochOk && (latest.Status === 'Ready' || latest.Status === 'Limited')) {
+                        const cits = await this.loadCitations(latest.ID, md, systemUser);
+                        return {
+                            ...this.toBuildOutput(latest, document, true, cits.length),
+                            ActualCostUSD: 0,
+                            BuildSkippedReason: 'InsufficientBuilderAuthorization',
+                        };
+                    }
+                }
+            }
+            throw new Error(
+                `Caller is not authorized to build digest type '${digestType.TypeKey}' for '${entityInfo.Name}:${input.RecordID}' (${buildAuth.DenialReason ?? 'InsufficientBuilderAuthorization'})`,
+            );
+        }
+
         const flightKey = `${document.ID.toLowerCase()}`;
         const flights = this.getFlightMap(md);
         const existingFlight = flights.get(flightKey);

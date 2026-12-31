@@ -26,10 +26,12 @@ import {
     type MJRecordDigestTypeEntity,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
-import type {
-    RecordDigestEpochScopeKind,
-    RecordDigestEpochVector,
-    RecordDigestRevocationDependency,
+import {
+    ResolveRecordDigestBuildDelegate,
+    type RecordDigestBuildAuthContext,
+    type RecordDigestEpochScopeKind,
+    type RecordDigestEpochVector,
+    type RecordDigestRevocationDependency,
 } from '@memberjunction/record-digests-base';
 
 const DIGEST_DOCUMENTS_ENTITY = 'MJ: Record Digest Documents';
@@ -165,6 +167,80 @@ export class RecordDigestSecurityService {
         }
         const roles = user.UserRoles ?? [];
         return roles.some((ur) => UUIDsEqual(ur.RoleID, roleId));
+    }
+
+    /**
+     * Enforces the two-layer Record Digest build gate before any new digest build begins:
+     * 1. **System exemption (Process only):** When `TriggerSource === 'Process'` and `caller`
+     *    matches the provider's well-known System user, returns `{ Authorized: true }`. Interactive
+     *    requests NEVER receive System bypass.
+     * 2. **Layer 1 (`BuilderRoleID`, always first):** When `digestType.BuilderRoleID` is set,
+     *    `caller` must hold that role (`UserHoldsRole`). A delegate returning `'Allow'` can NEVER
+     *    override a missing `BuilderRoleID`.
+     * 3. **Layer 2 (`BaseRecordDigestBuildDelegate`, keyed strictly by `TargetEntityName`):**
+     *    When a delegate is registered, `'Deny'` or any thrown exception refuses the build
+     *    fail-closed; `'Allow'` and `'Defer'` pass (Layer 1 already succeeded).
+     */
+    public static async CanBuildRecordDigest(params: {
+        DigestType: MJRecordDigestTypeEntity;
+        TargetEntityName: string;
+        TargetRecordID: string;
+        ForceRefresh: boolean;
+        TriggerSource: 'Interactive' | 'Process';
+        Caller: UserInfo;
+        Provider: IMetadataProvider;
+        SystemUser?: UserInfo | null;
+    }): Promise<DigestAccessCheckResult> {
+        const { DigestType, TargetEntityName, TargetRecordID, ForceRefresh, TriggerSource, Caller, Provider } = params;
+        if (!Caller || !Caller.ID || Caller.IsActive === false) {
+            return { Authorized: false, DenialReason: 'InactiveOrMissingCaller' };
+        }
+
+        // System exemption applies ONLY to scheduled/queued Process runs (never Interactive).
+        if (TriggerSource === 'Process') {
+            const sysUser = params.SystemUser ?? (await WellKnownUserSource.Instance.GetSystemUser(Provider));
+            if (sysUser && UUIDsEqual(Caller.ID, sysUser.ID)) {
+                return { Authorized: true };
+            }
+        }
+
+        // Layer 1: BuilderRoleID floor (always evaluated first when configured).
+        const builderRoleId = DigestType.BuilderRoleID?.trim();
+        if (builderRoleId && !RecordDigestSecurityService.UserHoldsRole(Caller, builderRoleId)) {
+            return { Authorized: false, DenialReason: 'InsufficientBuilderRole' };
+        }
+
+        // Layer 2: Optional entity-scoped per-record build delegate (keyed strictly by TargetEntityName).
+        const delegate = ResolveRecordDigestBuildDelegate(TargetEntityName);
+        if (!delegate) {
+            return { Authorized: true };
+        }
+
+        const authCtx: RecordDigestBuildAuthContext = {
+            DigestType,
+            TargetEntityName,
+            TargetRecordID,
+            ForceRefresh,
+            TriggerSource,
+            Provider,
+        };
+        try {
+            const decision = await delegate.CanBuild(authCtx, Caller);
+            if (decision === 'Deny') {
+                return { Authorized: false, DenialReason: 'BuildDelegateDenied' };
+            }
+            if (decision === 'Allow' || decision === 'Defer') {
+                return { Authorized: true };
+            }
+            return { Authorized: false, DenialReason: 'BuildDelegateInvalidDecision' };
+        } catch (err) {
+            LogError(
+                `RecordDigestSecurityService.CanBuildRecordDigest: delegate for '${TargetEntityName}' threw; failing closed`,
+                undefined,
+                err,
+            );
+            return { Authorized: false, DenialReason: 'BuildDelegateError' };
+        }
     }
 
     /** Verifies whether `user` can read the target root record under live Entity Permissions + RLS. */

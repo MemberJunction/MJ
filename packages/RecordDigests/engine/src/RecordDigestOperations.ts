@@ -75,6 +75,13 @@ export class RecordDigestGetOrBuildServerOperation extends RecordDigestGetOrBuil
 
 @RegisterClass(BaseRemotableOperation, 'RecordDigest.Refresh')
 export class RecordDigestRefreshServerOperation extends RecordDigestRefreshOperation {
+    protected override async Authorize(
+        _input: RecordDigestRefreshInput,
+        user: UserInfo,
+    ): Promise<boolean> {
+        return Boolean(user && user.ID && user.IsActive !== false);
+    }
+
     protected async InternalExecute(
         input: RecordDigestRefreshInput,
         provider: IMetadataProvider,
