@@ -569,11 +569,17 @@ export async function CheckPe5AgentProviderDenies(ctx: IntegrationCheckContext):
     AssertEqual(nullResource.Allowed, false, 'a domain-wide (null resourceId) agent check was ALLOWED — must be refused');
     Assert(nullResource.Reason.length > 0, 'refusal carried no Reason');
 
+    // Owner-type and system users are allowed every agent, so the stranger-id leg runs as the
+    // seeded role-less user.
+    const principal = await loadSeededNoGrantUser(ctx);
+    if (!principal) {
+        SkipCheck(`seeded user '${SEEDED_NOGRANT_EMAIL}' not found — the stranger-id leg needs a non-owner principal`);
+    }
     for (const action of ['Read', 'Execute', 'Update', 'Delete'] as const) {
-        const result = await provider.CheckPermission(ctx.User, 'AI Agents', STRANGER_RESOURCE_ID, action);
+        const result = await provider.CheckPermission(principal, 'AI Agents', STRANGER_RESOURCE_ID, action);
         AssertEqual(result.Allowed, false, `stranger agent id was granted '${action}' by the unified provider`);
     }
-    const rows = await provider.GetEffectivePermissions(ctx.User, 'AI Agents', STRANGER_RESOURCE_ID);
+    const rows = await provider.GetEffectivePermissions(principal, 'AI Agents', STRANGER_RESOURCE_ID);
     AssertEqual(rows.length, 0, 'unified provider reported grants for an agent id that has none');
     console.log('      → unified agent provider: null-resource refused, stranger id denied on all 4 actions');
 }

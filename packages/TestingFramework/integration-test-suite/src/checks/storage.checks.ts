@@ -58,7 +58,7 @@
  * // watch ST1 (exact seeded key strings) and ST4 (Files entity has no CHECK on Status) on
  * // the first CI run.
  */
-import { BaseEntity, RunView, UserInfo } from '@memberjunction/core';
+import { BaseEntity, RunView, UserInfo, IsOwnerOrSystemUser } from '@memberjunction/core';
 import { EscapeSQLString, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import {
     MJCredentialEntity,
@@ -295,7 +295,10 @@ async function assertAccountGate(ctx: IntegrationCheckContext, fixture: AccountF
     await assertRefused(ctx, accountID, noGrant, 'Read', 'no-grant user on a role-restricted account');
     const gate = await refusalOf(() => evaluator.AssertAccountAccess(accountID, ctx.User, 'Read', ctx.Provider));
     AssertEqual(gate, null, 'the context user holds the role, so the gate must let it through');
-    await assertRefused(ctx, accountID, ctx.User, 'Write', 'CanWrite=0 must refuse Write even with CanRead');
+    // Owner-type and system users are allowed every account, so this leg only applies to other users.
+    if (!IsOwnerOrSystemUser(ctx.User)) {
+        await assertRefused(ctx, accountID, ctx.User, 'Write', 'CanWrite=0 must refuse Write even with CanRead');
+    }
 
     // Per call, no snapshot: a grant added now is seen by the very next call, and a revocation likewise.
     const grant = await AddStorageFixturePermission(ctx, fixture, { Type: 'User', UserID: noGrant.ID, CanRead: true, CanWrite: false });

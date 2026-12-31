@@ -354,11 +354,19 @@ export const AiPermissionsChecks: NamedCheck[] = [
                     skipNote('APM6', `the '${Domain}' domain is not active in this deployment`);
                     continue;
                 }
+                // Everyone grants apply to every signed-in user, so the only resources this
+                // principal may see are those with an Everyone row.
+                const engine = await configuredAIEngine(ctx);
+                const openIds = new Set(
+                    (Domain === 'AI Agent Permissions'
+                        ? engine.AgentPermissions.filter(p => p.Type === 'Everyone').map(p => p.AgentID)
+                        : engine.SkillPermissions.filter(p => p.Type === 'Everyone').map(p => p.SkillID)
+                    ).map(id => id.toLowerCase()),
+                );
                 const inventory = await provider.GetUserResources(noGrant, ResourceType);
-                AssertEqual(inventory.length, 0,
-                    `${Domain}: GetUserResources reported ${inventory.length} grant(s) for the zero-grant principal — closed-path inventory leaked (SECURITY)`);
-                const unscoped = await provider.GetUserResources(noGrant);
-                AssertEqual(unscoped.length, 0, `${Domain}: unscoped GetUserResources leaked ${unscoped.length} row(s) for the zero-grant principal`);
+                const beyondEveryone = inventory.filter(p => !p.ResourceID || !openIds.has(p.ResourceID.toLowerCase()));
+                AssertEqual(beyondEveryone.length, 0,
+                    `${Domain}: GetUserResources reported ${beyondEveryone.length} resource(s) without an Everyone grant for the zero-grant principal`);
                 exercised++;
             }
 
