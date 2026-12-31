@@ -52,11 +52,13 @@ or your own `IProcessRunTracker` to persist into domain-specific tables.
 
 ## Output-mapping write-back
 
-`ApplyOutputMapping` writes a result's `fields` onto the processed record and its child rows through an
-`OutputMappingWriter`, in one entity transaction, children first, on its own provider instance
-(`MetadataProviderCapabilities.RunIsolated`), or as a savepoint of the caller's transaction when one is open. A field is
-saved only when its value differs by the field's type (`OutputMappingWriter.ValuesEqual`). A lookup row created by
-`onLookupMiss: 'create'` and tag links are written outside the transaction.
+`ApplyOutputMapping` executes output-mapping write-back in four phases: (1) resolve mapped record fields (including
+foreign-key lookups and withheld-target handling), (2) resolve child record mappings (with array fan-out or
+reconciliation), (3) persist unit work, children, and record fields inside one isolated entity transaction via
+`OutputMappingWriter` (`MetadataProviderCapabilities.RunIsolated`, or as a savepoint of an active caller transaction),
+and (4) resolve and link taxonomy tags via `TagEngine`. A field is saved only when its value differs by the field's
+type (`OutputMappingWriter.ValuesEqual`). Lookup rows created by `onLookupMiss: 'create'` and tag links are written
+outside the transaction.
 
 A child mapping with `reconcile` is matched to the parent's existing rows on its key, so a re-run is idempotent:
 
