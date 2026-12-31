@@ -3551,8 +3551,8 @@ export interface RecordDigestBuildOutput {
     AsOfAt?: string | null;
     /** Diagnostic error message if Status is Failed. */
     ErrorMessage?: string | null;
-    /** Set when an authorized stale cached digest is returned without rebuilding (e.g., 'InsufficientBuilderAuthorization'). */
-    BuildSkippedReason?: string | null;
+    /** Set when an authorized stale cached digest is returned without rebuilding. */
+    BuildSkippedReason?: 'InsufficientBuilderAuthorization' | null;
 }
 
 /** Input for `RecordDigest.GetStatus`. */
@@ -6142,7 +6142,7 @@ export class RecordDigestGetOrBuildOperation extends BaseRemotableOperation<Reco
     public readonly ExecutionMode = 'LongRunning' as const;
     public readonly RequiredScope = "record-digests:write";
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_dab05058cfb49e23";
+    public readonly ContractFingerprint = "ro_fp_26073476b4852012";
 }
 
 // ============================================================
@@ -6176,7 +6176,7 @@ export class RecordDigestRefreshOperation extends BaseRemotableOperation<RecordD
     public readonly ExecutionMode = 'LongRunning' as const;
     public readonly RequiredScope = "record-digests:write";
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_83c0132ce3349109";
+    public readonly ContractFingerprint = "ro_fp_7e868d721bc50a24";
 }
 
 // ============================================================

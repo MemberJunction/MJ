@@ -37,6 +37,9 @@ export interface RecordDigestBuildAuthContext {
  * - Layer 2 (`BaseRecordDigestBuildDelegate`) authorizes record-level scope only and can
  *   never override a missing `BuilderRoleID`.
  * - Returning `'Deny'` or throwing an error refuses the build (fail-closed).
+ * - **Class manifest requirement:** Because an unregistered entity resolves to `null` (Layer 2
+ *   open), every concrete delegate MUST be retained in the server class manifest / bootstrap
+ *   imports so it cannot be tree-shaken away at runtime.
  */
 @OptionalKeyedSpecialization()
 export abstract class BaseRecordDigestBuildDelegate {
@@ -49,6 +52,10 @@ export abstract class BaseRecordDigestBuildDelegate {
 /**
  * Resolves the highest-priority registered `BaseRecordDigestBuildDelegate` for `targetEntityName`,
  * or `null` when no delegate is registered for that entity.
+ *
+ * Callers registering a delegate must retain the class in the server class manifest / bootstrap
+ * imports; if the class is not loaded into `MJGlobal.Instance.ClassFactory`, this returns `null`
+ * and Layer 2 allows the build.
  */
 export function ResolveRecordDigestBuildDelegate(
     targetEntityName: string,

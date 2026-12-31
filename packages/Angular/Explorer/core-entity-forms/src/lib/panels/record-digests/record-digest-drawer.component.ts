@@ -35,7 +35,7 @@ import {
 } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { ArtifactsModule } from '@memberjunction/ng-artifacts';
-import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { MJAlertComponent, MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { NavigationService } from '@memberjunction/ng-shared';
 import {
     type ActiveRecordDigestTypeSummary,
@@ -100,7 +100,7 @@ export interface DrawerVersionOption {
  */
 @Component({
     standalone: true,
-    imports: [CommonModule, ArtifactsModule, MJButtonDirective],
+    imports: [CommonModule, ArtifactsModule, MJAlertComponent, MJButtonDirective],
     selector: 'mj-record-digest-drawer',
     template: `
         <div
@@ -157,6 +157,12 @@ export interface DrawerVersionOption {
                             <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
                             <span>{{ ErrorMessage }}</span>
                         </div>
+                    }
+
+                    @if (BuildSkippedNotice) {
+                        <mj-alert Variant="info" Size="sm" data-testid="rdd-build-skipped-alert">
+                            {{ BuildSkippedNotice }}
+                        </mj-alert>
                     }
 
                     @if (IsGenerating) {
@@ -587,6 +593,7 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
     private activeCompareKey: string | null = null;
 
     public ErrorMessage: string | null = null;
+    public BuildSkippedNotice: string | null = null;
     public DenialMessage = 'You do not have permission to view this record digest.';
     public CopyVersionFeedback = '';
 
@@ -674,6 +681,7 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
 
     public Close(): void {
         this.stopPolling();
+        this.BuildSkippedNotice = null;
         this.Closed.emit();
     }
 
@@ -897,6 +905,7 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
         this.cancelRequestedForBuildSeq = null;
 
         this.ErrorMessage = null;
+        this.BuildSkippedNotice = null;
         this.IsGenerating = true;
         this.BuildProgressPct = kind === 'generate' ? 15 : 20;
         this.BuildStageText =
@@ -944,7 +953,14 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
             }
 
             if (TERMINAL_BUILD_STATUSES.has(res.Output.Status)) {
-                await this.finishGenerationAndReload(seq, selGen, targetType, res.Output.Status);
+                await this.finishGenerationAndReload(
+                    seq,
+                    selGen,
+                    targetType,
+                    res.Output.Status,
+                    undefined,
+                    res.Output.BuildSkippedReason ?? null,
+                );
             } else {
                 this.scheduleStatusPoll(seq, selGen, targetType, res.Output.RecordDigestID);
             }
@@ -1183,6 +1199,7 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
         const seq = ++this.dossierLoadSeq;
         this.resetDiffState();
         this.ErrorMessage = null;
+        this.BuildSkippedNotice = null;
         this.ViewMode = 'loading';
         this.cdr.markForCheck();
 
@@ -1449,6 +1466,7 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
         typeKey: string,
         status: string,
         errorMessage?: string,
+        buildSkippedReason?: string | null,
     ): Promise<void> {
         if (this.destroyed || seq !== this.buildSeq) {
             return;
@@ -1472,6 +1490,13 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
             await this.loadDossierForType(typeKey);
         }
         if (!this.destroyed && seq === this.buildSeq) {
+            if (buildSkippedReason) {
+                this.BuildSkippedNotice =
+                    buildSkippedReason === 'InsufficientBuilderAuthorization'
+                        ? 'Showing the last saved digest — you do not have permission to generate a new version.'
+                        : `Showing the last saved digest (rebuild skipped: ${buildSkippedReason}).`;
+                this.cdr.markForCheck();
+            }
             this.DigestUpdated.emit();
         }
     }

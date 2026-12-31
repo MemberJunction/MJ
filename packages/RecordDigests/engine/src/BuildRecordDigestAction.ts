@@ -1,5 +1,5 @@
 import { BaseSingleton } from '@memberjunction/global';
-import { RegisterForStartup } from '@memberjunction/core';
+import { PermissionDeniedError, RegisterForStartup } from '@memberjunction/core';
 /**
  * @fileoverview `Build Record Digest` core Action and `RecordProcessorRegistry` registration
  * for `RecordProcess.WorkType = 'Record Digest'`.
@@ -55,18 +55,20 @@ export class BuildRecordDigestAction extends BaseAction {
                 { Name: 'RecordDigestID', Value: output.RecordDigestID, Type: 'Output' },
                 { Name: 'ArtifactVersionID', Value: output.ArtifactVersionID ?? '', Type: 'Output' },
                 { Name: 'Status', Value: output.Status, Type: 'Output' },
+                { Name: 'BuildSkippedReason', Value: output.BuildSkippedReason ?? '', Type: 'Output' },
             );
             return {
                 Success: output.Status !== 'Failed',
                 ResultCode: output.Status === 'Failed' ? 'FAILED' : 'SUCCESS',
-                Message: `Record Digest ${output.Status} (v${output.VersionNumber})`,
+                Message: output.BuildSkippedReason
+                    ? `Record Digest ${output.Status} (v${output.VersionNumber}, skipped build: ${output.BuildSkippedReason})`
+                    : `Record Digest ${output.Status} (v${output.VersionNumber})`,
             };
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            const denied = msg.toLowerCase().includes('access denied') || msg.toLowerCase().includes('not a member');
             return {
                 Success: false,
-                ResultCode: denied ? 'ACCESS_DENIED' : 'FAILED',
+                ResultCode: error instanceof PermissionDeniedError ? 'ACCESS_DENIED' : 'FAILED',
                 Message: msg,
             };
         }
@@ -120,7 +122,7 @@ export class RecordDigestRecordProcessor implements IRecordProcessor {
                     ? { MaxCostUSD: context.MaxCostUSD, Signal: context.Signal, ProcessRunID: context.ProcessRunID }
                     : undefined,
             );
-            if (output.Status === 'Unchanged') {
+            if (output.Status === 'Unchanged' || output.BuildSkippedReason) {
                 return { Status: 'Skipped', ResultPayload: output };
             }
             // H25: Cancelled or non-publishing Failed digest MUST NOT report Succeeded!

@@ -694,4 +694,73 @@ describe('Wave 3 Record Digest Drawer & Panel invariants (H6, H7, H8, H9, H21)',
             vi.useRealTimers();
         }
     });
+
+    it('M4: surfaces BuildSkippedNotice when GetOrBuild returns BuildSkippedReason on stale cache', async () => {
+        const provider = createMockProvider('user-a', [{ ID: usersEntityId, Name: 'MJ: Users' }]);
+        vi.spyOn(RecordDigestGetOrBuildOperation.prototype, 'Execute').mockResolvedValue({
+            Success: true,
+            Output: {
+                RecordDigestID: 'rd-stale-1',
+                DocumentID: 'doc-1',
+                ArtifactVersionID: 'av-1',
+                ArtifactID: 'art-1',
+                VersionNumber: 2,
+                Status: 'Ready',
+                ReusedExisting: true,
+                ActualCostUSD: 0,
+                CitationCount: 1,
+                PendingDisambiguationCount: 0,
+                BuildSkippedReason: 'InsufficientBuilderAuthorization',
+            },
+        } as never);
+        vi.spyOn(RecordDigestGetOperation.prototype, 'Execute').mockResolvedValue({
+            Success: true,
+            Output: {
+                Authorized: true,
+                RecordDigestID: 'rd-stale-1',
+                DocumentID: 'doc-1',
+                ArtifactID: 'art-1',
+                ArtifactVersionID: 'av-1',
+                VersionNumber: 2,
+                Status: 'Ready',
+                MarkdownContent: '# Cached digest',
+                Citations: [],
+                PendingDisambiguations: [],
+                AvailableVersions: [],
+            },
+        } as never);
+        vi.spyOn(RecordDigestGetHistoryOperation.prototype, 'Execute').mockResolvedValue({
+            Success: true,
+            Output: { Versions: [] },
+        } as never);
+
+        const drawer = Object.create(RecordDigestDrawerComponent.prototype) as RecordDigestDrawerComponent;
+        Object.assign(drawer, {
+            cdr: { markForCheck: vi.fn() },
+            navigationService: null,
+            Provider: provider,
+            EntityInfo: { ID: usersEntityId, Name: 'MJ: Users' },
+            Record: { IsSaved: true, EntityInfo: { ID: usersEntityId, Name: 'MJ: Users' }, PrimaryKey: { ToCompactURLSegment: () => recordId }, ProviderToUse: provider },
+            SelectedTypeKey: 'common.person.professional',
+            ViewMode: 'dossier',
+            IsGenerating: false,
+            ErrorMessage: null,
+            BuildSkippedNotice: null,
+            ActiveDigest: null,
+            activeBuildRequestKey: null,
+            activeBuildDigestId: null,
+            activeSelectionGen: 1,
+            dossierLoadSeq: 1,
+            buildSeq: 1,
+            cancelRequestedForBuildSeq: null,
+            destroyed: false,
+            pollTimer: null,
+            cancelRetryTimer: null,
+            DigestUpdated: { emit: vi.fn() },
+        });
+
+        await drawer.GenerateSelectedDigest();
+        expect(drawer.BuildSkippedNotice).toContain('do not have permission to generate a new version');
+        expect(drawer.IsGenerating).toBe(false);
+    });
 });

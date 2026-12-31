@@ -28,6 +28,6 @@ export interface RecordDigestBuildOutput {
     AsOfAt?: string | null;
     /** Diagnostic error message if Status is Failed. */
     ErrorMessage?: string | null;
-    /** Set when an authorized stale cached digest is returned without rebuilding (e.g., 'InsufficientBuilderAuthorization'). */
-    BuildSkippedReason?: string | null;
+    /** Set when an authorized stale cached digest is returned without rebuilding. */
+    BuildSkippedReason?: 'InsufficientBuilderAuthorization' | null;
 }

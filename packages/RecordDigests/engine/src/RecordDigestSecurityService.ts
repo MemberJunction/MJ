@@ -162,7 +162,7 @@ export class RecordDigestSecurityService {
         if (!user || !user.ID || user.IsActive === false) {
             return false;
         }
-        if (user.Type === 'Owner') {
+        if (user.IsOwner) {
             return true;
         }
         const roles = user.UserRoles ?? [];
@@ -172,14 +172,18 @@ export class RecordDigestSecurityService {
     /**
      * Enforces the two-layer Record Digest build gate before any new digest build begins:
      * 1. **System exemption (Process only):** When `TriggerSource === 'Process'` and `caller`
-     *    matches the provider's well-known System user, returns `{ Authorized: true }`. Interactive
-     *    requests NEVER receive System bypass.
+     *    matches the provider's well-known System user, returns `{ Authorized: true }`, bypassing
+     *    both Layer 1 (`BuilderRoleID`) and Layer 2 (`BaseRecordDigestBuildDelegate`). On
+     *    `'Interactive'` requests the System user is NOT exempt from Layer 2 (it still passes
+     *    Layer 1 if `user.IsOwner` is true, like any Owner, and is still evaluated by any
+     *    registered `BaseRecordDigestBuildDelegate`).
      * 2. **Layer 1 (`BuilderRoleID`, always first):** When `digestType.BuilderRoleID` is set,
      *    `caller` must hold that role (`UserHoldsRole`). A delegate returning `'Allow'` can NEVER
      *    override a missing `BuilderRoleID`.
      * 3. **Layer 2 (`BaseRecordDigestBuildDelegate`, keyed strictly by `TargetEntityName`):**
-     *    When a delegate is registered, `'Deny'` or any thrown exception refuses the build
-     *    fail-closed; `'Allow'` and `'Defer'` pass (Layer 1 already succeeded).
+     *    When a delegate is registered, `'Deny'` or any thrown exception (including during
+     *    delegate instantiation) refuses the build fail-closed; `'Allow'` and `'Defer'` pass
+     *    (Layer 1 already succeeded).
      */
     public static async CanBuildRecordDigest(params: {
         DigestType: MJRecordDigestTypeEntity;
@@ -211,11 +215,6 @@ export class RecordDigestSecurityService {
         }
 
         // Layer 2: Optional entity-scoped per-record build delegate (keyed strictly by TargetEntityName).
-        const delegate = ResolveRecordDigestBuildDelegate(TargetEntityName);
-        if (!delegate) {
-            return { Authorized: true };
-        }
-
         const authCtx: RecordDigestBuildAuthContext = {
             DigestType,
             TargetEntityName,
@@ -225,6 +224,10 @@ export class RecordDigestSecurityService {
             Provider,
         };
         try {
+            const delegate = ResolveRecordDigestBuildDelegate(TargetEntityName);
+            if (!delegate) {
+                return { Authorized: true };
+            }
             const decision = await delegate.CanBuild(authCtx, Caller);
             if (decision === 'Deny') {
                 return { Authorized: false, DenialReason: 'BuildDelegateDenied' };

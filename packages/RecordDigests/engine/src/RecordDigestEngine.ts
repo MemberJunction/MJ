@@ -9,6 +9,7 @@ import {
     IMetadataProvider,
     LogError,
     Metadata,
+    PermissionDeniedError,
     RunInEntityTransaction,
     RunView,
     UserInfo,
@@ -297,7 +298,14 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         // Verify caller can read the target root record before doing any work
         const canReadRoot = await RecordDigestSecurityService.CanReadRootRecord(entityInfo.ID, input.RecordID, caller, md);
         if (!canReadRoot) {
-            throw new Error(`Access denied for target record '${entityInfo.Name}:${input.RecordID}'`);
+            throw new PermissionDeniedError({
+                Allowed: false,
+                DomainName: 'RecordDigest',
+                ResourceType: entityInfo.Name,
+                ResourceID: input.RecordID,
+                Action: 'Read',
+                Reason: `Access denied for target record '${entityInfo.Name}:${input.RecordID}'`,
+            });
         }
 
         const digestType = await this.loadDigestType(entityInfo.ID, input.DigestTypeKey, md, systemUser);
@@ -305,26 +313,34 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             throw new Error(`Active Record Digest Type '${input.DigestTypeKey}' not found for entity '${entityInfo.Name}'`);
         }
         if (!RecordDigestSecurityService.UserHoldsRole(caller, digestType.ReaderRoleID)) {
-            throw new Error(`Caller is not a member of ReaderRole for digest type '${digestType.TypeKey}'`);
+            throw new PermissionDeniedError({
+                Allowed: false,
+                DomainName: 'RecordDigest',
+                ResourceType: digestType.TypeKey,
+                ResourceID: input.RecordID,
+                Action: 'Read',
+                Reason: `Caller is not a member of ReaderRole for digest type '${digestType.TypeKey}'`,
+            });
         }
 
         const buildUser = await this.resolveBuildUser(digestType.RunAsUserID, caller, md);
         const profile = this.buildProfile(digestType, input.ProfileOverrides);
         const profileHash = ComputeProfileHash(profile);
-        const document = await this.getOrCreateDocument(digestType, entityInfo.ID, input.RecordID, profileHash, profile, md, systemUser);
+        // Read-only lookup first so unauthorized callers never create orphan Record Digest Document rows.
+        const existingDocument = await this.findDocument(digestType.ID, entityInfo.ID, input.RecordID, profileHash, md, systemUser);
 
         // Idempotency check if caller supplied IdempotencyKey (including H8 recovery of committed digests whose request bookkeeping is still Pending)
-        if (input.IdempotencyKey?.trim()) {
+        if (existingDocument && input.IdempotencyKey?.trim()) {
             const existingReq = await this.findRequestByIdempotency(caller.ID, input.IdempotencyKey.trim(), md, systemUser);
             if (existingReq?.RecordDigestID && existingReq.Status === 'Completed') {
                 const existingDigest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                 if (await existingDigest.Load(existingReq.RecordDigestID)) {
-                    const canonicalId = existingDigest.Status === 'Unchanged' && document.LatestDigestID ? document.LatestDigestID : existingDigest.ID;
+                    const canonicalId = existingDigest.Status === 'Unchanged' && existingDocument.LatestDigestID ? existingDocument.LatestDigestID : existingDigest.ID;
                     const canonicalDigest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                     const targetDigest = (!UUIDsEqual(canonicalId, existingDigest.ID) && await canonicalDigest.Load(canonicalId)) ? canonicalDigest : existingDigest;
                     const cits = await this.loadCitations(targetDigest.ID, md, systemUser);
                     return {
-                        ...this.toBuildOutput(targetDigest, document, true, cits.length),
+                        ...this.toBuildOutput(targetDigest, existingDocument, true, cits.length),
                         AttemptDigestID: existingDigest.ID,
                         Status: existingDigest.Status === 'Unchanged' ? 'Unchanged' : targetDigest.Status,
                         ActualCostUSD: 0,
@@ -333,14 +349,14 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             } else if (existingReq?.RecordDigestID && (existingReq.Status === 'Pending' || existingReq.Status === 'Joined')) {
                 const ownerDigest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                 if ((await ownerDigest.Load(existingReq.RecordDigestID)) && (ownerDigest.Status === 'Ready' || ownerDigest.Status === 'Limited' || ownerDigest.Status === 'Unchanged')) {
-                    const canonicalId = ownerDigest.Status === 'Unchanged' && document.LatestDigestID ? document.LatestDigestID : ownerDigest.ID;
+                    const canonicalId = ownerDigest.Status === 'Unchanged' && existingDocument.LatestDigestID ? existingDocument.LatestDigestID : ownerDigest.ID;
                     const canonicalDigest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                     const targetDigest = (!UUIDsEqual(canonicalId, ownerDigest.ID) && await canonicalDigest.Load(canonicalId)) ? canonicalDigest : ownerDigest;
                     // H3: Preserve ownerDigest.ID (the charging generation!) on the request row, NOT canonical prev.ID!
-                    await this.recordRequestOutcome(input, document.ID, ownerDigest.ID, caller, 'Completed', md, systemUser).catch(() => undefined);
+                    await this.recordRequestOutcome(input, existingDocument.ID, ownerDigest.ID, caller, 'Completed', md, systemUser).catch(() => undefined);
                     const cits = await this.loadCitations(targetDigest.ID, md, systemUser);
                     return {
-                        ...this.toBuildOutput(targetDigest, document, true, cits.length),
+                        ...this.toBuildOutput(targetDigest, existingDocument, true, cits.length),
                         AttemptDigestID: ownerDigest.ID,
                         Status: ownerDigest.Status === 'Unchanged' ? 'Unchanged' : targetDigest.Status,
                         ActualCostUSD: 0,
@@ -350,19 +366,19 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         }
 
         // Age-based reuse when not forced
-        if (!input.ForceRefresh && input.MaxAgeSeconds != null && input.MaxAgeSeconds > 0 && document.LatestDigestID) {
+        if (existingDocument && !input.ForceRefresh && input.MaxAgeSeconds != null && input.MaxAgeSeconds > 0 && existingDocument.LatestDigestID) {
             const latest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
-            if (await latest.Load(document.LatestDigestID)) {
+            if (await latest.Load(existingDocument.LatestDigestID)) {
                 const ageOk = latest.CompletedAt && (Date.now() - new Date(latest.CompletedAt).getTime()) <= input.MaxAgeSeconds * 1000;
                 const epochOk = (await RecordDigestSecurityService.VerifyEpochVectorCurrent(latest.EpochVectorJSON, md, systemUser)).Authorized;
                 if (ageOk && epochOk && (latest.Status === 'Ready' || latest.Status === 'Limited')) {
-                    return { ...this.toBuildOutput(latest, document, true, 0), ActualCostUSD: 0 };
+                    return { ...this.toBuildOutput(latest, existingDocument, true, 0), ActualCostUSD: 0 };
                 }
             }
         }
 
         // Enforce two-layer build authorization (BuilderRoleID + BaseRecordDigestBuildDelegate)
-        // before starting or joining any new build. Pure cache hits above remain gated by ReaderRoleID.
+        // before creating any document row or starting/joining any new build.
         const triggerSource: 'Interactive' | 'Process' = buildOptions?.ProcessRunID ? 'Process' : 'Interactive';
         const buildAuth = await RecordDigestSecurityService.CanBuildRecordDigest({
             DigestType: digestType,
@@ -377,24 +393,31 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         if (!buildAuth.Authorized) {
             // Non-forced GetOrBuild with an authorized stale cached digest returns the cached digest
             // at $0 with BuildSkippedReason set (leaving LimitReason 1-to-1 with CK_RecordDigest_LimitReason).
-            if (!input.ForceRefresh && document.LatestDigestID) {
+            if (existingDocument && !input.ForceRefresh && existingDocument.LatestDigestID) {
                 const latest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
-                if (await latest.Load(document.LatestDigestID)) {
+                if (await latest.Load(existingDocument.LatestDigestID)) {
                     const epochOk = (await RecordDigestSecurityService.VerifyEpochVectorCurrent(latest.EpochVectorJSON, md, systemUser)).Authorized;
                     if (epochOk && (latest.Status === 'Ready' || latest.Status === 'Limited')) {
                         const cits = await this.loadCitations(latest.ID, md, systemUser);
                         return {
-                            ...this.toBuildOutput(latest, document, true, cits.length),
+                            ...this.toBuildOutput(latest, existingDocument, true, cits.length),
                             ActualCostUSD: 0,
                             BuildSkippedReason: 'InsufficientBuilderAuthorization',
                         };
                     }
                 }
             }
-            throw new Error(
-                `Caller is not authorized to build digest type '${digestType.TypeKey}' for '${entityInfo.Name}:${input.RecordID}' (${buildAuth.DenialReason ?? 'InsufficientBuilderAuthorization'})`,
-            );
+            throw new PermissionDeniedError({
+                Allowed: false,
+                DomainName: 'RecordDigest',
+                ResourceType: digestType.TypeKey,
+                ResourceID: input.RecordID,
+                Action: 'Create',
+                Reason: `Caller is not authorized to build digest type '${digestType.TypeKey}' for '${entityInfo.Name}:${input.RecordID}' (${buildAuth.DenialReason ?? 'InsufficientBuilderAuthorization'})`,
+            });
         }
+
+        const document = existingDocument ?? (await this.getOrCreateDocument(digestType, entityInfo.ID, input.RecordID, profileHash, profile, md, systemUser));
 
         const flightKey = `${document.ID.toLowerCase()}`;
         const flights = this.getFlightMap(md);
@@ -2501,6 +2524,31 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         return res.Results ?? [];
     }
 
+    private async findDocument(
+        digestTypeId: string,
+        entityId: string,
+        recordId: string,
+        profileHash: string,
+        provider: IMetadataProvider,
+        systemUser: UserInfo,
+    ): Promise<MJRecordDigestDocumentEntity | null> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<MJRecordDigestDocumentEntity>(
+            {
+                EntityName: DIGEST_DOCUMENTS_ENTITY,
+                ExtraFilter: `RecordDigestTypeID = '${EscapeSQLString(digestTypeId)}' AND EntityID = '${EscapeSQLString(entityId)}' AND RecordID = '${EscapeSQLString(recordId)}' AND ProfileHash = '${EscapeSQLString(profileHash)}'`,
+                MaxRows: 1,
+                ResultType: 'entity_object',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        if (res.Success && res.Results && res.Results.length > 0) {
+            return res.Results[0];
+        }
+        return null;
+    }
+
     private async getOrCreateDocument(
         digestType: MJRecordDigestTypeEntity,
         entityId: string,
@@ -2510,19 +2558,9 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         provider: IMetadataProvider,
         systemUser: UserInfo,
     ): Promise<MJRecordDigestDocumentEntity> {
-        const rv = RunView.FromMetadataProvider(provider);
-        const res = await rv.RunView<MJRecordDigestDocumentEntity>(
-            {
-                EntityName: DIGEST_DOCUMENTS_ENTITY,
-                ExtraFilter: `RecordDigestTypeID = '${EscapeSQLString(digestType.ID)}' AND EntityID = '${EscapeSQLString(entityId)}' AND RecordID = '${EscapeSQLString(recordId)}' AND ProfileHash = '${EscapeSQLString(profileHash)}'`,
-                MaxRows: 1,
-                ResultType: 'entity_object',
-                BypassCache: true,
-            },
-            systemUser,
-        );
-        if (res.Success && res.Results && res.Results.length > 0) {
-            return res.Results[0];
+        const existing = await this.findDocument(digestType.ID, entityId, recordId, profileHash, provider, systemUser);
+        if (existing) {
+            return existing;
         }
         const doc = await provider.GetEntityObject<MJRecordDigestDocumentEntity>(DIGEST_DOCUMENTS_ENTITY, systemUser);
         doc.NewRecord();
