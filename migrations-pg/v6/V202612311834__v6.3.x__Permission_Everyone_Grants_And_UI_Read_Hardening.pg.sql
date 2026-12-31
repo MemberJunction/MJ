@@ -22,8 +22,8 @@ SET standard_conforming_strings = on;
 /*    skills (19), then backfill Everyone rows for existing zero-row root agents */
 /*    (BaseAgentID IS NULL), skills, MCP connections (CanExecute only), and */
 /*    file storage accounts. Agents pinned to a web widget, the co-agents that */
-/*    voice them and their base agents also get View + Run for the widget's */
-/*    guest role, since Everyone does not cover guests. */
+/*    voice them and their base agents also get View + Run for the widget guest role */
+/*    as Everyone does not cover guests. */
 /* 3. Update the agent rule in the UserAccessibleAIAgents and UI: Accessible AI */
 /*    Agent Notes RLS filters and in the 27 artifact, artifact rendition and */
 /*    conversation filters that embed it: explicit grants (Everyone for */
@@ -3692,10 +3692,10 @@ ALTER TABLE __mj."AISkillPermission"
 /* 3c. Web widget guests. Everyone grants do not cover anonymous principals, and a widget guest */
 /*     is checked against its own roles when it opens a voice session: on the co-agent that voices */
 /*     the session, on the pinned agent it targets, and (for Run) on every BaseAgentID ancestor of */
-/*     each. The widget's guest role gets View + Run on each of these agents whose only grant row is */
+/*     each. The guest role of the widget gets View + Run on each of these agents whose only grant row is */
 /*     the Everyone row added above: such an agent had no grant rows before this migration, so the */
 /*     guests could use it. Agents that already had grant rows are left as they were. */
-/*     The co-agent candidates follow the realtime co-agent resolution chain: the pinned agent's */
+/*     The co-agent candidates follow the realtime co-agent resolution chain: for the pinned agent, its */
 /*     DefaultCoAgentID, the default co-agent for its agent type, and the shipped Realtime Co-Agent */
 /*     (all three are covered, since an invalid earlier choice falls through to the next one). */
 WITH RECURSIVE "WidgetAgent" AS (
