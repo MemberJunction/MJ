@@ -296,6 +296,30 @@ export const CHECK_REGISTRY = {
             return runEgressRecordingRegistrationCheck();
         },
     },
+    'inbox-background-sync': {
+        file: 'inbox-background-sync.check.mjs',
+        tier: 'db',
+        run: async () => {
+            const checkFile = path.join(CHECKS_DIR, 'inbox-background-sync.check.mjs');
+            const platform = (process.env.DB_PLATFORM ?? 'sqlserver').toLowerCase();
+            execFileSync(process.execPath, [checkFile], {
+                encoding: 'utf8',
+                cwd: REPO_ROOT,
+                maxBuffer: 32 * 1024 * 1024,
+                env: {
+                    ...process.env,
+                    DB_PLATFORM: platform,
+                    MJ_LIVE_DB_INTEGRATION_TEST: '1',
+                },
+                stdio: ['ignore', 'pipe', 'pipe'],
+            });
+            return {
+                check: 'inbox-background-sync',
+                platform,
+                passed: true,
+            };
+        },
+    },
 
     // ── Tier: live-api (DB + live MJAPI/Inbox checks) ───────────────────────────
     'inbox-front-door-revocation': {
