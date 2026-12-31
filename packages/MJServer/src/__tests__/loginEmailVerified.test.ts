@@ -173,6 +173,12 @@ describe('GetUserPayload email verification', () => {
     },
   );
 
+  it.each([null, '', '   '])('accepts a token with a blank email_verified value (%j) in default mode', async (value) => {
+    const result = await GetUserPayload(`Bearer ${signToken({ email: OWNER_EMAIL, email_verified: value })}`, 's1', []);
+    expect(result.userRecord.ID).toBe('OWNER-ID');
+    expect(result.emailVerified).toBeUndefined();
+  });
+
   it('does not create a new user from a token whose email_verified claim is false', async () => {
     cachedUsers.length = 0;
     mockConfig.userHandling.autoCreateNewUsers = true;
@@ -193,13 +199,16 @@ describe('GetUserPayload email verification', () => {
 
   it('requires verification unless the verified issuer is explicitly exempt', async () => {
     mockConfig.userHandling.requireVerifiedEmail = true;
-    const login = (claims: Record<string, string | boolean>) =>
+    const login = (claims: Record<string, string | boolean | null>) =>
       GetUserPayload(`Bearer ${signToken({ email: OWNER_EMAIL, ...claims })}`, 's1', []);
     await expect(login({})).rejects.toThrow(/missing a verified email claim/);
+    await expect(login({ email_verified: null })).rejects.toThrow(/missing a verified email claim/);
     mockConfig.userHandling.verifiedEmailOptionalProviders = ['test-idp'];
     await expect(login({})).resolves.toMatchObject({ userRecord: { ID: 'OWNER-ID' } });
     await expect(login({ email_verified: false })).rejects.toThrow();
-    await expect(login({ email_verified: ' ', xms_edov: true })).rejects.toThrow();
+    await expect(login({ email_verified: null })).resolves.toMatchObject({ userRecord: { ID: 'OWNER-ID' } });
+    await expect(login({ email_verified: ' ', xms_edov: true })).resolves.toMatchObject({ emailVerified: true });
+    await expect(login({ email_verified: 'unexpected', xms_edov: true })).rejects.toThrow();
   });
 
   describe('with requireVerifiedEmail on the provider', () => {
@@ -209,6 +218,10 @@ describe('GetUserPayload email verification', () => {
 
     it('refuses a token that has no email_verified claim', async () => {
       await expectRefused(signToken({ email: OWNER_EMAIL }), REASON_CLAIM_NOT_TRUE);
+    });
+
+    it('refuses a token whose email_verified claim is blank', async () => {
+      await expectRefused(signToken({ email: OWNER_EMAIL, email_verified: '' }), REASON_CLAIM_NOT_TRUE);
     });
 
     it('refuses a token whose only address is the preferred_username claim', async () => {
