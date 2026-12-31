@@ -2266,6 +2266,9 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      */
     disableDataPreloading?: boolean;
 
+    /** Optional opt-out to skip injecting the owner-only Agent Inbox prompt digest for this run. */
+    disableInboxDigest?: boolean;
+
     /**
      * Optional absolute maximum number of iterations (steps) for the agent run.
      * This provides a hard limit safety net to prevent infinite loops in case of

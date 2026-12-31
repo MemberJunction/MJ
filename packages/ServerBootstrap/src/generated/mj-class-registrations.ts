@@ -2589,7 +2589,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (114 classes)
+// @memberjunction/inbox-server (115 classes)
 import {
     AgentInboxGetUntrustedMessageSummaryServerOperation,
     ApplyInboxTriagePlanAction,
@@ -2614,6 +2614,7 @@ import {
     ExplainInboxThreadTriageAction,
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
+    GetAgentInboxBriefingAction,
     GetInboxBriefingSummaryAction,
     GetInboxThreadAction,
     GetUntrustedInboxSummaryAction,
@@ -4896,6 +4897,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     ExplainInboxThreadTriageAction,
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
+    GetAgentInboxBriefingAction,
     GetInboxBriefingSummaryAction,
     GetInboxThreadAction,
     GetUntrustedInboxSummaryAction,
@@ -5066,11 +5068,11 @@ const CLASS_REGISTRATIONS_10: any[] = [
     DiagnosticsBuildBundleServerOperation,
     DiagnosticsEnrolSenderServerOperation,
     DiagnosticsGetBundlePreviewServerOperation,
-    DiagnosticsGetMySessionStatusServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_11: any[] = [
+    DiagnosticsGetMySessionStatusServerOperation,
     DiagnosticsIssueSenderRegistrationCodeServerOperation,
     DiagnosticsReactivateSenderServerOperation,
     DiagnosticsRevokeSenderServerOperation,
@@ -5104,7 +5106,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2211;
+export const CLASS_REGISTRATIONS_COUNT = 2212;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -1,8 +1,10 @@
 export * from './model-run.types';
 export * from './prompt.types';
+export * from './prompt-template-value';
 export * from './prompt-run-messages.types';
 export * from './agent-types';
 export * from './agent-instantiation';
+export * from './agent-invocation-mode';
 export * from './agent-configuration';
 export * from './agent-configuration-narrowing';
 export * from './agent-run-data-keys';
@@ -107,3 +109,4 @@ export * from './agent-inbox-ui-helpers';
 export * from './agent-instance-setup.types';
 export * from './agent-channel-rule-builder';
 export * from './agent-inbox-remote-operations.types';
+export * from './agent-inbox-digest';

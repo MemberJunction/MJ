@@ -1,3 +1,4 @@
+import { AgentChannelSafetyGuard, EvaluateAgentChannelActivationGate } from '@memberjunction/ai-agents';
 import type { InboxSimpleActionOutput, InboxSubmitLinkFeedbackInput } from '@memberjunction/core-entities';
 import { ParseSemanticSpanConfiguration, SEMANTIC_SPAN_RESOLVER_ID } from '../registries/semantic-span-types.js';
 import {
@@ -141,6 +142,8 @@ import {
   IsMessageBodyExpiredByRetention,
   NormalizeAndValidateInternalDomains,
   ResolveAccountEffectiveBodyRetentionDays,
+  ResolveAccountEffectiveAITriageEnabled,
+  type EffectiveInboxPolicy,
   type ExplicitUserGovernanceField,
   type ResolvedInboxPolicyResult,
 } from '../governance/governance-policy-engine.js';
@@ -3773,6 +3776,259 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
    * Loads the principal-scoped {@link InboxLoadedTriageContext} for Step 1 of the
    * Inbox Message Triage Workflow (`Inbox: Load Triage Context`).
    */
+  /**
+   * Evaluates whether Tier-2 AI triage should auto-enable on a dedicated Agent-owned inbox account
+   * while failing closed on missing records, failed lookups, malformed SyncPolicyJSON, upper-tier
+   * governance locks, quarantined/held messages, paused agents/owners, or tripped daily spend caps.
+   */
+  private async evaluateAgentAccountAITriageEligibility(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    resolvedPolicy: ResolvedInboxPolicyResult,
+    account: Pick<MJInboxAccountEntity, 'ID' | 'AgentID' | 'OwnerUserID' | 'SyncPolicyJSON'>,
+    thread: Pick<MJInboxThreadEntity, 'ID'>,
+    targetMsg: Pick<MJInboxMessageEntity, 'ID' | 'TrustState' | 'SanitizerStatus' | 'SenderAddress'> | null,
+  ): Promise<{
+    readonly Allowed: boolean;
+    readonly SafetyDenialReason: string | null;
+    readonly SpendGuard: InboxLoadedTriageContext['AgentTriageSpendGuard'];
+  }> {
+    const agentId = account.AgentID?.trim();
+    if (!agentId) {
+      return {
+        Allowed: resolvedPolicy.EffectivePolicy.EnableAITriage,
+        SafetyDenialReason: null,
+        SpendGuard: null,
+      };
+    }
+
+    // H4: Missing target message cannot establish quarantine/trust safety — fail closed!
+    if (!targetMsg) {
+      return {
+        Allowed: false,
+        SafetyDenialReason: 'Missing target message on Agent-owned account; refusing AI triage (fail closed).',
+        SpendGuard: null,
+      };
+    }
+
+    const isQuarantinedOrHeld =
+      targetMsg.TrustState === 'Quarantined' || targetMsg.SanitizerStatus === 'Held';
+    if (isQuarantinedOrHeld) {
+      return {
+        Allowed: false,
+        SafetyDenialReason: 'Message is Quarantined or Held by Tier-0 sanitizer; AI triage is blocked.',
+        SpendGuard: null,
+      };
+    }
+
+    // M4: Honor explicit upper-tier governance locks, FastDecisionMode=Off, and SyncPolicyJSON opt-out/malformed JSON.
+    if (
+      !ResolveAccountEffectiveAITriageEnabled(resolvedPolicy.EffectivePolicy, account, {
+        LockedByTier: resolvedPolicy.LockedByTier,
+        IsQuarantinedOrHeld: false,
+      })
+    ) {
+      return {
+        Allowed: false,
+        SafetyDenialReason:
+          resolvedPolicy.EffectivePolicy.FastDecisionMode === 'Off' || resolvedPolicy.LockedByTier?.EnableAITriage
+            ? 'AI triage is disabled by governance ceiling or kill switch.'
+            : 'AI triage is disabled or misconfigured on this Agent-owned account.',
+        SpendGuard: null,
+      };
+    }
+
+    // H5: Parse & validate optional daily spend caps strictly (reject negative/NaN/non-numeric cap values!).
+    let perSenderCap: number | null = null;
+    let agentDailyCap: number | null = null;
+    let orgDailyCap: number | null = null;
+    if (account.SyncPolicyJSON && account.SyncPolicyJSON.trim().length > 0) {
+      try {
+        const parsed = JSON.parse(account.SyncPolicyJSON) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return {
+            Allowed: false,
+            SafetyDenialReason: 'Malformed SyncPolicyJSON on Agent-owned account.',
+            SpendGuard: null,
+          };
+        }
+        const flag = parsed['agentEnableAITriage'];
+        if (flag !== undefined && flag !== null && typeof flag !== 'boolean') {
+          return {
+            Allowed: false,
+            SafetyDenialReason: 'Invalid agentEnableAITriage flag in Agent account SyncPolicyJSON.',
+            SpendGuard: null,
+          };
+        }
+        const validateCap = (key: string): { ok: boolean; value: number | null } => {
+          if (parsed[key] === undefined || parsed[key] === null) return { ok: true, value: null };
+          const v = parsed[key];
+          if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return { ok: false, value: null };
+          return { ok: true, value: v };
+        };
+        const c1 = validateCap('triagePerSenderDailySpendCapUSD');
+        const c2 = validateCap('triageAgentDailySpendCapUSD');
+        const c3 = validateCap('triageOrgDailySpendCapUSD');
+        if (!c1.ok || !c2.ok || !c3.ok) {
+          return {
+            Allowed: false,
+            SafetyDenialReason: 'Invalid daily spend cap configuration in Agent account SyncPolicyJSON.',
+            SpendGuard: null,
+          };
+        }
+        perSenderCap = c1.value;
+        agentDailyCap = c2.value;
+        orgDailyCap = c3.value;
+      } catch {
+        return {
+          Allowed: false,
+          SafetyDenialReason: 'Unparseable SyncPolicyJSON on Agent-owned account.',
+          SpendGuard: null,
+        };
+      }
+    }
+
+    // H4: Require explicit account owner AND verify agent, policy, and owner activation fail-closed.
+    const ownerUserId = account.OwnerUserID?.trim() ?? '';
+    if (!ownerUserId) {
+      return {
+        Allowed: false,
+        SafetyDenialReason: 'Agent-owned account has no OwnerUserID; refusing AI triage (fail closed).',
+        SpendGuard: null,
+      };
+    }
+
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      const safeAgentId = EscapeSQLString(agentId);
+      const safeOwnerId = EscapeSQLString(ownerUserId);
+
+      const needOwnerLookup = !UUIDsEqual(ownerUserId, user.ID);
+      const [agentRes, policyRes, ownerRes] = await Promise.all([
+        rv.RunView<{ ID: string; Status?: string | null }>(
+          {
+            EntityName: 'MJ: AI Agents',
+            Fields: ['ID', 'Status'],
+            ExtraFilter: `ID = '${safeAgentId}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+          },
+          user,
+        ),
+        rv.RunView<{ ID: string; Status?: string | null }>(
+          {
+            EntityName: 'MJ: AI Agent User Policies',
+            Fields: ['ID', 'Status'],
+            ExtraFilter: `AgentID = '${safeAgentId}' AND UserID = '${safeOwnerId}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+          },
+          user,
+        ),
+        needOwnerLookup
+          ? rv.RunView<{ ID: string; IsActive?: boolean | null }>(
+              {
+                EntityName: 'MJ: Users',
+                Fields: ['ID', 'IsActive'],
+                ExtraFilter: `ID = '${safeOwnerId}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+              },
+              user,
+            )
+          : Promise.resolve({ Success: true, Results: [{ ID: user.ID, IsActive: user.IsActive === true }] }),
+      ]);
+
+      // Fail closed on any lookup failure or missing agent/owner row.
+      if (!agentRes.Success || !agentRes.Results || agentRes.Results.length === 0) {
+        return {
+          Allowed: false,
+          SafetyDenialReason: 'Target AI Agent could not be verified as Active; AI triage blocked.',
+          SpendGuard: null,
+        };
+      }
+      if (!policyRes.Success) {
+        return {
+          Allowed: false,
+          SafetyDenialReason: 'Failed to load AI Agent User Policy; AI triage blocked (fail closed).',
+          SpendGuard: null,
+        };
+      }
+      if (!ownerRes.Success || !ownerRes.Results || ownerRes.Results.length === 0) {
+        return {
+          Allowed: false,
+          SafetyDenialReason: 'Agent owner user could not be verified as Active; AI triage blocked.',
+          SpendGuard: null,
+        };
+      }
+
+      const agentStatus = agentRes.Results[0]?.Status ?? null;
+      const policyStatus = policyRes.Results && policyRes.Results.length > 0 ? (policyRes.Results[0]?.Status?.trim() || 'Unknown') : null;
+      const ownerIsActive = ownerRes.Results[0]?.IsActive === true;
+
+      const activation = EvaluateAgentChannelActivationGate({
+        AgentStatus: agentStatus,
+        PolicyStatus: policyStatus,
+        OwnerUserIsActive: ownerIsActive,
+      });
+      if (!activation.Allowed) {
+        return {
+          Allowed: false,
+          SafetyDenialReason: activation.Message,
+          SpendGuard: null,
+        };
+      }
+
+      const hasSpendCaps = perSenderCap !== null || agentDailyCap !== null || orgDailyCap !== null;
+      const spendGuard: InboxLoadedTriageContext['AgentTriageSpendGuard'] = hasSpendCaps
+        ? {
+            AgentID: agentId,
+            OwnerUserID: ownerUserId,
+            ChannelKey: 'email-triage',
+            ThreadKey: thread.ID,
+            MessageID: targetMsg.ID,
+            SenderKey: (targetMsg.SenderAddress ?? 'unknown').trim().toLowerCase(),
+            PerSenderDailySpendCapUSD: perSenderCap,
+            AgentDailySpendCapUSD: agentDailyCap,
+            OrgDailySpendCapUSD: orgDailyCap,
+          }
+        : null;
+
+      if (spendGuard) {
+        const safetyGuard = new AgentChannelSafetyGuard();
+        const capDecision = await safetyGuard.EvaluatePreTurnCaps({
+          Provider: provider,
+          ContextUser: user,
+          AgentID: spendGuard.AgentID,
+          OwnerUserID: spendGuard.OwnerUserID,
+          ChannelKey: spendGuard.ChannelKey,
+          ThreadKey: spendGuard.ThreadKey,
+          SenderKey: spendGuard.SenderKey,
+          Limits: {
+            PerSenderDailySpendCapUSD: spendGuard.PerSenderDailySpendCapUSD,
+            AgentDailySpendCapUSD: spendGuard.AgentDailySpendCapUSD,
+            OrgDailySpendCapUSD: spendGuard.OrgDailySpendCapUSD,
+          },
+        });
+        if (!capDecision.Allowed) {
+          return {
+            Allowed: false,
+            SafetyDenialReason: capDecision.Reason || 'Daily spend ceiling reached for Agent inbox triage.',
+            SpendGuard: null,
+          };
+        }
+      }
+
+      return { Allowed: true, SafetyDenialReason: null, SpendGuard: spendGuard };
+    } catch {
+      return {
+        Allowed: false,
+        SafetyDenialReason: 'Agent inbox triage safety gate lookup threw an error (fail closed).',
+        SpendGuard: null,
+      };
+    }
+  }
+
   public async LoadTriageThreadContext(
     provider: IMetadataProvider,
     user: UserInfo,
@@ -3922,6 +4178,34 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       'add',
     );
 
+    // Slice 2A: Auto-enable Tier-2 AI triage on dedicated Agent-owned accounts within durable
+    // pause & daily spend caps (never mutating usableBatchCache.ResolvedPolicy) and propagate any
+    // non-overridable safety denial through ManualReTriage as well.
+    let effectiveResolvedPolicy = resolvedPolicy;
+    let agentSafetyDenialReason: string | null = null;
+    let agentTriageSpendGuard: InboxLoadedTriageContext['AgentTriageSpendGuard'] = null;
+    if (account?.AgentID?.trim()) {
+      const eligibility = await this.evaluateAgentAccountAITriageEligibility(
+        provider,
+        user,
+        resolvedPolicy,
+        account,
+        thread,
+        targetMsg,
+      );
+      agentSafetyDenialReason = eligibility.SafetyDenialReason;
+      agentTriageSpendGuard = eligibility.SpendGuard;
+      if (eligibility.Allowed !== resolvedPolicy.EffectivePolicy.EnableAITriage) {
+        effectiveResolvedPolicy = {
+          ...resolvedPolicy,
+          EffectivePolicy: {
+            ...resolvedPolicy.EffectivePolicy,
+            EnableAITriage: eligibility.Allowed,
+          },
+        };
+      }
+    }
+
     const context: InboxLoadedTriageContext = {
       ThreadID: thread.ID,
       AccountID: thread.AccountID,
@@ -3943,7 +4227,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ExistingCollapsedCount: thread.CollapsedCount ?? 0,
       ExistingTriageSummary: isNoCache ? null : (thread.TriageSummary ?? null),
       ActiveRules: activeRules,
-      ResolvedPolicy: resolvedPolicy,
+      ResolvedPolicy: effectiveResolvedPolicy,
       UserSettings: userSettings,
       UserTriageSteering: userSettings?.Triage.SteeringInstructions.trim() || null,
       ResolvedEntityContext: resolvedEntityContext,
@@ -3954,6 +4238,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       CachePolicy: effectiveCachePolicy,
       ...(coreAlreadyApplied ? { CoreAlreadyApplied: true } : {}),
       ...(committedState ? { CommittedTriageState: committedState } : {}),
+      ...(agentSafetyDenialReason ? { AgentSafetyDenialReason: agentSafetyDenialReason } : {}),
+      ...(agentTriageSpendGuard ? { AgentTriageSpendGuard: agentTriageSpendGuard } : {}),
     };
 
     return { Status: 'ok', Context: context };

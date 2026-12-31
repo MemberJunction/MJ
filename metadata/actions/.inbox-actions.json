@@ -2047,5 +2047,138 @@
       "lastModified": "2026-12-31T00:24:40.267Z",
       "checksum": "6fad444fdc85d56b43140c91169140053191025bd8af3f19ed130a50251fa60b"
     }
+  },
+  {
+    "fields": {
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Communication",
+      "Name": "Get Agent Inbox Briefing",
+      "Description": "Returns a bounded, owner-only briefing of an agent dedicated inbox: recent trusted threads with Inbox links, pending-approval drafts, and facts-only counts/senders/dates for untrusted or held messages.",
+      "Type": "Custom",
+      "DriverClass": "Get Agent Inbox Briefing",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-envelope-open-text"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HorizonDays",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "DefaultValue": "7",
+            "Description": "Number of days of recent agent inbox activity to include (1-30, default 7).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "33C4A500-EA5F-4729-8954-DFD37008E4D7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AgentID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target AI Agent ID (defaults to the active executing agent).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C8011AB3-69AD-4124-A67C-57E1EB55A12A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxItems",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "DefaultValue": "15",
+            "Description": "Maximum items per section (1-50, default 15).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9FEF6585-F5C0-438A-98F4-9EC8EB5FCFED"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BriefingJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Structured JSON briefing payload with trusted thread links, pending approvals, and facts-only untrusted summaries.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1521DCE0-31B1-4860-9519-648256241467"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Agent inbox briefing assembled successfully."
+          },
+          "primaryKey": {
+            "ID": "4446AD82-F45C-4AF8-9F73-00495436124C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CLEAN_CONTEXT_BLOCKED",
+            "IsSuccess": false,
+            "Description": "Refused because the run is in CleanContext, tainted, or invoked by a non-owner."
+          },
+          "primaryKey": {
+            "ID": "F2787AE6-7AAD-4A06-913E-95DB29D0F389"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_USER_CONTEXT",
+            "IsSuccess": false,
+            "Description": "Missing authenticated ContextUser."
+          },
+          "primaryKey": {
+            "ID": "929A5BE7-C07B-4703-AE8B-322BCCBA67B9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_AGENT_ID",
+            "IsSuccess": false,
+            "Description": "Missing target AgentID and no active executing agent context."
+          },
+          "primaryKey": {
+            "ID": "82F0E82B-7CE4-4A7A-8B50-FA7220FBF7BC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected error loading agent ownership or inbox briefing records."
+          },
+          "primaryKey": {
+            "ID": "9C7CC2FE-47E5-44A7-BC09-0A3B125E0C4F"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "2248348E-3BFC-451A-8117-5C22F0A5290E"
+    }
   }
 ]

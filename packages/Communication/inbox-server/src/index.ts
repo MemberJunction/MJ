@@ -160,3 +160,4 @@ export * from './security/inbox-tier0-sanitizer.js';
 export * from './actions/inbox-untrusted-summary.action.js';
 export * from './ai/inbox-untrusted-trust-rater.js';
 export * from './operations/inbox-untrusted-summary.operation';
+export * from './actions/agent-inbox-briefing.action.js';

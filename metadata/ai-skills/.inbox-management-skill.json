@@ -182,6 +182,16 @@
             "lastModified": "2026-12-31T00:24:44.623Z",
             "checksum": "85190d936c0b817e5ca296990ba424e57e33be92720e8f6da972ff12ddeda637"
           }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get Agent Inbox Briefing",
+            "Role": "Briefing"
+          },
+          "primaryKey": {
+            "ID": "6F1AD92D-2146-499E-9A07-BF738CDF415A"
+          }
         }
       ]
     },

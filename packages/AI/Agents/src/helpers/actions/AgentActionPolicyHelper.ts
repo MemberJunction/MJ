@@ -724,6 +724,17 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
             unknown
         >;
         actionContext.AgentID = params.agent.ID;
+        const activeCapEnv = ctx.ActiveCapabilityEnvelope ?? params.CapabilityEnvelope ?? null;
+        if (activeCapEnv) {
+            actionContext.CapabilityEnvelope = activeCapEnv;
+            actionContext.IsolationMode = activeCapEnv.IsolationMode;
+            if (activeCapEnv.IsRunTainted) {
+                actionContext.IsRunTainted = true;
+            }
+        }
+        if (ctx.IsRunTainted) {
+            actionContext.IsRunTainted = true;
+        }
         if (ctx.AgentRun?.ID) {
             actionContext.AgentRunID = ctx.AgentRun.ID;
         }

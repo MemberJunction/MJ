@@ -6,7 +6,8 @@ import type { AgentConfiguration, AgentSpec, ExecuteAgentParams } from '@memberj
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { AgentBuilderAgent } from '../agents/builder-agent';
-import { ComputeAgentSpecDiff, FLOW_AGENT_TYPE_ID } from '../agent-spec-diagnostics';
+import { FLOW_AGENT_TYPE_ID } from '../agent-kind';
+import { ComputeAgentSpecDiff } from '../agent-spec-diagnostics';
 import { AgentSpecSync } from '../agent-spec-sync';
 import { FLOW_WORKFLOW_BASE_TEMPLATE_ID, WorkflowAgentWriter } from '../workflow-agent-writer';
 

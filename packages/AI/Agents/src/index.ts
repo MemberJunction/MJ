@@ -269,6 +269,7 @@ export * from './helpers/AgentInboxOrgPolicyHelper';
 export * from './helpers/AgentPoliteDeclineService';
 export * from './operations/agent-inbox.operations';
 export * from './operations/agent-inbox-rules.operations';
+export { ShouldInjectAgentInboxDigest, InjectAgentInboxPromptDigest, StripPriorAgentInboxDigestMessages } from './helpers/prompt/AgentInboxDigestHelper';
 export * from './InboundCommsPolicyAndIsolationHelper';
 
 export * from './helpers/AgentCapabilityEnvelopeHelper';
