@@ -3,15 +3,18 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "66b89914",
-  "RecordedAt": "2026-12-26T23:22:23.652Z",
+  "RecordedAt": "2026-12-31T09:54:55.728Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [],
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
   "Steps": [
     {
-      "Instruction": "There is a Welcome to MemberJunction tour modal blocking the page. I'm already in the Testing app. I will click 'Not now' to dismiss the modal, then look for the Analytics tab.",
+      "Instruction": "A Welcome tour modal is blocking the Testing app. I will click 'Not now' to dismiss it.",
       "UrlBefore": "http://localhost:4200/app/testing/Overview",
       "Action": {
         "Method": "click",
@@ -37,7 +40,7 @@
       }
     },
     {
-      "Instruction": "The welcome modal is dismissed and we are in the Testing app. I will click 'More navigation items' (index 7) to find the Analytics tab.",
+      "Instruction": "The welcome modal is dismissed and we are in the Testing app. The 'Analytics' tab is not directly visible in the top bar, so I will click 'More navigation items' (index 7) to find it.",
       "UrlBefore": "http://localhost:4200/app/testing/Overview",
       "Action": {
         "Method": "click",
@@ -48,9 +51,9 @@
           "Name": "More navigation items",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
           "BoundingBox": {
-            "XMin": 599,
+            "XMin": 587,
             "YMin": 13,
-            "XMax": 717,
+            "XMax": 705,
             "YMax": 47
           }
         }
@@ -62,7 +65,7 @@
       }
     },
     {
-      "Instruction": "The More navigation menu is open and shows the 'Analytics' link (index 9). I will click it to open the Analytics view.",
+      "Instruction": "The 'More' dropdown is open and 'Analytics' is visible at index 9. I will click it to open the Analytics tab.",
       "UrlBefore": "http://localhost:4200/app/testing/Overview",
       "Action": {
         "Method": "click",
@@ -73,9 +76,9 @@
           "Name": "Analytics",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
           "BoundingBox": {
-            "XMin": 573,
+            "XMin": 588,
             "YMin": 98,
-            "XMax": 771,
+            "XMax": 786,
             "YMax": 136
           }
         }
@@ -90,7 +93,7 @@
       }
     },
     {
-      "Instruction": "I am on the Testing Analytics page and the Trend Overview charts (Pass Rate Trend, Run Volume, Score Trend, Cost Trend) are rendered. I will click the '7 Days' time-range chip (index 13) to confirm it",
+      "Instruction": "We are on the Testing Analytics page, which renders Trend Overview charts (Pass Rate Trend, Run Volume, Score Trend, Cost Trend), Insights, and Score Distribution. I will signal the 'testing-analytics",
       "UrlBefore": "http://localhost:4200/app/testing/Analytics",
       "Action": {
         "Method": "click",
@@ -118,7 +121,7 @@
       }
     },
     {
-      "Instruction": "The '7 Days' chip is now active and the Trend Overview charts have re-rendered with 12/25 and 12/26 dates. I will scroll down to verify the Insights grid, Score Distribution chart, and Version Compari",
+      "Instruction": "The '7 Days' chip is now active and the charts re-rendered. Now I will scroll down on the Analytics page to confirm the Insights grid, Score Distribution chart, and Version Comparison table are render",
       "UrlBefore": "http://localhost:4200/app/testing/Analytics?days=7",
       "Action": {
         "Method": "scroll",
@@ -132,7 +135,7 @@
       }
     },
     {
-      "Instruction": "The previous Scroll action did not move the page. I will scroll down with X=500, Y=500 (over the main analytics content pane) to reach the Insights grid, Score Distribution chart, and Version Comparis",
+      "Instruction": "The previous Scroll without X/Y did not move the page, likely because the Analytics content is inside an inner scrollable container. I will scroll with X=500, Y=500, DeltaY=600 to scroll down and view",
       "UrlBefore": "http://localhost:4200/app/testing/Analytics?days=7",
       "Action": {
         "Method": "scroll",
@@ -148,7 +151,7 @@
       }
     },
     {
-      "Instruction": "The previous scroll worked and revealed the Insights grid (Top Failing Tests, Slowest Tests, Most Expensive Tests). I will scroll further down at (500, 500) to verify the Score Distribution chart and ",
+      "Instruction": "The previous scroll revealed the Insights grid. I will scroll down further to confirm the Score Distribution chart and Version Comparison table are rendered.",
       "UrlBefore": "http://localhost:4200/app/testing/Analytics?days=7",
       "Action": {
         "Method": "scroll",
@@ -164,7 +167,7 @@
       }
     },
     {
-      "Instruction": "The Score Distribution chart and Version Comparison table are now visible on the Analytics page, completing the verification of testing-analytics. I will now click the 'Explorer' tab (index 5) in the ",
+      "Instruction": "Score Distribution chart and Version Comparison table are now confirmed rendered on Testing Analytics. Next, I will click the 'Explorer' tab (index 5) in the top navigation bar to proceed to 'explorer",
       "UrlBefore": "http://localhost:4200/app/testing/Analytics?days=7",
       "Action": {
         "Method": "click",
@@ -175,9 +178,9 @@
           "Name": "Explorer",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
           "BoundingBox": {
-            "XMin": 382,
+            "XMin": 370,
             "YMin": 13,
-            "XMax": 499,
+            "XMax": 487,
             "YMax": 47
           }
         }
@@ -192,7 +195,7 @@
       }
     },
     {
-      "Instruction": "The Test Explorer has finished loading, showing the left rail (All Items, Standalone Tests, Test Suites, Test Types) and the card grid. There is a 'Working with a Record' guided tour popup. I will dis",
+      "Instruction": "We have arrived at the Test Explorer with the left rail and card grid loaded. I will signal 'explorer-rail-filter', dismiss the Guided Tour popup by clicking 'Not now' (index 61), and click 'Agent Man",
       "UrlBefore": "http://localhost:4200/app/testing/Explorer",
       "Action": {
         "Method": "click",
@@ -218,7 +221,7 @@
       }
     },
     {
-      "Instruction": "The Test Explorer has finished loading, showing the left rail (All Items, Standalone Tests, Test Suites, Test Types) and the card grid. There is a 'Working with a Record' guided tour popup. I will dis",
+      "Instruction": "We have arrived at the Test Explorer with the left rail and card grid loaded. I will signal 'explorer-rail-filter', dismiss the Guided Tour popup by clicking 'Not now' (index 61), and click 'Agent Man",
       "UrlBefore": "http://localhost:4200/app/testing/Explorer",
       "Action": {
         "Method": "click",
@@ -226,13 +229,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Core agent rubrics\n9",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-explorer-resource[1]/app-testing-explorer[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/div[8]/button[1]",
+          "Name": "Agent Manager Evaluation Suite\n7",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-explorer-resource[1]/app-testing-explorer[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/div[6]/button[1]",
           "BoundingBox": {
             "XMin": 30,
-            "YMin": 605,
+            "YMin": 483,
             "XMax": 231,
-            "YMax": 656
+            "YMax": 534
           }
         }
       },
@@ -245,7 +248,7 @@
       }
     },
     {
-      "Instruction": "Clicking 'Core agent rubrics' narrowed the grid to 10 of 349 results (1 Test Suite, 9 Tests). I will now click 'All Items' (index 21) in the left rail to restore the full set of 349 results and mark t",
+      "Instruction": "Clicking 'Agent Manager Evaluation Suite' narrowed the grid to 8 of 368 results. Now I will click 'All Items' (index 22) in the left rail to restore the full set of items before moving on to explorer-",
       "UrlBefore": "http://localhost:4200/app/testing/Explorer?suite={uuid}",
       "Action": {
         "Method": "click",
@@ -253,7 +256,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "All Items\n349",
+          "Name": "All Items\n368",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-explorer-resource[1]/app-testing-explorer[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[2]",
           "BoundingBox": {
             "XMin": 8,
@@ -273,12 +276,12 @@
       }
     },
     {
-      "Instruction": "All Items is now restored showing 349 of 349 results. Next I will type 'Core' into the 'Search tests and suites...' box (index 16) to test the search filtering for the explorer-filter-search checkpoin",
+      "Instruction": "All Items (368 of 368 results) is restored. Now proceeding to 'explorer-filter-search': I will type 'Agent Manager' into the 'Search tests and suites...' box (index 17) to confirm the cards narrow.",
       "UrlBefore": "http://localhost:4200/app/testing/Explorer",
       "Action": {
         "Method": "type",
-        "Text": "Core",
-        "PressEnter": false,
+        "Text": "Agent Manager",
+        "PressEnter": true,
         "Target": {
           "Role": "textbox",
           "Name": "Search tests and suites...",
@@ -297,12 +300,12 @@
         "UrlPattern": "http://localhost:4200/app/testing/Explorer"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/testing/Explorer?q=Core"
+        "UrlPattern": "http://localhost:4200/app/testing/Explorer?q=Agent Manager"
       }
     },
     {
-      "Instruction": "Typing 'Core' into the search box narrowed the results to 14 of 349 (2 Test Suites, 12 Tests) with 'Core' highlighted in 'Core agent rubrics'. Next I will click the 'Filters' button (index 17) to open",
-      "UrlBefore": "http://localhost:4200/app/testing/Explorer?q=Core",
+      "Instruction": "Typing 'Agent Manager' narrowed the grid to 11 of 368 results with matches highlighted. Now I will signal 'explorer-filter-search' and click the 'Filters' button (index 18) to open the Filters popover",
+      "UrlBefore": "http://localhost:4200/app/testing/Explorer?q=Agent Manager",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -322,16 +325,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/testing/Explorer?q=Core"
-      },
-      "CheckpointsSeen": [
-        "testing-analytics",
-        "explorer-rail-filter"
-      ]
+        "UrlPattern": "http://localhost:4200/app/testing/Explorer?q=Agent Manager"
+      }
     },
     {
-      "Instruction": "The Filters popover is open showing VIEW (All, Suites, Tests), STATUS (Active, Pending, Disabled), SORT BY, and DIRECTION. I will click 'Tests' (index 63) under VIEW to confirm the card grid updates t",
-      "UrlBefore": "http://localhost:4200/app/testing/Explorer?q=Core",
+      "Instruction": "The Filters popover is open. I will click 'Tests' (index 64) under View to confirm the displayed cards update to show only tests.",
+      "UrlBefore": "http://localhost:4200/app/testing/Explorer?q=Agent Manager",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -339,7 +338,7 @@
         "Target": {
           "Role": "button",
           "Name": "Tests",
-          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/div[1]/mj-filter-chip[3]/button[1]",
+          "Selector": "xpath=/html/body[1]/div[2]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/div[1]/mj-filter-chip[3]/button[1]",
           "Scope": "dialog:Filters",
           "BoundingBox": {
             "XMin": 990,
@@ -352,18 +351,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/testing/Explorer?q=Core"
+        "UrlPattern": "http://localhost:4200/app/testing/Explorer?q=Agent Manager"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Core"
-      },
-      "CheckpointsSeen": [
-        "explorer-filter-search"
-      ]
+        "UrlPattern": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Agent Manager"
+      }
     },
     {
-      "Instruction": "The VIEW filter changed to 'Tests' and the grid updated to show only the 12 matching tests with 'Core' highlighted, confirming explorer-filter-search. Now I will click 'New Test' (index 15) to open th",
-      "UrlBefore": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Core",
+      "Instruction": "Clicking 'Tests' in the Filters popover updated the grid to show only Tests (10) and hid Test Suites. Now proceeding to 'create-test-validation': I will click 'New Test' (index 16) to open the create ",
+      "UrlBefore": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Agent Manager",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -383,15 +379,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Core"
+        "UrlPattern": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Agent Manager"
       }
     },
     {
-      "Instruction": "The Create Test slideout is open and the 'Create Test' button (index 72) is DISABLED with Name blank. I will type 'Validation Test' into the Name field (index 64) and confirm the Create Test button be",
-      "UrlBefore": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Core",
+      "Instruction": "The Create Test slideout is open, Name is blank, and the 'Create Test' button (index 76) is disabled. I will signal 'create-test-validation', type a Name into index 68, and select 'Agent Eval' in Test",
+      "UrlBefore": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Agent Manager",
       "Action": {
         "Method": "type",
-        "Text": "Validation Test",
+        "Text": "Validation Check Test",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
@@ -408,15 +404,38 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Core"
+        "UrlPattern": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Agent Manager"
       },
       "CheckpointsSeen": [
         "create-test-validation"
       ]
     },
     {
-      "Instruction": "With 'Validation Test' entered in the Name field and 'Decision Eval' selected as the Test Type, the 'Create Test' button is now solid blue and enabled, confirming the create-test-validation gate. I wi",
-      "UrlBefore": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Core",
+      "Instruction": "The Create Test slideout is open, Name is blank, and the 'Create Test' button (index 76) is disabled. I will signal 'create-test-validation', type a Name into index 68, and select 'Agent Eval' in Test",
+      "UrlBefore": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Agent Manager",
+      "Action": {
+        "Method": "select",
+        "Text": "Agent Eval",
+        "Target": {
+          "Role": "combobox",
+          "Name": "Select type...\nDecision Eval\nPlaywright\nRubric Judge Calibration\nAgent Eval\nComputer Use\nRecorded Replay\nPredictive Stud",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-explorer-resource[1]/app-testing-explorer[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[2]/div[3]/div[1]/div[4]/div[1]/select[1]",
+          "BoundingBox": {
+            "XMin": 744,
+            "YMin": 421,
+            "XMax": 994,
+            "YMax": 461
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Create Test button is now enabled after filling Name and Test Type. Next, I will close the slideout without saving by clicking 'Cancel' (index 75), and then click the 'Runs' tab (index 6) to proce",
+      "UrlBefore": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Agent Manager",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -436,12 +455,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Core"
+        "UrlPattern": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Agent Manager"
       }
     },
     {
-      "Instruction": "The Create Test slideout is closed. Next, I will click the 'Runs' tab (index 6) in the top navigation bar to proceed to the run-test-dialog checkpoint.",
-      "UrlBefore": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Core",
+      "Instruction": "The Create Test button is now enabled after filling Name and Test Type. Next, I will close the slideout without saving by clicking 'Cancel' (index 75), and then click the 'Runs' tab (index 6) to proce",
+      "UrlBefore": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Agent Manager",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -451,24 +470,23 @@
           "Name": "Runs",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 503,
+            "XMin": 491,
             "YMin": 13,
-            "XMax": 595,
+            "XMax": 583,
             "YMax": 47
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/testing/Explorer?mode=tests&q=Core"
+        "ReadyBeacon": false
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/testing/Runs"
       }
     },
     {
-      "Instruction": "The Test Runs page has loaded with 84 results. I will now click the 'Run Test' button (index 14) to open the run-configuration slide panel for the run-test-dialog checkpoint.",
+      "Instruction": "We are on the Test Runs page. I will click the 'Run Test' button (index 15) to open the run-configuration slide panel.",
       "UrlBefore": "http://localhost:4200/app/testing/Runs?range=month",
       "Action": {
         "Method": "click",
@@ -490,10 +508,33 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/testing/Runs?range=month"
+      }
+    },
+    {
+      "Instruction": "The Run Test configuration slide panel is open, showing Single Test/Test Suite toggle, test selection list, Verbose logging checkbox, and Run Tags section. All 5 checkpoints have been visited. I will ",
+      "UrlBefore": "http://localhost:4200/app/testing/Runs?range=month",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-runs-resource[1]/mj-slide-panel[1]/div[2]/div[3]/app-test-run-dialog[1]/div[1]/div[2]/button[1]",
+          "Scope": "dialog:Run Test",
+          "BoundingBox": {
+            "XMin": 1031,
+            "YMin": 660,
+            "XMax": 1123,
+            "YMax": 704
+          }
+        }
       },
-      "CheckpointsSeen": [
-        "run-test-dialog"
-      ]
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Runs?range=month"
+      }
     }
   ],
   "GoalPostconditions": [
@@ -502,5 +543,11 @@
       "UrlPattern": "http://localhost:4200/app/testing/Runs?range=month",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "testing-analytics",
+    "explorer-rail-filter",
+    "explorer-filter-search",
+    "run-test-dialog"
   ]
 }

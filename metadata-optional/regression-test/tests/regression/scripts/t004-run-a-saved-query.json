@@ -3,15 +3,18 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "2bec8b59",
-  "RecordedAt": "2026-12-26T22:45:35.172Z",
+  "RecordedAt": "2026-12-31T09:44:18.025Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [],
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
   "Steps": [
     {
-      "Instruction": "A 'Welcome to MemberJunction' tour modal is open and blocking the Queries page. I will click 'Not now' (element 29) to dismiss it so I can interact with the left sidebar 'Search queries...' box.",
+      "Instruction": "There is a Guided Tour popup blocking the view, and the left sidebar currently shows '0 of 0 queries' / 'No queries available', which may still be loading. I will dismiss the tour and wait for queries",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -20,13 +23,13 @@
         "Target": {
           "Role": "button",
           "Name": "Not now",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
-          "Scope": "dialog:Welcome to MemberJunction",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
           "BoundingBox": {
-            "XMin": 604,
-            "YMin": 461,
-            "XMax": 692,
-            "YMax": 505
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
           }
         }
       },
@@ -37,7 +40,33 @@
       }
     },
     {
-      "Instruction": "The welcome modal is dismissed. The Queries page currently shows '0 of 0 queries' and 'No queries available'. I will click the Refresh button in the sidebar (element 15) to reload the query list.",
+      "Instruction": "The queries list still shows '0 of 0 queries' and 'No queries available', likely due to the Resource limit exceeded error in the previous step. Another guided tour popup appeared. I will dismiss the t",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "The queries list still shows '0 of 0 queries' and 'No queries available', likely due to the Resource limit exceeded error in the previous step. Another guided tour popup appeared. I will dismiss the t",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -46,28 +75,27 @@
         "Target": {
           "Role": "button",
           "Name": "Refresh",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/button[4]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/mj-refresh-button[1]/button[1]",
           "BoundingBox": {
-            "XMin": 250,
-            "YMin": 185,
-            "XMax": 276,
-            "YMax": 211
+            "XMin": 1021,
+            "YMin": 101,
+            "XMax": 1121,
+            "YMax": 134
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The queries have finished loading (showing 72 of 73 queries). Now I will type 'Active Users' into the left sidebar 'Search queries...' box (element 21).",
+      "Instruction": "The Queries page now shows 72 of 73 queries loaded, with the tour dismissed. Next step is to type 'Active Users' into the left sidebar 'Search queries...' box.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
-        "Method": "type",
-        "Text": "Active Users",
-        "PressEnter": false,
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
         "Target": {
           "Role": "textbox",
           "Name": "Search queries...",
@@ -87,7 +115,31 @@
       }
     },
     {
-      "Instruction": "The search for 'Active Users' succeeded and shows the query under MJ > Demos in the left sidebar (element 33). I will click it to open the query.",
+      "Instruction": "The Queries page now shows 72 of 73 queries loaded, with the tour dismissed. Next step is to type 'Active Users' into the left sidebar 'Search queries...' box.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "type",
+        "Text": "Active Users",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search queries...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 45,
+            "YMin": 235,
+            "XMax": 258,
+            "YMax": 267
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The 'Active Users' query is now visible in the left sidebar under MJ -> Demos (element [32]). I will click it to open the query and wait for it to load.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -111,6 +163,31 @@
         "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
       },
       "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The query results are currently displayed as 'Cards'. Per the feedback, I need to switch the view type dropdown (element [35]) to 'Grid' so the results display in a table with data rows.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "select",
+        "Text": "Grid",
+        "Target": {
+          "Role": "combobox",
+          "Name": "View type",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/div[2]/div[2]/select[1]",
+          "Scope": "toolbar:Query actions",
+          "BoundingBox": {
+            "XMin": 544,
+            "YMin": 246,
+            "XMax": 645,
+            "YMax": 275
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
       }
     }

@@ -1,1 +1,22 @@
-{}
+{
+  "T027 - Employee Edit Workflow": {
+    "reason": "step 7 used a coordinate click that matches no extracted element (nothing to replay or heal from)",
+    "since": "2026-12-31"
+  },
+  "T059 - Actions Explorer List Controls": {
+    "reason": "step 14 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 173x22 at 1194,227; elements under the point: none]",
+    "since": "2026-12-31"
+  },
+  "T167 - Data Explorer Queries Command Studio and SQL Composition": {
+    "reason": "step 9 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 99x23 at 1475,188; elements under the point: none]",
+    "since": "2026-12-31"
+  },
+  "T182 - Split Tests Experiment And Variants": {
+    "reason": "step 3 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 812x22 at 1083,250; elements under the point: none]",
+    "since": "2026-12-31"
+  },
+  "T195 - Workflow Artifact Studio Viewer in Chat": {
+    "reason": "step 9 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 1101x29 at 602,443; elements under the point: none]",
+    "since": "2026-12-31"
+  }
+}
