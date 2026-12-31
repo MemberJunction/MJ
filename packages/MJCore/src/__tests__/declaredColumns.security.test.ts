@@ -417,3 +417,39 @@ describe('declared columns: derived indexes and dependents', () => {
         expect(denied(w, 'Deals', sales)).toEqual([]);
     });
 });
+
+describe('asking whether a declared column applies does not build the fields of unrelated entities', () => {
+    /** A foreign key to a plain entity: nothing here can be a declared column or a copy of one. */
+    const withPlainLink = (s: Specs) => {
+        delete s.Skills; // it declares a column from `Agents`, which would have to be read
+        s.Tasks = { Name: 'Tasks', Fields: [{ Name: 'AgentID', To: 'Agents', NameMap: 'Agent' }, { Name: 'Agent', Virtual: true }] };
+    };
+
+    it('leaves them deferred, across a sweep of the whole catalog', () => {
+        const w = world(withPlainLink);
+
+        const applies = w.Provider.Entities.filter((e) => e.EffectiveReadFieldSecurityApplies).map((e) => e.Name);
+
+        expect(applies).not.toContain('Agents');
+        expect(applies).not.toContain('Tasks');
+        expect([w.Entity('Agents').IsFieldsLoaded, w.Entity('Tasks').IsFieldsLoaded]).toEqual([false, false]);
+    });
+
+    it.each([
+        ['a foreign-key name with no record of its own', 'Deals', (s: Specs) => { fieldOf(s, 'Deals', 'Contact').Sources = undefined; }],
+        ['an extra joined column', 'Notes', (s: Specs) => {
+            s.Notes = {
+                Name: 'Notes',
+                Fields: [
+                    { Name: 'AccountID', To: 'Accounts', JoinFields: JSON.stringify({ mode: 'extend', fields: [{ field: 'Label', alias: 'AccountLabel' }] }) },
+                    { Name: 'AccountLabel', Virtual: true },
+                ],
+            };
+        }],
+        ['an IS-A copy, two levels down', 'Kittens', () => {}],
+    ])('still finds %s', (_how, entity, change) => {
+        const w = world((s) => { change(s); });
+
+        expect(w.Entity(entity).EffectiveReadFieldSecurityApplies).toBe(true);
+    });
+});

@@ -194,7 +194,16 @@ type EntityColumnsMemo = {
 
 type DependentsMemo = { generation: number; length: number; byEntityID: Map<string, EntityInfo[]> };
 
+type ReachMemo = {
+    generation: number;
+    length: number;
+    /** The entities proven unable to have a declared column or a copy of one. */
+    without: ReadonlySet<EntityInfo>;
+};
+
 const columnsMemo = new WeakMap<EntityInfo, EntityColumnsMemo>();
+const reachMemo = new WeakMap<EntityInfo[], ReachMemo>();
+const NO_COLUMNS: ReadonlyMap<EntityFieldInfo, DeclaredColumnNode> = new Map();
 const dependentsMemo = new WeakMap<EntityInfo[], DependentsMemo>();
 const NO_DEPENDENTS: EntityInfo[] = [];
 
@@ -210,6 +219,10 @@ export class DeclaredColumnGraph {
         const entities = provider?.Entities;
         const length = entities?.length ?? 0;
         const generation = CurrentFieldSecurityGeneration();
+        // Before anything reads `entity.Fields`, which builds them.
+        if (entities && DeclaredColumnGraph.cannotHaveColumns(entity, entities)) {
+            return NO_COLUMNS;
+        }
         const memo = columnsMemo.get(entity);
         if (memo && memo.generation === generation && memo.provider === provider && memo.entities === entities
             && memo.length === length && memo.fields === entity.Fields) {
@@ -218,6 +231,45 @@ export class DeclaredColumnGraph {
         const columns = DeclaredColumnGraph.build(entity, provider);
         columnsMemo.set(entity, { generation, provider, entities, length, fields: entity.Fields, columns });
         return columns;
+    }
+
+    /**
+     * True when no record, `NewColumns` entry, join or IS-A parent leads from `entity` to a declared
+     * column. An entity outside `entities` is not proven, so false.
+     */
+    private static cannotHaveColumns(entity: EntityInfo, entities: EntityInfo[]): boolean {
+        const generation = CurrentFieldSecurityGeneration();
+        let memo = reachMemo.get(entities);
+        if (!memo || memo.generation !== generation || memo.length !== entities.length) {
+            memo = { generation, length: entities.length, without: DeclaredColumnGraph.entitiesWithoutColumns(entities) };
+            reachMemo.set(entities, memo);
+        }
+        return memo.without.has(entity);
+    }
+
+    /** Follows the links backwards from every entity that declares a column. */
+    private static entitiesWithoutColumns(entities: EntityInfo[]): Set<EntityInfo> {
+        const without = new Set(entities);
+        const copiedBy = new Map<string, EntityInfo[]>();
+        const reached: EntityInfo[] = [];
+        for (const entity of entities) {
+            const links = entity.DeclaredColumnLinks;
+            if (links.Declares) {
+                reached.push(entity);
+            }
+            for (const from of links.CopiesFrom) {
+                const key = NormalizeUUID(from);
+                const copiers = copiedBy.get(key) ?? [];
+                copiers.push(entity);
+                copiedBy.set(key, copiers);
+            }
+        }
+        for (let next = reached.pop(); next; next = reached.pop()) {
+            if (without.delete(next)) {
+                reached.push(...(copiedBy.get(NormalizeUUID(next.ID)) ?? []));
+            }
+        }
+        return without;
     }
 
     private static build(entity: EntityInfo, provider: IMetadataProvider | undefined): Map<EntityFieldInfo, DeclaredColumnNode> {

@@ -5084,6 +5084,42 @@ export class EntityInfo extends BaseInfo {
     }
 
     /**
+     * How this entity's own metadata can lead to a declared column, read without building the field
+     * objects of a deferred entity: a sweep of the catalog must not build them all.
+     * `Declares` is true when `NewColumns` or a field's record says so. `CopiesFrom` lists the
+     * entities it can copy one from: those whose names or columns its view joins, and its IS-A parent.
+     */
+    public get DeclaredColumnLinks(): { Declares: boolean; CopiesFrom: string[] } {
+        const rows: ReadonlyArray<object> = (this._fieldsLoaded ? this._fields : this._rawFields) ?? [];
+        const newColumns = this.ConfigurationObject?.AdditionalSchemaInfo?.NewColumns;
+        const joined = rows.map((row) => EntityInfo.joinedEntityID(row)).filter((id): id is string => id !== null);
+        return {
+            Declares: (Array.isArray(newColumns) && newColumns.length > 0) || rows.some(EntityInfo.hasDeclaredColumnRecord),
+            CopiesFrom: this.ParentID ? [...joined, this.ParentID] : joined,
+        };
+    }
+
+    /** True when the row carries a record, readable or not. */
+    private static hasDeclaredColumnRecord(row: object): boolean {
+        if (row instanceof EntityFieldInfo) {
+            return row.DeclaredColumnRecord.Kind !== 'None';
+        }
+        const configuration: unknown = 'Configuration' in row ? row.Configuration : null;
+        if (typeof configuration === 'string') {
+            return configuration.includes('"DeclaredColumn"');
+        }
+        return typeof configuration === 'object' && configuration !== null && 'DeclaredColumn' in configuration;
+    }
+
+    /** The entity a foreign key's view joins for a name or an extra column, or null. */
+    private static joinedEntityID(row: object): string | null {
+        const id: unknown = 'RelatedEntityID' in row ? row.RelatedEntityID : null;
+        const nameMap: unknown = 'RelatedEntityNameFieldMap' in row ? row.RelatedEntityNameFieldMap : null;
+        const joinFields: unknown = 'RelatedEntityJoinFields' in row ? row.RelatedEntityJoinFields : null;
+        return typeof id === 'string' && (nameMap || joinFields) ? id : null;
+    }
+
+    /**
      * True when reading `field`, one of this entity's fields, can be restricted for some user: it has
      * field permissions, or it is a declared column or a copy of one (a foreign-key name, or an IS-A
      * child's copy of its parent's column). It says nothing about any one user;
