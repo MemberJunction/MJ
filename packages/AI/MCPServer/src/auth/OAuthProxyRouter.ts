@@ -880,25 +880,40 @@ interface UpstreamIdentityClaims extends jwt.JwtPayload {
 /**
  * Picks the email address of an upstream token with the same rule as MJServer sign-in.
  * A token whose `email_verified` or Entra ID `xms_edov` claim normalizes to false is refused.
- * The strict rule applies when the configured upstream provider (`upstream.providerName`) or
- * the provider for the token's `iss` has `requireVerifiedEmail` on; then only a verified `email`
- * claim is used. Otherwise the address is `email`, then `preferred_username`, `unique_name` or `upn`.
+ * When `userHandling.requireVerifiedEmail` is on, a token without a verified claim is refused
+ * unless its provider is listed in `userHandling.verifiedEmailOptionalProviders`, and only its
+ * `email` claim is used. The same strict rule applies when the configured upstream provider
+ * (`upstream.providerName`) or the provider for the token's `iss` has `requireVerifiedEmail` on.
+ * Otherwise the address is `email`, then `preferred_username`, `unique_name` or `upn`.
  */
 async function screenUpstreamEmail(
   decoded: UpstreamIdentityClaims,
   config: OAuthProxyConfig
 ): Promise<{ email?: string; error?: string }> {
-  const { ScreenTokenEmailClaims, IssuerRequiresVerifiedEmail, IsVerifiedEmailRequired, configInfo } = await LoadMJServerModule();
+  const { ScreenTokenEmailClaims, IssuerRequiresVerifiedEmail, EvaluateServerExternalEmailVerification, configInfo } = await LoadMJServerModule();
   const configuredProvider = config.upstream.providerName
     ? AuthProviderFactory.Instance.GetByName(config.upstream.providerName)
     : undefined;
+  const matchedProvider =
+    configuredProvider ?? (decoded.iss ? AuthProviderFactory.Instance.GetByIssuer(decoded.iss) : undefined);
+  const serverCheck = EvaluateServerExternalEmailVerification({
+    Payload: decoded,
+    UserHandling: configInfo?.userHandling,
+    ProviderName: matchedProvider?.name ?? config.upstream.providerName,
+    Issuer: decoded.iss ?? matchedProvider?.issuer,
+  });
+  if (serverCheck.Allowed === false) {
+    console.warn(`OAuth Proxy: Token refused: ${serverCheck.Reason}`);
+    return { error: 'The email address of this account is not verified' };
+  }
   const claims = {
     email: decoded.email,
     preferredUsername: decoded.preferred_username ?? decoded.unique_name ?? decoded.upn,
   };
   const providerRequired =
     IssuerRequiresVerifiedEmail(configuredProvider?.issuer) || IssuerRequiresVerifiedEmail(decoded.iss);
-  const screened = ScreenAdmittedEmail(ScreenTokenEmailClaims, decoded, claims, IsVerifiedEmailRequired(configInfo.userHandling), providerRequired);
+  const globalRequired = configInfo?.userHandling?.requireVerifiedEmail === true;
+  const screened = ScreenAdmittedEmail(ScreenTokenEmailClaims, decoded, claims, globalRequired, providerRequired);
   if (!screened.Claims) {
     console.warn(`OAuth Proxy: Token refused: ${screened.Reason}`);
     return { error: 'The email address of this account is not verified' };
