@@ -1,0 +1,151 @@
+{
+  "TestId": "4518CFEF-6A30-4233-B6F7-F1F51F3CAE4A",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "ac389c45",
+  "RecordedAt": "2026-12-31T10:15:31.881Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The Welcome to MemberJunction tour modal is covering the screen, and the Pages list is loading in the background. I will click 'Not now' to dismiss the modal.",
+      "UrlBefore": "http://localhost:4200/app/web-studio/Pages",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/web-studio/Pages"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed and the Pages workspace has loaded cleanly. I will now click the 'New Page' button as the only action of this step to open the Page editor.",
+      "UrlBefore": "http://localhost:4200/app/web-studio/Pages",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New Page",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-pages-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1140,
+            "YMin": 84,
+            "XMax": 1256,
+            "YMax": 117
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/web-studio/Pages"
+      }
+    },
+    {
+      "Instruction": "Clicking 'New Page' opened the Name/Slug creation form on the left. I will fill in Name and Slug and click 'Create' to open the Page editor.",
+      "UrlBefore": "http://localhost:4200/app/web-studio/Pages",
+      "Action": {
+        "Method": "type",
+        "Text": "Test Page",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Name",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-pages-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-pages-workspace[1]/div[1]/aside[1]/div[2]/input[1]",
+          "Scope": "complementary:Pages",
+          "BoundingBox": {
+            "XMin": 50,
+            "YMin": 261,
+            "XMax": 258,
+            "YMax": 300
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/web-studio/Pages"
+      }
+    },
+    {
+      "Instruction": "Clicking 'New Page' opened the Name/Slug creation form on the left. I will fill in Name and Slug and click 'Create' to open the Page editor.",
+      "UrlBefore": "http://localhost:4200/app/web-studio/Pages",
+      "Action": {
+        "Method": "type",
+        "Text": "test-page",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Slug",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-pages-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-pages-workspace[1]/div[1]/aside[1]/div[2]/input[2]",
+          "Scope": "complementary:Pages",
+          "BoundingBox": {
+            "XMin": 50,
+            "YMin": 323,
+            "XMax": 258,
+            "YMax": 362
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Clicking 'New Page' opened the Name/Slug creation form on the left. I will fill in Name and Slug and click 'Create' to open the Page editor.",
+      "UrlBefore": "http://localhost:4200/app/web-studio/Pages",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-pages-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-pages-workspace[1]/div[1]/aside[1]/div[2]/div[1]/button[1]",
+          "Scope": "complementary:Pages",
+          "BoundingBox": {
+            "XMin": 50,
+            "YMin": 366,
+            "XMax": 120,
+            "YMax": 399
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/web-studio/Pages?page={uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

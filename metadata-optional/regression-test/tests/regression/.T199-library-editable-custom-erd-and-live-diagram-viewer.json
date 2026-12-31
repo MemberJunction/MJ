@@ -42,7 +42,8 @@
         "goal-completion": 0.5,
         "url-match": 0.3,
         "step-count": 0.2
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t199-library-editable-custom-erd-and-live-diagram-viewer.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,library,diagrams,erd",
