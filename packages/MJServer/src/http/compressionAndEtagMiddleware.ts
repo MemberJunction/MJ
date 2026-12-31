@@ -650,8 +650,12 @@ interface MiddlewareRequestState {
     RecordCompressionMs?: (durationMs: number) => void;
 }
 
+interface HandledEndResult {
+    Result: express.Response;
+}
+
 interface EtagEvaluationResult {
-    NotModifiedResponse?: express.Response;
+    NotModifiedResponse?: HandledEndResult;
     Etag: string | null;
     ContentDigest?: string;
 }
@@ -712,20 +716,20 @@ function handleResponseWrite(
     return true;
 }
 
-function handleClosedOrPendingEnd(state: MiddlewareRequestState, callback?: () => void): express.Response | undefined {
+function handleClosedOrPendingEnd(state: MiddlewareRequestState, callback?: () => void): HandledEndResult | undefined {
     const res = state.Res;
     // A slow resolver can complete after a disconnect without having sent
     // headers. Drop its input before buffering, hashing or reserving a codec.
     if (res.destroyed || res.writableEnded) {
         state.Chunks.length = 0;
-        if (res.writableEnded) return state.OriginalEnd(callback);
+        if (res.writableEnded) return { Result: state.OriginalEnd(callback) };
         const failed: ((error: Error) => void) | undefined = callback;
         if (failed) queueMicrotask(() => failed(new Error('response destroyed')));
-        return res;
+        return { Result: res };
     }
     if (state.PendingEnd) {
         if (callback) res.once('finish', callback);
-        return res;
+        return { Result: res };
     }
     return undefined;
 }
@@ -750,7 +754,7 @@ function evaluateEtagAndConditionalResponse(
         res.removeHeader('Content-Length');
         res.removeHeader('Content-Encoding');
         res.removeHeader('Content-Type');
-        return { NotModifiedResponse: state.OriginalEnd(callback), Etag: etag, ContentDigest: contentDigest };
+        return { NotModifiedResponse: { Result: state.OriginalEnd(callback) }, Etag: etag, ContentDigest: contentDigest };
     }
     return { Etag: etag, ContentDigest: contentDigest };
 }
@@ -792,7 +796,7 @@ function compressSync(body: Buffer, encoding: CompressedEncoding, fast: boolean)
         : gzipSync(body, { level: fast ? OVERFLOW_LEVEL : GZIP_DEFAULT_LEVEL });
 }
 
-function trySendCompressedResponse(state: MiddlewareRequestState, request: CompressionRequest): express.Response | undefined {
+function trySendCompressedResponse(state: MiddlewareRequestState, request: CompressionRequest): HandledEndResult | undefined {
     const { Body: body, Etag: etag, ContentDigest: contentDigest, ResContentType: resContentType, Callback: callback } = request;
     if (!canCompressResponse(state.Res, body, resContentType)) return undefined;
     const negotiated = NegotiateContentEncoding(state.Req.headers['accept-encoding']);
@@ -807,7 +811,7 @@ function trySendCompressedResponse(state: MiddlewareRequestState, request: Compr
     // The complete body has already been hashed. GraphQL posts without a columnar reply
     // identity can also reuse private octets if the original HTTP writer owns this send.
     const cached = key ? readForSend(state.Cache, key, 'end', nativeGraphQLResponses.has(state.Res)) : undefined;
-    if (cached) return finish(cached);
+    if (cached) return { Result: finish(cached) };
     const mode = state.Queue.Submit({ Body: body, Encoding: negotiated, CacheKey: key, Response: state.Res, Send: finish });
     if (mode === 'deferred' || mode === 'stream') {
         state.PendingEnd = true;
@@ -817,13 +821,13 @@ function trySendCompressedResponse(state: MiddlewareRequestState, request: Compr
                 Write: state.OriginalWrite, End: state.OriginalEnd, Callback: callback,
             }).finally(() => state.Queue.FinishStream());
         }
-        return state.Res;
+        return { Result: state.Res };
     }
     // Preserve the requested encoding without admitting unlimited
     // native jobs or retaining an unbounded backlog of input buffers.
     const compressed = compressSync(body, negotiated, mode === 'saturated');
     if (key) cacheCodecOutput(state.Cache, key, compressed, nativeGraphQLResponses.has(state.Res));
-    return finish(compressed);
+    return { Result: finish(compressed) };
 }
 
 function handleResponseEnd(
@@ -834,7 +838,7 @@ function handleResponseEnd(
 ): express.Response {
     const callback = typeof chunkOrCb === 'function' ? (chunkOrCb as () => void) : typeof encodingOrCb === 'function' ? encodingOrCb : cb;
     const closedOrPending = handleClosedOrPendingEnd(state, callback);
-    if (closedOrPending) return closedOrPending;
+    if (closedOrPending) return closedOrPending.Result;
     if (enterPassthroughIfNeeded(state)) {
         return state.OriginalEnd(chunkOrCb as string | Uint8Array, encodingOrCb as BufferEncoding, cb);
     }
@@ -845,13 +849,13 @@ function handleResponseEnd(
 
     const resContentType = String(state.Res.getHeader('Content-Type') ?? '');
     const etagResult = evaluateEtagAndConditionalResponse(state, body, resContentType, callback);
-    if (etagResult.NotModifiedResponse) return etagResult.NotModifiedResponse;
+    if (etagResult.NotModifiedResponse) return etagResult.NotModifiedResponse.Result;
 
     const compressedResponse = trySendCompressedResponse(state, {
         Body: body, Etag: etagResult.Etag, ContentDigest: etagResult.ContentDigest,
         ResContentType: resContentType, Callback: callback,
     });
-    if (compressedResponse) return compressedResponse;
+    if (compressedResponse) return compressedResponse.Result;
 
     if (body.byteLength > 0) state.Res.setHeader('Content-Length', String(body.byteLength));
     return state.OriginalEnd(body, callback);

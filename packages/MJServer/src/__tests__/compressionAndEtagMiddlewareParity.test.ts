@@ -368,8 +368,12 @@ describe('CreateCompressionAndEtagMiddleware HTTP Parity', () => {
     }
   });
 
-  async function startApp(setup: (app: express.Application) => void): Promise<void> {
+  async function startApp(
+    setup: (app: express.Application) => void,
+    beforeMiddleware?: (app: express.Application) => void,
+  ): Promise<void> {
     const app = express();
+    beforeMiddleware?.(app);
     app.use(CreateCompressionAndEtagMiddleware(cache, { maxConcurrent: 1, asyncMinBytes: 64 * 1024 }));
     setup(app);
     server = app.listen(0, '127.0.0.1');
@@ -525,5 +529,46 @@ describe('CreateCompressionAndEtagMiddleware HTTP Parity', () => {
     const second = await sendHttp('POST', '/gql-miss', { 'Accept-Encoding': 'br' });
     expect(second.headers['content-encoding']).toBe('br');
     expect(second.body.equals(first.body)).toBe(true);
+  });
+
+  it('does not double-end responses when prior middleware wraps res.end and returns undefined', async () => {
+    // 20 KB takes the synchronous compression path (< asyncMinBytes=64 KB) where sendCompressedPayload returns OriginalEnd(...)
+    const syncPayload = JSON.stringify({ data: 'w'.repeat(20 * 1024) });
+    let rawEndCalls = 0;
+
+    await startApp(
+      (app) => {
+        app.get('/wrapped-end', (_req, res) => {
+          res.setHeader('Content-Type', 'application/json');
+          res.end(syncPayload);
+        });
+      },
+      (app) => {
+        // Simulate middleware like express-session mounted before CreateCompressionAndEtagMiddleware
+        // that wraps res.end and returns undefined instead of res.
+        app.use((_req, res, next) => {
+          const origEnd = res.end.bind(res);
+          res.end = ((...args: Parameters<typeof res.end>) => {
+            rawEndCalls++;
+            origEnd(...args);
+            return undefined as unknown as express.Response;
+          }) as typeof res.end;
+          next();
+        });
+      },
+    );
+
+    const first = await sendHttp('GET', '/wrapped-end', { 'Accept-Encoding': 'gzip' });
+    expect(first.status).toBe(200);
+    expect(first.headers['content-encoding']).toBe('gzip');
+    expect(zlib.gunzipSync(first.body).toString('utf8')).toBe(syncPayload);
+    expect(rawEndCalls).toBe(1);
+
+    // Conditional 304 must also invoke the wrapped end exactly once
+    const etag = String(first.headers['etag'] ?? '');
+    expect(etag.length).toBeGreaterThan(0);
+    const notMod = await sendHttp('GET', '/wrapped-end', { 'If-None-Match': etag });
+    expect(notMod.status).toBe(304);
+    expect(rawEndCalls).toBe(2);
   });
 });
