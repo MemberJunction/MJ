@@ -192,13 +192,16 @@ describe('GetUserPayload email verification', () => {
 
   it('requires verification unless the verified issuer is explicitly exempt', async () => {
     mockConfig.userHandling.requireVerifiedEmail = true;
-    const login = (claims: Record<string, string | boolean>) =>
+    const login = (claims: Record<string, string | boolean | null>) =>
       GetUserPayload(`Bearer ${signToken({ email: OWNER_EMAIL, ...claims })}`, 's1', []);
     await expectRefused(signToken({ email: OWNER_EMAIL }), 'requires email_verified to be true');
+    await expectRefused(signToken({ email: OWNER_EMAIL, email_verified: '' }), 'requires email_verified to be true');
     mockConfig.userHandling.verifiedEmailOptionalProviders = ['test-idp'];
     await expect(login({})).resolves.toMatchObject({ userRecord: { ID: 'OWNER-ID' } });
+    await expect(login({ email_verified: null })).resolves.toMatchObject({ userRecord: { ID: 'OWNER-ID' } });
+    await expect(login({ email_verified: ' ', xms_edov: true })).resolves.toMatchObject({ userRecord: { ID: 'OWNER-ID' }, emailVerified: true });
     await expect(login({ email_verified: false })).rejects.toThrow();
-    await expect(login({ email_verified: ' ', xms_edov: true })).rejects.toThrow();
+    await expect(login({ email_verified: 'nope', xms_edov: true })).rejects.toThrow();
   });
 
   describe('with requireVerifiedEmail on the provider', () => {

@@ -9,19 +9,27 @@ import {
 const EMAIL = 'owner@corp.example';
 
 describe('ReadTokenEmailVerifiedStatus', () => {
-  it.each([null, '', '   '])('treats a present email_verified claim of %j as not verified', (value) => {
+  it.each([null, '', '   '])('treats email_verified=%j as omitted (undefined)', (value) => {
+    expect(ReadTokenEmailVerifiedStatus({ email: EMAIL, email_verified: value })).toBeUndefined();
+  });
+
+  it.each([null, '', '   '])('treats xms_edov=%j as omitted (undefined)', (value) => {
+    expect(ReadTokenEmailVerifiedStatus({ email: EMAIL, xms_edov: value })).toBeUndefined();
+  });
+
+  it.each([null, '', '   '])('returns true when email_verified is true and xms_edov is %j', (value) => {
+    expect(ReadTokenEmailVerifiedStatus({ email: EMAIL, email_verified: true, xms_edov: value })).toBe(true);
+  });
+
+  it.each([0, '0', 'false', 'nope', 'unexpected'])('treats invalid non-empty email_verified=%j as not verified', (value) => {
     expect(ReadTokenEmailVerifiedStatus({ email: EMAIL, email_verified: value })).toBe(false);
   });
 
-  it.each([null, '', '   '])('treats a present xms_edov claim of %j as not verified', (value) => {
-    expect(ReadTokenEmailVerifiedStatus({ email: EMAIL, xms_edov: value })).toBe(false);
+  it('treats an invalid non-empty claim as not verified even when the other claim is true', () => {
+    expect(ReadTokenEmailVerifiedStatus({ email: EMAIL, email_verified: true, xms_edov: 'nope' })).toBe(false);
   });
 
-  it('treats a present but unreadable claim as not verified even when the other claim is true', () => {
-    expect(ReadTokenEmailVerifiedStatus({ email: EMAIL, email_verified: true, xms_edov: null })).toBe(false);
-  });
-
-  it('returns undefined only when both claims are absent', () => {
+  it('returns undefined when both claims are absent', () => {
     expect(ReadTokenEmailVerifiedStatus({ email: EMAIL })).toBeUndefined();
   });
 
@@ -29,8 +37,20 @@ describe('ReadTokenEmailVerifiedStatus', () => {
     expect(ReadTokenEmailVerifiedStatus({ email: EMAIL, email_verified: 'true' })).toBe(true);
   });
 
-  it('refuses a present but unreadable claim even when no verified email is required', () => {
-    const result = EvaluateTokenEmailPolicy({ email: EMAIL, email_verified: null }, { email: EMAIL },
+  it.each([null, '', '   '])('allows email_verified=%j when no verified email is required', (value) => {
+    const result = EvaluateTokenEmailPolicy({ email: EMAIL, email_verified: value }, { email: EMAIL },
+      { Required: false, AllowMissingClaim: false, VerifiedInternalIdentity: false });
+    expect(result.Claims).toEqual({ email: EMAIL });
+  });
+
+  it.each([null, '', '   '])('refuses email_verified=%j when verified email is required and missing claims are not allowed', (value) => {
+    const result = EvaluateTokenEmailPolicy({ email: EMAIL, email_verified: value }, { email: EMAIL },
+      { Required: true, AllowMissingClaim: false, VerifiedInternalIdentity: false });
+    expect(result.Claims).toBeNull();
+  });
+
+  it.each(['nope', 0])('still refuses invalid non-empty email_verified=%j even when no verified email is required', (value) => {
+    const result = EvaluateTokenEmailPolicy({ email: EMAIL, email_verified: value }, { email: EMAIL },
       { Required: false, AllowMissingClaim: false, VerifiedInternalIdentity: false });
     expect(result.Claims).toBeNull();
   });
@@ -78,8 +98,8 @@ describe('EvaluateServerExternalEmailVerification', () => {
     expect(result.Allowed).toBe(false);
   });
 
-  it.each([null, '', '   ', 0, '0', 'unexpected'])(
-    'refuses a malformed email_verified claim of %j even when settings are missing',
+  it.each([0, '0', 'nope', 'unexpected'])(
+    'refuses an invalid non-empty email_verified claim of %j even when settings are missing',
     (value) => {
       const result = EvaluateServerExternalEmailVerification({
         Payload: { email: EMAIL, email_verified: value },
@@ -87,6 +107,44 @@ describe('EvaluateServerExternalEmailVerification', () => {
         ProviderName: 'other',
       });
       expect(result.Allowed).toBe(false);
+    },
+  );
+
+  it.each([null, '', '   '])(
+    'treats email_verified=%j as omitted: allowed when off/missing or optional provider, refused when required',
+    (value) => {
+      expect(EvaluateServerExternalEmailVerification({
+        Payload: { email: EMAIL, email_verified: value },
+        UserHandling: undefined,
+        ProviderName: 'other',
+      }).Allowed).toBe(true);
+      expect(EvaluateServerExternalEmailVerification({
+        Payload: { email: EMAIL, email_verified: value },
+        UserHandling: { requireVerifiedEmail: false },
+        ProviderName: 'other',
+      }).Allowed).toBe(true);
+      expect(EvaluateServerExternalEmailVerification({
+        Payload: { email: EMAIL, email_verified: value },
+        UserHandling: required,
+        ProviderName: 'other',
+      }).Allowed).toBe(false);
+      expect(EvaluateServerExternalEmailVerification({
+        Payload: { email: EMAIL, email_verified: value },
+        UserHandling: required,
+        ProviderName: 'listed',
+      }).Allowed).toBe(true);
+    },
+  );
+
+  it.each([null, '', '   '])(
+    'admits a token with email_verified: true and xms_edov=%j',
+    (value) => {
+      const result = EvaluateServerExternalEmailVerification({
+        Payload: { email: EMAIL, email_verified: true, xms_edov: value },
+        UserHandling: required,
+        ProviderName: 'other',
+      });
+      expect(result.Allowed).toBe(true);
     },
   );
 

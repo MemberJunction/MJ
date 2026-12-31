@@ -125,8 +125,8 @@ describe('MCP bearer token email verification', () => {
     await expectRefused(signToken({ email: OWNER_EMAIL, xms_edov: false }), 'marks the email address as not verified');
   });
 
-  it.each([0, '0', 'unexpected', null, ''])(
-    'refuses a token with email_verified=%j',
+  it.each([0, '0', 'nope', 'unexpected'])(
+    'refuses a token with invalid non-empty email_verified=%j',
     async (value) => {
       await expectRefused(signToken({ email: OWNER_EMAIL, email_verified: value }), 'marks the email address as not verified');
     },
@@ -149,12 +149,22 @@ describe('MCP bearer token email verification', () => {
       expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
     });
 
-    it('leaves the rule off when userHandling is missing, while still refusing explicit false', async () => {
+    it.each([null, '', '   '])(
+      'accepts a token with email_verified=%j when the rule is off',
+      async (value) => {
+        const result = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, email_verified: value })), gateConfig);
+        expect(result.authenticated).toBe(true);
+        expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+      },
+    );
+
+    it('leaves the rule off when userHandling is missing, while still refusing explicit false or invalid non-empty values', async () => {
       mockConfigInfo.userHandling = undefined;
-      const ok = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL })), gateConfig);
+      const ok = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, email_verified: null })), gateConfig);
       expect(ok.authenticated).toBe(true);
       mockVerifyUserRecord.mockReset();
       await expectRefused(signToken({ email: OWNER_EMAIL, email_verified: false }), 'marks the email address as not verified');
+      await expectRefused(signToken({ email: OWNER_EMAIL, email_verified: 'nope' }), 'marks the email address as not verified');
     });
   });
 
@@ -179,11 +189,37 @@ describe('MCP bearer token email verification', () => {
       expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
     });
 
+    it.each([null, '', '   '])(
+      'refuses a token with email_verified=%j from an unlisted provider',
+      async (value) => {
+        await expectRefused(signToken({ email: OWNER_EMAIL, email_verified: value }), 'requires a verified email address');
+      },
+    );
+
+    it.each([null, ''])(
+      'accepts a token with email_verified: true and xms_edov=%j',
+      async (value) => {
+        const result = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, email_verified: true, xms_edov: value })), gateConfig);
+        expect(result.authenticated).toBe(true);
+        expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+      },
+    );
+
     it.each(['test-idp', ' TEST-IDP ', ISSUER])(
       'accepts a token with no verified claim when verifiedEmailOptionalProviders lists %j',
       async (entry) => {
         mockConfigInfo.userHandling = { requireVerifiedEmail: true, verifiedEmailOptionalProviders: [entry] };
         const result = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL })), gateConfig);
+        expect(result.authenticated).toBe(true);
+        expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+      },
+    );
+
+    it.each([null, '', '   '])(
+      'accepts a token with email_verified=%j when provider is in verifiedEmailOptionalProviders',
+      async (value) => {
+        mockConfigInfo.userHandling = { requireVerifiedEmail: true, verifiedEmailOptionalProviders: ['test-idp'] };
+        const result = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, email_verified: value })), gateConfig);
         expect(result.authenticated).toBe(true);
         expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
       },
