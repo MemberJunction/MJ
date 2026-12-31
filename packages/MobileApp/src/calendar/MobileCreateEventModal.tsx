@@ -1,5 +1,5 @@
 /**
- * @fileoverview Option A mobile Create / Edit Calendar Event modal.
+ * @fileoverview Mobile Create / Edit Calendar Event modal.
  * Consumes shared L0 conflict detection, open-slot suggestions, and capability gating from
  * `@memberjunction/calendar-core`. Enforces:
  * - Separate Start Date & End Date civil inputs (`YYYY-MM-DD`) so multi-day all-day & overnight

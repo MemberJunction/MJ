@@ -1,6 +1,6 @@
 /**
- * @fileoverview Option A translucent pull-up Connected Records & Related Context sheet.
- * Mirrors the approved Option A mockup: 3-color semantic pills (Entity Record blue,
+ * @fileoverview Translucent pull-up Connected Records & Related Context sheet.
+ * Renders 3-color semantic pills (Entity Record blue,
  * Doc / Policy violet, Commitment amber), rationale card, key-value metadata table, and
  * Primary `✓ Confirm Link` button ALWAYS leftmost (`Confirm Link | Open Record | Dismiss`).
  * Zero hardcoded colors.
