@@ -49,7 +49,7 @@ const RECORD_SEARCH_DEBOUNCE_MS = 200; // keystroke debounce before issuing a Ru
     template: `
         <div class="mj-ilink-picker" role="dialog" aria-label="Link a record or app"
             [style.top.px]="Anchor?.Top" [style.left.px]="Anchor?.Left"
-            (mousedown)="$event.preventDefault()">
+            (mousedown)="OnContainerMouseDown($event)">
             <div class="mj-ilink-picker__tabs" role="tablist">
                 <button type="button" role="tab" class="mj-ilink-picker__tab" [class.mj-ilink-picker__tab--active]="Mode === 'records'"
                     [attr.aria-selected]="Mode === 'records'" (click)="SetMode('records')">
@@ -154,6 +154,18 @@ export class MjInlineLinkPickerComponent extends BaseAngularComponent implements
     public OnQueryInput(event: Event): void {
         this.Query = (event.target as HTMLInputElement).value;
         this.refresh();
+    }
+
+    /**
+     * Keeps focus in the search box when clicking tabs / options / chrome, but lets the search box
+     * itself (caret placement, selection) and the list's scrollbar receive their native mousedown.
+     */
+    public OnContainerMouseDown(event: MouseEvent): void {
+        const target = event.target as HTMLElement | null;
+        if (target === this.SearchInputRef?.nativeElement || target?.classList.contains('mj-ilink-picker__list')) {
+            return;
+        }
+        event.preventDefault();
     }
 
     public OnKeydown(event: KeyboardEvent): void {

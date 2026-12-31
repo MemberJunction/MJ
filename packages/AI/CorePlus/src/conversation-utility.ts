@@ -27,6 +27,7 @@ import {
     FindMatchingClosingBrace,
     FormatAppNavAgentContext,
     IsIndexInCodeRange,
+    IsSafeInAppLinkIdentifier,
     NormalizeAppNavPayload,
     QuoteUnquotedJsonObjectKeys,
     ScanWikiAppNavTokens,
@@ -843,7 +844,8 @@ export class ConversationUtility {
   private static isMentionContent(parsed: Record<string, unknown>): parsed is Record<string, unknown> & MentionContent {
     const type = parsed['type'];
     if (type === 'record') {
-      return typeof parsed['entityName'] === 'string' && parsed['entityName'].length > 0;
+      // Same identifier policy as the shared parser: no control chars, no javascript:/data:/vbscript:/file:.
+      return typeof parsed['entityName'] === 'string' && IsSafeInAppLinkIdentifier(parsed['entityName']);
     }
     return (
       typeof type === 'string' &&

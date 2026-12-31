@@ -36,6 +36,7 @@ import {
     CHIP_REMOVE_ATTR,
     ClosestEditorChip,
     GetSourceSelection,
+    IsCanonicalEditorContent,
     PlaceCaretAtSourceOffset,
     RenderEditorContent,
     SerializeEditorNodes,
@@ -47,6 +48,9 @@ const PICKER_WIDTH_PX = 330; // 320px popover + 10px viewport gutter
 
 /** Gap between the caret / button and the popover. */
 const PICKER_OFFSET_PX = 4; // small visual gap below the anchor
+
+/** Approximate full picker height (tabs + search + 280px list) — used to flip it above the anchor near the viewport bottom. */
+const PICKER_HEIGHT_PX = 380;
 
 /**
  * Multi-line text editor with atomic inline Record / App chips, sharing the exact token
@@ -109,6 +113,7 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     private readonly previewService = inject(MjRecordPreviewPopoverService, { optional: true });
     private readonly previewSourceId = `mj-ilink-editor-${Math.random().toString(36).slice(2)}`;
     private _value = '';
+    private _disabled = false;
     private chipTokens = new WeakMap<HTMLElement, InAppLinkToken>();
     private lastCaret: number | null = null;
     private pendingInsertAt: number | null = null;
@@ -136,7 +141,30 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     @Input() Placeholder = 'Type @ to link a record or app…';
     @Input() AriaLabel: string | null = null;
     @Input() TestId: string | null = null;
-    @Input() Disabled = false;
+    /** Read-only surface: no typing, no picker, no chip removal. */
+    @Input()
+    public set Disabled(value: boolean) {
+        const next = Boolean(value);
+        if (next === this._disabled) {
+            return;
+        }
+        this._disabled = next;
+        if (next) {
+            this.closePicker();
+        }
+        if (this.SurfaceRef) {
+            this.render(); // chips gain / lose their × button
+        }
+    }
+    public get Disabled(): boolean {
+        return this._disabled;
+    }
+
+    /**
+     * When false, chips are inert: no Ctrl/⌘+click activation and no hover preview (e.g. forms in
+     * dialogs / slide-ins, which disable record links). Editing still works.
+     */
+    @Input() LinksEnabled = true;
 
     /** Emits the exact stored text after every edit. */
     @Output() ValueChange = new EventEmitter<string>();
@@ -255,8 +283,10 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
         }
         event.preventDefault();
         if ((target as HTMLElement).closest?.(`[${CHIP_REMOVE_ATTR}]`)) {
-            this.removeChip(chip);
-        } else if (event.ctrlKey || event.metaKey) {
+            if (!this.Disabled) {
+                this.removeChip(chip);
+            }
+        } else if (this.LinksEnabled && (event.ctrlKey || event.metaKey)) {
             this.activateChip(chip, event.shiftKey);
         }
     }
@@ -264,7 +294,7 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     public OnSurfaceHover(event: MouseEvent): void {
         const chip = ClosestEditorChip(event.target as Node | null, this.surface);
         const token = chip ? this.chipTokens.get(chip) : undefined;
-        if (!chip || !token || token.Kind !== 'record' || !token.EntityName || !this.previewService) {
+        if (!this.LinksEnabled || !chip || !token || token.Kind !== 'record' || !token.EntityName || !this.previewService) {
             return;
         }
         const key = ResolveRecordChipCompositeKey(token, this.ProviderToUse);
@@ -282,7 +312,9 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     }
 
     public OnSurfaceHoverEnd(event: MouseEvent): void {
-        if (ClosestEditorChip(event.target as Node | null, this.surface)) {
+        const chip = ClosestEditorChip(event.target as Node | null, this.surface);
+        const into = event.relatedTarget as Node | null;
+        if (chip && !(into && chip.contains(into))) { // moving between a chip's own children is not a leave
             this.previewService?.RequestClose(this.previewSourceId);
         }
     }
@@ -319,6 +351,15 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
 
     private syncFromDom(): void {
         const next = SerializeEditorNodes(this.surface);
+        if (!IsCanonicalEditorContent(this.surface)) {
+            // Native editing injected blocks / wrappers — re-render canonically, keeping the caret.
+            const caret = GetSourceSelection(this.surface)?.End ?? next.length;
+            this._value = next;
+            this.render();
+            PlaceCaretAtSourceOffset(this.surface, Math.min(caret, next.length));
+            this.ValueChange.emit(next);
+            return;
+        }
         if (next !== this._value) {
             this._value = next;
             this.ValueChange.emit(next);
@@ -387,8 +428,13 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
             rect = caretRect && (caretRect.width > 0 || caretRect.height > 0) ? caretRect : this.surface.getBoundingClientRect();
         }
         const viewportWidth = this.doc.defaultView?.innerWidth ?? PICKER_WIDTH_PX;
+        const viewportHeight = this.doc.defaultView?.innerHeight ?? 0;
+        const below = rect.bottom + PICKER_OFFSET_PX;
+        const fitsBelow = viewportHeight === 0 || below + PICKER_HEIGHT_PX <= viewportHeight;
+        const above = rect.top - PICKER_OFFSET_PX - PICKER_HEIGHT_PX;
         return {
-            Top: rect.bottom + PICKER_OFFSET_PX,
+            // Flip above the anchor when there is no room below; otherwise clamp into the viewport.
+            Top: fitsBelow ? below : above >= PICKER_OFFSET_PX ? above : Math.max(PICKER_OFFSET_PX, viewportHeight - PICKER_HEIGHT_PX - PICKER_OFFSET_PX),
             Left: Math.max(PICKER_OFFSET_PX, Math.min(rect.left, viewportWidth - PICKER_WIDTH_PX)),
         };
     }

@@ -98,38 +98,79 @@ export function RenderEditorContent(
 const BLOCK_TAGS: ReadonlySet<string> = new Set(['DIV', 'P', 'LI']);
 
 /**
- * A trailing `<br>` directly under the editor root is the browser's placeholder that keeps an
- * empty (or empty last) line visible — it carries no content of its own.
+ * A `<br>` that is the last child of an element (the editor root or a browser-inserted block) and
+ * follows nothing / a line break is the browser's placeholder that keeps an empty (or empty last)
+ * line visible — it carries no content of its own. Fragments (cloned ranges) never qualify: their
+ * last `<br>` is cut mid-document and is a real line break.
  */
 function isPlaceholderBreak(index: number, count: number, parent: Node, before: string): boolean {
     return index === count - 1 && parent.nodeType === 1 && (before === '' || before.endsWith('\n'));
 }
 
-/** Serializes a node's children back to source text (chips → raw tokens, `<br>`/blocks → `\n`). */
+/**
+ * Serializes a node's children back to source text (chips → raw tokens, `<br>` → `\n`). Browser
+ * block elements (`<div>`, `<p>`, `<li>`) are lines: a block starts on a new line, and whatever
+ * follows a block starts on the next one — so `hi<div><br></div><div>bye</div>` is `hi\n\nbye`.
+ */
 export function SerializeEditorNodes(parent: Node): string {
     let out = '';
+    let afterBlock = false;
+    const breakAfterBlock = (): void => {
+        if (afterBlock) {
+            out += '\n';
+            afterBlock = false;
+        }
+    };
     const children = Array.from(parent.childNodes);
     children.forEach((node, index) => {
         if (node.nodeType === 3) {
-            out += node.nodeValue ?? '';
+            const text = node.nodeValue ?? '';
+            if (text.length > 0) {
+                breakAfterBlock();
+                out += text;
+            }
             return;
         }
         if (node.nodeType !== 1 && node.nodeType !== 11) {
             return;
         }
         if (IsEditorChip(node)) {
+            breakAfterBlock();
             out += node.getAttribute(CHIP_TOKEN_ATTR) ?? '';
             return;
         }
         const el = node as HTMLElement;
         if (el.tagName === 'BR') {
+            breakAfterBlock();
             out += isPlaceholderBreak(index, children.length, parent, out) ? '' : '\n';
+        } else if (BLOCK_TAGS.has(el.tagName)) {
+            if (afterBlock) {
+                breakAfterBlock();
+            } else if (out.length > 0 && !out.endsWith('\n')) {
+                out += '\n';
+            }
+            out += SerializeEditorNodes(el);
+            afterBlock = true;
         } else {
             const inner = SerializeEditorNodes(el);
-            out += BLOCK_TAGS.has(el.tagName) && out.length > 0 && !out.endsWith('\n') ? `\n${inner}` : inner;
+            if (inner.length > 0) {
+                breakAfterBlock();
+                out += inner;
+            }
         }
     });
     return out;
+}
+
+/**
+ * True when `root` holds only the canonical structure {@link RenderEditorContent} produces (text
+ * nodes, chips, `<br>`). Native editing (autocorrect, drag-drop, formatting shortcuts) can inject
+ * blocks / inline wrappers; the editor re-renders those back to canonical form.
+ */
+export function IsCanonicalEditorContent(root: HTMLElement): boolean {
+    return Array.from(root.childNodes).every(
+        n => n.nodeType === 3 || IsEditorChip(n) || (n.nodeType === 1 && (n as HTMLElement).tagName === 'BR')
+    );
 }
 
 /**
@@ -150,10 +191,15 @@ export function SourceOffsetOfPoint(root: HTMLElement, container: Node, offset: 
     } else {
         range.setEnd(container, offset);
     }
-    return SerializeEditorNodes(range.cloneContents()).length;
+    // Clamp: a point past the root's trailing placeholder `<br>` serializes that `<br>` as a real
+    // break inside the cloned fragment, but it carries no source text.
+    return Math.min(SerializeEditorNodes(range.cloneContents()).length, SerializeEditorNodes(root).length);
 }
 
-/** Places a collapsed caret at `sourceOffset` (snapping to chip boundaries) and returns the range. */
+/**
+ * Places a collapsed caret at `sourceOffset` (snapping to chip boundaries) and returns the range.
+ * Expects canonical content (see {@link IsCanonicalEditorContent}) — the editor re-renders first.
+ */
 export function PlaceCaretAtSourceOffset(root: HTMLElement, sourceOffset: number): Range {
     const doc = root.ownerDocument;
     const range = doc.createRange();

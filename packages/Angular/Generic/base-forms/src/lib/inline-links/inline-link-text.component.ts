@@ -32,6 +32,7 @@ import type { AppChipClickedEventArgs, RecordChipClickedEventArgs } from './inli
                         [Token]="seg.Token"
                         [Provider]="Provider"
                         [EnablePreview]="EnablePreview"
+                        [Interactive]="LinksEnabled"
                         (RecordChipClicked)="RecordChipClicked.emit($event)"
                         (AppChipClicked)="AppChipClicked.emit($event)"
                         (Navigate)="Navigate.emit($event)"></mj-inline-link-chip>
@@ -72,6 +73,9 @@ export class MjInlineLinkTextComponent extends BaseAngularComponent {
 
     /** Enables the record hover-preview card on record chips. */
     @Input() EnablePreview = true;
+
+    /** When false, chips render inert (no activation / preview) — e.g. dialog & slide-in forms. */
+    @Input() LinksEnabled = true;
 
     @Output() RecordChipClicked = new EventEmitter<RecordChipClickedEventArgs>();
     @Output() AppChipClicked = new EventEmitter<AppChipClickedEventArgs>();

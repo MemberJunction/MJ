@@ -1498,6 +1498,15 @@ describe('MjFormFieldComponent — inline in-app link chips (DOM)', () => {
     }
   });
 
+  it('dialog / slide-in forms (EnableRecordLinks off) render chips inert — no Navigate', () => {
+    const { f, nav } = renderLinks(`See ${REC}`, { FormContext: { enableRecordLinks: false } });
+    const chip = query(f, '.mj-ilink-chip') as HTMLElement;
+    expect(chip).toBeTruthy();
+    chip.click();
+    expect(nav).toHaveLength(0);
+    expect(chip.getAttribute('role')).toBeNull();
+  });
+
   it('app chip activation bubbles an app Navigate event (host routes via NavigationService)', () => {
     const { f, nav } = renderLinks(APP);
     (query(f, '.mj-ilink-chip') as HTMLElement).click();

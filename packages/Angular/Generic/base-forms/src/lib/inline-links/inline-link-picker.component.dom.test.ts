@@ -46,6 +46,18 @@ describe('MjInlineLinkPickerComponent (DOM)', () => {
         vi.useRealTimers();
     });
 
+    it('lets the search box and list scrollbar keep native mousedown; other chrome keeps focus in search', async () => {
+        const { root, input } = await render();
+        const down = (el: Element) => {
+            const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+            el.dispatchEvent(ev);
+            return ev.defaultPrevented;
+        };
+        expect(down(input)).toBe(false);
+        expect(down(root.querySelector('.mj-ilink-picker__list')!)).toBe(false);
+        expect(down(root.querySelector('.mj-ilink-picker__tab')!)).toBe(true);
+    });
+
     it('lists only readable entities first and positions at the anchor', async () => {
         const { root, labels } = await render();
         expect(labels()).toEqual(['Accounts']);

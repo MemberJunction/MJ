@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { SerializeAppLinkToken, SerializeRecordLinkToken } from '@memberjunction/global';
 import { MjInlineLinkEditorComponent } from './inline-link-editor.component';
-import { CHIP_TOKEN_ATTR, GetSourceSelection, PlaceCaretAtSourceOffset, SerializeEditorNodes } from './inline-link-editor-dom';
+import { CHIP_TOKEN_ATTR, GetSourceSelection, IsCanonicalEditorContent, PlaceCaretAtSourceOffset, SerializeEditorNodes, SourceOffsetOfPoint } from './inline-link-editor-dom';
 import type { RecordChipClickedEventArgs } from './inline-link-model';
 
 function fakeProvider(): IMetadataProvider {
@@ -173,6 +173,61 @@ describe('MjInlineLinkEditorComponent (DOM)', () => {
         const { surface } = render('line\n');
         expect(surface.lastChild?.nodeName).toBe('BR');
         expect(SerializeEditorNodes(surface)).toBe('line\n');
+    });
+
+    it('a caret after the trailing placeholder <br> maps to the end of the text (not +1)', () => {
+        const { surface, keydown, cmp } = render('line\n');
+        expect(SourceOffsetOfPoint(surface, surface, surface.childNodes.length)).toBe(5);
+        const range = document.createRange();
+        range.setStart(surface, surface.childNodes.length);
+        range.collapse(true);
+        document.getSelection()?.removeAllRanges();
+        document.getSelection()?.addRange(range);
+        keydown('@');
+        expect(cmp.PickerOpen).toBe(true); // "@" on the empty last line is a word start
+    });
+
+    it('serializes browser block lines, keeping blank <div><br></div> lines', () => {
+        const host = document.createElement('div');
+        const line = (child: Node) => { const d = document.createElement('div'); d.appendChild(child); return d; };
+        host.append(document.createTextNode('hi'), line(document.createElement('br')), line(document.createTextNode('bye')));
+        expect(SerializeEditorNodes(host)).toBe('hi\n\nbye');
+        const blocks = document.createElement('div');
+        blocks.append(line(document.createTextNode('a')), line(document.createElement('br')), line(document.createElement('br')), line(document.createTextNode('b')));
+        expect(SerializeEditorNodes(blocks)).toBe('a\n\n\nb');
+        expect(IsCanonicalEditorContent(host)).toBe(false);
+    });
+
+    it('re-renders browser-injected blocks back to canonical text + chips on input', () => {
+        const { surface, emitted } = render(`hi ${REC}`);
+        const div = document.createElement('div');
+        div.textContent = 'bye';
+        surface.appendChild(div);
+        surface.dispatchEvent(new Event('input'));
+        expect(emitted).toEqual([`hi ${REC}\nbye`]);
+        expect(IsCanonicalEditorContent(surface)).toBe(true);
+        expect(SerializeEditorNodes(surface)).toBe(`hi ${REC}\nbye`);
+    });
+
+    it('toggling Disabled re-renders chips without × and ignores remove clicks', () => {
+        const { fixture, surface, emitted } = render(`${REC} x`);
+        const remove = surface.querySelector<HTMLElement>('.mj-ilink-chip__remove')!;
+        fixture.componentRef.setInput('Disabled', true);
+        fixture.detectChanges();
+        expect(surface.querySelector('.mj-ilink-chip__remove')).toBeNull();
+        surface.appendChild(remove); // a stale button still in the DOM must not delete anything
+        remove.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(emitted).toEqual([]);
+    });
+
+    it('LinksEnabled=false makes chips inert (no Ctrl/Cmd+click activation)', () => {
+        const { fixture, surface, cmp } = render(`${REC}`);
+        fixture.componentRef.setInput('LinksEnabled', false);
+        fixture.detectChanges();
+        const opened: RecordChipClickedEventArgs[] = [];
+        cmp.RecordChipClicked.subscribe(e => opened.push(e));
+        surface.querySelector('.mj-ilink-chip')!.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+        expect(opened).toEqual([]);
     });
 
     it('Disabled hides the toolbar and makes the surface read-only (no remove buttons)', () => {

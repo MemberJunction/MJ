@@ -38,6 +38,7 @@ import {
     QuoteUnquotedJsonObjectKeys,
     ScanWikiAppNavTokens,
 } from './AppNavTokens';
+import { IsSafeInAppLinkIdentifier } from './LinkSafety';
 import { BuildRecordIdFromKeyMap, ExtractRecordLinkKeys } from './RecordLinkTokens';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -145,41 +146,7 @@ export interface InAppLinkEditResult {
 // Safety
 // ─────────────────────────────────────────────────────────────────────────────
 
-const UNSAFE_LINK_SCHEME_PATTERN = /^\s*(?:javascript|data|vbscript|file)\s*:/i;
-
-/** Returns true when `value` begins with a script-capable or local URL scheme (`javascript:`, `data:`, `vbscript:`, `file:`). */
-export function HasUnsafeLinkScheme(value: string | null | undefined): boolean {
-    if (!value) {
-        return false;
-    }
-    // Strip embedded control / whitespace characters browsers ignore inside schemes (e.g. `java\tscript:`).
-    const collapsed = value.replace(/[\u0000-\u0020\u007f]+/g, '');
-    return UNSAFE_LINK_SCHEME_PATTERN.test(collapsed);
-}
-
-/** Returns true when `value` contains ASCII control characters (0x00–0x1F or 0x7F). */
-export function HasControlCharacters(value: string): boolean {
-    for (let i = 0; i < value.length; i++) {
-        const code = value.charCodeAt(i);
-        if (code <= 0x1f || code === 0x7f) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/**
- * Returns true when `value` is safe to use as an in-app link identifier (entity name, app
- * name/ID, nav item, record key): non-empty after trimming, free of control characters and
- * of script-capable URL schemes.
- */
-export function IsSafeInAppLinkIdentifier(value: string | null | undefined): boolean {
-    if (typeof value !== 'string') {
-        return false;
-    }
-    const trimmed = value.trim();
-    return trimmed.length > 0 && !HasControlCharacters(trimmed) && !HasUnsafeLinkScheme(trimmed);
-}
+// Scheme / identifier safety lives in ./LinkSafety (shared with the App Navigation validator).
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Parsing
@@ -192,6 +159,8 @@ type TokenDraft = Omit<InAppLinkToken, 'RenderedStart' | 'RenderedEnd'>;
 interface Candidate {
     Start: number;
     End: number;
+    /** Which scanner produced it — drives Chat's cross-syntax precedence in {@link resolveOverlaps}. */
+    Source: 'json' | 'wiki-app' | 'wiki-record';
     Token: TokenDraft | null;
 }
 
@@ -281,9 +250,21 @@ function buildJsonMentionToken(obj: Record<string, unknown>, raw: string, start:
     };
 }
 
+/** Chat's `isFormResponseContent`: a non-empty `action` and a `fields` array. */
+function isValidFormBlocker(obj: Record<string, unknown>): boolean {
+    return nonEmptyString(obj['action']) !== undefined && Array.isArray(obj['fields']);
+}
+
+/** Chat's `isAttachmentContent`: non-empty `id`, `type` and `mimeType`. */
+function isValidAttachmentBlocker(obj: Record<string, unknown>): boolean {
+    return [obj['id'], obj['type'], obj['mimeType']].every(v => typeof v === 'string' && v.length > 0);
+}
+
 /**
- * Classifies one `@{...}` body. Returns a link token, `'blocker'` for a valid non-link
- * structured token (form / attachment — occupies its range but is not a chip), or `null`.
+ * Classifies one `@{...}` body. Returns a link token, `'blocker'` for a structurally valid
+ * non-link token (form / attachment — occupies its range but is not a chip), or `null` for
+ * anything Chat's `ConversationUtility.parseToken` rejects (unknown `_mode`, malformed form /
+ * attachment) — those leave their contents scannable, exactly as in Chat.
  */
 function classifyJsonToken(body: string, raw: string, start: number, end: number): TokenDraft | 'blocker' | null {
     const parsed = parseJsonBody(body);
@@ -296,7 +277,11 @@ function classifyJsonToken(body: string, raw: string, start: number, end: number
         return null;
     }
     if (mode !== undefined && mode !== 'mention') {
-        return parsed.Relaxed ? null : 'blocker';
+        if (parsed.Relaxed) {
+            return null;
+        }
+        const valid = (mode === 'form' && isValidFormBlocker(obj)) || (mode === 'attachment' && isValidAttachmentBlocker(obj));
+        return valid ? 'blocker' : null;
     }
     if (obj['type'] === 'app') {
         return buildJsonAppToken(obj, raw, start, end);
@@ -310,11 +295,11 @@ function classifyJsonToken(body: string, raw: string, start: number, end: number
 }
 
 /** Collects `@{...}` candidates using the same balanced-brace scanner Chat uses. */
-function collectJsonCandidates(text: string, out: Candidate[]): void {
+function collectJsonCandidates(text: string, includeCode: boolean, out: Candidate[]): void {
     if (!text.includes('@{')) {
         return;
     }
-    const scanIndex = BuildBraceScanIndex(text);
+    const scanIndex = BuildBraceScanIndex(text, !includeCode);
     let index = 0;
     while (index < text.length) {
         const at = text.indexOf('@{', index);
@@ -329,7 +314,7 @@ function collectJsonCandidates(text: string, out: Candidate[]): void {
         const raw = text.slice(at, close + 1);
         const result = classifyJsonToken(raw.slice(1), raw, at, close + 1);
         if (result) {
-            out.push({ Start: at, End: close + 1, Token: result === 'blocker' ? null : result });
+            out.push({ Start: at, End: close + 1, Source: 'json', Token: result === 'blocker' ? null : result });
         }
         index = close + 1;
     }
@@ -345,6 +330,7 @@ function collectWikiCandidates(text: string, codeRanges: readonly TextRange[], o
         out.push({
             Start: m.StartIndex,
             End: m.EndIndex,
+            Source: 'wiki-app',
             Token: {
                 ...base(m.RawToken, m.StartIndex, m.EndIndex, 'app', 'wiki', 'app'),
                 AppNameOrID: p.AppNameOrID,
@@ -363,6 +349,7 @@ function collectWikiCandidates(text: string, codeRanges: readonly TextRange[], o
         out.push({
             Start: m.StartIndex,
             End: m.EndIndex,
+            Source: 'wiki-record',
             Token: {
                 ...base(m.RawToken, m.StartIndex, m.EndIndex, 'record', 'wiki', 'record'),
                 EntityName: m.EntityName,
@@ -376,8 +363,39 @@ function collectWikiCandidates(text: string, codeRanges: readonly TextRange[], o
     }
 }
 
-/** Outer / earlier span wins; nested or overlapping spans are dropped (Chat parity). */
-function resolveOverlaps(candidates: Candidate[]): Candidate[] {
+/**
+ * Drops each `items` entry that `conflicts` with a `blockers` span. Both lists come from a single
+ * left-to-right scanner, so they are sorted and internally non-overlapping — an advancing cursor
+ * keeps this O(N + M), exactly like Chat's `ParseMessageCitations`.
+ */
+function dropConflicting(items: readonly Candidate[], blockers: readonly Candidate[], conflicts: (blocker: Candidate, item: Candidate) => boolean): Candidate[] {
+    const kept: Candidate[] = [];
+    let cursor = 0;
+    for (const item of items) {
+        while (cursor < blockers.length && blockers[cursor].End <= item.Start) {
+            cursor++;
+        }
+        const blocker = blockers[cursor];
+        if (!(blocker && conflicts(blocker, item))) {
+            kept.push(item);
+        }
+    }
+    return kept;
+}
+
+/**
+ * Resolves overlapping candidates with Chat's exact precedence (`ParseMessageCitations`):
+ * 1. an `@{...}` span fully inside a `[[app:...]]` token is dropped (it is part of the label);
+ * 2. a `[[Entity|ID]]` record token overlapping any remaining `@{...}` span (chip or form /
+ *    attachment blocker) is dropped — structured tokens beat wiki record citations;
+ * 3. among what remains, the outer / earlier span wins.
+ */
+function resolveOverlaps(input: Candidate[]): Candidate[] {
+    const bySource = (source: Candidate['Source']): Candidate[] => input.filter(c => c.Source === source);
+    const wikiApps = bySource('wiki-app');
+    const json = dropConflicting(bySource('json'), wikiApps, (app, j) => j.Start >= app.Start && j.End <= app.End);
+    const records = dropConflicting(bySource('wiki-record'), json, (j, r) => j.Start < r.End && r.Start < j.End);
+    const candidates = [...wikiApps, ...json, ...records];
     candidates.sort((a, b) => a.Start - b.Start || b.End - a.End);
     const kept: Candidate[] = [];
     let lastEnd = -1;
@@ -427,7 +445,7 @@ export function ParseInAppLinkTokens(text: string | null | undefined, options?: 
     }
     const codeRanges = options?.IncludeCodeRanges ? [] : FindMarkdownCodeRanges(source);
     const candidates: Candidate[] = [];
-    collectJsonCandidates(source, candidates);
+    collectJsonCandidates(source, Boolean(options?.IncludeCodeRanges), candidates);
     collectWikiCandidates(source, codeRanges, candidates);
 
     const kinds = options?.Kinds ? new Set<InAppLinkTokenKind>(options.Kinds) : null;

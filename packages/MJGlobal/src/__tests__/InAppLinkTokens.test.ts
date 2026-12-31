@@ -108,7 +108,32 @@ describe('ParseInAppLinkTokens — token recognition (Chat syntax parity)', () =
         const r = ParseInAppLinkTokens(text);
         expect(r.Tokens).toHaveLength(1);
         expect(r.Tokens[0].SourceStart).toBe(text.lastIndexOf(REC));
-        expect(ParseInAppLinkTokens(text, { IncludeCodeRanges: true }).Tokens.length).toBeGreaterThan(1);
+        const all = ParseInAppLinkTokens(text, { IncludeCodeRanges: true });
+        expect(all.Tokens).toHaveLength(3); // inline-code JSON, fenced wiki, live JSON
+        expect(all.Tokens[0].SourceStart).toBe(1);
+        expectConsistentOffsets(all);
+    });
+
+    it('only structurally valid form / attachment tokens block nested tokens (Chat parseToken parity)', () => {
+        for (const outer of [
+            '@{"_mode":"custom","note":"[[Accounts|1|Acme]]"}',
+            '@{"_mode":"form","note":"[[Accounts|1|Acme]]"}',
+            '@{"_mode":"attachment","id":"x","note":"[[Accounts|1|Acme]]"}',
+        ]) {
+            const r = ParseInAppLinkTokens(outer);
+            expect(r.Tokens).toHaveLength(1);
+            expect(r.Tokens[0].EntityName).toBe('Accounts');
+        }
+        const attachment = '@{"_mode":"attachment","id":"x","type":"image","mimeType":"image/png","note":"[[Accounts|1|Acme]]"}';
+        expect(ParseInAppLinkTokens(attachment).Tokens).toHaveLength(0);
+    });
+
+    it('lets an @{...} record win over an overlapping [[Entity|ID]] citation (Chat precedence)', () => {
+        const inner = '@{"type":"record","entityName":"Contacts","ID":"2","name":"Bob"}';
+        const r = ParseInAppLinkTokens(`[[Accounts|1|See ${inner}]]`);
+        expect(r.Tokens).toHaveLength(1);
+        expect(r.Tokens[0].EntityName).toBe('Contacts');
+        expectConsistentOffsets(r);
     });
 
     it('treats form/attachment tokens as occupied (no phantom chips nested inside) but never as chips', () => {
@@ -312,6 +337,20 @@ describe('Atomic edit helpers', () => {
 });
 
 describe('XSS / malformed-token safety', () => {
+    it('rejects file: and whitespace-obfuscated schemes on app tokens and serializers', () => {
+        for (const text of [
+            '@{"type":"app","app":"file:///etc/passwd"}',
+            '[[app:file:///etc/passwd|Open]]',
+            '@{"type":"app","app":"java script:alert(1)"}',
+            '@{"type":"app","app":"Inbox","nav":"vbscript :x"}',
+        ]) {
+            expect(ParseInAppLinkTokens(text).Tokens).toHaveLength(0);
+        }
+        expect(SerializeAppLinkToken({ AppNameOrID: 'file:///etc/passwd', Label: 'x' })).toBeNull();
+        expect(SerializeAppLinkToken({ AppNameOrID: 'java script:alert(1)', Label: 'x' })).toBeNull();
+        expect(HasUnsafeLinkScheme('java script:alert(1)')).toBe(true);
+    });
+
     it('rejects script-capable schemes, including obfuscated ones', () => {
         expect(HasUnsafeLinkScheme('javascript:alert(1)')).toBe(true);
         expect(HasUnsafeLinkScheme(' JaVaScRiPt:alert(1)')).toBe(true);

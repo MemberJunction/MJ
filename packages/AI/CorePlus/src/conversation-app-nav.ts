@@ -3,9 +3,8 @@
  *
  * The implementation moved to `@memberjunction/global` (`inAppLinks/AppNavTokens`) so every
  * surface — Chat, form fields, Tasks, Comments, MobileApp, server — shares ONE in-app link token
- * parser. Import from `@memberjunction/global` directly in new code (types such as
- * `AppNavChipPayload`, `RawWikiAppNavMatch`, `BraceScanIndex` and the `MAX_APP_NAV_*` limits live
- * there too).
+ * parser. Import from `@memberjunction/global` directly in new code; the types and `MAX_APP_NAV_*`
+ * limits below are deprecated aliases of the global ones.
  *
  * @module @memberjunction/ai-core-plus
  */
@@ -21,11 +20,36 @@ import {
     ReplaceWikiAppNavTokensWithPlainText as globalReplaceWikiAppNavTokensWithPlainText,
     SanitizeAppNavParams as globalSanitizeAppNavParams,
     ScanWikiAppNavTokens as globalScanWikiAppNavTokens,
-    type AppNavChipPayload,
-    type BraceScanIndex,
-    type RawWikiAppNavMatch,
+    MAX_APP_NAV_IDENTIFIER_LENGTH as globalMaxAppNavIdentifierLength,
+    MAX_APP_NAV_LABEL_LENGTH as globalMaxAppNavLabelLength,
+    MAX_APP_NAV_PARAM_KEY_LENGTH as globalMaxAppNavParamKeyLength,
+    MAX_APP_NAV_PARAM_VALUE_LENGTH as globalMaxAppNavParamValueLength,
+    MAX_APP_NAV_PARAMS as globalMaxAppNavParams,
+    type AppNavChipPayload as GlobalAppNavChipPayload,
+    type BraceScanIndex as GlobalBraceScanIndex,
+    type RawWikiAppNavMatch as GlobalRawWikiAppNavMatch,
     type TextRange,
 } from '@memberjunction/global';
+
+// Deprecated aliases kept so existing `@memberjunction/ai-core-plus` imports keep compiling
+// within this major version (publish-then-no-breaking-changes). Same values / shapes as global.
+
+/** @deprecated Use `AppNavChipPayload` from `@memberjunction/global`. */
+export type AppNavChipPayload = GlobalAppNavChipPayload;
+/** @deprecated Use `RawWikiAppNavMatch` from `@memberjunction/global`. */
+export type RawWikiAppNavMatch = GlobalRawWikiAppNavMatch;
+/** @deprecated Use `BraceScanIndex` from `@memberjunction/global`. */
+export type BraceScanIndex = GlobalBraceScanIndex;
+/** @deprecated Use `MAX_APP_NAV_PARAMS` from `@memberjunction/global`. */
+export const MAX_APP_NAV_PARAMS = globalMaxAppNavParams;
+/** @deprecated Use `MAX_APP_NAV_PARAM_KEY_LENGTH` from `@memberjunction/global`. */
+export const MAX_APP_NAV_PARAM_KEY_LENGTH = globalMaxAppNavParamKeyLength;
+/** @deprecated Use `MAX_APP_NAV_PARAM_VALUE_LENGTH` from `@memberjunction/global`. */
+export const MAX_APP_NAV_PARAM_VALUE_LENGTH = globalMaxAppNavParamValueLength;
+/** @deprecated Use `MAX_APP_NAV_IDENTIFIER_LENGTH` from `@memberjunction/global`. */
+export const MAX_APP_NAV_IDENTIFIER_LENGTH = globalMaxAppNavIdentifierLength;
+/** @deprecated Use `MAX_APP_NAV_LABEL_LENGTH` from `@memberjunction/global`. */
+export const MAX_APP_NAV_LABEL_LENGTH = globalMaxAppNavLabelLength;
 
 /** @deprecated Use `SanitizeAppNavParams` from `@memberjunction/global`. */
 export function SanitizeAppNavParams(raw: unknown): Record<string, string> | undefined {

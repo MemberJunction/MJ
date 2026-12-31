@@ -65,6 +65,20 @@ describe('MjInlineLinkChipComponent (DOM)', () => {
         expect(events.map(e => e.OpenInNewTab)).toEqual([true, false]);
     });
 
+    it('Interactive=false renders the chip inert (no role / tabindex, never emits)', () => {
+        const { fixture, chip } = render(tokenOf(SerializeRecordLinkToken('Accounts', 'Acme', { AccountID: 'a1' })));
+        fixture.componentRef.setInput('Interactive', false);
+        fixture.detectChanges();
+        const events: RecordChipClickedEventArgs[] = [];
+        fixture.componentInstance.RecordChipClicked.subscribe(e => events.push(e));
+        chip.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        chip.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        expect(events).toEqual([]);
+        expect(chip.getAttribute('role')).toBeNull();
+        expect(chip.getAttribute('tabindex')).toBeNull();
+        expect(chip.classList.contains('mj-ilink-chip--navigable')).toBe(false);
+    });
+
     it('emits AppChipClicked for app chips with nav item and params', () => {
         const app = SerializeAppLinkToken({ AppNameOrID: 'Inbox', NavItemName: 'Calendar', QueryParams: { view: 'week' }, Label: 'Open Calendar' })!;
         const { fixture, chip } = render(tokenOf(app));

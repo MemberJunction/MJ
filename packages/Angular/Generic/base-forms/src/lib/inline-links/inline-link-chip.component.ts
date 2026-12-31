@@ -33,10 +33,10 @@ let chipInstanceCounter = 0;
             <span
                 class="mj-ilink-chip"
                 [class]="'mj-ilink-chip ' + View.KindClass"
-                [class.mj-ilink-chip--navigable]="View.Navigable"
+                [class.mj-ilink-chip--navigable]="IsActivatable"
                 [class.mj-ilink-chip--unavailable]="Token.Kind === 'record' && !View.Navigable"
-                [attr.role]="View.Navigable ? 'link' : null"
-                [attr.tabindex]="View.Navigable ? 0 : null"
+                [attr.role]="IsActivatable ? 'link' : null"
+                [attr.tabindex]="IsActivatable ? 0 : null"
                 [attr.title]="View.Title"
                 [attr.aria-label]="View.Title"
                 [attr.data-ilink-kind]="Token.Kind"
@@ -80,6 +80,12 @@ export class MjInlineLinkChipComponent extends BaseAngularComponent implements O
     /** Enables the record hover-preview card (default on). */
     @Input() EnablePreview = true;
 
+    /**
+     * When false the chip is inert — rendered, but not focusable / clickable and without a hover
+     * preview (e.g. forms in dialogs / slide-ins, whose `EnableRecordLinks` is off).
+     */
+    @Input() Interactive = true;
+
     /** The user activated a record chip. */
     @Output() RecordChipClicked = new EventEmitter<RecordChipClickedEventArgs>();
     /** The user activated an app-navigation chip. */
@@ -95,6 +101,11 @@ export class MjInlineLinkChipComponent extends BaseAngularComponent implements O
             this._view = ResolveInAppLinkChipView(this._token, this.ProviderToUse);
         }
         return this._view ?? { KindClass: '', IconClass: '', Label: '', Title: '', Navigable: false };
+    }
+
+    /** True when activation is allowed (interactive host + a navigable target). */
+    public get IsActivatable(): boolean {
+        return this.Interactive && this.View.Navigable;
     }
 
     public OnActivate(event: MouseEvent): void {
@@ -127,7 +138,7 @@ export class MjInlineLinkChipComponent extends BaseAngularComponent implements O
 
     public OnHoverStart(event: Event): void {
         const token = this._token;
-        if (!this.EnablePreview || !this.previewService || !token || token.Kind !== 'record' || !token.EntityName) {
+        if (!this.Interactive || !this.EnablePreview || !this.previewService || !token || token.Kind !== 'record' || !token.EntityName) {
             return;
         }
         const key = ResolveRecordChipCompositeKey(token, this.ProviderToUse);
@@ -154,7 +165,7 @@ export class MjInlineLinkChipComponent extends BaseAngularComponent implements O
     }
 
     private activate(openInNewTab: boolean): void {
-        if (!this._token) {
+        if (!this._token || !this.Interactive) {
             return;
         }
         const args = BuildChipActivation(this._token, this.ProviderToUse, openInNewTab);

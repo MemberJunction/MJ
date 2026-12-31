@@ -161,6 +161,34 @@
   align-self: flex-start;
 }
 
+/* "+ Link Record / App" affordance under plain multi-line textareas — opens the shared in-app
+   link picker. Compact, left-aligned, token-themed (mirrors .mj-ilink-editor__link-btn). */
+.mj-forms-field-inline-link-btn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px dashed var(--mj-border-strong);
+  border-radius: var(--mj-radius-sm, 6px);
+  background: transparent;
+  color: var(--mj-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mj-forms-field-inline-link-btn:hover {
+  border-color: var(--mj-brand-primary);
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-brand-primary);
+}
+
+.mj-forms-field-inline-link-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 1px;
+}
+
 /* Read-only fields in edit mode */
 .mj-forms-field--readonly {
   opacity: 0.7;

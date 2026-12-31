@@ -13,6 +13,7 @@
  * @module @memberjunction/global
  */
 
+import { HasControlCharacters, HasUnsafeLinkScheme } from './LinkSafety';
 import { FindMarkdownCodeRanges, IsIndexInCodeRange, type TextRange } from './MarkdownCodeAndWikiTokens';
 
 /** Maximum number of query parameters permitted on a single App Navigation chip to prevent URL/state bloat. */
@@ -35,8 +36,6 @@ const FORBIDDEN_PARAM_KEYS: ReadonlySet<string> = new Set([
     'constructor',
     'prototype',
 ]);
-
-const UNSAFE_SCHEME_PATTERN = /^(?:javascript|data|vbscript)\s*:/i;
 
 /**
  * Validated, sanitized payload extracted from an inline App Navigation chip.
@@ -66,17 +65,6 @@ export interface RawWikiAppNavMatch {
     Payload: AppNavChipPayload;
 }
 
-/** Returns true when `value` contains ASCII control characters (0x00–0x1F or 0x7F). */
-function hasControlChars(value: string): boolean {
-    for (let i = 0; i < value.length; i++) {
-        const code = value.charCodeAt(i);
-        if (code <= 0x1f || code === 0x7f) {
-            return true;
-        }
-    }
-    return false;
-}
-
 /** Validates and normalizes an app or nav-item identifier string. */
 function sanitizeIdentifier(raw: unknown): string | undefined {
     if (typeof raw !== 'string') {
@@ -86,7 +74,7 @@ function sanitizeIdentifier(raw: unknown): string | undefined {
     if (!trimmed || trimmed.length > MAX_APP_NAV_IDENTIFIER_LENGTH) {
         return undefined;
     }
-    if (hasControlChars(trimmed) || UNSAFE_SCHEME_PATTERN.test(trimmed)) {
+    if (HasControlCharacters(trimmed) || HasUnsafeLinkScheme(trimmed)) {
         return undefined;
     }
     return trimmed;
@@ -98,7 +86,7 @@ function sanitizeLabel(raw: unknown): string | undefined {
         return undefined;
     }
     const trimmed = raw.trim();
-    if (!trimmed || hasControlChars(trimmed)) {
+    if (!trimmed || HasControlCharacters(trimmed)) {
         return undefined;
     }
     return trimmed.length > MAX_APP_NAV_LABEL_LENGTH
@@ -143,7 +131,7 @@ export function SanitizeAppNavParams(raw: unknown): Record<string, string> | und
         if (FORBIDDEN_PARAM_KEYS.has(key) || FORBIDDEN_PARAM_KEYS.has(key.toLowerCase())) {
             continue;
         }
-        if (hasControlChars(key)) {
+        if (HasControlCharacters(key)) {
             continue;
         }
 
@@ -152,7 +140,7 @@ export function SanitizeAppNavParams(raw: unknown): Record<string, string> | und
             continue;
         }
         const val = String(rawVal).trim();
-        if (hasControlChars(val) || val.length > MAX_APP_NAV_PARAM_VALUE_LENGTH) {
+        if (HasControlCharacters(val) || val.length > MAX_APP_NAV_PARAM_VALUE_LENGTH) {
             continue;
         }
 
@@ -436,11 +424,16 @@ export interface BraceScanIndex {
     readonly MatchingCloseBraces: Int32Array;
 }
 
-export function BuildBraceScanIndex(text: string): BraceScanIndex {
+/**
+ * Builds the balanced-brace index for `text`. By default `@{` openers inside markdown code
+ * blocks / inline code spans are skipped (Chat parity); pass `skipCodeRanges = false` to index
+ * code content too (used by `ParseInAppLinkTokens` with `IncludeCodeRanges`).
+ */
+export function BuildBraceScanIndex(text: string, skipCodeRanges = true): BraceScanIndex {
     const len = text.length;
     const matching = new Int32Array(len);
     matching.fill(-1);
-    const codeRanges = text.includes('`') || text.includes('~') ? FindMarkdownCodeRanges(text) : [];
+    const codeRanges = skipCodeRanges && (text.includes('`') || text.includes('~')) ? FindMarkdownCodeRanges(text) : [];
     const stack: number[] = [];
     let codeCursor = 0;
     let inString = false;

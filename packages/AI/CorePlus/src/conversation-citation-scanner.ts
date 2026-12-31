@@ -14,9 +14,17 @@ import {
     ParseWikiCitationKeys as globalParseWikiCitationKeys,
     ReplaceWikiCitationsWithPlainText as globalReplaceWikiCitationsWithPlainText,
     ScanWikiCitationTokens as globalScanWikiCitationTokens,
-    type RawWikiCitationMatch,
-    type TextRange,
+    type RawWikiCitationMatch as GlobalRawWikiCitationMatch,
+    type TextRange as GlobalTextRange,
 } from '@memberjunction/global';
+
+// Deprecated aliases kept so existing `@memberjunction/ai-core-plus` imports keep compiling
+// within this major version. Same shapes as the global types.
+
+/** @deprecated Use `TextRange` from `@memberjunction/global`. */
+export type TextRange = GlobalTextRange;
+/** @deprecated Use `RawWikiCitationMatch` from `@memberjunction/global`. */
+export type RawWikiCitationMatch = GlobalRawWikiCitationMatch;
 
 /** @deprecated Use `FindMarkdownCodeRanges` from `@memberjunction/global`. */
 export function FindMarkdownCodeRanges(text: string): TextRange[] {

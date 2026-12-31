@@ -180,6 +180,7 @@
                   <mj-inline-link-text
                     [Text]="FormatValue()"
                     [Provider]="Provider"
+                    [LinksEnabled]="RecordLinksEnabled"
                     (RecordChipClicked)="OnRecordChipClicked($event)"
                     (AppChipClicked)="OnAppChipClicked($event)"
                     (Navigate)="Navigate.emit($event)"></mj-inline-link-text>
@@ -585,6 +586,7 @@
                   [Provider]="Provider"
                   [AriaLabel]="DisplayName"
                   [TestId]="'form-field-' + FieldName"
+                  [LinksEnabled]="RecordLinksEnabled"
                   (ValueChange)="OnInlineLinkValueChange($event)"
                   (RecordChipClicked)="OnRecordChipClicked($event)"
                   (AppChipClicked)="OnAppChipClicked($event)"
