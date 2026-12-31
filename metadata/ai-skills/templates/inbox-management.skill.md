@@ -28,3 +28,4 @@ Unified Inbox replaces separate direct-OAuth email/chat tools with a single gove
 - `Simulate Inbox Triage Plan` — 100% read-only dry-run replay of `ProposedRulesJSON` and/or `ProposedSteeringText` across recent threads (`SampleSize`, `IncludeAITriage`) with zero DB writes.
 - `Apply Inbox Triage Plan` — Save a rollback snapshot and apply personal `ProposedRulesJSON` and/or `ProposedSteeringText` (`ReplaceUserRules`, `Summary`), returning `PlanRevisionID`.
 - `Rollback Inbox Triage Plan` — Restore the user's prior personal rules and AI triage steering from a saved `RevisionID` (or the latest snapshot).
+- `Get Inbox Briefing Summary` — Deterministic (`$0` LLM) morning/periodic briefing contributor summarizing unread, high-priority, and overnight background-synced Unified Inbox threads (`HorizonDays`, `MaxItems` -> `BriefingSummaryJSON`), respecting RLS, FLS, and per-user agent connected-account bindings.

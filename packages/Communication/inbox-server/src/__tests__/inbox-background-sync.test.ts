@@ -1,0 +1,531 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  DatabaseProviderBase,
+  type IMetadataProvider,
+  type UserInfo,
+} from '@memberjunction/core';
+import type {
+  MJInboxAccountEntity,
+  MJInboxChannelTypeEntity,
+  MJScheduledJobEntity,
+  MJScheduledJobRunEntity,
+} from '@memberjunction/core-entities';
+import { NotificationEngine } from '@memberjunction/notifications';
+import {
+  InboxBackgroundSyncScheduledJobDriver,
+  type DueInboxAccountCandidate,
+} from '@memberjunction/scheduling-engine';
+import {
+  AcquireAccountSyncLease,
+  CreateAccountSyncLeaseOwner,
+  ForceExpireInMemoryAccountSyncLeaseForTest,
+  ReleaseAccountSyncLease,
+  RenewAccountSyncLease,
+  RunWithAccountSyncLease,
+} from '../engine/inbox-account-sync-lease.js';
+import {
+  ClassifyInboxSyncFailure,
+  ComputeEffectiveAccountSyncIntervalMinutes,
+  ComputeNextBackgroundSyncAt,
+  SanitizeInboxSyncErrorMessage,
+} from '../engine/inbox-background-sync-policy.js';
+import {
+  ExtractRetryAfterSecondsFromError,
+  InboxChannelError,
+  ParseRetryAfterSeconds,
+} from '../registries/base-channel-provider.js';
+import { InboxService } from '../engine/inbox-service.js';
+import { GetInboxBriefingSummaryAction } from '../actions/inbox-actions.js';
+
+const USER_A_ID = '11111111-1111-4111-8111-111111111111';
+const USER_B_ID = '22222222-2222-4222-8222-222222222222';
+const SYSTEM_USER_ID = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+const ACCT_A_ID = 'AAAA1111-1111-4111-8111-111111111111';
+const ACCT_B_ID = 'BBBB2222-2222-4222-8222-222222222222';
+
+function makeUser(id: string, name: string): UserInfo {
+  return { ID: id, Name: name, Email: `${name.toLowerCase()}@example.com`, IsActive: true } as UserInfo;
+}
+
+describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Policy', () => {
+  const prevHmacSecret = process.env.INBOX_HMAC_SECRET;
+  beforeAll(() => {
+    process.env.INBOX_HMAC_SECRET = 'test-inbox-hmac-secret-background-sync';
+  });
+  afterAll(() => {
+    if (prevHmacSecret === undefined) {
+      delete process.env.INBOX_HMAC_SECRET;
+    } else {
+      process.env.INBOX_HMAC_SECRET = prevHmacSecret;
+    }
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('parses RFC 9110 Retry-After delta-seconds and HTTP-date headers cleanly', () => {
+    const nowMs = Date.parse('2026-12-30T12:00:00.000Z');
+    expect(ParseRetryAfterSeconds('120', nowMs)).toBe(120);
+    expect(ParseRetryAfterSeconds('Wed, 30 Dec 2026 12:03:00 GMT', nowMs)).toBe(180);
+    expect(ParseRetryAfterSeconds('Wed, 30 Dec 2026 11:59:00 GMT', nowMs)).toBeUndefined();
+    expect(ParseRetryAfterSeconds('0', nowMs)).toBeUndefined();
+    expect(ParseRetryAfterSeconds('999999', nowMs)).toBe(86400);
+    expect(ParseRetryAfterSeconds('not-a-date', nowMs)).toBeUndefined();
+
+    const err = new InboxChannelError('Graph throttled (429)', 'Throttled', 'Unknown', 75);
+    expect(ExtractRetryAfterSecondsFromError(err)).toBe(75);
+    expect(ExtractRetryAfterSecondsFromError(new Error('HTTP 429 Retry-After: 45'))).toBe(45);
+  });
+
+  it('computes jittered success intervals, pauses on reauth, and honors Retry-After floor over exponential backoff', () => {
+    const now = new Date('2026-12-30T12:00:00.000Z');
+    const orgPolicy = { DefaultIntervalMinutes: 5, MinIntervalMinutes: 2, AllowUserOverride: true };
+
+    // Org override clamping
+    expect(ComputeEffectiveAccountSyncIntervalMinutes(1, orgPolicy)).toBe(2);
+    expect(ComputeEffectiveAccountSyncIntervalMinutes(10, orgPolicy)).toBe(10);
+    expect(
+      ComputeEffectiveAccountSyncIntervalMinutes(10, { ...orgPolicy, AllowUserOverride: false }),
+    ).toBe(5);
+
+    // Success with deterministic 0% jitter (rng=0.5 -> factor 1.0)
+    const nextOk = ComputeNextBackgroundSyncAt({
+      Outcome: 'success',
+      Now: now,
+      OrgPolicy: orgPolicy,
+      AccountOverrideMinutes: null,
+      Tuning: { JitterMaxPercent: 15, Random: () => 0.5 },
+    });
+    expect(nextOk?.toISOString()).toBe('2026-12-30T12:05:00.000Z');
+
+    // Reauth pauses retries (NULL NextBackgroundSyncAt)
+    const nextReauth = ComputeNextBackgroundSyncAt({
+      Outcome: 'reauth_required',
+      Now: now,
+      OrgPolicy: orgPolicy,
+      ConsecutiveSyncErrors: 1,
+    });
+    expect(nextReauth).toBeNull();
+
+    // Exponential backoff: err 1 -> 60s, err 2 -> 120s, err 3 -> 240s (rng=0 -> 0% positive jitter)
+    const err1 = ComputeNextBackgroundSyncAt({
+      Outcome: 'transient_error',
+      Now: now,
+      OrgPolicy: orgPolicy,
+      ConsecutiveSyncErrors: 1,
+      Tuning: { BaseBackoffSeconds: 60, MaxBackoffMinutes: 60, JitterMaxPercent: 15, Random: () => 0 },
+    });
+    const err3 = ComputeNextBackgroundSyncAt({
+      Outcome: 'transient_error',
+      Now: now,
+      OrgPolicy: orgPolicy,
+      ConsecutiveSyncErrors: 3,
+      Tuning: { BaseBackoffSeconds: 60, MaxBackoffMinutes: 60, JitterMaxPercent: 15, Random: () => 0 },
+    });
+    expect(err1?.toISOString()).toBe('2026-12-30T12:01:00.000Z');
+    expect(err3?.toISOString()).toBe('2026-12-30T12:04:00.000Z');
+
+    // Retry-After (300s) overrides smaller exponential backoff (60s)
+    const throttled = ComputeNextBackgroundSyncAt({
+      Outcome: 'throttled',
+      Now: now,
+      OrgPolicy: orgPolicy,
+      ConsecutiveSyncErrors: 1,
+      RetryAfterSeconds: 300,
+      Tuning: { BaseBackoffSeconds: 60, MaxBackoffMinutes: 60, JitterMaxPercent: 15, Random: () => 0 },
+    });
+    expect(throttled?.toISOString()).toBe('2026-12-30T12:05:00.000Z');
+  });
+
+  it('classifies 401/expired tokens as Reauth Required, 429 as Throttled, and redacts bearer/refresh tokens', () => {
+    const reauth = ClassifyInboxSyncFailure(
+      new Error('HTTP 401 Unauthorized Bearer secret.jwt.token refresh_token=abc123'),
+    );
+    expect(reauth.IsReauthRequired).toBe(true);
+    expect(reauth.HealthStatus).toBe('Reauth Required');
+    expect(reauth.SanitizedMessage).not.toContain('secret.jwt.token');
+    expect(reauth.SanitizedMessage).not.toContain('abc123');
+    expect(SanitizeInboxSyncErrorMessage('Bearer my-secret-token')).toBe('Bearer [REDACTED]');
+
+    const throttled = ClassifyInboxSyncFailure(
+      new InboxChannelError('Rate limit exceeded (HTTP 429)', 'Throttled', 'Unknown', 90),
+    );
+    expect(throttled.IsThrottled).toBe(true);
+    expect(throttled.RetryAfterSeconds).toBe(90);
+  });
+
+  it('emits dialect-accurate SQL Server and PostgreSQL guarded lease procedure calls', async () => {
+    const userA = makeUser(USER_A_ID, 'Alice');
+
+    const makeFakeDbProvider = (platform: 'sqlserver' | 'postgresql') => {
+      const calls: Array<{ sql: string; params: unknown[] }> = [];
+      const proto = Object.create(DatabaseProviderBase.prototype) as DatabaseProviderBase & {
+        ExecuteSQL: ReturnType<typeof vi.fn>;
+        PlatformKey: string;
+        MJCoreSchemaName: string;
+        Dialect: { ProcedureCallSyntax: (s: string, p: string, args: string[]) => string };
+      };
+      Object.defineProperty(proto, 'PlatformKey', { value: platform, configurable: true });
+      Object.defineProperty(proto, 'MJCoreSchemaName', { value: '__mj', configurable: true });
+      Object.defineProperty(proto, 'Dialect', {
+        configurable: true,
+        value: {
+        ProcedureCallSyntax: (s: string, p: string, args: string[]) =>
+          platform === 'postgresql'
+            ? `SELECT * FROM ${s}."${p}"(${args.join(', ')})`
+            : `EXEC [${s}].[${p}] ${args.join(', ')}`,
+        },
+      });
+      proto.ExecuteSQL = vi.fn(async (sql: string, params: unknown[]) => {
+        calls.push({ sql, params });
+        if (sql.includes('spInboxAcquireAccountSyncLease')) {
+          return [{ Acquired: 1, SyncLeaseOwner: params[1], SyncLeaseExpiresAt: new Date().toISOString() }];
+        }
+        if (sql.includes('spInboxRenewAccountSyncLease')) {
+          return [{ Renewed: 1, SyncLeaseExpiresAt: new Date().toISOString() }];
+        }
+        return [{ Released: 1 }];
+      });
+      return { provider: proto, calls };
+    };
+
+    const ss = makeFakeDbProvider('sqlserver');
+    const acqSs = await AcquireAccountSyncLease(ss.provider, userA, ACCT_A_ID, 'worker-1', 420);
+    expect(acqSs.Acquired).toBe(true);
+    expect(await RenewAccountSyncLease(ss.provider, userA, ACCT_A_ID, 'worker-1', 420)).toBe(true);
+    expect(await ReleaseAccountSyncLease(ss.provider, userA, ACCT_A_ID, 'worker-1')).toBe(true);
+    expect(ss.calls.map((c) => c.sql)).toEqual([
+      'EXEC [__mj].[spInboxAcquireAccountSyncLease] @AccountID=@p0, @LeaseOwner=@p1, @LeaseDurationSeconds=@p2',
+      'EXEC [__mj].[spInboxRenewAccountSyncLease] @AccountID=@p0, @LeaseOwner=@p1, @LeaseDurationSeconds=@p2',
+      'EXEC [__mj].[spInboxReleaseAccountSyncLease] @AccountID=@p0, @LeaseOwner=@p1',
+    ]);
+
+    const pg = makeFakeDbProvider('postgresql');
+    const acqPg = await AcquireAccountSyncLease(pg.provider, userA, ACCT_A_ID, 'worker-1', 420);
+    expect(acqPg.Acquired).toBe(true);
+    expect(await RenewAccountSyncLease(pg.provider, userA, ACCT_A_ID, 'worker-1', 420)).toBe(true);
+    expect(await ReleaseAccountSyncLease(pg.provider, userA, ACCT_A_ID, 'worker-1')).toBe(true);
+    expect(pg.calls.map((c) => c.sql)).toEqual([
+      'SELECT * FROM __mj."spInboxAcquireAccountSyncLease"($1, $2, $3)',
+      'SELECT * FROM __mj."spInboxRenewAccountSyncLease"($1, $2, $3)',
+      'SELECT * FROM __mj."spInboxReleaseAccountSyncLease"($1, $2)',
+    ]);
+  });
+
+  it('prevents concurrent double-sync and recovers cleanly after simulated crash / expired lease takeover', async () => {
+    const fakeProvider = { ProviderType: 'InMemory' } as unknown as IMetadataProvider;
+    const userA = makeUser(USER_A_ID, 'Alice');
+    let releaseFirstWorker!: () => void;
+    const firstWorkerGate = new Promise<void>((resolve) => {
+      releaseFirstWorker = resolve;
+    });
+    let driverRuns = 0;
+
+    // 1. Two concurrent workers race on the same account — ONLY worker 1 executes
+    const p1 = RunWithAccountSyncLease(
+      { Provider: fakeProvider, ContextUser: userA, AccountID: ACCT_A_ID, LeaseOwner: CreateAccountSyncLeaseOwner('w1'), LeaseDurationSeconds: 120 },
+      async () => {
+        driverRuns++;
+        await firstWorkerGate;
+        return 'worker-1-done';
+      },
+    );
+    const p2 = RunWithAccountSyncLease(
+      { Provider: fakeProvider, ContextUser: userA, AccountID: ACCT_A_ID, LeaseOwner: CreateAccountSyncLeaseOwner('w2'), LeaseDurationSeconds: 120 },
+      async () => {
+        driverRuns++;
+        return 'worker-2-should-not-run';
+      },
+    );
+
+    const res2 = await p2;
+    expect(res2.Acquired).toBe(false);
+    releaseFirstWorker();
+    const res1 = await p1;
+    expect(res1.Acquired).toBe(true);
+    expect(driverRuns).toBe(1);
+
+    // 2. Simulated mid-sync server crash: worker-crashed acquires lease and never releases
+    const crashedToken = CreateAccountSyncLeaseOwner('crashed');
+    const acquiredByCrashed = await AcquireAccountSyncLease(fakeProvider, userA, ACCT_A_ID, crashedToken, 120);
+    expect(acquiredByCrashed.Acquired).toBe(true);
+
+    // Before expiry, takeover is refused
+    const blockedToken = CreateAccountSyncLeaseOwner('early-takeover');
+    expect((await AcquireAccountSyncLease(fakeProvider, userA, ACCT_A_ID, blockedToken, 120)).Acquired).toBe(false);
+
+    // Simulate TTL expiration -> recovery worker takes over atomically
+    ForceExpireInMemoryAccountSyncLeaseForTest(fakeProvider, ACCT_A_ID);
+    const recoveryToken = CreateAccountSyncLeaseOwner('recovery');
+    const recovered = await AcquireAccountSyncLease(fakeProvider, userA, ACCT_A_ID, recoveryToken, 120);
+    expect(recovered.Acquired).toBe(true);
+
+    // Late zombie release from crashedToken must NOT clear recoveryToken's active lease!
+    expect(await ReleaseAccountSyncLease(fakeProvider, userA, ACCT_A_ID, crashedToken)).toBe(false);
+    expect(await RenewAccountSyncLease(fakeProvider, userA, ACCT_A_ID, recoveryToken, 120)).toBe(true);
+    expect(await ReleaseAccountSyncLease(fakeProvider, userA, ACCT_A_ID, recoveryToken)).toBe(true);
+  });
+
+  it('notifies owner ONCE on expired token (ReauthNotifiedAt guard) and skips second notification until re-authenticated', async () => {
+    const userA = makeUser(USER_A_ID, 'Alice');
+    const userB = makeUser(USER_B_ID, 'Bob');
+    const fakeProvider = {
+      ProviderType: 'InMemory',
+      EntityByName: () => undefined,
+      GetEntityObject: vi.fn(),
+      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+      RunViews: vi.fn().mockResolvedValue([]),
+    } as unknown as IMetadataProvider;
+
+    const sendNotifSpy = vi
+      .spyOn(NotificationEngine.Instance, 'SendNotification')
+      .mockResolvedValue({ success: true, deliveryChannels: { inApp: true, email: false, sms: false } } as Awaited<
+        ReturnType<typeof NotificationEngine.Instance.SendNotification>
+      >);
+    vi.spyOn(NotificationEngine.Instance, 'Config').mockResolvedValue(undefined);
+
+    const accountA = {
+      ID: ACCT_A_ID,
+      ChannelTypeID: 'ch-outlook',
+      OwnerUserID: USER_A_ID,
+      AccountScope: 'Personal',
+      DisplayLabel: 'Alice Outlook',
+      AddressOrHandle: 'alice@example.com',
+      IsActive: true,
+      HealthStatus: 'Healthy',
+      LastSyncError: null,
+      LastSyncedAt: null,
+      LastBackgroundSyncAt: null,
+      NextBackgroundSyncAt: null,
+      ConsecutiveSyncErrors: 0,
+      ReauthNotifiedAt: null,
+      BackgroundSyncIntervalMinutes: null,
+      SyncCursorJSON: null,
+      SyncPolicyJSON: null,
+      PrimaryKey: { KeyValuePairs: [{ FieldName: 'ID', Value: ACCT_A_ID }] },
+    } as unknown as MJInboxAccountEntity;
+
+    const accountB = {
+      ID: ACCT_B_ID,
+      ChannelTypeID: 'ch-teams',
+      OwnerUserID: USER_B_ID,
+      AccountScope: 'Personal',
+      DisplayLabel: 'Bob Teams',
+      AddressOrHandle: 'bob@example.com',
+      IsActive: true,
+      HealthStatus: 'Healthy',
+      LastSyncError: null,
+      LastSyncedAt: null,
+      LastBackgroundSyncAt: null,
+      NextBackgroundSyncAt: null,
+      ConsecutiveSyncErrors: 0,
+      ReauthNotifiedAt: null,
+      BackgroundSyncIntervalMinutes: null,
+      SyncCursorJSON: null,
+      SyncPolicyJSON: null,
+      PrimaryKey: { KeyValuePairs: [{ FieldName: 'ID', Value: ACCT_B_ID }] },
+    } as unknown as MJInboxAccountEntity;
+
+    const outlookChannel = { ID: 'ch-outlook', Name: 'OutlookGraph', DisplayName: 'Outlook', DriverClass: 'OutlookGraph', IsActive: true } as unknown as MJInboxChannelTypeEntity;
+    const teamsChannel = { ID: 'ch-teams', Name: 'TeamsDelegatedChat', DisplayName: 'Teams', DriverClass: 'TeamsDelegatedChat', IsActive: true } as unknown as MJInboxChannelTypeEntity;
+
+    const svc = new InboxService();
+    const seenPrincipals: Array<{ AccountID: string; UserID: string }> = [];
+
+    // Spy internal seams to keep unit test deterministic without live DB
+    const svcAny = svc as unknown as Record<string, unknown>;
+    vi.spyOn(svc as unknown as { loadAccount: (p: IMetadataProvider, u: UserInfo, id: string) => Promise<MJInboxAccountEntity | null> }, 'loadAccount')
+      .mockImplementation(async (_p, u, id) => {
+        if (id === ACCT_A_ID && u.ID === USER_A_ID) return accountA;
+        if (id === ACCT_B_ID && u.ID === USER_B_ID) return accountB;
+        return null;
+      });
+    vi.spyOn(svc as unknown as { loadChannelType: (p: IMetadataProvider, u: UserInfo, id: string) => Promise<MJInboxChannelTypeEntity | null> }, 'loadChannelType')
+      .mockImplementation(async (_p, _u, id) => (id === 'ch-outlook' ? outlookChannel : teamsChannel));
+    vi.spyOn(svc as unknown as { persistAccountSyncBookkeeping: (p: IMetadataProvider, u: UserInfo, a: MJInboxAccountEntity, patch: Record<string, unknown>) => Promise<{ Success: boolean }> }, 'persistAccountSyncBookkeeping')
+      .mockImplementation(async (_p, _u, a, patch) => {
+        Object.assign(a, patch);
+        return { Success: true };
+      });
+    vi.spyOn(svc as unknown as { loadPendingRuleRetryMessageIds: () => Promise<string[]> }, 'loadPendingRuleRetryMessageIds').mockResolvedValue([]);
+    vi.spyOn(svc as unknown as { ReconcilePendingSnoozeMirrors: () => Promise<void> }, 'ReconcilePendingSnoozeMirrors').mockResolvedValue(undefined);
+    vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockImplementation((ch) => ({
+      SyncAccount: async (ctx: { Account: MJInboxAccountEntity; Principal: { ContextUser: UserInfo } }) => {
+        seenPrincipals.push({ AccountID: ctx.Account.ID, UserID: ctx.Principal.ContextUser.ID });
+        if (ch.DriverClass === 'OutlookGraph') {
+          throw new InboxChannelError('Microsoft Graph token expired (HTTP 401)', 'Reauth Required', 'Definite');
+        }
+        return { SyncedThreads: 1, SyncedMessages: 2, NewMessageIDs: [], NextCursorJSON: '{"cursor":"v2"}' };
+      },
+    }) as ReturnType<typeof svc.ChannelRegistry.ResolveDriver>);
+    void svcAny;
+
+    // Run scheduled job driver across Account A (expired token) and Account B (healthy Teams)
+    const driver = new InboxBackgroundSyncScheduledJobDriver({
+      DiscoverDueAccounts: async () => [
+        {
+          ID: ACCT_A_ID,
+          ChannelTypeID: 'ch-outlook',
+          ChannelDriverClass: 'OutlookGraph',
+          AccountScope: 'Personal',
+          OwnerUserID: USER_A_ID,
+          UserConnectedAccountID: 'uca-a',
+          CredentialID: null,
+          AgentID: null,
+          SyncPolicyJSON: null,
+          DisplayLabel: 'Alice Outlook',
+          NextBackgroundSyncAt: null,
+        } as DueInboxAccountCandidate,
+        {
+          ID: ACCT_B_ID,
+          ChannelTypeID: 'ch-teams',
+          ChannelDriverClass: 'TeamsDelegatedChat',
+          AccountScope: 'Personal',
+          OwnerUserID: USER_B_ID,
+          UserConnectedAccountID: 'uca-b',
+          CredentialID: null,
+          AgentID: null,
+          SyncPolicyJSON: null,
+          DisplayLabel: 'Bob Teams',
+          NextBackgroundSyncAt: null,
+        } as DueInboxAccountCandidate,
+      ],
+      ResolveAccountOwner: async ({ Account }) => (Account.OwnerUserID === USER_A_ID ? userA : userB),
+      SyncAccount: async (req) =>
+        svc.SyncAccount(req.Provider, req.OwnerUser, req.AccountID, false, {
+          Mode: 'background',
+          LeaseDurationSeconds: req.LeaseDurationSeconds,
+        }),
+    });
+
+    const run1 = await driver.Execute({
+      Schedule: { ID: 'job-1', Name: 'Unified Inbox Background Sync', Configuration: JSON.stringify({ MaxStaggerMs: 0 }) } as unknown as MJScheduledJobEntity,
+      Run: { ID: 'run-1' } as unknown as MJScheduledJobRunEntity,
+      ContextUser: makeUser(SYSTEM_USER_ID, 'System'),
+      Provider: fakeProvider,
+    });
+
+    expect(run1.Success).toBe(true); // Reauth Required is cleanly isolated, not a job crash
+    expect(run1.Details?.AccountsReauthRequired).toBe(1);
+    expect(run1.Details?.ReauthNotificationsSent).toBe(1);
+    expect(run1.Details?.AccountsSucceeded).toBe(1);
+    expect(run1.Details?.SyncedMessages).toBe(2);
+
+    // Verify strict per-owner principal isolation
+    expect(seenPrincipals).toContainEqual({ AccountID: ACCT_A_ID, UserID: USER_A_ID });
+    expect(seenPrincipals).toContainEqual({ AccountID: ACCT_B_ID, UserID: USER_B_ID });
+
+    // Verify Account A paused & stamped ReauthNotifiedAt; User A notified ONCE
+    expect(accountA.HealthStatus).toBe('Reauth Required');
+    expect(accountA.NextBackgroundSyncAt).toBeNull();
+    expect(accountA.ReauthNotifiedAt).toBeInstanceOf(Date);
+    expect(sendNotifSpy).toHaveBeenCalledTimes(1);
+
+    // Verify Account B synced cleanly & scheduled NextBackgroundSyncAt in the future
+    expect(accountB.HealthStatus).toBe('Healthy');
+    expect(accountB.ConsecutiveSyncErrors).toBe(0);
+    expect(accountB.NextBackgroundSyncAt).toBeInstanceOf(Date);
+
+    // Second SyncAccount attempt on Account A before re-auth MUST NOT notify User A a second time!
+    const retryA = await svc.SyncAccount(fakeProvider, userA, ACCT_A_ID, false, { Mode: 'foreground' });
+    expect(retryA.Success).toBe(false);
+    expect(retryA.HealthStatus).toBe('Reauth Required');
+    expect(retryA.ReauthNotified).toBe(false);
+    expect(sendNotifSpy).toHaveBeenCalledTimes(1); // Still strictly ONCE!
+  });
+
+  it('GetInboxBriefingSummaryAction surfaces overnight background-synced Outlook & Teams messages for Chief of Staff', async () => {
+    const userA = makeUser(USER_A_ID, 'Alice');
+    const overnightAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const listThreadsSpy = vi.spyOn(InboxService.prototype, 'ListThreads').mockResolvedValue({
+      Threads: [
+        {
+          GetAll: () => ({
+            ID: 'thr-outlook-1',
+            Subject: 'Overnight Board Deck Update',
+            Snippet: 'Updated Q1 revenue slides attached',
+            IsRead: false,
+            NeedsReply: true,
+            TriagePriority: 'Urgent',
+            TriageSummary: 'Board deck requires morning sign-off',
+            LastMessageAt: overnightAt,
+          }),
+        } as unknown as import('@memberjunction/core-entities').MJInboxThreadEntity,
+        {
+          GetAll: () => ({
+            ID: 'thr-teams-1',
+            Subject: 'Release Readiness Chat',
+            Snippet: 'All checks green overnight',
+            IsRead: false,
+            NeedsReply: false,
+            TriagePriority: 'High',
+            TriageSummary: 'Release check passed overnight',
+            LastMessageAt: overnightAt,
+          }),
+        } as unknown as import('@memberjunction/core-entities').MJInboxThreadEntity,
+      ],
+      ThreadSummaries: [
+        {
+          ThreadID: 'thr-outlook-1',
+          SenderName: 'CFO',
+          SenderAddress: 'cfo@example.com',
+          SourceChannelKind: 'Email',
+          ChannelDisplayName: 'Outlook',
+          Tags: ['Board', 'Urgent'],
+        },
+        {
+          ThreadID: 'thr-teams-1',
+          SenderName: 'Release Lead',
+          SenderAddress: 'release@example.com',
+          SourceChannelKind: 'Teams',
+          ChannelDisplayName: 'Teams',
+          Tags: ['Release'],
+        },
+      ],
+      TotalCount: 2,
+      ViewCounts: { Inbox: 2, Unread: 2, NeedsReply: 1, Starred: 0, Snoozed: 0, Archived: 0, Trash: 0, Sent: 0, Drafts: 0, Attachments: 1 },
+    });
+    vi.spyOn(InboxService.prototype, 'ListChannels').mockResolvedValue({
+      ChannelTypes: [],
+      Accounts: [
+        {
+          ID: ACCT_A_ID,
+          DisplayLabel: 'Alice Outlook',
+          AddressOrHandle: 'alice@example.com',
+          HealthStatus: 'Healthy',
+          LastSyncedAt: overnightAt,
+          LastBackgroundSyncAt: overnightAt,
+        } as unknown as MJInboxAccountEntity,
+      ],
+      ConnectedAccounts: [],
+    });
+
+    const action = new GetInboxBriefingSummaryAction();
+    const outParams: Array<{ Name: string; Type: 'Input' | 'Output' | 'Both'; Value: unknown }> = [
+      { Name: 'HorizonDays', Type: 'Input', Value: 1 },
+    ];
+    const result = await action.Run({
+      Action: { ID: 'act-brief', Name: 'Get Inbox Briefing Summary' } as never,
+      Params: outParams,
+      Filters: [],
+      ContextUser: userA,
+      Provider: { EntityByName: () => undefined } as unknown as IMetadataProvider,
+    });
+
+    expect(result.Success).toBe(true);
+    expect(listThreadsSpy).toHaveBeenCalledTimes(1);
+    const summaryParam = outParams.find((p) => p.Name === 'BriefingSummaryJSON');
+    const summary = summaryParam?.Value as {
+      UnreadInHorizon: number;
+      UrgentCount: number;
+      HighPriorityCount: number;
+      CountsByChannel: Record<string, number>;
+      RecentHighlights: Array<{ ThreadID: string; SourceChannelKind: string }>;
+    };
+    expect(summary.UnreadInHorizon).toBe(2);
+    expect(summary.UrgentCount).toBe(1);
+    expect(summary.HighPriorityCount).toBe(1);
+    expect(summary.CountsByChannel).toEqual({ Email: 1, Teams: 1 });
+    expect(summary.RecentHighlights.map((h) => h.ThreadID)).toEqual(['thr-outlook-1', 'thr-teams-1']);
+  });
+});

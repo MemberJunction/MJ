@@ -48,6 +48,7 @@ import {
   type InboxUserSettings,
   type InboxUserViewModel,
   type InboxViewKey,
+  type InboxAccountModel,
   type InboxWorkspaceData,
   type InboxWorkspaceLayoutPrefs,
   type InboxWorkspaceViewCounts,
@@ -228,7 +229,10 @@ export class MJInboxConnectedWorkspaceComponent
   private hasStartedInitialRefresh = false;
   private hasEmittedWorkspaceLoaded = false;
   private isDestroyed = false;
+  private static readonly QUIET_BACKGROUND_REFRESH_DEBOUNCE_MS = 800; // coalesces bursty BaseEntity remote-invalidate sync events into one zero-flash refresh
   private isSyncingAll = false;
+  private isRefreshingFromBackground = false;
+  private backgroundRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private autoSyncTimer: ReturnType<typeof setInterval> | null = null;
   private autoSyncTimerIntervalSec = -1;
   private lastPersistedSettingsJson: string | null = null;
@@ -498,6 +502,12 @@ export class MJInboxConnectedWorkspaceComponent
         const entityName = beEvent.baseEntity?.EntityInfo?.Name?.trim().toLowerCase() ?? '';
         if (entityName && MJInboxConnectedWorkspaceComponent.REVOCATION_GRANT_ENTITY_NAMES.has(entityName)) {
           this.InvalidatePreviewCache();
+        }
+        if (
+          beEvent.type === 'remote-invalidate' &&
+          (entityName === 'mj: inbox accounts' || entityName === 'mj: inbox threads')
+        ) {
+          this.scheduleQuietBackgroundRefresh();
         }
       }
     });
@@ -1065,7 +1075,62 @@ export class MJInboxConnectedWorkspaceComponent
     this.isDestroyed = true;
     this.revocationSub?.unsubscribe();
     this.revocationSub = null;
+    this.clearBackgroundRefreshTimer();
     this.clearAutoSyncTimer();
+  }
+
+  private clearBackgroundRefreshTimer(): void {
+    if (this.backgroundRefreshTimer !== null) {
+      clearTimeout(this.backgroundRefreshTimer);
+      this.backgroundRefreshTimer = null;
+    }
+  }
+
+  private scheduleQuietBackgroundRefresh(): void {
+    if (this.isDestroyed || !this.isLoaded || this.isSyncingAll) return;
+    if (this.workspaceComp?.IsDraggingSplitter()) return;
+    this.clearBackgroundRefreshTimer();
+    this.backgroundRefreshTimer = setTimeout(() => {
+      this.backgroundRefreshTimer = null;
+      void this.refreshAccountsAndWorkspaceQuietly(true);
+    }, MJInboxConnectedWorkspaceComponent.QUIET_BACKGROUND_REFRESH_DEBOUNCE_MS);
+  }
+
+  private computeAccountsSyncFingerprint(accounts: ReadonlyArray<InboxAccountModel>): string {
+    return accounts
+      .map((a) => `${a.ID}|${a.LastSyncedAt ?? ''}|${a.LastBackgroundSyncAt ?? ''}|${a.NextBackgroundSyncAt ?? ''}|${a.HealthStatus}|${a.LastSyncError ?? ''}|${a.IsActive}`)
+      .sort()
+      .join('||');
+  }
+
+  private async refreshAccountsAndWorkspaceQuietly(forceWorkspaceRefresh: boolean = false): Promise<void> {
+    if (this.isDestroyed || !this.isLoaded || this.isSyncingAll || this.isRefreshingFromBackground) return;
+    const provider = this.resolveProvider();
+    if (!provider) return;
+    this.isRefreshingFromBackground = true;
+    try {
+      const adapter = new InboxRemoteDataAdapter(provider);
+      const prevFingerprint = this.computeAccountsSyncFingerprint(this.WorkspaceData.Accounts);
+      const channels = await adapter.ListChannels(true);
+      if (this.isDestroyed) return;
+      const nextFingerprint = this.computeAccountsSyncFingerprint(channels.Accounts);
+      const accountsChanged = nextFingerprint !== prevFingerprint;
+      if (accountsChanged) {
+        this.WorkspaceData = {
+          ...this.WorkspaceData,
+          ChannelTypes: channels.ChannelTypes,
+          Accounts: channels.Accounts,
+        };
+        this.cdr.markForCheck();
+      }
+      if (accountsChanged || forceWorkspaceRefresh) {
+        await this.refreshWorkspaceInPlace();
+      }
+    } catch {
+      // Silent background refresh never flashes errors on transient network blips.
+    } finally {
+      this.isRefreshingFromBackground = false;
+    }
   }
 
   private clearAutoSyncTimer(): void {
@@ -1100,6 +1165,11 @@ export class MJInboxConnectedWorkspaceComponent
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     if (this.workspaceComp?.IsDraggingSplitter()) return;
     if (!this.WorkspaceData.Accounts.some((a) => a.IsActive)) return;
+    if (this.WorkspaceData.Accounts.some((a) => a.BackgroundSyncJobEnabled)) {
+      // Server-side scheduled background sync owns external provider polling — run zero-flash quiet state check.
+      void this.refreshAccountsAndWorkspaceQuietly(false);
+      return;
+    }
     void this.SyncAllActiveAccounts({ Silent: true });
   }
 
@@ -2964,7 +3034,7 @@ export class MJInboxConnectedWorkspaceComponent
         const label = acct?.DisplayLabel || acct?.AddressOrHandle || 'Account';
         const res = await getAdapter().SyncAccount(accountID);
         if (res.Success) {
-          await this.refreshWorkspaceInPlace();
+          await this.refreshAccountsAndWorkspaceQuietly(true);
         } else {
           this.Notification.emit({
             Message: res.ErrorMessage || `Failed to sync ${label}.`,
@@ -3051,6 +3121,20 @@ export class MJInboxConnectedWorkspaceComponent
                       : {}),
                   ...(typeof res.MaxSyncLookbackDays === 'number'
                     ? { MaxSyncLookbackDays: res.MaxSyncLookbackDays }
+                    : {}),
+                  ...(res.BackgroundSyncIntervalMinutes !== undefined
+                    ? { BackgroundSyncIntervalMinutes: res.BackgroundSyncIntervalMinutes }
+                    : request.BackgroundSyncIntervalMinutes !== undefined
+                      ? { BackgroundSyncIntervalMinutes: request.BackgroundSyncIntervalMinutes }
+                      : {}),
+                  ...(typeof res.BackgroundSyncMinIntervalMinutes === 'number'
+                    ? { BackgroundSyncMinIntervalMinutes: res.BackgroundSyncMinIntervalMinutes }
+                    : {}),
+                  ...(typeof res.BackgroundSyncDefaultIntervalMinutes === 'number'
+                    ? { BackgroundSyncDefaultIntervalMinutes: res.BackgroundSyncDefaultIntervalMinutes }
+                    : {}),
+                  ...(typeof res.BackgroundSyncAllowUserOverride === 'boolean'
+                    ? { BackgroundSyncAllowUserOverride: res.BackgroundSyncAllowUserOverride }
                     : {}),
                 }
               : a,

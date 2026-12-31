@@ -1340,6 +1340,8 @@ export interface InboxChannelSyncResult {
   ErrorMessage?: string;
   /** Account health status associated with {@link ErrorMessage}, if any. */
   ErrorHealthStatus?: MJInboxAccountEntity['HealthStatus'];
+  /** Optional provider Retry-After delay in seconds when HTTP 429 throttling occurred. */
+  RetryAfterSeconds?: number;
 }
 
 /**
@@ -1493,19 +1495,69 @@ export type InboxDispatchFailureKind = 'Definite' | 'Unknown';
  * `InboxService.SyncAccount` records accurate `HealthStatus` and `claimAndDispatchMessage`
  * only permits retries after definite pre-acceptance failures (M-1).
  */
+/** Maximum provider Retry-After delay honored before clamping (24 hours per RFC 9110 safety bound). */
+const MAX_RETRY_AFTER_SECONDS = 24 * 60 * 60; // bounds absurd upstream Retry-After headers to 24h
+
+/**
+ * Parses an HTTP `Retry-After` header (RFC 9110 §10.2.3 delta-seconds or HTTP-date)
+ * into a bounded positive integer number of seconds, or `undefined` when absent/invalid.
+ */
+export function ParseRetryAfterSeconds(
+  rawHeader: string | null | undefined,
+  nowMs: number = Date.now(),
+): number | undefined {
+  if (!rawHeader || typeof rawHeader !== 'string') return undefined;
+  const trimmed = rawHeader.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+$/.test(trimmed)) {
+    const secs = Number.parseInt(trimmed, 10);
+    if (!Number.isFinite(secs) || secs <= 0) return undefined;
+    return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(1, secs));
+  }
+  const parsedMs = Date.parse(trimmed);
+  if (!Number.isFinite(parsedMs)) return undefined;
+  const deltaSec = Math.ceil((parsedMs - nowMs) / 1000);
+  if (deltaSec <= 0) return undefined;
+  return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(1, deltaSec));
+}
+
+/** Extracts a bounded `Retry-After` delay in seconds from an `InboxChannelError` or error message. */
+export function ExtractRetryAfterSecondsFromError(err: unknown): number | undefined {
+  if (err instanceof InboxChannelError && typeof err.RetryAfterSeconds === 'number' && err.RetryAfterSeconds > 0) {
+    return Math.min(MAX_RETRY_AFTER_SECONDS, Math.ceil(err.RetryAfterSeconds));
+  }
+  if (err && typeof err === 'object' && 'RetryAfterSeconds' in err) {
+    const candidate = (err as { RetryAfterSeconds?: unknown }).RetryAfterSeconds;
+    if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
+      return Math.min(MAX_RETRY_AFTER_SECONDS, Math.ceil(candidate));
+    }
+  }
+  const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  const match = msg.match(/retry[-\s]?after[:=\s]+(\d+)/i);
+  if (match?.[1]) {
+    return ParseRetryAfterSeconds(match[1]);
+  }
+  return undefined;
+}
+
 export class InboxChannelError extends Error {
   public readonly HealthStatus: MJInboxAccountEntity['HealthStatus'];
   public readonly FailureKind: InboxDispatchFailureKind;
+  public readonly RetryAfterSeconds?: number;
 
   constructor(
     message: string,
     healthStatus: MJInboxAccountEntity['HealthStatus'] = 'Disconnected',
     failureKind: InboxDispatchFailureKind = 'Unknown',
+    retryAfterSeconds?: number,
   ) {
     super(message);
     this.name = 'InboxChannelError';
     this.HealthStatus = healthStatus;
     this.FailureKind = failureKind;
+    if (typeof retryAfterSeconds === 'number' && Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
+      this.RetryAfterSeconds = Math.min(MAX_RETRY_AFTER_SECONDS, Math.ceil(retryAfterSeconds));
+    }
   }
 }
 
@@ -4813,7 +4865,7 @@ async function fetchAllMessagesPaged(
         : /429|throttl/i.test(msg)
           ? 'Throttled'
           : 'Disconnected';
-      throw new InboxChannelError(msg, status, ClassifyProviderFailureKind(msg));
+      throw new InboxChannelError(msg, status, ClassifyProviderFailureKind(msg), ExtractRetryAfterSecondsFromError(msg));
     }
     const batch = res.Messages ?? [];
     const sourceArr = Array.isArray(res.SourceData) ? res.SourceData : [];
@@ -7609,7 +7661,7 @@ async function resolveTeamsDelegatedToken(
   return { accessToken, userEmail };
 }
 
-function classifyTeamsGraphError(status: number, rawBody: string, requiredScope: string): InboxChannelError {
+function classifyTeamsGraphError(status: number, rawBody: string, requiredScope: string, retryAfterSeconds?: number): InboxChannelError {
   const snippet = rawBody.slice(0, 300).trim();
   if (status === 401 || status === 403 || /Forbidden|Authorization_RequestDenied|Missing scope|Insufficient privileges/i.test(snippet)) {
     if (requiredScope === 'ChatMessage.Send') {
@@ -7627,9 +7679,12 @@ function classifyTeamsGraphError(status: number, rawBody: string, requiredScope:
   }
   if (status === 429) {
     return new InboxChannelError(
-      `Microsoft Teams Graph API throttled requests (HTTP 429). Retry shortly.`,
+      retryAfterSeconds
+        ? `Microsoft Teams Graph API throttled requests (HTTP 429; Retry-After: ${retryAfterSeconds}s).`
+        : `Microsoft Teams Graph API throttled requests (HTTP 429). Retry shortly.`,
       'Throttled',
       'Unknown',
+      retryAfterSeconds,
     );
   }
   return new InboxChannelError(
@@ -7649,7 +7704,8 @@ async function fetchTeamsGraphJson<T>(url: string, accessToken: string, required
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw classifyTeamsGraphError(res.status, errText, requiredScope);
+    const retryAfterSeconds = ParseRetryAfterSeconds(res.headers.get('retry-after'));
+    throw classifyTeamsGraphError(res.status, errText, requiredScope, retryAfterSeconds);
   }
   return (await res.json()) as T;
 }

@@ -1,0 +1,19 @@
+[
+  {
+    "fields": {
+      "Name": "Inbox Background Sync",
+      "Description": "Periodically syncs active Unified Inbox accounts (Outlook, Shared Mailboxes, Microsoft Teams, Gmail, Slack, MJ Collaboration, and Agent Inboxes) on active channel types strictly under each account owner's identity via InboxService.SyncAccount with atomic database leases, bounded batching and concurrency, jitter, exponential backoff, Retry-After throttling, and once-only reauth notifications.",
+      "DriverClass": "InboxBackgroundSyncScheduledJobDriver",
+      "DomainRunEntity": "MJ: Inbox Accounts",
+      "DomainRunEntityFKey": null,
+      "NotificationsAvailable": true
+    },
+    "primaryKey": {
+      "ID": "7074BB8F-5DAF-4B76-9636-63A8D5931A7A"
+    },
+    "sync": {
+      "lastModified": "2026-12-31T00:24:44.872Z",
+      "checksum": "c3302b0757e739300bcb096d6a05452982d2d86fdb8cdba38422a9342ed25b0a"
+    }
+  }
+]

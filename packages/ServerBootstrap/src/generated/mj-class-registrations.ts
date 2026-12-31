@@ -1907,13 +1907,14 @@ import {
     WhiteboardArtifactPreviewer,
 } from '@memberjunction/messaging-adapters';
 
-// @memberjunction/scheduling-engine (21 classes)
+// @memberjunction/scheduling-engine (22 classes)
 import {
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
     AgentRunSweepScheduledJobDriver,
     AgentScheduledJobDriver,
     EvaluateSampledAgentRunsDriver,
+    InboxBackgroundSyncScheduledJobDriver,
     IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
     MaterializationRefreshScheduledJobDriver,
@@ -2544,7 +2545,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (110 classes)
+// @memberjunction/inbox-server (112 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2568,6 +2569,7 @@ import {
     ExplainInboxThreadTriageAction,
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
+    GetInboxBriefingSummaryAction,
     GetInboxThreadAction,
     GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
@@ -2627,6 +2629,7 @@ import {
     InboxSearchServerOperation,
     InboxSendDraftServerOperation,
     InboxSendMessageServerOperation,
+    InboxServiceBackgroundSyncExecutor,
     InboxSetStarredServerOperation,
     InboxSetThreadTagsServerOperation,
     InboxSimulateTriagePlanServerOperation,
@@ -4199,13 +4202,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     AgentRunSweepScheduledJobDriver,
     AgentScheduledJobDriver,
     EvaluateSampledAgentRunsDriver,
+    InboxBackgroundSyncScheduledJobDriver,
     IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
-    MaterializationRefreshScheduledJobDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MaterializationRefreshScheduledJobDriver,
     NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
@@ -4405,11 +4409,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetScheduledJobStatisticsAction,
     QueryScheduledJobsAction,
     UpdateScheduledJobAction,
-    AgentEvalDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    AgentEvalDriver,
     DecisionEvalDriver,
     HarborTaskDriver,
     PlaywrightTestDriver,
@@ -4609,11 +4613,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GetGraphContextAction,
     GetListRecordsAction,
     GetMeetingTranscriptAction,
-    GetMetadataAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    GetMetadataAction,
     GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
@@ -4809,15 +4813,16 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ExplainInboxThreadTriageAction,
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
+    GetInboxBriefingSummaryAction,
     GetInboxThreadAction,
     GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
-    InboxAIClassifyThreadAction,
-    InboxApplyTriageOutcomesAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    InboxAIClassifyThreadAction,
+    InboxApplyTriageOutcomesAction,
     InboxApplyTriagePlanServerOperation,
     InboxApprovePendingBookingServerOperation,
     InboxArchiveOrSnoozeServerOperation,
@@ -4872,6 +4877,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     InboxSearchServerOperation,
     InboxSendDraftServerOperation,
     InboxSendMessageServerOperation,
+    InboxServiceBackgroundSyncExecutor,
     InboxSetStarredServerOperation,
     InboxSetThreadTagsServerOperation,
     InboxSimulateTriagePlanServerOperation,
@@ -5013,7 +5019,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2174;
+export const CLASS_REGISTRATIONS_COUNT = 2177;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

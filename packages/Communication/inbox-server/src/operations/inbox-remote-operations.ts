@@ -104,6 +104,10 @@ let cachedSharedInboxService: InboxService | null = null;
  * Lazily construct the shared `InboxService` so module import succeeds cleanly before
  * environment configuration finishes; fails closed on first operation call if `INBOX_HMAC_SECRET` is unset.
  */
+export function GetSharedInboxService(): InboxService {
+  return getSharedInboxService();
+}
+
 function getSharedInboxService(): InboxService {
   if (!cachedSharedInboxService) {
     cachedSharedInboxService = new InboxService();
@@ -188,7 +192,10 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
       row['CapabilitiesJSON'] = JSON.stringify(parsedCaps);
       return row;
     });
-    const maxSyncLookbackDays = await service.ResolveMaxSyncLookbackDays(provider, user);
+    const [maxSyncLookbackDays, orgBgPolicy] = await Promise.all([
+      service.ResolveMaxSyncLookbackDays(provider, user),
+      service.ResolveOrgBackgroundSyncPolicy(provider, user),
+    ]);
     return {
       ChannelTypesJSON: JSON.stringify(enrichedChannelTypes),
       AccountsJSON: JSON.stringify(
@@ -196,6 +203,10 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
           // fls-guard: loaded as the caller; width follows its user
           ...a.GetAll(),
           MaxSyncLookbackDays: maxSyncLookbackDays,
+          BackgroundSyncDefaultIntervalMinutes: orgBgPolicy.DefaultIntervalMinutes,
+          BackgroundSyncMinIntervalMinutes: orgBgPolicy.MinIntervalMinutes,
+          BackgroundSyncAllowUserOverride: orgBgPolicy.AllowUserOverride,
+          BackgroundSyncJobEnabled: orgBgPolicy.BackgroundSyncJobEnabled,
         })),
       ),
       // fls-guard: loaded as the caller; width follows its user
@@ -1028,6 +1039,7 @@ export interface InboxUpdateAccountSyncPolicyInput {
   SyncTagsToSource?: boolean;
   WriteCorrelationIdToSource?: boolean;
   SyncLookbackDays?: number;
+  BackgroundSyncIntervalMinutes?: number | null;
 }
 
 export interface InboxUpdateAccountSyncPolicyOutput {
@@ -1039,6 +1051,10 @@ export interface InboxUpdateAccountSyncPolicyOutput {
   WriteCorrelationIdToSource?: boolean;
   SyncLookbackDays?: number;
   MaxSyncLookbackDays?: number;
+  BackgroundSyncIntervalMinutes?: number | null;
+  BackgroundSyncMinIntervalMinutes?: number;
+  BackgroundSyncDefaultIntervalMinutes?: number;
+  BackgroundSyncAllowUserOverride?: boolean;
   ErrorMessage?: string;
 }
 
@@ -1064,6 +1080,19 @@ export class InboxUpdateAccountSyncPolicyServerOperation extends BaseRemotableOp
         ErrorMessage: 'SyncLookbackDays must be a positive number.',
       };
     }
+    if (
+      input.BackgroundSyncIntervalMinutes !== undefined &&
+      input.BackgroundSyncIntervalMinutes !== null &&
+      (typeof input.BackgroundSyncIntervalMinutes !== 'number' ||
+        !Number.isFinite(input.BackgroundSyncIntervalMinutes) ||
+        input.BackgroundSyncIntervalMinutes < 1)
+    ) {
+      return {
+        Success: false,
+        AccountID: input.AccountID,
+        ErrorMessage: 'BackgroundSyncIntervalMinutes must be a positive number or null.',
+      };
+    }
     const res = await getSharedInboxService().UpdateAccountSyncPolicy(provider, user, input);
     return {
       Success: res.Success,
@@ -1074,6 +1103,10 @@ export class InboxUpdateAccountSyncPolicyServerOperation extends BaseRemotableOp
       WriteCorrelationIdToSource: res.WriteCorrelationIdToSource,
       SyncLookbackDays: res.SyncLookbackDays,
       MaxSyncLookbackDays: res.MaxSyncLookbackDays,
+      BackgroundSyncIntervalMinutes: res.BackgroundSyncIntervalMinutes,
+      BackgroundSyncMinIntervalMinutes: res.BackgroundSyncMinIntervalMinutes,
+      BackgroundSyncDefaultIntervalMinutes: res.BackgroundSyncDefaultIntervalMinutes,
+      BackgroundSyncAllowUserOverride: res.BackgroundSyncAllowUserOverride,
       ErrorMessage: res.ErrorMessage,
     };
   }

@@ -33935,6 +33935,42 @@ export const MJInboxAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
         * * Description: Optional AI Agent that owns this dedicated mailbox (mutually exclusive with UserConnectedAccountID; accessible strictly to this agent and its owner).`),
+    SyncLeaseOwner: z.string().nullable().describe(`
+        * * Field Name: SyncLeaseOwner
+        * * Display Name: Sync Lease Owner
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Unique worker/invocation lease token currently holding the atomic sync lease for this account (NULL when idle).`),
+    SyncLeaseExpiresAt: z.date().nullable().describe(`
+        * * Field Name: SyncLeaseExpiresAt
+        * * Display Name: Sync Lease Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC expiration timestamp of the active sync lease; expired leases are automatically eligible for crash-recovery takeover.`),
+    LastBackgroundSyncAt: z.date().nullable().describe(`
+        * * Field Name: LastBackgroundSyncAt
+        * * Display Name: Last Background Sync At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp of the most recent scheduled background sync attempt for this account.`),
+    NextBackgroundSyncAt: z.date().nullable().describe(`
+        * * Field Name: NextBackgroundSyncAt
+        * * Display Name: Next Background Sync At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this account is next eligible for scheduled background sync (NULL = immediately due when healthy/active).`),
+    ConsecutiveSyncErrors: z.number().describe(`
+        * * Field Name: ConsecutiveSyncErrors
+        * * Display Name: Consecutive Sync Errors
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of consecutive failed sync attempts since the last successful sync (reset to 0 on success; drives exponential backoff).`),
+    ReauthNotifiedAt: z.date().nullable().describe(`
+        * * Field Name: ReauthNotifiedAt
+        * * Display Name: Reauth Notified At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the account owner was notified that re-authentication is required; prevents duplicate alerts until cleared on reconnect or successful sync.`),
+    BackgroundSyncIntervalMinutes: z.number().nullable().describe(`
+        * * Field Name: BackgroundSyncIntervalMinutes
+        * * Display Name: Background Sync Interval Minutes
+        * * SQL Data Type: int
+        * * Description: Optional per-account scheduled background sync interval override in minutes (clamped server-side to org minimum when overrides are enabled; NULL inherits org default).`),
     ChannelType: z.string().nullable().describe(`
         * * Field Name: ChannelType
         * * Display Name: Channel Type

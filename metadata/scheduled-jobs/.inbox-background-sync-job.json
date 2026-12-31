@@ -1,0 +1,28 @@
+[
+  {
+    "fields": {
+      "Name": "Unified Inbox Background Sync",
+      "Description": "Sweeps due active Unified Inbox accounts (most overdue first) and syncs each account strictly under its owner's UserInfo through InboxService.SyncAccount using atomic database leases, jitter, Retry-After backoff, and once-only owner reauth notifications. Default per-account interval is governed by Inbox.BackgroundSyncDefaultIntervalMinutes (5m). Ships Disabled — flip Status to Active to enable organization-wide background sync on worker-capable replicas (MJ_SERVER_ROLE=all or worker).",
+      "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=InboxBackgroundSyncScheduledJobDriver",
+      "CronExpression": "0 * * * * *",
+      "Timezone": "UTC",
+      "Status": "Disabled",
+      "ConcurrencyMode": "Skip",
+      "Configuration": {
+        "BatchSize": 50,
+        "MaxConcurrency": 5,
+        "LeaseDurationSeconds": 420,
+        "JitterMaxPercent": 15,
+        "BaseBackoffSeconds": 60,
+        "MaxBackoffMinutes": 60
+      }
+    },
+    "primaryKey": {
+      "ID": "98B81855-48AD-46BD-86CD-58D17A491410"
+    },
+    "sync": {
+      "lastModified": "2026-12-31T00:24:45.006Z",
+      "checksum": "7eca7a558d7950ea3dd418f507235f58d8ebaa328d1a459717e634424a65a9eb"
+    }
+  }
+]

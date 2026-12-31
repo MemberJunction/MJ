@@ -63265,6 +63265,28 @@ export class MJInboxAccount_ {
     @MaxLength(36)
     AgentID?: string;
         
+    @Field({nullable: true, description: "Unique worker/invocation lease token currently holding the atomic sync lease for this account (NULL when idle)."}) 
+    @MaxLength(150)
+    SyncLeaseOwner?: string;
+        
+    @Field({nullable: true, description: "UTC expiration timestamp of the active sync lease; expired leases are automatically eligible for crash-recovery takeover."}) 
+    SyncLeaseExpiresAt?: Date;
+        
+    @Field({nullable: true, description: "UTC timestamp of the most recent scheduled background sync attempt for this account."}) 
+    LastBackgroundSyncAt?: Date;
+        
+    @Field({nullable: true, description: "UTC timestamp when this account is next eligible for scheduled background sync (NULL = immediately due when healthy/active)."}) 
+    NextBackgroundSyncAt?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Number of consecutive failed sync attempts since the last successful sync (reset to 0 on success; drives exponential backoff)."}) 
+    ConsecutiveSyncErrors?: number;
+        
+    @Field({nullable: true, description: "UTC timestamp when the account owner was notified that re-authentication is required; prevents duplicate alerts until cleared on reconnect or successful sync."}) 
+    ReauthNotifiedAt?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Optional per-account scheduled background sync interval override in minutes (clamped server-side to org minimum when overrides are enabled; NULL inherits org default)."}) 
+    BackgroundSyncIntervalMinutes?: number;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     ChannelType?: string;
@@ -63336,6 +63358,27 @@ export class CreateMJInboxAccountInput {
     @Field({ nullable: true })
     AgentID: string | null;
 
+    @Field({ nullable: true })
+    SyncLeaseOwner: string | null;
+
+    @Field({ nullable: true })
+    SyncLeaseExpiresAt: Date | null;
+
+    @Field({ nullable: true })
+    LastBackgroundSyncAt: Date | null;
+
+    @Field({ nullable: true })
+    NextBackgroundSyncAt: Date | null;
+
+    @Field(() => Int, { nullable: true })
+    ConsecutiveSyncErrors?: number;
+
+    @Field({ nullable: true })
+    ReauthNotifiedAt: Date | null;
+
+    @Field(() => Int, { nullable: true })
+    BackgroundSyncIntervalMinutes: number | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -63390,6 +63433,27 @@ export class UpdateMJInboxAccountInput {
 
     @Field({ nullable: true })
     AgentID?: string | null;
+
+    @Field({ nullable: true })
+    SyncLeaseOwner?: string | null;
+
+    @Field({ nullable: true })
+    SyncLeaseExpiresAt?: Date | null;
+
+    @Field({ nullable: true })
+    LastBackgroundSyncAt?: Date | null;
+
+    @Field({ nullable: true })
+    NextBackgroundSyncAt?: Date | null;
+
+    @Field(() => Int, { nullable: true })
+    ConsecutiveSyncErrors?: number;
+
+    @Field({ nullable: true })
+    ReauthNotifiedAt?: Date | null;
+
+    @Field(() => Int, { nullable: true })
+    BackgroundSyncIntervalMinutes?: number | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

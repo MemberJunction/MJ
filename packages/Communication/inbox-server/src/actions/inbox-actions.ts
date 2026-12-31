@@ -774,3 +774,147 @@ export class ExecuteInboxProviderActionAction extends BaseAction {
     };
   }
 }
+
+/** Default horizon (days) for deterministic Chief of Staff Inbox briefing summaries. */
+const DEFAULT_INBOX_BRIEFING_HORIZON_DAYS = 2; // covers overnight and recent 48h inbox activity cleanly
+/** Maximum horizon (days) allowed for Inbox briefing summaries. */
+const MAX_INBOX_BRIEFING_HORIZON_DAYS = 30; // matches Assemble My Briefing HorizonDays upper bound
+/** Default maximum thread highlights returned in a single Inbox briefing summary. */
+const DEFAULT_INBOX_BRIEFING_MAX_ITEMS = 15; // keeps executive briefing payloads compact and high-signal
+/** Maximum thread highlights returned in a single Inbox briefing summary. */
+const MAX_INBOX_BRIEFING_ITEMS = 50; // bounds payload size for Assemble My Briefing contributor caps
+
+function clampBriefingInt(raw: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : Number.NaN;
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+/**
+ * Deterministic zero-LLM Briefing contributor bound to the `Inbox Management` skill
+ * (`AISkillAction.Role = 'Briefing'`). Runs strictly under `params.ContextUser` with full RLS,
+ * FLS (`ProjectEntityValueRowsForUser`), and Agent Connected Account Binding enforcement so
+ * Chief of Staff's morning `Assemble My Briefing` immediately reflects overnight background-synced
+ * messages across Outlook, Teams, Gmail, Slack, Shared Mailboxes, and MJ Collaboration.
+ */
+@RegisterClass(BaseAction, 'Get Inbox Briefing Summary')
+export class GetInboxBriefingSummaryAction extends BaseAction {
+  protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+    if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
+    const provider = getProvider(params);
+    const trusted = extractTrustedAgentContext(params);
+    const horizonDays = clampBriefingInt(
+      getParamValue<number | string>(params, 'HorizonDays'),
+      DEFAULT_INBOX_BRIEFING_HORIZON_DAYS,
+      1,
+      MAX_INBOX_BRIEFING_HORIZON_DAYS,
+    );
+    const maxItems = clampBriefingInt(
+      getParamValue<number | string>(params, 'MaxItems'),
+      DEFAULT_INBOX_BRIEFING_MAX_ITEMS,
+      1,
+      MAX_INBOX_BRIEFING_ITEMS,
+    );
+    const svc = getActionInboxService();
+    const [listRes, channelsRes] = await Promise.all([
+      svc.ListThreads(provider, params.ContextUser, {
+        Status: 'Open',
+        Limit: Math.max(maxItems * 2, 25),
+        IncludeViewCounts: true,
+        TrustedAgentID: trusted.AgentID,
+      }),
+      svc.ListChannels(provider, params.ContextUser, false),
+    ]);
+    if (listRes.ErrorCode === 'AGENT_NOT_BOUND' && listRes.BindingDenial) {
+      return failAgentNotBound(params, listRes.BindingDenial);
+    }
+
+    const cutoffMs = Date.now() - horizonDays * 24 * 60 * 60 * 1000;
+    const threadEntity = provider.EntityByName('MJ: Inbox Threads');
+    // fls-guard: projected for params.ContextUser via ProjectEntityValueRowsForUser immediately below
+    const rawRows = listRes.Threads.map((t) => t.GetAll());
+    const projectedRows = ProjectEntityValueRowsForUser(provider, threadEntity, rawRows, params.ContextUser) ?? rawRows;
+    const summaryById = new UUIDMap<InboxThreadSummary>();
+    for (const s of listRes.ThreadSummaries) {
+      if (s.ThreadID) summaryById.Set(s.ThreadID, s);
+    }
+
+    const channelCounts: Record<string, number> = {};
+    let unreadInHorizon = 0;
+    let urgentCount = 0;
+    let highPriorityCount = 0;
+    const highlights: Array<Record<string, unknown>> = [];
+
+    for (const row of projectedRows) {
+      const lastMsgRaw = row['LastMessageAt'];
+      const lastMsgMs =
+        lastMsgRaw instanceof Date
+          ? lastMsgRaw.getTime()
+          : typeof lastMsgRaw === 'string'
+            ? Date.parse(lastMsgRaw)
+            : Number.NaN;
+      if (Number.isFinite(lastMsgMs) && lastMsgMs < cutoffMs) continue;
+
+      const id = typeof row['ID'] === 'string' ? row['ID'] : '';
+      const summary = id ? summaryById.Get(id) : undefined;
+      const isUnread = row['IsRead'] === false;
+      const priority = typeof row['TriagePriority'] === 'string' ? row['TriagePriority'] : null;
+      const channelKind = summary?.SourceChannelKind ?? 'Email';
+      channelCounts[channelKind] = (channelCounts[channelKind] ?? 0) + 1;
+      if (isUnread) unreadInHorizon++;
+      if (priority === 'Urgent') urgentCount++;
+      if (priority === 'High') highPriorityCount++;
+
+      if (highlights.length < maxItems) {
+        highlights.push({
+          ThreadID: id,
+          Subject: row['Subject'] ?? null,
+          Snippet: row['Snippet'] ?? null,
+          IsUnread: isUnread,
+          NeedsReply: Boolean(row['NeedsReply']),
+          Priority: priority,
+          TriageSummary: row['TriageSummary'] ?? null,
+          LastMessageAt: lastMsgRaw instanceof Date ? lastMsgRaw.toISOString() : (lastMsgRaw ?? null),
+          SenderName: summary?.SenderName ?? null,
+          SenderAddress: summary?.SenderAddress ?? null,
+          SourceChannelKind: channelKind,
+          ChannelDisplayName: summary?.ChannelDisplayName ?? null,
+          Tags: summary?.Tags ?? [],
+        });
+      }
+    }
+
+    const accountsNeedingReauth = channelsRes.Accounts.filter((a) => a.HealthStatus === 'Reauth Required').map((a) => ({
+      AccountID: a.ID,
+      DisplayLabel: a.DisplayLabel,
+      AddressOrHandle: a.AddressOrHandle ?? null,
+      LastSyncedAt: a.LastSyncedAt instanceof Date ? a.LastSyncedAt.toISOString() : (a.LastSyncedAt ?? null),
+    }));
+
+    const latestSyncMs = channelsRes.Accounts.reduce((maxMs, acct) => {
+      const candidate = acct.LastSyncedAt ?? acct.LastBackgroundSyncAt;
+      const ms = candidate instanceof Date ? candidate.getTime() : candidate ? Date.parse(String(candidate)) : Number.NaN;
+      return Number.isFinite(ms) && ms > maxMs ? ms : maxMs;
+    }, 0);
+
+    const payload = {
+      HorizonDays: horizonDays,
+      TotalOpenThreads: listRes.TotalCount,
+      UnreadInHorizon: unreadInHorizon,
+      UrgentCount: urgentCount,
+      HighPriorityCount: highPriorityCount,
+      NeedsReplyCount: listRes.ViewCounts?.NeedsReply ?? 0,
+      CountsByChannel: channelCounts,
+      LatestAccountSyncAt: latestSyncMs > 0 ? new Date(latestSyncMs).toISOString() : null,
+      AccountsNeedingReauth: accountsNeedingReauth,
+      RecentHighlights: highlights,
+    };
+
+    setOutputParam(params, 'BriefingSummaryJSON', payload);
+    return {
+      Success: true,
+      ResultCode: 'SUCCESS',
+      Message: JSON.stringify(payload),
+    };
+  }
+}

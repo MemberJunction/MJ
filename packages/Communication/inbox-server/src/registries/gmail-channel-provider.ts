@@ -45,6 +45,7 @@ import {
   ClassifyRecipientsServerSide,
   ComputeMergedSourceTags,
   InboxChannelError,
+  ParseRetryAfterSeconds,
   ParseAccountSourceSyncOptions,
   PersistNormalizedSyncItems,
   ReconcileExistingMessagesReadState,
@@ -315,6 +316,7 @@ interface ParsedGmailCursor {
 interface GmailHttpError extends Error {
   StatusCode: number;
   BodySnippet: string;
+  RetryAfterSeconds?: number;
 }
 
 /**
@@ -901,11 +903,12 @@ function mapHttpStatusToFailureKind(status: number): 'Definite' | 'Unknown' {
   return 'Unknown';
 }
 
-function createGmailHttpError(operation: string, status: number, bodySnippet: string, statusText: string): GmailHttpError {
+function createGmailHttpError(operation: string, status: number, bodySnippet: string, statusText: string, retryAfterSeconds?: number): GmailHttpError {
   const detail = bodySnippet.slice(0, GMAIL_ERROR_SNIPPET_LENGTH).trim() || statusText || `HTTP ${status}`;
   const err = new Error(`Gmail API ${operation} failed (HTTP ${status}): ${detail}`) as GmailHttpError;
   err.StatusCode = status;
   err.BodySnippet = detail;
+  if (retryAfterSeconds !== undefined) err.RetryAfterSeconds = retryAfterSeconds;
   return err;
 }
 
@@ -937,7 +940,8 @@ async function gmailFetchJson<T>(
   const res = await fetch(url, fetchInit);
   if (!res.ok) {
     const errBody = await res.text().catch(() => '');
-    throw createGmailHttpError(operation, res.status, errBody, res.statusText);
+    const retryAfterSeconds = ParseRetryAfterSeconds(res.headers.get('retry-after'));
+    throw createGmailHttpError(operation, res.status, errBody, res.statusText, retryAfterSeconds);
   }
   return (await res.json()) as T;
 }
@@ -955,6 +959,7 @@ function toInboxChannelError(err: unknown, fallbackMessage: string): InboxChanne
       err.message,
       mapHttpStatusToHealth(err.StatusCode),
       mapHttpStatusToFailureKind(err.StatusCode),
+      err.RetryAfterSeconds,
     );
   }
   const message = err instanceof Error ? err.message : fallbackMessage;

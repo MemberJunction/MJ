@@ -21,6 +21,7 @@ import {
 } from '@memberjunction/core';
 import {
     MJUserConnectedAccountBindingEntity,
+    MJInboxAccountEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
     type MJUserViewEntity,
@@ -471,6 +472,15 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
                 return false;
             }
         } else if (externalIdentityChanged) {
+            const lastRefreshedFieldOnIdChange =
+                typeof this.GetFieldByName === 'function' ? this.GetFieldByName('LastRefreshedAt') : undefined;
+            const connectedAtFieldOnIdChange =
+                typeof this.GetFieldByName === 'function' ? this.GetFieldByName('ConnectedAt') : undefined;
+            const shouldResetReauthOnIdChange =
+                this.Status === 'Connected' &&
+                (Boolean(statusField?.Dirty && previousStatus !== 'Connected') ||
+                    Boolean(lastRefreshedFieldOnIdChange?.Dirty) ||
+                    Boolean(connectedAtFieldOnIdChange?.Dirty));
             try {
                 await RunInEntityTransaction(
                     provider as Parameters<typeof RunInEntityTransaction>[0],
@@ -485,6 +495,9 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
                         }
                     }
                 );
+                if (shouldResetReauthOnIdChange && this.ID) {
+                    await this.resetLinkedInboxAccountsAfterReauth(provider);
+                }
                 return true;
             } catch (error) {
                 const msg = redactSensitiveRevocationError(error instanceof Error ? error.message : String(error));
@@ -495,11 +508,66 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
                 return false;
             }
         }
+        const lastRefreshedField =
+            typeof this.GetFieldByName === 'function' ? this.GetFieldByName('LastRefreshedAt') : undefined;
+        const connectedAtField =
+            typeof this.GetFieldByName === 'function' ? this.GetFieldByName('ConnectedAt') : undefined;
+        const shouldResetInboxReauth =
+            this.Status === 'Connected' &&
+            (Boolean(statusField?.Dirty && previousStatus !== 'Connected') ||
+                Boolean(lastRefreshedField?.Dirty) ||
+                Boolean(connectedAtField?.Dirty));
+
         if (transitioningToPurgeState && !this.DisconnectedAt) {
             this.DisconnectedAt = new Date();
         }
 
-        return super.Save(options);
+        const saved = await super.Save(options);
+        if (saved && shouldResetInboxReauth && this.ID) {
+            await this.resetLinkedInboxAccountsAfterReauth(provider);
+        }
+        return saved;
+    }
+
+    /**
+     * Automatically clears `ReauthNotifiedAt`, resets `ConsecutiveSyncErrors`, and restores
+     * `HealthStatus = 'Healthy'` on any linked `MJ: Inbox Accounts` rows when the user's
+     * connected OAuth account is re-authenticated (`Status = 'Connected'`).
+     */
+    private async resetLinkedInboxAccountsAfterReauth(provider: IMetadataProvider): Promise<void> {
+        try {
+            const systemUser = await resolveStrictSystemUser(provider, `clearing inbox reauth state for connected account ${this.ID}`);
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<MJInboxAccountEntity>(
+                {
+                    EntityName: 'MJ: Inbox Accounts',
+                    ExtraFilter: `UserConnectedAccountID = '${EscapeSQLString(this.ID)}' AND (HealthStatus = 'Reauth Required' OR ReauthNotifiedAt IS NOT NULL)`,
+                    BypassCache: true,
+                    ResultType: 'entity_object',
+                },
+                systemUser
+            );
+            if (!res.Success || res.Results.length === 0) {
+                return;
+            }
+            for (const inboxAccount of res.Results) {
+                inboxAccount.HealthStatus = 'Healthy';
+                inboxAccount.ReauthNotifiedAt = null;
+                inboxAccount.ConsecutiveSyncErrors = 0;
+                inboxAccount.LastSyncError = null;
+                inboxAccount.NextBackgroundSyncAt = null;
+                const updated = await inboxAccount.Save();
+                if (!updated) {
+                    LogError(
+                        `MJUserConnectedAccountEntityServer failed to reset reauth state on InboxAccount ${inboxAccount.ID}: ${inboxAccount.LatestResult?.CompleteMessage ?? 'unknown error'}`
+                    );
+                }
+            }
+        } catch (err) {
+            LogError(
+                `MJUserConnectedAccountEntityServer failed softly resetting InboxAccount reauth state for connected account ${this.ID}: ${err instanceof Error ? err.message : String(err)}`
+            );
+        }
     }
 
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {

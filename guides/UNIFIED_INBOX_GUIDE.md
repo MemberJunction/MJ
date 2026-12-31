@@ -264,13 +264,59 @@ Unified Inbox renders an Outlook-caliber **Meeting Invite Scheduling Card** gene
 
 ---
 
-## 10. Key Remotable Operations Reference
+## 10. Scheduled Background Sync Architecture
+
+Unified Inbox includes a first-class scheduled background sync pipeline so messages across every active connected channel (**Outlook, Shared Mailboxes, Microsoft Teams, Gmail, Slack, MJ Collaboration, and Agent Inboxes**) arrive, link, and triage even when no browser is open — keeping overnight messages ready for the Morning Chief of Staff briefing (`Get Inbox Briefing Summary` / `Assemble My Briefing`).
+
+### Single Sync Path & Strict Principal Isolation
+
+- **Scheduled Job Type & Driver:** `InboxBackgroundSyncScheduledJobDriver` (`packages/Scheduling/engine/src/drivers/InboxBackgroundSyncScheduledJobDriver.ts`) paired with the `Unified Inbox Background Sync` job (`metadata/scheduled-jobs/.inbox-background-sync-job.json`).
+- **One Switch to Enable:** Ships `Status = 'Disabled'` on a 1-minute sweep cron (`0 * * * * *`, `ConcurrencyMode = 'Skip'`). Flipping `Status` to `Active` enables organization-wide background sync across all active accounts on active channel types.
+- **Reuses `InboxService.SyncAccount` Directly:** The driver invokes `InboxServiceBackgroundSyncExecutor` (`@memberjunction/inbox-server`), which delegates directly to `InboxService.SyncAccount` — guaranteeing identical cursors, deterministic rules, T0/semantic entity linking, triage workflows, and snooze wakeups with zero duplicated sync logic.
+- **Owner-Isolated Execution:** The system user is used **strictly** to discover overdue accounts. Each account's `InboxService.SyncAccount` executes strictly under that account's active owner `UserInfo` (`ContextUser`) on an isolated provider instance so User A's sync can never access or leak data to User B. Inactive users, inactive accounts (`IsActive = 0`), and disabled channel types are skipped before applying `BatchSize`.
+
+### Atomic Database Account Lease (Zero Concurrent Double-Sync)
+
+- **Shared by Background & Foreground Paths:** Both scheduled background sync and foreground `Inbox.SyncAccount` acquire an atomic per-account database lease before calling any external channel driver via three guarded static stored procedures (static T-SQL `UPDATE ... OUTPUT` on SQL Server; PL/pgSQL `UPDATE ... RETURNING` on PostgreSQL; `cdp_UI` `EXECUTE` only):
+  - `spInboxAcquireAccountSyncLease` — atomically claims `SyncLeaseOwner` and `SyncLeaseExpiresAt` (default TTL 420s / 7m) only when unlocked or expired.
+  - `spInboxRenewAccountSyncLease` — extends `SyncLeaseExpiresAt` only when `SyncLeaseOwner` matches the caller's token (heartbeat while long syncs run).
+  - `spInboxReleaseAccountSyncLease` — clears the lease only when `SyncLeaseOwner` matches (eliminating lost-mutex races).
+- **Zero Double-Sync & Automatic Crash Recovery:** Two racing worker replicas or a worker + open browser tab never sync the same account concurrently (the second caller receives `AlreadyInProgress: true` and refreshes cleanly). If a worker crashes mid-sync, the lease expires at `SyncLeaseExpiresAt` and the next sweep takes over from the last committed `SyncCursorJSON` with zero lost or duplicated messages.
+
+### Batching, Jitter, Rate Limits, Backoff & Once-Only Reauth Alerts
+
+- **Most-Overdue-First Ordering:** Sweeps select accounts ordered by `NextBackgroundSyncAt ASC NULLS FIRST` in bounded batches (`BatchSize`, default `50`) with configurable worker concurrency (`MaxConcurrency`, default `5`) and per-account start stagger/jitter (`±15%`).
+- **RFC 9110 `Retry-After` & Exponential Backoff:** Transient errors increment `ConsecutiveSyncErrors` and apply bounded exponential backoff (`BaseBackoffSeconds` = `60s` up to `MaxBackoffMinutes` = `60m`), strictly honoring HTTP `429` `Retry-After` headers (delta-seconds or HTTP-date) from Microsoft Graph, Gmail, and Slack.
+- **Strict Failure Isolation:** Every account runs inside an isolated try/catch boundary; one failing account never blocks other accounts in the batch.
+- **Once-Only Reauth Notifications:** On HTTP 401/403 or expired/revoked tokens, the account transitions to `HealthStatus = 'Reauth Required'`, pauses automatic retries (`NextBackgroundSyncAt = NULL`), and notifies the owner **once** via `NotificationEngine` (`Inbox Reauth Required` notification type, guarded by `ReauthNotifiedAt`). Reconnecting the `MJ: User Connected Accounts` record or completing a successful sync automatically clears `ReauthNotifiedAt`, resets `ConsecutiveSyncErrors = 0`, and resumes background sync.
+
+### Org Interval Governance, UI Observability & Open-Browser Coexistence
+
+- **Org Governance Settings (`MJ: Application Settings`):**
+  - `Inbox.BackgroundSyncDefaultIntervalMinutes` (default `5`)
+  - `Inbox.BackgroundSyncMinIntervalMinutes` (default `1`)
+  - `Inbox.BackgroundSyncAllowUserOverride` (default `true`; governs per-account `BackgroundSyncIntervalMinutes` overrides clamped server-side to `>= MinIntervalMinutes`)
+- **Per-Account Observability:** Connected Accounts UI displays `LastSyncedAt` / `LastBackgroundSyncAt`, `NextBackgroundSyncAt` (or paused reauth state), and sanitized `LastSyncError` per account alongside the optional interval selector.
+- **Zero-Flash Open-Browser Coexistence:** When `Unified Inbox Background Sync` is `Active`, open Inbox tabs listen to `BaseEntity` `remote-invalidate` events on `MJ: Inbox Accounts` and `MJ: Inbox Threads` and run lightweight version-check refreshes (`ListChannels` + in-place `ListThreads`) rather than triggering duplicate foreground `Inbox.SyncAccount` calls — picking up background-synced messages with zero full-screen loading flash.
+- **`MJ_SERVER_ROLE` Enforcement:** Only worker-capable replicas (`MJ_SERVER_ROLE=all` or `worker`) run `ScheduledJobsService` and execute `Unified Inbox Background Sync`; `MJ_SERVER_ROLE=api` replicas never poll in the background.
+
+### Architectural Decision: Coexistence with `Work Surface Poll`
+
+The existing `Work Surface Poll` scheduled job (`ScheduledJobWorkSurfacePoll`, ships `Disabled`, every 15m) polls Mail (`MicrosoftMail`, `Gmail`), Calendar (`MicrosoftCalendar`, `GoogleCalendar`), and Chat (`Slack`, `TeamsChat`, `GoogleChat`) work surfaces for Chief of Staff attention passes. Enabling both jobs naively would poll the same Mail, Slack, and Teams accounts twice.
+
+**Decision — Single Authoritative Poller per Surface Class (Zero Double-Polling):**
+1. **`Unified Inbox Background Sync`** is the single authoritative background poller for all Unified Inbox messaging accounts (**Outlook, Shared Mailboxes, Microsoft Teams, Gmail, Slack, MJ Collaboration, and Agent Inboxes**).
+2. **`Work Surface Poll`** remains dedicated to **Calendar meeting-prep (`MicrosoftCalendar`, `GoogleCalendar`)** and non-Inbox surfaces (`GoogleChat`). With `SkipInboxCoveredSurfaces: true` (default in `.work-surface-poll-job.json`), whenever `Unified Inbox Background Sync` is `Active`, `Work Surface Poll` automatically skips `MicrosoftMail`, `Gmail`, `Slack`, and `TeamsChat` for any user who has an active matching `MJ: Inbox Accounts` row (reporting `SurfacesSkippedForInboxSync` in run telemetry). Legacy deployments that leave `Unified Inbox Background Sync` disabled continue operating unchanged.
+
+---
+
+## 11. Key Remotable Operations Reference
 
 | Operation Key | Purpose |
 |---|---|
 | `Inbox.ListChannels` | Lists channel types, connected Inbox accounts (enriched with org `MaxSyncLookbackDays`), and onboarding status. |
 | `Inbox.SyncAccount` | Triggers incremental or lookback-bounded full backfill sync (`ForceFullSync`) via the account's `BaseInboxChannelProvider`. |
-| `Inbox.UpdateAccountSyncPolicy` | Persists per-account folder allowlist, source tag/correlation flags, and clamped `SyncLookbackDays`. |
+| `Inbox.UpdateAccountSyncPolicy` | Persists per-account folder allowlist, source tag/correlation flags, clamped `SyncLookbackDays`, and optional `BackgroundSyncIntervalMinutes` override. |
 | `Inbox.ListThreads` / `Inbox.GetThread` | Principal-scoped thread listing (via `MJ: User Views`) and hydrated thread detail with Front Door context. |
 | `Inbox.Search` | Pre-filtered, zero-prose semantic + keyword search across authorized accounts. |
 | `Inbox.SendMessage` / `Inbox.ReplyToThread` / `Inbox.CancelUndoOutbox` | Channel-native rich HTML/text send with outbound backtick normalization and undoable outbox window. |

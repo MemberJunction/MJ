@@ -13,7 +13,7 @@ import {
     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
     WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
-import { IsValidUUID, RegisterClass, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
     type NotificationContent,
     type ScheduledJobConfiguration,
@@ -44,8 +44,31 @@ interface GlobalUserCacheRef {
     GetSystemUser?: () => UserInfo | undefined;
 }
 
+/** Lowercased Work Surface codes overlapped by Unified Inbox channel drivers (never double-polled when Inbox Background Sync is active). */
+export const WORK_SURFACE_TO_INBOX_DRIVER_MAP: Readonly<Record<string, string>> = {
+    microsoftmail: 'OutlookGraph',
+    gmail: 'GmailOAuth',
+    slack: 'Slack',
+    teamschat: 'TeamsDelegatedChat',
+};
+
+/** Result describing which messaging work surfaces are already covered by active Unified Inbox Background Sync. */
+export interface WorkSurfaceInboxCoverageResult {
+    InboxBackgroundSyncActive: boolean;
+    CoveredSurfacesByUser: UUIDMap<Set<string>>;
+}
+
+/** Injectable Inbox overlap discovery seam for deterministic unit testing. */
+export type WorkSurfacePollDiscoverInboxCoverageFn = (params: {
+    ContextUser: UserInfo;
+    Provider?: IMetadataProvider;
+    EligibleUserIDs: readonly string[];
+}) => Promise<WorkSurfaceInboxCoverageResult>;
+
 /** Configuration JSON schema for `ScheduledJobWorkSurfacePoll`. */
 export interface WorkSurfacePollJobConfiguration extends ScheduledJobConfiguration {
+    /** When true (default), skips Mail/Slack/Teams polling for users already covered by an active Unified Inbox account whenever Unified Inbox Background Sync is Active. */
+    SkipInboxCoveredSurfaces?: boolean;
     MaxUsersPerRun?: number;
     MaxItemsPerSurface?: number;
     MaxPendingActivitiesPerUser?: number;
@@ -72,6 +95,7 @@ export type WorkSurfacePollRunAttentionPassFn = (
 export interface WorkSurfacePollScheduledJobDeps {
     DiscoverCandidates?: WorkSurfacePollDiscoverCandidatesFn;
     RunAttentionPass?: WorkSurfacePollRunAttentionPassFn;
+    DiscoverInboxCoverage?: WorkSurfacePollDiscoverInboxCoverageFn;
 }
 
 /**
@@ -85,11 +109,13 @@ export interface WorkSurfacePollScheduledJobDeps {
 export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
     private readonly discoverCandidatesFn: WorkSurfacePollDiscoverCandidatesFn;
     private readonly runAttentionPassFn: WorkSurfacePollRunAttentionPassFn;
+    private readonly discoverInboxCoverageFn: WorkSurfacePollDiscoverInboxCoverageFn;
 
     constructor(deps?: WorkSurfacePollScheduledJobDeps) {
         super();
         this.discoverCandidatesFn = deps?.DiscoverCandidates ?? defaultDiscoverOptedInWorkSurfaceUsers;
         this.runAttentionPassFn = deps?.RunAttentionPass ?? RunWorkActivityAttentionPass;
+        this.discoverInboxCoverageFn = deps?.DiscoverInboxCoverage ?? defaultDiscoverInboxCoveredSurfaces;
     }
 
     public async Execute(context: ScheduledJobExecutionContext): Promise<ScheduledJobResult> {
@@ -152,9 +178,20 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
                 };
             }
 
+            const skipInboxCovered = config.SkipInboxCoveredSurfaces !== false;
+            const batchUserIds = discovery.EligibleUserIDs.slice(0, maxUsers);
+            const inboxCoverage = skipInboxCovered
+                ? await this.discoverInboxCoverageFn({
+                      ContextUser: context.ContextUser,
+                      Provider: context.Provider,
+                      EligibleUserIDs: batchUserIds,
+                  })
+                : { InboxBackgroundSyncActive: false, CoveredSurfacesByUser: new UUIDMap<Set<string>>() };
+
             const totals = {
                 UsersProcessed: 0,
                 SurfacesSynced: 0,
+                SurfacesSkippedForInboxSync: 0,
                 ActivitiesEvaluated: 0,
                 ActivitiesSurfaced: 0,
                 ActivitiesSkippedCap: 0,
@@ -167,11 +204,19 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
                     ? normalizedSurfaceCodes
                     : discovery.OrgEnabledSurfaceCodes;
 
-            for (const userId of discovery.EligibleUserIDs.slice(0, maxUsers)) {
+            for (const userId of batchUserIds) {
+                const userSurfaceCodes = this.filterSurfacesNotCoveredByInbox(
+                    effectiveSurfaceCodes,
+                    inboxCoverage.InboxBackgroundSyncActive ? inboxCoverage.CoveredSurfacesByUser.Get(userId) : undefined,
+                    totals
+                );
+                if (userSurfaceCodes.length === 0) {
+                    continue;
+                }
                 await this.pollSingleUserIsolated(
                     userId,
                     context,
-                    effectiveSurfaceCodes,
+                    userSurfaceCodes,
                     maxItemsPerSurface,
                     maxPendingPerUser,
                     maxDailyCostPerUser,
@@ -196,6 +241,8 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
                     UsersDiscovered: discovery.EligibleUserIDs.length,
                     UsersProcessed: totals.UsersProcessed,
                     SurfacesSynced: totals.SurfacesSynced,
+                    SurfacesSkippedForInboxSync: totals.SurfacesSkippedForInboxSync,
+                    InboxBackgroundSyncActive: inboxCoverage.InboxBackgroundSyncActive,
                     ActivitiesEvaluated: totals.ActivitiesEvaluated,
                     ActivitiesSurfaced: totals.ActivitiesSurfaced,
                     ActivitiesSkippedCap: totals.ActivitiesSkippedCap,
@@ -294,6 +341,16 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
             );
         }
 
+        if (config.SkipInboxCoveredSurfaces !== undefined && typeof config.SkipInboxCoveredSurfaces !== 'boolean') {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'Configuration',
+                    'SkipInboxCoveredSurfaces must be a boolean when specified.',
+                    config.SkipInboxCoveredSurfaces,
+                    ValidationErrorType.Failure
+                )
+            );
+        }
         result.Success = result.Errors.length === 0;
         return result;
     }
@@ -386,6 +443,25 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
             return fallback;
         }
         return Math.min(max, Math.floor(raw));
+    }
+
+    private filterSurfacesNotCoveredByInbox(
+        surfaceCodes: readonly string[],
+        coveredForUser: ReadonlySet<string> | undefined,
+        totals: { SurfacesSkippedForInboxSync: number }
+    ): string[] {
+        if (!coveredForUser || coveredForUser.size === 0) {
+            return [...surfaceCodes];
+        }
+        const remaining: string[] = [];
+        for (const code of surfaceCodes) {
+            if (coveredForUser.has(code.trim().toLowerCase())) {
+                totals.SurfacesSkippedForInboxSync++;
+            } else {
+                remaining.push(code);
+            }
+        }
+        return remaining;
     }
 
     private normalizeSurfaceCodes(raw: string[] | undefined): string[] | undefined {
@@ -511,3 +587,146 @@ export async function DiscoverOptedInWorkSurfaceUsers(params: {
 }
 
 const defaultDiscoverOptedInWorkSurfaceUsers = DiscoverOptedInWorkSurfaceUsers;
+
+
+/** Driver class name of the authoritative Unified Inbox Background Sync scheduled job. */
+const INBOX_BACKGROUND_SYNC_DRIVER_CLASS = 'InboxBackgroundSyncScheduledJobDriver';
+
+/**
+ * Discovers whether Unified Inbox Background Sync is Active and which overlapping messaging
+ * work surfaces (`MicrosoftMail`, `Gmail`, `Slack`, `TeamsChat`) each eligible user already
+ * has covered by an active `MJ: Inbox Accounts` row on an active `MJ: Inbox Channel Types`.
+ * Fails soft (returns empty coverage) when the provider lacks Inbox metadata (e.g. legacy test mocks).
+ */
+export async function DiscoverInboxCoveredWorkSurfaces(params: {
+    ContextUser: UserInfo;
+    Provider?: IMetadataProvider;
+    EligibleUserIDs: readonly string[];
+}): Promise<WorkSurfaceInboxCoverageResult> {
+    const empty: WorkSurfaceInboxCoverageResult = {
+        InboxBackgroundSyncActive: false,
+        CoveredSurfacesByUser: new UUIDMap<Set<string>>(),
+    };
+    if (params.EligibleUserIDs.length === 0) {
+        return empty;
+    }
+    const rv = params.Provider ? RunView.FromMetadataProvider(params.Provider) : new RunView();
+    const systemUser = await resolveSystemUserForPollDiscovery(params.ContextUser, params.Provider);
+    return discoverInboxCoveredWorkSurfacesCrossDialect(rv, systemUser, params.EligibleUserIDs);
+}
+
+async function isInboxBackgroundSyncJobActive(rv: RunView, systemUser: UserInfo): Promise<boolean> {
+    const jobTypeRes = await rv.RunView<{ ID: string }>(
+        {
+            EntityName: 'MJ: Scheduled Job Types',
+            ExtraFilter: `DriverClass = '${INBOX_BACKGROUND_SYNC_DRIVER_CLASS}'`,
+            Fields: ['ID'],
+            MaxRows: 5,
+            ResultType: 'simple',
+        },
+        systemUser
+    );
+    if (!jobTypeRes.Success || jobTypeRes.Results.length === 0) {
+        return false;
+    }
+    const jobTypeIn = jobTypeRes.Results.map((r) => `'${EscapeSQLString(r.ID)}'`).join(',');
+    const activeJobRes = await rv.RunView<{ ID: string }>(
+        {
+            EntityName: 'MJ: Scheduled Jobs',
+            ExtraFilter: `Status = 'Active' AND JobTypeID IN (${jobTypeIn})`,
+            Fields: ['ID'],
+            MaxRows: 1,
+            ResultType: 'simple',
+        },
+        systemUser
+    );
+    return activeJobRes.Success && activeJobRes.Results.length > 0;
+}
+
+async function loadActiveInboxDriverSurfaceMap(rv: RunView, systemUser: UserInfo): Promise<UUIDMap<string>> {
+    const driverToSurfaceCode = new Map<string, string>();
+    for (const [surfaceCode, driverClass] of Object.entries(WORK_SURFACE_TO_INBOX_DRIVER_MAP)) {
+        driverToSurfaceCode.set(driverClass.toLowerCase(), surfaceCode);
+    }
+    const channelRes = await rv.RunView<{ ID: string; DriverClass: string }>(
+        {
+            EntityName: 'MJ: Inbox Channel Types',
+            ExtraFilter: 'IsActive = 1',
+            Fields: ['ID', 'DriverClass'],
+            ResultType: 'simple',
+        },
+        systemUser
+    );
+    const channelIdToSurface = new UUIDMap<string>();
+    if (!channelRes.Success) {
+        return channelIdToSurface;
+    }
+    for (const ch of channelRes.Results) {
+        const mapped = driverToSurfaceCode.get((ch.DriverClass ?? '').trim().toLowerCase());
+        if (mapped && ch.ID) {
+            channelIdToSurface.Set(ch.ID, mapped);
+        }
+    }
+    return channelIdToSurface;
+}
+
+async function loadUserInboxCoveredSurfaceMap(
+    rv: RunView,
+    systemUser: UserInfo,
+    eligibleUserIDs: readonly string[],
+    channelIdToSurface: UUIDMap<string>
+): Promise<UUIDMap<Set<string>>> {
+    const coveredByUser = new UUIDMap<Set<string>>();
+    const userIn = eligibleUserIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    const acctRes = await rv.RunView<{ OwnerUserID: string | null; ChannelTypeID: string }>(
+        {
+            EntityName: 'MJ: Inbox Accounts',
+            ExtraFilter: `IsActive = 1 AND OwnerUserID IN (${userIn})`,
+            Fields: ['OwnerUserID', 'ChannelTypeID'],
+            BypassCache: true,
+            ResultType: 'simple',
+        },
+        systemUser
+    );
+    if (!acctRes.Success) {
+        return coveredByUser;
+    }
+    for (const acct of acctRes.Results) {
+        const uid = acct.OwnerUserID?.trim();
+        const surface = acct.ChannelTypeID ? channelIdToSurface.Get(acct.ChannelTypeID) : undefined;
+        if (!uid || !surface) continue;
+        let set = coveredByUser.Get(uid);
+        if (!set) {
+            set = new Set<string>();
+            coveredByUser.Set(uid, set);
+        }
+        set.add(surface);
+    }
+    return coveredByUser;
+}
+
+async function discoverInboxCoveredWorkSurfacesCrossDialect(
+    rv: RunView,
+    systemUser: UserInfo,
+    eligibleUserIDs: readonly string[]
+): Promise<WorkSurfaceInboxCoverageResult> {
+    const empty: WorkSurfaceInboxCoverageResult = {
+        InboxBackgroundSyncActive: false,
+        CoveredSurfacesByUser: new UUIDMap<Set<string>>(),
+    };
+    try {
+        if (!(await isInboxBackgroundSyncJobActive(rv, systemUser))) {
+            return empty;
+        }
+        const channelIdToSurface = await loadActiveInboxDriverSurfaceMap(rv, systemUser);
+        if (channelIdToSurface.Size === 0) {
+            return { InboxBackgroundSyncActive: true, CoveredSurfacesByUser: new UUIDMap<Set<string>>() };
+        }
+        const coveredByUser = await loadUserInboxCoveredSurfaceMap(rv, systemUser, eligibleUserIDs, channelIdToSurface);
+        return { InboxBackgroundSyncActive: true, CoveredSurfacesByUser: coveredByUser };
+    } catch {
+        return empty;
+    }
+}
+
+const defaultDiscoverInboxCoveredSurfaces = DiscoverInboxCoveredWorkSurfaces;

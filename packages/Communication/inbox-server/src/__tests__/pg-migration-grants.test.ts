@@ -120,7 +120,21 @@ const ALL_INBOX_ENTITIES: ReadonlyArray<InboxEntityDescriptor> = [
   },
 ];
 
-const GUARDED_OUTBOX_PROCS = ['spInboxClaimMessageForSend', 'spInboxCancelMessageByState'] as const;
+const GUARDED_OUTBOX_PROCS = [
+  'spInboxClaimMessageForSend',
+  'spInboxCancelMessageByState',
+] as const;
+
+const GUARDED_SYNC_LEASE_PROCS = [
+  'spInboxAcquireAccountSyncLease',
+  'spInboxRenewAccountSyncLease',
+  'spInboxReleaseAccountSyncLease',
+] as const;
+
+const ALL_GUARDED_INBOX_PROCS = [
+  ...GUARDED_OUTBOX_PROCS,
+  ...GUARDED_SYNC_LEASE_PROCS,
+] as const;
 
 interface ObjectPrivileges {
   select: Set<AppRole>;
@@ -543,7 +557,7 @@ function collectSourceTsFiles(dir: string): string[] {
 }
 
 function allInboxTargetObjects(): string[] {
-  const targets: string[] = [...GUARDED_OUTBOX_PROCS];
+  const targets: string[] = [...ALL_GUARDED_INBOX_PROCS];
   for (const entity of ALL_INBOX_ENTITIES) {
     targets.push(entity.tableName, entity.viewName, entity.spCreate, entity.spUpdate, entity.spDelete);
   }
@@ -676,6 +690,10 @@ describe('PostgreSQL & SQL Server Inbox migration role grants & guarded outbox s
         content,
         `Raw UPDATE against InboxMessage found in ${path.relative(REPO_ROOT, filePath)} — must call spInboxClaimMessageForSend / spInboxCancelMessageByState instead`,
       ).not.toMatch(/\bUPDATE\b[^;\n]*\bInboxMessage\b/i);
+      expect(
+        content,
+        `Raw UPDATE against InboxAccount found in ${path.relative(REPO_ROOT, filePath)} — must call spInbox*AccountSyncLease instead`,
+      ).not.toMatch(/\bUPDATE\b[^;\n]*\bInboxAccount\b/i);
     }
   });
 
@@ -723,6 +741,14 @@ describe('PostgreSQL & SQL Server Inbox migration role grants & guarded outbox s
           stateAfter.get(procName)?.execute.has('cdp_UI'),
           `Migration ${currentName} dropped cdp_UI EXECUTE on ${procName}`,
         ).toBe(true);
+      }
+      if (currentName >= 'V202612310005') {
+        for (const procName of GUARDED_SYNC_LEASE_PROCS) {
+          expect(
+            stateAfter.get(procName)?.execute.has('cdp_UI'),
+            `Migration ${currentName} dropped cdp_UI EXECUTE on ${procName}`,
+          ).toBe(true);
+        }
       }
     }
   });

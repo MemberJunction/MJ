@@ -1799,6 +1799,11 @@ export interface InboxSyncAccountOutput {
   AccountID: string;
   SyncedThreads: number;
   SyncedMessages: number;
+  AlreadyInProgress?: boolean;
+  HealthStatus?: string;
+  RetryAfterSeconds?: number;
+  ReauthNotified?: boolean;
+  NextBackgroundSyncAt?: string | null;
   ErrorMessage?: string;
 }
 
@@ -5483,7 +5488,7 @@ export class InboxSyncAccountOperation extends BaseRemotableOperation<InboxSyncA
     public readonly OperationKey = "Inbox.SyncAccount";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_bc8fb4517ce7b4d5";
+    public readonly ContractFingerprint = "ro_fp_0f4a49167d624a82";
 }
 
 // ============================================================

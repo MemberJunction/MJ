@@ -136,6 +136,10 @@ Both `SlackSurface` and `TeamsChatSurface` share `chat-surface-shared.ts` invari
 - **Transient vs. permanent error isolation:** Permanent target errors (403/404/410, archived/removed channel) isolate and skip only the broken channel; transient errors (429, 5xx, timeouts, HTTP 400) checkpoint at the failing target so the next pass retries without data loss.
 - **Fail-closed channel membership (`ChannelMembershipTruncatedError`):** `ListChannelMemberIdentities` throws if membership pagination exceeds the cap or IDs are blank, allowing downstream collaboration bindings to suspend fail-closed rather than authorize against a partial roster.
 
+### 4.3b Deduplication with Unified Inbox Background Sync
+
+When an organization enables **`Unified Inbox Background Sync`** (`InboxBackgroundSyncScheduledJobDriver`), that job becomes the single authoritative background poller for Outlook, Shared Mailboxes, Teams, Gmail, Slack, MJ Collaboration, and Agent Inboxes (persisting triaged, linked messages that Chief of Staff reads deterministically via `Get Inbox Briefing Summary` inside `Assemble My Briefing` and `Search Inbox Messages`). To prevent double-polling the same connected account, `Work Surface Poll` defaults to `SkipInboxCoveredSurfaces: true` and automatically skips `MicrosoftMail`, `Gmail`, `Slack`, and `TeamsChat` for any user who has an active matching `MJ: Inbox Accounts` row — keeping `Work Surface Poll` focused on Calendar meeting-prep (`MicrosoftCalendar`, `GoogleCalendar`) and non-Inbox surfaces (`GoogleChat`). See [UNIFIED_INBOX_GUIDE.md](UNIFIED_INBOX_GUIDE.md#10-scheduled-background-sync-architecture).
+
 ### 4.4 Prompt-Injection Boundary & Attention Pass
 
 Observed external text (email subjects, chat snippets, calendar descriptions) is **untrusted third-party data** and must never be executed as owner instructions:

@@ -220,7 +220,7 @@ Unified Inbox enforces **mandatory native pre-filtering** (`OwnerUserID` / autho
 Run in order against your target Stage or Production database (SQL Server or PostgreSQL — all Unified Inbox migrations ship with verified dual-DB parity):
 
 ```bash
-# 1. Apply schema, stored procedures (spInboxClaimMessageForSend / spInboxCancelMessageByState), and grants
+# 1. Apply schema, stored procedures (spInboxClaimMessageForSend / spInboxCancelMessageByState / spInbox*AccountSyncLease), and grants
 mj migrate
 
 # 2. Push declarative metadata (channel types, fail-closed org policy, RLS filters, permissions, settings)
@@ -253,6 +253,7 @@ mj rls reconcile
 | OAuth state & PKCE verification | **Yes** | Stateless HKDF/AES-256-GCM sealed tokens (`MJ_OAUTH_STATE_HMAC_SECRET`) + Redis nonce replay store (`REDIS_URL`). |
 | Delegated OAuth refresh-token rotation | **Yes** | 35-second Redis distributed refresh lease (`REDIS_URL`) prevents concurrent pods from invalidating rotating refresh tokens. |
 | Outbox send claim & cancel | **Yes** | Atomic database stored procedures (`spInboxClaimMessageForSend`, `spInboxCancelMessageByState`). |
+| Account background & foreground sync lease | **Yes** | Atomic database stored procedures (`spInboxAcquireAccountSyncLease`, `spInboxRenewAccountSyncLease`, `spInboxReleaseAccountSyncLease` via `UPDATE ... OUTPUT` / `RETURNING`) shared by background workers and foreground `Inbox.SyncAccount`. |
 | Graceful rolling-deploy shutdown | **Yes** | `InboxOutboxDispatcher.Stop()` drains any in-flight sweep (up to 10s) via `ShutdownRegistry` before pod exit. |
 | `MaxAutoSendsPerHour` agent rate cap | **Per-pod** *(N× across N pods)* | Leave `AllowExternalAutoSend = 0` / `AllowInternalAutoSend = 0` (shipped defaults) or account for replica count when setting hourly caps. |
 | Read-state local push debounce & avatar LRU cache | **Per-pod** | Benign; worst case is a brief read-state UI flicker or one extra avatar cache fill per pod. |
@@ -262,7 +263,9 @@ mj rls reconcile
 - Confirm `MJ_MOCK_COMM_DIR` is **unset** and `LocalJsonMultiSource` channel type has `IsActive = 0`.
 - Keep `SharedMailbox` `IsActive = 0` unless explicitly configured with Exchange RBAC for Applications.
 - Confirm `Organization Default Policy` reflects your organization's AI and outbound stance (`EnableAITriage`, `RequireExternalSendConfirm`, `UndoWindowSeconds`, `InternalDomains`).
-- Optional scheduled jobs (`Connected Account Expiry and Remediation Watch`, `Work Surface Poll`) ship `Status = 'Disabled'` — enable only when ready and verify `MJ_SERVER_ROLE` (`all` vs `api`/`worker`) so only worker replicas run background jobs.
+- **Scheduled Background Sync (`Unified Inbox Background Sync`):** Ships `Status = 'Disabled'` (`CronExpression = '0 * * * * *'`, `ConcurrencyMode = 'Skip'`). Flip `Status` to `'Active'` when ready to enable background sync for all active Unified Inbox accounts (Outlook, Shared Mailboxes, Teams, Gmail, Slack, MJ Collaboration, Agent Inboxes). Configure org cadence via `Inbox.BackgroundSyncDefaultIntervalMinutes` (default `5`), `Inbox.BackgroundSyncMinIntervalMinutes` (default `1`), and `Inbox.BackgroundSyncAllowUserOverride` (default `true`).
+- **`MJ_SERVER_ROLE` Isolation:** Only replicas running `MJ_SERVER_ROLE=all` or `MJ_SERVER_ROLE=worker` start `ScheduledJobsService` and execute `Unified Inbox Background Sync`; keep stateless API pods at `MJ_SERVER_ROLE=api`.
+- **Coexistence with `Work Surface Poll`:** Optional scheduled jobs (`Connected Account Expiry and Remediation Watch`, `Work Surface Poll`) also ship `Status = 'Disabled'`. When both `Unified Inbox Background Sync` and `Work Surface Poll` are enabled, `Work Surface Poll` (`SkipInboxCoveredSurfaces: true` by default) automatically skips `MicrosoftMail`, `Gmail`, `Slack`, and `TeamsChat` for users with active matching `MJ: Inbox Accounts` — restricting `Work Surface Poll` to Calendars and `GoogleChat` so the same account is never polled twice.
 
 ---
 

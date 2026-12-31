@@ -1,3 +1,4 @@
+import { UUIDMap } from '@memberjunction/global';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RunView, type UserInfo } from '@memberjunction/core';
 import type { MJScheduledJobEntity } from '@memberjunction/core-entities';
@@ -270,6 +271,70 @@ describe('WorkSurfacePollScheduledJob (ScheduledJobWorkSurfacePoll)', () => {
                 (globalThis as Record<string, unknown>)['___SINGLETON__UserCache'] = origUserCache;
             }
         }
+    });
+
+    it('skips messaging surfaces already covered by active Unified Inbox Background Sync while continuing to poll Calendars & GoogleChat', async () => {
+        const userA = '11111111-1111-4111-8111-111111111111';
+        const userB = '22222222-2222-4222-8222-222222222222';
+        const covered = new UUIDMap<Set<string>>();
+        covered.Set(userA, new Set(['microsoftmail', 'teamschat']));
+        covered.Set(userB, new Set(['microsoftmail', 'gmail', 'slack', 'teamschat']));
+
+        const polledCalls: Array<{ UserIDs?: readonly string[]; SurfaceCodes?: readonly string[] }> = [];
+        const job = new WorkSurfacePollScheduledJob({
+            DiscoverCandidates: async () => ({
+                OrgEnabledSurfaceCodes: ['MicrosoftMail', 'TeamsChat', 'MicrosoftCalendar', 'GoogleChat'],
+                EligibleUserIDs: [userA, userB],
+            }),
+            DiscoverInboxCoverage: async () => ({
+                InboxBackgroundSyncActive: true,
+                CoveredSurfacesByUser: covered,
+            }),
+            RunAttentionPass: async (_user, opts) => {
+                polledCalls.push({ UserIDs: opts?.UserIDs, SurfaceCodes: opts?.SurfaceCodes });
+                return {
+                    UsersProcessed: 1,
+                    SurfacesSynced: opts?.SurfaceCodes?.length ?? 0,
+                    ActivitiesEvaluated: 0,
+                    ActivitiesSurfaced: 0,
+                    ActivitiesSkippedCap: 0,
+                    Failures: [],
+                };
+            },
+        });
+
+        const res = await job.Execute(makeContext({ MaxUsersPerRun: 10 }));
+        expect(res.Success).toBe(true);
+        expect(polledCalls).toEqual([
+            { UserIDs: [userA], SurfaceCodes: ['MicrosoftCalendar', 'GoogleChat'] },
+            { UserIDs: [userB], SurfaceCodes: ['MicrosoftCalendar', 'GoogleChat'] },
+        ]);
+        expect(res.Details?.SurfacesSkippedForInboxSync).toBe(4);
+        expect(res.Details?.InboxBackgroundSyncActive).toBe(true);
+    });
+
+    it('does not invoke RunAttentionPass at all when every surface for a user is already covered by active Unified Inbox Background Sync', async () => {
+        const userA = '11111111-1111-4111-8111-111111111111';
+        const covered = new UUIDMap<Set<string>>();
+        covered.Set(userA, new Set(['microsoftmail', 'teamschat']));
+        const runSpy = vi.fn();
+
+        const job = new WorkSurfacePollScheduledJob({
+            DiscoverCandidates: async () => ({
+                OrgEnabledSurfaceCodes: ['MicrosoftMail', 'TeamsChat'],
+                EligibleUserIDs: [userA],
+            }),
+            DiscoverInboxCoverage: async () => ({
+                InboxBackgroundSyncActive: true,
+                CoveredSurfacesByUser: covered,
+            }),
+            RunAttentionPass: runSpy,
+        });
+
+        const res = await job.Execute(makeContext({}));
+        expect(res.Success).toBe(true);
+        expect(runSpy).not.toHaveBeenCalled();
+        expect(res.Details?.SurfacesSkippedForInboxSync).toBe(2);
     });
 });
 

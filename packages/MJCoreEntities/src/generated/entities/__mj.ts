@@ -98260,6 +98260,98 @@ export class MJInboxAccountEntity extends BaseEntity<MJInboxAccountEntityType> {
     }
 
     /**
+    * * Field Name: SyncLeaseOwner
+    * * Display Name: Sync Lease Owner
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Unique worker/invocation lease token currently holding the atomic sync lease for this account (NULL when idle).
+    */
+    get SyncLeaseOwner(): string | null {
+        return this.Get('SyncLeaseOwner');
+    }
+    set SyncLeaseOwner(value: string | null) {
+        this.Set('SyncLeaseOwner', value);
+    }
+
+    /**
+    * * Field Name: SyncLeaseExpiresAt
+    * * Display Name: Sync Lease Expires At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC expiration timestamp of the active sync lease; expired leases are automatically eligible for crash-recovery takeover.
+    */
+    get SyncLeaseExpiresAt(): Date | null {
+        return this.Get('SyncLeaseExpiresAt');
+    }
+    set SyncLeaseExpiresAt(value: Date | null) {
+        this.Set('SyncLeaseExpiresAt', value);
+    }
+
+    /**
+    * * Field Name: LastBackgroundSyncAt
+    * * Display Name: Last Background Sync At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp of the most recent scheduled background sync attempt for this account.
+    */
+    get LastBackgroundSyncAt(): Date | null {
+        return this.Get('LastBackgroundSyncAt');
+    }
+    set LastBackgroundSyncAt(value: Date | null) {
+        this.Set('LastBackgroundSyncAt', value);
+    }
+
+    /**
+    * * Field Name: NextBackgroundSyncAt
+    * * Display Name: Next Background Sync At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this account is next eligible for scheduled background sync (NULL = immediately due when healthy/active).
+    */
+    get NextBackgroundSyncAt(): Date | null {
+        return this.Get('NextBackgroundSyncAt');
+    }
+    set NextBackgroundSyncAt(value: Date | null) {
+        this.Set('NextBackgroundSyncAt', value);
+    }
+
+    /**
+    * * Field Name: ConsecutiveSyncErrors
+    * * Display Name: Consecutive Sync Errors
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Number of consecutive failed sync attempts since the last successful sync (reset to 0 on success; drives exponential backoff).
+    */
+    get ConsecutiveSyncErrors(): number {
+        return this.Get('ConsecutiveSyncErrors');
+    }
+    set ConsecutiveSyncErrors(value: number) {
+        this.Set('ConsecutiveSyncErrors', value);
+    }
+
+    /**
+    * * Field Name: ReauthNotifiedAt
+    * * Display Name: Reauth Notified At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when the account owner was notified that re-authentication is required; prevents duplicate alerts until cleared on reconnect or successful sync.
+    */
+    get ReauthNotifiedAt(): Date | null {
+        return this.Get('ReauthNotifiedAt');
+    }
+    set ReauthNotifiedAt(value: Date | null) {
+        this.Set('ReauthNotifiedAt', value);
+    }
+
+    /**
+    * * Field Name: BackgroundSyncIntervalMinutes
+    * * Display Name: Background Sync Interval Minutes
+    * * SQL Data Type: int
+    * * Description: Optional per-account scheduled background sync interval override in minutes (clamped server-side to org minimum when overrides are enabled; NULL inherits org default).
+    */
+    get BackgroundSyncIntervalMinutes(): number | null {
+        return this.Get('BackgroundSyncIntervalMinutes');
+    }
+    set BackgroundSyncIntervalMinutes(value: number | null) {
+        this.Set('BackgroundSyncIntervalMinutes', value);
+    }
+
+    /**
     * * Field Name: ChannelType
     * * Display Name: Channel Type
     * * SQL Data Type: nvarchar(100)
