@@ -13,11 +13,12 @@
 import { NgModule, ModuleWithProviders, enableProdMode, isDevMode } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
+import { ResolveMJAPIURL } from '@memberjunction/core';
 import { MJExplorerAppComponent } from './explorer-app.component';
 import { MJLoginSlotDirective } from './login-slot.directive';
 import { MJLoginPickerComponent, MJLoginRegionComponent } from '@memberjunction/ng-auth-services';
 import { MJEnvironmentConfig, MJ_ENVIRONMENT, MJ_STARTUP_VALIDATION } from '@memberjunction/ng-bootstrap/types';
-import { GUEST_MEETING_ENDPOINT_CONFIG, ShellModule, StartupValidationService, SystemValidationBannerComponent, ServerConnectivityBannerComponent, TemplateUserBannerComponent } from '@memberjunction/ng-explorer-core';
+import { GUEST_MEETING_ENDPOINT_CONFIG, PUBLIC_BOOKING_ENDPOINT_CONFIG, ShellModule, StartupValidationService, SystemValidationBannerComponent, ServerConnectivityBannerComponent, TemplateUserBannerComponent } from '@memberjunction/ng-explorer-core';
 import { BrowserTabControlHost, ConversationsModule, MJ_SHARED_SURFACE_CONTROL_HOST } from '@memberjunction/ng-conversations';
 import { FeedbackModule } from '@memberjunction/ng-feedback';
 import { MJServiceWorkerModule, UpdateNotificationComponent } from '@memberjunction/ng-explorer-service-worker';
@@ -116,6 +117,17 @@ export class MJExplorerAppModule {
         {
           provide: GUEST_MEETING_ENDPOINT_CONFIG,
           useValue: { GRAPHQL_URI: environment.GRAPHQL_URI }
+        },
+        {
+          provide: PUBLIC_BOOKING_ENDPOINT_CONFIG,
+          useValue: (() => {
+            const resolvedMjApi = ResolveMJAPIURL(environment.MJAPI_URI);
+            return {
+              GRAPHQL_URI: environment.GRAPHQL_URI,
+              MJAPI_URI: environment.MJAPI_URI,
+              ...(resolvedMjApi ? { BOOKING_API_URL: `${resolvedMjApi}/booking` } : {}),
+            };
+          })(),
         },
         {
           provide: MJ_STARTUP_VALIDATION,
