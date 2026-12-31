@@ -155,6 +155,23 @@ export interface QueryCacheAuthorization {
      * denials never share a slot. Undefined when the rows are the same for every authorized user.
      */
     fieldSecurityKey?: string;
+    /**
+     * When true, `RunQuery` must skip `LocalCacheManager` reads and writes for this query
+     * (for example, queries that read post-SQL row-filtered entities such as `MJ: Record Changes`).
+     */
+    skipCache?: boolean;
+    /**
+     * Canonical RLS posture scope key computed from the query's resolved read set and the caller's
+     * effective row filters. When present, replaces the per-user key in the cache fingerprint so
+     * callers with identical effective database filters share a slot. Undefined falls back to the
+     * per-user key (`ComputeRunQueryRLSScopeKey`).
+     */
+    rlsPostureKey?: string;
+    /**
+     * Default finite TTL in milliseconds derived from the query's `CacheTTLMinutes` when the
+     * caller did not pass an explicit `CacheLocalTTL`.
+     */
+    defaultCacheTTLMs?: number;
 }
 
 export const AllMetadataArrays = [
@@ -3754,17 +3771,47 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         return segment;
     }
 
+    private static readonly DEFAULT_SHARED_RUNQUERY_TTL_MS = 5 * 60 * 1000; // 5-minute fallback finite TTL for shared RunQuery cache slots when neither CacheLocalTTL nor Query.CacheTTLMinutes is set
+
     /** Returns true when `user` carries request-specific session-narrowing claims requiring isolated cache slots. */
     protected isCallerNarrowedForRLSCache(user: UserInfo | undefined): boolean {
-        return Boolean(
-            user &&
-            (user.APIKeyRowFilters?.length ||
-                user.IsMagicLinkAnonymous === true ||
-                user.WidgetGuestContext ||
-                user.TenantContext ||
-                user.SupportAccessScope ||
-                user.ImpersonationContext)
+        if (!user) {
+            return false;
+        }
+        const acting = user.APIKeyActingContext;
+        const hasActingContext = Boolean(
+            acting &&
+            (acting.ActingOrganizationID ||
+                acting.ActingPersonID ||
+                acting.ActingScopeID ||
+                acting.ActingCompanyIDs?.length)
         );
+        const scope = user.MagicLinkScope;
+        const hasMagicLinkScope = Boolean(scope && (scope.ResourceID || scope.ResourceType));
+        return Boolean(
+            user.APIKeyRowFilters?.length ||
+            user.IsMagicLinkAnonymous === true ||
+            user.WidgetGuestContext ||
+            user.TenantContext ||
+            user.SupportAccessScope ||
+            user.ImpersonationContext ||
+            hasActingContext ||
+            hasMagicLinkScope
+        );
+    }
+
+    /**
+     * Hook invoked when `RunQuery` serves a result from `LocalCacheManager` without calling
+     * `InternalRunQuery`. Database providers override this to record query audit logs when
+     * `AuditQueryRuns` or `ForceAuditLog` is enabled.
+     */
+    protected AuditCachedQueryHit(
+        _params: RunQueryParams,
+        _auth: QueryCacheAuthorization,
+        _result: RunQueryResult,
+        _contextUser?: UserInfo
+    ): void {
+        // No-op on base/network providers
     }
 
     /** Returns true when `entity` participates in row-level governance and therefore requires per-caller cache slots. */
@@ -3814,21 +3861,54 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         return !this.IsExternalQuery(params);
     }
 
+    /**
+     * Deep-clones cached RunQuery values so callers get mutable rows/metadata identical to a miss
+     * while the underlying cache slot remains frozen and uncorrupted.
+     */
+    private static cloneForRunQueryCache<T>(value: T): T {
+        if (value === null || value === undefined || typeof value !== 'object') {
+            return value;
+        }
+        try {
+            return structuredClone(value);
+        } catch {
+            return JSON.parse(JSON.stringify(value)) as T;
+        }
+    }
+
+    /**
+     * Render-free predicate indicating whether the saved query named by `params` has
+     * `CacheEnabled === true` in metadata so server-side runs opt into `CacheLocal` automatically
+     * unless the caller explicitly sets `CacheLocal: false`.
+     */
+    protected IsQueryCacheEnabledByMetadata(_params: RunQueryParams): boolean {
+        return false;
+    }
+
+    /**
+     * Async hook called before {@link ResolveQueryCacheAuthorization} when query caching is
+     * engaged so providers can lazy-load catalog structures (e.g. the RLS view graph) on first
+     * cached query use rather than on every startup / migration / metadata reload.
+     */
+    protected async PrepareQueryCache(_params: RunQueryParams, _user?: UserInfo): Promise<void> {
+        // Default no-op; overridden by GenericDatabaseProvider.
+    }
+
     public async RunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
         // Shallow-clone for symmetry with RunView — pipeline must never mutate caller objects
         params = { ...params };
 
+        const serverSideExecution = this.ProviderType !== ProviderType.Network || this.TrustLocalCacheCompletely;
+
         // ── CacheLocal: the RunQuery result cache (RunQueryCache category) ──
-        // Engages ONLY on explicit opt-in. Saved queries only (QueryID/QueryName) —
-        // ad-hoc SQL is never cached. Semantics per RunQueryParams JSDoc:
-        //  - cached + unexpired + provider supports RunQueriesWithCacheCheck (client):
-        //    server validates via the Query's CacheValidationSQL → 'current' serves the
-        //    local slot, 'stale'/'no_validation' returns fresh rows and rewrites the slot
-        //  - cached + unexpired + no validation transport (server providers): TTL mode —
-        //    serve directly until expiry
-        //  - miss/expired: run normally, then store with TTL (CacheLocalTTL override,
-        //    else the LocalCacheManager default)
-        const queryCacheEngaged = params.CacheLocal === true
+        // Engages on explicit opt-in (`CacheLocal: true`) or, on server-side runs, when the saved
+        // query's metadata sets `CacheEnabled = true` (unless the caller explicitly passes
+        // `CacheLocal: false`). Saved queries only (QueryID/QueryName) — ad-hoc SQL is never cached.
+        const autoEngagedByMetadata = params.CacheLocal !== true
+            && params.CacheLocal !== false
+            && serverSideExecution
+            && this.IsQueryCacheEnabledByMetadata(params);
+        const queryCacheEngaged = (params.CacheLocal === true || autoEngagedByMetadata)
             && !params.SQL
             && (!!params.QueryID || !!params.QueryName)
             // External-data-source queries own their own TTL caching inside InternalRunQuery
@@ -3845,10 +3925,13 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             && !IsMaterializedDataSource(params.DataSource)
             // A RequireApproved run must check the approval on every run; a cached slot would skip it.
             && !params.RequireApproved
+            // Enrichment runs as the caller and mutates returned rows; enriched rows must not be cached.
+            && !params.Enrichment?.EnricherKey
             && LocalCacheManager.Instance.IsInitialized;
         let queryFingerprint: string | undefined;
         let queryDefinition: QueryDefinitionSignature | undefined;
-        const serverSideExecution = this.ProviderType !== ProviderType.Network || this.TrustLocalCacheCompletely;
+        let skipCacheForQuery = false;
+        let effectiveCacheTTLMs: number | undefined = params.CacheLocalTTL;
         const executionUser = serverSideExecution
             ? (RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined)
             : (contextUser != null
@@ -3856,16 +3939,25 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 : undefined);
         const contextEvaluationUser = serverSideExecution ? executionUser : (executionUser ?? contextUser);
         if (queryCacheEngaged) {
+            await this.PrepareQueryCache(params, executionUser);
             // Resolve + authorize ONCE, BEFORE fingerprinting (B45/B46 seam). The resolved
             // category feeds the fingerprint below, and the same result drives the permission
             // gate on a hit — so the slot key and the authorization decision can never disagree
             // about WHICH query they are talking about.
             const queryAuth = this.ResolveQueryCacheAuthorization(params, executionUser);
+            skipCacheForQuery = queryAuth.skipCache === true;
+            if (effectiveCacheTTLMs === undefined) {
+                if (queryAuth.defaultCacheTTLMs !== undefined && queryAuth.defaultCacheTTLMs > 0) {
+                    effectiveCacheTTLMs = queryAuth.defaultCacheTTLMs;
+                } else if (queryAuth.rlsPostureKey || autoEngagedByMetadata) {
+                    effectiveCacheTTLMs = ProviderBase.DEFAULT_SHARED_RUNQUERY_TTL_MS;
+                }
+            }
             // MaxRows/StartRow shape the result set — they MUST distinguish cache slots,
             // so fold them into the parameters portion of the fingerprint.
             // Server-set values (ServerParameters, the Context.* values the query reads) shape the
             // result too, so one user's slot never answers another user or another day.
-            const serverSegment = this.queryCacheServerSegment(params, contextEvaluationUser, queryAuth);
+            const serverSegment = skipCacheForQuery ? null : this.queryCacheServerSegment(params, contextEvaluationUser, queryAuth);
             const fingerprintParams: Record<string, unknown> = {
                 ...(params.Parameters ?? {}),
                 __maxRows: params.MaxRows ?? -1,
@@ -3882,7 +3974,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     executionUser,
                     contextUser != null
                 );
-                const callerScope = useCallerRLSScope ? ComputeRunQueryRLSScopeKey(executionUser) : undefined;
+                const callerScope = useCallerRLSScope
+                    ? (queryAuth.rlsPostureKey ?? ComputeRunQueryRLSScopeKey(executionUser))
+                    : undefined;
                 queryFingerprint = LocalCacheManager.Instance.GenerateRunQueryFingerprint(
                     // The RESOLVED identity when metadata resolves, so a request by ID, by name, or by
                     // both shares one slot (and a query's slots can be found by its ID). The caller's
@@ -3903,21 +3997,36 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             const cached = queryFingerprint ? await LocalCacheManager.Instance.GetRunQueryResult(queryFingerprint, queryDefinition) : null;
             if (queryFingerprint) {
                 const serveFromSlot = cached
-                    ? (): RunQueryResult => ({
-                        QueryID: cached.queryId ?? params.QueryID ?? '',
-                        QueryName: params.QueryName ?? '',
-                        Success: true,
-                        // Transport boundary: `cached.results` is readonly (shared, deep-frozen cache
-                        // rows) while the outbound Results is mutable — the runtime freeze is the
-                        // enforcement. Same cast as the RunView hit paths above.
-                        Results: cached.results as RunQueryResult['Results'],
-                        RowCount: cached.results.length,
-                        TotalRowCount: cached.rowCount ?? cached.results.length,
-                        ExecutionTime: 0,
-                        ErrorMessage: '',
-                        CacheHit: true,
-                        CacheKey: queryFingerprint
-                    })
+                    ? (): RunQueryResult => {
+                        const hit: RunQueryResult = {
+                            QueryID: cached.queryId ?? queryAuth.queryId ?? params.QueryID ?? '',
+                            QueryName: cached.queryName || queryAuth.queryName || params.QueryName || '',
+                            Success: true,
+                            Results: ProviderBase.cloneForRunQueryCache(cached.results) as RunQueryResult['Results'],
+                            RowCount: cached.results.length,
+                            TotalRowCount: cached.rowCount ?? cached.results.length,
+                            ExecutionTime: 0,
+                            ErrorMessage: '',
+                            CacheHit: true,
+                            CacheKey: queryFingerprint,
+                        };
+                        if (cached.pageNumber !== undefined) {
+                            hit.PageNumber = cached.pageNumber;
+                        }
+                        if (cached.pageSize !== undefined) {
+                            hit.PageSize = cached.pageSize;
+                        }
+                        if (cached.fields !== undefined) {
+                            hit.Fields = ProviderBase.cloneForRunQueryCache(cached.fields);
+                        }
+                        if (cached.appliedParameters !== undefined) {
+                            hit.AppliedParameters = ProviderBase.cloneForRunQueryCache(cached.appliedParameters);
+                        }
+                        if (cached.renderedSQL !== undefined) {
+                            hit.RenderedSQL = cached.renderedSQL;
+                        }
+                        return hit;
+                    }
                     : undefined;
                 const checker = (this as IRunQueryProvider).RunQueriesWithCacheCheck?.bind(this);
                 if (!checker || this.TrustLocalCacheCompletely) {
@@ -3950,7 +4059,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                             // check ValidateQueryForExecution applies on the miss path, so a
                             // hit is never easier to read than a miss.
                             if (queryAuth.authorized) {
-                                return serveFromSlot();
+                                const hit = serveFromSlot();
+                                this.AuditCachedQueryHit(params, queryAuth, hit, executionUser);
+                                return hit;
                             }
                             LogStatusEx({ message: `RunQuery cache: user '${executionUser.Email}' lacks run permission on '${queryAuth.queryName ?? params.QueryName ?? params.QueryID}' — falling through to authorized execution.`, verboseOnly: true });
                         } else if (cached.warmedForUserID && UUIDsEqual(cached.warmedForUserID, executionUser.ID)) {
@@ -3964,7 +4075,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                             // The first version of this gate failed closed on unresolvable
                             // metadata, which silently disabled TTL caching for every
                             // runtime-created query — caught by Q2/Q5/Q10 going red.
-                            return serveFromSlot();
+                            const hit = serveFromSlot();
+                            this.AuditCachedQueryHit(params, queryAuth, hit, executionUser);
+                            return hit;
                         } else {
                             LogStatusEx({ message: `RunQuery cache: '${params.QueryID ?? params.QueryName}' not in cached metadata and requester is not the slot's warmer — falling through to authorized execution.`, verboseOnly: true });
                         }
@@ -4058,11 +4171,24 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // Store in the RunQuery cache on success (fire-and-forget; TTL per CacheLocalTTL
         // or the LocalCacheManager default). maxUpdatedAt is unknown for a plain run —
         // the smart-validation path stamps it when the Query has CacheValidationSQL.
-        if (queryCacheEngaged && queryFingerprint && result.Success) {
+        if (queryCacheEngaged && !skipCacheForQuery && queryFingerprint && result.Success) {
+            // Clone rows/metadata before handing to LocalCacheManager so its in-place deep-freeze
+            // never freezes the caller's returned miss result.
             LocalCacheManager.Instance.SetRunQueryResult(
-                queryFingerprint, result.QueryName, result.Results,
-                '', result.TotalRowCount, result.QueryID, params.CacheLocalTTL,
-                effectiveRunUser?.ID ?? contextUser?.ID, queryDefinition
+                queryFingerprint, result.QueryName, ProviderBase.cloneForRunQueryCache(result.Results),
+                '', result.TotalRowCount, result.QueryID, effectiveCacheTTLMs,
+                effectiveRunUser?.ID ?? contextUser?.ID, queryDefinition,
+                {
+                    appliedParameters: result.AppliedParameters !== undefined
+                        ? ProviderBase.cloneForRunQueryCache(result.AppliedParameters)
+                        : undefined,
+                    fields: result.Fields !== undefined
+                        ? ProviderBase.cloneForRunQueryCache(result.Fields)
+                        : undefined,
+                    pageNumber: result.PageNumber,
+                    pageSize: result.PageSize,
+                    renderedSQL: result.RenderedSQL,
+                }
             ).catch(e => LogError(`RunQuery cache write failed: ${e}`));
         }
 

@@ -1,0 +1,321 @@
+{
+  "TestId": "7C5C91DD-44C0-4B6D-825F-A8E2475D7990",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "707c51b0",
+  "RecordedAt": "2026-12-31T10:14:23.020Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Dismiss the Welcome to MemberJunction tour modal by clicking 'Not now'.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Now I will click the application switcher button to find and open the Workflows application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 58,
+            "YMin": 12,
+            "XMax": 168,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application launcher is open and 'Workflows' is listed at index 37. I will click it to open the Workflows application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Workflows",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[32]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 502,
+            "YMin": 1091,
+            "XMax": 778,
+            "YMax": 1170
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/workflows/Workflows"
+      }
+    },
+    {
+      "Instruction": "The Workflows catalog has finished loading (15 workflows shown). Per the instructions, I will click '+ Create Workflow' (index 13) as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/workflows/Workflows",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create Workflow",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-workflows-resource[1]/mj-workflows-dashboard[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1097,
+            "YMin": 101,
+            "XMax": 1256,
+            "YMax": 134
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/workflows/Workflows"
+      }
+    },
+    {
+      "Instruction": "We are on the Create Workflow screen. I will click 'Blank canvas' (index 13) to select it so we can open a blank workflow draft in Workflow Studio.",
+      "UrlBefore": "http://localhost:4200/app/workflows/Workflows",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "radio",
+          "Name": "Blank canvas\n\nAdd steps and connect them yourself.\n\nBest when you already know the shape.",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-workflows-resource[1]/mj-workflows-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/mj-create-workflow[1]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 44,
+            "YMin": 189,
+            "XMax": 211,
+            "YMax": 349
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/workflows/Workflows"
+      }
+    },
+    {
+      "Instruction": "Blank canvas is selected. The 'Create & Enter Studio' button is currently disabled because the Name field is empty. I will enter a name ('Test Workflow') into the Name textbox (index 16) and then clic",
+      "UrlBefore": "http://localhost:4200/app/workflows/Workflows",
+      "Action": {
+        "Method": "type",
+        "Text": "Test Workflow",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Name — you can change this later",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-workflows-resource[1]/mj-workflows-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/mj-create-workflow[1]/div[1]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 44,
+            "YMin": 384,
+            "XMax": 560,
+            "YMax": 420
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/workflows/Workflows"
+      }
+    },
+    {
+      "Instruction": "Blank canvas is selected. The 'Create & Enter Studio' button is currently disabled because the Name field is empty. I will enter a name ('Test Workflow') into the Name textbox (index 16) and then clic",
+      "UrlBefore": "http://localhost:4200/app/workflows/Workflows",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Selector": "button:has-text(\"Create & Enter Studio\")"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Workflow Studio has loaded for 'Test Workflow'. The Guided Tour modal is covering the canvas, so I'll dismiss it with 'Not now' first. Basic Mode is currently selected; Pro Mode is visible next to it.",
+      "UrlBefore": "http://localhost:4200/app/workflows/Workflows?draft={uuid}&tab=canvas",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/workflows/Workflows?draft={uuid}&tab=canvas"
+      }
+    },
+    {
+      "Instruction": "Guided Tour modal is dismissed. Both 'Basic Mode' (index 14) and 'Pro Mode' (index 15) toggle buttons are visible, with Basic Mode currently active. I will click 'Pro Mode' (index 15) to verify that g",
+      "UrlBefore": "http://localhost:4200/app/workflows/Workflows?draft={uuid}&tab=canvas",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Pro Mode",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-workflows-resource[1]/mj-workflows-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/as-split[1]/as-split-area[1]/mj-workflow-studio[1]/div[1]/header[1]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1101,
+            "YMin": 177,
+            "XMax": 1185,
+            "YMax": 203
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/workflows/Workflows?draft={uuid}&tab=canvas"
+      }
+    },
+    {
+      "Instruction": "Pro Mode is now active and the Governance tab (along with Inspector, Visual Review, Diagnostics, Raw Draft JSON, Version Diff) is visible, confirming governance details appear in Pro Mode. Next, I wil",
+      "UrlBefore": "http://localhost:4200/app/workflows/Workflows?draft={uuid}&tab=canvas",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Basic Mode",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-workflows-resource[1]/mj-workflows-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/as-split[1]/as-split-area[1]/mj-workflow-studio[1]/div[1]/header[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1002,
+            "YMin": 177,
+            "XMax": 1099,
+            "YMax": 203
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/workflows/Workflows?draft={uuid}&tab=canvas"
+      }
+    },
+    {
+      "Instruction": "Basic Mode is now active again. Next, I will click the Preview button (index 17, labeled 'Test Run' in accessibility tree) to confirm the safe Preview banner appears with no Debugger wording.",
+      "UrlBefore": "http://localhost:4200/app/workflows/Workflows?draft={uuid}&tab=canvas",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Test Run",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-workflows-resource[1]/mj-workflows-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/as-split[1]/as-split-area[1]/mj-workflow-studio[1]/div[1]/header[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 40,
+            "YMin": 225,
+            "XMax": 140,
+            "YMax": 259
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/workflows/Workflows?draft={uuid}&tab=canvas"
+      }
+    },
+    {
+      "Instruction": "The Preview panel is open showing the safe 'Simulated · 0 external sends · $0.00' banner and 'Preview input' with no Debugger wording. Now I will click 'Ask Agent Manager' (index 19) to open the docke",
+      "UrlBefore": "http://localhost:4200/app/workflows/Workflows?draft={uuid}&tab=canvas",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Ask Agent Manager",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-workflows-resource[1]/mj-workflows-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/as-split[1]/as-split-area[1]/mj-workflow-studio[1]/div[1]/header[1]/div[2]/button[3]",
+          "BoundingBox": {
+            "XMin": 272,
+            "YMin": 225,
+            "XMax": 456,
+            "YMax": 259
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/workflows/Workflows?draft={uuid}&tab=canvas"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/workflows/Workflows?draft={uuid}&tab=canvas",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

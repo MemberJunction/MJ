@@ -3,15 +3,18 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "2197dac6",
-  "RecordedAt": "2026-12-26T22:48:43.342Z",
+  "RecordedAt": "2026-12-31T09:43:29.703Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [],
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
   "Steps": [
     {
-      "Instruction": "A 'Welcome to MemberJunction' tour modal is blocking the view. I'll click 'Not now' to dismiss it so I can interact with the Queries page.",
+      "Instruction": "A welcome tour modal is blocking the page. I'll dismiss it with 'Not now' so I can reach the Queries search box.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -37,7 +40,7 @@
       }
     },
     {
-      "Instruction": "The welcome modal is dismissed. The Queries page currently shows '0 of 0 queries' and 'No queries available'. I will click the Refresh button in the sidebar to see if the queries load.",
+      "Instruction": "The tour modal is dismissed, but the queries list shows '0 of 0 queries' / 'No queries available', likely due to the 'Resource limit exceeded' error seen in browser diagnostics. I will click the Refre",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -46,12 +49,12 @@
         "Target": {
           "Role": "button",
           "Name": "Refresh",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/button[4]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/mj-refresh-button[1]/button[1]",
           "BoundingBox": {
-            "XMin": 250,
-            "YMin": 185,
-            "XMax": 276,
-            "YMax": 211
+            "XMin": 1021,
+            "YMin": 101,
+            "XMax": 1121,
+            "YMax": 134
           }
         }
       },
@@ -62,7 +65,7 @@
       }
     },
     {
-      "Instruction": "The queries have finished loading (72 of 73 queries, Approved filter active). Now I will type 'Active Users' into the 'Search queries...' textbox in the sidebar to find the query.",
+      "Instruction": "Queries have loaded (72 of 73). Now I will type 'Active Users' into the 'Search queries...' sidebar box (index 23) to find the query.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "type",
@@ -87,7 +90,7 @@
       }
     },
     {
-      "Instruction": "The 'Active Users' query is visible in the left sidebar under MJ > Demos (index 33). I will click it to open the query.",
+      "Instruction": "The search filtered to 'Active Users' under MJ > Demos. I will click on 'Active Users' (index 35) to open it.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -115,7 +118,58 @@
       }
     },
     {
-      "Instruction": "The 'Active Users' query has loaded and displays 229 results (1-100 of 229) in the grid. I will dismiss the 'Working with a Record' guided tour popup by clicking 'Not now' (index 100) and then click t",
+      "Instruction": "Active Users has loaded and auto-ran, currently showing results in Cards view. I will switch the View type combobox (index 35) to 'Grid' so I can interact with the grid.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "select",
+        "Text": "Grid",
+        "Target": {
+          "Role": "combobox",
+          "Name": "View type",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/div[2]/div[2]/select[1]",
+          "Scope": "toolbar:Query actions",
+          "BoundingBox": {
+            "XMin": 544,
+            "YMin": 246,
+            "XMax": 645,
+            "YMax": 275
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The view switched to Grid and shows the Active Users results (1-100 of 239). I will click the 'NAME' column header (index 107) to sort the grid and verify it responds.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "presentation",
+          "Name": "NAME",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/div[3]/mj-data-viewer[1]/div[1]/div[2]/div[1]/mj-grid-data-renderer[1]/mj-data-grid[1]/div[1]/div[1]/div[1]/div[1]/div[2]/div[1]/div[3]/div[1]/div[2]/div[1]/div[2]/div[1]/div[1]/div[1]/div[2]/div[1]/div[1]",
+          "Scope": "region:Active Users — Grid view",
+          "BoundingBox": {
+            "XMin": 345,
+            "YMin": 337,
+            "XMax": 493,
+            "YMax": 377
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The NAME column header click sorted the grid ascending (arrow shown, 'Sort (1)' appeared, rows reordered to cu-reg-mj-0194, 0195, 0196...). The grid responded. The guided tour modal is still present; ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "click",
@@ -138,31 +192,6 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
-      }
-    },
-    {
-      "Instruction": "The 'Active Users' query has loaded and displays 229 results (1-100 of 229) in the grid. I will dismiss the 'Working with a Record' guided tour popup by clicking 'Not now' (index 100) and then click t",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "presentation",
-          "Name": "NAME",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/div[3]/mj-data-viewer[1]/div[1]/div[2]/div[1]/mj-grid-data-renderer[1]/mj-data-grid[1]/div[1]/div[1]/div[1]/div[1]/div[2]/div[1]/div[3]/div[1]/div[2]/div[1]/div[2]/div[1]/div[1]/div[1]/div[2]/div[1]/div[1]",
-          "Scope": "region:Active Users — Grid view",
-          "BoundingBox": {
-            "XMin": 345,
-            "YMin": 337,
-            "XMax": 493,
-            "YMax": 377
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false
       }
     }
   ],

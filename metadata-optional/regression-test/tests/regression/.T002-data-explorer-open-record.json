@@ -42,7 +42,8 @@
         "goal-completion": 0.5,
         "step-count": 0.3,
         "url-match": 0.2
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t002-data-explorer-open-entity-record.json"
     },
     "Status": "Active",
     "Tags": "P0,regression",

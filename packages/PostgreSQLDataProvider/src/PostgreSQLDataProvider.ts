@@ -74,6 +74,7 @@ import type {
 } from '@memberjunction/generic-database-provider';
 import { WithRLSDigestSearchPath } from './rlsDigestSearchPath.js';
 import { BuildPostgreSQLDeclaredRelationReferencesSQL } from './declaredRelationReferenceSQL.js';
+import { BuildPostgreSQLRLSCatalogStampSQL, BuildPostgreSQLRLSViewGraphSQL } from './rlsViewGraphSQL.js';
 import {
     DescribeCatalogParameters, DescribeWrapperSQL, FieldDescriptionOf, MapPostgreSQLDescribeFields, POSTGRESQL_DESCRIBE_CATALOG_SQL, POSTGRESQL_DESCRIBE_TIMEOUT_MS,
     type PostgreSQLDescribeCatalogRow,
@@ -701,6 +702,61 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             this.CurrentUser
         );
         return ParseDeclaredRelationReferenceRows(rows ?? []);
+    }
+
+    protected override async LoadRLSViewGraph(): Promise<import('@memberjunction/generic-database-provider').RLSViewGraphRawData | null> {
+        // Guard with a short transaction-local lock_timeout so pg_get_viewdef inside the full
+        // graph query fails fast instead of deadlocking with concurrent RLS policy DDL; any
+        // failure falls back cleanly to per-user cache keys.
+        const client = await this._connectionManager.AcquireClient();
+        let row: {
+            CatalogStamp?: string;
+            EdgesJson?: string;
+            PoliciesJson?: string;
+            AnnotationsJson?: string;
+            CustomFunctionsJson?: string;
+        } | undefined;
+        try {
+            await client.query('BEGIN READ ONLY');
+            // Must stay well below PostgreSQL's 1000ms default deadlock_timeout so a concurrent
+            // RLS policy DDL never triggers deadlock detection and rolls back the DDL instead.
+            await client.query("SET LOCAL lock_timeout = '100ms'");
+            const result = await client.query<{
+                CatalogStamp?: string;
+                EdgesJson?: string;
+                PoliciesJson?: string;
+                AnnotationsJson?: string;
+                CustomFunctionsJson?: string;
+            }>(BuildPostgreSQLRLSViewGraphSQL());
+            await client.query('COMMIT');
+            row = result.rows?.[0];
+        } catch (err) {
+            await client.query('ROLLBACK').catch(() => {});
+            throw err;
+        } finally {
+            client.release();
+        }
+        if (!row || !row.CatalogStamp) {
+            return null;
+        }
+        return {
+            Platform: 'postgresql',
+            CatalogStamp: String(row.CatalogStamp),
+            Edges: row.EdgesJson ? JSON.parse(row.EdgesJson) : [],
+            Policies: row.PoliciesJson ? JSON.parse(row.PoliciesJson) : [],
+            Annotations: row.AnnotationsJson ? JSON.parse(row.AnnotationsJson) : [],
+            CustomFunctions: row.CustomFunctionsJson ? JSON.parse(row.CustomFunctionsJson) : [],
+        };
+    }
+
+    protected override async LoadRLSCatalogStamp(): Promise<string | null> {
+        const rows = await this.ExecuteSQL<{ CatalogStamp?: string }>(
+            BuildPostgreSQLRLSCatalogStampSQL(),
+            undefined,
+            MarkInternalRLSSessionStampSkip({ description: 'probe RLS view catalog stamp', ignoreLogging: true }, 'clear-only'),
+            this.CurrentUser
+        );
+        return rows?.[0]?.CatalogStamp ? String(rows[0].CatalogStamp) : null;
     }
 
     public override async IntrospectLiveRLSEnforcementState(
