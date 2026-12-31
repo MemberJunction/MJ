@@ -485,7 +485,11 @@ export function NormalizeDomainValue(raw: string | null | undefined): string | n
   if (queryIdx >= 0) cleaned = cleaned.slice(0, queryIdx);
   const portIdx = cleaned.indexOf(':');
   if (portIdx >= 0) cleaned = cleaned.slice(0, portIdx);
-  cleaned = cleaned.replace(/^www\./, '').replace(/\.+$/, '');
+  cleaned = cleaned.replace(/^www\./, '');
+  // A loop, because `/\.+$/` backtracks quadratically on a long run of dots.
+  while (cleaned.endsWith('.')) {
+    cleaned = cleaned.slice(0, -1);
+  }
   return cleaned.includes('.') && !/\s/.test(cleaned) ? cleaned : null;
 }
 

@@ -735,6 +735,8 @@ describe('Overnight Track A1 — Front Door Phase 0 Server Audit Fixes', () => {
 
       expect(ExtractEmailDomain('User@Sub.Acme.COM')).toBe('sub.acme.com');
       expect(NormalizeDomainValue('https://www.Acme.com/pricing?ref=1')).toBe('acme.com');
+      expect(NormalizeDomainValue('www.acme.com...')).toBe('acme.com');
+      expect(NormalizeDomainValue('acme....')).toBeNull();
       expect(IsFreeEmailDomain('gmail.com')).toBe(true);
       expect(IsFreeEmailDomain('acme.com')).toBe(false);
 
