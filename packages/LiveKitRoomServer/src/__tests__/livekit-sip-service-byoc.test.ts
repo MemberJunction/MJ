@@ -148,6 +148,26 @@ describe('LiveKitSipService — BYO carriers', () => {
       expect((error as Error & { cause?: unknown }).cause).toBeUndefined();
     });
 
+    it.each([
+      ['ListOutboundTrunkDetails', 'listSipOutboundTrunk', (svc: LiveKitSipService) => svc.ListOutboundTrunkDetails()],
+      ['EnsureOutboundTrunk (existing-trunk lookup)', 'listSipOutboundTrunk', (svc: LiveKitSipService) => svc.EnsureOutboundTrunk(telnyx)],
+      ['DialIntoRoom', 'createSipParticipant', (svc: LiveKitSipService) => svc.DialIntoRoom({ RoomName: 'r', TrunkID: 't', Number: '+14155550123', ParticipantIdentity: 'i' })],
+      ['DeleteTrunk', 'deleteSipTrunk', (svc: LiveKitSipService) => svc.DeleteTrunk('ST_old')],
+      ['DeleteDispatchRule', 'deleteSipDispatchRule', (svc: LiveKitSipService) => svc.DeleteDispatchRule('SDR_old')],
+      ['ListInboundTrunks', 'listSipInboundTrunk', (svc: LiveKitSipService) => svc.ListInboundTrunks()],
+      ['ListDispatchRules', 'listSipDispatchRule', (svc: LiveKitSipService) => svc.ListDispatchRules()],
+    ] as const)('redacts the API secret from %s SDK errors', async (_label, method, run) => {
+      const sip = fakeSip({ [method]: vi.fn(async () => Promise.reject(new Error(`twirp unauthenticated: bad token signed with ${CONFIG.ApiSecret}`))) });
+      const error = await run(new LiveKitSipService(CONFIG, sip)).then(
+        () => null,
+        (e: Error) => e,
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain('twirp unauthenticated');
+      expect((error as Error).message).not.toContain(CONFIG.ApiSecret);
+      expect((error as Error).stack ?? '').not.toContain(CONFIG.ApiSecret);
+    });
+
     it('redacts inbound-trunk digest credentials from SDK errors too', async () => {
       const sip = fakeSip({ createSipInboundTrunk: vi.fn(async () => Promise.reject(new Error(`rejected password ${SIP_PASSWORD}`))) });
       const error = await new LiveKitSipService(CONFIG, sip)

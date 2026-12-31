@@ -10,8 +10,10 @@
  * 2. `mj.config.cjs` `notifications.smsProvider` (one name — the original setting);
  * 3. `NOTIFICATION_SMS_PROVIDERS` (comma-separated, ordered);
  * 4. `NOTIFICATION_SMS_PROVIDER` (one name);
- * 5. nothing set: **Twilio** (the historical default) when it is configured, followed by every other active
- *    SMS-capable provider as a fallback, so a Twilio-only deployment behaves exactly as before.
+ * 5. nothing set: **Twilio only** (the historical default), and only while it is active and can send. Other carriers
+ *    are never auto-discovered as fallbacks: a seeded-but-unconfigured carrier would just add failed sends, and failing
+ *    over after an ambiguous Twilio error (a timeout Twilio may already have accepted) risks a duplicate SMS. Multi-carrier
+ *    failover is opt-in through an explicit list.
  *
  * Pure: no engine access, so it is unit-tested directly.
  *
@@ -43,7 +45,7 @@ export interface SMSProviderChoice {
     Names: string[];
     /** Human-readable source, for error messages. */
     Setting: string;
-    /** False when nothing was configured and the legacy default applies (auto-discovered fallbacks allowed). */
+    /** False when nothing was configured and the legacy default (Twilio alone) applies. */
     Explicit: boolean;
 }
 
@@ -51,6 +53,8 @@ export interface SMSProviderChoice {
 export interface SMSProviderInfo {
     Name: string;
     Status?: string | null;
+    /** `false` for receive-only providers, which never belong in an outbound chain. */
+    SupportsSending?: boolean | null;
     MessageTypes?: ReadonlyArray<{ Name: string; CommunicationBaseMessageTypeID: string }> | null;
 }
 
@@ -64,6 +68,8 @@ export interface SMSProviderCandidate {
 export interface SMSProviderChain {
     Chain: SMSProviderCandidate[];
     Unknown: string[];
+    /** Providers that exist but were left out because they cannot send (inactive default, or `SupportsSending=false`). */
+    Unusable: string[];
 }
 
 /** Picks the SMS provider list from the settings (see the module comment for the order). */
@@ -94,9 +100,9 @@ export function ResolveSMSProviderChoice(sources: SMSProviderSettingSources): SM
 /**
  * Builds the ordered chain of providers to try.
  *
- * - Explicit choice: exactly the named providers that exist (matched case-insensitively), in the configured order.
- * - Default choice: Twilio first when it exists, then every other ACTIVE provider that can send SMS (it has the
- *   configured message type, or a message type on the SMS base type), alphabetically.
+ * - Explicit choice: exactly the named providers that exist (matched case-insensitively), in the configured order,
+ *   minus any that cannot send (`SupportsSending=false`). An inactive provider is kept — the operator named it.
+ * - Default choice: Twilio alone, when it exists, is active and can send. Nothing else is auto-discovered.
  *
  * Each candidate carries the message type to send as: the configured name when the provider has it, otherwise the
  * provider's own SMS-based message type, otherwise the configured name (the engine then reports the mismatch).
@@ -114,15 +120,21 @@ export function BuildSMSProviderChain(
     if (choice.Explicit) {
         const known = choice.Names.map((n) => byName.get(n.toLowerCase())).filter((p): p is SMSProviderInfo => p !== undefined);
         const unknown = choice.Names.filter((n) => !byName.has(n.toLowerCase()));
-        return { Chain: known.map(toCandidate), Unknown: unknown };
+        return {
+            Chain: known.filter(canSend).map(toCandidate),
+            Unknown: unknown,
+            Unusable: known.filter((p) => !canSend(p)).map((p) => p.Name),
+        };
     }
 
     const legacy = byName.get(LEGACY_DEFAULT_SMS_PROVIDER.toLowerCase());
-    const others = providers
-        .filter((p) => p !== legacy && isActive(p) && canSendSMS(p, messageTypeName, smsBaseTypes))
-        .sort((a, b) => a.Name.localeCompare(b.Name));
-    const ordered = legacy ? [legacy, ...others] : others;
-    return { Chain: ordered.map(toCandidate), Unknown: legacy || others.length > 0 ? [] : [LEGACY_DEFAULT_SMS_PROVIDER] };
+    if (!legacy) {
+        return { Chain: [], Unknown: [LEGACY_DEFAULT_SMS_PROVIDER], Unusable: [] };
+    }
+    if (!isActive(legacy) || !canSend(legacy)) {
+        return { Chain: [], Unknown: [], Unusable: [legacy.Name] };
+    }
+    return { Chain: [toCandidate(legacy)], Unknown: [], Unusable: [] };
 }
 
 function dedupeNames(names: readonly string[]): string[] {
@@ -142,9 +154,8 @@ function isActive(p: SMSProviderInfo): boolean {
     return !p.Status || p.Status.trim().toLowerCase() === 'active';
 }
 
-function canSendSMS(p: SMSProviderInfo, messageTypeName: string, smsBaseTypes: UUIDSet): boolean {
-    const wanted = messageTypeName.trim().toLowerCase();
-    return (p.MessageTypes ?? []).some((mt) => mt.Name.trim().toLowerCase() === wanted || smsBaseTypes.Has(mt.CommunicationBaseMessageTypeID));
+function canSend(p: SMSProviderInfo): boolean {
+    return p.SupportsSending !== false;
 }
 
 function pickMessageType(p: SMSProviderInfo, messageTypeName: string, smsBaseTypes: UUIDSet): string {

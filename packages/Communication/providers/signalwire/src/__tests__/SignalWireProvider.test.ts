@@ -22,7 +22,7 @@ vi.mock('../config', () => ({
   SIGNALWIRE_DEFAULT_COUNTRY_CODE: '',
 }));
 
-import { NormalizeSpaceHost, SignalWireProvider, type SignalWireCredentials } from '../SignalWireProvider';
+import { MAX_SIGNALWIRE_MEDIA_ITEMS, NormalizeSpaceHost, SignalWireProvider, type SignalWireCredentials } from '../SignalWireProvider';
 import type { SignalWireInboundNotificationData } from '../SignalWireTypes';
 
 const PROJECT = '11111111-2222-4333-8444-555555555555';
@@ -264,6 +264,29 @@ describe('SignalWireProvider', () => {
         { Url: 'https://files.example/0.jpg', ContentType: 'image/jpeg' },
         { Url: 'https://files.example/1.gif', ContentType: 'image/gif' },
       ]);
+    });
+
+    it('caps a hostile NumMedia pre-auth instead of looping on it (no event-loop DoS)', async () => {
+      const started = Date.now();
+      for (const numMedia of ['9007199254740991', '1000000000', '1e9', 'Infinity']) {
+        const forged = await provider.ParseNotification(signed({ ...inboundSms, NumMedia: numMedia, MediaUrl0: 'https://files.example/0.jpg' }, 'wrong-key'), creds());
+        expect(forged.SignatureValid).toBe(false);
+        expect((forged.Notifications[0].RawData as SignalWireInboundNotificationData).Media.length).toBeLessThanOrEqual(MAX_SIGNALWIRE_MEDIA_ITEMS);
+      }
+      expect(Date.now() - started).toBeLessThan(1000);
+    });
+
+    it.each(['-5', 'NaN', 'abc', '', '2.5', ' 3'])('treats a non-integer or negative NumMedia %j as no media', async (numMedia) => {
+      const data = (await provider.ParseNotification(signed({ ...inboundSms, NumMedia: numMedia, MediaUrl0: 'https://files.example/0.jpg' }), creds())).Notifications[0]
+        .RawData as SignalWireInboundNotificationData;
+      expect(data.Media).toEqual([]);
+    });
+
+    it('reads at most MAX_SIGNALWIRE_MEDIA_ITEMS media even when more are declared and present', async () => {
+      const params: Record<string, string> = { ...inboundSms, NumMedia: '25' };
+      for (let i = 0; i < 25; i++) params[`MediaUrl${i}`] = `https://files.example/${i}.jpg`;
+      const data = (await provider.ParseNotification(signed(params), creds())).Notifications[0].RawData as SignalWireInboundNotificationData;
+      expect(data.Media).toHaveLength(MAX_SIGNALWIRE_MEDIA_ITEMS);
     });
 
     it('flags (but still returns) a forged or tampered webhook', async () => {

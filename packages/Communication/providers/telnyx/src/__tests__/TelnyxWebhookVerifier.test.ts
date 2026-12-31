@@ -89,6 +89,24 @@ describe('VerifyTelnyxWebhookSignature', () => {
     expect(VerifyTelnyxWebhookSignature(input({ ...base, ...over }))).toEqual({ Valid: false, Reason: reason });
   });
 
+  it.each([
+    [{ ToleranceSeconds: Number.NaN }],
+    [{ ToleranceSeconds: Number.POSITIVE_INFINITY }],
+    [{ ToleranceSeconds: -1 }],
+    [{ NowSeconds: Number.NaN }],
+    [{ NowSeconds: Number.POSITIVE_INFINITY }],
+  ] as const)('fails closed (no replay window bypass) on non-finite or negative clock settings %o', (over) => {
+    const ancient = '1000';
+    const base = { Timestamp: ancient, Signature: signBody(keys.privateKey, ancient, BODY), PublicKey: keys.rawPublicKeyBase64 };
+    expect(VerifyTelnyxWebhookSignature(input({ ...base, ...over }))).toEqual({ Valid: false, Reason: 'invalid-tolerance' });
+  });
+
+  it('fails closed on a timestamp too large to compare exactly', () => {
+    const huge = '9'.repeat(400);
+    const result = VerifyTelnyxWebhookSignature(input({ Timestamp: huge, Signature: signBody(keys.privateKey, huge, BODY), PublicKey: keys.rawPublicKeyBase64 }));
+    expect(result.Valid).toBe(false);
+  });
+
   it('rejects a non-Ed25519 public key', () => {
     const { publicKey } = generateKeyPairSync('x25519');
     const der = publicKey.export({ format: 'der', type: 'spki' }).toString('base64');

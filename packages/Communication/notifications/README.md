@@ -172,14 +172,21 @@ The provider is a Communication Provider name, taken from the first of:
 | Channel | `mj.config.cjs` | Environment variable | Default |
 |---|---|---|---|
 | Email | `notifications.emailProvider` | `NOTIFICATION_EMAIL_PROVIDER` | `SendGrid` |
-| SMS | `notifications.smsProviders` (ordered list), then `notifications.smsProvider` | `NOTIFICATION_SMS_PROVIDERS` (comma-separated), then `NOTIFICATION_SMS_PROVIDER` | `Twilio`, then any other active SMS-capable provider |
+| SMS | `notifications.smsProviders` (ordered list), then `notifications.smsProvider` | `NOTIFICATION_SMS_PROVIDERS` (comma-separated), then `NOTIFICATION_SMS_PROVIDER` | `Twilio` only (when active and able to send) |
 
 **SMS is bring-your-own-carrier.** The SMS setting is an ordered fallback chain: each provider is tried in turn until
-one accepts the message (for example `smsProviders: ['Telnyx', 'Twilio']`). A compliance-gate block stops the chain —
-it is a decision about the recipient, not a carrier failure. With nothing configured, Twilio is used exactly as before
-when it is a Communication Provider, followed by any other **active** provider that has an SMS message type. The
-provider message type defaults to `Standard SMS` (`notifications.smsMessageType` / `NOTIFICATION_SMS_MESSAGE_TYPE`);
-a fallback provider without that name is sent as its own SMS-based message type. Phone numbers are masked in logs.
+one accepts the message (for example `smsProviders: ['Telnyx', 'Twilio']`). Only a failure the carrier itself reports
+moves on to the next provider. The chain stops on a compliance-gate block (a decision about the recipient, not a
+carrier failure), on a local message-processing failure such as a template error (it would fail on every carrier), and
+on any thrown error such as a compliance-gate database failure (fail closed — never risk a second carrier sending an
+SMS the first may already have accepted). Providers with `SupportsSending = false` are skipped.
+
+With nothing configured, **Twilio alone** is used, exactly as before — and only while its provider row is active and
+can send; a disabled Twilio fails the send with a message telling you to set `NOTIFICATION_SMS_PROVIDERS`. Other
+carriers (Telnyx and SignalWire are seeded as providers) are never auto-discovered as fallbacks: multi-carrier
+failover is opt-in through an explicit list. The provider message type defaults to `Standard SMS`
+(`notifications.smsMessageType` / `NOTIFICATION_SMS_MESSAGE_TYPE`); a listed provider without that name is sent as its
+own SMS-based message type. Phone numbers are masked in logs.
 
 A name that is not a configured Communication Provider fails the send with a message naming the setting it came from
 (in a list, unknown names are logged and skipped as long as at least one name is valid). A Microsoft 365 deployment sets the email provider to `MSGraph`; MS Graph sends as the From mailbox, so `NOTIFICATION_FROM_EMAIL` must be a mailbox the app registration is allowed to send as.

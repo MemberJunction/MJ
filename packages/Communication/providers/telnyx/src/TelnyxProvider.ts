@@ -140,7 +140,8 @@ export class TelnyxProvider extends BaseCommunicationProvider {
             messagingProfileId: resolveCredentialValue(credentials?.messagingProfileId, Config.TELNYX_MESSAGING_PROFILE_ID, noFallback) ?? '',
             publicKey: resolveCredentialValue(credentials?.publicKey, Config.TELNYX_PUBLIC_KEY, noFallback) ?? '',
             defaultCountryCode: resolveCredentialValue(credentials?.defaultCountryCode, Config.TELNYX_DEFAULT_COUNTRY_CODE, noFallback) ?? '',
-            webhookToleranceSeconds: tolerance && tolerance > 0 ? tolerance : Config.TELNYX_WEBHOOK_TOLERANCE_SECONDS,
+            // Only a finite, positive tolerance is honoured; NaN / Infinity / ≤0 would weaken or disable the replay window.
+            webhookToleranceSeconds: typeof tolerance === 'number' && Number.isFinite(tolerance) && tolerance > 0 ? tolerance : Config.TELNYX_WEBHOOK_TOLERANCE_SECONDS,
             baseUrl: Config.TELNYX_API_BASE_URL.replace(/\/+$/, ''),
         };
     }
@@ -404,9 +405,12 @@ export class TelnyxProvider extends BaseCommunicationProvider {
         if (!value) {
             return creds.messagingProfileId || { Error: 'CreateSubscription requires an Identifier (messaging profile ID or E.164 number) or a configured TELNYX_MESSAGING_PROFILE_ID' };
         }
-        const asNumber = UUID_SHAPE.test(value) ? null : NormalizeE164(value, creds.defaultCountryCode);
-        if (!asNumber) {
+        if (UUID_SHAPE.test(value)) {
             return value; // a messaging profile ID (Telnyx profile IDs are UUIDs)
+        }
+        const asNumber = NormalizeE164(value, creds.defaultCountryCode);
+        if (!asNumber) {
+            return { Error: `Identifier ${MaskPhoneNumber(value)} is neither a messaging profile ID nor an E.164 number` };
         }
         const lookup = await this.call<TelnyxPhoneNumberRecord[]>(
             creds,
@@ -442,7 +446,7 @@ export class TelnyxProvider extends BaseCommunicationProvider {
         }
         const signatureValid = this.verifySignature(input, credentials);
         const eventType = envelope.data?.event_type ?? '';
-        const payload = envelope.data?.payload;
+        const payload = asRecord(envelope.data?.payload);
         if (eventType !== TELNYX_INBOUND_MESSAGE_EVENT || !payload) {
             return { Success: true, SignatureValid: signatureValid, Notifications: [], SuggestedResponseStatus: 200 };
         }
@@ -574,42 +578,65 @@ function toDate(value: string | null | undefined): Date | undefined {
     return Number.isNaN(at.getTime()) ? undefined : at;
 }
 
+/**
+ * Webhook JSON is untrusted and parsed before authentication: every field read below is shape-checked so a hostile
+ * body (`"to":"x"`, `"media":[null]`, numbers where strings belong, …) is coerced away instead of throwing.
+ */
+function asRecord<T extends object>(value: T | null | undefined): T | null {
+    return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null;
+}
+
+function asString(value: unknown): string | undefined {
+    return typeof value === 'string' ? value : undefined;
+}
+
+/** The elements of `value` that are plain objects; `[]` when it is not an array. */
+function objectItems<T extends object>(value: readonly T[] | null | undefined): T[] {
+    return Array.isArray(value) ? value.filter((item): item is T => asRecord(item) !== null) : [];
+}
+
 function toGetMessageMessage(record: TelnyxMessageRecord): GetMessageMessage {
-    const recipients = (record.to ?? []).map((t) => t.phone_number).filter((n): n is string => typeof n === 'string');
+    const recipients = objectItems(record.to)
+        .map((t) => asString(t.phone_number))
+        .filter((n): n is string => n !== undefined);
     return {
-        From: record.from?.phone_number ?? '',
+        From: asString(asRecord(record.from)?.phone_number) ?? '',
         To: recipients[0] ?? '',
         ToRecipients: recipients,
         Direction: record.direction === 'outbound' ? 'Outbound' : 'Inbound',
-        Body: record.text ?? '',
-        Subject: record.subject ?? undefined,
-        ExternalSystemRecordID: record.id,
-        ReceivedAt: toDate(record.received_at),
-        SentAt: toDate(record.sent_at),
+        Body: asString(record.text) ?? '',
+        Subject: asString(record.subject),
+        ExternalSystemRecordID: asString(record.id),
+        ReceivedAt: toDate(asString(record.received_at)),
+        SentAt: toDate(asString(record.sent_at)),
     };
 }
 
 function toInboundMedia(record: TelnyxMessageRecord): TelnyxInboundMedia[] {
-    return (record.media ?? [])
+    return objectItems(record.media)
         .filter((m) => typeof m.url === 'string' && m.url.length > 0)
-        .map((m) => ({ Url: m.url as string, ContentType: m.content_type ?? null, SizeBytes: typeof m.size === 'number' ? m.size : null }));
+        .map((m) => ({
+            Url: m.url as string,
+            ContentType: asString(m.content_type) ?? null,
+            SizeBytes: typeof m.size === 'number' && Number.isFinite(m.size) ? m.size : null,
+        }));
 }
 
 function toInboundNotification(envelope: TelnyxWebhookEnvelope, payload: TelnyxMessageRecord): NormalizedNotification {
     const message = toGetMessageMessage(payload);
     message.Direction = 'Inbound';
     const rawData: TelnyxInboundNotificationData = {
-        EventType: envelope.data?.event_type ?? TELNYX_INBOUND_MESSAGE_EVENT,
-        EventID: envelope.data?.id ?? null,
-        MessageType: payload.type ?? null,
-        MessagingProfileID: payload.messaging_profile_id ?? null,
+        EventType: asString(envelope.data?.event_type) ?? TELNYX_INBOUND_MESSAGE_EVENT,
+        EventID: asString(envelope.data?.id) ?? null,
+        MessageType: asString(payload.type) ?? null,
+        MessagingProfileID: asString(payload.messaging_profile_id) ?? null,
         Media: toInboundMedia(payload),
         Payload: payload,
     };
     return {
         Kind: 'message',
         ChangeType: 'created',
-        MessageIDs: payload.id ? [payload.id] : [],
+        MessageIDs: message.ExternalSystemRecordID ? [message.ExternalSystemRecordID] : [],
         Identifier: message.To || undefined,
         Message: message,
         RawData: rawData,

@@ -1223,13 +1223,32 @@ describe('NotificationEngine — SMS provider chain and fallback (BYOC)', () => 
     expect(send.mock.calls[0][1]).toBe('Standard SMS');
   });
 
-  it('falls back down an explicit chain and sends a fresh Message to each provider', async () => {
+  it('falls back down an explicit chain on carrier-reported failures and sends a fresh Message to each provider', async () => {
     comm.Providers = [{ Name: 'Twilio' }, { Name: 'Telnyx' }, { Name: 'SignalWire' }];
     NotificationEngine.SMSProviderNames = ['Telnyx', 'SignalWire', 'Twilio'];
-    send.mockResolvedValueOnce({ Success: false, Error: 'Telnyx API error (HTTP 503)' }).mockRejectedValueOnce(new Error('network down')).mockResolvedValueOnce({ Success: true });
+    send
+      .mockResolvedValueOnce({ Success: false, Error: 'Telnyx API error (HTTP 503)' })
+      .mockResolvedValueOnce({ Success: false, Error: 'SignalWire API error (HTTP 401)' })
+      .mockResolvedValueOnce({ Success: true });
     expect(await sendSMS()).toBe(true);
     expect(providersTried()).toEqual(['Telnyx', 'SignalWire', 'Twilio']);
     expect(send.mock.calls[0][2]).not.toBe(send.mock.calls[1][2]);
+  });
+
+  it('fails closed on a thrown error (e.g. a compliance-gate DB failure) instead of trying another carrier', async () => {
+    comm.Providers = [{ Name: 'Telnyx' }, { Name: 'Twilio' }];
+    NotificationEngine.SMSProviderNames = ['Telnyx', 'Twilio'];
+    send.mockRejectedValueOnce(new Error('CheckComplianceGateBatch: connection reset'));
+    expect(await sendSMS()).toBe(false);
+    expect(providersTried()).toEqual(['Telnyx']);
+  });
+
+  it('stops on a local message-processing (template) failure: it would fail identically on every carrier', async () => {
+    comm.Providers = [{ Name: 'Telnyx' }, { Name: 'Twilio' }];
+    NotificationEngine.SMSProviderNames = ['Telnyx', 'Twilio'];
+    send.mockResolvedValueOnce({ Success: false, ProcessingFailed: true, Error: 'Failed to process message: bad template' });
+    expect(await sendSMS()).toBe(false);
+    expect(providersTried()).toEqual(['Telnyx']);
   });
 
   it('reads the comma-separated NOTIFICATION_SMS_PROVIDERS list and matches names case-insensitively', async () => {
@@ -1256,16 +1275,25 @@ describe('NotificationEngine — SMS provider chain and fallback (BYOC)', () => 
     send.mockResolvedValue({ Success: true });
   });
 
-  it('auto-discovers SMS-capable fallbacks behind Twilio when nothing is configured, using each provider\'s SMS message type', async () => {
+  it('does NOT auto-discover other carriers behind Twilio when nothing is configured (Twilio failure is final)', async () => {
     comm.Providers = [
       { Name: 'SendGrid', MessageTypes: [{ Name: 'Email', CommunicationBaseMessageTypeID: 'base-email' }] },
-      { Name: 'Telnyx', Status: 'Active', MessageTypes: [{ Name: 'Telnyx SMS', CommunicationBaseMessageTypeID: SMS_BASE.toUpperCase() }] },
-      { Name: 'SignalWire', Status: 'Disabled', MessageTypes: [{ Name: 'Standard SMS', CommunicationBaseMessageTypeID: SMS_BASE }] },
-      { Name: 'Twilio' },
+      { Name: 'Telnyx', Status: 'Active', SupportsSending: true, MessageTypes: [{ Name: 'Standard SMS', CommunicationBaseMessageTypeID: SMS_BASE }] },
+      { Name: 'SignalWire', Status: 'Active', SupportsSending: true, MessageTypes: [{ Name: 'Standard SMS', CommunicationBaseMessageTypeID: SMS_BASE }] },
+      { Name: 'Twilio', Status: 'Active', SupportsSending: true },
     ];
     send.mockResolvedValueOnce({ Success: false, Error: 'Twilio down' });
-    expect(await sendSMS()).toBe(true);
-    expect(send.mock.calls.map((c) => [c[0], c[1]])).toEqual([['Twilio', 'Standard SMS'], ['Telnyx', 'Telnyx SMS']]);
+    expect(await sendSMS()).toBe(false);
+    expect(providersTried()).toEqual(['Twilio']);
+  });
+
+  it('refuses to send through a disabled Twilio by default, with an actionable error', async () => {
+    comm.Providers = [
+      { Name: 'Twilio', Status: 'Disabled' },
+      { Name: 'Telnyx', Status: 'Active', MessageTypes: [{ Name: 'Standard SMS', CommunicationBaseMessageTypeID: SMS_BASE }] },
+    ];
+    await expect(sendSMS()).rejects.toThrow(/Twilio.*disabled or cannot send.*NOTIFICATION_SMS_PROVIDERS/);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('honours a configured SMS message type', async () => {

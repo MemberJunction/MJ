@@ -7,8 +7,10 @@
  * Security invariants (§6.3):
  * 1. Hands the raw request to the resolved MJ Comms provider's `ParseNotification`.
  * 2. Strictly REFUSES (`401 Unauthorized`) any unauthenticated request:
- *    - Twilio: requires `parseResult.SignatureValid === true` (refuses even though
- *      `TwilioProvider.ParseNotification` returns the parsed message when signature fails).
+ *    - Twilio, Telnyx, SignalWire: require `parseResult.SignatureValid === true` — no shared-secret
+ *      fallback (refuses even though their `ParseNotification` returns the parsed message when the
+ *      signature fails). Telnyx/SignalWire (like Postmark) verify only with the route's own credential,
+ *      never a global env-var key.
  *    - SendGrid Inbound Parse: requires configured shared secret (`X-MJ-Webhook-Secret`,
  *      `Authorization: Bearer`, or `Authorization: Basic`) matching `ClientStateHash` or
  *      credential `inboundSharedSecret` / `webhookSecret` via constant-time comparison.
@@ -461,6 +463,23 @@ async function persistNotificationBinaryAttachments(
     return { Success: true };
 }
 
+/**
+ * Providers whose inbound webhooks are authenticated by their own cryptographic signature ONLY (provider key → the
+ * proof, for log reasons). They never fall back to a shared secret / subscription ClientStateHash.
+ */
+const SIGNATURE_ONLY_PROVIDERS: ReadonlyMap<string, string> = new Map([
+    ['twilio', 'Twilio X-Twilio-Signature'],
+    ['telnyx', 'Telnyx Ed25519 webhook signature'],
+    ['signalwire', 'SignalWire webhook signature'],
+]);
+
+/**
+ * Providers whose verification key/secret must come from the route's own credential, never from a global environment
+ * variable: otherwise a credential without the key (or one that failed to decrypt) would verify webhooks signed for the
+ * server-wide account and route them into this credential's subscriptions.
+ */
+const CREDENTIAL_SCOPED_VERIFICATION_PROVIDERS: ReadonlySet<string> = new Set(['postmark', 'telnyx', 'signalwire']);
+
 export function VerifyInboundNotificationAuthentication(
     ctx: ResolvedInboundIngressContext,
     parseResult: ParseNotificationResult,
@@ -469,11 +488,14 @@ export function VerifyInboundNotificationAuthentication(
     const key = ctx.ProviderKey.trim().toLowerCase();
     const expectedHashes = collectExpectedSecretHashes(ctx);
 
-    if (key === 'twilio') {
+    const signatureOnly = SIGNATURE_ONLY_PROVIDERS.get(key);
+    if (signatureOnly) {
+        // Carriers that sign every webhook cryptographically: the signature (and, for Telnyx, its replay window) is the
+        // only accepted proof. No shared-secret / ClientStateHash fallback, which would bypass both.
         if (parseResult.SignatureValid === true) {
-            return { Authenticated: true, Reason: 'Twilio X-Twilio-Signature verified.' };
+            return { Authenticated: true, Reason: `${signatureOnly} verified.` };
         }
-        return { Authenticated: false, Reason: 'Invalid or missing X-Twilio-Signature.' };
+        return { Authenticated: false, Reason: `Invalid, stale or missing ${signatureOnly}.` };
     }
 
     if (key === 'msgraph' || key === 'microsoftgraph' || key === 'microsoft-graph') {
@@ -864,10 +886,10 @@ export function CreateCommsInboundHandler(options: CommsInboundHandlerOptions = 
             RequestUrl: resolveRequestUrl(req),
         };
 
-        // Disable global env-var webhook secret fallback for Postmark so a per-credential
-        // route cannot be authenticated by COMMUNICATION_VENDOR_WEBHOOK_SECRET__POSTMARK.
+        // Disable global env-var verification-key fallback (Postmark webhook secret, TELNYX_PUBLIC_KEY,
+        // SIGNALWIRE_SIGNING_KEY) so a per-credential route is only ever verified with its own credential.
         const parseCredentials =
-            providerKey === 'postmark'
+            CREDENTIAL_SCOPED_VERIFICATION_PROVIDERS.has(providerKey)
                 ? ctx.Credentials
                     ? { ...ctx.Credentials, disableEnvironmentFallback: true }
                     : { disableEnvironmentFallback: true }

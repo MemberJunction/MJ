@@ -33,6 +33,7 @@ export type TelnyxSignatureFailureReason =
     | 'missing-timestamp'
     | 'invalid-timestamp'
     | 'stale-timestamp'
+    | 'invalid-tolerance'
     | 'signature-mismatch';
 
 /** Outcome of {@link VerifyTelnyxWebhookSignature}. */
@@ -91,7 +92,14 @@ function buildSignedPayload(timestamp: string, rawBody: string, rawBodyBuffer?: 
     return Buffer.concat([Buffer.from(`${timestamp}|`, 'utf8'), body]);
 }
 
+/**
+ * Replay-window check. Fails closed unless the tolerance is a finite, non-negative number and the clock is finite: a
+ * `NaN`/`Infinity` on either side would otherwise make the `>` comparison false and accept any old delivery.
+ */
 function checkTimestamp(raw: string | null | undefined, toleranceSeconds: number, nowSeconds: number): TelnyxSignatureFailureReason | null {
+    if (!Number.isFinite(toleranceSeconds) || toleranceSeconds < 0 || !Number.isFinite(nowSeconds)) {
+        return 'invalid-tolerance';
+    }
     const value = (raw ?? '').trim();
     if (value.length === 0) {
         return 'missing-timestamp';
@@ -99,7 +107,11 @@ function checkTimestamp(raw: string | null | undefined, toleranceSeconds: number
     if (!/^\d+$/.test(value)) {
         return 'invalid-timestamp';
     }
-    return Math.abs(nowSeconds - Number(value)) > toleranceSeconds ? 'stale-timestamp' : null;
+    const timestamp = Number(value);
+    if (!Number.isSafeInteger(timestamp)) {
+        return 'invalid-timestamp';
+    }
+    return Math.abs(nowSeconds - timestamp) > toleranceSeconds ? 'stale-timestamp' : null;
 }
 
 function decodeSignature(raw: string | null | undefined): Buffer | 'missing' | 'invalid' {

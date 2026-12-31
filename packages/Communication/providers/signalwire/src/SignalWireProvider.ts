@@ -56,6 +56,12 @@ const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const LAML_API_PREFIX = '/api/laml/2010-04-01/Accounts';
 
 /**
+ * Most media items read from one inbound MMS webhook. SignalWire (like Twilio) delivers at most 10 per message; it also
+ * matches the engine's `MAX_NORMALIZED_MEDIA_ITEMS`, so nothing above it would be kept anyway.
+ */
+export const MAX_SIGNALWIRE_MEDIA_ITEMS = 10;
+
+/**
  * Per-request SignalWire credentials. Every field falls back to its `SIGNALWIRE_*` environment variable unless
  * `disableEnvironmentFallback` is set.
  */
@@ -586,10 +592,23 @@ function toGetMessageMessage(record: SignalWireMessageRecord): GetMessageMessage
     };
 }
 
+/**
+ * Declared media count, clamped to `[0, MAX_SIGNALWIRE_MEDIA_ITEMS]`. Anything that is not a plain non-negative integer
+ * counts as no media. This runs before the webhook is authenticated, so the loop bound must never come from the caller.
+ */
+export function BoundedNumMedia(raw: string | undefined): number {
+    const value = raw ?? '';
+    if (!/^\d+$/.test(value)) {
+        return 0;
+    }
+    // Long digit strings are "many" without ever being converted (they can exceed Number's safe-integer range).
+    return value.length > String(MAX_SIGNALWIRE_MEDIA_ITEMS).length ? MAX_SIGNALWIRE_MEDIA_ITEMS : Math.min(Number(value), MAX_SIGNALWIRE_MEDIA_ITEMS);
+}
+
 function toInboundMedia(params: Record<string, string>): SignalWireInboundMedia[] {
-    const count = Number.parseInt(params.NumMedia ?? '0', 10);
+    const count = BoundedNumMedia(params.NumMedia);
     const media: SignalWireInboundMedia[] = [];
-    for (let i = 0; Number.isFinite(count) && i < count; i++) {
+    for (let i = 0; i < count; i++) {
         const url = params[`MediaUrl${i}`];
         if (url) {
             media.push({ Url: url, ContentType: params[`MediaContentType${i}`] ?? null });

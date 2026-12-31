@@ -26,19 +26,37 @@ describe('BuildSMSProviderChain', () => {
     { Name: 'SendGrid', Status: 'Active', MessageTypes: [{ Name: 'Email', CommunicationBaseMessageTypeID: 'email' }] },
   ];
 
-  it('default: Twilio first, then active SMS-capable providers alphabetically, each with its SMS message type', () => {
-    const { Chain, Unknown } = BuildSMSProviderChain(ResolveSMSProviderChoice({}), providers, 'Standard SMS', SMS.toUpperCase());
-    expect(Chain).toEqual([
-      { ProviderName: 'Twilio', MessageTypeName: 'Standard SMS' },
-      { ProviderName: 'SignalWire', MessageTypeName: 'Standard SMS' },
-      { ProviderName: 'Telnyx', MessageTypeName: 'Telnyx SMS' },
-    ]);
+  it('default (nothing configured): Twilio ONLY — never auto-fails over to other seeded carriers (no cross-carrier duplicate SMS)', () => {
+    const { Chain, Unknown, Unusable } = BuildSMSProviderChain(ResolveSMSProviderChoice({}), providers, 'Standard SMS', SMS.toUpperCase());
+    expect(Chain).toEqual([{ ProviderName: 'Twilio', MessageTypeName: 'Standard SMS' }]);
     expect(Unknown).toEqual([]);
+    expect(Unusable).toEqual([]);
   });
 
-  it('default without Twilio uses the SMS-capable providers; with none at all it reports Twilio unknown', () => {
-    expect(BuildSMSProviderChain(ResolveSMSProviderChoice({}), providers.slice(1), 'Standard SMS', SMS).Chain.map((c) => c.ProviderName)).toEqual(['SignalWire', 'Telnyx']);
-    expect(BuildSMSProviderChain(ResolveSMSProviderChoice({}), [{ Name: 'SendGrid' }], 'Standard SMS', SMS)).toEqual({ Chain: [], Unknown: ['Twilio'] });
+  it.each(['Disabled', 'Inactive'])('default: a %s Twilio is not used, and the other carriers are still not auto-discovered', (status) => {
+    const withDisabledTwilio = [{ ...providers[0], Status: status }, ...providers.slice(1)];
+    const { Chain, Unknown, Unusable } = BuildSMSProviderChain(ResolveSMSProviderChoice({}), withDisabledTwilio, 'Standard SMS', SMS);
+    expect(Chain).toEqual([]);
+    expect(Unknown).toEqual([]);
+    expect(Unusable).toEqual(['Twilio']);
+  });
+
+  it('default: a receive-only Twilio (SupportsSending=false) is not used', () => {
+    const { Chain, Unusable } = BuildSMSProviderChain(ResolveSMSProviderChoice({}), [{ Name: 'Twilio', SupportsSending: false }, ...providers.slice(1)], 'Standard SMS', SMS);
+    expect(Chain).toEqual([]);
+    expect(Unusable).toEqual(['Twilio']);
+  });
+
+  it('default without Twilio sends nowhere (multi-carrier needs an explicit list) and reports Twilio unknown', () => {
+    expect(BuildSMSProviderChain(ResolveSMSProviderChoice({}), providers.slice(1), 'Standard SMS', SMS)).toEqual({ Chain: [], Unknown: ['Twilio'], Unusable: [] });
+    expect(BuildSMSProviderChain(ResolveSMSProviderChoice({}), [{ Name: 'SendGrid' }], 'Standard SMS', SMS)).toEqual({ Chain: [], Unknown: ['Twilio'], Unusable: [] });
+  });
+
+  it('explicit: skips providers that cannot send (SupportsSending=false), reporting them as unusable', () => {
+    const choice = ResolveSMSProviderChoice({ HostList: ['Telnyx', 'Twilio'] });
+    const { Chain, Unusable } = BuildSMSProviderChain(choice, [{ Name: 'Telnyx', SupportsSending: false }, { Name: 'Twilio' }], 'Standard SMS', SMS);
+    expect(Chain.map((c) => c.ProviderName)).toEqual(['Twilio']);
+    expect(Unusable).toEqual(['Telnyx']);
   });
 
   it('explicit: exactly the configured names in order, using canonical provider names', () => {
@@ -54,7 +72,10 @@ describe('BuildSMSProviderChain', () => {
   });
 
   it('works without an SMS base type id', () => {
-    const { Chain } = BuildSMSProviderChain(ResolveSMSProviderChoice({}), providers, 'Standard SMS', null);
-    expect(Chain.map((c) => c.ProviderName)).toEqual(['Twilio', 'SignalWire']);
+    const { Chain } = BuildSMSProviderChain(ResolveSMSProviderChoice({ HostList: ['Telnyx', 'SignalWire'] }), providers, 'Standard SMS', null);
+    expect(Chain).toEqual([
+      { ProviderName: 'Telnyx', MessageTypeName: 'Standard SMS' },
+      { ProviderName: 'SignalWire', MessageTypeName: 'Standard SMS' },
+    ]);
   });
 });

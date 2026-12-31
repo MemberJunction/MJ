@@ -310,28 +310,30 @@ export class LiveKitSipService {
     if (params.FromNumber !== undefined && params.FromNumber.trim() !== '') {
       requireE164(params.FromNumber, 'FromNumber');
     }
-    await this.sipClient().createSipParticipant(params.TrunkID, params.Number, params.RoomName, {
-      participantIdentity: params.ParticipantIdentity,
-      participantName: params.DisplayName,
-      fromNumber: params.FromNumber,
-      ringingTimeout: params.RingTimeoutSeconds,
-      maxCallDuration: SIP_DIAL_MAX_DURATION_SECONDS,
-      waitUntilAnswered: params.WaitUntilAnswered ?? true,
-      timeout: SIP_DIAL_REQUEST_TIMEOUT_SECONDS,
-    });
+    await this.withRedactedErrors([], () =>
+      this.sipClient().createSipParticipant(params.TrunkID, params.Number, params.RoomName, {
+        participantIdentity: params.ParticipantIdentity,
+        participantName: params.DisplayName,
+        fromNumber: params.FromNumber,
+        ringingTimeout: params.RingTimeoutSeconds,
+        maxCallDuration: SIP_DIAL_MAX_DURATION_SECONDS,
+        waitUntilAnswered: params.WaitUntilAnswered ?? true,
+        timeout: SIP_DIAL_REQUEST_TIMEOUT_SECONDS,
+      }),
+    );
   }
 
   // ── trunks and routing ───────────────────────────────────────────────────────
 
   /** The inbound trunks LiveKit has, optionally only those that include one of the numbers. */
   public async ListInboundTrunks(numbers?: string[]): Promise<SipTrunkSummary[]> {
-    const trunks = await this.sipClient().listSipInboundTrunk(numbers?.length ? { numbers } : undefined);
+    const trunks = await this.withRedactedErrors([], () => this.sipClient().listSipInboundTrunk(numbers?.length ? { numbers } : undefined));
     return trunks.map((t) => ({ TrunkID: t.sipTrunkId, Name: t.name, Numbers: [...t.numbers] }));
   }
 
   /** The outbound trunks LiveKit has. */
   public async ListOutboundTrunks(): Promise<SipTrunkSummary[]> {
-    const trunks = await this.sipClient().listSipOutboundTrunk();
+    const trunks = await this.withRedactedErrors([], () => this.sipClient().listSipOutboundTrunk());
     return trunks.map((t) => ({ TrunkID: t.sipTrunkId, Name: t.name, Numbers: [...t.numbers] }));
   }
 
@@ -355,7 +357,9 @@ export class LiveKitSipService {
     if (rule) {
       return { TrunkID: trunk.TrunkID, DispatchRuleID: rule, CreatedTrunk: !existingTrunk, CreatedDispatchRule: false };
     }
-    const created = await this.sipClient().createSipDispatchRule({ type: 'individual', roomPrefix: params.RoomPrefix }, { name: `${name} dispatch`, trunkIds: [trunk.TrunkID] });
+    const created = await this.withRedactedErrors([], () =>
+      this.sipClient().createSipDispatchRule({ type: 'individual', roomPrefix: params.RoomPrefix }, { name: `${name} dispatch`, trunkIds: [trunk.TrunkID] }),
+    );
     LogStatus(`[LiveKitSip] created dispatch rule ${created.sipDispatchRuleId} (rooms '${params.RoomPrefix}…') on trunk ${trunk.TrunkID}.`);
     return { TrunkID: trunk.TrunkID, DispatchRuleID: created.sipDispatchRuleId, CreatedTrunk: !existingTrunk, CreatedDispatchRule: true };
   }
@@ -374,7 +378,7 @@ export class LiveKitSipService {
 
   /** The id of an `individual` dispatch rule on the trunk whose room prefix matches, if there is one. */
   private async findDispatchRule(trunkID: string, roomPrefix: string): Promise<string | undefined> {
-    const rules = await this.sipClient().listSipDispatchRule({ trunkIds: [trunkID] });
+    const rules = await this.withRedactedErrors([], () => this.sipClient().listSipDispatchRule({ trunkIds: [trunkID] }));
     const match = rules.find((r) => r.rule?.rule.case === 'dispatchRuleIndividual' && r.rule.rule.value.roomPrefix === roomPrefix);
     return match?.sipDispatchRuleId;
   }
@@ -383,7 +387,7 @@ export class LiveKitSipService {
 
   /** The outbound trunks LiveKit has, with their carrier address. Credentials are reduced to a flag. */
   public async ListOutboundTrunkDetails(): Promise<SipOutboundTrunkSummary[]> {
-    const trunks = await this.sipClient().listSipOutboundTrunk();
+    const trunks = await this.withRedactedErrors([], () => this.sipClient().listSipOutboundTrunk());
     return trunks.map((t) => ({
       TrunkID: t.sipTrunkId,
       Name: t.name,
@@ -428,7 +432,7 @@ export class LiveKitSipService {
 
   /** The dispatch rules LiveKit has, optionally only those attached to one trunk. */
   public async ListDispatchRules(trunkID?: string): Promise<SipDispatchRuleSummary[]> {
-    const rules = await this.sipClient().listSipDispatchRule(trunkID ? { trunkIds: [trunkID] } : undefined);
+    const rules = await this.withRedactedErrors([], () => this.sipClient().listSipDispatchRule(trunkID ? { trunkIds: [trunkID] } : undefined));
     return rules.map((r) => {
       const rule = r.rule?.rule;
       const kind: SipDispatchRuleSummary['Kind'] =
@@ -444,7 +448,7 @@ export class LiveKitSipService {
     if (!trunkID?.trim()) {
       throw new SipConfigurationError('DeleteTrunk requires a trunk id.');
     }
-    await this.sipClient().deleteSipTrunk(trunkID);
+    await this.withRedactedErrors([], () => this.sipClient().deleteSipTrunk(trunkID));
     LogStatus(`[LiveKitSip] deleted trunk ${trunkID}.`);
   }
 
@@ -453,11 +457,14 @@ export class LiveKitSipService {
     if (!dispatchRuleID?.trim()) {
       throw new SipConfigurationError('DeleteDispatchRule requires a dispatch rule id.');
     }
-    await this.sipClient().deleteSipDispatchRule(dispatchRuleID);
+    await this.withRedactedErrors([], () => this.sipClient().deleteSipDispatchRule(dispatchRuleID));
     LogStatus(`[LiveKitSip] deleted dispatch rule ${dispatchRuleID}.`);
   }
 
-  /** Runs an SDK call that carries credentials, rethrowing any failure with those credentials (and the API secret) removed. */
+  /**
+   * Runs a SIP SDK call, rethrowing any failure with the given credentials and the LiveKit API secret removed. Every
+   * `sipClient()` call goes through here: SDK/transport errors can echo request data, and the secret must never escape.
+   */
   private async withRedactedErrors<T>(secrets: ReadonlyArray<string | undefined>, call: () => Promise<T>): Promise<T> {
     try {
       return await call();

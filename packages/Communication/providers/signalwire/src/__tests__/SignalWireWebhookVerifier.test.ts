@@ -85,6 +85,18 @@ describe('helpers', () => {
     expect(UrlVariants('not a url')).toEqual(['not a url']);
   });
 
+  it('UrlVariants only rewrites the URL authority, never the path, query or userinfo, and keeps host casing', () => {
+    expect(UrlVariants('https://H.Example.COM/x')).toEqual(['https://H.Example.COM/x', 'https://H.Example.COM:443/x']);
+    expect(UrlVariants('https://h.example/cb?next=https://h.example:443/y')).toEqual([
+      'https://h.example/cb?next=https://h.example:443/y',
+      'https://h.example:443/cb?next=https://h.example:443/y',
+    ]);
+    expect(UrlVariants('https://h.example:443@h.example/x')).toEqual(['https://h.example:443@h.example/x', 'https://h.example:443@h.example:443/x']);
+    expect(UrlVariants('https://h.example:443/p/h.example:443')).toEqual(['https://h.example:443/p/h.example:443', 'https://h.example/p/h.example:443']);
+    expect(UrlVariants('https://h.example?x=1')).toEqual(['https://h.example?x=1', 'https://h.example:443?x=1']);
+    expect(UrlVariants('https://[::1]/x')).toEqual(['https://[::1]/x', 'https://[::1]:443/x']);
+  });
+
   it('SafeEqual compares in constant time and handles length mismatch', () => {
     expect(SafeEqual('abc', 'abc')).toBe(true);
     expect(SafeEqual('abc', 'abd')).toBe(false);

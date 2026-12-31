@@ -104,8 +104,8 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
   /**
    * The ordered SMS provider names in effect. Order: {@link SMSProviderNames}, {@link SMSProviderName},
-   * `NOTIFICATION_SMS_PROVIDERS` (comma-separated), `NOTIFICATION_SMS_PROVIDER`, then the legacy default (`Twilio`,
-   * with any other active SMS-capable provider as a fallback).
+   * `NOTIFICATION_SMS_PROVIDERS` (comma-separated), `NOTIFICATION_SMS_PROVIDER`, then the legacy default (`Twilio`
+   * alone — other carriers are never auto-discovered as fallbacks; multi-carrier failover needs an explicit list).
    */
   public static ResolveSMSProviders(): SMSProviderChoice {
     return ResolveSMSProviderChoice({
@@ -793,8 +793,13 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   }
 
   /**
-   * Tries each SMS provider in order until one accepts the message. A compliance block stops the chain (it is a
-   * decision about the recipient, not a carrier failure). Every failure is reported once, together, if all fail.
+   * Tries each SMS provider in order until one reports a clean failure-free acceptance. Only a failure the carrier
+   * itself REPORTED moves on to the next provider. The chain stops on:
+   * - a compliance block (a decision about the recipient, not a carrier failure);
+   * - a local message-processing failure (`ProcessingFailed` — the template would fail identically everywhere);
+   * - a thrown error (compliance-gate / database failure, or an outcome we cannot classify): fail closed rather than
+   *   risk a second carrier sending an SMS the first may already have accepted.
+   * Every failure is reported once, together.
    */
   private async sendSMSWithFallback(
     commEngine: CommunicationEngine,
@@ -818,8 +823,12 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
           return false;
         }
         failures.push(`${candidate.ProviderName}: ${result?.Error || 'send was not accepted'}`);
+        if (result?.ProcessingFailed) {
+          break; // the message itself could not be built — no other carrier can do better
+        }
       } catch (error: unknown) {
-        failures.push(`${candidate.ProviderName}: ${error instanceof Error ? error.message : String(error)}`);
+        failures.push(`${candidate.ProviderName}: ${error instanceof Error ? error.message : String(error)} (not failing over: outcome unknown)`);
+        break;
       }
     }
     LogError(`[NotificationEngine] SMS for notification type '${typeName}' to ${MaskPhoneNumber(phone)} failed on every provider tried — ${failures.join('; ')}`);
@@ -833,7 +842,16 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   private resolveSMSProviderChain(commEngine: CommunicationEngine): SMSProviderCandidate[] {
     const choice = NotificationEngine.ResolveSMSProviders();
     const smsBaseType = commEngine.BaseMessageTypes.find((t) => t.Type.trim().toLowerCase() === SMS_BASE_MESSAGE_TYPE.toLowerCase());
-    const { Chain, Unknown } = BuildSMSProviderChain(choice, commEngine.Providers, NotificationEngine.ResolveSMSMessageType(), smsBaseType?.ID ?? null);
+    const { Chain, Unknown, Unusable } = BuildSMSProviderChain(choice, commEngine.Providers, NotificationEngine.ResolveSMSMessageType(), smsBaseType?.ID ?? null);
+    if (Chain.length === 0 && Unusable.length > 0) {
+      throw new Error(
+        `SMS provider '${Unusable.join("', '")}' (from ${choice.Setting}) is disabled or cannot send. Enable it, or set ` +
+        `NOTIFICATION_SMS_PROVIDERS / notifications.smsProviders to the carrier(s) notifications should use.`,
+      );
+    }
+    if (Unusable.length > 0) {
+      LogError(`[NotificationEngine] SMS provider(s) '${Unusable.join("', '")}' (from ${choice.Setting}) cannot send (SupportsSending=false); skipping them.`);
+    }
     if (Chain.length === 0) {
       throw new Error(`Notification provider '${choice.Names.join("', '")}' (from ${choice.Setting}) is not a configured Communication Provider.`);
     }

@@ -16845,6 +16845,12 @@ importers:
         specifier: ^3.25.0
         version: 3.25.76
     devDependencies:
+      '@memberjunction/communication-signalwire':
+        specifier: 6.3.0-edge.8
+        version: link:../Communication/providers/signalwire
+      '@memberjunction/communication-telnyx':
+        specifier: 6.3.0-edge.8
+        version: link:../Communication/providers/telnyx
       '@memberjunction/conversations-runtime':
         specifier: 6.3.0-edge.8
         version: link:../ConversationsRuntime

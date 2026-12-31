@@ -277,6 +277,13 @@ describe('TelnyxProvider', () => {
       expect(result.ErrorMessage).toContain('No phone number');
     });
 
+    it.each(['555-0199', 'not-a-number', '12345', 'abc/../../x'])('rejects a malformed Identifier %j instead of treating it as a profile id', async (identifier) => {
+      const result = await provider.CreateSubscription({ Identifier: identifier, NotificationUrl: 'https://mj.example/hook', ChangeTypes: ['created'], ClientState: 's' }, creds({ defaultCountryCode: '' }));
+      expect(result.Success).toBe(false);
+      expect(result.ErrorMessage).toMatch(/neither a messaging profile ID nor an E\.164 number/);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it('DeleteSubscription clears the webhook and treats 404 as success', async () => {
       fetchMock.mockResolvedValueOnce(jsonResponse(200, { data: { id: PROFILE_ID } }));
       expect((await provider.DeleteSubscription({ SubscriptionID: PROFILE_ID }, creds())).Success).toBe(true);
@@ -334,6 +341,42 @@ describe('TelnyxProvider', () => {
     it('acknowledges non-inbound events without notifications', async () => {
       const result = await provider.ParseNotification(webhook({ ...sms, direction: 'outbound' }, 'message.finalized'), creds());
       expect(result).toMatchObject({ Success: true, SignatureValid: true, Notifications: [] });
+    });
+
+    it('falls back to the configured tolerance for a non-finite per-credential tolerance (replays stay rejected)', async () => {
+      const stale = String(Math.floor(Date.now() / 1000) - 3600);
+      for (const tolerance of [Number.POSITIVE_INFINITY, Number.NaN, -5]) {
+        expect((await provider.ParseNotification(webhook(sms, 'message.received', stale), creds({ webhookToleranceSeconds: tolerance }))).SignatureValid).toBe(false);
+      }
+    });
+
+    it.each([
+      ['to is a string', { to: 'x' }],
+      ['to holds null / non-objects', { to: [null, 5, 'x', { phone_number: 7 }, { phone_number: '+18005550100' }] }],
+      ['media is a string', { media: 'x' }],
+      ['media holds null / non-objects', { media: [null, 1, 'x', { url: 5 }, { url: 'https://m.example/1.jpg', content_type: 7, size: '9' }] }],
+      ['from is not an object', { from: 'x', text: 42, id: 99, received_at: {} }],
+    ])('never throws on hostile pre-auth JSON (%s)', async (_label, hostile) => {
+      const result = await provider.ParseNotification(webhook({ ...sms, ...hostile }), creds());
+      expect(result.Success).toBe(true);
+      expect(result.Notifications).toHaveLength(1);
+      const [n] = result.Notifications;
+      expect(typeof n.Message?.From).toBe('string');
+      expect(typeof n.Message?.Body).toBe('string');
+      for (const r of n.Message?.ToRecipients ?? []) expect(typeof r).toBe('string');
+      for (const m of (n.RawData as TelnyxInboundNotificationData).Media) {
+        expect(typeof m.Url).toBe('string');
+        expect(m.ContentType === null || typeof m.ContentType === 'string').toBe(true);
+        expect(m.SizeBytes === null || typeof m.SizeBytes === 'number').toBe(true);
+      }
+    });
+
+    it.each(['null', '"x"', '5', '[1,2]'])('acknowledges (without notifications or throwing) a non-object payload %s', async (payload) => {
+      const timestamp = nowSeconds();
+      const rawBody = `{"data":{"event_type":"message.received","payload":${payload}}}`;
+      const signature = sign(null, Buffer.from(`${timestamp}|${rawBody}`), privateKey).toString('base64');
+      const result = await provider.ParseNotification({ RawBody: rawBody, Headers: { 'telnyx-signature-ed25519': signature, 'telnyx-timestamp': timestamp }, QueryParams: {} }, creds());
+      expect(result).toMatchObject({ Success: true, Notifications: [] });
     });
 
     it.each(['', 'not json', '[]', '{"meta":{}}'])('returns 400 for a malformed body %j', async (raw) => {

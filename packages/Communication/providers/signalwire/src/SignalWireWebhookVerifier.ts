@@ -116,7 +116,11 @@ function compare(a: string, b: string): number {
     return a > b ? 1 : 0;
 }
 
-/** The URL as given, plus the same URL with its default port added or removed. */
+/**
+ * The URL as given, plus the same URL with its default port added or removed. Only the authority's host:port is
+ * rewritten — never the scheme, userinfo, path, query or fragment — and the original spelling (host casing included) is
+ * kept, so the variant differs from what the sender signed only by the port.
+ */
 export function UrlVariants(url: string): string[] {
     let parsed: URL;
     try {
@@ -125,13 +129,33 @@ export function UrlVariants(url: string): string[] {
         return [url];
     }
     const defaultPort = parsed.protocol === 'https:' ? '443' : parsed.protocol === 'http:' ? '80' : '';
-    if (!defaultPort || parsed.port !== '') {
-        return [url]; // unknown scheme, or an explicit non-default port (the URL parser drops a default one)
+    const schemePrefix = `${parsed.protocol}//`;
+    if (!defaultPort || parsed.port !== '' || url.slice(0, schemePrefix.length).toLowerCase() !== schemePrefix) {
+        return [url]; // unknown scheme, an explicit non-default port (the URL parser drops a default one), or an odd spelling
     }
-    const hostWithPort = `${parsed.hostname}:${defaultPort}`;
-    const explicitPort = url.includes(`//${hostWithPort}`) || url.includes(`@${hostWithPort}`);
-    const variant = explicitPort ? url.replace(`${parsed.hostname}:${defaultPort}`, parsed.hostname) : url.replace(`//${parsed.hostname}`, `//${hostWithPort}`);
+    const afterScheme = url.slice(schemePrefix.length);
+    const authorityEnd = firstIndexOfAny(afterScheme, ['/', '?', '#']);
+    const authority = afterScheme.slice(0, authorityEnd);
+    const rest = afterScheme.slice(authorityEnd);
+    const hostStart = authority.lastIndexOf('@') + 1;
+    const userInfo = authority.slice(0, hostStart);
+    const hostPort = authority.slice(hostStart);
+    const portSuffix = `:${defaultPort}`;
+    const variantHostPort = hostPort.endsWith(portSuffix) ? hostPort.slice(0, -portSuffix.length) : `${hostPort}${portSuffix}`;
+    const variant = `${schemePrefix}${userInfo}${variantHostPort}${rest}`;
     return variant === url ? [url] : [url, variant];
+}
+
+/** Index of the first of `chars` in `value`, or `value.length` when none occurs. */
+function firstIndexOfAny(value: string, chars: readonly string[]): number {
+    let end = value.length;
+    for (const ch of chars) {
+        const at = value.indexOf(ch);
+        if (at >= 0 && at < end) {
+            end = at;
+        }
+    }
+    return end;
 }
 
 /** True for `application/json` (any parameters). */
