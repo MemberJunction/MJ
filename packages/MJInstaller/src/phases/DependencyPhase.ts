@@ -56,6 +56,19 @@ export function TagToNpmVersion(tag: string): string {
   return /^\d+\.\d+\.\d+(-[\w.-]+)?(\+[\w.-]+)?$/.test(stripped) ? stripped : 'latest';
 }
 
+export type HoistedDependency = { Section: 'dependencies' | 'devDependencies' } & (
+  | { Name: `@memberjunction/${string}`; VersionSource: 'Release' }
+  | { Name: string; VersionSource: 'Pinned'; Version: string }
+);
+
+export function ResolveDependencyVersion(dependency: HoistedDependency, releaseTag: string): string {
+  if (dependency.VersionSource === 'Release') return TagToNpmVersion(releaseTag);
+  if (!/^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}$/.test(dependency.Version)) {
+    throw new Error(`Expected an exact stable version for ${dependency.Name}`);
+  }
+  return dependency.Version;
+}
+
 /**
  * Timeout for one package-manager install run. Windows gets 30 minutes, matching
  * the build cap: a cold Windows install was observed to exceed 15 minutes (#4478).
@@ -598,11 +611,9 @@ export class DependencyPhase {
    * Only applicable for npm distribution installs — pnpm's isolated linker
    * never nests a package under a workspace member the way npm hoisting can.
    */
-  private static readonly HOISTED_PACKAGES: ReadonlyArray<{
-    Name: string;
-    Section: 'dependencies' | 'devDependencies';
-  }> = [
-    { Name: '@memberjunction/ng-auth-services', Section: 'dependencies' },
+  private static readonly HOISTED_PACKAGES: ReadonlyArray<HoistedDependency> = [
+    { Name: '@memberjunction/ng-auth-services', Section: 'dependencies', VersionSource: 'Release' },
+    { Name: 'nunjucks', Section: 'dependencies', VersionSource: 'Pinned', Version: '3.2.4' },
   ];
 
   /**
@@ -622,11 +633,10 @@ export class DependencyPhase {
 
     const pkgPath = path.join(dir, 'package.json');
     const pkg = await this.fileSystem.ReadJSON<Record<string, Record<string, string>>>(pkgPath);
-    const npmVersion = TagToNpmVersion(tag);
-
     let modified = false;
-
-    for (const { Name, Section } of DependencyPhase.HOISTED_PACKAGES) {
+    for (const dependency of DependencyPhase.HOISTED_PACKAGES) {
+      const { Name, Section } = dependency;
+      const npmVersion = ResolveDependencyVersion(dependency, tag);
       if (!pkg[Section]) {
         pkg[Section] = {};
       }

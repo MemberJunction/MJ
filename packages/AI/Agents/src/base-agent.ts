@@ -249,6 +249,7 @@ import type { AgentTaintedSource } from '@memberjunction/ai-core-plus';
 // mapping strings, so these must be the same functions rather than two copies that agree today.
 import { GetValueFromPath, SetMappedValue } from '@memberjunction/ai-core-plus';
 import { AgentDataPreloader } from './AgentDataPreloader';
+import { IsRuntimeAddedAction } from './runtime-action-changes';
 import { ClientToolRequestManager } from './ClientToolRequestManager';
 import { BuildClientToolResultMessage, ResolveClientToolResultMaxChars, ReplaceMediaBlocksWithStubs, IsMediaBlock, IMAGE_BLOCK_TOKEN_ESTIMATE, WrapUntrustedExternalData } from './client-tool-results';
 import {
@@ -2528,7 +2529,8 @@ export class BaseAgent {
             const preloadedResult = await AgentDataPreloader.Instance.PreloadAgentData(
                 params.agent.ID,
                 params.contextUser,
-                this._agentRun?.ID
+                this._agentRun?.ID,
+                this.ProviderToUse
             );
 
             const totalSources =
@@ -14134,15 +14136,24 @@ The context is now within limits. Please retry your request with the recovered c
 
         try {
             // Execute the action and return the full ActionResult
-            const result = await ActionEngineServer.Instance.RunAction({
+            const runParams = {
                 Action: actionEntity,
                 Params: this.toActionParams(binding, actionEntity),
-                ContextUser: contextUser,
+                ContextUser: contextUser ?? params.contextUser,
+                Provider: this.ProviderToUse,
                 Filters: [],
                 SkipActionLog: false,
                 Context: this.stampActionContext(params),
                 ...this.runBoundDispatchParams(params, actionEntity, audience.Readers, contextUser),
-            });
+            };
+            const engine = ActionEngineServer.Instance;
+            const agentID = params.agent?.ID ?? '';
+            const dispatchAction = () => (typeof engine.RunAgentAction === 'function'
+                ? engine.RunAgentAction(runParams, agentID, IsRuntimeAddedAction(params, actionEntity.ID))
+                : engine.RunAction(runParams));
+            const result = await (typeof AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext === 'function'
+                ? AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(agentID, dispatchAction)
+                : dispatchAction());
             this.recordDispatchOutcome(params, action, actionEntity, result, normalizedParams, skipBreaker);
             return result;
 

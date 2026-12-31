@@ -1,3 +1,4 @@
+import { CurrentTenantWritePolicy, IsTenantWriteScoped } from '../multiTenancy/index.js';
 import {
   AggregateExpression,
   AssertClientInputWritableForUser,
@@ -11,7 +12,10 @@ import {
   EntityInfo,
   EntityPermissionType,
   EntitySaveOptions,
+  FieldSecurityError,
   IMetadataProvider,
+  IsClientSafeRefusal,
+  MarkClientSafeRefusal,
   IRunViewProvider,
   KeyValuePair,
   LogDebug,
@@ -1223,11 +1227,19 @@ export class ResolverBase {
   ): void {
     const key = entityName?.trim().toLowerCase();
     const target = { TargetEntity: key ? provider?.Entities?.find((e) => e.Name.trim().toLowerCase() === key) : undefined };
-    this.assertClientClauseUsesEntityBaseViews(clauses.extraFilter, 'ExtraFilter', provider, user, target);
-    this.assertClientClauseUsesEntityBaseViews(clauses.orderBy, 'OrderBy', provider, user, target);
-    this.assertClientClauseUsesEntityBaseViews(clauses.overrideExcludeFilter, 'OverrideExcludeFilter', provider, user, target);
-    for (const aggregate of clauses.aggregates ?? []) {
-      this.assertClientClauseUsesEntityBaseViews(aggregate?.expression, 'Aggregate', provider, user, { LeaveUnparseableToProvider: true });
+    try {
+      this.assertClientClauseUsesEntityBaseViews(clauses.extraFilter, 'ExtraFilter', provider, user, target);
+      this.assertClientClauseUsesEntityBaseViews(clauses.orderBy, 'OrderBy', provider, user, target);
+      this.assertClientClauseUsesEntityBaseViews(clauses.overrideExcludeFilter, 'OverrideExcludeFilter', provider, user, target);
+      for (const aggregate of clauses.aggregates ?? []) {
+        this.assertClientClauseUsesEntityBaseViews(aggregate?.expression, 'Aggregate', provider, user, { LeaveUnparseableToProvider: true });
+      }
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name !== FieldSecurityError.ErrorName &&
+          /^Invalid (ExtraFilter|OrderBy|OverrideExcludeFilter|Aggregate): /.test(err.message)) {
+        throw MarkClientSafeRefusal(err);
+      }
+      throw err;
     }
   }
 
@@ -1963,9 +1975,9 @@ export class ResolverBase {
       else {
         // The message is the prose a toast shows; `validationErrors` is the same refusal with its
         // field names intact, so the client can paint the fields a server-side ValidateAsync named.
-        throw new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error creating record', {
+        throw MarkClientSafeRefusal(new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error creating record', {
           extensions: RefusalExtensions('CREATE_ENTITY_ERROR', entityName, entityObject.LatestResult),
-        });
+        }));
       }
     } else return null;
   }
@@ -2075,9 +2087,9 @@ export class ResolverBase {
         // starts from `Message`, then appends `Error` and `Errors` — so nothing previously reported is
         // lost, and it still yields undefined when there is genuinely nothing to say, leaving the
         // fallback below to fire rather than showing the user a blank error.
-        throw new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error', {
+        throw MarkClientSafeRefusal(new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error', {
           extensions: RefusalExtensions('SAVE_ENTITY_ERROR', entityName, entityObject.LatestResult),
-        });
+        }));
       }
     } else
       throw new GraphQLError('Save Canceled by BeforeSave() handler in ResolverBase', {
@@ -2174,6 +2186,9 @@ export class ResolverBase {
   ): boolean {
     return (
       entityInfo.TrackRecordChanges ||
+      IsTenantWriteScoped(entityInfo) ||
+      // A tenant-bearing operation outside the HTTP middleware must also use stored truth.
+      (!!user?.TenantContext && !CurrentTenantWritePolicy()) ||
       ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW.has(entityInfo.Name.trim().toLowerCase()) ||
       !this.hasCompleteOldValues(entityInfo, input.OldValues___) ||
       hasDeniedReadFields ||
@@ -2752,9 +2767,9 @@ export class ResolverBase {
         // forward: apps already refuse deletes by overriding Delete() and returning false with the
         // reason on LatestResult, and #3971 proposes a first-class delete-validation seam. Every one
         // of those reasons was being replaced by 'Unknown error' at the API boundary.
-        throw new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error', {
+        throw MarkClientSafeRefusal(new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error', {
           extensions: RefusalExtensions('DELETE_ENTITY_ERROR', entityName, entityObject.LatestResult),
-        });
+        }));
       }
     } else {
       throw new GraphQLError('Delete operation canceled by BeforeDelete() handler in ResolverBase', {

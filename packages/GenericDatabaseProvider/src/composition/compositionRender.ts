@@ -1,3 +1,4 @@
+import { MarkClientSafeRefusal } from '@memberjunction/core';
 import type { DatabasePlatform, QueryDependencySpec, QueryTemplateContext, UserInfo } from '@memberjunction/core';
 import type { QueryParameterDefinition } from '@memberjunction/query-processor';
 import type { SQLDialect } from '@memberjunction/sql-dialect';
@@ -168,7 +169,13 @@ export class CompositionRender {
             { DialectKey: this.options.DialectKey, Scope: { [COMPOSITION_RECORDER_NAME]: recorder.Call } },
         );
         if (recorder.Failure) throw recorder.Failure;
-        if (!result.success) throw new Error(result.error);
+        if (!result.success) {
+            const prefix = 'Parameter validation failed: ';
+            if (result.error?.startsWith(prefix)) {
+                throw MarkClientSafeRefusal(new Error(result.error));
+            }
+            throw new Error(result.error);
+        }
         return { SQL: result.processedSQL, Applied: (result.appliedParameters ?? {}) as Record<string, string> };
     }
 
@@ -353,5 +360,5 @@ export function ShortHash(input: string): string {
 }
 
 function cycleError(path: readonly string[], name: string): Error {
-    return new Error(`Circular query dependency detected: ${path.join(' → ')}. Query "${name}" is already being resolved.`);
+    return MarkClientSafeRefusal(new Error(`Circular query dependency detected: ${path.join(' → ')}. Query "${name}" is already being resolved.`));
 }

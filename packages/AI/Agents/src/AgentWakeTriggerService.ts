@@ -79,7 +79,8 @@ export interface UtilityMailboxIdentityConfiguration {
 export interface InboundUtilityMailboxEmailInput {
     /** Recipient mailbox address (e.g. `cos@company.com`). */
     toAddress: string;
-    /** Verified sender email address (must match an active internal MJ User's `Email`). */
+    /** Provider verification is independent of the claimed From address. */
+    senderAuthVerified?: boolean;
     fromAddress: string;
     /** Email subject line. */
     subject: string;
@@ -352,6 +353,15 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
 
         if (!normalizedTo || !normalizedFrom) {
             return this.notTriggered('IDENTITY_NOT_FOUND', 'Both toAddress and fromAddress are required.');
+        }
+        if (input.senderAuthVerified !== true) {
+            LogStatus(
+                `[AgentWakeTriggerService] Rejected inbound utility mailbox email to ${input.toAddress} from unauthenticated sender "${input.fromAddress}".`
+            );
+            return this.notTriggered(
+                'UNVERIFIED_EXTERNAL_SENDER',
+                `Sender "${input.fromAddress}" failed inbound sender authentication.`
+            );
         }
 
         // 1. Resolve active Email bridge identity matching toAddress

@@ -18,6 +18,8 @@ const { mockConfig, cachedUsers } = vi.hoisted(() => ({
       newUserLimitedToAuthorizedDomains: false,
       newUserAuthorizedDomains: [] as string[],
       newUserRoles: [] as string[],
+      requireVerifiedEmail: false,
+      verifiedEmailOptionalProviders: [] as string[],
     },
     databaseSettings: { metadataCacheRefreshInterval: 0 },
   },
@@ -135,6 +137,8 @@ describe('GetUserPayload email verification', () => {
     cachedUsers.length = 0;
     cachedUsers.push({ ID: 'OWNER-ID', Email: OWNER_EMAIL, IsActive: true, UserRoles: [] });
     mockConfig.userHandling.autoCreateNewUsers = false;
+    mockConfig.userHandling.requireVerifiedEmail = false;
+    mockConfig.userHandling.verifiedEmailOptionalProviders = [];
     vi.spyOn(console, 'log').mockImplementation(() => {});
     warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -186,6 +190,20 @@ describe('GetUserPayload email verification', () => {
     expect(entraResult.emailVerified).toBe(true);
   });
 
+  it('requires verification unless the verified issuer is explicitly exempt', async () => {
+    mockConfig.userHandling.requireVerifiedEmail = true;
+    const login = (claims: Record<string, string | boolean | null>) =>
+      GetUserPayload(`Bearer ${signToken({ email: OWNER_EMAIL, ...claims })}`, 's1', []);
+    await expectRefused(signToken({ email: OWNER_EMAIL }), 'requires email_verified to be true');
+    await expectRefused(signToken({ email: OWNER_EMAIL, email_verified: '' }), 'requires email_verified to be true');
+    mockConfig.userHandling.verifiedEmailOptionalProviders = ['test-idp'];
+    await expect(login({})).resolves.toMatchObject({ userRecord: { ID: 'OWNER-ID' } });
+    await expect(login({ email_verified: null })).resolves.toMatchObject({ userRecord: { ID: 'OWNER-ID' } });
+    await expect(login({ email_verified: ' ', xms_edov: true })).resolves.toMatchObject({ userRecord: { ID: 'OWNER-ID' }, emailVerified: true });
+    await expect(login({ email_verified: false })).rejects.toThrow();
+    await expect(login({ email_verified: 'nope', xms_edov: true })).rejects.toThrow();
+  });
+
   describe('with requireVerifiedEmail on the provider', () => {
     beforeEach(() => {
       registerTestProvider({ requireVerifiedEmail: true });
@@ -217,9 +235,8 @@ describe('GetUserPayload email verification', () => {
       expect(result.emailVerified).toBe(true);
     });
 
-    it('accepts an MJ magic-link token when verification claims are omitted', async () => {
-      const result = await GetUserPayload(`Bearer ${signToken({ email: OWNER_EMAIL, mj_magic_link: true })}`, 's1', []);
-      expect(result.userRecord.ID).toBe('OWNER-ID');
+    it('does not trust an external magic-link assertion', async () => {
+      await expectRefused(signToken({ email: OWNER_EMAIL, mj_magic_link: true }), REASON_CLAIM_NOT_TRUE);
     });
   });
 

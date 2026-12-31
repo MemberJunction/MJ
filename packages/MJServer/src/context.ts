@@ -8,9 +8,9 @@ import sql from 'mssql';
 import { GetSigningKeys, GetSystemUser, GetValidationOptions, VerifyUserRecord, ExtractUserInfoFromPayload } from './auth/index.js';
 import { CloneUserForSessionContext } from './auth/sessionUserClone.js';
 import { EmailsMatch, ResolveUserLookupEmail, type LoginEmailResolution } from './auth/loginEmailResolution.js';
-import { IssuerRequiresVerifiedEmail, ReadTokenEmailVerifiedStatus, ScreenTokenEmailClaims } from './auth/tokenEmailScreen.js';
+import { IssuerRequiresVerifiedEmail, ReadTokenEmailVerifiedStatus, EvaluateTokenEmailPolicy, IsVerifiedEmailRequired, IsOptionalVerifiedProvider } from './auth/tokenEmailScreen.js';
 import { GetAPIKeyActingContextResolver } from './auth/actingContextResolver.js';
-import { TokenExpiredError, AuthProviderFactory } from '@memberjunction/auth-providers';
+import { TokenExpiredError, AuthProviderFactory, LocalDevProvider, MagicLinkProvider } from '@memberjunction/auth-providers';
 import { AuthCache } from './cache.js';
 import { userEmailMap, apiKey, mj_core_schema, configInfo } from './config.js';
 import { BuildPostgreSQLConnectionConfig, PostgreSQLReadOnlyPool, ResolvePostgreSQLEndpoint, ResolvePostgreSQLReadOnlyCredentials } from './postgresqlPoolSettings.js';
@@ -546,11 +546,30 @@ export const GetUserPayload = async (
     }
 
     // Use provider to extract user information
+    const issuer = typeof payload.iss === 'string' ? payload.iss : undefined;
+    const matchedProvider = issuer ? AuthProviderFactory.Instance.getByIssuer(issuer) : undefined;
+    const allProvidersForIssuer = issuer ? AuthProviderFactory.Instance.getAllByIssuer(issuer) : [];
+    const isMagicLink = payload['mj_magic_link'] === true &&
+      typeof MagicLinkProvider === 'function' && matchedProvider instanceof MagicLinkProvider &&
+      allProvidersForIssuer.length > 0 && allProvidersForIssuer.every(provider => provider instanceof MagicLinkProvider);
+    const isLocalDev = payload.aud === 'mj-local-dev' && !!issuer?.endsWith('/local-dev') &&
+      typeof LocalDevProvider === 'function' && matchedProvider instanceof LocalDevProvider &&
+      allProvidersForIssuer.length > 0 && allProvidersForIssuer.every(provider => provider instanceof LocalDevProvider);
+    const internal = isMagicLink || isLocalDev;
+    const globalRequired = IsVerifiedEmailRequired(configInfo.userHandling);
     const userInfo = ExtractUserInfoFromPayload(payload);
     // Refuses an email the IdP marks as not verified, before the user lookup and auto-create.
-    const screened = ScreenTokenEmailClaims(payload, userInfo, IssuerRequiresVerifiedEmail(payload.iss));
+    const providerRequired = IssuerRequiresVerifiedEmail(issuer);
+    const screened = EvaluateTokenEmailPolicy(payload, userInfo, {
+      Required: globalRequired || providerRequired,
+      AllowMissingClaim: !providerRequired && IsOptionalVerifiedProvider(configInfo.userHandling, matchedProvider?.name, issuer),
+      VerifiedInternalIdentity: internal,
+    });
     if (!screened.Claims) {
-      console.warn(`Token refused: ${screened.Reason}`);
+      const activeSetting = providerRequired
+        ? `authProvider '${matchedProvider?.name ?? 'unknown'}' requireVerifiedEmail`
+        : (globalRequired ? 'userHandling.requireVerifiedEmail' : 'email verification policy');
+      console.warn(`Token refused by ${activeSetting}: ${screened.Reason}`);
       throw new AuthenticationError('Email address not verified');
     }
     const loginEmail = ResolveUserLookupEmail(screened.Claims, userEmailMap);
@@ -576,7 +595,7 @@ export const GetUserPayload = async (
     // Anonymous principal with an in-memory UserInfo carrying the claimed role(s), so
     // the session enforces exactly the link's granted scope (no DB accretion). No-op
     // for everything else.
-    const sessionUser = BuildMagicLinkSessionUser(userRecord, payload);
+    const sessionUser = isMagicLink ? BuildMagicLinkSessionUser(userRecord, payload) : userRecord;
 
     // Debug-only confirmation of a freshly verified token. It names the user by ID only.
     if (!cachedAuth && isDebugLogLevel()) {

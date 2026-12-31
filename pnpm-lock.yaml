@@ -572,6 +572,9 @@ importers:
       mammoth:
         specifier: ^1.8.0
         version: 1.11.0
+      nunjucks:
+        specifier: 3.2.4
+        version: 3.2.4(chokidar@3.6.0)
       pdfjs-dist:
         specifier: ^4.10.38
         version: 4.10.38
@@ -597,9 +600,6 @@ importers:
       '@types/safe-regex':
         specifier: ^1.1.6
         version: 1.1.6
-      nunjucks:
-        specifier: 3.2.4
-        version: 3.2.4(chokidar@3.6.0)
       ts-node-dev:
         specifier: ^2.0.0
         version: 2.0.0(@types/node@24.10.11)(typescript@5.9.3)
@@ -4334,7 +4334,7 @@ importers:
         specifier: ^11.12.2
         version: 11.12.2
       nunjucks:
-        specifier: ^3.2.4
+        specifier: 3.2.4
         version: 3.2.4(chokidar@3.6.0)
       nwsapi:
         specifier: ^2.2.23
@@ -11515,7 +11515,7 @@ importers:
         specifier: ^3.16.3
         version: 3.16.3
       nunjucks:
-        specifier: ^3.2.4
+        specifier: 3.2.4
         version: 3.2.4(chokidar@3.6.0)
       ora:
         specifier: ^9.3.0
@@ -14857,7 +14857,7 @@ importers:
         specifier: ^14.0.3
         version: 14.0.3
       nunjucks:
-        specifier: ^3.2.4
+        specifier: 3.2.4
         version: 3.2.4(chokidar@3.6.0)
       ora:
         specifier: ^9.3.0
@@ -14891,7 +14891,7 @@ importers:
         specifier: 6.2.8
         version: link:../MJGlobal
       nunjucks:
-        specifier: ^3.2.4
+        specifier: 3.2.4
         version: 3.2.4(chokidar@3.6.0)
     devDependencies:
       '@types/nunjucks':
@@ -15736,7 +15736,7 @@ importers:
         specifier: 6.2.8
         version: link:../AI/Knowledge/TagEngineBase
       nunjucks:
-        specifier: ^3.2.4
+        specifier: 3.2.4
         version: 3.2.4(chokidar@3.6.0)
     devDependencies:
       '@types/node':

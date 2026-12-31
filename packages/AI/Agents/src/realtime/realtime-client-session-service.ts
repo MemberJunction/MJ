@@ -70,7 +70,8 @@ import {
     type IAgentSettings,
     type RealtimeChannelCandidate,
     type RealtimeSessionClientPolicy,
-    type RealtimeSessionClientTools
+    type RealtimeSessionClientTools,
+    AgentUserPolicyEngine,
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
@@ -3565,7 +3566,7 @@ export class RealtimeClientSessionService {
     ): RealtimeToolBroker {
         const deps: RealtimeToolBrokerDeps = {
             DelegateToTarget: (request) => this.delegateToTarget(input, request, contextUser, provider),
-            ExecuteTool: (call) => this.executeNonTargetTool(call, input, contextUser)
+            ExecuteTool: (call) => this.executeNonTargetTool(call, input, contextUser, provider)
         };
         return new RealtimeToolBroker(deps);
     }
@@ -4068,7 +4069,8 @@ export class RealtimeClientSessionService {
     protected async executeNonTargetTool(
         call: RealtimeToolCall,
         input?: ExecuteRelayedToolInput,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<ToolExecutionResult> {
         if (!input?.TargetAgentID) {
             return {
@@ -4135,19 +4137,23 @@ export class RealtimeClientSessionService {
             runParams.ContextUser = executingUser;
             runParams.Params = actionParams;
             runParams.Filters = [];
+            runParams.Provider = provider;
 
+            const controller = new AbortController();
+            runParams.AbortSignal = controller.signal;
             let timerHandle: ReturnType<typeof setTimeout> | undefined;
             const timeoutPromise = new Promise<never>((_, reject) => {
                 timerHandle = setTimeout(() => {
+                    controller.abort();
                     reject(new Error(`Action '${action.Name}' execution timed out after ${timeoutMs}ms`));
                 }, timeoutMs);
-                if (typeof timerHandle.unref === 'function') {
-                    timerHandle.unref();
-                }
+                timerHandle.unref?.();
             });
 
             const result = await Promise.race([
-                ActionEngineServer.Instance.RunAction(runParams),
+                AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(target.ID, () =>
+                    ActionEngineServer.Instance.RunAgentAction(runParams, target.ID)
+                ),
                 timeoutPromise
             ]).finally(() => {
                 if (timerHandle) {

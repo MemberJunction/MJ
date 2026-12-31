@@ -1,14 +1,91 @@
-import { BaseEntity, EntitySaveOptions, LogError, Metadata, RunView, IMetadataProvider } from "@memberjunction/core";
-import { MJTemplateContentEntity, MJTemplateParamEntity, MJTemplateEntity } from "@memberjunction/core-entities";
-import { RegisterClass, UUIDsEqual } from "@memberjunction/global";
+import { BaseEntity, DatabaseProviderBase, IEntityDataProvider, EntityDeleteOptions, EntitySaveOptions, LogError, IMetadataProvider, UserInfo, ValidationErrorInfo, ValidationErrorType, ValidationResult } from "@memberjunction/core";
+import { MJTemplateContentEntity, MJTemplateParamEntity } from "@memberjunction/core-entities";
+import { RegisterClass, UUIDSet, UUIDsEqual } from "@memberjunction/global";
 import { RunTemplateExtractionPipeline } from "./template-extraction";
 import type { MergedTemplateParameter } from "./template-extraction";
-import { SQLServerDataProvider } from "@memberjunction/sqlserver-dataprovider";
+import { CallerIsOwner, RecordOwnerOnlyRefusal } from './ownerOnlyWrites.js';
+
+const WRITE_REFUSAL = 'Template content writes require write permission on MJ: Template Contents.';
+
+function permissionAllowsTemplateWrite(
+    perms: { CanCreate?: boolean; CanUpdate?: boolean; CanDelete?: boolean } | null | undefined,
+    operation?: 'create' | 'update' | 'delete'
+): boolean {
+    if (!perms) return false;
+    if (operation === 'create') return perms.CanCreate === true;
+    if (operation === 'update') return perms.CanUpdate === true;
+    if (operation === 'delete') return perms.CanDelete === true;
+    return perms.CanCreate === true || perms.CanUpdate === true;
+}
+
+// Honor MJ's entity permission metadata on `MJ: Template Contents` for non-UI roles (built-in
+// Developer / Agent Administrator / Integration and any custom role explicitly granted write
+// permission), while refusing grants that come solely from the shipped `UI` role.
+export function CanWriteTemplateContent(
+    user: UserInfo | undefined,
+    provider: IMetadataProvider,
+    operation?: 'create' | 'update' | 'delete'
+): boolean {
+    if (!user?.ID?.trim() || user.IsActive === false) return false;
+    if (CallerIsOwner(user)) return true;
+    const entity = typeof provider?.EntityByName === 'function'
+        ? provider.EntityByName('MJ: Template Contents')
+        : undefined;
+    if (entity) {
+        // First evaluate full effective permissions so explicit Deny rows and API key scopes apply.
+        if (!permissionAllowsTemplateWrite(entity.GetUserPermisions(user), operation)) return false;
+
+        const uiRoleIDs = new UUIDSet(
+            (provider?.Roles ?? [])
+                .filter(role => role.Name?.trim().toLowerCase() === 'ui' && !!role.ID)
+                .map(role => role.ID)
+        );
+        const nonUIRoles = (user.UserRoles ?? []).filter(ur => {
+            const roleName = ur.Role?.trim().toLowerCase();
+            if (roleName === 'ui') return false;
+            if (ur.RoleID && uiRoleIDs.Has(ur.RoleID)) return false;
+            return true;
+        });
+        if (nonUIRoles.length === 0) return false;
+
+        const nonUIUser = Object.create(user, { UserRoles: { value: nonUIRoles } }) as UserInfo;
+        return permissionAllowsTemplateWrite(entity.GetUserPermisions(nonUIUser), operation);
+    }
+    const assigned = new UUIDSet((user.UserRoles ?? []).map(role => role.RoleID));
+    return (provider?.Roles ?? []).some(role => {
+        const name = role.Name?.trim().toLowerCase();
+        return (name === 'developer' || name === 'agent administrator') && !!role.ID && assigned.Has(role.ID);
+    });
+}
 
 @RegisterClass(BaseEntity, 'MJ: Template Contents')
 export class MJTemplateContentEntityServer extends MJTemplateContentEntity {
-    override async Save(options?: EntitySaveOptions): Promise<boolean> {
-        const provider = this.ProviderToUse as unknown as SQLServerDataProvider;
+    private canWrite(operation: 'create' | 'update' | 'delete'): boolean {
+        return CanWriteTemplateContent(
+            this.ContextCurrentUser,
+            this.ProviderToUse as IEntityDataProvider & DatabaseProviderBase,
+            operation
+        );
+    }
+
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        if (!this.canWrite(this.IsSaved ? 'update' : 'create')) {
+            result.Errors.push(new ValidationErrorInfo('ID', WRITE_REFUSAL, this.ID, ValidationErrorType.Failure));
+            result.Success = false;
+        }
+        return result;
+    }
+
+    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        if (!this.canWrite('delete')) return RecordOwnerOnlyRefusal(this, 'delete', WRITE_REFUSAL);
+        return super.Delete(options);
+    }
+
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const operation = this.IsSaved ? 'update' : 'create';
+        if (!this.canWrite(operation)) return RecordOwnerOnlyRefusal(this, operation, WRITE_REFUSAL);
+        const provider = this.ProviderToUse as IEntityDataProvider & DatabaseProviderBase;
 
         // Start a database transaction
         await provider.BeginTransaction();
@@ -64,7 +141,7 @@ export class MJTemplateContentEntityServer extends MJTemplateContentEntity {
         // matching SS: the parent save commits, the parameter extraction
         // is best-effort. Nested begin/commit on SS has no abort to
         // recover from, so it's a transparent no-op.
-        const provider = this.ProviderToUse as unknown as SQLServerDataProvider;
+        const provider = this.ProviderToUse as IEntityDataProvider & DatabaseProviderBase;
         await provider.BeginTransaction();
         try {
             // Run the hybrid extraction pipeline: deterministic parse + AI enrichment
@@ -95,7 +172,7 @@ export class MJTemplateContentEntityServer extends MJTemplateContentEntity {
 
     private async syncTemplateParameters(extractedParams: MergedTemplateParameter[]): Promise<void> {
         // Use the entity's provider instead of creating new Metadata instance
-        const md = this.ProviderToUse as unknown as IMetadataProvider;
+        const md = this.ProviderToUse as IEntityDataProvider & DatabaseProviderBase;
 
         try {
             // Get existing template parameters
@@ -161,6 +238,7 @@ export class MJTemplateContentEntityServer extends MJTemplateContentEntity {
                 newParam.IsRequired = param.isRequired;
                 newParam.DefaultValue = param.defaultValue;
                 newParam.Description = param.description;
+                if (this.TransactionGroup) newParam.TransactionGroup = this.TransactionGroup;
                 promises.push(newParam.Save());
             }
 
@@ -188,6 +266,7 @@ export class MJTemplateContentEntityServer extends MJTemplateContentEntity {
                     }
 
                     if (hasChanges) {
+                        if (this.TransactionGroup) existingParam.TransactionGroup = this.TransactionGroup;
                         promises.push(existingParam.Save());
                     }
                 }
@@ -195,6 +274,7 @@ export class MJTemplateContentEntityServer extends MJTemplateContentEntity {
 
             // Remove parameters that are no longer in the template
             for (const paramToRemove of paramsToRemove) {
+                if (this.TransactionGroup) paramToRemove.TransactionGroup = this.TransactionGroup;
                 promises.push(paramToRemove.Delete());
             }
 

@@ -8,6 +8,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { Subscription } from 'rxjs';
 import {
     UserInfo,
+    WellKnownUserSource,
     Metadata,
     IMetadataProvider,
     LogError,
@@ -15,10 +16,11 @@ import {
     IsVerboseLoggingEnabled,
     LocalCacheManager,
     RunView,
+    ServerOperationScopeManager,
     type DatabaseProviderBase
 } from '@memberjunction/core';
 import { MJScheduledJobEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity } from '@memberjunction/core-entities';
-import { BaseSingleton, MJGlobal, ToEpochMs, UUIDsEqual } from '@memberjunction/global';
+import { BaseSingleton, IsValidUUID, MJGlobal, ToEpochMs, UUIDsEqual } from '@memberjunction/global';
 import { ScheduledJobResult, NotificationChannel } from '@memberjunction/scheduling-base-types';
 import { SchedulingEngineBase } from '@memberjunction/scheduling-engine-base';
 import { BaseScheduledJob, ScheduledJobExecutionContext } from './BaseScheduledJob';
@@ -65,6 +67,9 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
 
     private pollingTimer?: NodeJS.Timeout;
     private isPolling: boolean = false;
+    private isStartingPolling: boolean = false;
+    private startPollingPromise: Promise<void> | null = null;
+    private startPollingGeneration: number = 0;
     private hasInitialized: boolean = false;
 
     /**
@@ -301,6 +306,72 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
     // EXECUTION METHODS
     // ========================================================================
 
+    /** Marks no startup as running, so the next StartPolling begins a new one. */
+    private clearStartingState(): void {
+        this.isStartingPolling = false;
+        this.startPollingPromise = null;
+    }
+
+    private async backfillJobOwners(contextUser: UserInfo, generation: number): Promise<void> {
+        const candidates = this.ScheduledJobs.filter(job => job.Status === 'Active' && job.OwnerUserID === null);
+        if (!candidates.length) return;
+
+        let ownerUser: UserInfo | null = null;
+        if (contextUser.IsActive && WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+            ownerUser = contextUser;
+        } else {
+            try {
+                const resolved = await WellKnownUserSource.Instance.GetSystemUser(this.Base.ProviderToUse);
+                if (resolved?.IsActive) {
+                    ownerUser = resolved;
+                }
+            } catch (error) {
+                this.logError('Cannot resolve System user for scheduled job owner backfill', error);
+            }
+        }
+
+        if (!ownerUser) {
+            const ids = candidates.map(j => j.ID).join(', ');
+            this.logError(
+                `Scheduled jobs backfill skipped: ${candidates.length} active job(s) have no OwnerUserID and the System user could not be resolved (${ids}).`
+            );
+            return;
+        }
+
+        let saved = 0;
+        const failedIds: string[] = [];
+        for (const cached of candidates) {
+            if (generation !== this.startPollingGeneration) break;
+            try {
+                // Reload as the system user. Never mutate the cached row before persistence succeeds.
+                const job = await this.Base.ProviderToUse.GetEntityObject<MJScheduledJobEntity>('MJ: Scheduled Jobs', ownerUser);
+                if (!await job.Load(cached.ID) || job.Status !== 'Active' || job.OwnerUserID !== null ||
+                    generation !== this.startPollingGeneration) continue;
+                job.OwnerUserID = ownerUser.ID;
+                if (await job.Save()) {
+                    saved++;
+                } else {
+                    failedIds.push(cached.ID);
+                    this.logError('Cannot assign scheduled job owner: ' + cached.ID, job.LatestResult);
+                }
+            } catch (error) {
+                failedIds.push(cached.ID);
+                this.logError('Cannot assign scheduled job owner: ' + cached.ID, error);
+            }
+        }
+        console.log('Scheduled jobs backfilled with system ownership: ' + saved);
+        if (generation === this.startPollingGeneration) {
+            await this.Config(true, contextUser);
+            const stillOwnerless = this.ScheduledJobs.filter(job => job.Status === 'Active' && job.OwnerUserID === null);
+            if (stillOwnerless.length > 0) {
+                this.logError(
+                    `Scheduled jobs backfill incomplete: ${stillOwnerless.length} active job(s) still have no OwnerUserID ` +
+                    `(${stillOwnerless.map(j => j.ID).join(', ')})${failedIds.length > 0 ? `; failed saves: ${failedIds.join(', ')}` : ''}.`
+                );
+            }
+        }
+    }
+
     /**
      * Start continuous polling for scheduled jobs.
      *
@@ -315,7 +386,36 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      *
      * @param contextUser - User context for execution
      */
-    public async StartPolling(contextUser: UserInfo): Promise<void> {
+    public StartPolling(contextUser: UserInfo): Promise<void> {
+        if (this.isPolling) {
+            this.log('Polling already started');
+            return Promise.resolve();
+        }
+        if (this.startPollingPromise) {
+            this.log('Polling startup already in progress');
+            return this.startPollingPromise;
+        }
+        if (this.isStartingPolling) {
+            return Promise.resolve();
+        }
+
+        const generation = ++this.startPollingGeneration;
+        this.isStartingPolling = true;
+        const startPromise = (async () => {
+            try {
+                await this.startPollingInScope(contextUser, generation);
+            } finally {
+                // A startup that StopPolling cancelled must not clear the state of a newer one.
+                if (generation === this.startPollingGeneration) {
+                    this.clearStartingState();
+                }
+            }
+        })();
+        this.startPollingPromise = startPromise;
+        return startPromise;
+    }
+
+    private async startPollingInScope(contextUser: UserInfo, generation: number): Promise<void> {
         if (this.isPolling) {
             this.log('Polling already started');
             return;
@@ -323,18 +423,31 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
 
         // Upfront work — done ONCE before any poll fires.
         // Order: Config first (so this.ScheduledJobs is populated), then
-        // initializeNextRunTimes / cleanupStaleLocks / permission probe.
+        // backfillJobOwners / initializeNextRunTimes / cleanupStaleLocks / permission probe.
         await this.Config(false, contextUser);
+        if (generation !== this.startPollingGeneration) {
+            return; // Stopped while loading: do not subscribe or write anything after shutdown.
+        }
 
         // Retain the context user and subscribe to job-change notifications BEFORE the
         // zero-jobs early-return below, so that if polling is suspended at boot (no active
         // jobs), a later activation still fires JobsChanged$ and wakes the timer.
         this._pollingContextUser = contextUser;
         this.ensureJobChangeSubscription();
+        if (generation !== this.startPollingGeneration) {
+            return; // Stopped while subscribing: write nothing after shutdown.
+        }
 
+        await this.backfillJobOwners(contextUser, generation);
+        if (generation !== this.startPollingGeneration) {
+            return;
+        }
         await this.initializeNextRunTimes(contextUser);
         await this.cleanupStaleLocks(contextUser);
         await this.probeLockSprocPermissions();
+        if (generation !== this.startPollingGeneration) {
+            return;
+        }
 
         if (this.ScheduledJobs.length === 0) {
             console.log(`📅 Scheduled Jobs: No active jobs found, polling not started (will auto-start when a job is activated)`);
@@ -343,11 +456,21 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
 
         this.warnAboutHighFrequencyJobs();
 
+        if (generation !== this.startPollingGeneration) {
+            return;
+        }
+
         this.isPolling = true;
         this.acceptingDispatches = true;
         this.hasInitialized = true;
 
-        const poll = async () => {
+        // Close the narrow window for jobs activated after initializeNextRunTimes and before polling went live.
+        await this.seedNextRunAtForActivatedJobs();
+        if (generation !== this.startPollingGeneration || !this.isPolling) {
+            return;
+        }
+
+        const pollBody = async () => {
             // Re-arm IMMEDIATELY — load-bearing invariant. The next poll fires
             // on schedule regardless of any await downstream.
             if (this.isPolling) {
@@ -381,6 +504,22 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                 // scheduled the next poll before any await could fire.
             }
         };
+        const poll = async (): Promise<void> => {
+            let runAsServerWork: (<T>(fn: () => T) => T) | undefined;
+            try {
+                const scopeMgr = ServerOperationScopeManager?.Instance;
+                if (scopeMgr && typeof scopeMgr.RunAsServerWork === 'function') {
+                    runAsServerWork = (fn) => scopeMgr.RunAsServerWork(fn);
+                }
+            } catch {
+                // Partial unit-test mocks of @memberjunction/core may omit ServerOperationScopeManager.
+            }
+            if (runAsServerWork) {
+                await runAsServerWork(pollBody);
+            } else {
+                await pollBody();
+            }
+        };
 
         // First poll fires on the timer (not immediate) so observers can stop
         // us between StartPolling returning and the first poll firing.
@@ -402,6 +541,10 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * @param opts.maxWaitMs - Bound the wait (only meaningful with waitForInflight)
      */
     public async StopPolling(opts?: { waitForInflight?: boolean; maxWaitMs?: number }): Promise<void> {
+        // Cancel a startup in progress; a later StartPolling begins a fresh one.
+        this.startPollingGeneration++;
+        this.clearStartingState();
+
         // Full service shutdown (ScheduledJobsService.Stop passes waitForInflight) releases the
         // job-change listener. The internal "all jobs removed" stop passes NO opts and
         // deliberately keeps the subscription alive so a later activation re-wakes polling.
@@ -471,10 +614,10 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         }
         this.warnAboutHighFrequencyJobs();
 
-        // If polling is stopped and we now have jobs, restart it
-        if (!this.isPolling && this.ScheduledJobs.length > 0) {
+        // If polling is stopped and not starting, and we now have jobs, restart it
+        if (!this.isPolling && !this.isStartingPolling && this.ScheduledJobs.length > 0) {
             console.log(`📅 Scheduled Jobs: Jobs detected, starting polling`);
-            this.StartPolling(contextUser);
+            await this.StartPolling(contextUser);
         }
     }
 
@@ -523,7 +666,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                 await this.seedNextRunAtForActivatedJobs();
             }
 
-            if (!this.isPolling && this.ScheduledJobs.length > 0 && this._pollingContextUser) {
+            if (!this.isPolling && !this.isStartingPolling && !!this._jobsChangedSubscription && this.ScheduledJobs.length > 0 && this._pollingContextUser) {
                 console.log(`📅 Scheduled Jobs: Job activated, starting polling`);
                 await this.StartPolling(this._pollingContextUser);
             }
@@ -928,6 +1071,12 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         try {
             run = await this.createJobRun(job, contextUser);
 
+            // Record owner resolution failures in the run history before instantiating any plugin.
+            if (!IsValidUUID(job.OwnerUserID)) {
+                throw new Error('A valid scheduled job owner is required.');
+            }
+            const owner = await BaseScheduledJob.ResolveScheduleOwnerUser(job, contextUser);
+
             // Get job type
             const jobType = this.ScheduledJobTypes.find(t => UUIDsEqual(t.ID, job.JobTypeID));
             if (!jobType) {
@@ -958,7 +1107,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             const context: ScheduledJobExecutionContext = {
                 Schedule: job,
                 Run: run,
-                ContextUser: contextUser,
+                ContextUser: owner,
                 Provider: this.Base.ProviderToUse,
                 heartbeat
             };
@@ -1791,8 +1940,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             if (job.NextRunAt || job.Status !== 'Active') {
                 continue;
             }
-            const nextRun = this.computeInitialNextRunAt(job);
             try {
+                const nextRun = this.computeInitialNextRunAt(job);
                 const provider = this.Base.ProviderToUse as DatabaseProviderBase;
                 await provider.ExecuteSQL(
                     this.buildLockSprocCall(provider, 'spSetScheduledJobNextRunAt', ['JobID', 'NextRunAt']),

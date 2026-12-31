@@ -31,6 +31,10 @@ export function AssertLocalDevAuthAllowed(env: NodeJS.ProcessEnv = process.env):
   }
 }
 
+function configuredProviderNames(): string[] {
+  return (configInfo.authProviders ?? []).map(provider => provider.name);
+}
+
 /**
  * Initialize authentication providers from configuration.
  *
@@ -45,6 +49,7 @@ export function AssertLocalDevAuthAllowed(env: NodeJS.ProcessEnv = process.env):
 export function InitializeAuthProviders(): void {
   AssertLocalDevAuthAllowed();
 
+  AuthProviderEngine.Instance.SetConfiguredProviderNames(configuredProviderNames);
   const factory = AuthProviderFactory.Instance;
 
   // Clear any existing providers
@@ -114,8 +119,7 @@ export function initializeAuthProviders(): void {
  *
  * Called after the data provider and system user are available. Metadata rows are registered in
  * addition to — not instead of — the config-declared ones: a deployment mid-migration may
- * legitimately have both, and a name collision resolves to the metadata row because it registers
- * last and `AuthProviderFactory.register` keys by provider name.
+ * legitimately have both, and names reserved by configuration are excluded from metadata registration.
  *
  * Never throws. An unreachable or empty catalog leaves the config-declared providers exactly as
  * they were, which is what makes adopting this feature a no-op for existing deployments and keeps
@@ -125,6 +129,7 @@ export function initializeAuthProviders(): void {
  */
 export async function InitializeAuthProvidersFromMetadata(contextUser?: UserInfo, provider?: IMetadataProvider): Promise<number> {
   try {
+    AuthProviderEngine.Instance.SetConfiguredProviderNames(configuredProviderNames);
     await AuthProviderEngine.Instance.Config(false, contextUser, provider);
     const count = await AuthProviderEngine.Instance.RegisterAll(contextUser);
     if (count > 0) {

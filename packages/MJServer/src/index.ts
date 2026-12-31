@@ -4,7 +4,7 @@ dotenv.config({ quiet: true });
 
 import { expressMiddleware } from '@as-integrations/express5';
 import { mergeSchemas } from '@graphql-tools/schema';
-import { Metadata, DatabasePlatform, SetProvider, StartupManager as StartupManagerImport, BaseEntity, BaseEntityEvent, RunView, DatabaseProviderBase, ProviderBase, ResolveStartupMode, UserInfo, GetDiagnosticContext, IsDiagnosticCaptureSuppressed } from '@memberjunction/core';
+import { Metadata, DatabasePlatform, SetProvider, StartupManager as StartupManagerImport, BaseEntity, BaseEntityEvent, RunView, DatabaseProviderBase, ProviderBase, ResolveStartupMode, UserInfo, GetDiagnosticContext, IsDiagnosticCaptureSuppressed, LimitsConfigResolver } from '@memberjunction/core';
 import { UserCache, resolveDbPlatformFromEnv, GenericDatabaseProvider, SummarizeSqlParameters } from '@memberjunction/generic-database-provider';
 import { MJGlobal, MJEventType, UUIDsEqual, ShutdownRegistry } from '@memberjunction/global';
 import { setupSQLServerClient, SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
@@ -68,6 +68,16 @@ import { LocalCacheManager, StartupManager, TelemetryManager, TelemetryLevel, Lo
 import { getSystemUser, validateAuthProvidersRegistered } from './auth/index.js';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
 import { ActionEngineServer } from '@memberjunction/actions';
+import { RuntimeSchemaManager } from '@memberjunction/schema-engine';
+import { SetPromptUsagePolicy } from '@memberjunction/ai-agents';
+import { SetMessageSendPolicy } from '@memberjunction/core-actions';
+import { SetTemplatePromptUsagePolicy } from '@memberjunction/templates';
+import { CredentialEngine } from '@memberjunction/credentials';
+import { EncryptionEngine, ReportEncryptionKeyUnavailable, ENCRYPTION_KEY_UNAVAILABLE } from '@memberjunction/encryption';
+import { PrepareSubscriptionOperation, RefuseWebSocketExecute } from './SubscriptionOperation.js';
+import { CreateServerActionExecutionPolicy } from './services/ActionExecutionPolicy.js';
+import { ResolveSchemaPoolCredentials } from './services/PoolVerification.js';
+import { UsageReservations } from './services/UsageReservations.js';
 import { LoadEntityActionEngineAtStartup } from './entityActionEngineStartup.js';
 import { CreateAdhocSQLAuthorizer } from './resolvers/AdhocQueryResolver.js';
 import { CacheManagerConfigFromSettings, CreateSharedCacheFromEnvironment, StartEngineSweeper, StartMetadataSweep, StartUserCacheChecks, WarmupLeaseMsFromSettings, WirePushStatusFanOut, WireSharedCacheEvents } from './sharedCache.js';
@@ -188,7 +198,15 @@ export {
 } from './auth/index.js';
 export * from './auth/APIKeyScopeAuth.js';
 export * from './auth/actingContextResolver.js';
-export { ScreenTokenEmailClaims, IssuerRequiresVerifiedEmail, type TokenEmailScreenResult } from './auth/tokenEmailScreen.js';
+export {
+    ScreenTokenEmailClaims,
+    IssuerRequiresVerifiedEmail,
+    EvaluateServerExternalEmailVerification,
+    type TokenEmailScreenResult,
+    type VerifiedEmailUserHandling,
+    type ServerExternalEmailVerificationInput,
+    type ServerExternalEmailVerificationResult,
+} from './auth/tokenEmailScreen.js';
 // The context-user ladder (#4209). Public because `auth/exampleNewUserSubClass.ts` — the template
 // integrators are told to copy into their OWN package — resolves through it, and `package.json`
 // publishes only "."; without this the example compiles here and cannot be reused anywhere else.
@@ -300,6 +318,7 @@ export { GetReadOnlyDataSource, GetReadWriteDataSource, GetReadWriteProvider, Ge
 
 export * from './generated/generated.js';
 export * from './multiTenancy/index.js';
+export { IsVerifiedEmailRequired, IsOptionalVerifiedProvider, EvaluateTokenEmailPolicy } from './auth/tokenEmailScreen.js';
 export * from './middleware/index.js';
 
 import { RegisterDataHook } from '@memberjunction/core';
@@ -507,6 +526,33 @@ const setupComplete$ = new ReplaySubject(1);
     const safeRedisUrl = (process.env.REDIS_URL ?? '').replace(/:\/\/[^@]+@/, '://***@');
     startupLog.LogIf('verbose', `Redis cache provider connected: ${safeRedisUrl}`);
   }
+  if (configInfo.limits) {
+    LimitsConfigResolver.Instance.RegisterMjConfigLimits(configInfo.limits);
+  }
+  ActionEngineServer.Instance.SetExecutionPolicy(CreateServerActionExecutionPolicy());
+  const usage = new UsageReservations(sharedCache?.Client, {
+    DailyRecipients: configInfo.usage.DailyRecipients,
+    DailyCostUsd: configInfo.usage.DailyCostUsd,
+    EstimatedCostUsd: configInfo.usage.EstimatedCostUsd,
+    AllowedDomains: configInfo.usage.AllowedDomains,
+    AllowedRecipients: configInfo.usage.AllowedRecipients,
+    RequireRedis: configInfo.usage.RequireRedis || !!process.env.REDIS_URL,
+  });
+  SetPromptUsagePolicy(usage);
+  SetMessageSendPolicy(usage);
+  SetTemplatePromptUsagePolicy(usage);
+  CredentialEngine.Instance.SetEncryptionDiagnosticResolver({
+    ReportUnavailable(encryptedValue) {
+      const { keyId } = EncryptionEngine.Instance.ParseEncryptedValue(encryptedValue);
+      const config = EncryptionEngine.Instance.GetKeyConfiguration(keyId);
+      if (!config) return;
+      ReportEncryptionKeyUnavailable({
+        Code: ENCRYPTION_KEY_UNAVAILABLE, KeyID: config.key.ID, KeyName: config.key.Name,
+        SourceName: config.source.DriverClass, LookupName: config.key.KeyLookupValue,
+        KeyVersion: null, Operation: 'Read',
+      });
+    },
+  });
   const cacheManagerConfig = CacheManagerConfigFromSettings(configInfo.cacheSettings);
   const warmupLeaseMs = WarmupLeaseMsFromSettings(configInfo.cacheSettings);
 
@@ -647,14 +693,13 @@ const setupComplete$ = new ReplaySubject(1);
     // Running in-process keeps CodeGen inside the MJAPI event loop where it is observable and
     // bounded by advanced_generation's per-call timeout + circuit breaker. Mirrors the SQL
     // Server path below (the runner is required for BOTH platforms).
-    const pgCodegenUser = process.env.CODEGEN_DB_USERNAME;
-    const pgCodegenPass = process.env.CODEGEN_DB_PASSWORD;
-    if (pgCodegenUser && pgCodegenPass) {
+    const pgSchemaCredentials = ResolveSchemaPoolCredentials(RuntimeSchemaManager.Instance.IsEnabled);
+    if (pgSchemaCredentials) {
       try {
         // CodeGen and DDL work runs long statements across every entity, so this pool gets the
         // long CodeGen timeout rather than the API one, as the SQL Server CodeGen pool does.
         const codegenPgConnectionConfig = BuildPostgreSQLConnectionConfig(
-          { ...pgEndpoint, User: pgCodegenUser, Password: pgCodegenPass },
+          { ...pgEndpoint, ...pgSchemaCredentials },
           configInfo.databaseSettings,
           'codegen',
         );
@@ -664,7 +709,6 @@ const setupComplete$ = new ReplaySubject(1);
         await codegenTestClient.query('SELECT 1');
         codegenTestClient.release();
 
-        const { RuntimeSchemaManager } = await import('@memberjunction/schema-engine');
         // Adopt the already-loaded global Metadata.Provider catalog (ignoreExistingMetadata = false)
         // so boot does not pay a second full metadata load. The refresh interval stays non-zero on
         // PostgreSQL on purpose: PostgreSQLDataProvider.AllowRefresh is `CheckRefreshIntervalSeconds > 0`,
@@ -808,14 +852,13 @@ const setupComplete$ = new ReplaySubject(1);
     startupLog.SetDatabaseInfo('SQL Server', `${dbHost}:${dbPort}/${dbDatabase}`, entityCount);
 
     // Set up CodeGen-credentialed provider for RSU DDL operations (CREATE TABLE, CREATE SCHEMA, etc.)
-    const codegenUser = process.env.CODEGEN_DB_USERNAME;
-    const codegenPass = process.env.CODEGEN_DB_PASSWORD;
-    if (codegenUser && codegenPass) {
+    const sqlSchemaCredentials = ResolveSchemaPoolCredentials(RuntimeSchemaManager.Instance.IsEnabled);
+    if (sqlSchemaCredentials) {
       try {
         const codegenPool = new sql.ConnectionPool({
           ...createMSSQLConfig(),
-          user: codegenUser,
-          password: codegenPass,
+          user: sqlSchemaCredentials.User,
+          password: sqlSchemaCredentials.Password,
           // CodeGen's metadata management ("manage entity fields", schema refresh) runs
           // long-running queries across ALL entities. The default API requestTimeout (30s)
           // is far too short at scale — e.g. a large integration Create-Tables pushing the
@@ -829,7 +872,6 @@ const setupComplete$ = new ReplaySubject(1);
         });
         await codegenPool.connect();
 
-        const { RuntimeSchemaManager } = await import('@memberjunction/schema-engine');
         // Adopt the already-loaded global Metadata.Provider catalog (ignoreExistingMetadata = false)
         // and disable a duplicate background refresh timer (0): avoids a second full metadata load
         // on boot while explicit codegenProvider.Refresh() after DDL still reloads from the DB
@@ -1059,6 +1101,7 @@ const setupComplete$ = new ReplaySubject(1);
       RegisterDataHook('PreRunView', mw.PreRunView.bind(mw));
       RegisterDataHook('PostRunView', mw.PostRunView.bind(mw));
       RegisterDataHook('PreSave', mw.PreSave.bind(mw));
+      RegisterDataHook('PreDelete', mw.PreDelete.bind(mw));
   }
   EnsureAnchoredConversationReadHookRegistered();
 
@@ -1351,6 +1394,15 @@ const setupComplete$ = new ReplaySubject(1);
           return false;
         }
       },
+      onSubscribe: async (ctx, msg) => PrepareSubscriptionOperation({
+        Schema: schema,
+        UserPayload: ctx.extra.userPayload as UserPayload | undefined,
+        Query: msg.payload.query,
+        OperationName: msg.payload.operationName,
+        Variables: msg.payload.variables,
+        Limits: configInfo.graphqlQueryLimits,
+      }),
+      execute: () => RefuseWebSocketExecute(),
       // context() now just reads the already-validated payload — no I/O, no logging
       context: async (ctx) => {
         // No RequestOrigin here: the upgrade request's Origin is not carried onto subscription contexts.
@@ -2028,9 +2080,8 @@ function validateProvisioningPrincipals(): void {
 }
 
 async function processRSUPendingWork(): Promise<void> {
-  // Dynamic import — schema-engine is not yet published to npm, only exists as a workspace package
-  const { RuntimeSchemaManager } = await import('@memberjunction/schema-engine');
   const rsm = RuntimeSchemaManager.Instance;
+  if (!rsm.IsEnabled) return;
 
   // Get system user for server-side operations — needed to read the queue itself
   const systemUser = ResolveServerPrincipal('RSU pending work');

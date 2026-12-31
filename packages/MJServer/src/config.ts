@@ -19,6 +19,10 @@ const explorer = cosmiconfigSync('mj', { searchStrategy: 'global' });
 
 const userHandlingInfoSchema = z.object({
   autoCreateNewUsers: z.boolean().optional().default(false),
+  /** When true, external JWT sign-ins must carry a verified email assertion unless the provider is explicitly exempted. */
+  requireVerifiedEmail: z.boolean().optional().default(false),
+  /** Provider names or issuer URLs allowed to omit email_verified under requireVerifiedEmail (explicit false is always refused). */
+  verifiedEmailOptionalProviders: z.array(z.string()).optional().default([]),
   /** When true, auto-provisioning is restricted to the domains in `newUserAuthorizedDomains`. */
   newUserLimitedToAuthorizedDomains: z.boolean().optional().default(false),
   /**
@@ -968,7 +972,40 @@ const devAuthSchema = z.object({
   defaultEmail: z.string().optional(),
 }).passthrough();
 
+const limitsResourceGuardsSchema = z.object({
+  maxViewRows: z.number().int().positive().safe().optional(),
+  MaxViewRows: z.number().int().positive().safe().optional(),
+  maxQueryRows: z.number().int().positive().safe().optional(),
+  MaxQueryRows: z.number().int().positive().safe().optional(),
+  maxResultBytes: z.number().int().positive().safe().optional(),
+  MaxResultBytes: z.number().int().positive().safe().optional(),
+  maxBatchItems: z.number().int().positive().safe().optional(),
+  MaxBatchItems: z.number().int().positive().safe().optional(),
+  maxBatchBytes: z.number().int().positive().safe().optional(),
+  MaxBatchBytes: z.number().int().positive().safe().optional(),
+  maxVectorBatchSize: z.number().int().positive().safe().optional(),
+  MaxVectorBatchSize: z.number().int().positive().safe().optional(),
+}).passthrough();
+
+export const LimitsConfigSchema = z.object({
+  resourceGuards: limitsResourceGuardsSchema.optional(),
+  ResourceGuards: limitsResourceGuardsSchema.optional(),
+}).passthrough();
+
 const configInfoSchema = z.object({
+  graphqlQueryLimits: z.object({
+    MaxDepth: z.number().int().positive().optional(),
+    MaxAliases: z.number().int().nonnegative().optional(),
+  }).optional(),
+  usage: z.object({
+    DailyRecipients: z.number().int().positive().default(100), // Allow individual correspondence while bounding bulk delivery.
+    DailyCostUsd: z.number().finite().positive().default(10), // Bound daily direct model spend when no lower budget applies.
+    EstimatedCostUsd: z.number().finite().positive().default(0.1), // Reserve a share for calls lacking a vendor estimate.
+    RequireRedis: z.boolean().default(false),
+    AllowedDomains: z.array(z.string().trim().min(1)).default([]),
+    AllowedRecipients: z.array(z.string().trim().min(1)).default([]),
+  }).optional().default({}),
+  limits: LimitsConfigSchema.optional(),
   userHandling: userHandlingInfoSchema,
   magicLink: magicLinkSchema.optional().default({}),
   devAuth: devAuthSchema.optional().default({}),
@@ -1121,6 +1158,8 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
   // User handling defaults
   userHandling: {
     autoCreateNewUsers: true,
+    requireVerifiedEmail: false,
+    verifiedEmailOptionalProviders: [],
     newUserLimitedToAuthorizedDomains: false,
     newUserAuthorizedDomains: [],
     // 'UI' ONLY, deliberately (issue #4260). Auto-provisioning is on by default above, with no
