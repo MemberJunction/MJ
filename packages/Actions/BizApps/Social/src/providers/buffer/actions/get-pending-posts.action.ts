@@ -9,6 +9,8 @@ import { BaseAction } from '@memberjunction/actions';
  */
 @RegisterClass(BaseAction, 'BufferGetPendingPostsAction')
 export class BufferGetPendingPostsAction extends BufferBaseAction {
+  public static readonly ResultCodes = BufferBaseAction.COMMON_GQL_RESULT_CODES;
+
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const { Params } = params;
 
@@ -17,7 +19,7 @@ export class BufferGetPendingPostsAction extends BufferBaseAction {
       if (authError) return authError;
 
       const channelId = this.getParamValue(Params, 'ChannelID') as string | null;
-      const limit = (this.getParamValue(Params, 'Limit') as number | null) || 20;
+      const limit = this.getIntParam(Params, 'Limit', 20, 1);
       const cursor = this.getParamValue(Params, 'After') as string | null;
 
       const organizationId = await this.resolveOrganizationId(Params);

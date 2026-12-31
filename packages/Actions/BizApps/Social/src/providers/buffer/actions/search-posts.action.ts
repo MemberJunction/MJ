@@ -39,6 +39,8 @@ function generateSearchStatistics(posts: SocialPost[], extractHashtags: (content
  */
 @RegisterClass(BaseAction, 'BufferSearchPostsAction')
 export class BufferSearchPostsAction extends BufferBaseAction {
+  public static readonly ResultCodes = BufferBaseAction.COMMON_GQL_RESULT_CODES;
+
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const { Params } = params;
 
@@ -48,8 +50,8 @@ export class BufferSearchPostsAction extends BufferBaseAction {
       const hashtags = this.getParamValue(Params, 'Hashtags') as string[] | null;
       const startDate = this.getParamValue(Params, 'StartDate') as string | null;
       const endDate = this.getParamValue(Params, 'EndDate') as string | null;
-      const limit = (this.getParamValue(Params, 'Limit') as number | null) || 100;
-      const offset = (this.getParamValue(Params, 'Offset') as number | null) || 0;
+      const limit = this.getIntParam(Params, 'Limit', 100, 1);
+      const offset = this.getIntParam(Params, 'Offset', 0, 0);
 
       const authError = await this.ensureAuthenticated(params);
       if (authError) return authError;

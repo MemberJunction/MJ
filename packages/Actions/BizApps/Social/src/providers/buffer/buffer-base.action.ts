@@ -392,19 +392,54 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
     }
   }
 
+  /** Standard result codes reachable by every active Buffer GraphQL action. */
+  public static readonly COMMON_GQL_RESULT_CODES = [
+    'SUCCESS',
+    'MISSING_PARAM',
+    'INVALID_TOKEN',
+    'INVALID_CREDENTIAL',
+    'INSUFFICIENT_PERMISSIONS',
+    'POST_NOT_FOUND',
+    'RATE_LIMIT',
+    'TIMEOUT',
+    'PLATFORM_ERROR',
+  ] as const;
+
   /**
-   * Read a boolean input parameter, accepting both native booleans and string booleans (`'true'`/`'false'`)
-   * from model/UI callers.
+   * Read a boolean input parameter, accepting native booleans, `0`/`1`, and `'true'`/`'false'`/`'yes'`/`'no'`/`'1'`/`'0'`.
+   * Throws on invalid non-empty values instead of silently coercing to `false`
+   * (precedent: `connected-account-health-workflow.actions.ts:195-205`, `base-governed-artifact.action.ts:73-89`).
    */
   protected getBoolParam(params: ActionParam[], name: string): boolean {
     const raw = this.getParamValue(params, name);
+    if (raw === undefined || raw === null) return false;
     if (typeof raw === 'boolean') return raw;
+    if (typeof raw === 'number') {
+      if (raw === 1) return true;
+      if (raw === 0) return false;
+      throw new Error(`Parameter '${name}' must be a boolean ('true' or 'false')`);
+    }
     if (typeof raw === 'string') {
       const lower = raw.trim().toLowerCase();
-      if (lower === 'true' || lower === '1') return true;
-      if (lower === 'false' || lower === '0') return false;
+      if (lower.length === 0) return false;
+      if (lower === 'true' || lower === '1' || lower === 'yes') return true;
+      if (lower === 'false' || lower === '0' || lower === 'no') return false;
     }
-    return false;
+    throw new Error(`Parameter '${name}' must be a boolean ('true' or 'false')`);
+  }
+
+  /**
+   * Read an integer input parameter, parsing numeric strings (e.g. `"10"`) from direct/model callers
+   * and throwing on invalid non-integer or out-of-range values.
+   */
+  protected getIntParam(params: ActionParam[], name: string, defaultValue: number, min = 0): number {
+    const raw = this.getParamValue(params, name);
+    if (raw === undefined || raw === null || raw === '') return defaultValue;
+    const parsed = typeof raw === 'number' ? raw : typeof raw === 'string' && /^-?\d+$/.test(raw.trim()) ? Number(raw.trim()) : Number.NaN;
+    if (!Number.isInteger(parsed) || parsed < min) {
+      throw new Error(`Parameter '${name}' must be an integer >= ${min}`);
+    }
+    return parsed;
   }
 
   /**
@@ -531,32 +566,33 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
 
   /**
    * Waits for a 429 retry window while honoring `RunActionParams.AbortSignal` so timed-out or
-   * cancelled actions stop waiting and return `TIMEOUT` immediately. Note: if a mutation is
-   * aborted while already in flight, its server-side outcome on Buffer is ambiguous.
+   * cancelled actions stop waiting and return `TIMEOUT` immediately, always clearing the timer in
+   * `finally` so a long `Retry-After` cannot hold the process open. Note: if a mutation is aborted
+   * while already in flight, its server-side outcome on Buffer is ambiguous.
    */
-  private async waitForRateLimitOrAbort(seconds: number): Promise<void> {
+  protected async waitForRateLimitOrAbort(seconds: number): Promise<void> {
     const signal = this._abortSignal;
-    if (!signal) {
-      await this.handleRateLimit(seconds);
-      return;
-    }
-    if (signal.aborted) {
+    if (signal?.aborted) {
       throw new BufferGraphQLError('Buffer API retry aborted', { code: 'TIMEOUT' });
     }
-    let onAbort: (() => void) | undefined;
-    try {
-      await Promise.race([
-        this.handleRateLimit(seconds),
-        new Promise<never>((_resolve, reject) => {
-          onAbort = () => reject(new BufferGraphQLError('Buffer API retry aborted', { code: 'TIMEOUT' }));
-          signal.addEventListener('abort', onAbort, { once: true });
-        }),
-      ]);
-    } finally {
-      if (onAbort) {
-        signal.removeEventListener('abort', onAbort);
+    const ms = Math.max(0, seconds) * 1000;
+    await new Promise<void>((resolve, reject) => {
+      let onAbort: (() => void) | undefined;
+      const timer = setTimeout(() => {
+        if (onAbort && signal) {
+          signal.removeEventListener('abort', onAbort);
+        }
+        resolve();
+      }, ms);
+
+      if (signal) {
+        onAbort = () => {
+          clearTimeout(timer);
+          reject(new BufferGraphQLError('Buffer API retry aborted', { code: 'TIMEOUT' }));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
       }
-    }
+    });
   }
 
   private throwOnGraphQLErrors<T>(body: GraphQLResponse<T>): void {
@@ -748,17 +784,19 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
   }
 
   private async collectSearchResults(
-    params: { query?: string; hashtags?: string[]; limit?: number; organizationId?: string },
+    params: { query?: string; hashtags?: string[]; limit?: number; offset?: number; organizationId?: string },
     filters: { channelIds?: string[]; status: BufferPostStatus; startDate?: string; endDate?: string },
   ): Promise<SocialPost[]> {
     const limit = params.limit || 100;
-    const pageSize = Math.min(limit, 100);
+    const offset = params.offset || 0;
+    const targetCount = offset + limit;
+    const pageSize = Math.min(targetCount, 100);
     const results: SocialPost[] = [];
     let cursor: string | undefined;
     let hasMore = true;
     let pagesRead = 0;
 
-    while (hasMore && results.length < limit && pagesRead < MAX_SEARCH_PAGES) {
+    while (hasMore && results.length < targetCount && pagesRead < MAX_SEARCH_PAGES) {
       const connection = await this.fetchPosts(params.organizationId!, filters, pageSize, cursor);
       const posts = connection.edges.map((edge) => this.normalizePost(edge.node));
       const filtered = this.applyClientSideFilters(posts, params.query, params.hashtags);
@@ -892,19 +930,11 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
     return 'PLATFORM_ERROR';
   }
 
-  private mapHttpStatusCode(status: number, data: unknown): string {
+  protected mapHttpStatusCode(status: number, _data: unknown): string {
     if (status === 401) return 'INVALID_TOKEN';
     if (status === 429) return 'RATE_LIMIT';
     if (status === 403) return 'INSUFFICIENT_PERMISSIONS';
     if (status === 404) return 'POST_NOT_FOUND';
-
-    if (data && typeof data === 'object') {
-      const errorField = (data as Record<string, unknown>)['error'];
-      if (typeof errorField === 'string' && errorField.includes('media')) {
-        return 'INVALID_MEDIA';
-      }
-    }
-
     return 'PLATFORM_ERROR';
   }
 }

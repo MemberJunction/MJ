@@ -70,7 +70,10 @@ interface MetadataActionRecord {
   };
 }
 
-type BufferActionCtor = { new (): { Params: Array<{ Name: string; Type: string }> } };
+type BufferActionCtor = {
+  new (): { Params: Array<{ Name: string; Type: string }> };
+  readonly ResultCodes: readonly string[];
+};
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const METADATA_FILE = resolve(__dirname, '../../../../../../metadata/actions/.biz-apps-social.json');
@@ -118,29 +121,6 @@ const EXPECTED_VALUE_SCHEMA_TYPE: Record<string, string> = {
   AddToTop: 'boolean',
   Limit: 'integer',
   Offset: 'integer',
-};
-
-const COMMON_GQL_CODES = [
-  'SUCCESS',
-  'MISSING_PARAM',
-  'INVALID_TOKEN',
-  'INVALID_CREDENTIAL',
-  'INSUFFICIENT_PERMISSIONS',
-  'POST_NOT_FOUND',
-  'RATE_LIMIT',
-  'TIMEOUT',
-  'PLATFORM_ERROR',
-];
-
-const EXPECTED_RESULT_CODES_BY_DRIVER: Record<string, string[]> = {
-  BufferCreatePostAction: [...COMMON_GQL_CODES, 'INVALID_MEDIA', 'CREATE_FAILED'],
-  BufferDeletePostAction: [...COMMON_GQL_CODES, 'DELETE_FAILED'],
-  BufferGetChannelsAction: [...COMMON_GQL_CODES],
-  BufferGetPendingPostsAction: [...COMMON_GQL_CODES],
-  BufferGetSentPostsAction: [...COMMON_GQL_CODES],
-  BufferSearchPostsAction: [...COMMON_GQL_CODES],
-  BufferGetAnalyticsAction: ['NOT_SUPPORTED'],
-  BufferReorderQueueAction: ['NOT_SUPPORTED'],
 };
 
 describe('Buffer action metadata parity (.biz-apps-social.json)', () => {
@@ -199,11 +179,13 @@ describe('Buffer action metadata parity (.biz-apps-social.json)', () => {
     }
   });
 
-  it('matches active MJ: Action Result Codes bidirectionally (exact set) and commits no deletedAt timestamps', () => {
+  it('matches active MJ: Action Result Codes bidirectionally against each action class static ResultCodes and commits no deletedAt timestamps', () => {
     for (const actionRec of bufferActions) {
       const driverClass = actionRec.fields?.DriverClass ?? '';
-      const expectedCodes = EXPECTED_RESULT_CODES_BY_DRIVER[driverClass];
-      expect(expectedCodes, `Missing expected result code list for ${driverClass}`).toBeDefined();
+      const Ctor = BUFFER_CLASSES[driverClass];
+      expect(Ctor, `Missing exported class for ${driverClass}`).toBeDefined();
+      const expectedCodes = Ctor.ResultCodes;
+      expect(Array.isArray(expectedCodes) && expectedCodes.length > 0, `Missing static ResultCodes on ${driverClass}`).toBe(true);
 
       const rcRows = actionRec.relatedEntities?.['MJ: Action Result Codes'] ?? [];
       for (const rc of rcRows) {

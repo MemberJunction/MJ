@@ -360,9 +360,9 @@ describe('BufferCreatePostAction', () => {
 // ─── HTTP 429 Bounded Retry & HttpError.Data Formatting ─────────────────────
 
 describe('BufferBaseAction HTTP 429 retry & error formatting', () => {
-  it('succeeds on retry after a single HTTP 429 and passes Retry-After seconds to handleRateLimit', async () => {
+  it('succeeds on retry after a single HTTP 429 and passes Retry-After seconds to waitForRateLimitOrAbort', async () => {
     const action = new BufferGetChannelsAction();
-    const waitSpy = vi.spyOn(action as never, 'handleRateLimit').mockResolvedValue(undefined as never);
+    const waitSpy = vi.spyOn(action as never, 'waitForRateLimitOrAbort').mockResolvedValue(undefined as never);
     const err429 = Object.assign(new Error('Too Many Requests'), { Status: 429, Headers: { 'retry-after': '12' }, Data: undefined });
 
     http.standalone.HttpPost
@@ -379,7 +379,7 @@ describe('BufferBaseAction HTTP 429 retry & error formatting', () => {
 
   it('bounds persistent HTTP 429 to exactly 4 attempts (1 initial + 3 retries) and returns RATE_LIMIT', async () => {
     const action = new BufferGetChannelsAction();
-    const waitSpy = vi.spyOn(action as never, 'handleRateLimit').mockResolvedValue(undefined as never);
+    const waitSpy = vi.spyOn(action as never, 'waitForRateLimitOrAbort').mockResolvedValue(undefined as never);
     const err429 = Object.assign(new Error('Too Many Requests'), { Status: 429, Headers: {}, Data: undefined });
 
     http.standalone.HttpPost.mockRejectedValue(err429);
@@ -669,7 +669,7 @@ describe('Buffer AbortSignal timeout & CreatePost RATE_LIMIT/TIMEOUT codes', () 
     expect(http.standalone.HttpPost).not.toHaveBeenCalled();
   });
 
-  it('aborts a 429 retry sleep immediately on AbortSignal and returns TIMEOUT', async () => {
+  it('aborts a 429 retry sleep immediately on AbortSignal, clears its timer, and returns TIMEOUT', async () => {
     const action = new BufferCreatePostAction();
     const controller = new AbortController();
     const err429 = new Error('Too Many Requests') as Error & { Status: number; Headers: Record<string, string>; Data: unknown };
@@ -678,11 +678,8 @@ describe('Buffer AbortSignal timeout & CreatePost RATE_LIMIT/TIMEOUT codes', () 
     err429.Data = { message: 'rate limited' };
     Object.defineProperty(err429, '__isHttpError', { value: true });
 
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
     http.standalone.HttpPost.mockRejectedValue(err429);
-    // Simulate a long handleRateLimit sleep that only resolves if never aborted
-    vi.spyOn(action as never, 'handleRateLimit').mockImplementation(
-      () => new Promise<void>(() => undefined) as never,
-    );
 
     const pending = run(
       action,
@@ -696,8 +693,10 @@ describe('Buffer AbortSignal timeout & CreatePost RATE_LIMIT/TIMEOUT codes', () 
     expect(result.Success).toBe(false);
     expect(result.ResultCode).toBe('TIMEOUT');
     expect(http.standalone.HttpPost).toHaveBeenCalledTimes(1);
+    expect(clearTimeoutSpy).toHaveBeenCalled();
     expect(graphQLCalls()[0].options?.Signal).toBe(controller.signal);
     expect(graphQLCalls()[0].options?.Headers?.Authorization).toBe('Bearer test-access-token');
+    clearTimeoutSpy.mockRestore();
   });
 
   it('forwards AbortSignal to HttpPost and maps in-flight cancellation to TIMEOUT', async () => {
@@ -730,7 +729,7 @@ describe('Buffer AbortSignal timeout & CreatePost RATE_LIMIT/TIMEOUT codes', () 
     Object.defineProperty(err429, '__isHttpError', { value: true });
 
     http.standalone.HttpPost.mockRejectedValue(err429);
-    vi.spyOn(action as never, 'handleRateLimit').mockResolvedValue(undefined as never);
+    vi.spyOn(action as never, 'waitForRateLimitOrAbort').mockResolvedValue(undefined as never);
 
     const result = await run(
       action,
@@ -810,5 +809,50 @@ describe('Buffer AbortSignal timeout & CreatePost RATE_LIMIT/TIMEOUT codes', () 
     expect(channels).toHaveLength(1);
     expect(channels[0].id).toBe('ch-1');
     expect(outParam(result, 'Summary')).toBeDefined();
+  });
+
+  it('accepts numeric/yes/no booleans and rejects invalid garbage in PostNow/AddToTop', async () => {
+    const action = new BufferCreatePostAction();
+    mockGraphQL([{ match: 'createPost', data: { createPost: { post: makeBufferPost() } } }]);
+
+    const yesRes = await run(action, inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Yes', PostNow: 'yes' }));
+    expect(yesRes.Success).toBe(true);
+    expect((graphQLCalls()[0].body.variables as { input: { mode: string } }).input.mode).toBe('shareNow');
+
+    http.standalone.HttpPost.mockClear();
+    const numRes = await run(action, inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'One', AddToTop: 1 }));
+    expect(numRes.Success).toBe(true);
+    expect((graphQLCalls()[0].body.variables as { input: { mode: string } }).input.mode).toBe('shareNext');
+
+    http.standalone.HttpPost.mockClear();
+    const badRes = await run(action, inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Bad', PostNow: 'maybe' }));
+    expect(badRes.Success).toBe(false);
+    expect(badRes.Message).toContain('PostNow');
+    expect(http.standalone.HttpPost).not.toHaveBeenCalled();
+  });
+
+  it('parses string Limit and Offset and collects enough pages to return non-empty offset pages in BufferSearchPostsAction', async () => {
+    const action = new BufferSearchPostsAction();
+    const page1 = [makeBufferPost({ id: 'p-1', text: 'First' }), makeBufferPost({ id: 'p-2', text: 'Second' })];
+    const page2 = [makeBufferPost({ id: 'p-3', text: 'Third' }), makeBufferPost({ id: 'p-4', text: 'Fourth' })];
+
+    http.standalone.HttpPost.mockImplementation((_url: string, body: GraphQLBody) => {
+      if (body.query.includes('organizations')) {
+        return Promise.resolve({ Data: { data: { account: { organizations: [{ id: 'org-1', name: 'Org' }] } } }, Headers: {}, Status: 200 });
+      }
+      const after = (body.variables as { after?: string }).after;
+      if (!after) {
+        return Promise.resolve({ Data: { data: { posts: postsConnection(page1, true) } }, Headers: {}, Status: 200 });
+      }
+      return Promise.resolve({ Data: { data: { posts: postsConnection(page2, false) } }, Headers: {}, Status: 200 });
+    });
+
+    const result = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', Limit: '2', Offset: '2' }),
+    );
+    expect(result.Success).toBe(true);
+    const posts = outParam(result, 'Posts') as Array<{ id: string }>;
+    expect(posts.map((p) => p.id)).toEqual(['p-3', 'p-4']);
   });
 });

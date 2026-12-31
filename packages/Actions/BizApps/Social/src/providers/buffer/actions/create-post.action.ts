@@ -111,6 +111,24 @@ function summarizePost(post: BufferPost): CreatedPostSummary {
  */
 @RegisterClass(BaseAction, 'BufferCreatePostAction')
 export class BufferCreatePostAction extends BufferBaseAction {
+  public static readonly ResultCodes = [
+    ...BufferBaseAction.COMMON_GQL_RESULT_CODES,
+    'INVALID_MEDIA',
+    'CREATE_FAILED',
+  ] as const;
+
+  protected override mapHttpStatusCode(status: number, data: unknown): string {
+    const base = super.mapHttpStatusCode(status, data);
+    if (base !== 'PLATFORM_ERROR') return base;
+    if (data && typeof data === 'object') {
+      const errorField = (data as Record<string, unknown>)['error'];
+      if (typeof errorField === 'string' && errorField.includes('media')) {
+        return 'INVALID_MEDIA';
+      }
+    }
+    return base;
+  }
+
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const { Params } = params;
 

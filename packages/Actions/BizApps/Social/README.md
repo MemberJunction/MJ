@@ -451,6 +451,8 @@ const result = await engine.RunAction('BufferCreatePostAction', [
 ], contextUser);
 ```
 
+> **Buffer notes:** Always include an explicit timezone offset on `ScheduledTime` (e.g., `Z` or `-05:00`); timestamps without an offset are parsed in the server's local timezone. On HTTP 429, `BufferBaseAction` retries up to 3 times honoring the server's `Retry-After` header (the wait duration itself is uncapped and relies on `RunActionParams.AbortSignal` / caller timeouts to bound long waits).
+
 ## Error Handling
 
 All actions use a standardized error code enum for consistent error classification:

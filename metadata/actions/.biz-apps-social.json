@@ -580,7 +580,7 @@
   {
     "fields": {
       "Name": "Delete Post (Buffer)",
-      "Description": "Deletes a scheduled post from Buffer's queue",
+      "Description": "Deletes a pending or sent post from Buffer",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
       "DriverClass": "BufferDeletePostAction",
       "Type": "Custom",
@@ -2516,7 +2516,7 @@
       "Config": {
         "sideEffectLevel": "read"
       },
-      "Description": "Searches through Buffer's post history and queue",
+      "Description": "Searches sent posts in Buffer across channels with support for date ranges, hashtags, and content queries",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
       "DriverClass": "BufferSearchPostsAction",
       "Type": "Custom",

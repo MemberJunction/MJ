@@ -8,6 +8,11 @@ import { BaseAction } from '@memberjunction/actions';
  */
 @RegisterClass(BaseAction, 'BufferDeletePostAction')
 export class BufferDeletePostAction extends BufferBaseAction {
+  public static readonly ResultCodes = [
+    ...BufferBaseAction.COMMON_GQL_RESULT_CODES,
+    'DELETE_FAILED',
+  ] as const;
+
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const { Params } = params;
 
