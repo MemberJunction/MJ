@@ -3,51 +3,52 @@
     "fields": {
       "EntityID": "@lookup:MJ: Entities.Name=MJ: User Routines",
       "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
       "CanRead": true,
       "CanCreate": true,
       "CanUpdate": true,
-      "CanDelete": true
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Rows by UserID",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Rows by UserID",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Rows by UserID",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Rows by UserID"
     },
     "primaryKey": {
-      "ID": "4B2C433E-F36B-1410-8595-00C8AD7ACEA2"
-    },
-    "sync": {
-      "lastModified": "2026-07-07T15:18:40.895Z",
-      "checksum": "1b3fe4819c3058c8aca53762942a1ce191d6a8662a8ee64cd09054454e0b6884"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Routines&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
     }
   },
   {
     "fields": {
       "EntityID": "@lookup:MJ: Entities.Name=MJ: User Routine Recipients",
       "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
       "CanRead": true,
       "CanCreate": true,
       "CanUpdate": true,
-      "CanDelete": true
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own or Recipient User Routine Recipients",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own User Routine Recipients",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own User Routine Recipients",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own User Routine Recipients"
     },
     "primaryKey": {
-      "ID": "632C433E-F36B-1410-8595-00C8AD7ACEA2"
-    },
-    "sync": {
-      "lastModified": "2026-07-07T15:18:40.906Z",
-      "checksum": "36d62f09980ac7c650d2b20eeb5dec6b8dbe10f083646413add4f20ad938dfd2"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Routine Recipients&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
     }
   },
   {
     "fields": {
       "EntityID": "@lookup:MJ: Entities.Name=MJ: User Routine Runs",
       "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
       "CanRead": true,
       "CanCreate": false,
       "CanUpdate": false,
-      "CanDelete": true
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own User Routine Runs",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own User Routine Runs"
     },
     "primaryKey": {
-      "ID": "7B2C433E-F36B-1410-8595-00C8AD7ACEA2"
-    },
-    "sync": {
-      "lastModified": "2026-07-07T15:18:40.916Z",
-      "checksum": "d55217d1483afef4fcb7646539663e9fa498e3a3ec83eeb51b835a59aae42828"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Routine Runs&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
     }
   }
 ]

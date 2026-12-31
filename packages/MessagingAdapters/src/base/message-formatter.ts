@@ -3,8 +3,12 @@
  * @description Shared formatting utilities used by all platform-specific formatters.
  */
 
-import { OpenResourceCommand } from '@memberjunction/ai-core-plus';
+import { ActionableCommand, OpenResourceCommand } from '@memberjunction/ai-core-plus';
 import { MarkdownSection } from './types.js';
+import { TrimTrailingSlashes, UUIDsEqual } from '@memberjunction/global';
+
+/** The entity of artifact records. A command that opens one of its records opens the artifact. */
+const ARTIFACTS_ENTITY_NAME = 'MJ: Artifacts';
 
 /**
  * Split Markdown text into typed sections for platform-specific formatting.
@@ -108,7 +112,28 @@ export function convertBoldToSlackFormat(text: string): string {
  * @returns Text with Slack-compatible links.
  */
 export function ConvertLinksToSlackFormat(text: string): string {
-    return text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<$2|$1>');
+    // An index scan with the same matches as `/\[([^\]]+)\]\(([^)]+)\)/g`. That regex rescans to
+    // the next `]` from every `[`, which is quadratic on text with many unclosed brackets.
+    let out = '';
+    let copied = 0;
+    let open = text.indexOf('[');
+    while (open !== -1) {
+        const close = text.indexOf(']', open + 1);
+        if (close === -1) break;
+        if (close > open + 1 && text[close + 1] === '(') {
+            const end = text.indexOf(')', close + 2);
+            if (end === -1) break;
+            if (end > close + 2) {
+                out += `${text.substring(copied, open)}<${text.substring(close + 2, end)}|${text.substring(open + 1, close)}>`;
+                copied = end + 1;
+                open = text.indexOf('[', copied);
+                continue;
+            }
+        }
+        // Every `[` before `close` shares this `]`, so it fails the same way.
+        open = text.indexOf('[', close + 1);
+    }
+    return out + text.substring(copied);
 }
 
 /** @deprecated Use {@link ConvertLinksToSlackFormat}. */
@@ -294,7 +319,7 @@ export function isOpenableURI(url: unknown): boolean {
  */
 export function BuildExplorerDeepLink(cmd: OpenResourceCommand, explorerBaseURL?: string): string | null {
     if (!explorerBaseURL) return null;
-    const base = explorerBaseURL.replace(/\/+$/, '');
+    const base = TrimTrailingSlashes(explorerBaseURL);
 
     switch (cmd.resourceType) {
         case 'Record':
@@ -316,6 +341,30 @@ export function BuildExplorerDeepLink(cmd: OpenResourceCommand, explorerBaseURL?
     }
 
     return null;
+}
+
+/**
+ * The commands, without the commands that open the artifact the reply links to. The reply has its
+ * own link to that artifact, so such a command would add a second link to the same place.
+ *
+ * @param linkedArtifactId The artifact the reply links to, or `undefined` when it links to none.
+ */
+export function RemoveLinkedArtifactCommands(commands: ActionableCommand[], linkedArtifactId: string | undefined): ActionableCommand[] {
+    if (!linkedArtifactId) {
+        return commands;
+    }
+    return commands.filter((cmd) => !opensArtifact(cmd, linkedArtifactId));
+}
+
+/** True when the command opens the record of the artifact. */
+function opensArtifact(cmd: ActionableCommand, artifactId: string): boolean {
+    if (cmd.type !== 'open:resource') {
+        return false;
+    }
+    const resource = cmd as OpenResourceCommand;
+    return resource.resourceType === 'Record'
+        && resource.entityName?.trim().toLowerCase() === ARTIFACTS_ENTITY_NAME.toLowerCase()
+        && UUIDsEqual(resource.resourceId, artifactId);
 }
 
 /** @deprecated Use {@link BuildExplorerDeepLink}. */

@@ -23,6 +23,7 @@ vi.mock('@memberjunction/global', () => {
     return {
         ENCRYPTION_MARKER,
         ENCRYPTED_SENTINEL,
+        NormalizeUUID: (id: string) => id.toUpperCase(),
         BaseSingleton,
         IsValueEncrypted: (value: string | null | undefined, marker?: string): boolean => {
             if (!value || typeof value !== 'string') return false;
@@ -43,6 +44,8 @@ vi.mock('@memberjunction/global', () => {
 vi.mock('@memberjunction/core', () => ({
     IMetadataProvider: {},
     LogError: vi.fn(),
+    LogErrorEx: vi.fn(),
+    WithoutDiagnosticCapture: (fn: () => void) => fn(),
     UserInfo: class {},
     RegisterForStartup: () => (target: Function) => target
 }));
@@ -359,7 +362,7 @@ describe('EncryptionEngine', () => {
             expect(mockValidateKeyAccessibility).toHaveBeenCalledWith('MY_KEY', '1', 32);
         });
 
-        it('should propagate provider validation errors', async () => {
+        it('redacts provider details on validation failure', async () => {
             const mockSource = {
                 ValidateKeyAccessibility: vi.fn().mockResolvedValue({
                     IsAccessible: false,
@@ -383,8 +386,7 @@ describe('EncryptionEngine', () => {
 
             const results = await engine.ValidateAllKeys();
             expect(results[0].IsAccessible).toBe(false);
-            expect(results[0].Error).toContain('MY_KEY');
-            expect(results[0].Error).toContain('not set');
+            expect(results[0].Error).toBe('Encryption key unavailable — contact administrator');
         });
 
         it('should handle buildKeyConfiguration errors gracefully', async () => {
@@ -398,7 +400,7 @@ describe('EncryptionEngine', () => {
 
             const results = await engine.ValidateAllKeys();
             expect(results[0].IsAccessible).toBe(false);
-            expect(results[0].Error).toContain('bad-key');
+            expect(results[0].Error).toBe('Encryption key unavailable — contact administrator');
         });
 
         it('engine should never receive key material during validation', async () => {
@@ -720,14 +722,10 @@ describe('EncryptionEngine - end-to-end encrypt/decrypt', () => {
         expect(encrypted).toMatch(/^\$ENC\$/);
         expect(encrypted).toContain(keyId);
 
-        // Round-trip of empty strings is not supported because the encrypted
-        // format uses '$' as a separator and empty ciphertext produces
-        // consecutive '$' characters that are stripped during parsing
-        // (split('$').filter(p => p !== '') removes empty segments), causing
-        // the auth tag to be misidentified as the ciphertext.
-        await expect(engine.Decrypt(encrypted)).rejects.toThrow(
-            'Missing authentication tag'
-        );
+        // Positional parsing preserves empty GCM ciphertext segments so empty-string
+        // plaintext round-trips cleanly without misidentifying the auth tag.
+        const decrypted = await engine.Decrypt(encrypted);
+        expect(decrypted).toBe('');
     });
 
     it('should handle Buffer input for plaintext', async () => {
@@ -794,5 +792,74 @@ describe('EncryptionEngine - end-to-end encrypt/decrypt', () => {
         const encrypted = await engine.Encrypt(plaintext, keyId);
         const decrypted = await engine.Decrypt(encrypted);
         expect(decrypted).toBe(plaintext);
+    });
+});
+
+describe('EncryptionEngine - security fixes', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('fails closed and does not cache a key source with invalid configuration', async () => {
+        const engine = EncryptionEngine.Instance;
+        const source = {
+            Initialize: vi.fn().mockResolvedValue(undefined),
+            ValidateConfiguration: vi.fn().mockReturnValue(false),
+            Dispose: vi.fn().mockResolvedValue(undefined)
+        };
+        const createInstanceSpy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance');
+        createInstanceSpy.mockReturnValue(source as never);
+        const privateEngine = engine as unknown as {
+            getOrCreateKeySource: (driverClass: string) => Promise<unknown>
+        };
+
+        await expect(privateEngine.getOrCreateKeySource('InvalidConfigTestSource')).rejects.toThrow(
+            /configuration validation failed/
+        );
+        expect(source.Dispose).toHaveBeenCalledTimes(1);
+
+        await expect(privateEngine.getOrCreateKeySource('InvalidConfigTestSource')).rejects.toThrow(
+            /configuration validation failed/
+        );
+        expect(createInstanceSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('round-trips custom markers and rejects a marker/key configuration mismatch', async () => {
+        const keyMaterial = crypto.randomBytes(32);
+        const keyId = '550e8400-e29b-41d4-a716-446655440000';
+        const engine = EncryptionEngine.Instance;
+        const keyConfig = {
+            keyId,
+            keyVersion: '1',
+            marker: '$CUSTOM$',
+            algorithm: {
+                name: 'AES-256-GCM',
+                nodeCryptoName: 'aes-256-gcm',
+                keyLengthBits: 256,
+                ivLengthBytes: 12,
+                isAEAD: true
+            },
+            source: {
+                driverClass: 'EnvVarKeySource',
+                lookupValue: 'TEST_KEY'
+            }
+        };
+        const buildKeyConfigSpy = vi.spyOn(engine as Record<string, Function>, 'buildKeyConfiguration' as string)
+            .mockReturnValue(keyConfig);
+        vi.spyOn(engine as Record<string, Function>, 'getKeyMaterial' as string).mockResolvedValue(keyMaterial);
+        vi.spyOn(engine as Record<string, Function>, 'ensureConfigured' as string).mockResolvedValue(undefined);
+        vi.spyOn(engine, 'Loaded', 'get').mockReturnValue(true);
+        vi.spyOn(engine, 'EncryptionKeys', 'get').mockReturnValue([
+            { ID: keyId, Marker: '$CUSTOM$' }
+        ] as never);
+
+        const plaintext = 'custom marker plaintext';
+        const encrypted = await engine.Encrypt(plaintext, keyId);
+        expect(encrypted.startsWith('$CUSTOM$')).toBe(true);
+        expect(await engine.Decrypt(encrypted)).toBe(plaintext);
+        expect(engine.ParseEncryptedValue(encrypted).marker).toBe('$CUSTOM$');
+
+        buildKeyConfigSpy.mockReturnValue({ ...keyConfig, marker: '$OTHER$' });
+        await expect(engine.Decrypt(encrypted)).rejects.toThrow('Encryption marker mismatch');
     });
 });

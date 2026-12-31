@@ -11,7 +11,11 @@
  * A fixed clock is passed in rather than mocked, so "23h59m is in, 24h01m is out" is a statement
  * about the function instead of a statement about how well the test froze `Date.now`.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import type { UUIDMap } from '@memberjunction/global';
+import { TaskGraphDispatcher } from '../TaskGraphDispatcher';
+import { BuildTaskGraphParentInputPayload } from '../TaskGraphService';
 import {
     IsSettlementExpired,
     IsSubmittingRunReady,
@@ -181,3 +185,284 @@ describe('SweepCutoff — the bound is on abandonment, not on age', () => {
         expect(SweepCutoff(NOW, 1)).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     });
 });
+
+describe('TaskGraphDispatcher — ancestor ParentRunID readiness and settlement', () => {
+    it('defers submittingRunReadiness until both sub-agent and parent conversation agent runs have parked, then settles both', async () => {
+        const { TaskGraphDispatcher } = await import('../TaskGraphDispatcher');
+
+        type MockRunRow = {
+            ID: string;
+            Status: string;
+            ParentRunID: string | null;
+            Load: (id: string) => Promise<boolean>;
+        };
+
+        const runStore = new Map<string, { ID: string; Status: string; ParentRunID: string | null }>([
+            ['subagent-run', { ID: 'subagent-run', Status: 'Paused', ParentRunID: 'parent-sage-run' }],
+            ['parent-sage-run', { ID: 'parent-sage-run', Status: 'Running', ParentRunID: null }],
+        ]);
+
+        const provider = {
+            GetEntityObject: async (): Promise<MockRunRow> => {
+                const row: MockRunRow = {
+                    ID: '',
+                    Status: '',
+                    ParentRunID: null,
+                    Load: async (id: string) => {
+                        const found = runStore.get(id);
+                        if (!found) return false;
+                        row.ID = found.ID;
+                        row.Status = found.Status;
+                        row.ParentRunID = found.ParentRunID;
+                        return true;
+                    },
+                };
+                return row;
+            },
+        };
+
+        const settledIDs: string[] = [];
+        const dispatcherStub = Object.create(TaskGraphDispatcher.prototype) as {
+            contextUser: { ID: string };
+            claims: { TrySettleRun: (_p: unknown, runId: string) => Promise<boolean> };
+            submittingRunReadiness: (
+                p: unknown,
+                parent: { ID: string; Name: string; CompletedAt: Date | null; InputPayload: string },
+            ) => Promise<{ Verdict: 'ready' | 'defer'; SubmitterCancelled: boolean }>;
+            settleSubmittingRun: (
+                p: unknown,
+                parent: { ID: string; Name: string; CompletedAt: Date | null; InputPayload: string },
+                status: 'Complete' | 'Failed',
+            ) => Promise<'done' | 'defer'>;
+        };
+        dispatcherStub.contextUser = { ID: 'sys-user' };
+        dispatcherStub.claims = {
+            TrySettleRun: async (_p: unknown, runId: string) => {
+                settledIDs.push(runId);
+                return true;
+            },
+        };
+
+        const parentTask = {
+            ID: 'parent-graph-1',
+            Name: 'Order Analysis Workflow',
+            CompletedAt: new Date(),
+            InputPayload: JSON.stringify({
+                continuation: 'reinvoke',
+                submittedByAgentRunID: 'subagent-run',
+            }),
+        };
+
+        // 1. Sub-agent is Paused, but parent Sage run is still Running -> must defer!
+        const firstCheck = await dispatcherStub.submittingRunReadiness(provider, parentTask);
+        expect(firstCheck.Verdict).toBe('defer');
+
+        // 2. Parent Sage run parks as Paused -> now ready!
+        runStore.set('parent-sage-run', { ID: 'parent-sage-run', Status: 'Paused', ParentRunID: null });
+        const secondCheck = await dispatcherStub.submittingRunReadiness(provider, parentTask);
+        expect(secondCheck.Verdict).toBe('ready');
+
+        // 3. settleSubmittingRun settles BOTH the sub-agent run and the parent Sage run!
+        const settleResult = await dispatcherStub.settleSubmittingRun(provider, parentTask, 'Complete');
+        expect(settleResult).toBe('done');
+        expect(settledIDs).toEqual(['subagent-run', 'parent-sage-run']);
+    });
+
+    it('defers peer-deliverable graphs without retryingSettlement or re-sweeping every poll tick when continuationDeliverer is absent', async () => {
+        const WORKFLOW_TYPE_ID = '11111111-1111-4111-8111-111111111111';
+        const GRAPH_ID = 'AAAAAAAA-0000-4000-8000-000000000099';
+        const TASK_ID = 'BBBBBBBB-0000-4000-8000-000000000099';
+        const RUN_ID = 'CCCCCCCC-0000-4000-8000-000000000099';
+        const USER = { ID: '00000000-0000-4000-8000-000000000001', Name: 'Tester', IsActive: true } as UserInfo;
+
+        const completedAt = new Date();
+        const inputPayload = JSON.stringify(BuildTaskGraphParentInputPayload({
+            continuation: 'message',
+            reinvokeDepth: 0,
+            failureSemantics: 'block',
+            submittedByAgentRunID: RUN_ID,
+            submittedByUserID: USER.ID,
+        }));
+
+        const parentRecord = {
+            ID: GRAPH_ID,
+            TypeID: WORKFLOW_TYPE_ID,
+            ParentID: null,
+            Name: 'Demo Flow Agent',
+            Status: 'Complete',
+            PercentComplete: 100,
+            StartedAt: completedAt,
+            CompletedAt: completedAt,
+            UserID: USER.ID,
+            AgentID: 'agent-1',
+            AgentRunID: RUN_ID,
+            ConversationDetailID: null,
+            InputPayload: inputPayload,
+            OutputPayload: null,
+            Load: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        const childRecord = {
+            ID: TASK_ID,
+            ParentID: GRAPH_ID,
+            Name: 'Child Step',
+            Status: 'Complete',
+            StepType: 'Action',
+            ActionID: 'act-1',
+            AgentID: null,
+            PromptID: null,
+            UserID: USER.ID,
+            StartedAt: completedAt,
+            CompletedAt: completedAt,
+            PercentComplete: 100,
+            Configuration: JSON.stringify({ layout: { x: 0, y: 0 } }),
+            InputPayload: '{}',
+            OutputPayload: '{}',
+            Load: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+        };
+
+        let pendingWorkRows: Array<{ ParentID: string }> = [];
+        let runQueryCalls = 0;
+
+        const spyFrom = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Task Types') {
+                    return { Success: true, Results: [{ ID: WORKFLOW_TYPE_ID }] };
+                }
+                if (params.EntityName === 'MJ: Tasks') {
+                    return { Success: true, Results: [childRecord] };
+                }
+                return { Success: true, Results: [] };
+            }),
+            RunViews: vi.fn(async () => [
+                { Success: true, Results: pendingWorkRows },
+                { Success: true, Results: [] },
+                { Success: true, Results: [{ ID: GRAPH_ID, InputPayload: inputPayload }] },
+            ]),
+        } as unknown as InstanceType<typeof RunView>);
+
+        const provider = {
+            PlatformKey: 'postgresql',
+            MJCoreSchemaName: '__mj',
+            RunQuery: vi.fn(async () => {
+                runQueryCalls++;
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            NodeID: RUN_ID,
+                            ParentNodeID: null,
+                            Depth: 0,
+                            Sequence: 0,
+                            NodeType: 'Run',
+                            Name: 'Demo Flow Agent',
+                            Status: 'Completed',
+                            SourceEntity: 'MJ: AI Agent Runs',
+                            SourceID: RUN_ID,
+                        },
+                        {
+                            NodeID: GRAPH_ID,
+                            ParentNodeID: RUN_ID,
+                            Depth: 2,
+                            Sequence: 0,
+                            NodeType: 'TaskGraph',
+                            Name: 'Demo Flow Agent',
+                            Status: 'Complete',
+                            SourceEntity: 'MJ: Tasks',
+                            SourceID: GRAPH_ID,
+                        },
+                    ],
+                };
+            }),
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Tasks') {
+                    const holder: Record<string, unknown> = {
+                        Load: async () => {
+                            Object.assign(holder, parentRecord);
+                            return true;
+                        },
+                    };
+                    return holder;
+                }
+                if (entityName === 'MJ: AI Agent Runs') {
+                    return {
+                        ID: RUN_ID,
+                        Status: 'Completed',
+                        ParentRunID: null,
+                        Load: vi.fn().mockResolvedValue(true),
+                    };
+                }
+                return { Load: vi.fn().mockResolvedValue(false), Save: vi.fn().mockResolvedValue(true) };
+            }),
+        } as unknown as IMetadataProvider;
+
+        const dispatcher = new TaskGraphDispatcher(
+            { CreateProvider: async () => provider },
+            { RunAgentForTask: vi.fn() },
+            USER,
+            { InstanceID: 'worker-no-deliverer', MaxConcurrentTasks: 4 },
+            undefined, // no continuationDeliverer
+        );
+        const internals = dispatcher as unknown as {
+            cachedWorkflowTaskTypeID: string;
+            running: boolean;
+            retryingSettlement: Map<string, number>;
+            undeliverableDeferredToPeer: UUIDMap<{ CompletedAt: Date }>;
+            claims: {
+                TrySettleParent: ReturnType<typeof vi.fn>;
+                TrySetRunCostRollup: ReturnType<typeof vi.fn>;
+                TrySettleRun: ReturnType<typeof vi.fn>;
+            };
+            findActiveGraphIDs: (p: IMetadataProvider) => Promise<string[]>;
+            pollOnce: () => Promise<void>;
+        };
+        internals.cachedWorkflowTaskTypeID = WORKFLOW_TYPE_ID;
+        internals.running = true;
+        internals.claims.TrySettleParent = vi.fn().mockResolvedValue(false);
+        internals.claims.TrySetRunCostRollup = vi.fn().mockResolvedValue(true);
+        internals.claims.TrySettleRun = vi.fn().mockResolvedValue(true);
+
+        try {
+            // First poll settles cost/lifecycle once and defers continuation delivery to a capable peer.
+            await internals.pollOnce();
+            expect(runQueryCalls).toBe(1);
+            expect(internals.retryingSettlement.size).toBe(0);
+            expect(internals.undeliverableDeferredToPeer.Has(GRAPH_ID)).toBe(true);
+
+            // Second and third polls must NOT rediscover or re-run GetAgentRunTree for the deferred graph.
+            await internals.pollOnce();
+            await internals.pollOnce();
+            expect(runQueryCalls).toBe(1);
+
+            // If a step inside that graph later becomes Pending/In Progress again, it leaves the deferral set.
+            pendingWorkRows = [{ ParentID: GRAPH_ID }];
+            const reopened = await internals.findActiveGraphIDs(provider);
+            expect(reopened).toEqual([GRAPH_ID]);
+            expect(internals.undeliverableDeferredToPeer.Has(GRAPH_ID)).toBe(false);
+
+            // Once deferred again with an expired completion timestamp, findActiveGraphIDs allows expiry claim.
+            pendingWorkRows = [];
+            internals.undeliverableDeferredToPeer.Set(GRAPH_ID, {
+                CompletedAt: new Date(Date.now() - (UNSETTLED_SWEEP_WINDOW_HOURS + 1) * 3600_000),
+            });
+            const expired = await internals.findActiveGraphIDs(provider);
+            expect(expired).toEqual([GRAPH_ID]);
+
+            // Meanwhile, a capable peer WITH a continuationDeliverer never skips terminal unsettled graphs.
+            const capableDispatcher = new TaskGraphDispatcher(
+                { CreateProvider: async () => provider },
+                { RunAgentForTask: vi.fn() },
+                USER,
+                { InstanceID: 'api-with-deliverer' },
+                { PostMessage: vi.fn(async () => undefined) },
+            ) as unknown as typeof internals;
+            capableDispatcher.cachedWorkflowTaskTypeID = WORKFLOW_TYPE_ID;
+            capableDispatcher.undeliverableDeferredToPeer.Set(GRAPH_ID, { CompletedAt: completedAt });
+            expect(await capableDispatcher.findActiveGraphIDs(provider)).toEqual([GRAPH_ID]);
+        } finally {
+            spyFrom.mockRestore();
+        }
+    });
+});
+

@@ -31,6 +31,8 @@ vi.mock('@angular/core', () => ({
   createComponent: vi.fn(),
   inject: vi.fn(() => ({})),
 }));
+
+vi.mock('@memberjunction/ng-auth-services', () => ({ DesktopBridgeService: class {} }));
 vi.mock('@memberjunction/ng-base-application', () => ({
   GoldenLayoutManager: class {},
   WorkspaceStateManager: class {},
@@ -159,6 +161,30 @@ describe('records region — reload on in-place replacement', () => {
     expect(h.loadTabContent).not.toHaveBeenCalled();
   });
 
+  it('does NOTHING when ResourceRecordSaved rewrites ResourceRecordID to URL-segment form', () => {
+    // BaseResourceComponent.ResourceRecordSaved sets Data.ResourceRecordID to
+    // PrimaryKey.ToURLSegment() ('ID|<uuid>'), while the tab config may hold the
+    // bare UUID from a route or link. Treating that as a changed record detaches
+    // and reattaches the same cached component in an infinite microtask loop.
+    const id = 'a1b2c3d4-e5f6-4789-abcd-0123456789ab';
+    const h = createHarness({ bound: boundResource('Deals', `ID|${id}`) });
+    expect(reload(h, tabFor('Deals', id))).toBe(false);
+    expect(h.cleanupTabComponent).not.toHaveBeenCalled();
+    expect(h.loadTabContent).not.toHaveBeenCalled();
+  });
+
+  it('does NOTHING when SQL Server returns an uppercase UUID after save for a lowercase tab id', () => {
+    const lower = 'a1b2c3d4-e5f6-4789-abcd-0123456789ab';
+    const upper = lower.toUpperCase();
+    const hBare = createHarness({ bound: boundResource('Contracts', `ID|${upper}`) });
+    expect(reload(hBare, tabFor('Contracts', lower))).toBe(false);
+    expect(hBare.cleanupTabComponent).not.toHaveBeenCalled();
+
+    const hSegment = createHarness({ bound: boundResource('Contracts', `ID|${upper}`) });
+    expect(reload(hSegment, tabFor('Contracts', `ID|${lower}`))).toBe(false);
+    expect(hSegment.cleanupTabComponent).not.toHaveBeenCalled();
+  });
+
   it('does nothing for a tab with no live component', () => {
     // Never loaded, or already detached — nothing rendered to go stale, and it
     // reloads from current config on its next show.
@@ -188,5 +214,36 @@ describe('records region — reload on in-place replacement', () => {
       expect(reload(h, tabFor('Widgets', 'r2'))).toBe(false);
       expect(h.cleanupTabComponent).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('records region — title of a replaced record', () => {
+  /** Runs the title update of `finishing` while `live` is the component the tab renders. */
+  async function titleAfter(finishing: object, live: object | null): Promise<ReturnType<typeof vi.fn>> {
+    const component = Object.create(TabContainerComponent.prototype) as TabContainerComponent;
+    const updateTitle = vi.fn();
+    Object.assign(component as unknown as Record<string, unknown>, {
+      componentRefs: new Map(live ? [['tab-1', { instance: live }]] : []),
+      recordsLayoutManager: { UpdateTabStyle: vi.fn() },
+      layoutManager: { UpdateTabStyle: vi.fn() },
+      workspaceManager: { GetTab: () => tabFor('Widgets', 'r2'), UpdateTabTitle: updateTitle },
+    });
+    await (component as unknown as { updateTabTitleFromResource(id: string, c: object, d: object): Promise<void> })
+      .updateTabTitleFromResource('tab-1', finishing, {});
+    return updateTitle;
+  }
+  const named = (name: string) => ({ GetResourceDisplayName: async () => name });
+
+  it('ignores a record that finishes loading after another record took over its tab', async () => {
+    expect(await titleAfter(named('Old record'), named('New record'))).not.toHaveBeenCalled();
+  });
+
+  it('writes the title of the record the tab shows', async () => {
+    const live = named('New record');
+    expect(await titleAfter(live, live)).toHaveBeenCalledWith('tab-1', 'New record');
+  });
+
+  it('writes the title when the tab has no tracked component', async () => {
+    expect(await titleAfter(named('Only record'), null)).toHaveBeenCalledWith('tab-1', 'Only record');
   });
 });

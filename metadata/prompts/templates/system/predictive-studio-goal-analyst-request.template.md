@@ -1,0 +1,3 @@
+Draft the prediction target for the person's request below: the catalog entity whose rows are predicted, the field or derived outcome predicted, the problem type and the success metric. Map the request onto the catalog entities and fields that hold it; when the catalog holds nothing that matches, name what the request names. Do not decide whether there is enough data; the system checks the names and profiles the rows. If the request names nothing to predict, say so.
+
+The person's request: {{ personRequest }}

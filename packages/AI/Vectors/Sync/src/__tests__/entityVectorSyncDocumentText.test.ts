@@ -55,6 +55,7 @@ vi.mock('@memberjunction/core-entities', () => ({}));
 vi.mock('@memberjunction/ai', () => ({}));
 // renderAndEmbedBatch embeds through the runner it is handed; the real module is never loaded.
 vi.mock('@memberjunction/ai-prompts', () => ({
+  EmbeddingCarrierPrompts: { VectorSync: 'Vector Sync Embedding', DuplicateDetection: 'Duplicate Detection Embedding', VectorSearch: 'Vector Search Embedding' },
   AIEmbeddingRunner: class {},
 }));
 vi.mock('@memberjunction/ai-vectordb', () => ({
@@ -68,7 +69,7 @@ vi.mock('@memberjunction/aiengine', () => ({
 }));
 
 /** Renders "Name: <org_name>" from the record, standing in for Nunjucks. */
-const renderTemplateMock = vi.fn(async (_template: unknown, _content: unknown, data: Record<string, unknown>) => ({
+const renderTemplateMock = vi.fn(async (_template: unknown, _content: unknown, data: Record<string, unknown>, ..._rest: unknown[]) => ({
   Success: true,
   Output: `Name: ${String(data['org_name'] ?? '').toLowerCase().trim()}`,
   Message: '',
@@ -79,7 +80,7 @@ vi.mock('@memberjunction/templates', () => ({
       Config: vi.fn(),
       Templates: [],
       SetupNunjucks: vi.fn(),
-      RenderTemplate: (...args: [unknown, unknown, Record<string, unknown>, boolean, boolean]) => renderTemplateMock(...args),
+      RenderTemplate: (...args: [unknown, unknown, Record<string, unknown>, boolean, boolean, unknown?]) => renderTemplateMock(...args),
     },
   },
 }));
@@ -154,5 +155,44 @@ describe('renderAndEmbedBatch → EmbeddingData.TemplateContent (DocumentText)',
     const embedded = runEmbeddingMock.mock.calls[0][0].Texts;
     expect(result.map(r => r.TemplateContent)).toEqual(embedded);
     expect(result.map(r => r.__mj_recordID)).toEqual(['R1', 'R2']);
+  });
+});
+
+describe('renderAndEmbedBatch renders as the syncing user', () => {
+  it('passes the syncer\'s user to every render, never relying on whoever configured the shared engine', async () => {
+    renderTemplateMock.mockClear();
+    const syncer = new TestableSyncer();
+    const user = { ID: 'sync-user' };
+    (syncer as unknown as { CurrentUser: unknown }).CurrentUser = user;
+
+    await syncer.testRenderAndEmbedBatch(batch);
+
+    expect(renderTemplateMock).toHaveBeenCalledTimes(2);
+    for (const call of renderTemplateMock.mock.calls) {
+      expect((call as unknown[])[5]).toEqual({ ContextUser: user });
+    }
+  });
+
+  it('skips records whose rendered template produces empty or whitespace-only text', async () => {
+    renderTemplateMock.mockClear();
+    runEmbeddingMock.mockClear();
+    renderTemplateMock
+      .mockResolvedValueOnce({ Success: true, Output: '', Message: '' })
+      .mockResolvedValueOnce({ Success: true, Output: '   \n\t ', Message: '' })
+      .mockResolvedValueOnce({ Success: true, Output: 'Valid Document Text', Message: '' });
+
+    const mixedBatch: Record<string, unknown>[] = [
+      { __mj_recordID: 'R-EMPTY', __mj_compositeKey: 'ID|R-EMPTY', VectorID: '', VectorIndexID: 'VI1' },
+      { __mj_recordID: 'R-WS', __mj_compositeKey: 'ID|R-WS', VectorID: '', VectorIndexID: 'VI1' },
+      { __mj_recordID: 'R-VALID', __mj_compositeKey: 'ID|R-VALID', VectorID: '', VectorIndexID: 'VI1' },
+    ];
+
+    const out = await new TestableSyncer().testRenderAndEmbedBatch(mixedBatch);
+
+    expect(out).toHaveLength(1);
+    expect(out[0].__mj_recordID).toBe('R-VALID');
+    expect(out[0].TemplateContent).toBe('Valid Document Text');
+    expect(runEmbeddingMock).toHaveBeenCalledTimes(1);
+    expect(runEmbeddingMock.mock.calls[0][0].Texts).toEqual(['Valid Document Text']);
   });
 });

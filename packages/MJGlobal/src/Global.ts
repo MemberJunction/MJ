@@ -9,18 +9,30 @@ import { Uuidv4 } from './util';
  * Global class used for coordinating events, creating class instances, and managing components across MemberJunction
  */
 export class MJGlobal extends BaseSingleton<MJGlobal> {
+    /**
+     * Event codes excluded from {@link _eventsReplaySubject} retention while still delivered
+     * synchronously to all live subscribers (both `GetEventListener(false)` and active
+     * `GetEventListener(true)` listeners).
+     *
+     * `BaseEntityEvent` fires on every entity load, save, delete, and `NewRecord()` call and
+     * carries the `BaseEntity` instance (plus its bound per-request `DatabaseProviderBase`) in
+     * `event.args`. Retaining it in the 100-slot replay buffer pins up to 100 entity graphs in
+     * memory for 30s and evicts one-shot initialization events such as `LoggedIn` during boot.
+     */
+    public static readonly NonReplayableEventCodes: Set<string> = new Set(['BaseEntityEvent']);
+
     // subjects for observables to handle eventing
     private _eventsSubject: Subject<MJ.MJEvent> = new Subject();
     // ReplaySubject configured to prevent memory leaks while supporting late subscribers:
     // - bufferSize: 100 events (sufficient for initialization scenarios like login events)
     // - windowTime: 30000ms (30 seconds - adequate for slow-loading components)
-    // Note: Backend services primarily use non-replay mode, but events are still stored in
-    // this buffer via RaiseEvent(). Time-based expiration prevents unbounded memory growth.
+    // Note: High-frequency non-replayable events (see NonReplayableEventCodes) bypass this
+    // buffer so initialization events are not evicted and entity instances are not retained.
     private _eventsReplaySubject: ReplaySubject<MJ.MJEvent> = new ReplaySubject(100, 30000);
 
     // Convert the Subjects to Observables for public use.
     private _events$: Observable<MJ.MJEvent> = this._eventsSubject.asObservable();
-    private _eventsReplay$: Observable<MJ.MJEvent> = this._eventsReplaySubject.asObservable();
+    private _eventsReplay$: Observable<MJ.MJEvent> = this.createReplayAndLiveObservable();
 
     private _components: MJ.IMJComponent[] = [];
 
@@ -71,7 +83,60 @@ export class MJGlobal extends BaseSingleton<MJGlobal> {
 
         // Convert the Subjects to Observables for public use.
         this._events$ = this._eventsSubject.asObservable();
-        this._eventsReplay$ = this._eventsReplaySubject.asObservable();
+        this._eventsReplay$ = this.createReplayAndLiveObservable();
+    }
+
+    /**
+     * Builds an observable that synchronously drains the current {@link _eventsReplaySubject}
+     * buffer on subscribe (matching `ReplaySubject` semantics) and then delegates live delivery
+     * to {@link _eventsSubject}. This ensures active `GetEventListener(true)` subscribers still
+     * receive live {@link NonReplayableEventCodes} events without retaining those events in the
+     * replay buffer.
+     */
+    private createReplayAndLiveObservable(): Observable<MJ.MJEvent> {
+        const replaySubject = this._eventsReplaySubject;
+        const liveSubject = this._eventsSubject;
+        return new Observable<MJ.MJEvent>((subscriber) => {
+            const buffered: MJ.MJEvent[] = [];
+            const replaySub = replaySubject.subscribe({
+                next: (event) => buffered.push(event),
+                error: (err) => subscriber.error(err),
+            });
+            replaySub.unsubscribe();
+            if (subscriber.closed) {
+                return undefined;
+            }
+
+            // Queue live events arriving while draining the replay buffer so they emit in FIFO order after buffered events.
+            let draining = true;
+            const pendingLive: MJ.MJEvent[] = [];
+            const liveSub = liveSubject.subscribe({
+                next: (event) => {
+                    if (draining) {
+                        pendingLive.push(event);
+                    } else {
+                        subscriber.next(event);
+                    }
+                },
+                error: (err) => subscriber.error(err),
+                complete: () => subscriber.complete(),
+            });
+            subscriber.add(liveSub);
+
+            try {
+                for (let i = 0; i < buffered.length && !subscriber.closed; i++) {
+                    subscriber.next(buffered[i]);
+                }
+                for (let i = 0; i < pendingLive.length && !subscriber.closed; i++) {
+                    subscriber.next(pendingLive[i]);
+                }
+            } finally {
+                draining = false;
+                pendingLive.length = 0;
+            }
+
+            return liveSub;
+        });
     }
 
     /**
@@ -79,8 +144,10 @@ export class MJGlobal extends BaseSingleton<MJGlobal> {
      * @param event
      */
     public RaiseEvent(event: MJ.MJEvent) {
+        if (!event.eventCode || !MJGlobal.NonReplayableEventCodes.has(event.eventCode)) {
+            this._eventsReplaySubject.next(event);
+        }
         this._eventsSubject.next(event);
-        this._eventsReplaySubject.next(event);
     }
 
     /**

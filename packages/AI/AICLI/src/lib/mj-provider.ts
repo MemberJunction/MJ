@@ -1,7 +1,9 @@
-import { IMetadataProvider } from '@memberjunction/core';
-import { SetupSQLServerClient, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
+import { DatabaseProviderBase, IMetadataProvider, ResolveStartupMode, SetProvider, StartupManager, type RLSEnforcementRolloutConfig } from '@memberjunction/core';
+import { ClientClauseScreen, GetServerPrincipal, RenderPipeline, ResolveRLSEnforcementRolloutConfig, UserCache } from '@memberjunction/generic-database-provider';
+import { setupSQLServerClient, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
+import { ActionEngineServer } from '@memberjunction/actions';
 import sql from 'mssql';
-import { AICliConfig, LoadAIConfig, ParseBooleanSetting, ParsePortSetting } from '../config';
+import { AICliConfig, LoadAIConfig } from '../config';
 import { DiscoverMJConfig, EffectiveProcessId, LoadDynamicPackages, StderrDynamicPackagesLogger } from '@memberjunction/dynamic-packages';
 import dotenv from 'dotenv';
 import path from 'path';
@@ -17,237 +19,356 @@ import '@memberjunction/ai-agents';     // Register agent types
 import '@memberjunction/ai-openai';
 import '@memberjunction/ai-groq';
 import '@memberjunction/ai-anthropic';
+import '@memberjunction/ai-mistral';
+import '@memberjunction/ai-cerebras';
 
-/**
- * Seconds between metadata-refresh checks, and zero turns them off.
- *
- * Each `mj ai` command is a short-lived process that never needs to see metadata change under it.
- * A non-zero value also makes `SetupSQLServerClient` start a `setInterval` that is not unref'd, so
- * it kept the process alive after the command had finished. The value used to be 180000, which
- * the provider reads as seconds: a fifty-hour timer.
- */
-const METADATA_REFRESH_INTERVAL_SECONDS = 0;
-
-/** Connection-pool sizing for a single CLI process. */
-const CLI_POOL_SETTINGS = { max: 10, min: 2, idleTimeoutMillis: 30000 };
-
-/** Driver error codes that mean the server could not be reached at all. */
-const UNREACHABLE_SERVER_CODES = new Set(['ESOCKET', 'ECONNREFUSED', 'ETIMEOUT', 'ENOTFOUND']);
-
-/** The fields this module reads off a driver error. mssql's `ConnectionError` carries them. */
-interface DriverErrorDetails {
-  message?: string;
-  code?: string;
-  userName?: string;
-}
-
-/** The connection settings that must be present before a connection is attempted. */
-type CompleteDatabaseSettings = AICliConfig & Required<Pick<AICliConfig, 'dbDatabase' | 'dbUsername' | 'dbPassword'>>;
+/** Standard TCP port for Microsoft SQL Server when dbPort is not configured. */
+const DEFAULT_SQLSERVER_PORT = 1433;
+/** Standard TCP port for PostgreSQL when dbPort is not configured. */
+const DEFAULT_POSTGRESQL_PORT = 5432;
+/** Upper bound on concurrent pool connections for single-process CLI executions. */
+const DEFAULT_POOL_MAX = 10;
+/** Minimum warm SQL Server pool connections kept ready for CLI queries. */
+const DEFAULT_SQL_POOL_MIN = 2;
+/** Minimum warm PostgreSQL pool connections kept ready for CLI queries. */
+const DEFAULT_PG_POOL_MIN = 1;
+/** Idle connection eviction timeout in milliseconds for CLI database pools. */
+const DEFAULT_POOL_IDLE_TIMEOUT_MS = 30_000;
+/** Maximum wait in milliseconds for a PostgreSQL connection, matching the PostgreSQL provider's own pool. */
+const DEFAULT_PG_CONNECTION_TIMEOUT_MS = 30_000;
+/** Metadata refresh interval in milliseconds passed to database provider config. */
+const DEFAULT_METADATA_REFRESH_INTERVAL_MS = 180_000;
+/** Maximum wait in milliseconds for pool and provider teardown during CLI shutdown. */
+const DEFAULT_CLOSE_TIMEOUT_MS = 4_000;
+/** Upper bound in seconds for ad-hoc SQL action execution timeouts. */
+const MAX_ADHOC_SQL_TIMEOUT_SECONDS = 180;
 
 let isInitialized = false;
 let connectionPool: sql.ConnectionPool | null = null;
+let pgPool: { end: () => Promise<void> } | null = null;
 let cliProvider: IMetadataProvider | null = null;
 
-/**
- * Builds the SQL Server connection settings from this CLI's configuration.
- *
- * Every setting comes from mj.config.cjs or, when the file does not set it, from the environment
- * (see `BuildAIConfigDefaults`), so this connects wherever MJAPI does. `trustServerCertificate`
- * follows `dbTrustServerCertificate` / `DB_TRUST_SERVER_CERTIFICATE` as MJAPI's does, and is off
- * when neither is set. It used to be hard-coded on.
- *
- * @throws when the database name or the credentials are missing, naming where to set them.
- */
-export function BuildSqlServerConnectionConfig(config: AICliConfig): sql.config {
-  assertDatabaseSettings(config);
+function resolvePort(port: number | string | undefined, fallback: number): number {
+  if (typeof port === 'number' && Number.isFinite(port)) {
+    return port;
+  }
+  if (typeof port === 'string' && port.trim() !== '') {
+    const parsed = parseInt(port, 10);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return fallback;
+}
 
-  const options: sql.config['options'] = {
-    encrypt: true,
-    trustServerCertificate: ParseBooleanSetting(config.dbTrustServerCertificate),
-    enableArithAbort: true,
-  };
-  const instanceName = config.dbInstanceName?.trim();
-  if (instanceName) {
-    options.instanceName = instanceName;
+function buildMissingCredentialsError(platformLabel: string, config: AICliConfig, requirePassword: boolean): Error {
+  const missing = [
+    ...(config.dbUsername ? [] : ['dbUsername (env: DB_USERNAME)']),
+    ...(requirePassword && !config.dbPassword ? ['dbPassword (env: DB_PASSWORD)'] : []),
+  ];
+  const requirement = requirePassword
+    ? 'Both dbUsername and dbPassword must be set'
+    : 'dbUsername must be set';
+  return new Error(`❌ Database credentials missing
+
+Problem: Database username${requirePassword ? ' or password' : ''} not configured
+Missing: ${missing.join(', ')}
+Required: ${requirement}
+
+Next steps:
+1. Check your mj.config.cjs file
+2. Set dbUsername${requirePassword ? ' and dbPassword' : ''} properties
+3. Verify credentials are correct for your ${platformLabel} instance
+
+For security, consider using environment variables:
+  dbUsername: process.env.DB_USERNAME
+  dbPassword: process.env.DB_PASSWORD`);
+}
+
+/** True when the server's TLS certificate is self-signed or signed by a CA that Node does not trust. */
+function isUntrustedCertificateError(message: string | undefined): boolean {
+  return /self[- ]signed certificate|unable to verify the first certificate|unable to get local issuer certificate/i.test(message ?? '');
+}
+
+async function initializeSqlServerProvider(config: AICliConfig, rlsRollout: RLSEnforcementRolloutConfig): Promise<DatabaseProviderBase> {
+  if (!config.dbUsername || !config.dbPassword) {
+    throw buildMissingCredentialsError('SQL Server', config, true);
   }
 
-  return {
+  const sqlConfig: sql.config = {
     server: config.dbHost || 'localhost',
-    port: ParsePortSetting(config.dbPort, 'dbPort') ?? 1433,
-    database: config.dbDatabase,
+    port: resolvePort(config.dbPort, DEFAULT_SQLSERVER_PORT),
+    database: config.dbDatabase!,
     user: config.dbUsername,
     password: config.dbPassword,
-    options,
-    pool: { ...CLI_POOL_SETTINGS },
+    options: {
+      encrypt: config.dbEncrypt !== false,
+      trustServerCertificate: config.dbTrustServerCertificate !== false,
+      enableArithAbort: true,
+    },
+    pool: {
+      max: DEFAULT_POOL_MAX,
+      min: DEFAULT_SQL_POOL_MIN,
+      idleTimeoutMillis: DEFAULT_POOL_IDLE_TIMEOUT_MS,
+    },
   };
+
+  connectionPool = new sql.ConnectionPool(sqlConfig);
+  await connectionPool.connect();
+
+  const providerConfig = new SQLServerProviderConfigData(
+    connectionPool,
+    config.coreSchema || '__mj',
+    DEFAULT_METADATA_REFRESH_INTERVAL_MS
+  );
+
+  providerConfig.RLSEnforcementRolloutConfig = rlsRollout;
+
+  const sqlProvider = await setupSQLServerClient(providerConfig);
+  return sqlProvider as unknown as DatabaseProviderBase;
+}
+
+async function initializePostgreSQLProvider(config: AICliConfig, rlsRollout: RLSEnforcementRolloutConfig): Promise<DatabaseProviderBase> {
+  const pg = (await import('pg')).default;
+  const {
+    PostgreSQLDataProvider,
+    PostgreSQLProviderConfigData,
+    MJPostgresTypes,
+    BuildPgSslConfig,
+    BuildPgPasswordSource,
+    ResolvePgAuthMode,
+  } = await import('@memberjunction/postgresql-dataprovider');
+
+  const host = config.dbHost || 'localhost';
+  const port = resolvePort(config.dbPort, DEFAULT_POSTGRESQL_PORT);
+  const coreSchema = config.coreSchema || '__mj';
+  const authMode = ResolvePgAuthMode();
+  const ssl = BuildPgSslConfig(host);
+
+  if (!config.dbUsername || (authMode === 'password' && !config.dbPassword)) {
+    throw buildMissingCredentialsError('PostgreSQL', config, authMode === 'password');
+  }
+
+  const passwordSource = BuildPgPasswordSource(authMode, {
+    Host: host,
+    Port: port,
+    User: config.dbUsername,
+    Database: config.dbDatabase!,
+  }, ssl);
+
+  const pool = new pg.Pool({
+    host,
+    port,
+    user: config.dbUsername,
+    password: passwordSource ?? config.dbPassword,
+    database: config.dbDatabase!,
+    ssl,
+    max: DEFAULT_POOL_MAX,
+    min: DEFAULT_PG_POOL_MIN,
+    idleTimeoutMillis: DEFAULT_POOL_IDLE_TIMEOUT_MS,
+    connectionTimeoutMillis: DEFAULT_PG_CONNECTION_TIMEOUT_MS,
+    types: MJPostgresTypes,
+  });
+  // Node exits on an unhandled pool 'error' event, which pg emits when the server drops an idle connection.
+  pool.on('error', (err) => console.error('[PostgreSQL pool] Idle connection error (connection evicted):', err.message));
+
+  try {
+    const testClient = await pool.connect();
+    try {
+      await testClient.query('SELECT 1');
+    } finally {
+      testClient.release();
+    }
+    pgPool = pool;
+
+    const pgConfigData = new PostgreSQLProviderConfigData(
+      {
+        Host: host,
+        Port: port,
+        Database: config.dbDatabase!,
+        User: config.dbUsername,
+        Password: config.dbPassword || '',
+        ...(passwordSource ? { PasswordSource: passwordSource } : {}),
+        SSL: ssl,
+        MaxConnections: DEFAULT_POOL_MAX,
+        MinConnections: DEFAULT_PG_POOL_MIN,
+      },
+      coreSchema,
+      DEFAULT_METADATA_REFRESH_INTERVAL_MS
+    );
+    pgConfigData.RLSEnforcementRolloutConfig = rlsRollout;
+
+    const pgProvider = new PostgreSQLDataProvider();
+    const configured = await pgProvider.ConfigWithSharedPool(pgConfigData, pool);
+    if (!configured) {
+      throw new Error('PostgreSQL provider configuration failed.');
+    }
+
+    SetProvider(pgProvider);
+    await UserCache.Instance.Refresh(pgProvider);
+
+    const startupMode = ResolveStartupMode({ configValue: config.startup?.mode, defaultMode: 'task' });
+    const startupUser = GetServerPrincipal() ?? undefined;
+    await StartupManager.Instance.Startup(false, startupUser, pgProvider, { mode: startupMode.mode });
+
+    return pgProvider;
+  } catch (error) {
+    pgPool = null;
+    await pool.end().catch(() => {});
+    throw error;
+  }
 }
 
 /**
- * Initialize this CLI process's MJ data provider and return it.
- *
- * The returned provider is also registered as the process-global default by
- * `SetupSQLServerClient`, which is the established CLI/server bootstrap pattern in MJ
- * (see `MJServer/src/index.ts`, `CodeGenLib`, etc.). Callers that want to thread the
- * provider explicitly through their own code can capture the return value here rather
- * than reaching for `Metadata.Provider` later.
+ * Initialize this CLI process's MJ data provider (SQL Server or PostgreSQL) and return it.
  *
  * Calling this more than once in a process is idempotent — the cached provider is returned.
- * Call {@link CloseMJProvider} when done: the pool keeps connections open, and they keep the
- * process alive.
  */
 export async function InitializeMJProvider(): Promise<IMetadataProvider> {
   if (isInitialized && cliProvider) {
     return cliProvider;
   }
 
-  let sqlConfig: sql.config | undefined;
+  let platformLabel = 'SQL Server';
+  let config: AICliConfig | undefined;
+  let isPostgreSQL = false;
   try {
-    const config = await LoadAIConfig();
-    await loadAppServerPackages();
-    sqlConfig = BuildSqlServerConnectionConfig(config);
-    cliProvider = await connectProvider(sqlConfig, config.coreSchema || '__mj');
+    config = await LoadAIConfig();
+    isPostgreSQL = (config.dbPlatform ?? 'sqlserver').toLowerCase() === 'postgresql';
+    platformLabel = isPostgreSQL ? 'PostgreSQL' : 'SQL Server';
+
+    // Installed Open App server packages register their entity/action subclasses before the
+    // provider exists. Search strategy 'none' matches LoadAIConfig() (cwd only).
+    const raw = DiscoverMJConfig(undefined, { searchStrategy: 'none' });
+    await LoadDynamicPackages({
+      processId: EffectiveProcessId('ai-cli'),
+      tier: 'server',
+      config: raw.config,
+      configFilePath: raw.configFilePath,
+      log: StderrDynamicPackagesLogger,
+    });
+
+    if (!config.dbDatabase) {
+      throw new Error(`❌ Database configuration missing
+
+Problem: Database name not specified in mj.config.cjs
+Required: dbDatabase property must be set
+
+Next steps:
+1. Check your mj.config.cjs file
+2. Ensure dbDatabase is set to your MJ database name
+3. Verify other database settings (dbHost, dbUsername, dbPassword)
+
+Example configuration:
+  dbDatabase: 'MemberJunction_Dev'`);
+    }
+
+    const rlsRollout = ResolveRLSEnforcementRolloutConfig(raw.config);
+    const dbProvider = isPostgreSQL
+      ? await initializePostgreSQLProvider(config, rlsRollout)
+      : await initializeSqlServerProvider(config, rlsRollout);
+
+    cliProvider = dbProvider as unknown as IMetadataProvider;
+
+    const actionEngine = ActionEngineServer.Instance;
+    actionEngine.SetAdhocSQLAuthorizer({
+      Authorize: (sqlText, provider, contextUser) => {
+        try {
+          const protectedBaseTables = ClientClauseScreen.ProtectedBaseTablesOf(provider);
+          const rendered = RenderPipeline.Run(sqlText, {
+            Platform: provider.PlatformKey,
+            ContextUser: contextUser,
+            RequireReadStatement: true,
+            ProtectedBaseTables: protectedBaseTables,
+            Entities: provider.Entities,
+          });
+          const dialect = ClientClauseScreen.DialectFor(provider);
+          ClientClauseScreen.AssertFullStatementUsesReadableEntityViews(
+            rendered.Trace.AfterTemplates,
+            provider.Entities,
+            dialect,
+            contextUser,
+            'ad-hoc SQL',
+            protectedBaseTables
+          );
+          return null;
+        } catch (err: unknown) {
+          return err instanceof Error ? err.message : String(err);
+        }
+      },
+      ClampTimeoutSeconds: (requestedSeconds?: number) => {
+        if (requestedSeconds == null || !Number.isFinite(requestedSeconds) || requestedSeconds <= 0) {
+          return MAX_ADHOC_SQL_TIMEOUT_SECONDS;
+        }
+        return Math.min(Math.floor(requestedSeconds), MAX_ADHOC_SQL_TIMEOUT_SECONDS);
+      },
+    });
+    actionEngine.SetReadOnlyProviderFactory(async () => dbProvider);
+
     isInitialized = true;
     return cliProvider;
   } catch (error: unknown) {
-    await releasePoolAfterFailedStart();
-    throw describeStartupFailure(error, sqlConfig);
+    const errObj = (error && typeof error === 'object' ? error : {}) as {
+      message?: string;
+      code?: string;
+      address?: string;
+      port?: number;
+      userName?: string;
+    };
+    if (errObj.message?.startsWith('❌')) {
+      throw error;
+    } else if (!isPostgreSQL && config?.dbTrustServerCertificate === false && isUntrustedCertificateError(errObj.message)) {
+      throw new Error(`❌ Database server certificate is not trusted
+
+Problem: ${errObj.message}
+Likely cause: The server uses a self-signed certificate, and certificate checks are on
+
+Next steps:
+1. For a local or development server, set DB_TRUST_SERVER_CERTIFICATE=1 in your .env (or dbTrustServerCertificate: true in mj.config.cjs)
+2. For any other server, install a certificate signed by a trusted CA`);
+    } else if (errObj.code === 'ECONNREFUSED') {
+      // Node's combined IPv4/IPv6 error for a host such as localhost has no address or port of its own.
+      const host = errObj.address ?? config?.dbHost ?? 'localhost';
+      const port = errObj.port ?? resolvePort(config?.dbPort, isPostgreSQL ? DEFAULT_POSTGRESQL_PORT : DEFAULT_SQLSERVER_PORT);
+      throw new Error(`❌ Failed to connect to database server
+
+Problem: Connection refused to ${host}:${port}
+Likely cause: Database server not running or incorrect host/port
+
+Next steps:
+1. Verify ${platformLabel} is running on the specified host/port
+2. Check firewall settings allow connections
+3. Test connection: telnet ${host} ${port}
+4. Verify host and port in mj.config.cjs`);
+    } else if (errObj.code === 'ELOGIN' || errObj.code === '28P01') {
+      throw new Error(`❌ Database authentication failed
+
+Problem: Invalid username or password
+User: ${errObj.userName ?? '(configured user)'}
+
+Next steps:
+1. Verify username and password in mj.config.cjs or .env
+2. Check user has permission to access the database
+3. Ensure ${platformLabel} authentication is enabled`);
+    } else {
+      throw new Error(`❌ Failed to initialize MJ data provider
+
+Problem: ${errObj.message || 'Unknown error'}
+Context: Setting up ${platformLabel} connection and MJ infrastructure
+
+Next steps:
+1. Check your mj.config.cjs database settings
+2. Verify ${platformLabel} is accessible
+3. Ensure MJ core packages are built: npm run build
+
+For debugging, run with --verbose flag for detailed error information.`);
+    }
   }
 }
 
 /** @deprecated Use {@link InitializeMJProvider}. */
 export async function initializeMJProvider(): Promise<IMetadataProvider> {
   return InitializeMJProvider();
-}
-
-/**
- * Loads the installed Open Apps' server packages, which register their entity/action subclasses,
- * before the provider exists.
- *
- * When this CLI runs inside `mj`, the prerun hook has already loaded them and published its
- * process id (`cli:ai:…`), which EffectiveProcessId adopts so the same scoping and policy apply
- * here; packages already loaded are returned from cache, their startup export not re-run. Search
- * strategy 'none' matches LoadAIConfig() (cwd only), so the packages come from the same
- * mj.config.cjs the database settings did.
- */
-async function loadAppServerPackages(): Promise<void> {
-  const raw = DiscoverMJConfig(undefined, { searchStrategy: 'none' });
-  // Stderr logger: this CLI's stdout is a JSON envelope under --format=json / --output=json,
-  // and the loader's default console logger would print its progress lines ahead of it.
-  await LoadDynamicPackages({
-    processId: EffectiveProcessId('ai-cli'),
-    tier: 'server',
-    config: raw.config,
-    configFilePath: raw.configFilePath,
-    log: StderrDynamicPackagesLogger,
-  });
-}
-
-/** Opens the pool and builds the provider on it. The pool is kept so {@link CloseMJProvider} can close it. */
-async function connectProvider(sqlConfig: sql.config, coreSchema: string): Promise<IMetadataProvider> {
-  connectionPool = new sql.ConnectionPool(sqlConfig);
-  await connectionPool.connect();
-
-  const providerConfig = new SQLServerProviderConfigData(connectionPool, coreSchema, METADATA_REFRESH_INTERVAL_SECONDS);
-
-  // SetupSQLServerClient creates the SQLServerDataProvider and registers it as the
-  // global default — the established CLI bootstrap pattern. Capture the same instance
-  // here so callers receive it directly without reading Metadata.Provider later.
-  return await SetupSQLServerClient(providerConfig);
-}
-
-/**
- * Closes a pool that was opened before startup failed, so a failed start does not leave
- * connections holding the process open. A failure to close is reported, not thrown: the startup
- * error is the one the caller needs.
- */
-async function releasePoolAfterFailedStart(): Promise<void> {
-  const pool = connectionPool;
-  connectionPool = null;
-  cliProvider = null;
-  if (!pool) {
-    return;
-  }
-  try {
-    await pool.close();
-  } catch (closeError: unknown) {
-    console.error(`Also could not close the database connection pool: ${readDriverError(closeError).message ?? 'unknown error'}`);
-  }
-}
-
-function assertDatabaseSettings(config: AICliConfig): asserts config is CompleteDatabaseSettings {
-  if (!config.dbDatabase) {
-    throw new Error(`❌ Database configuration missing
-
-Problem: No database name is configured
-Required: DB_DATABASE in the environment or .env, or dbDatabase in mj.config.cjs
-
-Next steps:
-1. Run this command from the workspace root, where .env and mj.config.cjs live
-2. Check that .env sets DB_DATABASE (mj install writes it there)
-3. Or set dbDatabase in mj.config.cjs`);
-  }
-
-  if (!config.dbUsername || !config.dbPassword) {
-    throw new Error(`❌ Database credentials missing
-
-Problem: The database username or password is not configured
-Required: DB_USERNAME and DB_PASSWORD in the environment or .env, or dbUsername and dbPassword in mj.config.cjs
-
-Next steps:
-1. Run this command from the workspace root, where .env and mj.config.cjs live
-2. Check that .env sets DB_USERNAME and DB_PASSWORD (mj install writes them there)
-3. Or set dbUsername and dbPassword in mj.config.cjs`);
-  }
-}
-
-/** Reads the fields this module reports off whatever a failed start threw. */
-function readDriverError(error: unknown): DriverErrorDetails {
-  if (typeof error === 'object' && error !== null) {
-    const details = error as DriverErrorDetails;
-    return { message: details.message, code: details.code, userName: details.userName };
-  }
-  return { message: String(error) };
-}
-
-/** Turns whatever a failed start threw into one error that says what went wrong and what to check. */
-function describeStartupFailure(error: unknown, sqlConfig: sql.config | undefined): Error {
-  const details = readDriverError(error);
-  if (details.message?.startsWith('❌')) {
-    // Already formatted (missing settings, a bad port) — pass it through untouched.
-    return error instanceof Error ? error : new Error(details.message);
-  }
-  if (details.code === 'ELOGIN') {
-    return new Error(`❌ Database authentication failed
-
-Problem: The server rejected the username or password${details.userName ? ` (user: ${details.userName})` : ''}
-
-Next steps:
-1. Check DB_USERNAME and DB_PASSWORD in .env, or dbUsername and dbPassword in mj.config.cjs
-2. Check that the user may access the database
-3. Ensure SQL Server authentication is enabled`);
-  }
-  if (details.code && UNREACHABLE_SERVER_CODES.has(details.code)) {
-    const target = sqlConfig ? `${sqlConfig.server}:${sqlConfig.port ?? 1433}` : 'the configured server';
-    return new Error(`❌ Failed to connect to database server
-
-Problem: Could not reach ${target} (${details.code}: ${details.message ?? 'no detail'})
-
-Next steps:
-1. Verify SQL Server is running and reachable at that host and port
-2. Check DB_HOST and DB_PORT in .env, or dbHost and dbPort in mj.config.cjs
-3. If the server uses a self-signed certificate, set DB_TRUST_SERVER_CERTIFICATE=1`);
-  }
-  return new Error(`❌ Failed to initialize MJ data provider
-
-Problem: ${details.message || 'Unknown error'}
-Context: Setting up SQL Server connection and MJ infrastructure
-
-Next steps:
-1. Check the database settings in .env (DB_*) and mj.config.cjs
-2. Verify SQL Server is accessible
-3. Ensure MJ core packages are built: pnpm run build
-
-For debugging, run with --verbose flag for detailed error information.`);
 }
 
 export function GetConnectionPool(): sql.ConnectionPool {
@@ -268,10 +389,8 @@ export function getConnectionPool(): sql.ConnectionPool {
 }
 
 /**
- * Returns the bound provider for this CLI process, or null if `initializeMJProvider()`
- * hasn't been called yet. Prefer calling `initializeMJProvider()` and capturing its
- * return value instead of relying on this getter — that keeps callers explicit about
- * provider ownership.
+ * Returns the bound provider for this CLI process, or null if `InitializeMJProvider()`
+ * hasn't been called yet.
  */
 export function GetMJProvider(): IMetadataProvider | null {
   return cliProvider;
@@ -282,24 +401,62 @@ export function getMJProvider(): IMetadataProvider | null {
   return GetMJProvider();
 }
 
-/**
- * Closes the database pool this process opened, so nothing is left holding the process open.
- *
- * Safe to call when nothing was opened, and more than once. The module forgets the pool and the
- * provider before closing, so a later {@link InitializeMJProvider} starts fresh even if the close
- * itself fails — which it reports by throwing.
- */
+async function closeWithTimeout(fn: () => Promise<void>): Promise<void> {
+  await Promise.race([
+    fn(),
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, DEFAULT_CLOSE_TIMEOUT_MS);
+      timer.unref();
+    }),
+  ]).catch(() => {
+    /* best-effort shutdown */
+  });
+}
+
 export async function CloseMJProvider(): Promise<void> {
-  const pool = connectionPool;
-  connectionPool = null;
+  const provider = cliProvider as (IMetadataProvider & { Dispose?: () => Promise<void> }) | null;
   cliProvider = null;
-  isInitialized = false;
-  if (pool) {
-    await pool.close();
+
+  if (provider && typeof provider.Dispose === 'function') {
+    await closeWithTimeout(() => provider.Dispose!());
   }
+  if (connectionPool) {
+    const poolToClose = connectionPool;
+    connectionPool = null;
+    await closeWithTimeout(() => poolToClose.close());
+  }
+  if (pgPool) {
+    const poolToEnd = pgPool;
+    pgPool = null;
+    await closeWithTimeout(() => poolToEnd.end());
+  }
+  isInitialized = false;
 }
 
 /** @deprecated Use {@link CloseMJProvider}. */
 export async function closeMJProvider(): Promise<void> {
   return CloseMJProvider();
+}
+
+/**
+ * Flushes `process.stdout` before an explicit `process.exit()` so buffered output
+ * exceeding pipe buffer capacity (e.g., >64-128 KB over non-TTY pipes) is never truncated.
+ */
+export async function FlushStdout(): Promise<void> {
+  if (process.stdout.destroyed || !process.stdout.writable) {
+    return;
+  }
+  if (process.stdout.writableNeedDrain || !process.stdout.write('')) {
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        process.stdout.off('drain', done);
+        process.stdout.off('error', done);
+        process.stdout.off('close', done);
+        resolve();
+      };
+      process.stdout.once('drain', done);
+      process.stdout.once('error', done);
+      process.stdout.once('close', done);
+    });
+  }
 }

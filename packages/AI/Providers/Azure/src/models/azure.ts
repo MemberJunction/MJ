@@ -1,5 +1,4 @@
 import {
-  AIErrorInfo,
   BaseLLM,
   ChatParams,
   ChatResult, 
@@ -25,6 +24,52 @@ import { AzureKeyCredential } from "@azure/core-auth";
 import { DefaultAzureCredential } from "@azure/identity";
 
 // Using the imported SummarizeResult from @memberjunction/ai
+
+type AzureOpenAIReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+type AzureMercuryReasoningEffort = 'instant' | 'low' | 'medium' | 'high';
+type AzureReasoningEffort = AzureOpenAIReasoningEffort | AzureMercuryReasoningEffort;
+
+const AZURE_OPENAI_EFFORTS: readonly AzureOpenAIReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+const AZURE_MERCURY_EFFORTS: readonly AzureMercuryReasoningEffort[] = ['instant', 'low', 'medium', 'high'];
+const AZURE_OPENAI_EFFORT_LOW_MAX = 33; // Shared MJ 1-100 band ceiling for low effort (matches OpenAILLM)
+const AZURE_OPENAI_EFFORT_MEDIUM_MAX = 66; // Shared MJ 1-100 band ceiling for medium effort (matches OpenAILLM)
+const AZURE_MERCURY_EFFORT_INSTANT_MAX = 25; // Matches InceptionLLM 4-tier band ceiling for instant
+const AZURE_MERCURY_EFFORT_LOW_MAX = 50; // Matches InceptionLLM 4-tier band ceiling for low
+const AZURE_MERCURY_EFFORT_MEDIUM_MAX = 75; // Matches InceptionLLM 4-tier band ceiling for medium
+
+/** Maps MJ `effortLevel` to `reasoning_effort` for Azure-hosted OpenAI (GPT-5*) or Mercury models. */
+function mapEffortLevelForAzure(model: string, effortLevel: string): AzureReasoningEffort {
+    const isMercury = model.toLowerCase().includes('mercury');
+    const numValue = Number.parseInt(effortLevel, 10);
+    if (isMercury) {
+        if (Number.isNaN(numValue)) {
+            const raw = effortLevel.trim().toLowerCase();
+            if (raw === 'none') {
+                return 'instant';
+            }
+            const normalized = raw === 'xhigh' || raw === 'max' ? 'high' : raw;
+            if ((AZURE_MERCURY_EFFORTS as readonly string[]).includes(normalized)) {
+                return normalized as AzureMercuryReasoningEffort;
+            }
+            throw new Error(`Invalid effortLevel for Azure Mercury model: ${effortLevel} (expected 1-100 or one of ${AZURE_MERCURY_EFFORTS.join(', ')})`);
+        }
+        if (numValue <= AZURE_MERCURY_EFFORT_INSTANT_MAX) return 'instant';
+        if (numValue <= AZURE_MERCURY_EFFORT_LOW_MAX) return 'low';
+        if (numValue <= AZURE_MERCURY_EFFORT_MEDIUM_MAX) return 'medium';
+        return 'high';
+    }
+    if (Number.isNaN(numValue)) {
+        const raw = effortLevel.trim().toLowerCase();
+        const normalized = raw === 'max' ? 'xhigh' : raw;
+        if ((AZURE_OPENAI_EFFORTS as readonly string[]).includes(normalized)) {
+            return normalized as AzureOpenAIReasoningEffort;
+        }
+        throw new Error(`Invalid effortLevel for Azure model: ${effortLevel} (expected 1-100 or one of ${AZURE_OPENAI_EFFORTS.join(', ')})`);
+    }
+    if (numValue <= AZURE_OPENAI_EFFORT_LOW_MAX) return 'low';
+    if (numValue <= AZURE_OPENAI_EFFORT_MEDIUM_MAX) return 'medium';
+    return 'high';
+}
 
 /**
  * Implementation of the Azure AI Large Language Model
@@ -108,65 +153,6 @@ export class AzureLLM extends BaseLLM {
     }
 
     /**
-     * Cancellation token for the in-flight streaming request, captured in createStreamingRequest so
-     * finalizeStreamingResponse can tell "the stream ended" from "the stream was aborted".
-     */
-    private _activeStreamCancellationToken: AbortSignal | undefined = undefined;
-
-    /**
-     * Clears per-request streaming state. BaseLLM calls this at the start of every streaming request
-     * and again in its `finally`, so the captured cancellation token never leaks across requests.
-     */
-    protected override resetStreamingState(): void {
-        this._activeStreamCancellationToken = undefined;
-    }
-
-    /**
-     * True when `error` represents a cancellation of the request rather than a provider failure.
-     * The Azure core pipeline rejects with an `AbortError` when the supplied `abortSignal` fires.
-     */
-    protected isCancellationError(error: unknown, cancellationToken?: AbortSignal): boolean {
-        if (error instanceof Error && error.name === 'AbortError') {
-            return true;
-        }
-        return cancellationToken?.aborted === true;
-    }
-
-    /**
-     * Structured error info for a cancelled request. Cancellation is deliberate, so it is marked
-     * Fatal and non-failover-able — retrying or failing over to another vendor would defeat the
-     * cancellation. (`AIErrorType` has no dedicated cancellation member, so `Unknown` is used with
-     * an explicit provider error code.)
-     */
-    protected buildCancellationErrorInfo(error: unknown): AIErrorInfo {
-        return {
-            errorType: 'Unknown',
-            severity: 'Fatal',
-            canFailover: false,
-            providerErrorCode: 'request_cancelled',
-            context: { provider: 'Azure', cancelled: true },
-            error
-        };
-    }
-
-    /**
-     * Build the ChatResult returned when a request is cancelled mid-flight — a clean, typed failure
-     * in the same shape as the driver's other error results.
-     */
-    protected buildCancelledChatResult(error: unknown, startTime: Date): ChatResult {
-        const result = new ChatResult(false, startTime, new Date());
-        result.data = {
-            choices: [],
-            usage: new ModelUsage(0, 0)
-        };
-        result.statusText = 'cancelled';
-        result.errorMessage = error instanceof Error ? error.message : 'Request was cancelled';
-        result.exception = error;
-        result.errorInfo = this.buildCancellationErrorInfo(error);
-        return result;
-    }
-
-    /**
      * Implementation of non-streaming chat completion for Azure AI
      */
     protected async nonStreamingChatCompletion(params: ChatParams): Promise<ChatResult> {
@@ -228,6 +214,8 @@ export class AzureLLM extends BaseLLM {
             if (params.stopSequences != null && params.stopSequences.length > 0) {
                 requestBody.stop = params.stopSequences;
             }
+
+            const headers = this.applyEffortLevel(requestBody, params);
             
             // Azure (using OpenAI models) doesn't support topK or minP - warn if provided
             if (params.topK != null) {
@@ -242,6 +230,7 @@ export class AzureLLM extends BaseLLM {
             // socket down rather than leaving it open with the promise abandoned.
             const response = await this.Client.path("/chat/completions").post({
                 body: requestBody,
+                ...(headers ? { headers } : {}),
                 abortSignal: params.cancellationToken
             });
             
@@ -288,8 +277,8 @@ export class AzureLLM extends BaseLLM {
         } catch (error) {
             // A cancellation is not a provider failure — report it as its own typed result so retry
             // and failover logic leaves it alone.
-            if (this.isCancellationError(error, params.cancellationToken)) {
-                return this.buildCancelledChatResult(error, startTime);
+            if (this.IsCancellationError(error, params.cancellationToken)) {
+                return this.BuildCancelledChatResult(startTime, { error, signal: params.cancellationToken });
             }
 
             const endTime = new Date();
@@ -371,6 +360,8 @@ export class AzureLLM extends BaseLLM {
         if (params.stopSequences != null && params.stopSequences.length > 0) {
             requestBody.stop = params.stopSequences;
         }
+
+        const headers = this.applyEffortLevel(requestBody, params);
         
         // Azure (using OpenAI models) doesn't support topK or minP - warn if provided
         if (params.topK != null) {
@@ -380,15 +371,11 @@ export class AzureLLM extends BaseLLM {
             console.warn('Azure provider does not support minP parameter, ignoring');
         }
         
-        // Remember the token for this request so finalizeStreamingResponse can report a cancellation.
-        // BaseLLM resets streaming state before this call and again in its `finally`, so it never
-        // leaks across requests.
-        this._activeStreamCancellationToken = params.cancellationToken;
-
         // Create a streaming request to Azure AI. Same `abortSignal` option as the non-streaming
         // path — aborting it cancels the in-flight request and the response stream.
         const response = await this.Client.path("/chat/completions").post({
             body: requestBody,
+            ...(headers ? { headers } : {}),
             abortSignal: params.cancellationToken
         });
 
@@ -416,11 +403,11 @@ export class AzureLLM extends BaseLLM {
             if (choice?.delta?.content) {
                 content = choice.delta.content;
             }
-            
-            // Save usage information if available (normalized to subtract cached tokens)
-            if (chunkData?.usage) {
-                usage = this.buildUsageFromAzure(chunkData.usage);
-            }
+        }
+
+        // Save usage information if available (including trailing usage-only chunks with choices: [])
+        if (chunkData?.usage) {
+            usage = this.buildUsageFromAzure(chunkData.usage);
         }
         
         return {
@@ -438,13 +425,6 @@ export class AzureLLM extends BaseLLM {
         lastChunk: any | null | undefined,
         usage: any | null | undefined
     ): ChatResult {
-        // A mid-stream abort surfaces inside BaseLLM's for-await loop, which logs and swallows it —
-        // so without this check a cancelled stream would be finalized as a truncated SUCCESS.
-        const cancellationToken = this._activeStreamCancellationToken;
-        if (cancellationToken?.aborted) {
-            return this.buildCancelledChatResult(cancellationToken.reason, new Date());
-        }
-
         // Create dates (will be overridden by base class)
         const now = new Date();
 
@@ -476,6 +456,19 @@ export class AzureLLM extends BaseLLM {
     }
     
     /**
+     * Attaches `reasoning_effort` to the Azure AI Inference request body and returns the
+     * `extra-parameters: pass-through` header required by `@azure-rest/ai-inference` 1.0.0-beta.6
+     * so the Azure gateway forwards the field rather than dropping or rejecting it.
+     */
+    private applyEffortLevel(requestBody: Record<string, unknown>, params: ChatParams): Record<string, string> | undefined {
+        if (!params.effortLevel) {
+            return undefined;
+        }
+        requestBody.reasoning_effort = mapEffortLevelForAzure(params.model, params.effortLevel);
+        return { 'extra-parameters': 'pass-through' };
+    }
+
+    /**
      * Summarize text using Azure AI
      * @param params Summarization parameters
      * @returns Summarize result
@@ -490,12 +483,16 @@ export class AzureLLM extends BaseLLM {
      *
      * Azure does not report cache writes, so `cacheWriteTokens` stays at its default of 0.
      */
-    private buildUsageFromAzure(usage: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } } | null | undefined): ModelUsage {
+    private buildUsageFromAzure(usage: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number }; completion_tokens_details?: { reasoning_tokens?: number } } | null | undefined): ModelUsage {
         const nativePrompt = usage?.prompt_tokens ?? 0;
         const completion = usage?.completion_tokens ?? 0;
         const cacheRead = usage?.prompt_tokens_details?.cached_tokens ?? 0;
         const result = new ModelUsage(Math.max(0, nativePrompt - cacheRead), completion);
         result.cacheReadTokens = cacheRead;
+        const reasoningTokens = usage?.completion_tokens_details?.reasoning_tokens;
+        if (typeof reasoningTokens === 'number') {
+            result.thinkingTokens = Math.max(0, reasoningTokens);
+        }
         return result;
     }
 

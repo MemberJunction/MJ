@@ -39,8 +39,9 @@ MemberJunction uses a comprehensive CSS custom property (design token) system de
 | `--mj-text-secondary` | Supporting text, labels |
 | `--mj-text-muted` | De-emphasized text, captions |
 | `--mj-text-disabled` | Disabled/placeholder text |
-| `--mj-text-inverse` | Text on dark/colored backgrounds |
+| `--mj-text-inverse` | The opposite of body text (white in light, near-black in dark). **Not** for a label on a brand/status fill — use that fill's on-color |
 | `--mj-text-link` | Clickable links |
+| `--mj-text-violet` | Violet text/accent (special features, role chips) |
 
 ### Background Colors
 | Token | Purpose |
@@ -76,6 +77,8 @@ MemberJunction uses a comprehensive CSS custom property (design token) system de
 | `--mj-status-warning` / `-bg` / `-text` / `-border` | Warning states (orange) |
 | `--mj-status-error` / `-bg` / `-text` / `-border` | Error states (red) |
 | `--mj-status-info` / `-bg` / `-text` / `-border` | Informational states |
+| `--mj-status-on-success` / `-on-warning` / `-on-error` / `-on-info` | Text on a solid `--mj-status-*` fill (dark in both themes, MJ#3372) |
+| `--mj-status-success-hover` / `-warning-hover` / `-error-hover` | Hover/press fill for a solid status control; pairs with its `-on-*` label |
 
 ### Logo Tokens
 | Token | Purpose |
@@ -84,6 +87,23 @@ MemberJunction uses a comprehensive CSS custom property (design token) system de
 | `--mj-logo-mark-inverse` | Logo icon for dark backgrounds |
 | `--mj-logo-wordmark` | Full logo with text |
 | `--mj-logo-color` | Loading spinner fill color |
+
+### Overlay Z-Index Ladder
+
+Never invent raw `z-index` numbers for overlay surfaces — always use the tokenized overlay rungs from `_tokens.scss` in ascending stacking order:
+
+| Token | Value | Purpose |
+|---|---|---|
+| `--mj-z-drawer` | `1000` | Slide-in drawer backdrop (panel sits at `calc(var(--mj-z-drawer) + 1)`) |
+| `--mj-z-tour-popover` | `1150` | Non-modal Guided Tour `Action` / `Beacon` popovers (above drawers & bespoke panels up to ~1101, below dialogs so popovers never obscure modals — WCAG 2.4.11) |
+| `--mj-z-dialog` | `1200` | `<mj-dialog>` modal backdrop (reachable even when launched from a drawer) |
+| `--mj-z-mobile-chrome` | `9999` | Mobile navigation drawer and bottom sheets |
+| `--mj-z-window` | `10000` | Floating `<mj-window>` containers |
+| `--mj-z-dialog-service` | `10001` | Imperative `MJDialogService` overlays |
+| `--mj-z-confirm-service` | `20000` | Imperative `MJConfirmService` confirmation dialogs |
+| `--mj-z-tour-modal` | `50000` | Modal Guided Tour `Spotlight` / `Modal` backdrop and card (above service dialogs/confirms, below omnibar and notification toasts) |
+| `--mj-z-omnibar` | `99999` | Command palette / omnibar search overlay |
+| `--mj-z-notification-toast` | `100000` | Global notification toasts |
 
 ## Common Hex → Token Mappings
 
@@ -95,7 +115,9 @@ When migrating or reviewing code, use these mappings:
 | `#555`, `#475569`, `#666` | `--mj-text-secondary` |
 | `#757575`, `#888`, `#64748b` | `--mj-text-muted` |
 | `#999`, `#94a3b8`, `#aaa` | `--mj-text-disabled` |
-| `#fff` (on colored bg) | `--mj-text-inverse` |
+| `#fff` (on a dark surface, not a brand/status fill) | `--mj-text-inverse` |
+| `white` (text on `--mj-brand-primary`) | `--mj-brand-on-primary` |
+| `white`/`black` (text on `--mj-status-success` / `-warning` / `-error` / `-info`) | `--mj-status-on-success` / `-on-warning` / `-on-error` / `-on-info` |
 | `white` (background) | `--mj-bg-surface` |
 | `#f5f5f5`, `#f8f9fa`, `#f9f9f9`, `#fafafa` | `--mj-bg-surface-card` |
 | `#f0f0f0`, `#f1f1f1`, `#f1f5f9` | `--mj-bg-surface-sunken` |
@@ -136,7 +158,7 @@ Run this mental checklist:
 1. Does every `color:`, `background:`, `border-color:`, `fill:` use a token? If not, fix it.
 2. Did I use a **semantic** token (not a primitive like `--mj-color-neutral-300`)? Primitives don't adapt to dark mode.
 3. Will this look correct in dark mode? Semantic tokens auto-adapt; hardcoded values don't.
-4. For `white`/`#fff` — is it text on a colored background (`--mj-text-inverse`) or a surface background (`--mj-bg-surface`)?
+4. For `white`/`#fff` — is it a label on a solid fill (use **that fill's** on-color: `--mj-brand-on-primary`, `--mj-status-on-*`), text on a dark surface (`--mj-text-inverse`), or a surface background (`--mj-bg-surface`)? Pairing a fill with the wrong label token passes in one theme and fails WCAG in the other (MJ#3372).
 
 ## Button styling
 
@@ -147,7 +169,7 @@ Don't override `.mj-btn` in component CSS — see [`packages/Angular/CLAUDE.md`]
 These rules are enforced by CI on PRs targeting `next`. Run them locally before pushing (requires your changes to be committed — the check diffs against `origin/next`):
 
 - `npm run check:ui` — both gates against changed CSS/SCSS vs `origin/next` (matches PR behavior)
-- `npm run check:ui-tokens` — hardcoded-color gate only (hex, rgb/rgba, hsl/hsla — except shadow neutrals `rgba(0,0,0,X)` / `rgba(255,255,255,X)`)
+- `npm run check:ui-tokens` — hardcoded-color gate only (hex, rgb/rgba, hsl/hsla, and named colours like `white` on colour properties — except shadow neutrals `rgba(0,0,0,X)` / `rgba(255,255,255,X)`, `black`/`white` inside `color-mix()`, `transparent` and `currentColor`); a single declaration with no token yet can carry `// color-exception: <reason>` on the line above
 - `npm run check:ui-buttons` — `.mj-btn` override gate only
 - `npm run check:ui:all` — audit the whole `packages/Angular/` tree (cleanup work; reports pre-existing violations CI doesn't gate on)
 - `npm run check:ui:adoption` — re-run the measurement script (writes to `plans/adoption-metrics.md`)

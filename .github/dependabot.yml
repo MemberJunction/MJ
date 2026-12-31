@@ -1,0 +1,30 @@
+# Dependabot: weekly grouped updates for GitHub Actions, so SHA-pinned third-party
+# actions keep moving. npm is Renovate's job here (renovate.json, policy in
+# guides/DEPENDENCY_SECURITY_GUIDE.md): it groups updates, waits three days before
+# proposing a version, and gates its own merges. Keep Dependabot ALERTS on (Renovate
+# and the weekly report read them) but turn Dependabot SECURITY UPDATES off in the
+# repository settings once Renovate runs, or both bots open a PR for the same fix.
+# The npm entry below stays so those security updates still work until that switch.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    # Security advisories only. A limit of 0 turns off routine version-update PRs for this
+    # ecosystem; security-update PRs are not counted against it and still open when Dependabot
+    # security updates are enabled for the repository.
+    open-pull-requests-limit: 0
+    labels:
+      - dependencies
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns:
+          - '*'
+    labels:
+      - dependencies

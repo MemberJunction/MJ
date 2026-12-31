@@ -5,6 +5,7 @@ import { CompositeKeyInputType, CompositeKeyOutputType } from '../generic/KeyInp
 import { z } from 'zod';
 import { GetReadOnlyProvider, GetReadWriteProvider } from '../util.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 
 @ObjectType()
 export class EntityDependencyResult {
@@ -18,6 +19,7 @@ export class EntityDependencyResult {
   FieldName: string; // required
 }
 
+@RefuseScopeLimitedPrincipals()
 @Resolver(EntityDependencyResult)
 export class EntityDependencyResolver {
   @Query(() => [EntityDependencyResult])
@@ -38,6 +40,18 @@ export class EntityDependencyResolver {
   }
 }
 
+@InputType()
+export class RecordDependencyOptionsInput {
+  @Field(() => String, { nullable: true })
+  LinkType?: 'both' | 'hard' | 'soft';
+
+  @Field(() => Boolean, { nullable: true })
+  IncludeSystemEntities?: boolean;
+
+  @Field(() => [String], { nullable: true })
+  EntityNames?: string[];
+}
+
 @ObjectType()
 export class RecordDependencyResult {
   @Field(() => String)
@@ -48,6 +62,9 @@ export class RecordDependencyResult {
 
   @Field(() => String)
   FieldName: string; // required
+
+  @Field(() => String, { nullable: true })
+  FieldDisplayName?: string;
 
   @Field(() => CompositeKeyOutputType)
   PrimaryKey: CompositeKey;
@@ -63,6 +80,7 @@ export class RecordDependencyResult {
   EntityIDFieldName?: string;
 }
 
+@RefuseScopeLimitedPrincipals()
 @Resolver(RecordDependencyResult)
 export class RecordDependencyResolver {
   @Query(() => [RecordDependencyResult])
@@ -70,17 +88,23 @@ export class RecordDependencyResolver {
     @Arg('entityName', () => String) entityName: string,
     @Arg('CompositeKey', () => CompositeKeyInputType) ckInput: CompositeKeyInputType,
     @Ctx() { dataSource, userPayload, providers }: AppContext,
-    @PubSub() pubSub: PubSubEngine
+    @PubSub() pubSub: PubSubEngine,
+    @Arg('options', () => RecordDependencyOptionsInput, { nullable: true }) options?: RecordDependencyOptionsInput
   ) {
     try {
       const md = GetReadOnlyProvider(providers);
       const ck = new CompositeKey(ckInput.KeyValuePairs);
-      const result = await md.GetRecordDependencies(entityName, ck);
+      const contextUser = userPayload?.userRecord;
+      const result =
+        options !== undefined || contextUser !== undefined
+          ? await md.GetRecordDependencies(entityName, ck, contextUser, options)
+          : await md.GetRecordDependencies(entityName, ck);
       
       return result.map(dep => ({
         EntityName: dep.EntityName,
         RelatedEntityName: dep.RelatedEntityName,
         FieldName: dep.FieldName,
+        FieldDisplayName: dep.FieldDisplayName,
         PrimaryKey: dep.PrimaryKey,
         CompositeKey: dep.PrimaryKey,
         IsSoftLink: dep.IsSoftLink,
@@ -98,8 +122,8 @@ class FieldMapping {
   @Field(() => String)
   FieldName: string;
 
-  @Field(() => String)
-  Value: string;
+  @Field(() => String, { nullable: true })
+  Value?: string | null;
 }
 
 @ObjectType()
@@ -107,8 +131,17 @@ class FieldMappingOutput {
   @Field(() => String)
   FieldName: string;
 
+  @Field(() => String, { nullable: true })
+  Value?: string | null;
+}
+
+@InputType()
+class SubtypeFieldMapping {
   @Field(() => String)
-  Value: string;
+  EntityName: string;
+
+  @Field(() => [FieldMapping])
+  FieldMap: FieldMapping[];
 }
 
 @InputType()
@@ -124,6 +157,9 @@ export class RecordMergeRequest {
 
   @Field(() => [FieldMapping], { nullable: true })
   FieldMap?: FieldMapping[];
+
+  @Field(() => [SubtypeFieldMapping], { nullable: true })
+  SubtypeFieldMaps?: SubtypeFieldMapping[];
 }
 
 @ObjectType()
@@ -177,6 +213,7 @@ export class RecordMergeResult {
   Request: RecordMergeRequestOutput;
 }
 
+@RefuseScopeLimitedPrincipals()
 @Resolver(RecordMergeResult)
 export class RecordMergeResolver extends ResolverBase {
   @Mutation(() => RecordMergeResult)
@@ -190,6 +227,16 @@ export class RecordMergeResolver extends ResolverBase {
 
     try {
       const md = GetReadWriteProvider(providers);
+      // When merging via an IS-A subtype, MergeRecords normalizes to the root entity,
+      // so verify the API key is also authorized to merge the root entity.
+      let rootEntity = md.EntityByName(request.EntityName);
+      while (rootEntity?.ParentEntityInfo) {
+        rootEntity = rootEntity.ParentEntityInfo;
+      }
+      if (rootEntity && rootEntity.Name.toLowerCase() !== request.EntityName.toLowerCase()) {
+        await this.CheckAPIKeyScopeAuthorization('entity:merge', rootEntity.Name, userPayload);
+      }
+
       const options = {};
       // Rehydrate the GraphQL input's plain { KeyValuePairs } objects into CompositeKey
       // class instances — the provider calls CompositeKey methods (.Values(), .GetValueByIndex())
@@ -200,6 +247,14 @@ export class RecordMergeResolver extends ResolverBase {
         SurvivingRecordCompositeKey: new CompositeKey(request.SurvivingRecordCompositeKey.KeyValuePairs),
         RecordsToMerge: request.RecordsToMerge.map((k) => new CompositeKey(k.KeyValuePairs)),
         ...(request.FieldMap ? { FieldMap: request.FieldMap.map((f) => ({ FieldName: f.FieldName, Value: f.Value })) } : {}),
+        ...(request.SubtypeFieldMaps
+          ? {
+              SubtypeFieldMaps: request.SubtypeFieldMaps.map((s) => ({
+                EntityName: s.EntityName,
+                FieldMap: s.FieldMap.map((f) => ({ FieldName: f.FieldName, Value: f.Value })),
+              })),
+            }
+          : {}),
       };
       const result = await md.MergeRecords(mergeRequest, userPayload.userRecord, options);
       return result;

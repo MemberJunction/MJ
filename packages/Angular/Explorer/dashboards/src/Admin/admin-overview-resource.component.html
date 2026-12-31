@@ -1,0 +1,204 @@
+<div class="admin-overview">
+    @if (LoadError) {
+        <div class="admin-overview__fallback">
+            <mj-alert Variant="warning">{{ LoadError }}</mj-alert>
+            @if (IsAuthorized) {
+                <button type="button" mjButton variant="secondary" size="sm" (click)="Refresh()">
+                    <i class="fa-solid fa-rotate-right" aria-hidden="true"></i> Retry
+                </button>
+            }
+        </div>
+    } @else if (DashboardId) {
+        <ng-template #overviewTitle>
+            <div class="admin-overview__title-wrap">
+                <span class="admin-overview__icon" aria-hidden="true">
+                    <i class="fa-solid fa-gauge-high"></i>
+                </span>
+                <h1 class="admin-overview__title">
+                    <span>Admin Overview</span>
+                    <span
+                        class="admin-overview__health-pill"
+                        [class.is-green]="HealthTone === 'green'"
+                        [class.is-yellow]="HealthTone === 'yellow'"
+                        [class.is-red]="HealthTone === 'red'">
+                        <span class="admin-overview__pulse" aria-hidden="true"></span>
+                        {{ HealthPillLabel }}
+                    </span>
+                </h1>
+            </div>
+        </ng-template>
+
+        <mj-dashboard-editor
+            [DashboardId]="DashboardId"
+            [TitleTemplate]="overviewTitle"
+            [ShowFavorite]="false"
+            [ShowOpenInDashboards]="false"
+            BodyStyle="fill"
+            (Loaded)="OnDashboardLoaded()"
+            (LoadFailed)="OnDashboardLoadFailed($event)"
+            (NavigationRequested)="OnDashboardNavRequested($event)"
+            (OpenInDashboardsRequested)="OnOpenInDashboards($event)">
+
+            <div headerTools class="admin-overview__window-group" role="group" aria-label="Reporting window">
+                @for (d of WindowOptions; track d) {
+                    <button
+                        type="button"
+                        class="admin-overview__seg-btn"
+                        [class.active]="WindowDays === d"
+                        [attr.aria-pressed]="WindowDays === d"
+                        (click)="SetWindow(d)">
+                        {{ d }}d
+                    </button>
+                }
+            </div>
+
+            <button
+                viewActions
+                type="button"
+                mjButton
+                variant="secondary"
+                size="sm"
+                [disabled]="IsRefreshingMetrics"
+                (click)="Refresh()">
+                <i class="fa-solid fa-rotate-right" [class.fa-spin]="IsRefreshingMetrics" aria-hidden="true"></i>
+                Refresh
+            </button>
+
+            <section beforeBody class="admin-overview__kpi-strip" aria-label="Key administrative metrics">
+                <button type="button" class="overview-kpi-card" (click)="OpenSection('System & Dev', 'observatory')">
+                    <div class="overview-kpi-card__top">
+                        <span>System Health</span>
+                        <i class="fa-solid fa-heart-pulse overview-kpi-card__ico--success" aria-hidden="true"></i>
+                    </div>
+                    <div class="overview-kpi-card__value">
+                        @if (HealthReport) {
+                            {{ HealthReport.summaryCounts.green }} / {{ HealthReport.signals.length }}
+                            @if (HealthReport.summaryCounts.red > 0) {
+                                <span class="overview-kpi-card__inline-err">{{ HealthReport.summaryCounts.red }} Red</span>
+                            } @else if (HealthReport.summaryCounts.yellow > 0) {
+                                <span class="overview-kpi-card__inline-warn">{{ HealthReport.summaryCounts.yellow }} Yellow</span>
+                            }
+                        } @else {
+                            &mdash;
+                        }
+                    </div>
+                    <div class="overview-kpi-card__sub">
+                        @if (HealthReport) {
+                            Evaluated in <span class="overview-kpi-card__up">{{ HealthReport.totalDurationMs.toFixed(1) }}ms</span>
+                        } @else {
+                            Checking live probes...
+                        }
+                    </div>
+                </button>
+
+                <button type="button" class="overview-kpi-card" (click)="OpenSection('Analytics & Audit', 'users')">
+                    <div class="overview-kpi-card__top">
+                        <span>Active Users</span>
+                        <i class="fa-solid fa-users" aria-hidden="true"></i>
+                    </div>
+                    <div class="overview-kpi-card__value">
+                        {{ Snapshot ? (Snapshot.ActiveMembers + ' / ' + Snapshot.TotalMembers) : '—' }}
+                    </div>
+                    <div class="overview-kpi-card__sub">
+                        <span class="overview-kpi-card__up">{{ ActivePct }}%</span> of licensed ({{ WindowDays }}d)
+                    </div>
+                </button>
+
+                <button type="button" class="overview-kpi-card" (click)="OpenSection('Analytics & Audit', 'users')">
+                    <div class="overview-kpi-card__top">
+                        <span>DAU / WAU / MAU</span>
+                        <i class="fa-solid fa-chart-line" aria-hidden="true"></i>
+                    </div>
+                    <div class="overview-kpi-card__value">
+                        {{ Snapshot ? (Snapshot.DAU + ' / ' + Snapshot.WAU + ' / ' + Snapshot.MAU) : '—' }}
+                    </div>
+                    <div class="overview-kpi-card__sub">{{ StickinessPct }}% DAU/MAU stickiness</div>
+                </button>
+
+                <button type="button" class="overview-kpi-card" (click)="OpenSection('Analytics & Audit', 'users')">
+                    <div class="overview-kpi-card__top">
+                        <span>Sessions</span>
+                        <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i>
+                    </div>
+                    <div class="overview-kpi-card__value">
+                        @if (Snapshot && !Snapshot.Sources.AuditLogs.Ok) {
+                            Unavailable
+                        } @else if (Snapshot) {
+                            {{ Snapshot.Sessions.toLocaleString() }}@if (Snapshot.Sources.AuditLogs.Truncated) {+}
+                        } @else {
+                            &mdash;
+                        }
+                    </div>
+                    <div class="overview-kpi-card__sub">
+                        @if (Snapshot && !Snapshot.Sources.AuditLogs.Ok) {
+                            Audit logs unavailable
+                        } @else if (Snapshot && Snapshot.Sources.AuditLogs.Truncated) {
+                            Capped at latest {{ Snapshot.Sources.AuditLogs.MaxRows.toLocaleString() }} audit rows
+                        } @else {
+                            From MJ: Audit Logs
+                        }
+                    </div>
+                </button>
+
+                <button type="button" class="overview-kpi-card" (click)="OpenSection('Analytics & Audit', 'ai')">
+                    <div class="overview-kpi-card__top">
+                        <span>{{ Snapshot && Snapshot.Sources.PromptRuns.ScopedToViewer ? 'Visible AI Spend' : 'AI Agent Spend' }}</span>
+                        <i class="fa-solid fa-microchip" aria-hidden="true"></i>
+                    </div>
+                    <div class="overview-kpi-card__value">
+                        @if (Snapshot && !Snapshot.Sources.PromptRuns.Ok) {
+                            Unavailable
+                        } @else if (Snapshot) {
+                            ${{ Snapshot.TotalAISpend.toFixed(2) }}@if (Snapshot.Sources.PromptRuns.Truncated) {+}
+                        } @else {
+                            &mdash;
+                        }
+                    </div>
+                    <div class="overview-kpi-card__sub">
+                        @if (Snapshot && !Snapshot.Sources.PromptRuns.Ok) {
+                            Prompt runs unavailable
+                        } @else if (Snapshot && Snapshot.Sources.PromptRuns.ScopedToViewer) {
+                            Scoped to your readable runs
+                            @if (!Snapshot.Sources.Conversations.Ok) {
+                                &middot; convs unavailable
+                            } @else {
+                                &middot; {{ Snapshot.Conversations }} convs
+                            }
+                        } @else if (Snapshot && !Snapshot.Sources.Conversations.Ok) {
+                            USD &middot; convs unavailable
+                        } @else {
+                            USD &middot; {{ Snapshot?.Conversations ?? 0 }} convs
+                        }
+                    </div>
+                </button>
+
+                <button type="button" class="overview-kpi-card" (click)="OpenSection('Analytics & Audit', 'audit')">
+                    <div class="overview-kpi-card__top">
+                        <span>Failed Logins</span>
+                        <i class="fa-solid fa-triangle-exclamation overview-kpi-card__ico--warn" aria-hidden="true"></i>
+                    </div>
+                    <div class="overview-kpi-card__value">
+                        @if (Snapshot && !Snapshot.Sources.AuditLogs.Ok) {
+                            Unavailable
+                        } @else if (Snapshot) {
+                            {{ Snapshot.FailedLogins }}
+                        } @else {
+                            &mdash;
+                        }
+                    </div>
+                    <div class="overview-kpi-card__sub">
+                        @if (Snapshot && !Snapshot.Sources.Errors.Ok) {
+                            <span class="overview-kpi-card__warn">Errors unavailable</span> &middot; Inspect Audit Log
+                        } @else {
+                            <span class="overview-kpi-card__warn">{{ Snapshot?.ErrorCount ?? 0 }} errors</span> &middot; Inspect Audit Log
+                        }
+                    </div>
+                </button>
+            </section>
+        </mj-dashboard-editor>
+    } @else {
+        <div class="admin-overview__loading">
+            <mj-loading text="Loading Admin Overview..."></mj-loading>
+        </div>
+    }
+</div>

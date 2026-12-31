@@ -310,12 +310,15 @@ describe('RealtimeSessionService — OnUsage wiring through wireClientHandlers',
     OnToolCall(): void { /* not exercised */ }
     OnError(): void { /* not exercised */ }
     OnInterruption(): void { /* not exercised */ }
+    OnUserSpeechStart(): void { /* not exercised */ }
+    OnRemoteVideo(): void { /* not exercised */ }
     OnUsage(handler: (u: RealtimeClientUsage) => void): void {
       this.UsageHandler = handler;
     }
   }
 
   interface WiringInternals {
+    client: FakeWiredClient | null;
     agentSessionId: string | null;
     pendingUsageInput: number;
     pendingUsageOutput: number;
@@ -327,6 +330,7 @@ describe('RealtimeSessionService — OnUsage wiring through wireClientHandlers',
     const seam = service as unknown as WiringInternals;
     seam.agentSessionId = 'sess-1';
     const client = new FakeWiredClient();
+    seam.client = client;
 
     seam.wireClientHandlers(client);
     expect(client.UsageHandler).toBeTypeOf('function');

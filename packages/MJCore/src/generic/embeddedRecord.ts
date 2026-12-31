@@ -19,6 +19,8 @@ import { EntityCompanion, EntityCompanionDeserializeMode, EntityCompanionPayload
 import type { EntitySavePlan } from './entitySavePlan';
 import { ValidationErrorInfo, ValidationErrorType, ValidationResult } from './entityInfo';
 import type { EntitySaveOptions, IEntityDataProvider, IMetadataProvider } from './interfaces';
+import type { UserInfo } from './securityInfo';
+import { AssertClientInputWritableForUser, OmitFieldsUnreadableByActiveUser } from './entityValueFieldSecurity';
 
 /** What clearing the relationship does to the embedded row. */
 export type EmbeddedRecordClearMode = 'delete' | 'orphan' | 'refuse';
@@ -174,6 +176,16 @@ export class EmbeddedRecord<T extends BaseEntity = BaseEntity> extends EntityCom
     }
 
     /**
+     * Called when the owner is given a different user: the embedded record gets the same one,
+     * which narrows what it already holds to that user (see `BaseEntity.ContextCurrentUser`).
+     */
+    public override OnOwnerContextUserChanged(user: UserInfo): void {
+        if (this.instance) {
+            this.instance.ContextCurrentUser = user;
+        }
+    }
+
+    /**
      * Called from the owner's `NewRecord()`. Required FKs are provisioned here so
      * `owner.OrderID_Object` is usable immediately after `GetEntityObject`.
      */
@@ -259,7 +271,7 @@ export class EmbeddedRecord<T extends BaseEntity = BaseEntity> extends EntityCom
         if (this.ClearMode !== 'delete') {
             return;
         }
-        if (!this.instance || !this.instance.IsSaved) {
+        if ((!this.exposed && !this.cleared) || !this.instance || !this.instance.IsSaved) {
             return;
         }
         plan.AddDelete(this.instance, `${this.Name}.OnOwnerDelete`);
@@ -320,7 +332,114 @@ export class EmbeddedRecord<T extends BaseEntity = BaseEntity> extends EntityCom
 
     /** @inheritdoc */
     public override AcceptChanges(): void {
+        if (this.cleared && this.ClearMode === 'delete' && this.instance?.IsSaved) {
+            this.instance.NewRecord();
+        }
         this.cleared = false;
+    }
+
+    /** @inheritdoc */
+    public override CapturePreRpcSnapshot(): unknown {
+        const fields = this.instance
+            ? new Map<string, unknown>(this.instance.Fields.map(f => [f.Name, f.Value]))
+            : null;
+        return {
+            exposed: this.exposed,
+            cleared: this.cleared,
+            instance: this.instance,
+            fields,
+        };
+    }
+
+    /** @inheritdoc */
+    public override AcceptChangesAfterRpc(preRpcSnapshot?: unknown): void {
+        const snap = preRpcSnapshot as { cleared: boolean } | undefined;
+        if (snap && !snap.cleared && this.cleared) {
+            return;
+        }
+        this.AcceptChanges();
+    }
+
+    /** @inheritdoc */
+    public override async PrepareResultDeserialize(
+        data: EmbeddedRecordWire,
+        preRpcSnapshot?: unknown,
+    ): Promise<() => void> {
+        if (!data) {
+            return () => {};
+        }
+        if (data.Cleared) {
+            return () => {
+                const snap = preRpcSnapshot as { exposed: boolean; cleared: boolean; instance: T | null } | undefined;
+                if (snap && snap.cleared && !this.cleared && this.exposed) {
+                    return;
+                }
+                this.exposed = false;
+                this.cleared = true;
+                this.Owner.Set(this.ForeignKeyField, null);
+            };
+        }
+
+        let target: T | null = this.instance;
+        if (data.EntityName && data.EntityName !== this.RelatedEntityName && (!target || target.EntityInfo?.Name !== data.EntityName)) {
+            const provider = this.Owner.ProviderToUse as unknown as IMetadataProvider;
+            if (provider) {
+                target = (await provider.GetEntityObject<T>(
+                    data.EntityName,
+                    this.Owner.ContextCurrentUser,
+                )) as T;
+            }
+        }
+        if (!target) {
+            target = await this.Owner.ConstructUninitializedEntity<T>(
+                this.RelatedEntityName,
+                new Set<string>(),
+            );
+        }
+        if (!target) {
+            throw new Error(
+                `EmbeddedRecord '${this.Name}': cannot deserialize — no instance of ${data.EntityName ?? this.RelatedEntityName}.`,
+            );
+        }
+
+        const nestedCommits = data.Companions && data.Companions.length > 0
+            ? await target.PrepareResultDeserializeCompanions(data.Companions)
+            : [];
+
+        const stagedTarget = target;
+        return () => {
+            const snap = preRpcSnapshot as {
+                exposed: boolean;
+                cleared: boolean;
+                instance: T | null;
+                fields: Map<string, unknown> | null;
+            } | undefined;
+
+            const concurrentEdits: Array<{ name: string; value: unknown }> = [];
+            if (snap && snap.instance === stagedTarget && snap.fields) {
+                for (const f of stagedTarget.Fields) {
+                    const prev = snap.fields.get(f.Name);
+                    if (!embeddedFieldValuesEqual(f.Value, prev)) {
+                        concurrentEdits.push({ name: f.Name, value: f.Value });
+                    }
+                }
+            }
+
+            stagedTarget.Hydrate(data.Fields);
+            for (const edit of concurrentEdits) {
+                stagedTarget.Set(edit.name, edit.value);
+            }
+            for (const commit of nestedCommits) {
+                commit();
+            }
+
+            this.instance = stagedTarget;
+            if (snap && !snap.cleared && this.cleared) {
+                return;
+            }
+            this.exposed = true;
+            this.cleared = false;
+        };
     }
 
     /** @inheritdoc */
@@ -341,7 +460,7 @@ export class EmbeddedRecord<T extends BaseEntity = BaseEntity> extends EntityCom
         const companions = await this.instance.SerializeCompanions(mode);
         return {
             EntityName: this.instance.EntityInfo?.Name ?? this.RelatedEntityName,
-            Fields: this.instance.GetAll(),
+            Fields: OmitFieldsUnreadableByActiveUser(this.instance, this.instance.GetAll()),
             IsNew: !this.instance.IsSaved,
             Cleared: false,
             Companions: companions.length > 0 ? companions : null,
@@ -393,6 +512,10 @@ export class EmbeddedRecord<T extends BaseEntity = BaseEntity> extends EntityCom
             }
             return;
         }
+        // A request carries client input: a caller with any field denial may send only the fields
+        // they can read, and a denied key and an unknown key get the same refusal. A no-op without
+        // a context user (no server-side caller).
+        AssertClientInputWritableForUser(target.EntityInfo, data.Fields, this.Owner.ContextCurrentUser);
         if (data.IsNew) {
             target.NewRecord();
             target.SetMany(data.Fields, true);
@@ -457,4 +580,11 @@ export class EmbeddedRecord<T extends BaseEntity = BaseEntity> extends EntityCom
             this.instance.BindProvider(provider);
         }
     }
+}
+
+function embeddedFieldValuesEqual(a: unknown, b: unknown): boolean {
+    if (a === b) return true;
+    if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+    if (a == null && b == null) return true;
+    return false;
 }

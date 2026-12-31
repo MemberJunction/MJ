@@ -3,8 +3,8 @@
     "Name": "Actions",
     "Description": "Manage and monitor all system actions and workflows",
     "Icon": "fa-solid fa-bolt",
-    "DefaultForNewUser": true,
-    "DefaultSequence": 1000,
+    "DefaultForNewUser": false,
+    "DefaultSequence": 940,
     "Color": "#ff9800",
     "DefaultNavItems": [
       {
@@ -31,13 +31,56 @@
     ]
   },
   "relatedEntities": {
-    "MJ: Application Entities": []
+    "MJ: Application Entities": [],
+    "MJ: Components": [
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "ActionsSummaryWidget",
+          "Namespace": "MJ/Actions",
+          "Version": "1.0.0",
+          "Title": "Actions Summary",
+          "Description": "Overview of active actions, execution success rate, and recently updated actions.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "ActionsSummaryWidget",
+          "Icon": "fa-solid fa-bolt",
+          "Category": "Automation",
+          "SupportedSurfaces": "home,dashboard,desktop-widget",
+          "Specification": {
+            "name": "ActionsSummaryWidget",
+            "namespace": "MJ/Actions",
+            "version": "1.0.0",
+            "title": "Actions Summary",
+            "description": "Overview of active actions, execution success rate, and recently updated actions.",
+            "type": "widget",
+            "driverClass": "ActionsSummaryWidget",
+            "defaultColSpan": 6,
+            "supportedSurfaces": [
+              "home",
+              "dashboard",
+              "desktop-widget"
+            ],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "3A1F249F-D47A-49F5-978C-ED71E3367D6D"
+        },
+        "sync": {
+          "lastModified": "2026-12-02T00:03:07.147Z",
+          "checksum": "b2a91d0dac70e57065868ec6ed8ae861b7d39d772df24d243ae061b169aee77f"
+        }
+      }
+    ]
   },
   "primaryKey": {
     "ID": "02D5423E-F36B-1410-8DAC-00021F8B792E"
   },
   "sync": {
-    "lastModified": "2026-02-02T17:57:24.751Z",
-    "checksum": "a5c562f6e90ae942f56b1d5099943213ff4614001df31f11f1a7112fbd9ab129"
+    "lastModified": "2026-12-10T03:04:57.346Z",
+    "checksum": "18a5ce949a807acf2c367b82ed08b6d0b7b861a5fe10741a772b29f9055c17cb"
   }
 }

@@ -1,6 +1,8 @@
-import { MJGlobal, MJLruCache, RegisterClass, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
+import { LifecycleDispatches, RunAsActionRoot, SameActionProvider } from '../generic/ActionExecutionContext';
+import { createHash } from 'node:crypto';
+import { IsValidUUID, MJGlobal, MJLruCache, RegisterClass, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
 import { MJActionFilterEntity, MJActionParamEntity, MJEntityActionParamEntity } from "@memberjunction/core-entities";
-import { BaseEntity, DatabaseProviderBase, LogError, Metadata, RunView } from "@memberjunction/core";
+import { BaseEntity, type IMetadataProvider, DatabaseProviderBase, LogError, LogErrorEx, Metadata, RunView } from "@memberjunction/core";
 import {
     ActionInvocationProvenance,
     ActionParam,
@@ -8,6 +10,7 @@ import {
     ActionResultSimple,
     DurableEntityActionRegistry,
     EntityActionInvocationParams,
+    EntityActionEngineBase,
     EntityActionResult,
     IsEntityActionInScope,
     MJActionEntityExtended,
@@ -17,6 +20,28 @@ import {
 } from "@memberjunction/actions-base";
 import { ActionEngineServer } from "../generic/ActionEngine";
 
+function isAutomaticHook(params: EntityActionInvocationParams): boolean {
+    const name = params.InvocationType?.Name;
+    if (!params.EntityChange || !params.EntityObject ||
+        !['Validate', 'BeforeSave', 'AfterSave', 'BeforeCreate', 'AfterCreate', 'BeforeUpdate', 'AfterUpdate',
+            'BeforeDelete', 'AfterDelete'].includes(name)) return false;
+    return EntityActionEngineBase.Instance.GetActionsByEntityNameAndInvocationType(
+        params.EntityObject.EntityInfo.Name, name, 'Active'
+    ).includes(params.EntityAction);
+}
+
+type ProviderInvocation = EntityActionInvocationParams & { Provider?: IMetadataProvider };
+
+function invocationProvider(params: ProviderInvocation): IMetadataProvider {
+    const bound = params.EntityObject?.ProviderToUse;
+    if (bound instanceof DatabaseProviderBase) {
+        if (params.Provider && !SameActionProvider(bound, params.Provider)) throw new Error('Entity action provider mismatch.');
+        return bound;
+    }
+    if (bound) throw new Error('Entity action provider is unavailable.');
+    return params.Provider ?? Metadata.Provider; // global-provider-ok: standalone invocation without a bound entity
+}
+
 /**
  * Lifecycle events a durable binding may defer.
  *
@@ -25,6 +50,11 @@ import { ActionEngineServer } from "../generic/ActionEngine";
  * `actions-base`, so the edge would run the wrong way through the graph for three string literals.
  */
 const AFTER_INVOCATION_TYPES: readonly string[] = ['AfterCreate', 'AfterUpdate', 'AfterDelete'];
+
+interface CompiledEntityActionScript {
+    sourceHash: string;
+    fn: (...args: unknown[]) => Promise<unknown>;
+}
 
 /**
  * Base class for invocation of any entity action invocation type
@@ -113,6 +143,7 @@ export abstract class EntityActionInvocationBase {
                     // The record's field values as a plain object. BaseEntity fields are getters, not
                     // enumerable own properties, so an action that spreads or JSON-serializes an
                     // 'Entity Object' value gets `{}` — GetAll() is what actually carries the data.
+                    // fls-guard: object built for params.ContextUser by the invoker; width follows its user
                     value = entityObject.GetAll();
                     break;
                 case 'Entity Field':
@@ -136,7 +167,7 @@ export abstract class EntityActionInvocationBase {
     }
 
     // Bounded LRU cache prevents unbounded growth from one compiled function per unique EntityActionID.
-    private _scriptCache = new MJLruCache<string, (...args: unknown[]) => Promise<unknown>>({ maxSize: 1000 });
+    private _scriptCache = new MJLruCache<string, CompiledEntityActionScript>({ maxSize: 1000 });
 
     /**
      * Attempt to execute a script and wraps in try/catch to handle any errors so that no exceptions are thrown
@@ -152,18 +183,20 @@ export abstract class EntityActionInvocationBase {
         };
     
         try {
-            let scriptFunction = this._scriptCache.Get(EntityActionID);
+            const sourceHash = createHash('sha256').update(scriptText ?? '').digest('hex');
+            const cached = this._scriptCache.Get(EntityActionID);
+            let scriptFunction = cached && cached.sourceHash === sourceHash ? cached.fn : undefined;
             if (!scriptFunction) {
                 scriptFunction = new Function('EntityActionContext', `
                     return (async () => {
                         ${scriptText}
                     })();
                 `) as (...args: unknown[]) => Promise<unknown>;
-                this._scriptCache.Set(EntityActionID, scriptFunction);
+                this._scriptCache.Set(EntityActionID, { sourceHash, fn: scriptFunction });
             }
 
             const ret = await scriptFunction(entityActionContext);
-            return ret || entityActionContext.result;
+            return ret ?? entityActionContext.result;
         }
         catch (e) {
             console.error(`Error executing script: ${e.message}`);
@@ -263,6 +296,7 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
                     params.EntityAction.Params,
                 ),
                 ContextUser: params.ContextUser,
+                Provider: params.EntityObject.ProviderToUse,
             });
 
             if (submission.Success) {
@@ -274,11 +308,22 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
             }
 
             // Declining the deferral runs the action normally. See the doc comment above: dropping
-            // the work would make opting into durability worse than not opting in.
+            // the work would make opting into durability worse than not opting in. When the save's
+            // transaction is still open (transactional outbox enlistment), defer the inline fallback
+            // onto RunAfterCommit so it runs right after commit instead of nesting inside the save tx.
             LogError(
                 `Entity Action ${params.EntityAction.ID} asked for durable dispatch but ran inline instead: ` +
                 `${submission.ErrorMessage ?? 'the durable submission failed'}`,
             );
+            const savingProvider = params.EntityObject.ProviderToUse;
+            if (isProviderInAmbientTransactionWithPostCommit(savingProvider)) {
+                this.scheduleDurableLocalRun(params, action, runParams);
+                return {
+                    Success: true,
+                    ResultCode: 'DEFERRED_LOCAL',
+                    Message: 'Durable submission declined; inline fallback deferred until the ambient transaction commits.',
+                };
+            }
             return null;
         };
     }
@@ -299,8 +344,19 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
         runParams: RunActionParams,
     ): void {
         const { DeferExecution: _d, ...rest } = runParams;
+        const id = params.EntityAction.ID;
+        const actionID = action.ID;
+        const ownerID = rest.ContextUser?.ID;
         const run = async (): Promise<void> => {
             try {
+                if (!rest.Provider || !IsValidUUID(id) || !ownerID || !UUIDsEqual(ownerID, rest.ContextUser.ID) ||
+                    !UUIDsEqual(actionID, rest.Action.ID)) return;
+                const binding = await RunView.FromMetadataProvider(rest.Provider).RunView<{ ActionID: string }>({
+                    EntityName: 'MJ: Entity Actions', Fields: ['ActionID'], ResultType: 'simple',
+                    ExtraFilter: `ID='${id}' AND Status='Active' AND RunMode='Durable'`,
+                }, rest.ContextUser);
+                if (!binding.Success || !UUIDsEqual(binding.Results?.[0]?.ActionID, action.ID)) return;
+                if (isAutomaticHook(params)) LifecycleDispatches.add(rest);
                 await ActionEngineServer.Instance.RunAction(rest);
             } catch (e: unknown) {
                 LogError(
@@ -311,10 +367,10 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
         };
         const provider = params.EntityObject?.ProviderToUse;
         if (hasPostCommitQueue(provider)) {
-            provider.RunAfterCommit(run, `Durable entity action ${action.Name}`, params.PostCommitToken);
+            provider.RunAfterCommit(() => RunAsActionRoot(run), `Durable entity action ${action.Name}`, params.PostCommitToken);
         } else {
             // Next tick, as before: let the save that triggered this finish unwinding first.
-            setImmediate(() => void run());
+            setImmediate(() => void RunAsActionRoot(run));
         }
     }
 
@@ -366,10 +422,26 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
 
             // now do the work
             // get the class that is derived from BaseAction for the Action Name
-            await ActionEngineServer.Instance.Config(false, params.ContextUser);
+            const provider = invocationProvider(params);
+            await ActionEngineServer.Instance.Config(false, params.ContextUser, provider);
 
             // prepare the variables for the action
             const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, params.EntityAction.ActionID));
+            // Opus R12-M7 / Astra R13-M14: Require strict Status === 'Active' (refusing missing,
+            // null, empty, Pending, or Disabled status values); skip with a warning so Pending
+            // Validate hooks do not block entity saves.
+            if (!action || action.Status !== 'Active') {
+                LogErrorEx({
+                    message: `Entity Action ${params.EntityAction.ID}: skipping bound action '${action?.Name ?? params.EntityAction.ActionID}' (${action?.ID ?? params.EntityAction.ActionID}) because its Status is '${action?.Status ?? 'missing'}' (must be 'Active').`,
+                    severity: 'warning',
+                    category: 'EntityAction',
+                });
+                return null;
+            }
+            const automatic = isAutomaticHook(params);
+            if (!automatic && await ActionEngineServer.Instance.CheckRunAuthorization(action, { User: params.ContextUser, Provider: provider })) {
+                return { Success: false, Message: 'Action execution is not permitted.', RunParams: null, LogEntry: null };
+            }
             // Named from the live definitions, the same list the durable payload and the log are redacted
             // against: redaction matches definitions BY NAME, so a name from the stale cached collection
             // (after an in-place rename) matched nothing and applied no rule at all.
@@ -384,8 +456,9 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
                 return { Success: false, Message: message, RunParams: null, LogEntry: null };
             }
             
-            const result = await ActionEngineServer.Instance.RunAction({
+            const request: RunActionParams = {
                 Action: action,
+                Provider: provider,
                 ContextUser: params.ContextUser,
                 Filters: filters,
                 Params: internalParams,
@@ -398,9 +471,9 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
                 // save, which is the opposite of what those rows were configured to do.
                 DeferExecution: this.BuildDurableDeferral(params, action),
                 Provenance: this.BuildProvenance(params, params.EntityObject)
-            });
-
-            return result;
+            };
+            if (automatic) LifecycleDispatches.add(request);
+            return await ActionEngineServer.Instance.RunAction(request);
         }
         else
             return null;
@@ -437,11 +510,26 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
         if (this.ValidateParams(params)) {
             // now do the work
             // get the class that is derived from BaseAction for the Action Name
-            await ActionEngineServer.Instance.Config(false, params.ContextUser);
+            const provider = invocationProvider(params);
+            await ActionEngineServer.Instance.Config(false, params.ContextUser, provider);
 
             // prepare the variables for the action
             const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, params.EntityAction.ActionID));
+            // Opus R12-M7 / Astra R13-M14: Require strict Status === 'Active' (refusing missing,
+            // null, empty, Pending, or Disabled status values); skip with a warning so Pending
+            // Validate hooks do not block entity saves.
+            if (!action || action.Status !== 'Active') {
+                LogErrorEx({
+                    message: `Entity Action ${params.EntityAction.ID}: skipping bound action '${action?.Name ?? params.EntityAction.ActionID}' (${action?.ID ?? params.EntityAction.ActionID}) because its Status is '${action?.Status ?? 'missing'}' (must be 'Active').`,
+                    severity: 'warning',
+                    category: 'EntityAction',
+                });
+                return null;
+            }
 
+            if (await ActionEngineServer.Instance.CheckRunAuthorization(action, { User: params.ContextUser, Provider: provider })) {
+                return { Success: false, Message: 'Action execution is not permitted.', RunParams: null, LogEntry: null };
+            }
             // get the priority sub-class for the SingleRecord invocation type that we need now
             const invocationInstance = MJGlobal.Instance.ClassFactory.CreateInstance<EntityActionInvocationBase>(EntityActionInvocationBase, 'SingleRecord'); // get the single record class
             if (!invocationInstance)
@@ -490,20 +578,24 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
 
     /** Loads all records of a User View as entity objects. */
     protected async loadRecordsForView(params: EntityActionInvocationParams): Promise<BaseEntity[]> {
-        const rv = new RunView();
+        if (!IsValidUUID(params.ViewID)) {
+            throw new Error('ViewID must be a UUID');
+        }
+        const rv = RunView.FromMetadataProvider(invocationProvider(params));
         const result = await rv.RunView<BaseEntity>({
             ViewID: params.ViewID,
             ResultType: 'entity_object'
         }, params.ContextUser);
         if (!result.Success) {
-            throw new Error(`Failed to load records for view '${params.ViewID}': ${result.ErrorMessage}`);
+            LogError(`Failed to load records for view '${params.ViewID}': ${result.ErrorMessage}`);
+            throw new Error(`Failed to load records for view '${params.ViewID}'`);
         }
         return result.Results ?? [];
     }
 
     /** Loads all members of a List as entity objects (single-primary-key entities). */
     protected async loadRecordsForList(params: EntityActionInvocationParams): Promise<BaseEntity[]> {
-        const entity = new Metadata().EntityByID(params.EntityAction.EntityID); // global-provider-ok: entity-definition lookup (structural metadata, not per-user/per-provider data); this invocation class isn't provider-threaded yet (multi-provider migration debt), consistent with the new RunView() above
+        const entity = invocationProvider(params).EntityByID(params.EntityAction.EntityID);
         if (!entity) {
             throw new Error(`Entity '${params.EntityAction.EntityID}' for this entity action was not found in metadata`);
         }
@@ -511,7 +603,10 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
             throw new Error(`List invocation currently supports single-primary-key entities only; '${entity.Name}' has a composite key`);
         }
 
-        const rv = new RunView();
+        if (!IsValidUUID(params.ListID)) {
+            throw new Error('ListID must be a UUID');
+        }
+        const rv = RunView.FromMetadataProvider(invocationProvider(params));
         const memberResult = await rv.RunView<{ RecordID: string }>({
             EntityName: 'MJ: List Details',
             ExtraFilter: `ListID='${params.ListID}'`,
@@ -519,7 +614,8 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
             ResultType: 'simple'
         }, params.ContextUser);
         if (!memberResult.Success) {
-            throw new Error(`Failed to load members for list '${params.ListID}': ${memberResult.ErrorMessage}`);
+            LogError(`Failed to load members for list '${params.ListID}': ${memberResult.ErrorMessage}`);
+            throw new Error(`Failed to load members for list '${params.ListID}'`);
         }
         const recordIDs = (memberResult.Results ?? []).map(r => String(r.RecordID)).filter(id => id.length > 0);
         if (recordIDs.length === 0) {
@@ -537,7 +633,8 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
             ResultType: 'entity_object'
         }, params.ContextUser);
         if (!result.Success) {
-            throw new Error(`Failed to load list member records for '${entity.Name}': ${result.ErrorMessage}`);
+            LogError(`Failed to load list member records for '${entity.Name}': ${result.ErrorMessage}`);
+            throw new Error(`Failed to load list member records for '${entity.Name}'`);
         }
         return result.Results ?? [];
     }
@@ -577,4 +674,15 @@ export class EntityActionInvocationValidate extends EntityActionInvocationSingle
  */
 function hasPostCommitQueue(provider: object | undefined | null): provider is Pick<DatabaseProviderBase, 'RunAfterCommit'> {
     return !!provider && 'RunAfterCommit' in provider && typeof provider.RunAfterCommit === 'function';
+}
+
+function isProviderInAmbientTransactionWithPostCommit(
+    provider: object | undefined | null,
+): provider is Pick<DatabaseProviderBase, 'RunAfterCommit'> & { TransactionDepth: number } {
+    return (
+        hasPostCommitQueue(provider) &&
+        'TransactionDepth' in provider &&
+        typeof provider.TransactionDepth === 'number' &&
+        provider.TransactionDepth > 0
+    );
 }

@@ -319,10 +319,12 @@ All configuration is validated at startup using Zod schemas, with clear error me
 | `excludeSchemas` / `excludeTables` | Filter schemas and tables from metadata discovery |
 | `includeSchemas` | Opt-in positive scope: generate only these schemas (resolved into `excludeSchemas` **for this run**). Heal SQL logged into migrations uses `@IncludedSchemaNames` from this list plus authored `excludeSchemas` — never a snapshot of sibling apps on the publisher DB. |
 | `allowCrossSchemaCascadeDeletes` | Default **false**. Cascade-delete SQL is intra-schema only. `true` restores the old walk of every FK pointing at the entity, including other Open Apps. Dangerous; leave off. |
+| `cleanupStaleRelationships` | Default **false**: One To Many relationships whose join field no longer exists (or now points at another entity) are logged as warnings and kept. `true` deletes them. Only rows with `AutoUpdateFromSchema` set, between two in-scope entities, are considered. |
 | `entityPackageName` | String: npm package this emit writes. Record: install-time host map (those schemas are also skipped for local generation) |
 | `entityImportPackages` | Schema → npm map for peer classes this emit does **not** generate (embeds + related-record collections). See below. |
 | `entityNaming` | Controls ALL CAPS normalization and compound word splitting for entity/field names |
 | `additionalSchemaInfo` | Path to JSON file with soft PK/FK definitions and schema prefix rules |
+| `retractRemovedSoftKeys` | Default **false**. When true, CodeGen removes soft FKs, value lists and organic keys it created from `additionalSchemaInfo` once the file stops declaring them, on tables the file still lists. Rows from CHECK constraints or entered by hand (`Source` = `Check` / `Manual`) are never removed. When false, each run reports what it would remove. |
 | `dbPlatform` | Database backend selector. See **Database Platform Selection** below. |
 
 ### Peer entity imports (`entityImportPackages`)
@@ -366,7 +368,7 @@ module.exports = {
 | Value | Backend |
 |---|---|
 | `'sqlserver'` (default) | Microsoft SQL Server |
-| `'postgresql'` | PostgreSQL 14+ |
+| `'postgresql'` | PostgreSQL 16+ |
 
 The same vocabulary is used by `@memberjunction/cli`, `@memberjunction/server`, and every other MJ package that needs to branch on platform. There is **one** name (`dbPlatform`) and **one** pair of values (`'sqlserver'`, `'postgresql'`) — no aliases (`'mssql'`, `'postgres'`, `'pg'`) are recognized in config or env vars.
 
@@ -566,6 +568,32 @@ BEGIN
 END
 ```
 
+### Foreign Key Indexes
+
+With FK auto-indexing on (the default), CodeGen emits one create-if-absent index per foreign key column, named `IDX_AUTO_MJ_FKEY_{Table}_{Column}` (PostgreSQL: `idx_auto_mj_fkey_<table>_<column>`), and one `IDX_AUTO_MJ_SOFTPK_*` index on a soft primary key. The guard is written into the SQL, so a capture replayed on another database decides against that database's indexes: the statement is skipped when the generated name already exists **or** when another enabled, unfiltered (non-partial) index on the table already has the column(s) as its leading key columns, in order. Included columns do not count.
+
+Existing duplicates created before this guard are left in place; dropping one is the operator's choice. This query lists every SQL Server table where an `IDX_AUTO_MJ_FKEY_*` index has the same key columns as another index:
+
+```sql
+WITH keys AS (
+  SELECT i.object_id, i.index_id, i.name AS idx, SCHEMA_NAME(o.schema_id) AS sch, o.name AS tbl,
+         (SELECT STRING_AGG(c.name, ',') WITHIN GROUP (ORDER BY ic.key_ordinal)
+            FROM sys.index_columns ic
+            JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+           WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id
+             AND ic.is_included_column = 0) AS keylist
+  FROM sys.indexes i
+  JOIN sys.objects o ON o.object_id = i.object_id AND o.type = 'U'
+  WHERE i.type_desc = 'NONCLUSTERED' AND i.has_filter = 0
+)
+SELECT sch, tbl, keylist, COUNT(*) AS n, STRING_AGG(idx, ' | ') AS indexes
+FROM keys
+GROUP BY sch, tbl, keylist
+HAVING COUNT(*) > 1
+   AND SUM(CASE WHEN idx LIKE 'IDX[_]AUTO[_]MJ[_]FKEY[_]%' THEN 1 ELSE 0 END) >= 1
+ORDER BY sch, tbl;
+```
+
 ## AI-Powered Advanced Generation
 
 When `advancedGeneration.enableAdvancedGeneration` is enabled, CodeGen uses AI prompts (stored in the database as AI Prompt entities) to enhance the generation process:
@@ -612,7 +640,9 @@ flowchart TD
 - **Stability** — an entity that already has exactly one valid `IsNameField` keeps it; AI proposals never move an established winner.
 - **Repair** — when multiple fields are flagged (historical accumulation), the field literally named `Name` wins, else the first eligible flagged field in sequence order. All other auto-updatable flags are cleared.
 - **Fresh pick** — when nothing valid is flagged, the first *eligible* AI candidate wins.
-- **Pinning** — fields with `AutoUpdateIsNameField = 0` are never set or cleared by CodeGen; `EntityInfo.NameField`'s literal-`Name` preference arbitrates at runtime if a pinned conflict exists.
+- **Pinning** — fields with `AutoUpdateIsNameField = 0` are never set or cleared by CodeGen, and a pinned flagged field always wins, even one that is not eligible (a virtual name field). Any auto-flagged second field beside a pin is cleared on the next analysis pass. With several pinned, the literal `Name` wins, else the first in sequence order; the integrity check warns about any entity with more than one `IsNameField = 1`.
+
+**Pin a name field that is not called `Name`.** When an entity has no `Name` column, the fresh pick above comes from the AI's ranked candidates, so two databases with the same schema can end with different name fields (or none), and with them different related-entity name columns in every view that joins to the entity. Set the flag and pin it in the entity's metadata (or with SQL against `EntityField`): `IsNameField = 1, AutoUpdateIsNameField = 0` on the intended field. A pinned field always wins, so later runs keep it.
 
 Why this matters: with multiple flags, the FK-name pick silently drifted between CodeGen runs as flags accumulated (observed: a related entity's name column flipping from one field to another, reshaping every view that joins to it).
 
@@ -835,6 +865,105 @@ as if the guard were not there. You do not need to order the migrations around i
   to name the emitted file, and which object to refresh, and any two disagreeing produce a view under
   a name nothing reads.
 
+## Declared (virtual) columns
+
+An entity can declare a column that CodeGen calculates in its base view, or adds to its table, in
+`Configuration.AdditionalSchemaInfo` in the entity's metadata file:
+
+```json
+{
+  "fields": {
+    "Name": "MJ: Application Roles",
+    "Configuration": {
+      "AdditionalSchemaInfo": {
+        "NewColumns": [
+          {
+            "Name": "RecordName",
+            "Expressions": [
+              {
+                "Platform": "sqlserver",
+                "SQL": "NULLIF(CONCAT_WS(' · ', NULLIF(TRIM(Application), ''), NULLIF(TRIM(Role), '')), '')"
+              }
+            ],
+            "Field": { "IsNameField": true }
+          }
+        ]
+      }
+    }
+  },
+  "primaryKey": { "ID": "@lookup:MJ: Entities.Name=MJ: Application Roles" }
+}
+```
+
+Run `mj sync push`, then `mj codegen`.
+
+| Key | What it does |
+|---|---|
+| `NewColumns[].Expressions` | One SQL expression per language. CodeGen uses the entry for its database. Without one it translates the first entry when every function and operator means the same on both, and otherwise stops |
+| `NewColumns[].Sources` | What the expression reads, when CodeGen cannot work it out: a custom function, a subquery over a table that is no entity, or syntax the parser cannot read (mark those columns as `{{Name}}`). List it even as `[]`. A listed field of the entity itself counts as read from other records too, so it hides the column from users with a row filter on the entity |
+| `NewColumns[].Computed` | Adds a computed column (SQL Server) or stored generated column (PostgreSQL) to the table. The expression may read only that table. Changing it drops and re-adds the column |
+| `NewColumns[].Field` | Any `EntityField` property. Properties that describe the column (`Type`, `Length`, `AllowsNull`, …) must agree with the view |
+| `Fields[]` | `{ Name, Field }`: the same for a field the entity already has, such as `IncludeRelatedEntityNameFieldInBaseView` |
+
+Rules:
+
+- Declarations, also those in `additionalSchemaInfo.json` and its value lists and `MaterializedBaseViews`, take effect only in schemas CodeGen manages, so a column
+  on a core entity needs `__mj` taken out of `excludeSchemas`.
+- Every declaration is checked before any view is written. A view that fails keeps its old definition and fields.
+- CodeGen records what it applied in `EntityField.Configuration.DeclaredColumn`. While `NewColumns` is missing
+  (metadata not pushed yet) it rebuilds the column from that record. An empty list removes the columns.
+- `additionalSchemaInfo.json` can declare `NewColumns` and `Fields` under a table too. `Configuration` wins for
+  the same name, and each place removes only its own columns; the file does so only with `retractRemovedSoftKeys`.
+- After an upgrade that rewrites core views, a site whose `additionalSchemaInfo.json` adds columns to those views
+  must run CodeGen before starting the server. Until then each field row names a column the view does not have, so
+  reads that list columns by name fail with "invalid column name".
+- An expression may query its entity's own table, not its own view.
+- SQL Server has no Boolean values, so CodeGen does not translate a condition used as one, such as `"Qty" > 0`, for it.
+  Give a `sqlserver` expression, for example `CAST(CASE WHEN [Qty] > 0 THEN 1 ELSE 0 END AS bit)`.
+- A name field someone pinned by hand (`IsNameField` on, `AutoUpdateIsNameField` off) stays the entity's name, and CodeGen
+  warns that a declared name yields to it. To use the declared one, set `IsNameField` to `false` for the pinned field
+  under `Fields`.
+- On SQL Server a text in an expression is written with the `N` prefix, so it is `nvarchar`. Where the bytes matter
+  (`HASHBYTES`, `DATALENGTH`), cast it: `HASHBYTES('SHA2_256', CAST('x' AS varchar(10)))`.
+- To add columns to an entity you do not own, extend it with IS-A. See
+  [Building Apps on MJ](../../guides/BUILDING_APPS_ON_MJ.md#adding-columns-to-an-entity-you-do-not-own).
+- A declared column is hidden from users who may not read its sources, and from everyone when it reads an encrypted field
+  the API may not decrypt. See the
+  [Field-Level Security Guide](../../guides/FIELD_LEVEL_SECURITY_GUIDE.md).
+
+Computed columns (`Computed: true`):
+
+- A computed column may read only its own table's columns (no subqueries or other tables), and on PostgreSQL must use
+  immutable functions, which rules out `CONCAT_WS`. If an expression breaks those rules, CodeGen refuses it and
+  tells you to remove `Computed` to calculate the column in the view instead.
+- Changing a computed column drops and re-adds it in one transaction (rewriting the table on PostgreSQL). SQL Server
+  refreshes dependent views in that transaction; PostgreSQL saves and restores dependent views and functions with
+  their owners, grants, and comments. If any dependent object cannot be restored, the change rolls back.
+- CodeGen refuses to change or drop a computed column when an index, constraint, statistics, or column grant depends
+  on it (or, on PostgreSQL, a materialized view or a view with its own triggers, rules, or column grants), because
+  dropping the column would lose it or it cannot be restored in full. Drop that object first, run CodeGen, and
+  create it again afterwards.
+- A database does not record every routine that reads a column. Before removing or renaming a computed column, search
+  your own stored procedures, triggers and functions for it: one that still reads it fails the next time it is called.
+- A computed column that is already in the table under a declared name is accepted when it has the declared expression.
+  With any other expression it belongs to the author of the table, and CodeGen reports a name clash and changes nothing.
+  An accepted column becomes CodeGen's: removing the declaration later drops it from the table.
+  A run that stopped right after adding a new column can cause that clash too, if you then changed the declaration:
+  drop the column and run again.
+- A migration that adds a computed column fails, changing nothing, on a database that already has a column of that name,
+  for example from its own `additionalSchemaInfo.json`. Remove that declaration and run CodeGen before the upgrade.
+- A table change waits up to 30 seconds for locks, or as long as a lock timeout the session already has. If the table is
+  in use for longer, the change is refused with an error and the next run tries again.
+- Removing a computed column, or turning `Computed` off, writes the views without the column first, drops the
+  column from the table, and then writes the views in their normal form (skipping the last step if the drop failed
+  while turning `Computed` off so the view keeps calculating the column).
+- `mj migrate convert` does not carry a computed column's change to PostgreSQL: without `--split` it skips the
+  statement and reports OK while leaving it out; with `--split` it drops it with the CodeGen block. If you ship a
+  migration for both engines, take that statement from a CodeGen run on PostgreSQL.
+- The statements that save a column's record in `EntityField.Configuration` differ per engine, and `mj migrate convert`
+  stops at them with a `.needs-hand` file. Replace them there with the ones that a CodeGen run on PostgreSQL logs for
+  the same fields. Then apply the file and run `mj migrate rebake --file <name>.sql --capture-only`.
+
 ## Force Regeneration
 
 Regenerate specific SQL objects without schema changes using surgical filtering:
@@ -977,6 +1106,13 @@ The `CodeGenDatabaseProvider` is the abstract base class that encapsulates **all
 
 Providers are registered via `@RegisterClass(CodeGenDatabaseProvider, 'ProviderName')` and selected at runtime based on the configured database platform.
 
+#### CRUD Routine Return Modes (`SaveReturnMode: 'full' | 'datestamps_only'`)
+
+Both `SQLServerCodeGenProvider` and `PostgreSQLCodeGenProvider` inspect `entity.SaveReturnMode` (configured via `{"SaveReturnMode": "datestamps_only"}` in `Entity.Configuration`, defaulting to `'full'`) when generating `spCreate*` and `spUpdate*`:
+
+- **`'full'` (default)**: The generated routine finishes with `SELECT * FROM [schema].[BaseView] WHERE [PK] = @ID` (PostgreSQL: `RETURNS SETOF schema."BaseView"`), returning all base-table and joined virtual columns.
+- **`'datestamps_only'`**: For high-write tables whose UUIDs are pre-populated and whose `BaseView` has expensive joins or large `NVARCHAR(MAX)` columns, the generated routine queries only the primary key(s) and `[__mj_CreatedAt]` / `[__mj_UpdatedAt]` directly from `BaseTable` (PostgreSQL: `RETURNS TABLE(...)` with `#variable_conflict use_column`), bypassing `BaseView` while still returning the database-generated timestamps required by `DatabaseProviderBase` concurrency checking.
+
 #### Adding a New Database Backend
 
 To add support for a new database (e.g., MySQL, Oracle):
@@ -1025,11 +1161,11 @@ Generates Angular form components, section components, and Angular modules.
 
 ### GraphQLServerGeneratorBase
 
-Generates TypeGraphQL resolver and type definitions.
+Generates TypeGraphQL `@ObjectType()` definitions, `@InputType()` definitions, and `Create`/`Update`/`Delete` mutation resolvers per entity. Legacy per-entity read queries (`All<E>s`, `Find<E>ByID`, `Run<E>ViewByID`, `Run<E>ViewByName`, `Run<E>DynamicView`) are no longer emitted; all entity reads route through the generic `RunView*`, `RunViews`, `RunViewsWithCacheCheck`, and `GetEntityRecord` operations in `@memberjunction/server`.
 
 | Method | Description |
 |--------|-------------|
-| `generateGraphQLServerCode(entities, dir, lib, exclude)` | Generate GraphQL resolvers for all entities. |
+| `generateGraphQLServerCode(entities, dir, lib, exclude)` | Generate GraphQL types and mutation resolvers for all entities. |
 
 ### generateClassRegistrationsManifest
 
@@ -1053,6 +1189,18 @@ Generates an import manifest that prevents tree-shaking of `@RegisterClass` deco
 | `resolveEntityPackageName(schema)` | Package for a schema from `entityPackageName` (string form returns that string for every schema) |
 | `resolveEntityImportPackage(related, owning)` | Package to **import** a peer class from; throws if a foreign schema is unmapped |
 | `thisEmitEntityPackageName(owning)` | The npm package this CodeGen run writes |
+
+### Row-Level Security Enforcement Reconciliation
+
+`src/Database/reconcileRLSEnforcement.ts` coordinates deterministic RLS filter classification, `Entity.RecordAccessModel` invariant enforcement, live catalog verification, transactional DDL application/drop, and declarative closure/access-policy trigger reconciliation across SQL Server and PostgreSQL:
+
+| Export | Description |
+|--------|-------------|
+| `ReconcileRLSEnforcement(provider, currentUser, config?, sqlOutputDir?, conn?, options?)` | Runs filter classification, `RecordAccessModel` transition checks, live policy hash/integrity comparison, atomic per-entity DDL apply/drop (with automatic filter downgrade on DB rejection), and declarative trigger reconciliation |
+| `CheckDBLoginRLSExemption(conn, activePlatform, bypassRoleName?, options?)` | Verifies that the connected database login is exempt (`mj_rls_bypass` / `BYPASSRLS` / superuser) before enforcing or enabling policies |
+| `LoadLiveRLSEnforcementState(conn, activePlatform, bypassRoleName?, coreSchemaName?)` | Introspects active RLS policy hashes, view wrapper hashes, index signatures, and catalog integrity violations |
+| `EnforceRecordAccessModelInvariant(entities, options)` | Ensures entities with an active `Allow` `ReadRLSFilterID` never remain on `RecordAccessModel = 'Catalog'` (transitions to `'LegacyRowFilter'` only) |
+| `EntityHasActiveReadRLSFilter(entity)` | Predicate returning `true` when an entity carries at least one non-`Deny` `CanRead` permission with a `ReadRLSFilterID` |
 
 ## Dependencies
 
@@ -1279,6 +1427,38 @@ VALUES (..., (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM ...), 'SummaryID', 1,
 
 Both statements go to the CodeGen_Run capture, so a migration replays them with the same entity ID. The entity is then added to its schema's application, gets the default permissions, and joins the new-entity list so its class, GraphQL type and form are generated in the same run.
 
+### Default Entity Permissions (and Per-Schema Overrides)
+
+When CodeGen creates a new table-backed or virtual entity, it seeds `EntityPermission` rows from `newEntityDefaults.PermissionDefaults`. Out of the box, `Developer` and `Integration` receive full CRUD access while the `UI` role is **not** auto-granted read access on newly created entities. This conservative global default protects core/system schemas (`${mj_core_schema}`) and any schema that has not explicitly opted into end-user UI exposure.
+
+To give an application schema its own baseline without widening core/system entities, configure `newEntityDefaults.PermissionDefaultsBySchema` in `mj.config.cjs` (matched case-insensitively; supports the `${mj_core_schema}` placeholder):
+
+```javascript
+newEntityDefaults: {
+  PermissionDefaultsBySchema: [
+    {
+      SchemaName: 'orders',
+      Permissions: [
+        { RoleName: 'UI', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: false },
+        { RoleName: 'Developer', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true },
+        { RoleName: 'Integration', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true },
+      ],
+    },
+    {
+      SchemaName: 'internal_audit',
+      AutoAddPermissionsForNewEntities: false,
+    },
+  ],
+}
+```
+
+Precedence (highest to lowest):
+1. Per-table `"AutoAddPermissions": false` in `additionalSchemaInfo` (suppresses all default permission inserts for that table)
+2. Matching entry in `newEntityDefaults.PermissionDefaultsBySchema` (omitted fields inherit from global `PermissionDefaults`)
+3. Global `newEntityDefaults.PermissionDefaults`
+
+Materialized query virtual entities honor the schema's resolved role list while remaining strictly read-only and intersected across all source entities' read permissions.
+
 If another entity already uses the `EntityName` (compared without case, like `UQ_Entity_Name`), the entry is skipped with an error before anything is written, so the capture never holds an INSERT that fails. A name derived from `ViewName` gets a `__<schema>` suffix instead, like a table-backed entity.
 
 #### 2. `manageVirtualEntities()` - Field Synchronization
@@ -1491,11 +1671,19 @@ mj codegen
 
 # Skip database operations, only regenerate code files from existing metadata
 mj codegen --skipdb
+
+# Re-emit every schema's generated files after rebuilding a database from migrations
+mj codegen --all-schemas
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--skipdb` | Skip all database operations (metadata sync, SQL object generation). Only regenerates TypeScript entities, Angular components, and GraphQL resolvers from existing metadata. |
+| `--all-schemas` | Re-emit the generated files of every schema, not only schemas with a new or modified entity. Files are still written only when their content changes. Same as `fileEmit.dirtySchemaOnly: false`, for one run. |
+
+#### Rebuilding generated files from a fresh database
+
+A database run re-emits only the schemas that contain a new or modified entity, plus any schema whose generated file is missing. A database rebuilt from migrations has no new or modified entities, so files that exist but are stale (for example after switching branches) are left as they are. Run `mj codegen --all-schemas` once after the rebuild to refresh every schema; unchanged files keep their content and timestamps.
 
 #### Verbose Mode
 
@@ -1639,3 +1827,11 @@ CodeGen validates all configuration using Zod schemas. Common issues:
 2. Verify the specific feature is `enabled: true` in the `features` array
 3. Ensure the AI Prompts referenced by CodeGen exist in the database
 4. Confirm that at least one AI model is configured and accessible
+
+## Angular Form Icon Generation (Font Awesome 6 Free Solid)
+
+`AngularClientGeneratorBase` (`src/Angular/angular-codegen.ts`) emits **Font Awesome 6 Free Solid** (`fa-solid fa-*`) classes exclusively for all generated form sections, related-entity tabs, and organic-key tabs:
+
+- `getIconForCategory(category)` returns FA6 Free Solid classes (`fa-solid fa-location-dot`, `fa-solid fa-address-card`, `fa-solid fa-dollar-sign`, `fa-solid fa-calendar-days`, `fa-solid fa-flag`, `fa-solid fa-gear`, `fa-solid fa-align-left`, `fa-solid fa-sliders`, `fa-solid fa-truck`, `fa-solid fa-user`, `fa-solid fa-circle-info`).
+- Related-entity and organic-key fallbacks emit `fa-solid fa-table` and `fa-solid fa-link`.
+- `normalizeIconClass(icon)` upgrades any legacy `fa fa-*` or FA Pro (`fa-light`, `fa-duotone`, `fa-thin`) metadata strings and FA5 glyph names to valid `fa-solid fa-*` classes so generated Explorer forms never render broken icons.

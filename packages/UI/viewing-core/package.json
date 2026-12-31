@@ -1,0 +1,63 @@
+{
+  "name": "@memberjunction/viewing-core",
+  "version": "6.3.0-edge.8",
+  "description": "Framework-agnostic L2/L3 MemberJunction viewing runtime built on @memberjunction/display-core: IMJDatasetSchema, Entity/Query/Runtime schema adapters, IViewingDataSource (L3 ./datasources), schema-driven 13-modality ViewTypeRegistryCore, filter pill AST adapter, query planner, edit session, and workspace draft state.",
+  "type": "module",
+  "mjUILayer": "L2",
+  "mjUILayerExports": {
+    ".": "L2",
+    "./datasources": "L3"
+  },
+  "sideEffects": false,
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./datasources": {
+      "types": "./dist/datasources/index.d.ts",
+      "default": "./dist/datasources/index.js"
+    }
+  },
+  "files": [
+    "/dist",
+    "README.md"
+  ],
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc --noEmit"
+  },
+  "keywords": [
+    "memberjunction",
+    "viewing",
+    "entity-viewer",
+    "query-planner",
+    "filter-ast",
+    "kanban",
+    "pivot",
+    "charts",
+    "calendar"
+  ],
+  "author": "MemberJunction.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {
+    "@memberjunction/core": "6.3.0-edge.8",
+    "@memberjunction/core-entities": "6.3.0-edge.8",
+    "@memberjunction/display-core": "6.3.0-edge.8",
+    "@memberjunction/global": "6.3.0-edge.8"
+  },
+  "devDependencies": {
+    "rimraf": "^5.0.10",
+    "typescript": "5.9.3",
+    "vitest": "^4.0.18"
+  }
+}

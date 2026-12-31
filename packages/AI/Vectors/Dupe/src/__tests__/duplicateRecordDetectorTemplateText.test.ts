@@ -40,6 +40,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 });
 
 vi.mock('@memberjunction/ai-prompts', () => ({
+    EmbeddingCarrierPrompts: { VectorSync: 'Vector Sync Embedding', DuplicateDetection: 'Duplicate Detection Embedding', VectorSearch: 'Vector Search Embedding' },
     AIEmbeddingRunner: class {},
 }));
 
@@ -70,6 +71,8 @@ vi.mock('@memberjunction/ai-vectors', () => ({
         _currentUser: Record<string, unknown> = { ID: 'user-1' };
 
         get RunView() { return this._runView; }
+        /** Mirrors the real VectorBase.Provider: the metadata related entities are looked up on (none here). */
+        get Provider() { return { Entities: [] }; }
         get CurrentUser() { return this._currentUser; }
         set CurrentUser(user: unknown) { this._currentUser = user as Record<string, unknown>; }
         /** Mirrors the real VectorBase.BuildExtraFilter. */
@@ -123,6 +126,9 @@ const INDIVIDUALS = {
     PrimaryKeys: [{ Name: 'individual_id', NeedsQuotes: false }],
     FirstPrimaryKey: { Name: 'individual_id', NeedsQuotes: false },
     Fields: [],
+    // The real EntityInfo for an entity with no field security and no declared column.
+    FieldLevelSecurityApplies: false,
+    GetRecordNameDerivedFieldNames: () => new Set<string>(),
 } as unknown as EntityInfo;
 
 /** The PLUS shape: the person's own fields, plus their phones as a related-entity param. */
@@ -225,6 +231,13 @@ describe('DuplicateRecordDetector.GenerateTemplateTexts renders what vector sync
 
         await expect(detector.render([fakeRecord(SIMPLE_ROW, true)])).rejects.toThrow(/Phones/);
         expect(mockRenderTemplate).not.toHaveBeenCalled();
+    });
+
+    it('renders as the detection user, never as whoever configured the shared template engine', async () => {
+        await detector.render([fakeRecord(SIMPLE_ROW, true)]);
+
+        const options = mockRenderTemplate.mock.calls[0][5] as { ContextUser?: UserInfo } | undefined;
+        expect(options?.ContextUser).toEqual({ ID: 'user-1' });
     });
 
     it('renders with validation skipped and warnings suppressed, as sync does', async () => {

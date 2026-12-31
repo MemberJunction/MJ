@@ -92,4 +92,78 @@ describe('ShutdownRegistry', () => {
         list.length = 0; // mutate copy
         expect(reg.Count).toBe(1);
     });
+
+    it('coalesces concurrent ShutdownAll calls and preserves sequential teardown order', async () => {
+        const reg = ShutdownRegistry.Instance;
+        const order: string[] = [];
+        let releaseA!: () => void;
+        let aRunning = false;
+        let aStarted = false;
+
+        reg.Register({
+            ShutdownName: 'A',
+            Shutdown: () => {
+                if (aStarted) {
+                    // Idempotent fast-return when called a second time while first drain is in flight.
+                    return;
+                }
+                aStarted = true;
+                aRunning = true;
+                order.push('A-start');
+                return new Promise<void>((resolve) => {
+                    releaseA = () => {
+                        aRunning = false;
+                        order.push('A-end');
+                        resolve();
+                    };
+                });
+            },
+        });
+        reg.Register({
+            ShutdownName: 'B',
+            Shutdown: () => {
+                expect(aRunning).toBe(false);
+                order.push('B');
+            },
+        });
+
+        let firstResolved = false;
+        let secondResolved = false;
+        const p1 = reg.ShutdownAll().then(() => { firstResolved = true; });
+        const p2 = reg.ShutdownAll().then(() => { secondResolved = true; });
+
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(order).toEqual(['A-start']);
+        expect(firstResolved).toBe(false);
+        expect(secondResolved).toBe(false);
+
+        releaseA();
+        await Promise.all([p1, p2]);
+        expect(firstResolved).toBe(true);
+        expect(secondResolved).toBe(true);
+        expect(order).toEqual(['A-start', 'A-end', 'B']);
+        expect(reg.Count).toBe(0);
+    });
+
+    it('drains items registered mid-shutdown instead of dropping them', async () => {
+        const reg = ShutdownRegistry.Instance;
+        const order: string[] = [];
+        const lateShutdown = vi.fn(() => { order.push('late'); });
+
+        reg.Register({
+            ShutdownName: 'first',
+            Shutdown: async () => {
+                order.push('first-start');
+                await Promise.resolve();
+                reg.Register({ ShutdownName: 'late', Shutdown: lateShutdown });
+                order.push('first-end');
+            },
+        });
+
+        await reg.ShutdownAll();
+        expect(lateShutdown).toHaveBeenCalledTimes(1);
+        expect(order).toEqual(['first-start', 'first-end', 'late']);
+        expect(reg.Count).toBe(0);
+    });
 });

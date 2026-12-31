@@ -1,0 +1,17 @@
+<mj-collapsible-panel
+  SectionKey="brandKitGenerationPolicy"
+  [Order]="DisplayOrder"
+  SectionName="AI generation policy"
+  Icon="fa-solid fa-wand-magic-sparkles"
+  [Form]="FormComponent"
+  [FormContext]="FormContext">
+  <div class="mj-bkgpp-container">
+    <mj-brand-kit-generation-policy-editor
+      [BrandKit]="Record"
+      [Provider]="HostProvider"
+      [Readonly]="!EditMode"
+      [ShowSaveButton]="false"
+      (PolicyChanged)="OnPolicyChanged()">
+    </mj-brand-kit-generation-policy-editor>
+  </div>
+</mj-collapsible-panel>

@@ -10,6 +10,7 @@ import {
     ClusterAlgorithm,
     ClusterDistanceMetric,
 } from '@memberjunction/clustering-engine';
+import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 
 /* ───── GraphQL input ───── */
 
@@ -41,9 +42,33 @@ export class RunClusterAnalysisInput {
     @Field({ nullable: true })
     Algorithm?: string;
 
-    /** Number of clusters for K-Means. */
+    /** Number of clusters for K-Means. Omit (or set AutoK=true) to select K automatically. */
     @Field(() => Int, { nullable: true })
     K?: number;
+
+    /** When true, automatically selects K via Silhouette/X-Means without requiring an explicit K. */
+    @Field({ nullable: true })
+    AutoK?: boolean;
+
+    /** Optional deterministic PRNG seed for reproducible clustering and projection. */
+    @Field(() => Float, { nullable: true })
+    Seed?: number;
+
+    /** Optional maximum sample size for bounded silhouette evaluation. */
+    @Field(() => Int, { nullable: true })
+    SilhouetteSampleSize?: number;
+
+    /** Optional maximum sample size for bounded UMAP projection. */
+    @Field(() => Int, { nullable: true })
+    UmapSampleSize?: number;
+
+    /** Optional upper bound on streamed vectors for large-corpus clustering. */
+    @Field(() => Int, { nullable: true })
+    MaxVectors?: number;
+
+    /** Optional ClassFactory driver key (e.g. 'InProcess' or 'RemoteEMeans'). */
+    @Field({ nullable: true })
+    DriverKey?: string;
 
     /** Epsilon neighbourhood radius for DBSCAN. */
     @Field(() => Float, { nullable: true })
@@ -130,6 +155,7 @@ export class RunClusterAnalysisResult {
 
 /* ───── Resolver ───── */
 
+@RefuseScopeLimitedPrincipals()
 @Resolver()
 export class RunClusterAnalysisResolver extends ResolverBase {
     @Mutation(() => RunClusterAnalysisResult)
@@ -182,6 +208,7 @@ export class RunClusterAnalysisResolver extends ResolverBase {
 
     /** Build a {@link ClusterConfig} from the GraphQL input, applying defaults. */
     private buildConfig(input: RunClusterAnalysisInput): ClusterConfig {
+        const useAutoK = input.AutoK === true;
         return {
             EntityName: input.EntityName ?? '',
             EntityID: input.EntityID ?? '',
@@ -189,7 +216,13 @@ export class RunClusterAnalysisResolver extends ResolverBase {
             EntityDocumentIDs: (input.EntityDocumentIDs ?? []).filter((id) => !!id && id.trim().length > 0),
             ColorBy: input.ColorBy === 'entity' ? 'entity' : 'cluster',
             Algorithm: this.normalizeAlgorithm(input.Algorithm),
-            K: input.K ?? 4,
+            K: useAutoK && input.K == null ? undefined : (input.K ?? 4),
+            AutoK: useAutoK || undefined,
+            Seed: input.Seed ?? undefined,
+            SilhouetteSampleSize: input.SilhouetteSampleSize ?? undefined,
+            UmapSampleSize: input.UmapSampleSize ?? undefined,
+            MaxVectors: input.MaxVectors ?? undefined,
+            DriverKey: input.DriverKey?.trim() || undefined,
             Epsilon: input.Epsilon ?? 0.3,
             MinPoints: input.MinPoints ?? 3,
             DistanceMetric: this.normalizeMetric(input.DistanceMetric),

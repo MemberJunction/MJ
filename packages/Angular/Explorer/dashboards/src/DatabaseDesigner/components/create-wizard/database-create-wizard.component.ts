@@ -1,3 +1,4 @@
+import type { DiagramDocument } from '@memberjunction/diagram-core';
 /**
  * @module database-create-wizard.component
  * @description Multi-step wizard for creating a new Database Designer entity.
@@ -66,6 +67,7 @@ export class DatabaseCreateWizardComponent implements OnDestroy {
 
     /** Emitted when the user cancels or clicks "Create Another". */
     @Output() public readonly Cancelled = new EventEmitter<void>();
+    @Output() public readonly SaveAsEditableDiagramRequested = new EventEmitter<DiagramDocument>();
 
     // ─── Pipeline step ref ─────────────────────────────────────────────────
 
@@ -234,5 +236,9 @@ export class DatabaseCreateWizardComponent implements OnDestroy {
             isActive: def.id === activeStep,
             isComplete: i < activeIndex,
         }));
+    }
+
+    public OnSaveAsEditableDiagram(doc: DiagramDocument): void {
+        this.SaveAsEditableDiagramRequested.emit(doc);
     }
 }

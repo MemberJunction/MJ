@@ -1,274 +1,267 @@
 /**
- * The `MJ: AI Agent Requests` row a root agent writes when it pauses for the user (a Chat step, or a
- * Plan step under Plan Mode).
+ * BaseAgent's feedback-request wrapper: `createFeedbackRequest` hands the run's params, step, decision, agent run and
+ * provider to `AgentFeedbackCoordinator.CreateFeedbackRequest` and keeps the new request's ID in `_feedbackRequestId`
+ * (returned as `ExecuteAgentResult.feedbackRequestId`).
  *
- * The request's `OriginatingAgentRunStepID` is a foreign key to the step that raised it, and that step
- * was created moments earlier with a FIRE-AND-FORGET INSERT. The request was saved without waiting for
- * it, so the two INSERTs raced; losing the race failed the request on `FK_AIAgentRequest_OriginatingStep`.
- * The run still ended `AwaitingFeedback`, but the log said only "Failed to save AIAgentRequest" and no
- * request existed for the dashboard, the notification or a reply to find.
- *
- * These drive the REAL `executeChatStep` → `createStepEntity` → `createFeedbackRequest` path on a real
- * BaseAgent. Only the entity layer is faked, and the fake request enforces the foreign key the way the
- * database does: it refuses to save while its originating step has not been inserted.
+ * The coordinator and BaseAgent are real; RunView, the AI engine and the provider's entity factory are the boundaries.
+ * The coordinator's own behaviour (strategy chain, List modes, who saves the row) is in AgentFeedbackCoordinator.test.ts.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-
-vi.mock('@memberjunction/core', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@memberjunction/core')>()),
-    LogError: vi.fn(),
-}));
-
-import { LogError, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { BaseAgent } from '../base-agent';
+import type {
+    AgentRunStepSaveQueue,
+    BaseAgentNextStep,
+    ExecuteAgentParams,
+    MJAIAgentEntityExtended,
+    MJAIAgentRunEntityExtended,
+    MJAIAgentRunStepEntityExtended,
+} from '@memberjunction/ai-core-plus';
+import type { MJAIAgentCategoryEntity, MJAIAgentRequestEntity, MJAIAgentRequestTypeEntity, MJAIAgentTypeEntity } from '@memberjunction/core-entities';
+import { UserInfo, type IMetadataProvider, type RunViewParams, type RunViewResult } from '@memberjunction/core';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import { UUIDsEqual } from '@memberjunction/global';
 
-/** Shared ordering log, so a test can see which INSERT landed first. */
-type EventLog = string[];
+/** BaseAgent's private feedback-request members, reached the way the other BaseAgent suites reach private members. */
+interface FeedbackRequestInternals {
+    createFeedbackRequest(params: ExecuteAgentParams, step: MJAIAgentRunStepEntityExtended, decision: BaseAgentNextStep): Promise<void>;
+    _feedbackRequestId: string | null;
+    _agentRun: MJAIAgentRunEntityExtended | null;
+    _stepSaveQueue: AgentRunStepSaveQueue;
+}
 
-/** Stand-in for an `MJ: AI Agent Run Steps` row: an INSERT that takes a moment and can be made to fail. */
-class FakeStep {
-    public ID = '';
-    public AgentRunID = '';
-    public StepNumber = 0;
-    public StepType = '';
-    public StepName = '';
-    public Status = '';
-    public StartedAt: Date = new Date(0);
-    public CompletedAt: Date | null = null;
-    public Success: boolean | null = null;
-    public ErrorMessage: string | null = null;
-    public TargetLogID: string | null = null;
-    public OutputData: string | null = null;
-    public IsSaved = false;
-    public LatestResult: { CompleteMessage: string } | null = null;
-
-    constructor(private readonly log: EventLog, private readonly insertFails = false) {}
-
-    NewRecord(): void {
-        this.ID = 'step-1';
+class TestFeedbackBaseAgent extends BaseAgent {
+    /** Fires a step's INSERT on this agent's own step queue, the way `createStepEntity` does. */
+    public QueueStepInsert(step: MJAIAgentRunStepEntityExtended): void {
+        (this as unknown as FeedbackRequestInternals)._stepSaveQueue.Insert(step);
     }
 
-    async Save(): Promise<boolean> {
-        const isInsert = !this.IsSaved;
-        this.log.push(isInsert ? 'step:insert:start' : 'step:update:start');
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        if (isInsert && this.insertFails) {
-            this.LatestResult = { CompleteMessage: 'simulated step insert failure' };
-            this.log.push('step:insert:failed');
-            return false;
-        }
-        this.IsSaved = true;
-        this.log.push(isInsert ? 'step:insert:end' : 'step:update:end');
-        return true;
+    public async InvokeCreateFeedbackRequest(
+        params: ExecuteAgentParams,
+        stepEntity: MJAIAgentRunStepEntityExtended,
+        decision: BaseAgentNextStep,
+        agentRun?: MJAIAgentRunEntityExtended
+    ): Promise<string | null> {
+        const internals = this as unknown as FeedbackRequestInternals;
+        internals._agentRun = agentRun ?? null;
+        await internals.createFeedbackRequest(params, stepEntity, decision);
+        return internals._feedbackRequestId;
     }
 }
 
-/** Stand-in for an `MJ: AI Agent Requests` row that enforces FK_AIAgentRequest_OriginatingStep. */
-class FakeRequest {
-    public ID = '';
-    public AgentID = '';
-    public RequestedAt: Date | null = null;
-    public RequestForUserID: string | null = null;
-    public Status = '';
-    public Request = '';
-    public RequestTypeID: string | null = null;
-    public ResponseSchema: string | null = null;
-    public Priority = 0;
-    public OriginatingAgentRunID: string | null = null;
-    public OriginatingAgentRunStepID: string | null = null;
-    public ExpiresAt: Date | null = null;
-    public LatestResult: { CompleteMessage: string } | null = null;
-    public Saved = false;
+const mockRunViews = vi.fn<(views: RunViewParams[], contextUser?: UserInfo) => Promise<RunViewResult[]>>();
+const mockGetEntityObject = vi.fn<(entityName: string, contextUser?: UserInfo) => Promise<MJAIAgentRequestEntity>>();
+/** The provider's entity factory, routed to {@link mockGetEntityObject} with the user it was called with. */
+const providerGetEntityObject = ((entityName: string, contextUser?: UserInfo) =>
+    mockGetEntityObject(entityName, contextUser)) as IMetadataProvider['GetEntityObject'];
 
-    constructor(private readonly log: EventLog, private readonly steps: FakeStep[], private readonly refuseWith?: string) {}
-
-    NewRecord(): void {
-        this.ID = 'request-1';
-    }
-
-    async Save(): Promise<boolean> {
-        this.log.push('request:insert:start');
-        if (this.refuseWith) {
-            this.LatestResult = { CompleteMessage: this.refuseWith };
-            return false;
-        }
-        const step = this.steps.find((s) => s.ID === this.OriginatingAgentRunStepID);
-        if (this.OriginatingAgentRunStepID && !step?.IsSaved) {
-            this.LatestResult = { CompleteMessage: 'The INSERT statement conflicted with the FOREIGN KEY constraint "FK_AIAgentRequest_OriginatingStep".' };
-            return false;
-        }
-        this.Saved = true;
-        return true;
-    }
-}
-
-/** The run row, with only what the Chat path and the finalize path write. */
-type FakeRun = {
-    ID: string;
-    AgentID: string;
-    Steps: FakeStep[];
-    Status: string;
-    ErrorMessage: string | null;
-    Save: () => Promise<boolean>;
-};
-
-type ChatDecision = { step: 'Chat'; message: string; terminate: boolean };
-
-type FeedbackParams = {
-    agent: { ID: string; Name: string; TypeID: string; CategoryID: null };
-    contextUser: { ID: string; Name: string };
-    assignmentStrategy: { type: 'RunUser' };
-    provider: { GetEntityObject: (entityName: string, user?: UserLike) => Promise<FakeStep | FakeRequest> };
-};
-
-/** The identity a row was requested as — all these tests read is which user it was. */
-type UserLike = { ID: string; Name: string };
-
-/** The private BaseAgent members these tests drive — checked, so a rename fails loudly here. */
-type FeedbackInternals = {
-    executeChatStep(params: FeedbackParams, previousDecision: ChatDecision): Promise<{ step: string }>;
-    finalizeAgentRun(finalStep: ChatDecision): Promise<{ feedbackRequestId?: string }>;
-};
-
-function drivesFeedback(value: object): value is FeedbackInternals {
-    return typeof Reflect.get(value, 'executeChatStep') === 'function'
-        && typeof Reflect.get(value, 'finalizeAgentRun') === 'function';
-}
-
-type Harness = {
-    internals: FeedbackInternals;
-    params: FeedbackParams;
-    run: FakeRun;
-    step: FakeStep;
-    request: FakeRequest;
-    log: EventLog;
-    /** The user the request row was requested — and therefore saved — as. */
-    requestWrittenAs: () => UserLike | undefined;
-};
-
-function harness(options: { stepInsertFails?: boolean; requestRefusesWith?: string } = {}): Harness {
-    const log: EventLog = [];
-    const step = new FakeStep(log, options.stepInsertFails);
-    const request = new FakeRequest(log, [step], options.requestRefusesWith);
-    let requestWrittenAs: UserLike | undefined;
-    const provider = {
-        GetEntityObject: async (entityName: string, user?: UserLike): Promise<FakeStep | FakeRequest> => {
-            if (entityName !== 'MJ: AI Agent Requests') return step;
-            requestWrittenAs = user;
-            return request;
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<Record<string, Object>>();
+    return {
+        ...actual,
+        LogError: vi.fn(),
+        LogStatus: vi.fn(),
+        LogStatusEx: vi.fn(),
+        LogErrorEx: vi.fn(),
+        IsVerboseLoggingEnabled: vi.fn(() => false),
+        RunView: class MockRunView {
+            public static FromMetadataProvider(_provider: IMetadataProvider): MockRunView {
+                return new MockRunView();
+            }
+            public async RunViews(views: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult[]> {
+                return mockRunViews(views, contextUser);
+            }
         },
     };
-    const run: FakeRun = { ID: 'run-1', AgentID: 'agent-1', Steps: [], Status: 'Running', ErrorMessage: null, Save: async () => true };
+});
 
-    const agent: object = new BaseAgent();
-    Reflect.set(agent, '_activeProvider', provider);
-    Reflect.set(agent, '_agentRun', run);
-    Reflect.set(agent, '_requestTypeCache', []); // request types already resolved: no RunView
-    if (!drivesFeedback(agent)) throw new Error('BaseAgent no longer has executeChatStep/finalizeAgentRun.');
+const mockAgentTypes: MJAIAgentTypeEntity[] = [];
+const mockResolveAgentRequestTypeID = vi.fn<(name: 'Approval' | 'Information', contextUser?: UserInfo) => Promise<string | null>>();
 
-    const params: FeedbackParams = {
-        agent: { ID: 'agent-1', Name: 'Draft Writer', TypeID: 'type-1', CategoryID: null },
-        contextUser: { ID: 'user-1', Name: 'Tester' },
-        assignmentStrategy: { type: 'RunUser' },
-        provider,
+vi.mock('@memberjunction/aiengine', () => ({
+    AIEngine: {
+        get Instance() {
+            return {
+                get AgentTypes(): MJAIAgentTypeEntity[] {
+                    return mockAgentTypes;
+                },
+                get AgentCategories(): MJAIAgentCategoryEntity[] {
+                    return [];
+                },
+                get AgentRequestTypes(): MJAIAgentRequestTypeEntity[] {
+                    return [];
+                },
+                ResolveAgentRequestTypeID: (name: 'Approval' | 'Information', contextUser?: UserInfo) =>
+                    mockResolveAgentRequestTypeID(name, contextUser),
+            };
+        },
+    },
+}));
+
+const USER_1 = '11111111-1111-4111-8111-000000000001';
+const USER_2 = '22222222-2222-4222-8222-000000000002';
+const CALLER_ID = '55555555-5555-4555-8555-000000000005';
+const LIST_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001';
+const AGENT_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-000000000001';
+const AGENT_TYPE_ID = 'eeeeeeee-eeee-4eee-8eee-000000000099';
+
+function makeViewResult<T>(results: T[]): RunViewResult<T> {
+    return {
+        Success: true,
+        Results: results,
+        RowCount: results.length,
+        TotalRowCount: results.length,
+        ExecutionTime: 1,
+        ErrorMessage: '',
+        UserViewRunID: '',
     };
-    return { internals: agent, params, run, step, request, log, requestWrittenAs: () => requestWrittenAs };
 }
 
-const ASK: ChatDecision = { step: 'Chat', message: 'Which tone should the draft use?', terminate: true };
+describe('BaseAgent.createFeedbackRequest', () => {
+    const SYSTEM_USER = new UserInfo(undefined, { ID: UserCache.Instance.SYSTEM_USER_ID, Name: 'System', Type: 'Owner', UserRoles: [] });
+    const UI_CALLER = new UserInfo(undefined, { ID: CALLER_ID, Name: 'Caller User', Type: 'User', UserRoles: [] });
 
-describe('BaseAgent feedback request (Chat pause)', () => {
     beforeEach(() => {
-        vi.mocked(LogError).mockClear();
+        vi.resetAllMocks();
+        mockAgentTypes.length = 0;
+        UserCache.Instance.SetUsers([SYSTEM_USER, UI_CALLER]);
     });
 
     afterEach(() => {
-        vi.restoreAllMocks();
+        UserCache.Instance.SetUsers([]);
     });
 
-    it('records the request only after the step it points at has been inserted', async () => {
-        const h = harness();
+    it("should keep the request ID of a List (RoundRobin) assignment the agent type's metadata routes to another member, for a non-Owner caller", async () => {
+        const agentType: Partial<MJAIAgentTypeEntity> = {
+            ID: AGENT_TYPE_ID,
+            AssignmentStrategy: JSON.stringify({ type: 'List', listID: LIST_ID, listStrategy: 'RoundRobin', priority: 75 }),
+        };
+        mockAgentTypes.push(agentType as MJAIAgentTypeEntity);
+        mockRunViews
+            .mockResolvedValueOnce([
+                makeViewResult([{ ID: LIST_ID, EntityID: 'e-users', Entity: 'MJ: Users' }]),
+                makeViewResult([
+                    { ID: 'ld-1', RecordID: USER_1, Sequence: 1, Status: 'Pending' },
+                    { ID: 'ld-2', RecordID: USER_2, Sequence: 2, Status: 'Pending' },
+                ]),
+            ])
+            .mockResolvedValueOnce([
+                makeViewResult([
+                    { ID: USER_1, IsActive: true },
+                    { ID: USER_2, IsActive: true },
+                ]),
+                makeViewResult([
+                    {
+                        ID: 'req-prev',
+                        AgentID: AGENT_ID,
+                        RequestForUserID: USER_1,
+                        RequestedAt: '2026-11-05T10:00:00Z',
+                    },
+                ]),
+            ]);
 
-        await h.internals.executeChatStep(h.params, ASK);
+        // The row's Save() applies MJAIAgentRequestEntityServer's ownership rule to the user it was created for:
+        // a non-Owner-type user may save a request only for themselves.
+        const savedRecord: Partial<MJAIAgentRequestEntity> & {
+            Save: () => Promise<boolean>;
+            NewRecord: () => boolean;
+        } = {
+            ID: 'eeeeeeee-eeee-4eee-8eee-000000000002',
+            NewRecord: () => true,
+            Save: vi.fn(async () => true),
+        };
+        let savedAs: UserInfo | undefined;
+        mockGetEntityObject.mockImplementationOnce(async (_entityName: string, user?: UserInfo) => {
+            savedAs = user;
+            savedRecord.Save = vi.fn(async () =>
+                !user || user.Type?.trim().toLowerCase() === 'owner' || !savedRecord.RequestForUserID || UUIDsEqual(savedRecord.RequestForUserID, user.ID)
+            );
+            return savedRecord as MJAIAgentRequestEntity;
+        });
+        mockResolveAgentRequestTypeID.mockResolvedValueOnce('dddddddd-dddd-4ddd-8ddd-000000000001');
 
-        expect(h.request.Saved).toBe(true);
-        expect(h.request.OriginatingAgentRunStepID).toBe(h.step.ID);
-        expect(h.log.indexOf('step:insert:end')).toBeGreaterThanOrEqual(0);
-        expect(h.log.indexOf('request:insert:start')).toBeGreaterThan(h.log.indexOf('step:insert:end'));
-        expect(LogError).not.toHaveBeenCalled();
-    });
+        const providerStub: Partial<IMetadataProvider> = {
+            GetEntityObject: providerGetEntityObject,
+        };
 
-    it('returns the request id with the run result, which is what notifies the user', async () => {
-        const h = harness();
+        const agent: Partial<MJAIAgentEntityExtended> = { ID: AGENT_ID, Name: 'WrapperTestAgent', TypeID: AGENT_TYPE_ID, CategoryID: null };
+        const params: ExecuteAgentParams = {
+            agent: agent as MJAIAgentEntityExtended,
+            conversationMessages: [],
+            contextUser: UI_CALLER,
+            provider: providerStub as IMetadataProvider,
+        };
+        const agentRun: Partial<MJAIAgentRunEntityExtended> = {
+            ID: 'ffffffff-ffff-4fff-8fff-000000000002',
+        };
+        const step: Partial<MJAIAgentRunStepEntityExtended> = {
+            ID: '99999999-9999-4999-8999-000000000002',
+        };
+        const decision: BaseAgentNextStep = {
+            step: 'Chat',
+            terminate: true,
+            message: 'Please review the findings.',
+        };
 
-        await h.internals.executeChatStep(h.params, ASK);
-        const result = await h.internals.finalizeAgentRun(ASK);
-
-        expect(result.feedbackRequestId).toBe('request-1');
-        expect(h.run.Status).toBe('AwaitingFeedback');
-    });
-
-    it('still records the pause, unlinked from the step, when the step itself could not be saved', async () => {
-        const h = harness({ stepInsertFails: true });
-
-        await h.internals.executeChatStep(h.params, ASK);
-
-        expect(h.request.Saved).toBe(true);
-        expect(h.request.OriginatingAgentRunStepID).toBeNull();
-        expect(LogError).toHaveBeenCalledWith(expect.stringContaining('simulated step insert failure'));
-    });
-
-    it('still reports the failed step save in the run, although it was flushed before finalize', async () => {
-        const h = harness({ stepInsertFails: true });
-
-        await h.internals.executeChatStep(h.params, ASK);
-        await h.internals.finalizeAgentRun(ASK);
-
-        expect(h.run.ErrorMessage).toContain('step record save(s) failed');
-    });
-
-    it('records the pause as the system user, still addressed to the person it is for', async () => {
-        // The UI role may only READ AI Agent Requests, so a request written as the run's user was
-        // refused and the pause was lost for everyone without the Developer role.
-        const systemUser = Object.assign(new UserInfo(), { ID: 'system-1', Name: 'System' });
-        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
-        const h = harness();
-
-        await h.internals.executeChatStep(h.params, ASK);
-
-        expect(h.request.Saved).toBe(true);
-        expect(h.requestWrittenAs()).toBe(systemUser);
-        expect(h.request.RequestForUserID).toBe('user-1');
-    });
-
-    it('records the pause as the run\'s user when this process has no system user', async () => {
-        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
-        const h = harness();
-
-        await h.internals.executeChatStep(h.params, ASK);
-
-        expect(h.requestWrittenAs()).toBe(h.params.contextUser);
-        expect(h.request.RequestForUserID).toBe('user-1');
-    });
-
-    it('records the pause as the run\'s user when resolving the system user throws', async () => {
-        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockRejectedValue(new Error('no connection'));
-        const h = harness();
-
-        await h.internals.executeChatStep(h.params, ASK);
-
-        expect(h.request.Saved).toBe(true);
-        expect(h.requestWrittenAs()).toBe(h.params.contextUser);
-    });
-
-    it('logs why the request was refused, not just that it was', async () => {
-        const h = harness({ requestRefusesWith: 'User Tester does not have permission to Create MJ: AI Agent Requests records' });
-
-        await h.internals.executeChatStep(h.params, ASK);
-
-        expect(h.request.Saved).toBe(false);
-        expect(LogError).toHaveBeenCalledWith(
-            expect.stringMatching(/^Failed to save AIAgentRequest for agent Draft Writer \(run run-1\): User Tester does not have permission/)
+        const feedbackRequestId = await new TestFeedbackBaseAgent().InvokeCreateFeedbackRequest(
+            params,
+            step as MJAIAgentRunStepEntityExtended,
+            decision,
+            agentRun as MJAIAgentRunEntityExtended
         );
+
+        expect(feedbackRequestId).toBe('eeeeeeee-eeee-4eee-8eee-000000000002');
+        expect(savedRecord.RequestForUserID).toBe(USER_2);
+        expect(savedAs).toBe(SYSTEM_USER);
+        expect(savedRecord.Priority).toBe(75);
+        expect(savedRecord.OriginatingAgentRunID).toBe('ffffffff-ffff-4fff-8fff-000000000002');
+        expect(savedRecord.OriginatingAgentRunStepID).toBe('99999999-9999-4999-8999-000000000002');
+        expect(savedRecord.Save).toHaveBeenCalledOnce();
+    });
+
+    it("should not save the request until its step's fire-and-forget INSERT has landed (FK_AIAgentRequest_OriginatingStep)", async () => {
+        const events: string[] = [];
+        let landStepInsert: (ok: boolean) => void = () => undefined;
+        const step: Partial<MJAIAgentRunStepEntityExtended> & { Save: () => Promise<boolean> } = {
+            ID: '99999999-9999-4999-8999-000000000003',
+            Save: vi.fn(() => new Promise<boolean>((resolve) => {
+                landStepInsert = (ok: boolean) => {
+                    events.push('step INSERT landed');
+                    resolve(ok);
+                };
+            })),
+        };
+        const savedRecord: Partial<MJAIAgentRequestEntity> & { Save: () => Promise<boolean>; NewRecord: () => boolean } = {
+            ID: 'eeeeeeee-eeee-4eee-8eee-000000000003',
+            NewRecord: () => true,
+            Save: vi.fn(async () => {
+                events.push('request saved');
+                return true;
+            }),
+        };
+        mockGetEntityObject.mockResolvedValueOnce(savedRecord as MJAIAgentRequestEntity);
+
+        const agent: Partial<MJAIAgentEntityExtended> = { ID: AGENT_ID, Name: 'WrapperTestAgent', TypeID: null, CategoryID: null };
+        const params: ExecuteAgentParams = {
+            agent: agent as MJAIAgentEntityExtended,
+            conversationMessages: [],
+            contextUser: SYSTEM_USER,
+            provider: { GetEntityObject: providerGetEntityObject } as Partial<IMetadataProvider> as IMetadataProvider,
+        };
+        const decision: BaseAgentNextStep = { step: 'Chat', terminate: true, message: 'Which aspect ratio?' };
+
+        const testAgent = new TestFeedbackBaseAgent();
+        testAgent.QueueStepInsert(step as MJAIAgentRunStepEntityExtended);
+        const pending = testAgent.InvokeCreateFeedbackRequest(params, step as MJAIAgentRunStepEntityExtended, decision);
+
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(step.Save).toHaveBeenCalledOnce();
+        expect(savedRecord.Save).not.toHaveBeenCalled();
+
+        landStepInsert(true);
+        const feedbackRequestId = await pending;
+
+        expect(events).toEqual(['step INSERT landed', 'request saved']);
+        expect(savedRecord.OriginatingAgentRunStepID).toBe('99999999-9999-4999-8999-000000000003');
+        expect(feedbackRequestId).toBe('eeeeeeee-eeee-4eee-8eee-000000000003');
     });
 });

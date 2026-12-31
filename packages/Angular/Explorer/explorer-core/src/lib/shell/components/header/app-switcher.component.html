@@ -1,6 +1,7 @@
 <div class="app-switcher-container" [class.loading]="isLoading">
   <div class="app-switcher-button"
     #trigger
+    data-mj-tour-anchor="core.shell.app-switcher"
     [mjClickable]="TriggerAriaLabel"
     testId="app-switcher-trigger"
     [attr.aria-haspopup]="'dialog'"
@@ -133,10 +134,12 @@
           <span><kbd>↵</kbd> open</span>
           <span><kbd>esc</kbd> close</span>
         </span>
-        <button class="launcher-configure" type="button" testId="app-switcher-configure" (click)="EnterConfigMode()">
-          <i class="fa-solid fa-gear" aria-hidden="true"></i>
-          <span>Configure…</span>
-        </button>
+        @if (ShowConfigure) {
+          <button class="launcher-configure" type="button" testId="app-switcher-configure" (click)="EnterConfigMode()">
+            <i class="fa-solid fa-gear" aria-hidden="true"></i>
+            <span>Configure…</span>
+          </button>
+        }
       </div>
 
       <span class="sr-only" role="status">{{ AnnouncedAppCount }} applications available</span>

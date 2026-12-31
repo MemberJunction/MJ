@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Hoisted mock variables
 const mockCreate = vi.hoisted(() => vi.fn());
+const mockCustomFetch = vi.hoisted(
+    () => vi.fn<() => ((input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) | undefined>(() => undefined)
+);
 const MockCerebras = vi.hoisted(() => vi.fn().mockImplementation(function (this: Record<string, unknown>) {
     this.chat = {
         completions: {
@@ -36,17 +39,63 @@ vi.mock('@memberjunction/global', () => ({
 // on chat.types. The helpers are pure functions, so the real ones are what the driver should
 // be tested against — a mocked copy would be the second implementation the shared module exists to prevent.
 import * as actualToolMapping from '../../../../Core/src/generic/openAICompatibleTools';
+// The cancellation classification is likewise pure and shared, so the stand-in BaseLLM below builds
+// its cancelled results from the real module rather than from a hand-copied shape.
+import * as actualCancellation from '../../../../Core/src/generic/cancellation';
 
 vi.mock('@memberjunction/ai', () => {
     class BaseModel {
         protected _apiKey: string;
+        protected _additionalSettings: Record<string, unknown> = {};
         constructor(apiKey: string) {
             this._apiKey = apiKey;
         }
+        protected get CustomFetch() {
+            return mockCustomFetch();
+        }
+        protected BuildTransportClientOptions() {
+            const customFetch = this.CustomFetch;
+            return customFetch ? { fetch: customFetch } : {};
+        }
     }
     class BaseLLM extends BaseModel {
-        protected _additionalSettings: Record<string, unknown> = {};
         public get SupportsStreaming(): boolean { return false; }
+        protected BuildNormalizedModelUsage(p: {
+            rawPromptTokens: number;
+            completionTokens: number;
+            cacheReadTokens?: number;
+            cacheWriteTokens?: number;
+            thinkingTokens?: number;
+            promptTokensAlreadyExcludesCache?: boolean;
+        }) {
+            const cacheRead = Math.max(0, p.cacheReadTokens ?? 0);
+            const cacheWrite = Math.max(0, p.cacheWriteTokens ?? 0);
+            const netPrompt = p.promptTokensAlreadyExcludesCache
+                ? Math.max(0, p.rawPromptTokens ?? 0)
+                : Math.max(0, (p.rawPromptTokens ?? 0) - cacheRead);
+            const u = new ModelUsage(netPrompt, Math.max(0, p.completionTokens ?? 0));
+            u.cacheReadTokens = cacheRead;
+            u.cacheWriteTokens = cacheWrite;
+            if (typeof p.thinkingTokens === 'number' && Number.isFinite(p.thinkingTokens)) {
+                (u as ModelUsage & { thinkingTokens?: number }).thinkingTokens = Math.max(0, p.thinkingTokens);
+            }
+            return u;
+        }
+        protected FormatOpenAICompatibleTools(p: { tools?: unknown[] }) {
+            return p.tools && p.tools.length > 0 ? actualToolMapping.BuildOpenAICompatibleTools(p.tools as never) : undefined;
+        }
+        protected FormatOpenAICompatibleToolChoice(p: { toolChoice?: unknown }) {
+            return p.toolChoice !== undefined ? actualToolMapping.BuildOpenAICompatibleToolChoice(p.toolChoice as never) : undefined;
+        }
+        protected FormatOpenAICompatibleToolCalls(calls: unknown[]) {
+            return actualToolMapping.BuildOpenAICompatibleToolCalls(calls as never);
+        }
+        protected FormatOpenAICompatibleToolResults(msg: unknown, providerName?: string) {
+            return actualToolMapping.BuildOpenAICompatibleToolResults(msg as never, providerName ?? this.constructor.name);
+        }
+        protected ParseOpenAICompatibleToolCalls(raw: unknown, providerName?: string) {
+            return actualToolMapping.ReadOpenAICompatibleToolCalls(raw as never, providerName ?? this.constructor.name);
+        }
         protected thinkingStreamState: {
             accumulatedThinking: string;
             inThinkingBlock: boolean;
@@ -85,11 +134,27 @@ vi.mock('@memberjunction/ai', () => {
             }
             return message;
         }
+        /** Mirrors BaseLLM.IsCancellationError: an aborted signal or an abort-named error. */
+        protected IsCancellationError(error: unknown, signal?: AbortSignal | null): boolean {
+            return signal?.aborted === true || actualCancellation.IsAbortError(error);
+        }
+        /** Mirrors BaseLLM.BuildCancelledChatResult, classifying through the real shared module. */
+        protected BuildCancelledChatResult(startTime: Date, options: { error?: unknown; signal?: AbortSignal | null; message?: string } = {}): ChatResult {
+            const result = new ChatResult(false, startTime, new Date());
+            result.data = { choices: [], usage: new ModelUsage(0, 0) };
+            result.statusText = 'cancelled';
+            result.errorMessage = options.message || actualCancellation.DescribeCancellation(options.signal);
+            result.exception = options.error;
+            result.errorInfo = actualCancellation.BuildCancellationErrorInfo({ error: options.error, signal: options.signal, provider: this.constructor.name });
+            return result;
+        }
     }
     class ModelUsage {
         promptTokens: number;
         completionTokens: number;
         totalTokens: number;
+        cacheReadTokens: number = 0;
+        cacheWriteTokens: number = 0;
         constructor(promptTokens: number, completionTokens: number) {
             this.promptTokens = promptTokens;
             this.completionTokens = completionTokens;
@@ -104,6 +169,7 @@ vi.mock('@memberjunction/ai', () => {
         statusText: string | null = null;
         errorMessage: string | null = null;
         exception: unknown = null;
+        errorInfo: unknown = null;
         modelSpecificResponseDetails: unknown = null;
         constructor(success: boolean, startTime: Date, endTime: Date) {
             this.success = success;
@@ -133,6 +199,8 @@ vi.mock('@memberjunction/ai', () => {
         buildOpenAICompatibleToolCalls: actualToolMapping.buildOpenAICompatibleToolCalls,
         buildOpenAICompatibleToolResults: actualToolMapping.buildOpenAICompatibleToolResults,
         extractOpenAICompatibleToolCalls: actualToolMapping.extractOpenAICompatibleToolCalls,
+        ReadOpenAICompatibleToolCalls: actualToolMapping.ReadOpenAICompatibleToolCalls,
+        CHAT_FINISH_REASON_MALFORMED_TOOL_CALL: 'malformed_tool_call',
         BaseLLM,
         ModelUsage,
         ChatResult,
@@ -167,6 +235,15 @@ describe('CerebrasLLM', () => {
             expect(instance.CerebrasClient).toBeDefined();
             expect(instance.client).toBeDefined();
             expect(instance.client).toBe(instance.CerebrasClient);
+        });
+
+        it('should forward BaseModel.CustomFetch to the Cerebras SDK constructor when configured (R2-9)', () => {
+            const scopedFetch = vi.fn<() => Promise<Response>>();
+            mockCustomFetch.mockReturnValueOnce(scopedFetch);
+            MockCerebras.mockClear();
+
+            new CerebrasLLM('scoped-key');
+            expect(MockCerebras).toHaveBeenCalledWith({ apiKey: 'scoped-key', fetch: scopedFetch });
         });
     });
 
@@ -475,7 +552,13 @@ describe('CerebrasLLM', () => {
     });
 
     describe('cancellationToken', () => {
-        type CancellableResult = { success: boolean; statusText: string | null };
+        type CancellableResult = {
+            success: boolean;
+            statusText: string | null;
+            errorMessage: string | null;
+            exception: unknown;
+            errorInfo: { errorType: string; severity: string; canFailover: boolean; providerErrorCode?: string } | null;
+        };
 
         const callNonStreaming = (params: Record<string, unknown>): Promise<CancellableResult> => {
             return (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion']
@@ -484,10 +567,6 @@ describe('CerebrasLLM', () => {
         const callCreateStream = (params: Record<string, unknown>): Promise<AsyncIterable<unknown>> => {
             return (instance as ReturnType<typeof Object.create>)['createStreamingRequest']
                 .bind(instance)(params) as Promise<AsyncIterable<unknown>>;
-        };
-        const callFinalize = (content: string): CancellableResult => {
-            return (instance as ReturnType<typeof Object.create>)['finalizeStreamingResponse']
-                .bind(instance)(content, null, null) as CancellableResult;
         };
 
         const baseParams = (signal: AbortSignal) => ({
@@ -508,48 +587,139 @@ describe('CerebrasLLM', () => {
             expect(mockCreate.mock.calls[0][1]).toEqual({ signal: controller.signal });
         });
 
-        it('should return a cancelled result without calling the SDK when already aborted', async () => {
-            const controller = new AbortController();
-            controller.abort();
-
-            const result = await callNonStreaming(baseParams(controller.signal));
-
-            expect(mockCreate).not.toHaveBeenCalled();
-            expect(result.success).toBe(false);
-            expect(result.statusText).toBe('cancelled');
-        });
-
-        it('should return a cancelled result when the SDK raises an abort error', async () => {
-            mockCreate.mockRejectedValue(new MockAPIUserAbortError());
+        it('should return a Cancelled, non-failover-able result when the SDK raises an abort error', async () => {
+            const abortError = new MockAPIUserAbortError();
+            mockCreate.mockRejectedValue(abortError);
 
             const result = await callNonStreaming(baseParams(new AbortController().signal));
 
             expect(result.success).toBe(false);
             expect(result.statusText).toBe('cancelled');
+            expect(result.errorMessage).toBe('Request was cancelled');
+            expect(result.exception).toBe(abortError);
+            expect(result.errorInfo?.errorType).toBe('Cancelled');
+            expect(result.errorInfo?.severity).toBe('Fatal');
+            expect(result.errorInfo?.canFailover).toBe(false);
+            expect(result.errorInfo?.providerErrorCode).toBe('request_cancelled');
         });
 
-        it('should report a mid-stream abort as a cancellation', async () => {
+        it('should rethrow a non-cancellation error from the non-streaming path', async () => {
+            mockCreate.mockRejectedValue(new Error('boom'));
+
+            await expect(callNonStreaming(baseParams(new AbortController().signal))).rejects.toThrow('boom');
+        });
+
+        it('should forward the token on the streaming path and hand the SDK stream back unwrapped', async () => {
             const controller = new AbortController();
-            mockCreate.mockResolvedValue({
+            const sdkStream = {
                 async *[Symbol.asyncIterator]() {
                     yield { choices: [{ delta: { content: 'partial' } }] };
                     controller.abort();
                     throw new MockAPIUserAbortError();
                 }
-            });
+            };
+            mockCreate.mockResolvedValue(sdkStream);
 
             const stream = await callCreateStream(baseParams(controller.signal));
+
             expect(mockCreate.mock.calls[0][1]).toEqual({ signal: controller.signal });
+            // The abort reaches BaseLLM's stream loop, which reports the request as cancelled.
+            expect(stream).toBe(sdkStream);
+        });
+    });
 
-            const chunks: unknown[] = [];
-            for await (const chunk of stream) {
-                chunks.push(chunk);
-            }
+    describe('thinkingTokens extraction', () => {
+        interface ThinkingUsageView {
+            promptTokens: number;
+            completionTokens: number;
+            thinkingTokens?: number;
+        }
+        interface ThinkingChatResult {
+            data: { usage: ThinkingUsageView };
+        }
+        const callNonStreaming = (params: Record<string, unknown>): Promise<ThinkingChatResult> => {
+            return (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion']
+                .bind(instance)(params) as Promise<ThinkingChatResult>;
+        };
+        const callProcessChunk = (chunk: unknown): { usage?: ThinkingUsageView } => {
+            return (instance as ReturnType<typeof Object.create>)['processStreamingChunk']
+                .bind(instance)(chunk) as { usage?: ThinkingUsageView };
+        };
+        const callFinalize = (content: string, lastChunk: unknown, usage: unknown): ThinkingChatResult => {
+            return (instance as ReturnType<typeof Object.create>)['finalizeStreamingResponse']
+                .bind(instance)(content, lastChunk, usage) as ThinkingChatResult;
+        };
 
-            expect(chunks).toHaveLength(1);
-            const result = callFinalize('partial');
-            expect(result.success).toBe(false);
-            expect(result.statusText).toBe('cancelled');
+        it('extracts completion_tokens_details.reasoning_tokens on non-streaming and leaves undefined when absent', async () => {
+            mockCreate.mockResolvedValueOnce({
+                model: 'gpt-oss-120b',
+                choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop', index: 0 }],
+                usage: {
+                    prompt_tokens: 100,
+                    completion_tokens: 200,
+                    completion_tokens_details: { reasoning_tokens: 120 },
+                },
+            });
+            const withReasoning = await callNonStreaming({
+                model: 'gpt-oss-120b',
+                messages: [{ role: 'user', content: 'think' }],
+            });
+            expect(withReasoning.data.usage.promptTokens).toBe(100);
+            expect(withReasoning.data.usage.completionTokens).toBe(200);
+            expect(withReasoning.data.usage.thinkingTokens).toBe(120);
+
+            mockCreate.mockResolvedValueOnce({
+                model: 'gpt-oss-120b',
+                choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop', index: 0 }],
+                usage: {
+                    prompt_tokens: 100,
+                    completion_tokens: 40,
+                    completion_tokens_details: { reasoning_tokens: 0 },
+                },
+            });
+            const withZero = await callNonStreaming({
+                model: 'gpt-oss-120b',
+                messages: [{ role: 'user', content: 'no think' }],
+            });
+            expect(withZero.data.usage.thinkingTokens).toBe(0);
+
+            mockCreate.mockResolvedValueOnce({
+                model: 'llama3.1-8b',
+                choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop', index: 0 }],
+                usage: { prompt_tokens: 50, completion_tokens: 20 },
+            });
+            const absent = await callNonStreaming({
+                model: 'llama3.1-8b',
+                messages: [{ role: 'user', content: 'plain' }],
+            });
+            expect(absent.data.usage.thinkingTokens).toBeUndefined();
+        });
+
+        it('extracts completion_tokens_details.reasoning_tokens on streaming final chunk and leaves undefined when absent', () => {
+            const finalChunk = {
+                choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+                usage: {
+                    prompt_tokens: 80,
+                    completion_tokens: 150,
+                    completion_tokens_details: { reasoning_tokens: 90 },
+                },
+            };
+            const processed = callProcessChunk(finalChunk);
+            expect(processed.usage).toMatchObject({ promptTokens: 80, completionTokens: 150, thinkingTokens: 90 });
+
+            const finalized = callFinalize('answer', finalChunk, processed.usage);
+            expect(finalized.data.usage.promptTokens).toBe(80);
+            expect(finalized.data.usage.completionTokens).toBe(150);
+            expect(finalized.data.usage.thinkingTokens).toBe(90);
+
+            const noReasoningChunk = {
+                choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+                usage: { prompt_tokens: 20, completion_tokens: 10 },
+            };
+            const noReasoningProcessed = callProcessChunk(noReasoningChunk);
+            expect(noReasoningProcessed.usage?.thinkingTokens).toBeUndefined();
+            const noReasoningFinal = callFinalize('plain', noReasoningChunk, noReasoningProcessed.usage);
+            expect(noReasoningFinal.data.usage.thinkingTokens).toBeUndefined();
         });
     });
 });

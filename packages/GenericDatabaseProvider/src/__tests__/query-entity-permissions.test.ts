@@ -14,6 +14,7 @@ import {
     EntityUserPermissionInfo,
     RunQueryParams,
     RunQueryResult,
+    RLSSessionContext,
 } from '@memberjunction/core';
 import { MJQueryEntityExtended, MJQueryEntityEntity, MJQueryPermissionEntity, QueryEngine } from '@memberjunction/core-entities';
 
@@ -94,6 +95,10 @@ class TestPermissionProvider extends GenericDatabaseProviderTestBase {
         this.ValidateQueryForExecution(query, contextUser);
     }
 
+    public testValidateRenderedQueryForExecution(query: MJQueryEntityExtended, renderedSQL: string, contextUser?: UserInfo): { NeedsColumnFiltering: boolean } {
+        return this.ValidateRenderedQueryForExecution(query, renderedSQL, contextUser);
+    }
+
     public testInternalRunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
         return this.InternalRunQuery(params, contextUser);
     }
@@ -128,6 +133,9 @@ function makeQueryInfo(overrides: Partial<{
         QueryEntities: queryEntities,
         QueryPermissions: queryPermissions,
     };
+
+    // The run-time checks on the rendered SQL are covered with real queries in queryRun.fieldSecurity.test.ts.
+    q.UserCanRunRenderedSQL = vi.fn().mockReturnValue({ canRun: true, deniedEntities: [] });
 
     // UserCanRun mirrors the real implementation logic
     q.UserCanRun = vi.fn().mockImplementation((user: UserInfo) => {
@@ -359,10 +367,13 @@ describe('Query Entity Permission Validation', () => {
             });
 
             expect(() => provider.testValidateQueryForExecution(query, mockUser))
-                .toThrow(/does not have permission to run query/);
+                .toThrow(/does not exist or you do not have permission to run it/);
         });
 
-        it('should include denied entities in error message', () => {
+        // The refusal does not list "Denied entities" (DISCUSSION §6, 2026-10-27; Topic 3e item 5). TEST-INVENTORY F2.
+        // Inverted from 'should include denied entities in error message' (`toThrow(/Restricted/)`). That a refusal happens is
+        // covered by 'should throw when user lacks entity read permission' above.
+        it('should not name the denied entities in the error message', () => {
             const entity = makeEntityInfo('e-1', 'Restricted', false);
             provider.setMockEntities([entity]);
 
@@ -370,11 +381,14 @@ describe('Query Entity Permission Validation', () => {
                 QueryEntities: [makeQueryEntityRecord('e-1')],
             });
 
+            // Without the caller's identifier the refusal echoes the query's ID, never its name.
             expect(() => provider.testValidateQueryForExecution(query, mockUser))
-                .toThrow(/Restricted/);
+                .toThrow(`Query '${query.ID}' does not exist or you do not have permission to run it.`);
+            expect(() => provider.testValidateQueryForExecution(query, mockUser))
+                .not.toThrow(/Denied entities|Restricted/);
         });
 
-        it('should skip permission checks when no contextUser is provided and no CurrentUser', () => {
+        it('should refuse when no contextUser is provided and no ambient session user exists', () => {
             const entity = makeEntityInfo('e-1', 'Restricted', false);
             provider.setMockEntities([entity]);
 
@@ -382,7 +396,25 @@ describe('Query Entity Permission Validation', () => {
                 QueryEntities: [makeQueryEntityRecord('e-1')],
             });
 
-            expect(() => provider.testValidateQueryForExecution(query)).not.toThrow();
+            expect(() => provider.testValidateQueryForExecution(query))
+                .toThrow('User not found in metadata and no contextUser provided to RunQuery()');
+        });
+
+        it('should refuse the rendered-SQL check when no user resolves', () => {
+            const query = makeQueryInfo({ SQL: 'SELECT 1' });
+
+            expect(() => provider.testValidateRenderedQueryForExecution(query, 'SELECT 1'))
+                .toThrow('User not found in metadata and no contextUser provided to RunQuery()');
+            expect(query.UserCanRunRenderedSQL).not.toHaveBeenCalled();
+        });
+
+        it('should check the ambient session user when no contextUser is provided', () => {
+            const entity = makeEntityInfo('e-1', 'Restricted', false);
+            provider.setMockEntities([entity]);
+            const query = makeQueryInfo({ QueryEntities: [makeQueryEntityRecord('e-1')] });
+
+            expect(() => RLSSessionContext.Instance.RunWithUser(mockUser, () => provider.testValidateQueryForExecution(query)))
+                .toThrow(/does not exist or you do not have permission to run it/);
         });
 
         it('should throw run permission error when user lacks run permissions', () => {
@@ -395,7 +427,7 @@ describe('Query Entity Permission Validation', () => {
             query.UserHasRunPermissions = vi.fn().mockReturnValue(false);
 
             expect(() => provider.testValidateQueryForExecution(query, mockUser))
-                .toThrow(/does not have permission to run query/);
+                .toThrow(/does not exist or you do not have permission to run it/);
         });
     });
 
@@ -418,7 +450,50 @@ describe('Query Entity Permission Validation', () => {
             const result = await provider.testInternalRunQuery({ QueryID: 'q-1' }, mockUser);
 
             expect(result.Success).toBe(false);
-            expect(result.ErrorMessage).toContain('Confidential');
+            // Asked for by ID, so the refusal echoes the ID and does not disclose the query's name.
+            expect(result.ErrorMessage).toBe("Query 'q-1' does not exist or you do not have permission to run it.");
+            expect(result.ErrorMessage).not.toContain('Confidential');
+        });
+
+        // The refusal does not list "Denied entities" (DISCUSSION §6, 2026-10-27; Topic 3e item 5). TEST-INVENTORY F2.
+        // Message-level counterpart of 'should list all denied entities' (which checks UserCanRun's return value).
+        it('should list none of the denied entities in the run refusal', async () => {
+            provider.setMockEntities([
+                makeEntityInfo('e-1', 'Secret Plans', false),
+                makeEntityInfo('e-2', 'Classified Data', false),
+                makeEntityInfo('e-3', 'Public Info', true),
+            ]);
+            const query = makeQueryInfo({
+                ID: 'q-1',
+                Name: 'Quarterly Report',
+                QueryEntities: [makeQueryEntityRecord('e-1'), makeQueryEntityRecord('e-2'), makeQueryEntityRecord('e-3')],
+            });
+            provider.setMockQueries([query]);
+
+            const result = await provider.testInternalRunQuery({ QueryID: 'q-1' }, mockUser);
+
+            expect(result.Success).toBe(false);
+            expect(result.ErrorMessage).not.toMatch(/Denied entities/);
+            expect(result.ErrorMessage).not.toMatch(/Secret Plans|Classified Data/);
+        });
+
+        it('should refuse a run with no user before executing any SQL', async () => {
+            provider.setMockEntities([makeEntityInfo('e-1', 'Users', true)]);
+            const query = makeQueryInfo({
+                ID: 'q-1',
+                Name: 'User Report',
+                SQL: 'SELECT * FROM Users',
+                QueryEntities: [makeQueryEntityRecord('e-1')],
+            });
+            provider.setMockQueries([query]);
+            provider.executeSQLResults = [[{ ID: '1', Name: 'Alice' }]];
+
+            const result = await provider.testInternalRunQuery({ QueryID: 'q-1' });
+
+            expect(result.Success).toBe(false);
+            expect(result.ErrorMessage).toContain('no contextUser provided to RunQuery()');
+            expect(result.Results).toHaveLength(0);
+            expect(provider.executeSQLCalls).toHaveLength(0);
         });
 
         it('should execute successfully when user has read permission on all entities', async () => {

@@ -1,13 +1,15 @@
 # MemberJunction Dashboard Development Best Practices
 
-> **Part of the UI guide set.** Dashboards are L3 Explorer surfaces; this guide covers how to build them well. For the big picture (the layers, choosing where UI lives, and why), start with [Building UI on MemberJunction](BUILDING_UI_ON_MJ.md) ([illustrated edition](https://docs.memberjunction.org/v6/building-ui/)).
+> **Part of the UI guide set.** Dashboards are L3 Explorer surfaces; this guide covers how to build code-authored dashboards and compiled parts well. For the big picture (the layers, choosing where UI lives, and why), start with [Building UI on MemberJunction](BUILDING_UI_ON_MJ.md) ([illustrated edition](https://docs.memberjunction.org/v6/building-ui/)). For configuring the **Home App**, **Card Grid & Golden Layout metadata dashboards**, all 5 built-in part types, `Properties` & event wires, 6 role blueprints, and MJ Academy labs, see the **[Home App & Metadata Dashboards Guide](HOME_APP_AND_DASHBOARDS_GUIDE.md)**.
 
 This guide covers patterns and best practices for building dashboards in MemberJunction Angular applications. These patterns have been refined through production use and are designed to work well with MJ's metadata-driven architecture.
 
 ## Table of Contents
 
 1. [Architecture Overview](#architecture-overview)
-2. [Naming Conventions](#naming-conventions)
+2. [Unified Dashboard Platform (1 Platform / 2 Canvas Renderers)](#unified-dashboard-platform-1-platform--2-canvas-renderers)
+3. [Entity-Bound Record Dashboards](#entity-bound-record-dashboards)
+4. [Naming Conventions](#naming-conventions)
 3. [Navigation Patterns](#navigation-patterns)
 4. [Component Structure](#component-structure)
 5. [State Management with Getter/Setters](#state-management-with-gettersetters)
@@ -39,10 +41,108 @@ MemberJunction dashboards follow a layered architecture:
 **Key Principles:**
 - **No shared Angular data services** - Use MJ Engine classes instead (UI-independent, reusable)
 - **Getter/setter pattern** for all component state (deterministic, debuggable)
-- **BaseResourceComponent** for dashboard tabs that integrate with the resource system
-- **Debounced user preferences** via UserInfoEngine with hierarchical keys
+- **BaseResourceComponent** for full-page app surfaces, and **BaseDashboardPart** for composable dashboard parts
+- **Debounced user preferences** via UserInfoEngine (and Card Grid layout/config overlays via `MJ: Dashboard User States`, never `localStorage`)
 - **CSS-based layouts** using Flexbox and Grid (no external layout libraries)
 - **Left panel navigation** within dashboards (top nav is reserved for shell)
+
+---
+
+## Unified Dashboard Platform (1 Platform / 2 Canvas Renderers)
+
+Configurable dashboards in MemberJunction run on **one unified platform** inside `<mj-dashboard-viewer>` (`@memberjunction/ng-dashboard-viewer`) with **two canvas renderers**:
+
+| Canvas Renderer | `layoutMode` | Best For | Key Capabilities |
+|---|---|---|---|
+| **Card Grid** | `'card-grid'` | Home, executive, Bento-style overview dashboards | Fluid 12-column responsive micro-grid (`3..12` cols, `48px` vertical row steps, Auto or explicit `heightPx`, 2D drag-reorder & resize, adaptive row rebalancing), 3-tier layering (**Org Default → Highest-Priority Role → Personal Overlay** in `MJ: Dashboard User States`), named versions & automatic pre-reset snapshots |
+| **Golden Layout** | `'golden-layout'` | Tabbed, split-pane power-user analytical workspaces | Dockable tab stacks, resizable splitters, multi-tab comparison |
+
+Both canvases share **zero duplicate silos**:
+
+1. **One Unified Part Gallery (`+ Add part`)**:
+   - Powered by `DiscoverPluggableWidgets` (reading the Central `MJ: Components` Part Registry) alongside built-in **`Data & Views`** parts (`Entity View`, `Saved Query`, `AI Artifact`, `Web Page`).
+   - Dynamic category pills display **`All` · `Data & Views` · App pills (`Home`, `Orders`, `Accounting`, ...) · `Custom`**, while keeping the `Compiled | Runtime` filter collapsed behind the `fa-sliders` Advanced toggle.
+   - Picking a **`Data & Views`** item opens `<mj-dashboard-part-dialog Mode="add" [InitialPartTypeName]>` pre-selected to that part type and adds it to whichever canvas is active. Picking an **App / Custom** part adds it directly to the active canvas (opening `<mj-dashboard-part-dialog>` automatically if required properties lack defaults).
+2. **All 5 Part Types Render on Both Canvases (`DriverClass` + `ClassFactory.GetRegistrationAsync`)**:
+   - Both Card Grid (`mountCardGridSlots`) and Golden Layout resolve each part's `MJ: Dashboard Part Types.DriverClass` via `ClassFactory.GetRegistrationAsync`, rendering `View`, `Query`, `Artifact`, `WebURL`, and `Component` (both Compiled Angular `BaseDashboardPart` subclasses and Runtime JSX/TSX `ComponentSpec` widgets).
+3. **One Unified Part Configuration (`<mj-dashboard-part-dialog>` + `PartInputsEditor`)**:
+   - Both canvases open `<mj-dashboard-part-dialog Mode="edit">` (via the Card Grid customize bar's `fa-sliders` button or Golden Layout's tab-stack Edit button).
+   - `ComponentConfigPanelComponent` supports both Compiled Angular parts (`compiledWidgetClassName` / `driverClass`, backed by `MJ: Components.Specification` properties) and Runtime ComponentSpec parts (`componentName` / `componentNamespace` / `componentVersion`).
+   - Personal config overrides on Card Grid persist to `MJ: Dashboard User States` (`overlay.placements[id].config` or `addedPlacements`) and Org/Role edits persist to `MJ: Dashboards.UIConfigDetails`, updating live without page reload.
+4. **One Unified Properties & Event Wires Engine (`<mj-dashboard-properties-dialog>` + `DashboardPropertyResolver`)**:
+   - Both canvases expose **Properties** in edit/customize mode, loading declared inputs & events via `LoadPartInterface` across all 5 part types and applying updates live through `viewer.SetPropertiesAndWires(...)`.
+
+### Publishing an App Dashboard Part via `metadata/applications/`
+
+To make a compiled Angular `BaseDashboardPart` (or runtime `ComponentSpec` part) discoverable in the Unified Part Gallery under your application's pill — and lazy-loadable on demand without importing its bundle at startup — register it in `MJ: Components` under your application's metadata file (`metadata/applications/.<app>-application.json`) using `relatedEntities["MJ: Components"]`:
+
+```json
+{
+  "fields": { "Name": "MyApp" },
+  "relatedEntities": {
+    "MJ: Components": [
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "MyAppSummaryWidget",
+          "Title": "MyApp Summary",
+          "Namespace": "MyApp",
+          "Version": "1.0.0",
+          "Type": "Widget",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "MyAppSummaryWidget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "Specification": "@file:../components/spec/myapp-summary-widget.spec.json"
+        }
+      }
+    ]
+  }
+}
+```
+
+Pair that metadata row with `@RegisterClass(BaseDashboardPart, 'MyAppSummaryWidget')` in a lazy-loadable Angular subpath module (see [Lazy Loading Guide](LAZY_LOADING_GUIDE.md)). When a user picks the part in the Unified Part Gallery on Home, an executive Card Grid dashboard, or a Golden Layout workspace, `ClassFactory.GetRegistrationAsync(BaseDashboardPart, 'MyAppSummaryWidget')` loads the chunk on demand and binds `Specification.properties` into `PartInputsEditor`.
+
+---
+
+## Entity-Bound Record Dashboards
+
+An **Entity-Bound Record Dashboard** binds a reusable multi-part dashboard layout (Card Grid or Golden Layout) to a single entity's primary key (`CompositeKey` — supporting both single-column and multi-column composite PKs), turning any record into an instant 360-degree analytical workspace.
+
+### Declaring `BoundEntityName` (`@memberjunction/dashboards-core`)
+
+Set `BoundEntityName` at the top level of `DashboardConfig` (`UIConfigDetails` JSON, also editable in `<mj-dashboard-properties-dialog>`):
+
+```json
+{
+  "layoutMode": "card-grid",
+  "BoundEntityName": "MJ_BizApps_Common: People",
+  "parts": [ ... ]
+}
+```
+
+- **Automatic Gallery Separation**: Entity-bound dashboards are automatically excluded from top-level **Home** and **`All dashboards`** galleries (`dashboard-library-filter.ts`) so top-level workspaces stay uncluttered, and appear instead under the dedicated **`Record dashboards`** tab in the Dashboards Library.
+- **Generic Entity Record Picker When Opened Unbound**: Opening a Record Dashboard directly without a record key automatically displays the **Generic Entity Record Picker**, allowing users to search and pick any record of `BoundEntityName` (for example, *Henri Dubois*) to hydrate every bound part immediately.
+- **Compact Embedded `ViewPart` Chrome**: Inside Record Dashboards (and embedded Grid Row Expansions), `ViewPartComponent` renders compact card headers without redundant toolbar chrome so Charts, Pivots, Grids, and Form Contributions sit cleanly side by side.
+- **`Scope = 'Global'` Read-Only Sharing**: In `DashboardEngine.GetUserPermissions`, dashboards with `Scope = 'Global'` automatically grant `CanRead: true` (`PermissionSource: 'global'`) to every authenticated user, while keeping `CanEdit`, `CanDelete`, and `CanShare` strictly restricted to the owner or explicit permission rows. (Individual parts still enforce each user's entity permissions, RLS, and FLS.)
+
+![Dashboards Library — Automatic separation between All dashboards (top-level only) and the dedicated Record dashboards tab](assets/viewing-and-queries/dashboards-library-record-tab.png)
+
+![Entity-Bound Record Dashboard Opened Directly — Generic Entity Record Picker hydrated for Henri Dubois](assets/viewing-and-queries/record-dashboard-entity-picker.png)
+
+### Dropping Any Record Dashboard Into Grid Row Expansion
+
+Any Record Dashboard can be attached directly inside a Grid's Master-Detail row expansion (`GridDetailDashboardPanelConfig`, `type: 'dashboard'` / `kind: 'dashboard'`) via `MatchDashboardsForEntity` (`@memberjunction/dashboards-core`, honoring FLS `DeniedFieldNames`):
+
+- **Direct PK Match**: Attach *Member 360* to `People` or *Organization 360* to `Organizations` — the expanded row's `CompositeKey` binds directly.
+- **Outbound FK Match (`sourceForeignKeyField`)**: Attach *Customer 360 Insights* to `Order Headers` via `sourceForeignKeyField: 'BillToPersonID'` — `ViewerQueryPlanner` automatically projects the hidden FK field so the bound dashboard resolves even when `BillToPersonID` is hidden from the grid columns.
+- **Cycle Protection & Resize Persistence**: `DashboardDetailHostComponent` threads `visitedDashboardIds` (`UUIDSet`) to prevent recursive loops, and users can drag the bottom splitter to resize expanded rows with heights persisted per entity in `UserInfoEngine.Instance`.
+
+![Member 360 Record Dashboard Inside Grid Row Expansion (Dark)](assets/viewing-and-queries/row-expansion-member360-dashboard-dark.png)
+
+![Organization 360 Insights Record Dashboard Inside Grid Row Expansion](assets/viewing-and-queries/row-expansion-org360-dashboard.png)
+
+![Order Headers FK-Bound Customer 360 Record Dashboard Inside Grid Row Expansion (BillToPersonID)](assets/viewing-and-queries/row-expansion-order-customer360-fk.png)
 
 ---
 
@@ -351,6 +451,29 @@ export class MyDashboardComponent extends BaseResourceComponent {
 // REQUIRED: Tree-shaking prevention function
 export function LoadMyDashboardResource() {}
 ```
+
+### Re-rendering and Cache Reattach
+
+The Explorer shell mounts each tab's resource component with `createComponent()` + `ApplicationRef.attachView()`. A root view like that is re-rendered only when it is flagged dirty, so a field a component changes from async work (a `RunView` continuation, a timer, an RxJS subscription) does not reach the DOM on its own.
+
+- **`RefreshView()`** flags the view and schedules a render. The framework calls it from `NotifyLoadStarted()`, `NotifyLoadComplete()` and after every `OnQueryParamsChanged()` delivery. Call it yourself after any other async state change.
+- **`OnReattached()`** runs each time the component cache reattaches the component to a tab (the user came back to a cached tab or nav item). A cached component keeps its instance and runs no init on reattach, so data it loaded can be stale. Override it to reload on every return.
+- **`WatchEntities(...names)` + `OnStaleOnReattach()`**: call `WatchEntities` once from init with the entities the component reads. A save or delete of one of them in this browser marks the component stale, and the next reattach calls `OnStaleOnReattach()` once. Reload there, then call `RefreshView()`.
+
+```typescript
+ngAfterViewInit(): void {
+  this.WatchEntities('MJ: Credentials');
+  this.loadConfiguration();
+  this.NotifyLoadComplete();
+}
+
+protected override async OnStaleOnReattach(): Promise<void> {
+  this.AvailableCredentials = await this.loadCredentials();
+  this.RefreshView();
+}
+```
+
+The Knowledge Hub configuration resource is the reference adopter. `e2e/specs/attached-view-refresh.spec.ts` is the browser regression probe for the re-render rule.
 
 ### Presentational Components
 
@@ -1057,6 +1180,10 @@ Read it before doing any chrome work — especially before deciding to deviate f
 
 Use CSS Flexbox and Grid for layouts. No external layout libraries needed.
 
+### Mandatory Multi-Pane Splitters, Collapsible Sections & `UserInfoEngine` Persistence
+
+Every multi-pane dashboard or workspace (`L1`/`L2`/`L3`) **MUST** provide draggable resize splitters (with double-click reset to default width) and collapsible secondary panes (navigation rails, list columns, inspector sidebars) with a compact restore strip. Persist pane dimensions and collapsed states through **`UserInfoEngine`** (`SetSettingDebounced('<App>/LayoutState', ...)` in `MJ: User Settings`) via an `L0`/`L1` `LayoutPrefs` + `OnLayoutChange` callback — **never** `localStorage`. Full contract: [UI Layering Guide §13](UI_LAYERING_GUIDE.md#13-multi-pane-splitters-collapsible-sections--userinfoengine-persistence).
+
 ### Resizable Panel Layout
 
 ```scss
@@ -1408,3 +1535,18 @@ When building a new dashboard:
 - [ ] Use Angular 17+ control flow syntax (`@if`, `@for`, `@switch`)
 - [ ] Use `mj-loading` component for loading states
 - [ ] Cache permission checks for performance
+
+---
+
+## Related Guides & Package References
+
+- [Home App and Dashboards Guide](HOME_APP_AND_DASHBOARDS_GUIDE.md) — Home workspace, pinning, and multi-app dashboard hosting
+- [Building UI on MJ](BUILDING_UI_ON_MJ.md) — Choosing between reusing widgets, extending Explorer, and creating new dashboards
+- [UI Layering Guide](UI_LAYERING_GUIDE.md) — Separating L1/L2 reusable widgets from L3 Explorer dashboards
+- [Optimistic UI Save Pattern](OPTIMISTIC_UI_SAVE_PATTERN.md) — Responsive user preference and widget state saves
+- [Angular Testing Guide](ANGULAR_TESTING_GUIDE.md) — Writing DOM specs and meeting Explorer coverage gates
+- [App Color Architecture](APP_COLOR_ARCHITECTURE.md) — Semantic `--mj-*` tokens required across all dashboard stylesheets
+- [AI Usage and Cost Analytics Guide](AI_USAGE_AND_COST_ANALYTICS_GUIDE.md) — Cost-basis doctrine before building AI spend dashboards
+- [`packages/Angular/Explorer/dashboards/CLAUDE.md`](../packages/Angular/Explorer/dashboards/CLAUDE.md) — Required dashboard chrome and conventions
+- [`packages/Angular/Explorer/dashboards/README.md`](../packages/Angular/Explorer/dashboards/README.md) — Built-in dashboards reference
+- [`packages/Angular/Generic/ui-components/README.md`](../packages/Angular/Generic/ui-components/README.md) — `mj-loading`, `mjButton`, and shared UI primitives

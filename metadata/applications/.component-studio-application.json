@@ -5,7 +5,7 @@
     "Icon": "fa-solid fa-puzzle-piece",
     "DefaultForNewUser": false,
     "Color": "#2196f3",
-    "DefaultSequence": 1002,
+    "DefaultSequence": 1030,
     "DefaultNavItems": [
       {
         "Label": "Components",
@@ -29,7 +29,7 @@
     "ID": "ADDAD2F1-BA9A-442C-A08A-6E461F60985B"
   },
   "sync": {
-    "lastModified": "2026-05-29T19:49:22.595Z",
-    "checksum": "d440beabb5d2a7d04e23f8b86e7220dc622cb2c6b54a83b0c1c04bf492b85d7d"
+    "lastModified": "2026-12-10T03:04:57.575Z",
+    "checksum": "d3c8d6f07e6a29eec2df0193064cc949d9bec83ed8f9fe8c57e8ce1af2581abc"
   }
 }

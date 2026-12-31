@@ -1,5 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import { BuildVariableValuesFromContext, SubstituteVariables, ComposeApplicationContext, FindUnresolvedPlaceholders, FindUnresolvedAuthPlaceholders } from '../utils/variable-substitution.js';
+import {
+    BuildVariableValuesFromContext,
+    SubstituteVariables,
+    ComposeApplicationContext,
+    FindUnresolvedPlaceholders,
+    FindUnresolvedAuthPlaceholders,
+    UnescapeLiteralBraces,
+    ApplyBaseUrlOverride,
+    ApplyBaseUrlOverrideToTrace,
+} from '../utils/variable-substitution.js';
 
 describe('buildVariableValuesFromContext', () => {
     it('returns empty when there is no context and no relevant env vars', () => {
@@ -316,5 +325,219 @@ describe('findUnresolvedAuthPlaceholders', () => {
 
     it('ignores non-string method fields', () => {
         expect(FindUnresolvedAuthPlaceholders(auth({ Timeout: 5000, Nested: { x: '{{y}}' } }))).toEqual([]);
+    });
+});
+
+describe('escaped \\{{…}} is literal text', () => {
+    const goal = 'Open the template; its Text may include \\{{ placeholder }} parameters';
+
+    it('is skipped by FindUnresolvedPlaceholders', () => {
+        expect(FindUnresolvedPlaceholders(goal)).toEqual([]);
+        expect(FindUnresolvedPlaceholders('\\{{baseUrl}}/x')).toEqual([]);
+    });
+
+    it('is skipped by FindUnresolvedAuthPlaceholders', () => {
+        const auth = { bindings: [{ method: { Username: '\\{{literal}}', Password: '{{authPassword}}' } }] };
+        expect(FindUnresolvedAuthPlaceholders(auth)).toEqual(['auth.bindings[0].Password:{{authPassword}}']);
+    });
+
+    it('is unescaped to {{…}} by SubstituteVariables, keeping inner whitespace', () => {
+        expect(SubstituteVariables({ goal }, { other: 'x' })).toEqual({
+            goal: 'Open the template; its Text may include {{ placeholder }} parameters',
+        });
+    });
+
+    it('is unescaped even when the values map is empty', () => {
+        expect(SubstituteVariables({ goal: '\\{{x}}' }, {})).toEqual({ goal: '{{x}}' });
+    });
+
+    it('is not substituted when the escaped key is a defined variable', () => {
+        expect(SubstituteVariables({ goal: 'write \\{{baseUrl}} literally' }, { baseUrl: 'http://h' })).toEqual({
+            goal: 'write {{baseUrl}} literally',
+        });
+        expect(SubstituteVariables({ startUrl: '\\{{baseUrl}}' }, { baseUrl: ['not', 'raw'] })).toEqual({
+            startUrl: '{{baseUrl}}',
+        });
+    });
+
+    it('stays escaped with KeepEscapes until UnescapeLiteralBraces runs', () => {
+        const kept = SubstituteVariables({ goal: 'go to {{baseUrl}}, type \\{{name}}' }, { baseUrl: 'http://h' }, { KeepEscapes: true });
+        expect(kept).toEqual({ goal: 'go to http://h, type \\{{name}}' });
+        expect(FindUnresolvedPlaceholders(kept.goal)).toEqual([]);
+        expect(UnescapeLiteralBraces(kept)).toEqual({ goal: 'go to http://h, type {{name}}' });
+    });
+
+    it('mixes escaped and real placeholders: real ones resolve, escaped ones stay literal', () => {
+        const input = { startUrl: '{{baseUrl}}/templates', goal: 'Edit \\{{ firstName }} for {{user}}' };
+        const out = SubstituteVariables(input, { baseUrl: 'http://h', user: 'alex' }, { KeepEscapes: true });
+        expect(FindUnresolvedPlaceholders(out.startUrl)).toEqual([]);
+        expect(FindUnresolvedPlaceholders(out.goal)).toEqual([]);
+        expect(UnescapeLiteralBraces(out)).toEqual({ startUrl: 'http://h/templates', goal: 'Edit {{ firstName }} for alex' });
+    });
+
+    it('still reports a real unresolved {{baseUrl}} next to an escaped one', () => {
+        const out = SubstituteVariables({ startUrl: '{{baseUrl}}/x', goal: 'type \\{{baseUrl}} and {{missing}}' }, { other: 'y' }, { KeepEscapes: true });
+        expect(FindUnresolvedPlaceholders(out.startUrl)).toEqual(['baseUrl']);
+        expect(FindUnresolvedPlaceholders(out.goal)).toEqual(['missing']);
+    });
+
+    it('UnescapeLiteralBraces returns the input itself when it holds no escapes', () => {
+        const input = { goal: 'plain', nested: [{ a: '{{x}}' }] };
+        expect(UnescapeLiteralBraces(input)).toBe(input);
+    });
+
+    it('ComposeApplicationContext unescapes both layers, and leaves an already-resolved per-test layer alone', () => {
+        expect(ComposeApplicationContext('suite \\{{a}}', 'test \\{{b}}', { a: 'no' })).toBe(
+            'suite {{a}}\n\n## Test-specific Notes\n\ntest {{b}}'
+        );
+        expect(ComposeApplicationContext(undefined, 'literal {{baseUrl}}', { baseUrl: 'http://h' }, { PerTestResolved: true })).toBe(
+            '## Test-specific Notes\n\nliteral {{baseUrl}}'
+        );
+    });
+});
+
+describe('local credential env fallbacks in BuildVariableValuesFromContext', () => {
+    it('falls back to HEADLESS_AUTH0_TEST_UID / HEADLESS_AUTH0_TEST_PWD when MJ_TEST_VAR_* is unset', () => {
+        const values = BuildVariableValuesFromContext(null, {
+            HEADLESS_AUTH0_TEST_UID: 'local@example.com',
+            HEADLESS_AUTH0_TEST_PWD: 's3cr3t',
+        } as NodeJS.ProcessEnv);
+        expect(values).toEqual({
+            authUsername: 'local@example.com',
+            authPassword: 's3cr3t',
+        });
+    });
+
+    it('falls back to TEST_UID / TEST_PWD when HEADLESS_AUTH0_TEST_* is unset or blank', () => {
+        const values = BuildVariableValuesFromContext(null, {
+            HEADLESS_AUTH0_TEST_UID: '   ',
+            TEST_UID: 'docker@example.com',
+            TEST_PWD: 'dockerpass',
+        } as NodeJS.ProcessEnv);
+        expect(values).toEqual({
+            authUsername: 'docker@example.com',
+            authPassword: 'dockerpass',
+        });
+    });
+
+    it('prefers MJ_TEST_VAR_auth* over local fallbacks, and resolver/options values over MJ_TEST_VAR_*', () => {
+        const env = {
+            TEST_UID: 'from-test-uid',
+            HEADLESS_AUTH0_TEST_UID: 'from-headless',
+            MJ_TEST_VAR_authUsername: 'from-mj-test-var',
+            HEADLESS_AUTH0_TEST_PWD: 'from-headless-pwd',
+        } as NodeJS.ProcessEnv;
+
+        expect(BuildVariableValuesFromContext(null, env)).toEqual({
+            authUsername: 'from-mj-test-var',
+            authPassword: 'from-headless-pwd',
+        });
+
+        expect(BuildVariableValuesFromContext(
+            { options: { variables: { baseUrl: 'http://localhost:4201' } }, resolvedVariables: { values: { authUsername: 'from-cli' } } },
+            env
+        )).toEqual({
+            authUsername: 'from-cli',
+            authPassword: 'from-headless-pwd',
+            baseUrl: 'http://localhost:4201',
+        });
+    });
+});
+
+describe('ApplyBaseUrlOverride and ApplyBaseUrlOverrideToTrace', () => {
+    it('rewrites hardcoded http://localhost:4200 in startUrl, finalUrlPattern, and url-match oracle', () => {
+        const input = {
+            startUrl: 'http://localhost:4200/app/data',
+            allowedDomains: ['localhost', '*.auth0.com'],
+            auth: { bindings: [{ domains: ['localhost', '*.auth0.com'], method: { Type: 'Basic' } }] },
+        };
+        const expected = { finalUrlPattern: '^http://localhost:4200/app/data/Members' };
+        const config = {
+            oracles: [{ type: 'url-match', config: { pattern: '^http:\\/\\/localhost:4200\\/app\\/data' } }],
+        };
+
+        const out = ApplyBaseUrlOverride(input, expected, config, 'http://localhost:4201/');
+
+        expect(out.input.startUrl).toBe('http://localhost:4201/app/data');
+        expect(out.input.allowedDomains).toEqual(['localhost', '*.auth0.com']);
+        expect(out.expected.finalUrlPattern).toBe('^http://localhost:4201/app/data/Members');
+        expect(new RegExp(out.expected.finalUrlPattern!).test('http://localhost:4201/app/data/Members')).toBe(true);
+        expect(out.config.oracles![0].config!.pattern).toBe('^http:\\/\\/localhost:4201\\/app\\/data');
+        expect(new RegExp(out.config.oracles![0].config!.pattern as string).test('http://localhost:4201/app/data')).toBe(true);
+    });
+
+    it('adds a non-localhost hostname to allowedDomains and auth bindings and escapes regex dots', () => {
+        const input = {
+            startUrl: 'http://localhost:4200',
+            allowedDomains: ['localhost', '*.auth0.com'],
+            auth: { bindings: [{ domains: ['localhost'], method: { Type: 'Basic' } }] },
+        };
+        const expected = { finalUrlPattern: '^http://localhost:4200/dashboard' };
+        const out = ApplyBaseUrlOverride(input, expected, {}, 'https://staging.example.com');
+
+        expect(out.input.startUrl).toBe('https://staging.example.com');
+        expect(out.input.allowedDomains).toEqual(['localhost', '*.auth0.com', 'staging.example.com']);
+        expect(out.input.auth!.bindings![0].domains).toEqual(['localhost', 'staging.example.com']);
+        expect(out.expected.finalUrlPattern).toBe('^https://staging\\.example\\.com/dashboard');
+        expect(new RegExp(out.expected.finalUrlPattern!).test('https://staging.example.com/dashboard')).toBe(true);
+        expect(new RegExp(out.expected.finalUrlPattern!).test('https://stagingXexample.com/dashboard')).toBe(false);
+    });
+
+    it('leaves inputs unchanged when baseUrl is unset or already http://localhost:4200', () => {
+        const input = { startUrl: 'http://localhost:4200/app' };
+        const expected = { finalUrlPattern: '^http://localhost:4200/app' };
+        const config = {};
+        expect(ApplyBaseUrlOverride(input, expected, config, undefined)).toEqual({ input, expected, config });
+        expect(ApplyBaseUrlOverride(input, expected, config, 'http://localhost:4200')).toEqual({ input, expected, config });
+    });
+
+    it('rewrites bare localhost:4200 host patterns and literal http://localhost:4200 URLs inside goal prose', () => {
+        const input = {
+            goal: 'Navigate to http://localhost:4200/app/Admin or fallback http://localhost:4200/app/data-explorer/Data?entity=MJ:%20AI%20Prompts (not http://localhost:42000).',
+            startUrl: 'http://localhost:4200',
+        };
+        const expected = { finalUrlPattern: 'localhost:4200' };
+        const config = {
+            oracles: [{ type: 'url-match', config: { pattern: 'localhost:4200' } }],
+        };
+
+        const out = ApplyBaseUrlOverride(input, expected, config, 'http://localhost:4201');
+
+        expect(out.input.goal).toBe(
+            'Navigate to http://localhost:4201/app/Admin or fallback http://localhost:4201/app/data-explorer/Data?entity=MJ:%20AI%20Prompts (not http://localhost:42000).'
+        );
+        expect(out.expected.finalUrlPattern).toBe('localhost:4201');
+        expect(out.config.oracles![0].config!.pattern).toBe('localhost:4201');
+        expect(new RegExp(out.config.oracles![0].config!.pattern as string).test('http://localhost:4201/app/Admin')).toBe(true);
+
+        // Single-pass rewrite must not double-rewrite ports prefixed by 4200 (e.g. :42001) or corrupt :42000
+        const edgeOut = ApplyBaseUrlOverride(
+            { startUrl: 'http://localhost:4200' },
+            { finalUrlPattern: '^http://localhost:4200/app' },
+            { oracles: [{ type: 'url-match', config: { pattern: 'localhost:42000' } }] },
+            'http://localhost:42001'
+        );
+        expect(edgeOut.expected.finalUrlPattern).toBe('^http://localhost:42001/app');
+        expect(edgeOut.config.oracles![0].config!.pattern).toBe('localhost:42000');
+    });
+
+    it('rewrites hardcoded http://localhost:4200 origins inside a loaded replay trace', () => {
+        const trace = {
+            Steps: [{
+                UrlBefore: 'http://localhost:4200/',
+                Action: { Url: 'http://localhost:4200/app/data' },
+                Precondition: { UrlPattern: 'http://localhost:4200/' },
+                Postcondition: { UrlPattern: 'http://localhost:4200/app/data' },
+            }],
+            GoalPostconditions: [{ UrlPattern: 'http://localhost:4200/app/data' }],
+        };
+        const rewritten = ApplyBaseUrlOverrideToTrace(trace, 'http://localhost:4201');
+        expect(rewritten.Steps[0].UrlBefore).toBe('http://localhost:4201/');
+        expect(rewritten.Steps[0].Action.Url).toBe('http://localhost:4201/app/data');
+        expect(rewritten.Steps[0].Precondition.UrlPattern).toBe('http://localhost:4201/');
+        expect(rewritten.Steps[0].Postcondition.UrlPattern).toBe('http://localhost:4201/app/data');
+        expect(rewritten.GoalPostconditions[0].UrlPattern).toBe('http://localhost:4201/app/data');
+        // Non-mutating
+        expect(trace.Steps[0].UrlBefore).toBe('http://localhost:4200/');
     });
 });

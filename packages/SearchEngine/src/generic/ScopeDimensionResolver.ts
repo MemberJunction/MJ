@@ -29,7 +29,8 @@
  * @module @memberjunction/search-engine
  */
 
-import { LogError, LogStatus, RunQuery, UserInfo } from '@memberjunction/core';
+import { LogStatus, RunQuery, UserInfo } from '@memberjunction/core';
+import { MJGlobal, RegisterClass, RequiresSubclass } from '@memberjunction/global';
 import { MJSearchScopeEntity } from '@memberjunction/core-entities';
 import {
     SearchContext,
@@ -85,7 +86,39 @@ export class ScopeDimensionError extends Error {
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
-export class ScopeDimensionResolver {
+/**
+ * Extension point for SearchScope dimension resolution.
+ *
+ * Holds the invariant-enforcing {@link Resolve} pipeline (`strictValidation`, declaration checks,
+ * anti-spoof caller discard for `ServerDerived`/`restricts` dimensions, grammar validation,
+ * `narrowingOf` lattice meet, and `required` enforcement) as a template method. Subclasses extend
+ * {@link ScopeDimensionResolver} (or this base) and override {@link deriveServerValue} to supply
+ * or narrow server-derived dimension values without weakening any security invariant:
+ *
+ * ```ts
+ * @RegisterClass(ScopeDimensionResolverBase, SCOPE_DIMENSION_RESOLVER_KEY)
+ * export class MyDimensionResolver extends ScopeDimensionResolver {
+ *     protected override async deriveServerValue(
+ *         dim: ScopeSecondaryDimension,
+ *         input: DimensionResolutionInput,
+ *     ): Promise<SecondaryScopeValue | undefined> {
+ *         const stock = await super.deriveServerValue(dim, input);
+ *         // Intersect / narrow within `stock` so an override never widens past the caller's bound.
+ *         return this.narrowForAudience(dim, input, stock);
+ *     }
+ * }
+ * ```
+ *
+ * **Statelessness:** {@link GetScopeDimensionResolver} instantiates a fresh resolver per call so
+ * late startup registrations are always picked up. Subclasses MUST be stateless — any per-instance
+ * cache or state stored on `this` is discarded after one resolution.
+ *
+ * Do NOT pass an explicit priority to `@RegisterClass`: `ClassFactory.Register` automatically
+ * assigns one higher than the highest already registered for this `(base, key)`, so a consumer
+ * subclassing {@link ScopeDimensionResolver} always outranks MJ's own registration.
+ */
+@RequiresSubclass()
+export abstract class ScopeDimensionResolverBase {
     /**
      * Resolve the effective Search Context for a scope.
      *
@@ -348,11 +381,7 @@ export class ScopeDimensionResolver {
         ({ Value: value, Provenance: provenance } =
             this.applyDefaultValue(dim, restricts, value, provenance, diagnostics));
 
-        if (value === undefined && dim.required) {
-            throw new ScopeDimensionError(
-                `Required dimension "${dim.name}" could not be resolved for scope "${input.Scope.Name}".`
-            );
-        }
+        this.assertRequiredResolved(dim, value, provenance, input.Scope.Name);
 
         if (value !== undefined && dim.narrowingOf) {
             const bound = alreadyResolved[dim.narrowingOf];
@@ -369,6 +398,65 @@ export class ScopeDimensionResolver {
         // one an attacker would most like erased.
         if (value === undefined && provenance !== 'DiscardedCaller') provenance = 'Absent';
         return { Value: value, Provenance: provenance, Note: note };
+    }
+
+    /**
+     * Refuses a required dimension that did not resolve, or resolved to nothing. A required dimension
+     * exists to be the bound, so "nothing reachable" is a refusal, never a search: it must not be left
+     * to the template, where the `{% if x | length %}` idiom removes an empty clause and, without an
+     * `{% else %}`, leaves the lane unbounded — the same inversion `meetAgainstSet` refuses when a
+     * narrowing meets to nothing. (A bare `{% if x %}` keeps the clause, since `[]` is truthy, and
+     * renders `IN ('')`.)
+     *
+     * The one exemption is an **explicitly declared** `inheritanceMode: 'cascading'` (the raw field, not
+     * the effective mode a non-restricting dimension defaults to): there, empty is a meaningful value —
+     * untagged content applies to everyone, so a reader who reaches no tagged value still has something
+     * to see. A cascading template must therefore carry an `{% else %}<column> IS NULL` branch, or an
+     * empty set widens the lane to every tagged row; the guide's "Inheritance modes" section says so.
+     */
+    private assertRequiredResolved(
+        dim: ScopeSecondaryDimension,
+        value: SecondaryScopeValue | undefined,
+        provenance: DimensionProvenance,
+        scopeName: string
+    ): void {
+        if (!dim.required) return;
+        if (value === undefined) {
+            throw new ScopeDimensionError(`Required dimension "${dim.name}" could not be resolved for scope "${scopeName}".`);
+        }
+        if (dim.inheritanceMode === 'cascading' || !this.isEmptyValue(value)) return;
+        throw new ScopeDimensionError(
+            `Required dimension "${dim.name}" resolved to no value for scope "${scopeName}": ${this.emptyReason(provenance)}`
+        );
+    }
+
+    /**
+     * Why an empty required value is refused, by where the value came from. The agent reads this text as
+     * the action's `SEARCH_FAILED` message, so a caller that sent an empty argument is told to fix its
+     * call, and only a value the server derived says the user has no reach.
+     */
+    private emptyReason(provenance: DimensionProvenance): string {
+        switch (provenance) {
+            case 'CallerSupplied':
+                return 'the caller supplied an empty value, and a required dimension must name something to search.';
+            case 'Default':
+                return 'its declared defaultValue is empty.';
+            default:
+                return 'nothing is reachable for this user, so there is nothing to search.';
+        }
+    }
+
+    /**
+     * A value that resolved to nothing: `null`, an empty set, or a blank string. `undefined` is "not
+     * resolved" and is reported separately, so it is not "empty" here. `null` counts because a
+     * CallerSupplied freetext dimension passes it through grammar validation, and `Resolve` then leaves
+     * the key out of the context, which drops the template clause exactly as an empty set would.
+     */
+    private isEmptyValue(value: SecondaryScopeValue | undefined): boolean {
+        if ((value as unknown) === null) return true;
+        if (Array.isArray(value)) return value.length === 0;
+        if (typeof value === 'string') return value.trim().length === 0;
+        return false;
     }
 
     /**
@@ -401,8 +489,12 @@ export class ScopeDimensionResolver {
             LogStatus(`ScopeDimensionResolver: ${msg}`);
             note = `a caller-supplied value was discarded (${JSON.stringify(callerScopes[dim.name]).substring(0, 80)})`;
         }
+        const rawServer = await this.deriveServerValue(dim, input);
+        const normalizedServer = rawServer === undefined || (rawServer as unknown) === null
+            ? undefined
+            : this.validateGrammar(dim, rawServer);
         return {
-            Value: await this.deriveServerValue(dim, input),
+            Value: normalizedServer,
             Provenance: note ? 'DiscardedCaller' : 'ServerDerived',
             Note: note,
         };
@@ -444,37 +536,18 @@ export class ScopeDimensionResolver {
         };
     }
 
-    /** Derive a ServerDerived value: an approved `MJ: Queries` row, else nothing. */
+    /**
+     * Extension hook for deriving a `ServerDerived` dimension's value.
+     *
+     * The base implementation returns `undefined`; {@link ScopeDimensionResolver} overrides it to
+     * execute the dimension's declared `expansionQueryID`. Returned values (other than `undefined`)
+     * are validated against the dimension's declared `valueType` by {@link resolveByTrust}.
+     */
     protected async deriveServerValue(
-        dim: ScopeSecondaryDimension,
-        input: DimensionResolutionInput
+        _dim: ScopeSecondaryDimension,
+        _input: DimensionResolutionInput
     ): Promise<SecondaryScopeValue | undefined> {
-        if (!dim.expansionQueryID) return undefined;
-        const result = await new RunQuery().RunQuery({
-            QueryID: dim.expansionQueryID,
-            Parameters: {
-                PrimaryScopeRecordID: input.CallerContext?.PrimaryScopeRecordID ?? null,
-                UserID: (input.ContextUser as unknown as { ID?: string })?.ID ?? null,
-                AgentID: input.Principals?.AgentID ?? null,
-                // A skill is a principal in the same sense an agent is (Phase D), so a scope can
-                // derive a different bound depending on which skill is active — the mechanism
-                // behind "invoking this skill changes the content".
-                SkillID: input.Principals?.SkillID ?? null,
-            },
-        }, input.ContextUser);
-
-        if (!result?.Success) {
-            throw new ScopeDimensionError(
-                `Expansion query for dimension "${dim.name}" failed: ${result?.ErrorMessage ?? 'unknown error'}. ` +
-                `Refusing to search rather than proceeding without the bound.`
-            );
-        }
-        const rows = (result.Results ?? []) as Array<Record<string, unknown>>;
-        // Single-column projection convention: first column of each row.
-        const values = rows
-            .map((r) => { const v = Object.values(r)[0]; return typeof v === 'string' ? v : String(v ?? ''); })
-            .filter((v) => v.length > 0);
-        return dim.valueType === 'uuid' ? values[0] : values;
+        return undefined;
     }
 
     /**
@@ -524,7 +597,11 @@ export class ScopeDimensionResolver {
                 return raw;
             case 'uuid[]': {
                 const arr = Array.isArray(raw) ? raw : fail('not an array');
-                for (const v of arr as string[]) if (!UUID_RE.test(v)) return fail(`array member is not a uuid (${String(v).substring(0, 40)})`);
+                for (const v of arr) {
+                    if (typeof v !== 'string' || !UUID_RE.test(v)) {
+                        return fail(`array member is not a uuid (${String(v).substring(0, 40)})`);
+                    }
+                }
                 return arr as string[];
             }
             case 'enum':
@@ -593,4 +670,73 @@ export class ScopeDimensionResolver {
         }
         return serverValue;
     }
+}
+
+/**
+ * `ClassFactory` key shared by MJ's stock dimension resolver and any consumer override registered
+ * against {@link ScopeDimensionResolverBase}.
+ *
+ * There is one active resolver per deployment, so a single shared key avoids the keyless
+ * registration warning while keeping subclass ordering deterministic.
+ */
+export const SCOPE_DIMENSION_RESOLVER_KEY = 'ScopeDimensionResolver';
+
+/**
+ * Stock {@link ScopeDimensionResolverBase} implementation: derives `ServerDerived` dimensions by
+ * executing the declared `expansionQueryID` with `(PrimaryScopeRecordID, UserID, AgentID, SkillID)`.
+ */
+@RegisterClass(ScopeDimensionResolverBase, SCOPE_DIMENSION_RESOLVER_KEY)
+export class ScopeDimensionResolver extends ScopeDimensionResolverBase {
+    /** Derive a ServerDerived value: an approved `MJ: Queries` row, else nothing. */
+    protected override async deriveServerValue(
+        dim: ScopeSecondaryDimension,
+        input: DimensionResolutionInput
+    ): Promise<SecondaryScopeValue | undefined> {
+        if (!dim.expansionQueryID) return undefined;
+        const result = await new RunQuery().RunQuery({
+            QueryID: dim.expansionQueryID,
+            Parameters: {
+                PrimaryScopeRecordID: input.CallerContext?.PrimaryScopeRecordID ?? null,
+                UserID: (input.ContextUser as unknown as { ID?: string })?.ID ?? null,
+                AgentID: input.Principals?.AgentID ?? null,
+                // A skill is a principal in the same sense an agent is (Phase D), so a scope can
+                // derive a different bound depending on which skill is active — the mechanism
+                // behind "invoking this skill changes the content".
+                SkillID: input.Principals?.SkillID ?? null,
+            },
+        }, input.ContextUser);
+
+        if (!result?.Success) {
+            throw new ScopeDimensionError(
+                `Expansion query for dimension "${dim.name}" failed: ${result?.ErrorMessage ?? 'unknown error'}. ` +
+                `Refusing to search rather than proceeding without the bound.`
+            );
+        }
+        const rows = (result.Results ?? []) as Array<Record<string, unknown>>;
+        // Single-column projection convention: first column of each row.
+        const values = rows
+            .map((r) => { const v = Object.values(r)[0]; return typeof v === 'string' ? v : String(v ?? ''); })
+            .filter((v) => v.length > 0);
+        return dim.valueType === 'uuid' ? values[0] : values;
+    }
+}
+
+/** Module-private fallback so callers cannot bypass registered overrides via an exported constant. */
+const defaultScopeDimensionResolver = new ScopeDimensionResolver();
+
+/**
+ * The resolver to use — a consumer's registered subclass if there is one, otherwise MJ's own.
+ *
+ * Resolved per call via `TryCreateInstance` rather than cached at module load, so a registration
+ * made during application startup is never missed due to import order and an unregistered base
+ * class never yields a hollow instance. Construction is trivial and the class is stateless.
+ */
+export function GetScopeDimensionResolver(): ScopeDimensionResolverBase {
+    const resolution = MJGlobal.Instance.ClassFactory.TryCreateInstance<ScopeDimensionResolverBase>(
+        ScopeDimensionResolverBase,
+        SCOPE_DIMENSION_RESOLVER_KEY,
+    );
+    return resolution.Resolved && resolution.Instance
+        ? resolution.Instance
+        : defaultScopeDimensionResolver;
 }

@@ -1,5 +1,201 @@
 # @memberjunction/ng-agent-client
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- 7d98275: Migrate all 102 legacy `mjUILayer` declarations (`runtime`, `widgets`, `surface`, `shell`) to the canonical `L0`–`L5` framework-suffix taxonomy (`L0`, `L1`, `L1A`, `L1R`, `L1RN`, `L2`, `L2A`, `L3`, `L3A`, `L4A`, `L5A`, `L5R`) based on an explicit dependency and source-import audit (`scripts/audit-ui-layers.mjs` + `plans/archive/UI_LAYER_MIGRATION_TABLE.md`). Adds per-subpath `mjUILayerExports` to `@memberjunction/ui-primitives-core` and updates `UI_LAYERING_GUIDE.md`, `CLAUDE.md`, `AGENTS.md`, and Angular nested guides.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [e778978]
+- Updated dependencies [077e75d]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [71607a5]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [a9aeb09]
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/ai-agent-client@6.3.0-edge.8
+
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- Updated dependencies [1e799b1]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [15b8d88]
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/ai-agent-client@6.3.0-edge.7
+
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- 77c7987: Share Explorer's client tool dispatcher across chat and realtime. Standard widgets expose scoped navigation and inspection through ComponentUI. Realtime screen and camera indicators follow frame delivery, and shared input requires a live, verified grant. Fix realtime test loading in the xAI and ElevenLabs packages.
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [77c7987]
+- Updated dependencies [83a7e6a]
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/ai-agent-client@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- Updated dependencies [0d6674c]
+- Updated dependencies [30e7f45]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [7ba0ca6]
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/ai-agent-client@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- @memberjunction/ai-agent-client@6.3.0-edge.4
+- @memberjunction/global@6.3.0-edge.4
+
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- Updated dependencies [00cb061]
+- Updated dependencies [09041a8]
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/ai-agent-client@6.3.0-edge.3
+
+## 6.3.0-edge.2
+
+### Patch Changes
+
+- Updated dependencies [d635ec5]
+- Updated dependencies [6cd3f38]
+- Updated dependencies [be7f58e]
+  - @memberjunction/global@6.3.0-edge.2
+  - @memberjunction/ai-agent-client@6.3.0-edge.2
+
+## 6.3.0-edge.1
+
+### Patch Changes
+
+- Updated dependencies [2d938cf]
+- Updated dependencies [2b4969f]
+- Updated dependencies [6ea73e6]
+- Updated dependencies [ce32cbf]
+  - @memberjunction/global@6.3.0-edge.1
+  - @memberjunction/ai-agent-client@6.3.0-edge.1
+
+## 6.3.0-edge.0
+
+### Patch Changes
+
+- Updated dependencies [03bb8b6]
+- Updated dependencies [31cc053]
+- Updated dependencies [6fd9fb7]
+- Updated dependencies [5c4fa7c]
+- Updated dependencies [7ace3ee]
+- Updated dependencies [c889b72]
+  - @memberjunction/global@6.3.0-edge.0
+  - @memberjunction/ai-agent-client@6.3.0-edge.0
+
+## 6.2.0
+
+### Patch Changes
+
+- Updated dependencies [1419ba7]
+- Updated dependencies [709de1a]
+- Updated dependencies [dfe40a4]
+- Updated dependencies [29b16ee]
+- Updated dependencies [81aea34]
+- Updated dependencies [eb3a8d3]
+- Updated dependencies [bb3028a]
+- Updated dependencies [59e32e0]
+- Updated dependencies [4283a82]
+- Updated dependencies [914e6ff]
+- Updated dependencies [2274f42]
+- Updated dependencies [80905a1]
+- Updated dependencies [4ef13d6]
+- Updated dependencies [25f7b82]
+- Updated dependencies [6a5fb64]
+- Updated dependencies [0e93e1f]
+- Updated dependencies [4d647e6]
+- Updated dependencies [17a4137]
+- Updated dependencies [36a3f9e]
+- Updated dependencies [5931f0d]
+- Updated dependencies [5b41d48]
+- Updated dependencies [4b9542c]
+- Updated dependencies [ba00ac7]
+- Updated dependencies [718b01c]
+- Updated dependencies [1ba9315]
+- Updated dependencies [b8a9e5e]
+- Updated dependencies [e8258a1]
+  - @memberjunction/global@6.2.0
+  - @memberjunction/ai-agent-client@6.2.0
+
+## 6.2.0-edge.8
+
+### Patch Changes
+
+- Updated dependencies [59e32e0]
+  - @memberjunction/global@6.2.0-edge.8
+  - @memberjunction/ai-agent-client@6.2.0-edge.8
+
+## 6.2.0-edge.7
+
+### Patch Changes
+
+- Updated dependencies [1419ba7]
+- Updated dependencies [29b16ee]
+- Updated dependencies [4283a82]
+- Updated dependencies [4ef13d6]
+- Updated dependencies [36a3f9e]
+- Updated dependencies [4b9542c]
+- Updated dependencies [ba00ac7]
+  - @memberjunction/global@6.2.0-edge.7
+  - @memberjunction/ai-agent-client@6.2.0-edge.7
+
+## 6.2.0-edge.6
+
+### Patch Changes
+
+- Updated dependencies [709de1a]
+- Updated dependencies [914e6ff]
+- Updated dependencies [6a5fb64]
+- Updated dependencies [0e93e1f]
+- Updated dependencies [5931f0d]
+- Updated dependencies [5b41d48]
+- Updated dependencies [718b01c]
+  - @memberjunction/global@6.2.0-edge.6
+  - @memberjunction/ai-agent-client@6.2.0-edge.6
+
+## 6.2.0-edge.5
+
+### Patch Changes
+
+- Updated dependencies [81aea34]
+- Updated dependencies [2274f42]
+- Updated dependencies [17a4137]
+  - @memberjunction/global@6.2.0-edge.5
+  - @memberjunction/ai-agent-client@6.2.0-edge.5
+
+## 6.2.0-edge.4
+
+### Patch Changes
+
+- Updated dependencies [bb3028a]
+- Updated dependencies [25f7b82]
+- Updated dependencies [1ba9315]
+- Updated dependencies [b8a9e5e]
+- Updated dependencies [e8258a1]
+  - @memberjunction/ai-agent-client@6.2.0-edge.4
+  - @memberjunction/global@6.2.0-edge.4
+
 ## 6.2.0-edge.3
 
 ### Patch Changes

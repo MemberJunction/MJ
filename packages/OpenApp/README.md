@@ -227,6 +227,7 @@ Rules:
 - Underscores in the description replace spaces
 - Files are applied in version order
 - Once applied, a migration is **never re-run** (tracked in `flyway_schema_history`)
+- Each SQL request may run for 30 minutes, as with `mj migrate`. Set `MJ_MIGRATION_REQUEST_TIMEOUT` (milliseconds) or `dbRequestTimeout` in `mj.config.cjs` for a longer data migration
 
 #### Migration Content
 
@@ -477,6 +478,10 @@ Your server package should:
 - Depend on `@memberjunction/global` (for `RegisterClass`) and any MJ packages it needs
 - Be published to npm (or a private registry specified in `packages.registry`)
 
+### HTTP Routes: the API Path Isn't Always at `/`
+
+MJAPI does not know where it is exposed, so an app never hard-codes its own paths. A server extension's `RootPath` is **relative to `MJAPI_BASE_PATH`**: core composes the real mount path and passes it back as `context.config.RootPath`, so mount on it as-is. `GRAPHQL_ROOT_PATH` is only Apollo's path, never a base for app routes. Build browser, email and webhook URLs from `context.publicUrl` (where the world reaches MJAPI, prefix included) plus a path relative to the base path. Give browser bundles the MJAPI URL explicitly; never let them work it out from `window.location` or by stripping `/graphql`. Never mount at a root-relative literal (`app.use('/forms', …)`); CI fails on it. The full rule is in the [Open App spec](../../plans/open-app-spec.md#http-routes-and-mjapis-base-path).
+
 ---
 
 ## Building Client-Side Packages
@@ -591,6 +596,18 @@ The `DriverClass` value must exactly match the second argument of `@RegisterClas
 | Dashboard | `"Dashboards"` | Not needed | Required | Load an MJ Dashboard record |
 | Route | N/A | N/A | N/A | Navigate to a URL route (use `Route` field) |
 
+### Desktop / Electron Compatibility (Zero-Rewrite)
+
+MemberJunction Desktop hosts the connected MJ Explorer SPA directly (Option C Hybrid Dual-Mode), so OpenApps work inside the desktop app with **zero per-app rewrites** as long as their client packages follow MJ's standard UI layering contract:
+
+- **Follow L0–L3 layering:** Navigate exclusively through `NavigationService` (never `@angular/router` below L3), call `NotifyLoadComplete()`, and round-trip restorable tab state via query parameters so `mj://` deep links, OS Back/Forward, Tab Tear-Off (`?mjWindowMode=tearoff`), and update-restart restore work automatically.
+- **Persist preferences with `UserInfoEngine`:** Store user settings in `UserInfoEngine.Instance` (`MJ: User Settings`), never `localStorage` or `sessionStorage`.
+- **Safe links and printing:** Use `window.open(url, '_blank', 'noopener,noreferrer')` for external links. Avoid `window.open('', '_blank')` blank popups (blocked by Electron); render printable reports into a hidden off-screen `0×0` `visibility: hidden` `<iframe srcdoc>` with a `script-src 'none'` CSP instead.
+- **Custom top bars:** Apps defining a custom top region via `BaseApplication.GetShellLayout()` (`TopRegionType`) inherit `--mj-desktop-titlebar-inset-left` (`84px` macOS), `--mj-desktop-titlebar-inset-right` (`140px` Windows/Linux), and `.mj-desktop-drag-region` automatically.
+- **No Electron imports:** Never import `electron` in an OpenApp. For optional desktop-only enhancements, feature-detect via `DesktopBridgeService` (`@memberjunction/ng-auth-services`) or `DesktopShellIntegrationService` (`IsDesktopHost`, `@memberjunction/ng-explorer-core`).
+
+See the full contract and security boundaries in the [UI Layering Guide — Desktop & Electron Unified Shell Compatibility](../../guides/UI_LAYERING_GUIDE.md#12-desktop--electron-unified-shell-compatibility).
+
 ---
 
 ## App Manifest Reference
@@ -690,6 +707,30 @@ When the dependency includes a `repository`, the CLI will automatically install 
 
 If any step fails, the orchestrator attempts compensating actions (e.g., dropping a newly created schema) and records the failure in the install history.
 
+### Two-Step Install (Docker)
+
+A Docker image is built where no database exists, and the database is only reachable when the container starts. Split the install into its two halves for that case:
+
+| Flag | Engine call | Steps | Changes |
+|------|-------------|-------|---------|
+| `--packages-only` | `InstallAppPackages(options, context)` (or `InstallApp` with `PackagesOnly: true`) | 1-5, 10-13 | `package.json` files, the lockfile, `mj.config.cjs`, `angular.json`. Opens **no** database connection. |
+| `--database-only` | `InstallApp` with `DatabaseOnly: true` | 1-9, 14-15 (incl. the template-user step) | The app schema, its migrations and the `MJ: Open Apps` records. Changes **no** file and runs no package install. |
+
+Both run for the app and every dependency app. The two flags cannot be used together; with neither, the install runs every step as before.
+
+- **`--packages-only`** — run in the Dockerfile. There is no "already installed" check (that needs the database), so every app is treated as a fresh install of its packages. A failed package install fails the command (the full install only warns and leaves the app `Disabled`). No hooks and no template-user step run. `InstallAppPackages` takes a `PackageStepContext`, which is `OrchestratorContext` without `ContextUser`, `DatabaseProvider` and `DatabaseConfig`.
+- **`--database-only`** — run at container start, with the same source and `--version`. It skips the npm registry check, because it installs no packages. It does the same "already installed" check as a full install, so it fails for an app that is already `Active` or `Disabled`.
+
+```dockerfile
+# Build time: no database
+RUN mj app install https://github.com/acme/mj-crm --version 1.2.0 --packages-only
+```
+
+```bash
+# Container start: database available
+mj app install https://github.com/acme/mj-crm --version 1.2.0 --database-only --non-interactive
+```
+
 ### Upgrade Flow (`mj app upgrade`)
 
 Similar to install, but:
@@ -697,6 +738,15 @@ Similar to install, but:
 - Reuses the existing schema (Skyway only applies new migrations)
 - Updates the existing `MJ: Open Apps` record
 - Runs `postUpgrade` hook instead of `postInstall`
+
+Like `mj app install`, `mj app upgrade` supports `--packages-only` and `--database-only` for Docker workflows:
+
+| Flag | Engine call | Changes |
+|------|-------------|---------|
+| `--packages-only` | `UpgradeAppPackages(options, context)` (or `UpgradeApp` with `PackagesOnly: true`) | `package.json` files, the lockfile, `mj.config.cjs`, `angular.json` for the app and any new dependencies. Opens **no** database connection; pass the app's repository URL or local folder (or `--source <url|folder>` alongside the app name). |
+| `--database-only` | `UpgradeApp` with `DatabaseOnly: true` | Migrations, `MJ: Open Apps` record and dependency records, post-upgrade hooks, and upgrade history for the app and any new dependencies. Changes **no** file and runs no package install. |
+
+The two flags cannot be used together; with neither, `mj app upgrade` runs every step.
 
 ### Remove Flow (`mj app remove`)
 
@@ -717,9 +767,21 @@ Similar to install, but:
 mj app install https://github.com/acme/mj-crm
 mj app install https://github.com/acme/mj-crm --version 1.2.0
 
+# Two-step install: packages in a Docker build, database at container start
+mj app install https://github.com/acme/mj-crm --version 1.2.0 --packages-only
+mj app install https://github.com/acme/mj-crm --version 1.2.0 --database-only
+
 # Upgrade an installed app
 mj app upgrade acme-crm
 mj app upgrade acme-crm --version 2.0.0
+
+# Two-step upgrade: packages in a Docker build, database at container start
+mj app upgrade https://github.com/acme/mj-crm --version 2.0.0 --packages-only
+mj app upgrade acme-crm --version 2.0.0 --database-only --non-interactive
+
+# Development only: check installed apps against their default branches
+mj app install https://github.com/acme/mj-crm --dependencies-from-head mj-common
+mj app upgrade acme-crm --dependencies-from-head all
 
 # Remove an installed app
 mj app remove acme-crm
@@ -947,6 +1009,21 @@ catalog:
 
 For yarn workspaces, the engine runs `yarn install` instead of `npm install`. No special configuration is needed beyond having a `yarn.lock` in your repo root.
 
+### Host MemberJunction Version Pinning (Overrides)
+
+When a host repository pins an exact MemberJunction version (for example, `6.3.0-edge.6` or `6.2.8` rather than `workspace:*`, `catalog:`, or a semver range), `mj app install` and `mj app upgrade` automatically write explicit `@memberjunction/<pkg>` pins into the host's package-manager override map so Open Apps with wider dependency ranges do not install a second copy of `@memberjunction/core`, `@memberjunction/global`, or other host MJ packages:
+
+- **pnpm 11+**: always written to `overrides:` in `pnpm-workspace.yaml`
+- **pnpm 10 and earlier**: written to `overrides:` in `pnpm-workspace.yaml` if that file already defines `overrides:` (and `package.json` does not), otherwise to `pnpm.overrides` in root `package.json`
+- **npm**: written to top-level `overrides` in root `package.json` (skipping any package that root `package.json` itself declares with a different spec, which would fail `npm install` with `EOVERRIDE`)
+- **yarn**: written to top-level `resolutions` in root `package.json`
+
+Whenever pins are written or updated, the CLI logs the target file and pinned version. Independently-versioned packages (such as `@memberjunction/skyway-*`) and host-authored non-exact overrides (`link:`, `npm:`, semver ranges) are left untouched (non-exact overrides emit a warning).
+
+> **Upgrading MemberJunction after installing an Open App:** Because override pins take precedence over workspace `package.json` versions, use **`mj bump -r`** when upgrading the host's MemberJunction version — `mj bump` updates both `package.json` files and `pnpm-workspace.yaml` overrides. If you edit MemberJunction versions in `package.json` by hand instead, you must also update the matching `@memberjunction/*` pins in `package.json` (`pnpm.overrides` / `overrides` / `resolutions`) or `pnpm-workspace.yaml` (`overrides:`), or your package manager will keep resolving the previous version (or fail with `EOVERRIDE` on npm).
+>
+> **On npm:** `npm install` does not re-resolve packages already in `package-lock.json` when only `overrides` change (leaving the old version or installing duplicate copies on npm 10.x and 11.x). After running `mj bump -r` (or editing versions and overrides by hand), run `npm update <pinned-packages>` with the pinned `@memberjunction/*` package names instead of `npm install` (`mj bump` prints the exact `npm update` command when it updates root `package.json` overrides).
+
 ### Azure SQL Auto-Detection
 
 When connecting to Azure SQL Database (host ending in `.database.windows.net`), the engine automatically enables `encrypt: true` on the database connection. No manual configuration is needed.
@@ -1085,7 +1162,7 @@ An app **that ships database objects** owns a dedicated SQL Server schema (e.g.,
 When app A depends on app B:
 1. The CLI performs a topological sort of the dependency graph
 2. Dependencies are installed depth-first before the dependent app
-3. Dependency versions are checked with semver satisfaction
+3. Dependency versions are checked with semver satisfaction. An installed app is held to the dependencies of the version that is installed (the manifest recorded for it), not to the `mj-app.json` on its default branch. When that record cannot be read, the manifest at the installed version is used; when neither can be read, the CLI warns that the app's dependencies are not checked. A developer whose apps follow their default branches can pass `--dependencies-from-head <app>` (repeatable, or `all`) to `mj app install` or `mj app upgrade`: for that run, the dependencies of those installed apps are read from their default branches, and the record is used (with a warning) when a branch cannot be read. The flag installs dependencies that are missing; it does not update the installed apps or their records
 4. Removal of a depended-upon app is blocked unless `--force` is used
 
 ### Version Compatibility

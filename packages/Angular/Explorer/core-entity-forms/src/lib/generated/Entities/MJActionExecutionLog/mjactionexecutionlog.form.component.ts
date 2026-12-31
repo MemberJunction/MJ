@@ -22,7 +22,8 @@ export class MJActionExecutionLogFormComponent extends BaseFormComponent {
             { sectionKey: 'targetRecord', sectionName: 'Target Record', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJProcessRunDetails', sectionName: 'Process Run Details', isExpanded: false },
-            { sectionKey: 'mJUserRoutineRuns', sectionName: 'User Routine Runs', isExpanded: false }
+            { sectionKey: 'mJUserRoutineRuns', sectionName: 'User Routine Runs', isExpanded: false },
+            { sectionKey: 'mJInboxMessages', sectionName: 'Inbox Messages', isExpanded: false }
         ]);
     }
 }

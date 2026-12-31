@@ -169,6 +169,7 @@ describe('PostRunView hooks run on cache-HIT paths', () => {
     });
 
     afterEach(() => {
+        ProviderBase.ConfigureColumnarNormalization();
         ClearAllDataHooks();
         ProviderBase.DedupLingerMs = originalLingerMs;
         vi.restoreAllMocks();
@@ -176,6 +177,33 @@ describe('PostRunView hooks run on cache-HIT paths', () => {
     });
 
     describe('singular server path', () => {
+        it('rechecks narrow fields and runs hooks after projecting a shared wire subset', async () => {
+            const reserve = vi.fn(() => true);
+            ProviderBase.ConfigureColumnarNormalization(() => true, {
+                HasEncodedView: () => false, TryReserveNativeShape: reserve
+            });
+            vi.spyOn(provider as never, 'InternalRunView')
+                .mockResolvedValue(makeRunViewResult(makeRows('hc')) as never);
+            const params = { EntityName: 'Hit Customers', ResultType: 'simple' as const };
+            await provider.RunView(params, user);
+            const wire = { ...params, ReadOnlyColumnarResult: true, Fields: ['Name'] };
+            await provider.RunView(wire, user);
+            const second = await provider.RunView(wire, user);
+            const third = await provider.RunView(wire, user);
+            expect(second.Results).toBe(third.Results);
+            expect(Object.isFrozen(second.Results)).toBe(true);
+            expect(third.Results[0]).toEqual({ ID: 'hc-1', Name: 'Alice' });
+            const editable = await provider.RunView({ ...params, Fields: ['Name'] }, user);
+            expect(Object.isFrozen(editable.Results[0])).toBe(false);
+            const different = await provider.RunView({ ...wire, Fields: ['__mj_UpdatedAt'] }, user);
+            expect(different.Results[0]).not.toHaveProperty('Name');
+            RegisterDataHook('PostRunView', copyMaskingHook);
+            const masked = await provider.RunView(wire, user);
+            expect(masked.Results[0]).toMatchObject({ Name: 'MASKED' });
+            expect(second.Results[0]).toEqual({ ID: 'hc-1', Name: 'Alice' });
+            expect(reserve).toHaveBeenCalledTimes(1);
+        });
+
         it('applies the hook chain to rows served from cache, not only from the database', async () => {
             const internalSpy = vi
                 .spyOn(provider as never, 'InternalRunView')
@@ -187,9 +215,27 @@ describe('PostRunView hooks run on cache-HIT paths', () => {
             expect((warm.Results[0] as Record<string, unknown>)['Name']).toBe('Alice');
             expect(internalSpy).toHaveBeenCalledTimes(1);
 
-            // Now register the hook — it can only affect the SECOND read, which is a cache hit.
+            // An exhaustive field list may reuse a frozen result only for the read-only wire path.
+            const wire = {
+                EntityName: 'Hit Customers', ResultType: 'simple' as const, ReadOnlyColumnarResult: true,
+                Fields: ['name', '__mj_UpdatedAt'],
+            };
+            const first = await provider.RunView(wire, user);
+            const second = await provider.RunView({ ...wire, Fields: ['ID', '__mj_UpdatedAt', 'Name'] }, user);
+            expect(first.Results).toBe(second.Results);
+            expect(Object.isFrozen(first.Results)).toBe(true);
+            const editable = await provider.RunView({ ...wire, ReadOnlyColumnarResult: false }, user);
+            expect(editable.Results).not.toBe(first.Results);
+            expect(Object.isFrozen(editable.Results[0])).toBe(false);
+            const narrow = await provider.RunView({ ...wire, Fields: ['Name'] }, user);
+            expect(narrow.Results[0]).toEqual({ ID: 'hc-1', Name: 'Alice' });
+
+            // Hooks still run on every hit, even after the shape check has been cached.
             RegisterDataHook('PostRunView', copyMaskingHook);
 
+            const projected = await provider.RunView(wire, user);
+            expect(projected.Results[0]).toMatchObject({ Name: 'MASKED' });
+            expect(first.Results[0]).toMatchObject({ Name: 'Alice' });
             const hit = await provider.RunView({ EntityName: 'Hit Customers', ResultType: 'simple' }, user);
             expect(hit.Success).toBe(true);
             // No further DB round trip — this really was served from cache.
@@ -267,7 +313,18 @@ describe('PostRunView hooks run on cache-HIT paths', () => {
             expect((warm[0].Results[0] as Record<string, unknown>)['Name']).toBe('Alice');
             expect(internalSpy).toHaveBeenCalledTimes(1);
 
+            const views = batchParams.map(params => ({
+                ...params, Fields: ['ID', 'Name', '__mj_UpdatedAt'], ReadOnlyColumnarResult: true,
+            }));
+            const first = await provider.RunViews(views, user);
+            const second = await provider.RunViews(views, user);
+            expect(second[0].Results).toBe(first[0].Results);
+            expect(second[1].Results).toBe(first[1].Results);
+            expect(second[0].Results).not.toBe(second[1].Results);
             RegisterDataHook('PostRunView', copyMaskingHook);
+            const projected = await provider.RunViews(views, user);
+            expect(projected[0].Results[0]).toMatchObject({ Name: 'MASKED' });
+            expect(first[0].Results[0]).toMatchObject({ Name: 'Alice' });
 
             const hits = await provider.RunViews(batchParams, user);
             // All cached — no second DB round trip.

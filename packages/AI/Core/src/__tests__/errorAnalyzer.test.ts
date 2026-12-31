@@ -175,8 +175,10 @@ describe('ErrorAnalyzer', () => {
         });
 
         it('should detect error type from constructor name', () => {
-            const error = new Error('some error');
-            Object.defineProperty(error.constructor, 'name', { value: 'RateLimitError' });
+            // A subclass rather than renaming error.constructor, which is the global Error and would
+            // turn every later plain Error in this file into a rate limit.
+            class RateLimitError extends Error {}
+            const error = new RateLimitError('some error');
             const info = ErrorAnalyzer.analyzeError(error);
 
             expect(info.errorType).toBe('RateLimit');
@@ -230,6 +232,24 @@ describe('ErrorAnalyzer', () => {
             expect(info.providerErrorCode).toBe('rate_limit_exceeded');
         });
 
+        it.each([
+            { message: 'Bad Request', code: 400 },
+            { message: '{"error":{"code":400,"message":"Bad Request"}}' },
+            { message: 'SDK error: {"code":400}' },
+        ])('returns a string code for a numeric provider error in %j', error => {
+            expect(ErrorAnalyzer.AnalyzeError(error).providerErrorCode).toBe('400');
+        });
+
+        it('preserves zero codes and the original casing of named codes', () => {
+            expect(ErrorAnalyzer.AnalyzeError({ code: 0 }).providerErrorCode).toBe('0');
+            expect(ErrorAnalyzer.AnalyzeError({ errorCode: 'Invalid_Model' }).providerErrorCode).toBe('Invalid_Model');
+        });
+
+        it.each(['', NaN, Infinity, true, { value: 400 }])('ignores an invalid provider code %j', code => {
+            expect(ErrorAnalyzer.AnalyzeError({ code }).providerErrorCode).toBeUndefined();
+            expect(ErrorAnalyzer.AnalyzeError({ message: JSON.stringify({ error: { code } }) }).providerErrorCode).toBeUndefined();
+        });
+
         it('should handle context_length_exceeded provider error code', () => {
             const error = {
                 message: 'Some error',
@@ -255,6 +275,80 @@ describe('ErrorAnalyzer', () => {
             const info = ErrorAnalyzer.analyzeError(error);
 
             expect(info.providerErrorCode).toBe('invalid_model');
+        });
+    });
+
+    describe('connection failures from Node fetch', () => {
+        /** Builds the error Node's fetch throws: a TypeError whose real reason sits on `cause`. */
+        function fetchFailure(message: string, causeCode: string, causeName = 'Error'): TypeError {
+            const cause = Object.assign(new Error(`${causeCode} reason`), { code: causeCode, name: causeName });
+            return new TypeError(message, { cause });
+        }
+
+        it.each([
+            ['connection refused', fetchFailure('fetch failed', 'ECONNREFUSED')],
+            ['connection reset', fetchFailure('fetch failed', 'ECONNRESET')],
+            ['DNS lookup failed', fetchFailure('fetch failed', 'ENOTFOUND')],
+            ['DNS temporarily unavailable', fetchFailure('fetch failed', 'EAI_AGAIN')],
+            ['socket closed mid-response', fetchFailure('terminated', 'UND_ERR_SOCKET', 'SocketError')],
+            ['connect timeout', fetchFailure('fetch failed', 'UND_ERR_CONNECT_TIMEOUT', 'ConnectTimeoutError')],
+        ])('classifies %s as a retriable NetworkError that fails over', (_label, error) => {
+            const info = ErrorAnalyzer.AnalyzeError(error, 'Gemini');
+
+            expect(info.errorType).toBe('NetworkError');
+            expect(info.severity).toBe('Retriable');
+            expect(info.canFailover).toBe(true);
+        });
+
+        it('reads the code through an SDK wrapper two levels down', () => {
+            const wrapped = new Error('exception TypeError: fetch failed sending request', { cause: fetchFailure('fetch failed', 'ECONNRESET') });
+
+            expect(ErrorAnalyzer.AnalyzeError(wrapped).errorType).toBe('NetworkError');
+        });
+
+        it('classifies a bare "fetch failed" with no cause as NetworkError', () => {
+            expect(ErrorAnalyzer.AnalyzeError(new TypeError('fetch failed')).errorType).toBe('NetworkError');
+        });
+
+        it('classifies an AbortSignal.timeout() TimeoutError as NetworkError, by its message', () => {
+            const error = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError', code: 23 });
+
+            expect(ErrorAnalyzer.AnalyzeError(error).errorType).toBe('NetworkError');
+        });
+
+        it('classifies a plain AbortError as Cancelled — Fatal and never failed over — not as a network failure', () => {
+            const error = Object.assign(new Error('This operation was aborted'), { name: 'AbortError', code: 20 });
+
+            expect(ErrorAnalyzer.AnalyzeError(error)).toMatchObject({ errorType: 'Cancelled', severity: 'Fatal', canFailover: false });
+        });
+
+        it('classifies an SDK abort class (APIUserAbortError, RequestAbortedError) as Cancelled by its class name', () => {
+            class APIUserAbortError extends Error {}
+            class RequestAbortedError extends Error {}
+
+            expect(ErrorAnalyzer.AnalyzeError(new APIUserAbortError('Request was aborted.')).errorType).toBe('Cancelled');
+            expect(ErrorAnalyzer.AnalyzeError(new RequestAbortedError('Request aborted by client')).errorType).toBe('Cancelled');
+        });
+
+        it('does not treat an unrelated TypeError as a network failure', () => {
+            expect(ErrorAnalyzer.AnalyzeError(new TypeError("Cannot read properties of undefined (reading 'text')")).errorType).toBe('Unknown');
+        });
+
+        it('stops at a cause cycle', () => {
+            const a = new Error('first');
+            const b = new Error('second', { cause: a });
+            (a as Error & { cause?: Error }).cause = b;
+
+            expect(ErrorAnalyzer.AnalyzeError(a).errorType).toBe('Unknown');
+        });
+
+        it('reports no HTTP status for a system error code or a DOMException code', () => {
+            expect(ErrorAnalyzer.AnalyzeError(fetchFailure('fetch failed', 'ECONNRESET').cause).httpStatusCode).toBeUndefined();
+            expect(ErrorAnalyzer.AnalyzeError(Object.assign(new Error('aborted'), { name: 'AbortError', code: 20 })).httpStatusCode).toBeUndefined();
+        });
+
+        it('still reads a numeric HTTP status from code', () => {
+            expect(ErrorAnalyzer.AnalyzeError({ message: '', code: 503 }).httpStatusCode).toBe(503);
         });
     });
 
@@ -329,6 +423,76 @@ describe('ErrorAnalyzer', () => {
             const authError = { message: 'Invalid API key' };
             const authInfo = ErrorAnalyzer.analyzeError(authError);
             expect(authInfo.canFailover).toBe(true);
+        });
+
+        it('classifies Node undici UND_ERR_HEADERS_TIMEOUT and UND_ERR_BODY_TIMEOUT fetch failures as retriable NetworkError', () => {
+            const headersCause = Object.assign(new Error('Headers Timeout Error'), { code: 'UND_ERR_HEADERS_TIMEOUT' });
+            const headersErr = new TypeError('fetch failed', { cause: headersCause });
+            const headersInfo = ErrorAnalyzer.AnalyzeError(headersErr, 'Google');
+            expect(headersInfo.errorType).toBe('NetworkError');
+            expect(headersInfo.severity).toBe('Retriable');
+            expect(headersInfo.canFailover).toBe(true);
+
+            const bodyCause = Object.assign(new Error('Body Timeout Error'), { code: 'UND_ERR_BODY_TIMEOUT' });
+            const bodyErr = new TypeError('fetch failed', { cause: bodyCause });
+            const bodyInfo = ErrorAnalyzer.AnalyzeError(bodyErr, 'Anthropic');
+            expect(bodyInfo.errorType).toBe('NetworkError');
+            expect(bodyInfo.severity).toBe('Retriable');
+            expect(bodyInfo.canFailover).toBe(true);
+        });
+
+        it('preserves carried errorInfo directly on Error subclasses such as CLI harness errors', () => {
+            class CliHarnessUnavailableError extends Error {
+                public readonly errorInfo = {
+                    errorType: 'ServiceUnavailable' as const,
+                    severity: 'Retriable' as const,
+                    canFailover: true,
+                    providerErrorCode: 'cli_not_installed',
+                    context: {
+                        provider: 'Antigravity CLI',
+                        skipVendorInFailover: true,
+                        immediateFailover: true,
+                    },
+                };
+
+                constructor(message: string) {
+                    super(message);
+                    this.name = 'CliHarnessUnavailableError';
+                }
+            }
+
+            class CliHarnessQuotaError extends Error {
+                public readonly errorInfo = {
+                    httpStatusCode: 429,
+                    errorType: 'RateLimit' as const,
+                    severity: 'Retriable' as const,
+                    canFailover: true,
+                    providerErrorCode: 'cli_quota_exhausted',
+                    context: {
+                        provider: 'Claude Code CLI',
+                        skipVendorInFailover: true,
+                        immediateFailover: true,
+                    },
+                };
+
+                constructor(message: string) {
+                    super(message);
+                    this.name = 'CliHarnessQuotaError';
+                }
+            }
+
+            const unavailable = new CliHarnessUnavailableError('CLI binary not found on PATH');
+            const analyzedUnavailable = ErrorAnalyzer.AnalyzeError(unavailable, 'Antigravity CLI');
+            expect(analyzedUnavailable).toBe(unavailable.errorInfo);
+            expect(analyzedUnavailable.providerErrorCode).toBe('cli_not_installed');
+            expect(analyzedUnavailable.context?.skipVendorInFailover).toBe(true);
+            expect(analyzedUnavailable.context?.immediateFailover).toBe(true);
+
+            const quota = new CliHarnessQuotaError('Subscription quota exhausted');
+            const analyzedQuota = ErrorAnalyzer.AnalyzeError(quota, 'Claude Code CLI');
+            expect(analyzedQuota).toBe(quota.errorInfo);
+            expect(analyzedQuota.httpStatusCode).toBe(429);
+            expect(analyzedQuota.providerErrorCode).toBe('cli_quota_exhausted');
         });
     });
 });

@@ -36,29 +36,27 @@ import { MJGlobal } from '@memberjunction/global';
 import { EntityInfo } from '@memberjunction/core';
 import { PostgreSQLCodeGenProvider } from '../../Database/providers/postgresql/PostgreSQLCodeGenProvider';
 import { CodeGenDatabaseProvider } from '../../Database/codeGenDatabaseProvider';
+import { configInfo } from '../../Config/config';
 
 const PG_URL = process.env.MJ_TEST_PG_URL;
 const SCHEMA = '_mj_phased_entity_test';
 
 const describeIfPG = PG_URL ? describe : describe.skip;
 
-/**
- * Minimal EntityInfo stub — we only need the fields `executeEntityPhased`
- * reads from: `SchemaName`, `BaseView`. The rest are set to defaults that
- * won't be touched by the phased path because we pass pre-built SQL.
- */
+/** A real EntityInfo, so the names the executor derives (such as `GeneratedViewName`) come from the class itself. */
 function makeEntity(opts: { schema: string; baseTable: string; baseView: string }): EntityInfo {
-    // EntityInfo is a complex class; for this test we only touch 2 fields.
-    return {
+    return new EntityInfo({
         SchemaName: opts.schema,
         BaseTable: opts.baseTable,
         BaseView: opts.baseView,
-    } as unknown as EntityInfo;
+        BaseViewGenerated: true,
+    });
 }
 
 describeIfPG('PG phased per-entity execution — regression for 42P16-in-main-path', () => {
     let setupClient: Client;
     let provider: PostgreSQLCodeGenProvider;
+    const originalConfig = { ...configInfo };
 
     const BASE_TABLE = 'Thing';
     const BASE_VIEW = 'vwThings';
@@ -68,26 +66,25 @@ describeIfPG('PG phased per-entity execution — regression for 42P16-in-main-pa
         setupClient = new Client({ connectionString: PG_URL });
         await setupClient.connect();
 
-        // Point the provider at the same DB via env — its executeEntityPhased
-        // creates its own client on every call from env + configInfo.
+        // Point the provider at the same DB: its shared pool is built from configInfo,
+        // which was resolved from the environment when the module loaded.
         const url = new URL(PG_URL!);
-        process.env.PG_HOST = url.hostname;
-        process.env.PG_PORT = url.port || '5432';
-        process.env.PG_DATABASE = url.pathname.replace(/^\//, '');
-        process.env.PG_USERNAME = decodeURIComponent(url.username);
-        process.env.PG_PASSWORD = decodeURIComponent(url.password);
+        Object.assign(configInfo, {
+            dbHost: url.hostname,
+            dbPort: Number(url.port || '5432'),
+            dbDatabase: url.pathname.replace(/^\//, ''),
+            codeGenLogin: decodeURIComponent(url.username),
+            codeGenPassword: decodeURIComponent(url.password),
+        } satisfies Partial<typeof configInfo>);
 
         // Resolve provider through the MJGlobal class factory — same path
-        // sql.ts uses. Fall back to direct construction if registration
-        // hasn't been picked up in this test harness.
-        provider =
-            MJGlobal.Instance.ClassFactory.CreateInstance<CodeGenDatabaseProvider>(
-                CodeGenDatabaseProvider,
-                'PostgreSQLCodeGenProvider'
-            ) as PostgreSQLCodeGenProvider;
-        if (!provider) {
-            provider = new PostgreSQLCodeGenProvider();
+        // sql.ts uses. Providers are registered under their platform key; for an
+        // unknown key the factory returns the base class, which has no phased executor.
+        const resolved = MJGlobal.Instance.ClassFactory.CreateInstance<CodeGenDatabaseProvider>(CodeGenDatabaseProvider, 'postgresql');
+        if (!(resolved instanceof PostgreSQLCodeGenProvider)) {
+            throw new Error('The class factory did not return the PostgreSQL provider for the key "postgresql".');
         }
+        provider = resolved;
 
         await setupClient.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
         await setupClient.query(`CREATE SCHEMA ${SCHEMA}`);
@@ -101,6 +98,7 @@ describeIfPG('PG phased per-entity execution — regression for 42P16-in-main-pa
     }, 30_000);
 
     afterAll(async () => {
+        Object.assign(configInfo, originalConfig);
         if (setupClient) {
             try {
                 await setupClient.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
@@ -185,10 +183,12 @@ describeIfPG('PG phased per-entity execution — regression for 42P16-in-main-pa
         // ── Run the phased executor ──────────────────────────────────────
         const result = await provider.executeEntityPhased!({
             entity,
+            tvfSQL: '',
             viewSQL: newViewSQL,
             crudCreateSQL,
             crudUpdateSQL,
             crudDeleteSQL,
+            ftsSQL: '',
             viewPermSQL,
         });
 
@@ -286,10 +286,12 @@ describeIfPG('PG phased per-entity execution — regression for 42P16-in-main-pa
 
         const result = await provider.executeEntityPhased!({
             entity: makeEntity({ schema: SCHEMA, baseTable: BASE_TABLE, baseView: BASE_VIEW }),
+            tvfSQL: '',
             viewSQL: badViewSQL,
             crudCreateSQL,
             crudUpdateSQL: '',
             crudDeleteSQL: '',
+            ftsSQL: '',
             viewPermSQL: '',
         });
 

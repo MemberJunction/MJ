@@ -1,0 +1,461 @@
+import type { IMetadataProvider } from '@memberjunction/core';
+/**
+ * @fileoverview Channel-neutral inbound communication message contracts, address normalization,
+ * CTIA SMS compliance keyword classification (`STOP`/`HELP`/`START`), and Twilio MMS media
+ * extraction shared across ingress, WorkQueue processing, routing, and governed reply actions.
+ *
+ * @module @memberjunction/communication-engine
+ */
+
+import crypto from 'node:crypto';
+import {
+    BuildAgentOutboundEmailHeaders,
+    type NormalizedNotification,
+} from '@memberjunction/communication-types';
+
+/** Normalized channel family for an inbound communication message. */
+export type InboundCommsChannel = 'Email' | 'SMS' | 'Messaging' | 'Phone' | 'Calendar';
+
+/** Attachment or media link carried on an inbound communication message. */
+export interface InboundCommsAttachment {
+    readonly Url?: string;
+    readonly FileID?: string | null;
+    readonly FileName?: string;
+    readonly ContentType: string;
+    readonly SizeBytes?: number;
+    readonly Sha256Hex?: string;
+    readonly ContentID?: string;
+    readonly Blocked?: boolean;
+    readonly BlockedReason?: string;
+}
+
+/**
+ * Channel-neutral normalized inbound message produced by {@link InboundCommsProcessor}
+ * from any registered MJ Comms provider (Twilio SMS/MMS, SendGrid Inbound Parse,
+ * Microsoft Graph Mail, Gmail, or utility mailbox).
+ */
+export interface InboundCommsMessage {
+    readonly Channel: InboundCommsChannel;
+    readonly BaseMessageTypeID: string;
+    readonly ProviderKey: string;
+    readonly CommunicationProviderID: string;
+    readonly CredentialID: string | null;
+    readonly From: string;
+    readonly To: string;
+    readonly Subject: string | null;
+    readonly Body: string;
+    readonly Attachments: readonly InboundCommsAttachment[];
+    readonly ProviderMessageID: string;
+    readonly ThreadKey: string | null;
+    readonly ReceivedAtISO: string;
+    readonly CommunicationLogID: string | null;
+    /** True when the provider supplied passing SPF/DKIM/DMARC sender authentication aligned with the From domain. */
+    readonly SenderAuthVerified?: boolean;
+    /** Diagnostic summary of the inbound sender authentication result (e.g. SPF/DKIM/DMARC). */
+    readonly SenderAuthDetail?: string | null;
+    /** All SMTP delivery recipients (`envelope.to`) normalized to bare emails. */
+    readonly DeliveryRecipients?: readonly string[];
+    /** RFC 5322 `To:` header recipients (preserved as message data even when routed on `envelope.to`). */
+    readonly ToRecipients?: readonly string[];
+    /** RFC 5322 `CC:` header recipients. */
+    readonly CCRecipients?: readonly string[];
+    /** Optional HTML body when the inbound transport delivered HTML alongside plain text. */
+    readonly HTMLBody?: string | null;
+    /** RFC 5322 `Message-ID` header value when supplied by the transport. */
+    readonly InternetMessageID?: string | null;
+    /** RFC 5322 `In-Reply-To` header value for thread reconstruction. */
+    readonly InReplyTo?: string | null;
+    /** Ordered RFC 5322 `References` message-ID chain. */
+    readonly References?: readonly string[];
+    /** Parsed RFC 5322 headers (lower-cased keys). */
+    readonly Headers?: Record<string, string | string[]>;
+    /** True when RFC 3834 bounce/auto-reply/bulk/self-loop suppression blocked waking or replying. */
+    readonly LoopSuppressed?: boolean;
+    /** Diagnostic reason when `LoopSuppressed` is true. */
+    readonly LoopSuppressionReason?: string | null;
+    readonly RawMetadata?: Record<string, string | number | boolean | null>;
+}
+
+/**
+ * WorkQueue payload enqueued on topic `comms.inbound` by the public ingress route
+ * `/comms/inbound/:providerKey/:credentialId` AFTER fail-closed signature/secret verification.
+ */
+export interface CommsInboundWorkPayload {
+    [key: string]: string | number | boolean | null | object | undefined;
+    readonly ProviderKey: string;
+    readonly CommunicationProviderID: string;
+    readonly CredentialID: string | null;
+    readonly SubscriptionID?: string | null;
+    readonly BaseMessageTypeID: string;
+    readonly Channel: InboundCommsChannel;
+    readonly ReceivedAtISO: string;
+    readonly Notification: NormalizedNotification;
+}
+
+/** Standard CTIA SMS compliance keyword classes handled before agent routing. */
+export type SmsComplianceKeyword = 'STOP' | 'HELP' | 'START' | null;
+
+const SMS_STOP_KEYWORDS = new Set(['stop', 'stopall', 'unsubscribe', 'cancel', 'end', 'quit']);
+const SMS_HELP_KEYWORDS = new Set(['help', 'info']);
+const SMS_START_KEYWORDS = new Set(['start', 'yes', 'unstop']);
+
+/**
+ * Classifies an SMS body against standard CTIA opt-out/help/opt-in keywords.
+ * Matches single-keyword messages (case-insensitive, ignoring surrounding whitespace and
+ * trailing punctuation) so ordinary sentences containing the word "stop" are NOT misclassified.
+ */
+/**
+ * Returns true when an SMS body is specifically a bare single-word `"yes"` (ignoring whitespace
+ * and trailing punctuation). Used so `"yes"` is ONLY treated as a CTIA `START` opt-in keyword
+ * when the sender currently has an Active `User Unsubscribe` suppression row — preventing false
+ * resubscribe replies when a non-suppressed user replies `"yes"` to a challenge prompt.
+ */
+export function IsSmsYesKeyword(body: string | null | undefined): boolean {
+    if (!body) {
+        return false;
+    }
+    const trimmed = body.trim();
+    let end = trimmed.length;
+    while (end > 0) {
+        const ch = trimmed[end - 1];
+        if (ch === '.' || ch === '!' || ch === '?') {
+            end--;
+        } else {
+            break;
+        }
+    }
+    return trimmed.slice(0, end).trim().toLowerCase() === 'yes';
+}
+
+export function ClassifySmsComplianceKeyword(body: string | null | undefined): SmsComplianceKeyword {
+    if (!body) {
+        return null;
+    }
+    const trimmed = body.trim();
+    let end = trimmed.length;
+    while (end > 0) {
+        const ch = trimmed[end - 1];
+        if (ch === '.' || ch === '!' || ch === '?') {
+            end--;
+        } else {
+            break;
+        }
+    }
+    const cleaned = trimmed.slice(0, end).trim().toLowerCase();
+    if (!cleaned || /\s/.test(cleaned)) {
+        return null;
+    }
+    if (SMS_STOP_KEYWORDS.has(cleaned)) {
+        return 'STOP';
+    }
+    if (SMS_HELP_KEYWORDS.has(cleaned)) {
+        return 'HELP';
+    }
+    if (SMS_START_KEYWORDS.has(cleaned)) {
+        return 'START';
+    }
+    return null;
+}
+
+/**
+ * Normalizes an email address (trimmed lowercase) or phone number (E.164 `+` + digits).
+ */
+export function NormalizeInboundAddress(channel: InboundCommsChannel, raw: string | null | undefined): string {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed) {
+        return '';
+    }
+    if (channel === 'Email') {
+        const angleMatch = trimmed.match(/<([^<>]+)>/);
+        const extracted = angleMatch ? angleMatch[1] : trimmed;
+        return extracted.trim().toLowerCase();
+    }
+    if (channel === 'SMS' || channel === 'Phone') {
+        const digits = trimmed.replace(/\D/g, '');
+        if (!digits) {
+            return '';
+        }
+        if (trimmed.startsWith('+')) {
+            return `+${digits}`;
+        }
+        // Standard 10-digit NANP numbers default to +1 when leading '+' is absent.
+        if (digits.length === 10) {
+            return `+1${digits}`;
+        }
+        return `+${digits}`;
+    }
+    return trimmed;
+}
+
+/** Computes the SHA-256 hex digest matching `MJ: Communication Endpoints.ValueHash`. */
+export function HashNormalizedAddress(normalizedAddress: string): string {
+    return crypto.createHash('sha256').update(normalizedAddress).digest('hex');
+}
+
+// Twilio MMS supports at most 10 media attachments per webhook (MediaUrl0..MediaUrl9).
+const MAX_TWILIO_MEDIA_ITEMS = 10;
+
+/**
+ * Extracts MMS media attachments (`NumMedia`, `MediaUrl0..N`, `MediaContentType0..N`)
+ * from Twilio's `RawData` form-urlencoded parameter map.
+ */
+export function ExtractTwilioMediaAttachments(
+    rawData: Record<string, unknown> | undefined
+): InboundCommsAttachment[] {
+    if (!rawData || typeof rawData !== 'object') {
+        return [];
+    }
+    const rawCount = Number(rawData['NumMedia'] ?? 0);
+    if (!Number.isFinite(rawCount) || rawCount <= 0) {
+        return [];
+    }
+    const count = Math.min(Math.trunc(rawCount), MAX_TWILIO_MEDIA_ITEMS);
+    const attachments: InboundCommsAttachment[] = [];
+    for (let i = 0; i < count; i++) {
+        const url = typeof rawData[`MediaUrl${i}`] === 'string' ? (rawData[`MediaUrl${i}`] as string).trim() : '';
+        const contentType =
+            typeof rawData[`MediaContentType${i}`] === 'string'
+                ? (rawData[`MediaContentType${i}`] as string).trim()
+                : 'application/octet-stream';
+        if (url) {
+            attachments.push({ Url: url, ContentType: contentType });
+        }
+    }
+    return attachments;
+}
+
+function parseSendGridDkimEntries(dkimRaw: string): Array<{ domain: string; result: string }> {
+    const trimmed = dkimRaw.trim().replace(/^\{|\}$/g, '').trim();
+    if (!trimmed) {
+        return [];
+    }
+    const entries: Array<{ domain: string; result: string }> = [];
+    for (const part of trimmed.split(',')) {
+        const match = /^\s*@([a-z0-9.-]+)\s*:\s*([a-z0-9_-]+)\s*$/i.exec(part);
+        if (match) {
+            entries.push({
+                domain: match[1].toLowerCase(),
+                result: match[2].toLowerCase(),
+            });
+        }
+    }
+    return entries;
+}
+
+function extractClausePropertyValue(clause: string, propName: string): string | null {
+    // Matches `propName=value` terminated by whitespace, ';', '(', ')', or end of clause.
+    const escaped = propName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(?:^|[\\s;])${escaped}=([a-z0-9@._-]+)(?=$|[\\s;()])`, 'i');
+    const match = regex.exec(clause);
+    if (!match) {
+        return null;
+    }
+    const rawVal = match[1].toLowerCase();
+    return rawVal.includes('@') ? rawVal.split('@')[1] : rawVal;
+}
+
+/**
+ * Evaluates provider-supplied email sender authentication evidence (SendGrid Inbound Parse
+ * `SPF` / `dkim` fields, or RFC 8601 `Authentication-Results` header from Microsoft Graph / Gmail)
+ * strictly aligned with the exact normalized `From` domain.
+ *
+ * Security invariant: strictly tokenized per-entry / per-clause matching with exact domain equality;
+ * NEVER uses unanchored substring checks so `{@evil.com : pass, @victim.com : fail}`,
+ * `{@victim.com.evil.com : pass}`, and cross-clause `dmarc=fail` spoofs all return `Verified: false`.
+ */
+export function EvaluateInboundEmailSenderAuth(
+    fromAddress: string,
+    rawData?: Record<string, unknown>,
+    headers?: Record<string, string | string[]>
+): { Verified: boolean; Detail: string } {
+    const normalizedFrom = NormalizeInboundAddress('Email', fromAddress);
+    const fromDomain = normalizedFrom.includes('@') ? normalizedFrom.split('@')[1].toLowerCase() : '';
+    if (!fromDomain || !/^[a-z0-9.-]+$/.test(fromDomain)) {
+        return { Verified: false, Detail: 'Missing or invalid From domain for email sender authentication.' };
+    }
+
+    // 1. SendGrid Inbound Parse supplies top-level `SPF` (e.g. "pass") and `dkim` (e.g. "{@domain.com : pass}").
+    if (rawData && typeof rawData === 'object') {
+        const spfRaw = typeof rawData['SPF'] === 'string' ? rawData['SPF'] : typeof rawData['spf'] === 'string' ? rawData['spf'] : '';
+        const dkimRaw = typeof rawData['dkim'] === 'string' ? rawData['dkim'] : typeof rawData['DKIM'] === 'string' ? rawData['DKIM'] : '';
+        if (spfRaw || dkimRaw) {
+            const entries = parseSendGridDkimEntries(dkimRaw);
+            const hasExactPassingDkim = entries.some(
+                (entry) => entry.domain === fromDomain && entry.result === 'pass'
+            );
+            const hasFailingDkimForDomain = entries.some(
+                (entry) => entry.domain === fromDomain && entry.result !== 'pass'
+            );
+            const spfPassed = spfRaw.trim().toLowerCase() === 'pass';
+            if (hasExactPassingDkim && !hasFailingDkimForDomain) {
+                return {
+                    Verified: true,
+                    Detail: spfPassed
+                        ? `SendGrid SPF=pass & exact DKIM=pass (${fromDomain})`
+                        : `SendGrid exact DKIM=pass (${fromDomain})`,
+                };
+            }
+            return {
+                Verified: false,
+                Detail: `SendGrid sender auth failed or unaligned for '${fromDomain}'.`,
+            };
+        }
+    }
+
+    // 2. Standard RFC 8601 Authentication-Results header (Microsoft Graph / Gmail / SMTP).
+    const rawAuthHdr = headers
+        ? Object.entries(headers).find(([k]) => k.toLowerCase() === 'authentication-results')?.[1]
+        : undefined;
+    const authHeader =
+        (Array.isArray(rawAuthHdr) ? rawAuthHdr[0] : rawAuthHdr) ??
+        (rawData && typeof rawData['authenticationResults'] === 'string'
+            ? rawData['authenticationResults']
+            : rawData && typeof rawData['Authentication-Results'] === 'string'
+              ? rawData['Authentication-Results']
+              : '');
+
+    if (authHeader && authHeader.trim().length > 0) {
+        // RFC 8601 format: authserv-id; resinfo1; resinfo2; ...
+        const clauses = authHeader
+            .split(';')
+            .slice(1)
+            .map((c) => c.trim())
+            .filter((c) => c.length > 0);
+
+        let dmarcAlignedPass = false;
+        let dmarcFailed = false;
+        let dkimAlignedPass = false;
+
+        for (const clause of clauses) {
+            const methodMatch = /^([a-z0-9-]+)\s*=\s*([a-z0-9_-]+)(?=$|[\s(])/i.exec(clause);
+            if (!methodMatch) {
+                continue;
+            }
+            const method = methodMatch[1].toLowerCase();
+            const outcome = methodMatch[2].toLowerCase();
+
+            if (method === 'dmarc') {
+                const headerFrom = extractClausePropertyValue(clause, 'header.from');
+                if (outcome === 'pass' && headerFrom === fromDomain) {
+                    dmarcAlignedPass = true;
+                } else {
+                    dmarcFailed = true;
+                }
+            } else if (method === 'dkim') {
+                const headerD = extractClausePropertyValue(clause, 'header.d');
+                if (outcome === 'pass' && headerD === fromDomain) {
+                    dkimAlignedPass = true;
+                }
+            }
+        }
+
+        if (dmarcAlignedPass && !dmarcFailed) {
+            return { Verified: true, Detail: `Authentication-Results dmarc=pass (${fromDomain})` };
+        }
+        if (dkimAlignedPass && !dmarcFailed) {
+            return { Verified: true, Detail: `Authentication-Results exact dkim=pass (${fromDomain})` };
+        }
+        return {
+            Verified: false,
+            Detail: `Authentication-Results did not prove aligned pass for '${fromDomain}'.`,
+        };
+    }
+
+    return {
+        Verified: false,
+        Detail: 'No SPF/DKIM/DMARC authentication results supplied by provider.',
+    };
+}
+
+/** Result returned by the pluggable inbound message router callback. */
+export interface InboundCommsRouteResult {
+    readonly Routed: boolean;
+    readonly ReasonCode: string;
+    readonly Message: string;
+}
+
+/** Callback registered by the host server to route normalized inbound messages into agent wakes. */
+export type InboundCommsRouterCallback = (
+    message: InboundCommsMessage,
+    provider?: IMetadataProvider
+) => Promise<InboundCommsRouteResult>;
+
+/** Hex prefix length of the HMAC-SHA256 digest embedded in `X-MJ-Agent-Origin`. */
+const AGENT_ORIGIN_HMAC_HEX_LENGTH = 24; // 96-bit truncated HMAC tag compact enough for RFC 5322 headers while thwarting forgery
+
+/**
+ * Computes an HMAC-SHA256 signed `X-MJ-Agent-Origin` header value:
+ * `<agentId>:<threadHash>:<hmac24>`.
+ */
+export function ComputeAgentOriginHeaderValue(
+    agentId: string,
+    threadHash: string,
+    hmacSecret: string
+): string {
+    const cleanAgent = agentId.trim();
+    const cleanThread = threadHash.trim();
+    const tag = crypto
+        .createHmac('sha256', hmacSecret)
+        .update(`${cleanAgent}:${cleanThread}`)
+        .digest('hex')
+        .slice(0, AGENT_ORIGIN_HMAC_HEX_LENGTH);
+    return `${cleanAgent}:${cleanThread}:${tag}`;
+}
+
+/**
+ * Verifies an HMAC-SHA256 signed `X-MJ-Agent-Origin` header value using constant-time comparison.
+ */
+export function VerifyAgentOriginHeaderValue(
+    headerValue: string | null | undefined,
+    hmacSecret: string
+): { Valid: boolean; AgentID: string | null; ThreadHash: string | null } {
+    if (!headerValue || !hmacSecret) {
+        return { Valid: false, AgentID: null, ThreadHash: null };
+    }
+    const parts = headerValue.trim().split(':');
+    if (parts.length !== 3) {
+        return { Valid: false, AgentID: null, ThreadHash: null };
+    }
+    const [agentId, threadHash, providedTag] = parts;
+    if (!agentId || !threadHash || providedTag.length !== AGENT_ORIGIN_HMAC_HEX_LENGTH) {
+        return { Valid: false, AgentID: null, ThreadHash: null };
+    }
+    const expectedTag = crypto
+        .createHmac('sha256', hmacSecret)
+        .update(`${agentId}:${threadHash}`)
+        .digest('hex')
+        .slice(0, AGENT_ORIGIN_HMAC_HEX_LENGTH);
+    const bufA = Buffer.from(providedTag, 'utf8');
+    const bufB = Buffer.from(expectedTag, 'utf8');
+    if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
+        return { Valid: false, AgentID: null, ThreadHash: null };
+    }
+    return { Valid: true, AgentID: agentId, ThreadHash: threadHash };
+}
+
+/**
+ * Builds complete outbound RFC 5322 + RFC 3834 email headers for an agent reply or decline,
+ * including an HMAC-signed `X-MJ-Agent-Origin` stamp for multi-agent loop detection.
+ */
+export function BuildSignedAgentOutboundEmailHeaders(params: {
+    MessageID?: string;
+    InReplyTo?: string;
+    References?: readonly string[];
+    AutoSubmitted?: 'auto-replied' | 'auto-generated';
+    AgentID: string;
+    ThreadHash: string;
+    HmacSecret: string;
+}): Record<string, string> {
+    const originHeader = ComputeAgentOriginHeaderValue(
+        params.AgentID,
+        params.ThreadHash,
+        params.HmacSecret
+    );
+    return BuildAgentOutboundEmailHeaders({
+        MessageID: params.MessageID,
+        InReplyTo: params.InReplyTo,
+        References: params.References,
+        AutoSubmitted: params.AutoSubmitted,
+        AgentOriginHeader: originHeader,
+    });
+}

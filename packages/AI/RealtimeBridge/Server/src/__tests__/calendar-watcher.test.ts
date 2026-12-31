@@ -20,7 +20,8 @@ import type {
 } from '@memberjunction/core-entities';
 import type { AIBridgeEngineBase } from '@memberjunction/ai-bridge-base';
 import { CalendarWatcher, CalendarWatcherConfig } from '../calendar-watcher';
-import { ICalendarSource, NormalizedCalendarInvite } from '../calendar-source';
+import { GraphCalendarSource, ICalendarSource, NormalizedCalendarInvite } from '../calendar-source';
+import type { ProviderCredentialsBase, SyncEventsParams, SyncEventsResult } from '@memberjunction/communication-types';
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Test doubles.
@@ -343,5 +344,156 @@ describe('CalendarWatcher — tolerance + filtering', () => {
         const result = await watcher.Sweep();
         expect(result.IdentitiesScanned).toBe(1); // only the active Email identity
         expect(result.BridgesCreated).toBe(1);
+    });
+});
+
+// ──────────────────────────────────────────────────────────────────────────────
+
+describe('CalendarWatcher — polling a Graph calendar through the Communication provider', () => {
+    /** What MSGraphProvider.SyncEvents returns for an invite in the agent's calendar. */
+    const invited: SyncEventsResult = {
+        Success: true,
+        NextSyncToken: 'delta-2',
+        Changes: [
+            {
+                Kind: 'Upserted',
+                ExternalEventID: 'graph-evt-1',
+                Event: {
+                    ExternalEventID: 'graph-evt-1',
+                    SeriesID: null,
+                    ICalUID: 'uid-1',
+                    Subject: 'Strategy sync',
+                    Body: '',
+                    Start: new Date(FIXED_NOW + 60 * 60 * 1000),
+                    End: new Date(FIXED_NOW + 2 * 60 * 60 * 1000),
+                    IsAllDay: false,
+                    Location: null,
+                    Organizer: { Email: 'human@org.com' },
+                    Attendees: [
+                        { Email: 'Sage@Org.com', Type: 'Required', Response: 'None' },
+                        { Email: 'human@org.com', Type: 'Required', Response: 'Accepted' },
+                    ],
+                    IsCancelled: false,
+                    OnlineMeetingUrl: 'https://us02web.zoom.us/j/123',
+                    LastModified: null,
+                },
+            },
+        ],
+    };
+
+    it('creates the scheduled bridge from the provider sync, then polls on with the stored token', async () => {
+        const calls: SyncEventsParams[] = [];
+        const passedCredentials: (ProviderCredentialsBase | undefined)[] = [];
+        const graph = {
+            SyncEvents: vi.fn(async (params: SyncEventsParams, credentials?: ProviderCredentialsBase): Promise<SyncEventsResult> => {
+                calls.push(params);
+                passedCredentials.push(credentials);
+                return calls.length === 1 ? invited : { Success: true, Changes: [], NextSyncToken: 'delta-3' };
+            }),
+        };
+        const botCredentials = { accessToken: 'bot-token', disableEnvironmentFallback: true };
+        const source = new GraphCalendarSource(graph, botCredentials, { Now: () => FIXED_NOW });
+        const { provider, bridges } = makeProvider();
+        const watcher = makeWatcher(source, [makeIdentity()], [makeZoomProvider()], provider);
+
+        const first = await watcher.Sweep();
+        expect(first.BridgesCreated).toBe(1);
+        expect(bridges[0].ExternalConnectionID).toBe('graph-evt-1');
+        expect(bridges[0].Address).toBe('https://us02web.zoom.us/j/123');
+        expect(calls[0]).toMatchObject({ Target: { Identifier: 'sage@org.com' }, SyncToken: undefined });
+
+        await watcher.Sweep();
+        expect(calls[1].SyncToken).toBe('delta-2');
+        expect(passedCredentials).toEqual([botCredentials, botCredentials]);
+    });
+});
+
+describe('CalendarWatcher — cursor safety and session cleanup on transient DB failures', () => {
+    it('does not advance cursor on transient dedupe RunView error so the invite is recovered on the next sweep', async () => {
+        const invite = futureInvite({ ExternalEventID: 'evt-transient-1' });
+        const source: ICalendarSource = {
+            ListUpcomingInvites: vi.fn(async (_identityValue: string, sinceCursor?: string) => {
+                // Once cursor advances to 'c1', the delta source no longer returns evt-transient-1.
+                if (sinceCursor === 'c1') {
+                    return { Invites: [], NextCursor: 'c1' };
+                }
+                return { Invites: [invite], NextCursor: 'c1' };
+            }),
+        };
+        const { provider, bridges } = makeProvider();
+        const watcher = makeWatcher(source, [makeIdentity()], [makeZoomProvider()], provider);
+
+        // Sweep 1: transient RunView failure during dedupe check.
+        runViewMock.mockResolvedValueOnce({ Success: false, ErrorMessage: 'transient timeout', Results: [] });
+        const first = await watcher.Sweep();
+        expect(first.BridgesCreated).toBe(0);
+        expect(bridges).toHaveLength(0);
+
+        // Sweep 2: DB recovers — cursor must NOT have advanced past c0, so evt-transient-1 is polled and created.
+        runViewMock.mockResolvedValueOnce({ Success: true, Results: [] });
+        const second = await watcher.Sweep();
+        expect(second.BridgesCreated).toBe(1);
+        expect(bridges).toHaveLength(1);
+        expect(bridges[0].ExternalConnectionID).toBe('evt-transient-1');
+    });
+
+    it('does not advance cursor and deletes the orphaned AIAgentSession when Scheduled bridge save fails', async () => {
+        const invite = futureInvite({ ExternalEventID: 'evt-bridge-fail-1' });
+        const source: ICalendarSource = {
+            ListUpcomingInvites: vi.fn(async (_identityValue: string, sinceCursor?: string) => {
+                if (sinceCursor === 'c1') {
+                    return { Invites: [], NextCursor: 'c1' };
+                }
+                return { Invites: [invite], NextCursor: 'c1' };
+            }),
+        };
+
+        const deletedSessionIds: string[] = [];
+        let bridgeSaveAttempts = 0;
+        const sessions: Array<{ ID: string; Delete: ReturnType<typeof vi.fn> }> = [];
+        const bridges: FakeEntity[] = [];
+
+        const provider = {
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: AI Agent Sessions') {
+                    const id = `session-clean-${sessions.length + 1}`;
+                    const del = vi.fn(async () => {
+                        deletedSessionIds.push(id);
+                        return true;
+                    });
+                    const s = {
+                        ID: id,
+                        NewRecord: vi.fn(),
+                        Save: vi.fn(async () => true),
+                        Delete: del,
+                        LatestResult: { CompleteMessage: '' },
+                    };
+                    sessions.push(s);
+                    return s;
+                }
+                bridgeSaveAttempts++;
+                const shouldFail = bridgeSaveAttempts === 1;
+                const b: FakeEntity = {
+                    ID: `bridge-clean-${bridgeSaveAttempts}`,
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => !shouldFail),
+                    LatestResult: { CompleteMessage: shouldFail ? 'deadlock' : '' },
+                };
+                bridges.push(b);
+                return b;
+            }),
+        } as unknown as IMetadataProvider;
+
+        const watcher = makeWatcher(source, [makeIdentity()], [makeZoomProvider()], provider);
+
+        // Sweep 1: bridge Save returns false — session must be deleted and cursor must NOT advance.
+        const first = await watcher.Sweep();
+        expect(first.BridgesCreated).toBe(0);
+        expect(deletedSessionIds).toEqual(['session-clean-1']);
+
+        // Sweep 2: bridge Save succeeds — invite is retried because cursor stayed at undefined, and succeeds.
+        const second = await watcher.Sweep();
+        expect(second.BridgesCreated).toBe(1);
+        expect(sessions).toHaveLength(2);
     });
 });

@@ -1,13 +1,39 @@
 import { Injectable, OnDestroy } from '@angular/core';
 import { WorkspaceStateManager, NavItem, DynamicNavItem, TabRequest, ApplicationManager } from '@memberjunction/ng-base-application';
-import { NavigationOptions } from './navigation.interfaces';
-import { IsRecordTabsStyle, RECORDS_RESOURCE_TYPE, IsRecordsTabConfiguration, RecordSourceContext, GetRecordSourceContext, TruncateRecordOriginChain } from './record-open-style';
-import { CompositeKey, Metadata, IsNewEntityRecordUrlId } from '@memberjunction/core';
-import { fromEvent, BehaviorSubject, Subject, Subscription, Observable } from 'rxjs';
+import type { BaseApplication, WorkspaceTab } from '@memberjunction/ng-base-application';
+import { DashboardNavigationOptions, NavigationOptions } from './navigation.interfaces';
+import type { DrilldownNavigateRequest, NewRecordNavigationOptions } from './navigation.interfaces';
+import { IsRecordTabsStyle, RECORDS_RESOURCE_TYPE, FORM_MODE_QUERY_PARAM, IsRecordsTabConfiguration, RecordSourceContext, GetRecordSourceContext, TruncateRecordOriginChain } from './record-open-style';
+import { CompositeKey, Metadata, IsNewEntityRecordUrlId, LogError } from '@memberjunction/core';
+import type { PlatformSQL } from '@memberjunction/core';
+import { fromEvent, BehaviorSubject, Subject, Subscription, Observable, combineLatest } from 'rxjs';
 import type { AppContextSnapshot } from '@memberjunction/ai-core-plus';
-import { map, distinctUntilChanged } from 'rxjs/operators';
-import { UUIDsEqual } from '@memberjunction/global';
+import { map, distinctUntilChanged, filter, scan } from 'rxjs/operators';
+import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
+import type { ResourceData } from '@memberjunction/core-entities';
 import { BaseResourceComponent } from './base-resource-component';
+import { ResolveMovedNavItem, ResolveRetiredApplication } from './moved-nav-items';
+import { RecordTabShowsRecord } from './record-delete';
+import { ExtractPrimaryKeyDisplayValue, FormatEntityRecordDisplayTitle, IsRawUUIDString } from './record-tab-title';
+
+interface RecordTabOrigin {
+  App: BaseApplication;
+  Tab: WorkspaceTab;
+}
+
+/** Internal snapshot emitted before per-subscription tab-visibility state tracking. */
+interface TabQueryParamSnapshot {
+  shows: boolean;
+  params: Record<string, string>;
+}
+
+/** Internal per-subscription state for {@link NavigationService.ObserveTabQueryParams}. */
+interface TabQueryParamEmissionState {
+  prevShows: boolean | undefined;
+  hadNonEmptyParams: boolean;
+  emit: boolean;
+  params: Record<string, string>;
+}
 
 /**
  * Event emitted when query params change on a tab (e.g., from browser back/forward).
@@ -43,6 +69,39 @@ export interface AgentContextUpdate {
         ParameterSchema: Record<string, unknown>;
         Handler: (params: Record<string, unknown>) => Promise<unknown>;
     }>;
+    /**
+     * Set when the update comes from the caller's tab lifecycle, not from the caller:
+     * 'Detached' from {@link NavigationService.NotifyResourceDetached} (the user left the tab) and
+     * 'Reattached' from {@link NavigationService.NotifyResourceReattached} (the user came back to it).
+     * Undefined for an update the component reports.
+     */
+    Lifecycle?: 'Detached' | 'Reattached';
+}
+
+/** The client tools a resource component registers, as {@link AgentContextUpdate.AgentClientTools} carries them. */
+type AgentClientTools = NonNullable<AgentContextUpdate['AgentClientTools']>;
+
+/**
+ * Event emitted when a resource component finishes loading inside a tab.
+ * Consumed by Guided Tours (`Navigation` completion checks and `Prepare` waits)
+ * and other observers that need per-tab load readiness beyond the first-load shell gate.
+ */
+export interface ResourceLoadedEvent {
+  TabId: string;
+  ResourceType: string;
+  DriverClass?: string;
+  RecordId?: string;
+  AppId?: string;
+}
+
+/**
+ * True when `a` and `b` show in the same tab: they are the same component, or both have the same tab id,
+ * as the child dashboard of a resource wrapper does.
+ */
+function shareTab(a: BaseResourceComponent, b: BaseResourceComponent): boolean {
+  if (a === b) return true;
+  const tabId = a.getTabId();
+  return tabId !== '' && tabId === b.getTabId();
 }
 
 export interface TabQueryParamUpdateGuard {
@@ -51,6 +110,44 @@ export interface TabQueryParamUpdateGuard {
     recordId?: string | null;
     navItemName?: string | null;
     entity?: string | null;
+}
+
+/** Kinds of navigation targets emitted through {@link NavigationService.BeforeNavigate$}. */
+export type BeforeNavigateTargetKind =
+  | 'nav-item'
+  | 'entity-record'
+  | 'view'
+  | 'dashboard'
+  | 'artifact'
+  | 'dynamic-view'
+  | 'query'
+  | 'new-entity-record'
+  | 'search'
+  | 'nav-item-by-name'
+  | 'user-menu'
+  | 'mobile-nav'
+  | 'logo';
+
+/** Typed metadata describing a pending navigation emitted on {@link NavigationService.BeforeNavigate$}. */
+export interface BeforeNavigateTarget {
+  Kind: BeforeNavigateTargetKind;
+  AppId?: string;
+  EntityName?: string;
+  RecordId?: string;
+  NavItemName?: string;
+  Label?: string;
+  Options?: NavigationOptions | DashboardNavigationOptions;
+  Configuration?: Record<string, unknown>;
+}
+
+/**
+ * Synchronous cancelable event emitted before navigation proceeds.
+ * Subscribers may set `Cancel = true` (and optionally `Reason`) to block navigation.
+ */
+export interface BeforeNavigateEvent {
+  Target: BeforeNavigateTarget;
+  Cancel: boolean;
+  Reason?: string;
 }
 
 /**
@@ -66,6 +163,30 @@ export const SYSTEM_APP_ID = '__explorer';
 const NEUTRAL_APP_COLOR = '#9E9E9E'; // Material Design Gray 500
 
 /**
+ * Dashboard tab configuration key that holds an open-in-edit-mode request until the tab takes it
+ */
+const DASHBOARD_EDIT_MODE_REQUEST_KEY = 'openInEditMode';
+
+/**
+ * Nav item labels an application renamed, kept so saved references (Home pins, dashboard widgets, bookmarks) that
+ * still carry the old label land on its successor. Keyed by the retired label; the value is the current label.
+ */
+export const LEGACY_NAV_ITEM_LABEL_ALIASES: Readonly<Record<string, string>> = {
+  // MJ Meet 2.0 replaced the single "Meet Home" nav item with "Meetings" (+ "Library").
+  'Meet Home': 'Meetings',
+};
+
+/** Finds a nav item by its label, falling back to {@link LEGACY_NAV_ITEM_LABEL_ALIASES} for renamed items. */
+export function FindNavItemByLabel<T extends { Label: string }>(navItems: readonly T[], label: string): T | undefined {
+  const exact = navItems.find(item => item.Label === label);
+  if (exact) {
+    return exact;
+  }
+  const successor = LEGACY_NAV_ITEM_LABEL_ALIASES[label];
+  return successor ? navItems.find(item => item.Label === successor) : undefined;
+}
+
+/**
  * Centralized navigation service that handles all navigation operations
  * with automatic shift-key detection for power user workflows
  */
@@ -74,11 +195,53 @@ const NEUTRAL_APP_COLOR = '#9E9E9E'; // Material Design Gray 500
 })
 export class NavigationService implements OnDestroy {
   private shiftKeyPressed = false;
+  /**
+   * When `false`, holding Shift during a click no longer forces navigation into a new tab.
+   * Explicit `options.forceNewTab` overrides still win. Defaults to `true`.
+   */
+  public ShiftClickOpensNewTab = true;
   private subscriptions: Subscription[] = [];
 
   private queryParamChanged$ = new Subject<QueryParamChangeEvent>();
   /** Observable that emits when query params change on a tab (back/forward navigation). */
   public QueryParamChanged$ = this.queryParamChanged$.asObservable();
+
+  private resourceLoaded$ = new Subject<ResourceLoadedEvent>();
+  /** Observable that emits whenever a resource component completes loading in a tab. */
+  public readonly ResourceLoaded$ = this.resourceLoaded$.asObservable();
+
+  private dashboardEditModeRequests = new Subject<string>();
+  private dashboardRecordKeyRequests = new Subject<{ TabId: string; DashboardId: string; RecordKey: string | null }>();
+
+  private beforeNavigate$ = new Subject<BeforeNavigateEvent>();
+  /**
+   * Synchronous cancelable stream emitted before navigation proceeds.
+   * Subscribers may set `event.Cancel = true` (and optionally `event.Reason`) to abort navigation.
+   */
+  public get BeforeNavigate$(): Observable<BeforeNavigateEvent> {
+    return this.beforeNavigate$.asObservable();
+  }
+
+  /**
+   * Dispatches a synchronous {@link BeforeNavigate$} event for shell click paths that bypass
+   * the `Open*` methods directly. Returns `true` when navigation may proceed, `false` if canceled.
+   */
+  public CheckBeforeNavigate(target: BeforeNavigateTarget): boolean {
+    return this.allowNavigation({ Target: target });
+  }
+
+  /**
+   * Centralized dispatch helper for {@link BeforeNavigate$}.
+   * Returns `false` when any subscriber sets `event.Cancel = true`.
+   */
+  protected allowNavigation(event: Omit<BeforeNavigateEvent, 'Cancel'>): boolean {
+    if (!this.beforeNavigate$) {
+      return true;
+    }
+    const payload: BeforeNavigateEvent = { ...event, Cancel: false };
+    this.beforeNavigate$.next(payload);
+    return !payload.Cancel;
+  }
 
   /** Cached Home app ID (null means not found, undefined means not checked) */
   private _homeAppId: string | null | undefined = undefined;
@@ -90,6 +253,11 @@ export class NavigationService implements OnDestroy {
     private appManager: ApplicationManager
   ) {
     this.setupGlobalShiftKeyDetection();
+  }
+
+  /** Exposes the injected ApplicationManager for resources resolving DriverClass targets. */
+  public get AppManager(): ApplicationManager {
+    return this.appManager;
   }
 
   /**
@@ -191,19 +359,16 @@ export class NavigationService implements OnDestroy {
    */
   public readonly AgentContextUpdated$ = new Subject<AgentContextUpdate>();
 
-  /** The client tools currently surfaced to the agent (the most recent SetAgentClientTools set). */
-  private currentAgentTools: NonNullable<AgentContextUpdate['AgentClientTools']> = [];
+  /** The surface whose client tools the agent has, with those tools. Null while no attached surface registered any. */
+  private agentTools: { Owner: BaseResourceComponent; Tools: AgentClientTools } | null = null;
 
   /**
-   * Tools captured for each cached resource component at the moment it was DETACHED, keyed by that
-   * component (the one the cache manager tracks). Replayed on reattach. Captured at detach time (vs.
-   * keyed by the registering component) so it works even when a resource WRAPPER component is what's
-   * cached/reattached while an INNER child component is what actually called SetAgentClientTools
-   * (e.g. Data Explorer's resource wrapper hosting its dashboard) — keying by the registerer would
-   * miss on reattach. This keeps the agent's live tool set a function of the CURRENTLY attached
-   * surface, fixing the staleness where a previous app's tools lingered after navigation.
+   * The tools kept for each cached resource component whose tab is detached, keyed by the component the
+   * cache manager tracks. {@link NotifyResourceReattached} replays them. A resource WRAPPER can be the
+   * component cached and reattached while an inner child registered the tools (Data Explorer's wrapper
+   * hosting its dashboard), so the key is the detaching component and the match is by tab.
    */
-  private readonly agentToolsByDetachedResource = new Map<BaseResourceComponent, NonNullable<AgentContextUpdate['AgentClientTools']>>();
+  private readonly agentToolsByDetachedResource = new Map<BaseResourceComponent, AgentClientTools>();
 
   /**
    * Cached resource components the shell has detached and not reattached since. Weak, so a
@@ -282,7 +447,14 @@ export class NavigationService implements OnDestroy {
     ParameterSchema: Record<string, unknown>;
     Handler: (params: Record<string, unknown>) => Promise<unknown>;
   }>): void {
-    this.currentAgentTools = tools;
+    // A registration from a component whose tab the user left waits for that tab's reattach, so it does
+    // not replace the tools of the surface the user is looking at. The match is by identity only: a new
+    // component in the tab of a detached one is the surface the user now sees, so its tools go through.
+    if (this.agentToolsByDetachedResource.has(caller)) {
+      this.agentToolsByDetachedResource.set(caller, tools);
+      return;
+    }
+    this.agentTools = { Owner: caller, Tools: tools };
     this.AgentContextUpdated$.next({ Caller: caller, AgentClientTools: tools });
   }
 
@@ -292,14 +464,20 @@ export class NavigationService implements OnDestroy {
    * — the shell calls this so the just-reactivated surface's tools become the agent's active set
    * again. Replays the set captured for this component at its last detach; replays nothing (lets a
    * fresh component register itself) when none was captured (e.g. a component's very first attach).
-   * Either way the component stops counting as detached and {@link ResourceReattached$} emits it.
+   * The reattach of a detached component sends an update with `Lifecycle: 'Reattached'` (with the
+   * replayed tools, when there are any), so the shell can restore the context the surface reported
+   * before its detach. Either way the component stops counting as detached and
+   * {@link ResourceReattached$} emits it.
    */
   public NotifyResourceReattached(caller: BaseResourceComponent): void {
-    this.detachedResources.delete(caller);
+    const wasDetached = this.detachedResources.delete(caller);
     const tools = this.agentToolsByDetachedResource.get(caller);
     if (tools !== undefined) {
-      this.currentAgentTools = tools;
-      this.AgentContextUpdated$.next({ Caller: caller, AgentClientTools: tools });
+      this.agentToolsByDetachedResource.delete(caller);
+      this.agentTools = { Owner: caller, Tools: tools };
+      this.AgentContextUpdated$.next({ Caller: caller, AgentClientTools: tools, Lifecycle: 'Reattached' });
+    } else if (wasDetached) {
+      this.AgentContextUpdated$.next({ Caller: caller, Lifecycle: 'Reattached' });
     }
     this.ResourceReattached$.next(caller);
   }
@@ -313,18 +491,24 @@ export class NavigationService implements OnDestroy {
   }
 
   /**
-   * Capture + clear the active client tools when a resource component's tab is detached (navigated
-   * away from), so the previous surface's tools aren't offered to the agent on the next surface. We
-   * snapshot whatever tools are CURRENTLY active and key them by the detaching component, so
-   * {@link NotifyResourceReattached} can replay them — robust to a wrapper component being the one
-   * cached/reattached while an inner child actually registered the tools (e.g. Data Explorer).
+   * Clears the agent's client tools when the tab of the surface that registered them is detached (the user
+   * navigated away), and keeps them for that tab's reattach, so the previous surface's tools are not offered
+   * on the next surface. The detach of any other tab leaves the attached surface its tools. Every detach
+   * carries `Lifecycle: 'Detached'`, so the shell can also clear the context the detached surface reported.
+   * The match is by tab, so a wrapper component being the one cached and detached while an inner child
+   * registered the tools (e.g. Data Explorer) still clears and later replays them.
    * The component counts as detached ({@link IsResourceDetached}) until it is reattached.
    */
   public NotifyResourceDetached(caller: BaseResourceComponent): void {
     this.detachedResources.add(caller);
-    this.agentToolsByDetachedResource.set(caller, this.currentAgentTools);
-    this.currentAgentTools = [];
-    this.AgentContextUpdated$.next({ Caller: caller, AgentClientTools: [] });
+    const current = this.agentTools;
+    if (current && shareTab(current.Owner, caller)) {
+      this.agentToolsByDetachedResource.set(caller, current.Tools);
+      this.agentTools = null;
+      this.AgentContextUpdated$.next({ Caller: caller, AgentClientTools: [], Lifecycle: 'Detached' });
+      return;
+    }
+    this.AgentContextUpdated$.next({ Caller: caller, Lifecycle: 'Detached' });
   }
 
   /**
@@ -365,12 +549,18 @@ export class NavigationService implements OnDestroy {
   }
 
   /**
-   * Determine if a new tab should be forced based on options and shift key state
+   * Determine if a new tab should be forced based on options and shift key state.
+   * Explicit `options.forceNewTab` always wins over {@link ShiftClickOpensNewTab}.
    */
-  private shouldForceNewTab(options?: NavigationOptions): boolean {
+  protected shouldForceNewTab(options?: NavigationOptions): boolean {
     // If forceNewTab is explicitly set, use that
     if (options?.forceNewTab !== undefined) {
       return options.forceNewTab;
+    }
+
+    // Respect the shell chrome policy opt-out (strict === false preserves default true for uninitialized mocks)
+    if (this.ShiftClickOpensNewTab === false) {
+      return false;
     }
 
     // Otherwise, use global shift key detection
@@ -404,7 +594,7 @@ export class NavigationService implements OnDestroy {
   /**
    * Check if a tab request matches an existing tab's resource
    */
-  private isSameResource(tab: any, request: TabRequest): boolean {
+  private isSameResource(tab: WorkspaceTab, request: TabRequest): boolean {
     // Different apps = different resources
     if (tab.applicationId !== request.ApplicationId) {
       return false;
@@ -414,14 +604,14 @@ export class NavigationService implements OnDestroy {
     if (request.Configuration?.resourceType) {
       const requestRecordId = request.ResourceRecordId || '';
       const tabRecordId = tab.resourceRecordId || '';
-      return tab.configuration?.resourceType === request.Configuration.resourceType &&
+      return tab.configuration?.['resourceType'] === request.Configuration.resourceType &&
              tabRecordId === requestRecordId;
     }
 
     // For app nav items, compare appName and navItemName
     if (request.Configuration?.appName && request.Configuration?.navItemName) {
-      return tab.configuration?.appName === request.Configuration.appName &&
-             tab.configuration?.navItemName === request.Configuration.navItemName;
+      return tab.configuration?.['appName'] === request.Configuration.appName &&
+             tab.configuration?.['navItemName'] === request.Configuration.navItemName;
     }
 
     // Fallback to basic comparison
@@ -431,7 +621,31 @@ export class NavigationService implements OnDestroy {
   /**
    * Open a navigation item within an app
    */
-  public OpenNavItem(appId: string, navItem: NavItem, appColor: string, options?: NavigationOptions): string {
+  public OpenNavItem(
+    appId: string,
+    navItem: NavItem,
+    appColor: string,
+    options?: NavigationOptions,
+    kind: BeforeNavigateTargetKind = 'nav-item'
+  ): string {
+    if (!options?.skipBeforeNavigate && !this.allowNavigation({
+      Target: {
+        Kind: kind,
+        AppId: appId,
+        NavItemName: navItem.Label,
+        Label: navItem.Label,
+        RecordId: navItem.RecordID,
+        Options: options,
+        Configuration: navItem.Configuration
+      }
+    })) {
+      return '';
+    }
+    return this.openNavItemInternal(appId, navItem, appColor, options);
+  }
+
+  /** Shared implementation used by {@link OpenNavItem} and {@link OpenNavItemByName} so `BeforeNavigate$` fires once. */
+  private openNavItemInternal(appId: string, navItem: NavItem, appColor: string, options?: NavigationOptions): string {
     let forceNew = this.shouldForceNewTab(options);
 
     // Get the app to find its name
@@ -505,6 +719,18 @@ export class NavigationService implements OnDestroy {
 
     const recordId = recordPkey.ToURLSegment();
 
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'entity-record',
+        AppId: appId,
+        EntityName: entityName,
+        RecordId: recordId,
+        Options: options
+      }
+    })) {
+      return '';
+    }
+
     // Browser-style dedup: if this exact record is already open in a tab,
     // focus that tab instead of opening a second copy
     if (tabsMode) {
@@ -515,6 +741,12 @@ export class NavigationService implements OnDestroy {
         // THIS open, not wherever they were when the tab was first created
         // (possibly days ago, possibly under an older origin schema).
         this.refreshSourceContext(existing.id, options);
+        // Before activation, so the URL synced for the focused tab already
+        // carries them; the mounted record switches via OnQueryParamsChanged.
+        if (options?.queryParams) {
+          this.applyQueryParamsToTab(existing.id, options.queryParams);
+        }
+        this.applyFormMode(existing.id, options);
         // The activation assert applies to RE-opens too — the same-click
         // stale-stomp that motivated it for fresh opens is equally possible
         // here, and without it the symptom is maddening: opening a record
@@ -538,7 +770,13 @@ export class NavigationService implements OnDestroy {
     const friendlyEntityName = entityInfo?.DisplayName || entityInfo?.Name || entityName;
     const compositeKey = typeof CompositeKey?.FromURLSegment === 'function' ? CompositeKey.FromURLSegment(entityInfo, recordId) : new CompositeKey();
     const cachedRecordName = md ? md.GetCachedRecordNameOnlyIfCached(entityName, compositeKey) : undefined;
-    const initialTitle = cachedRecordName || friendlyEntityName;
+    const keySource = compositeKey?.KeyValuePairs?.length ? compositeKey : recordId;
+    const extractedKey = ExtractPrimaryKeyDisplayValue(keySource);
+    const initialTitle = cachedRecordName
+      ? FormatEntityRecordDisplayTitle(entityInfo, entityName, keySource, cachedRecordName)
+      : IsRawUUIDString(extractedKey)
+        ? FormatEntityRecordDisplayTitle(entityInfo, entityName, keySource, null)
+        : friendlyEntityName;
 
     const request: TabRequest = {
       ApplicationId: appId,
@@ -568,14 +806,23 @@ export class NavigationService implements OnDestroy {
     } else {
       tabId = this.workspaceManager.OpenTab(request, appColor);
     }
+    if (options?.queryParams) {
+      this.applyQueryParamsToTab(tabId, options.queryParams);
+    }
+    this.applyFormMode(tabId, options);
 
     // If the friendly record name was not already in the LRU cache, fire-and-forget
     // an async lookup so the tab title upgrades smoothly once resolved without stalling tab open.
     if (!cachedRecordName && typeof md?.GetEntityRecordName === 'function') {
       md.GetEntityRecordName(entityName, compositeKey)
         .then(resolvedName => {
-          if (resolvedName && typeof this.workspaceManager?.GetTab === 'function' && this.workspaceManager.GetTab(tabId)) {
-            this.workspaceManager.UpdateTabTitle?.(tabId, resolvedName);
+          const formattedTitle = resolvedName
+            ? FormatEntityRecordDisplayTitle(entityInfo, entityName, keySource, resolvedName)
+            : IsRawUUIDString(extractedKey)
+              ? FormatEntityRecordDisplayTitle(entityInfo, entityName, keySource, null)
+              : '';
+          if (formattedTitle && typeof this.workspaceManager?.GetTab === 'function' && this.workspaceManager.GetTab(tabId)) {
+            this.workspaceManager.UpdateTabTitle?.(tabId, formattedTitle);
           }
         })
         .catch(() => {
@@ -608,14 +855,15 @@ export class NavigationService implements OnDestroy {
     }, 0);
   }
 
-  /** Find an already-open tab showing this exact record (records-style dedup) */
+  /**
+   * Find an already-open tab showing this exact record (records-style dedup). Matched through
+   * RecordTabShowsRecord, not string equality: a tab opened from a URL keeps the URL's bare id
+   * while `recordId` here is `ToURLSegment()` ("ID|<id>"), so an exact compare missed the open
+   * tab and opened a second one for the same record.
+   */
   private findOpenRecordTab(entityName: string, recordId: string): { id: string } | null {
     const config = this.workspaceManager.GetConfiguration();
-    const match = config?.tabs.find(t =>
-      t.resourceRecordId === recordId &&
-      t.configuration?.['resourceType'] === RECORDS_RESOURCE_TYPE &&
-      t.configuration?.['Entity'] === entityName
-    );
+    const match = config?.tabs.find(t => RecordTabShowsRecord(t, { EntityName: entityName, RecordId: recordId }));
     return match ? { id: match.id } : null;
   }
 
@@ -650,7 +898,7 @@ export class NavigationService implements OnDestroy {
    * active app/tab snapshot; overlay surfaces pass their own context;
    * 'none' means no origin (no crumb).
    */
-  private resolveSourceContext(options?: NavigationOptions): Record<string, unknown> {
+  private resolveSourceContext(options?: NavigationOptions, origin?: RecordTabOrigin): Record<string, unknown> {
     if (options?.recordSource === 'none') {
       return {};
     }
@@ -676,7 +924,7 @@ export class NavigationService implements OnDestroy {
       }
       return context;
     }
-    return this.captureSourceContext();
+    return this.captureSourceContext(origin);
   }
 
   /**
@@ -685,8 +933,8 @@ export class NavigationService implements OnDestroy {
    * isn't itself a record) the nav page they were on. Rendered by the
    * breadcrumb strip as "App › Page › Record".
    */
-  private captureSourceContext(): Record<string, unknown> {
-    const activeApp = this.appManager.GetActiveApp();
+  private captureSourceContext(origin?: RecordTabOrigin): Record<string, unknown> {
+    const activeApp = origin?.App ?? this.appManager.GetActiveApp();
     if (!activeApp) {
       return {};
     }
@@ -695,7 +943,7 @@ export class NavigationService implements OnDestroy {
       sourceAppName: activeApp.Name
     };
     const config = this.workspaceManager.GetConfiguration();
-    const activeTab = config?.tabs.find(t => t.id === config.activeTabId);
+    const activeTab = origin?.Tab ?? config?.tabs.find(t => t.id === config.activeTabId);
     if (!activeTab || !UUIDsEqual(activeTab.applicationId, activeApp.ID) || !activeTab.title) {
       return context;
     }
@@ -758,17 +1006,20 @@ export class NavigationService implements OnDestroy {
    * The origin crumb's APP segment uses this: classic breadcrumb semantics,
    * each level goes to that level's home.
    */
-  async SwitchToAppHome(appId: string): Promise<void> {
+  async SwitchToAppHome(appId: string): Promise<boolean> {
     const app = this.appManager.GetAllApps().find(a => UUIDsEqual(a.ID, appId));
     if (!app) {
-      return;
+      return false;
     }
     const navItems = await app.GetNavItems();
     const home = navItems.find(i => i.isDefault) ?? navItems[0];
-    await this.SwitchToApp(appId, home?.Label);
+    const switched = await this.SwitchToApp(appId, home?.Label);
+    if (!switched) {
+      return false;
+    }
     const tabId = this.workspaceManager.GetActiveTabId();
     if (!tabId) {
-      return;
+      return true;
     }
     const tab = this.workspaceManager.GetTab(tabId);
     const current = (tab?.configuration?.['queryParams'] || {}) as Record<string, string>;
@@ -780,6 +1031,21 @@ export class NavigationService implements OnDestroy {
       this.applyQueryParamsToTab(tabId, clear);
     }
     this.NotifyQueryParamsChanged(tabId, {}, true);
+    return true;
+  }
+
+  /**
+   * Go to the Home app's landing dashboard. Used where there is nowhere more
+   * specific to return to — e.g. a record loaded straight from a URL is
+   * deleted. Returns false when the deployment has no Home app (or the user
+   * cannot see it), or when `BeforeNavigate$` cancels the switch.
+   */
+  async OpenHomeDashboard(): Promise<boolean> {
+    const homeApp = this.appManager.GetAppByName('Home');
+    if (!homeApp) {
+      return false;
+    }
+    return this.SwitchToAppHome(homeApp.ID);
   }
 
   /**
@@ -805,6 +1071,17 @@ export class NavigationService implements OnDestroy {
         sourceTab.configuration?.['Entity'] === origin.sourceRecordEntity &&
         sourceTab.resourceRecordId === origin.sourceRecordId;
       if (sourceTab && stillParent) {
+        if (!this.allowNavigation({
+          Target: {
+            Kind: 'entity-record',
+            AppId: sourceTab.applicationId,
+            EntityName: origin.sourceRecordEntity,
+            RecordId: origin.sourceRecordId,
+            Label: sourceTab.title
+          }
+        })) {
+          return;
+        }
         this.workspaceManager.SetActiveTab(sourceTab.id);
         return;
       }
@@ -842,6 +1119,17 @@ export class NavigationService implements OnDestroy {
         (!origin.sourceAppId || UUIDsEqual(sourceTab.applicationId, origin.sourceAppId)) &&
         samePage;
       if (sourceTab && stillSourcePage) {
+        if (!this.allowNavigation({
+          Target: {
+            Kind: 'nav-item',
+            AppId: sourceTab.applicationId,
+            NavItemName: origin.sourceNavItemName ?? origin.sourceNavLabel,
+            Label: origin.sourceNavLabel ?? sourceTab.title,
+            Options: origin.sourceQueryParams ? { queryParams: origin.sourceQueryParams } : undefined
+          }
+        })) {
+          return;
+        }
         // Restore the tab's query params to the capture-time snapshot BEFORE
         // activating, so a cached resource component reattaches against the
         // right config (see SwitchToApp's queryParams doc). REPLACE
@@ -875,7 +1163,10 @@ export class NavigationService implements OnDestroy {
     // Re-resolve by the CANONICAL nav-item name when we have it — the label
     // is a display title that may have mutated into something SwitchToApp's
     // nav-item lookup can't match (e.g. a drilled entity name).
-    await this.SwitchToApp(origin.sourceAppId, origin.sourceNavItemName ?? origin.sourceNavLabel, origin.sourceQueryParams);
+    const switched = await this.SwitchToApp(origin.sourceAppId, origin.sourceNavItemName ?? origin.sourceNavLabel, origin.sourceQueryParams);
+    if (!switched) {
+      return;
+    }
     // Same drift-proofing as the exact-tab path: force the delivery so the
     // restore can't be deduped away.
     if (origin.sourceQueryParams && Object.keys(origin.sourceQueryParams).length > 0) {
@@ -897,14 +1188,28 @@ export class NavigationService implements OnDestroy {
   ): string {
     const appId = this.getDefaultApplicationId();
     const appColor = this.getDefaultAppColor();
-    let forceNew = this.shouldForceNewTab(options);
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'view',
+        AppId: appId,
+        RecordId: viewId,
+        Label: viewName,
+        Options: options
+      }
+    })) {
+      return '';
+    }
+    const hasExtraFilter = Boolean(options?.extraFilter);
+    let forceNew = this.shouldForceNewTab(options) || hasExtraFilter;
+    const title = hasExtraFilter && !viewName.includes('(Filtered)') ? `${viewName} (Filtered)` : viewName;
 
     const request: TabRequest = {
       ApplicationId: appId,
-      Title: viewName,
+      Title: title,
       Configuration: {
         resourceType: 'MJ: User Views',
         viewId,
+        ExtraFilter: options?.extraFilter,
         recordId: viewId  // Also needed in Configuration for tab-container.component to populate ResourceRecordID
       },
       ResourceRecordId: viewId,
@@ -922,17 +1227,40 @@ export class NavigationService implements OnDestroy {
   }
 
   /**
-   * Open a dashboard
-   * Uses Home app if available, otherwise falls back to active app or system app
+   * Open a dashboard in a tab of an application: `options.applicationId` when that application is
+   * loaded, otherwise the default application (Home app if available, otherwise the active app or
+   * system app). The workspace matches open tabs per application, so a tab that shows the same
+   * dashboard in another application is not reused. A tab already open for the dashboard is
+   * focused. Otherwise a plain open replaces the preview tab, so Back returns to the page it
+   * showed, and a Shift-click or `options.forceNewTab` opens a separate tab.
+   * `options.openInEditMode` asks the tab to enter edit mode (see
+   * {@link TakeDashboardEditModeRequest}). The tab holds the request in its configuration, and
+   * {@link DashboardEditModeRequested$} tells the component bound to the tab.
    */
   public OpenDashboard(
     dashboardId: string,
     dashboardName: string,
-    options?: NavigationOptions
+    options?: DashboardNavigationOptions
   ): string {
-    const appId = this.getDefaultApplicationId();
-    const appColor = this.getDefaultAppColor();
+    const app = options?.applicationId ? this.appManager.GetAppById(options.applicationId) : undefined;
+    const appId = app ? app.ID : this.getDefaultApplicationId();
+    const appColor = app ? app.GetColor() : this.getDefaultAppColor();
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'dashboard',
+        AppId: appId,
+        RecordId: dashboardId,
+        Label: dashboardName,
+        Options: options
+      }
+    })) {
+      return '';
+    }
     let forceNew = this.shouldForceNewTab(options);
+
+    const normalizedRecordKey = options?.recordKey !== undefined
+      ? (options.recordKey && options.recordKey.trim().length > 0 ? options.recordKey.trim() : null)
+      : undefined;
 
     const request: TabRequest = {
       ApplicationId: appId,
@@ -940,7 +1268,9 @@ export class NavigationService implements OnDestroy {
       Configuration: {
         resourceType: 'Dashboards',
         dashboardId,
-        recordId: dashboardId  // Also needed in Configuration for tab-container.component to populate ResourceRecordID
+        recordId: dashboardId, // Also needed in Configuration for tab-container.component to populate ResourceRecordID
+        ...(options?.openInEditMode ? { [DASHBOARD_EDIT_MODE_REQUEST_KEY]: true } : {}),
+        ...(normalizedRecordKey ? { recordKey: normalizedRecordKey } : {}),
       },
       ResourceRecordId: dashboardId,
       IsPinned: options?.pinTab || false
@@ -949,11 +1279,93 @@ export class NavigationService implements OnDestroy {
     // Handle transition from single-resource mode
     forceNew = this.handleSingleResourceModeTransition(forceNew, request);
 
-    if (forceNew) {
-      return this.workspaceManager.OpenTabForced(request, appColor);
-    } else {
-      return this.workspaceManager.OpenTab(request, appColor);
+    const tabId = forceNew ? this.workspaceManager.OpenTabForced(request, appColor) : this.workspaceManager.OpenTab(request, appColor);
+    const mergedQueryParams: Record<string, string | null> = {
+      ...(options?.queryParams ?? {}),
+      ...(normalizedRecordKey !== undefined ? { recordKey: normalizedRecordKey } : {}),
+    };
+    if (normalizedRecordKey !== undefined) {
+      this.workspaceManager.UpdateTabConfiguration(tabId, { recordKey: normalizedRecordKey ?? undefined });
+      this.dashboardRecordKeyRequests.next({ TabId: tabId, DashboardId: dashboardId, RecordKey: normalizedRecordKey });
     }
+    if (Object.keys(mergedQueryParams).length > 0) {
+      this.applyQueryParamsToTab(tabId, mergedQueryParams);
+    }
+    if (options?.openInEditMode) {
+      this.requestEditModeInOpenTab(tabId);
+    }
+    return tabId;
+  }
+
+  /** Persists a dashboard tab's active bound recordKey into its TabConfiguration so restores match the picker/URL. */
+  public UpdateDashboardTabRecordKey(tabId: string | null | undefined, recordKey: string | null): void {
+    const id = tabId?.trim();
+    if (!id) return;
+    const normalized = recordKey && recordKey.trim().length > 0 ? recordKey.trim() : undefined;
+    this.workspaceManager.UpdateTabConfiguration(id, { recordKey: normalized });
+  }
+
+  /**
+   * Emits the ID of the tab an {@link OpenDashboard} call with `openInEditMode` opened. The component
+   * bound to the tab takes the request with {@link TakeDashboardEditModeRequest}.
+   */
+  public get DashboardEditModeRequested$(): Observable<string> {
+    return this.dashboardEditModeRequests.asObservable();
+  }
+
+  /** Emits when OpenDashboard targets a dashboard tab with an explicit recordKey so reused open tabs switch records live. */
+  public get DashboardRecordKeyRequested$(): Observable<{ TabId: string; DashboardId: string; RecordKey: string | null }> {
+    return this.dashboardRecordKeyRequests.asObservable();
+  }
+
+  /**
+   * Returns true when the tab shows the dashboard in the application and has an `openInEditMode`
+   * request (see {@link OpenDashboard}), and removes that request from the tab, so only the first
+   * call returns true. The dashboard tab calls this when its dashboard has loaded, when
+   * {@link DashboardEditModeRequested$} names its tab, and when the tab container reattaches it to a
+   * new tab. A restored or reloaded tab then opens for viewing. OpenTab can replace a preview tab in
+   * place, so a cached component can still be bound to a tab that now shows another dashboard, or
+   * the same dashboard in another application. That tab keeps its request for its own component.
+   * @param dashboardId The dashboard the caller shows.
+   * @param applicationId The application of the caller's tab.
+   */
+  public TakeDashboardEditModeRequest(tabId: string, dashboardId: string, applicationId: string): boolean {
+    const tab = tabId ? this.workspaceManager.GetTab(tabId) : undefined;
+    if (!tab || !this.holdsDashboardEditModeRequest(tab, dashboardId) || !UUIDsEqual(tab.applicationId, applicationId)) {
+      return false;
+    }
+    this.workspaceManager.UpdateTabConfiguration(tabId, { [DASHBOARD_EDIT_MODE_REQUEST_KEY]: undefined });
+    return true;
+  }
+
+  /** The dashboard a dashboard tab shows: its record, else the dashboard ID in its configuration. */
+  private tabDashboardId(tab: WorkspaceTab): string {
+    const configured = tab.configuration?.['dashboardId'];
+    return tab.resourceRecordId || (typeof configured === 'string' ? configured : '');
+  }
+
+  /** True when the tab shows the dashboard and holds an edit-mode request. */
+  private holdsDashboardEditModeRequest(tab: WorkspaceTab, dashboardId: string): boolean {
+    return tab.configuration?.[DASHBOARD_EDIT_MODE_REQUEST_KEY] === true && UUIDsEqual(this.tabDashboardId(tab), dashboardId);
+  }
+
+  /**
+   * Makes sure the tab holds the edit-mode request, and tells the component bound to the tab. A new
+   * tab and a tab that OpenTab replaced or merged into already hold it; OpenTabForced leaves an open
+   * tab's configuration alone. The event reaches a component that is already loaded (the
+   * dashboard's open tab, or a cached component reattached to the replaced tab), which no load
+   * would reach. A component that is still loading ignores it and takes the request when its
+   * dashboard loads, and TakeDashboardEditModeRequest stops a stale component from taking it.
+   */
+  private requestEditModeInOpenTab(tabId: string): void {
+    const tab = this.workspaceManager.GetTab(tabId);
+    if (!tab) {
+      return;
+    }
+    if (tab.configuration?.[DASHBOARD_EDIT_MODE_REQUEST_KEY] !== true) {
+      this.workspaceManager.UpdateTabConfiguration(tabId, { [DASHBOARD_EDIT_MODE_REQUEST_KEY]: true });
+    }
+    this.dashboardEditModeRequests.next(tabId);
   }
 
   /**
@@ -968,7 +1380,31 @@ export class NavigationService implements OnDestroy {
   ): string {
     const appId = this.getDefaultApplicationId();
     const appColor = this.getDefaultAppColor();
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'artifact',
+        AppId: appId,
+        RecordId: artifactId,
+        Label: artifactName,
+        Options: options
+      }
+    })) {
+      return '';
+    }
     let forceNew = this.shouldForceNewTab(options);
+
+    // Dedup across open artifact tabs (case-insensitive UUID match) so deep-link
+    // query params land synchronously on the existing tab before activation.
+    if (!forceNew) {
+      const existing = this.findOpenArtifactTab(artifactId);
+      if (existing) {
+        if (options?.queryParams) {
+          this.applyQueryParamsToTab(existing.id, options.queryParams);
+        }
+        this.workspaceManager.SetActiveTab(existing.id);
+        return existing.id;
+      }
+    }
 
     const request: TabRequest = {
       ApplicationId: appId,
@@ -985,11 +1421,32 @@ export class NavigationService implements OnDestroy {
     // Handle transition from single-resource mode
     forceNew = this.handleSingleResourceModeTransition(forceNew, request);
 
-    if (forceNew) {
-      return this.workspaceManager.OpenTabForced(request, appColor);
-    } else {
-      return this.workspaceManager.OpenTab(request, appColor);
+    const tabId = forceNew
+      ? this.workspaceManager.OpenTabForced(request, appColor)
+      : this.workspaceManager.OpenTab(request, appColor);
+    if (options?.queryParams) {
+      this.applyQueryParamsToTab(tabId, options.queryParams);
     }
+    return tabId;
+  }
+
+  /**
+   * Find an already-open tab displaying the given artifact ID (case-insensitive UUID match).
+   */
+  private findOpenArtifactTab(artifactId: string): { id: string } | null {
+    const config = this.workspaceManager.GetConfiguration?.();
+    const match = config?.tabs.find(t => {
+      const resType = (t.configuration?.['resourceType'] as string | undefined)?.trim().toLowerCase();
+      if (resType !== 'artifacts') {
+        return false;
+      }
+      const tabRecordId = t.resourceRecordId
+        || (t.configuration?.['recordId'] as string | undefined)
+        || (t.configuration?.['artifactId'] as string | undefined)
+        || '';
+      return UUIDsEqual(tabRecordId, artifactId);
+    });
+    return match ? { id: match.id } : null;
   }
 
   /**
@@ -999,14 +1456,24 @@ export class NavigationService implements OnDestroy {
    */
   public OpenDynamicView(
     entityName: string,
-    extraFilter?: string,
+    extraFilter?: string | PlatformSQL,
     options?: NavigationOptions
   ): string {
     const appId = this.getDefaultApplicationId();
     const appColor = this.getDefaultAppColor();
-    let forceNew = this.shouldForceNewTab(options);
-
     const filterSuffix = extraFilter ? ' (Filtered)' : '';
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'dynamic-view',
+        AppId: appId,
+        EntityName: entityName,
+        Label: `${entityName}${filterSuffix}`,
+        Options: options
+      }
+    })) {
+      return '';
+    }
+    let forceNew = this.shouldForceNewTab(options);
     const request: TabRequest = {
       ApplicationId: appId,
       Title: `${entityName}${filterSuffix}`,
@@ -1014,6 +1481,7 @@ export class NavigationService implements OnDestroy {
         resourceType: 'MJ: User Views',
         Entity: entityName,
         ExtraFilter: extraFilter,
+        AlternateBaseView: options?.alternateBaseView ?? undefined,
         isDynamic: true,
         recordId: 'dynamic'  // Special marker for dynamic views
       },
@@ -1042,7 +1510,19 @@ export class NavigationService implements OnDestroy {
   ): string {
     const appId = this.getDefaultApplicationId();
     const appColor = this.getDefaultAppColor();
-    let forceNew = this.shouldForceNewTab(options);
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'query',
+        AppId: appId,
+        RecordId: queryId,
+        Label: queryName,
+        Options: options
+      }
+    })) {
+      return '';
+    }
+    const hasParams = Boolean(options?.parameters && Object.keys(options.parameters).length > 0);
+    let forceNew = this.shouldForceNewTab(options) || hasParams;
 
     const request: TabRequest = {
       ApplicationId: appId,
@@ -1050,6 +1530,7 @@ export class NavigationService implements OnDestroy {
       Configuration: {
         resourceType: 'Queries',
         queryId,
+        parameters: hasParams ? options!.parameters : undefined,
         recordId: queryId  // Also needed in Configuration for tab-container.component to populate ResourceRecordID
       },
       ResourceRecordId: queryId,
@@ -1067,25 +1548,92 @@ export class NavigationService implements OnDestroy {
   }
 
   /**
-   * Open a new entity record creation form
-   * Uses Home app if available, otherwise falls back to active app or system app
-   * @param entityName The name of the entity to create a new record for
-   * @param options Navigation options including optional newRecordValues for pre-populating fields
+   * Canonical drill-down navigation handler preserving full cross-platform `PlatformSQL` filters,
+   * `SavedViewID + ExtraFilter` combinations, and bound `QueryID + Parameters`.
+   */
+  public OpenDrilldownTarget(
+    event: DrilldownNavigateRequest,
+    options?: NavigationOptions
+  ): string {
+    if (!event || !event.Options) {
+      return '';
+    }
+    if (event.TargetKind === 'dashboard' && event.Options.DashboardID) {
+      return this.OpenDashboard(
+        event.Options.DashboardID,
+        event.Options.DashboardName || event.Options.Label || 'Dashboard',
+        {
+          ...options,
+          ...(event.Options.BoundRecordKey ? { recordKey: event.Options.BoundRecordKey } : {}),
+        }
+      );
+    }
+    if (event.TargetKind === 'query' && event.Options.QueryID) {
+      return this.OpenQuery(
+        event.Options.QueryID,
+        event.Options.QueryName || event.Options.Label || 'Query',
+        {
+          ...options,
+          ...(event.Options.Parameters ? { parameters: event.Options.Parameters } : {}),
+        }
+      );
+    }
+    if (event.TargetKind === 'view') {
+      if (event.Options.SavedViewID) {
+        return this.OpenView(
+          event.Options.SavedViewID,
+          event.Options.Label || event.Options.EntityName || 'View',
+          {
+            ...options,
+            ...(event.Options.ExtraFilter ? { extraFilter: event.Options.ExtraFilter } : {}),
+          }
+        );
+      }
+      if (event.Options.EntityName) {
+        return this.OpenDynamicView(
+          event.Options.EntityName,
+          event.Options.ExtraFilter,
+          options
+        );
+      }
+    }
+    return '';
+  }
+
+  /**
+   * The shell can mount a deep-linked resource before SetActiveApp finishes.
+   * Resolve its owning app from the live workspace and the user's loaded apps.
+   */
+  private resolveRecordTabOrigin(tabId?: string): RecordTabOrigin | undefined {
+    const tab = tabId ? this.workspaceManager.GetTab(tabId) : undefined;
+    const app = tab && this.appManager.GetAppById(tab.applicationId);
+    return tab && app ? { Tab: tab, App: app } : undefined;
+  }
+
+  /**
+   * Open a creation form in the caller's app. Without a live source tab, keep
+   * the usual records-style active app or classic Home-first assignment.
    */
   public OpenNewEntityRecord(
     entityName: string,
-    options?: NavigationOptions
+    options?: NewRecordNavigationOptions
   ): string {
-    // Records style: new-record tabs are RECORD tabs and get the same
-    // treatment as OpenEntityRecord — assigned to the ACTIVE app, always a
-    // new tab, nav pins preserved, origin captured. Without the forceNew,
-    // the non-forced OpenTab consumed the user's nav page as the
-    // replaceable temp tab and CONVERTED it into a records-region tab —
-    // silently destroying the page they were on.
     const tabsMode = IsRecordTabsStyle();
-    const activeApp = this.appManager.GetActiveApp();
-    const appId = tabsMode && activeApp ? activeApp.ID : this.getDefaultApplicationId();
-    const appColor = tabsMode && activeApp ? activeApp.GetColor() : this.getDefaultAppColor();
+    const origin = this.resolveRecordTabOrigin(options?.SourceTabId);
+    const app = origin?.App ?? (tabsMode ? this.appManager.GetActiveApp() : null);
+    const appId = app?.ID ?? this.getDefaultApplicationId();
+    const appColor = app ? app.GetColor() : this.getDefaultAppColor();
+
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'new-entity-record',
+        AppId: appId,
+        EntityName: entityName,
+        Options: options
+      }
+    })) {
+      return '';
+    }
 
     // A NEW record keeps forcing its own tab under the records style: it is
     // unsaved work from the moment it opens, so it must never land on top of
@@ -1105,7 +1653,7 @@ export class NavigationService implements OnDestroy {
         recordId: '',        // Empty recordId indicates new record
         isNew: true,         // Flag to indicate this is a new record
         NewRecordValues: options?.newRecordValues,  // Pass through initial values if provided
-        ...this.resolveSourceContext(options)
+        ...this.resolveSourceContext(options, origin)
       },
       ResourceRecordId: '',  // Empty for new records
       // Pinned under the records style so the region's preview replacement can
@@ -1125,12 +1673,29 @@ export class NavigationService implements OnDestroy {
     } else {
       tabId = this.workspaceManager.OpenTab(request, appColor);
     }
+    // The open may have focused an EXISTING new-record tab (forced opens and
+    // classic OpenTab both dedup on entity + empty id) — often the dead-end
+    // custom form the user is escaping. The param reaches it either way.
+    this.applyFormMode(tabId, options);
 
     if (tabsMode) {
       this.assertRecordActivation(tabId);
     }
 
     return tabId;
+  }
+
+  /**
+   * Land a standard-form request (MJ#4755) on the tab an open reached. The
+   * mode lives ONLY in the tab's `form` query param: the shell mirrors it into
+   * the URL, and BaseResourceComponent delivers it live to a mounted record —
+   * including one on a tab that dedup focused rather than created. A plain
+   * open leaves the tab's current mode alone.
+   */
+  private applyFormMode(tabId: string, options?: NavigationOptions): void {
+    if (options?.formMode) {
+      this.applyQueryParamsToTab(tabId, { [FORM_MODE_QUERY_PARAM]: options.formMode });
+    }
   }
 
   /**
@@ -1148,6 +1713,17 @@ export class NavigationService implements OnDestroy {
   ): string {
     const appId = this.getDefaultApplicationId();
     const appColor = this.getDefaultAppColor();
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'search',
+        AppId: appId,
+        Label: query,
+        Options: options,
+        Configuration: searchOptions ? { ...searchOptions } : undefined
+      }
+    })) {
+      return '';
+    }
     let forceNew = this.shouldForceNewTab(options);
 
     const config: Record<string, unknown> = {
@@ -1212,7 +1788,7 @@ export class NavigationService implements OnDestroy {
 
     // Find the nav item by name
     const navItems = await app.GetNavItems();
-    const navItem = navItems.find(item => item.Label === navItemName);
+    const navItem = FindNavItemByLabel(navItems, navItemName);
     if (!navItem) {
       return null;
     }
@@ -1226,14 +1802,30 @@ export class NavigationService implements OnDestroy {
       }
     };
 
-    // Use existing OpenNavItem
-    return this.OpenNavItem(targetAppId, mergedNavItem, app.GetColor(), options);
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'nav-item-by-name',
+        AppId: targetAppId,
+        NavItemName: navItemName,
+        Label: navItem.Label,
+        RecordId: navItem.RecordID,
+        Options: options,
+        Configuration: mergedNavItem.Configuration
+      }
+    })) {
+      return null;
+    }
+
+    // Use internal helper so BeforeNavigate$ is emitted exactly once
+    return this.openNavItemInternal(targetAppId, mergedNavItem, app.GetColor(), options);
   }
 
   /**
    * Switch to an application by ID.
    * This sets the app as active and either opens a specific nav item or creates a default tab.
    * If the requested nav item already has an open tab, switches to that tab instead of creating a new one.
+   * A nav item the app no longer has, which moved to another app ({@link ResolveMovedNavItem}), opens in that
+   * app with the same query params when the user has that app.
    * @param appId The application ID to switch to
    * @param navItemName Optional name of a nav item to open within the app. If provided, opens that nav item.
    * @param queryParams Optional query params to apply to the target tab. Applied SYNCHRONOUSLY once the
@@ -1242,13 +1834,39 @@ export class NavigationService implements OnDestroy {
    *                    BEFORE the tab-container reattaches the cached component, otherwise the cache
    *                    restores its own (stale) saved params and the navigation intent is lost.
    */
-  async SwitchToApp(appId: string, navItemName?: string, queryParams?: Record<string, string | null>): Promise<void> {
-    await this.appManager.SetActiveApp(appId);
+  async SwitchToApp(appId: string, navItemName?: string, queryParams?: Record<string, string | null>): Promise<boolean> {
+    // Resolved before BeforeNavigate$/SetActiveApp, so the app the nav item moved from never activates
+    // and BeforeNavigate$ fires once for the real destination.
+    const incomingSection = typeof queryParams?.['section'] === 'string' ? queryParams['section'] : undefined;
+    const moved = await this.resolveMovedNavItem(appId, navItemName, undefined, incomingSection);
+    if (moved) {
+      if (!moved.TargetNavItem) {
+        return false;
+      }
+      const mergedParams = moved.ToQueryParams
+        ? { ...moved.ToQueryParams, ...(queryParams ?? {}) }
+        : queryParams;
+      return this.SwitchToApp(moved.AppId, moved.NavItemName, mergedParams);
+    }
 
     const app = this.appManager.GetAllApps().find(a => UUIDsEqual(a.ID, appId));
-    if (!app) {
-      return;
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'nav-item',
+        AppId: appId,
+        NavItemName: navItemName,
+        Label: navItemName ?? app?.Name,
+        Options: queryParams ? { queryParams } : undefined
+      }
+    })) {
+      return false;
     }
+
+    if (!app) {
+      return false;
+    }
+
+    await this.appManager.SetActiveApp(appId);
 
     // Records style: record tabs are ASSIGNED to apps but live in their own
     // region — switching to an app must surface its NAV pages, so records
@@ -1266,7 +1884,7 @@ export class NavigationService implements OnDestroy {
     // If a specific nav item is requested
     if (navItemName) {
       const navItems = await app.GetNavItems();
-      const navItem = navItems.find(item => item.Label === navItemName);
+      const navItem = FindNavItemByLabel(navItems, navItemName);
       if (navItem) {
         // Check if there's already a tab for this nav item. Identity check
         // uses configuration.navItemName when the tab carries it — TITLES
@@ -1288,8 +1906,8 @@ export class NavigationService implements OnDestroy {
           // Switch to existing tab
           this.workspaceManager.SetActiveTab(existingTab.id);
         } else {
-          // Open new tab for this nav item
-          this.OpenNavItem(appId, navItem, app.GetColor());
+          // Open new tab for this nav item via internal path so BeforeNavigate$ emits once
+          this.openNavItemInternal(appId, navItem, app.GetColor());
         }
         // Apply the requested query params to whichever tab is now active — synchronously,
         // so they're present before the (possibly cached) resource component reattaches.
@@ -1299,7 +1917,7 @@ export class NavigationService implements OnDestroy {
             this.applyQueryParamsToTab(targetTabId, queryParams);
           }
         }
-        return;
+        return true;
       }
       // Nav item not found, fall through to default behavior
     }
@@ -1330,6 +1948,226 @@ export class NavigationService implements OnDestroy {
         this.applyQueryParamsToTab(targetTabId, queryParams);
       }
     }
+    return true;
+  }
+
+  /**
+   * The new app and nav item for a nav item the app no longer has ({@link ResolveMovedNavItem}); null when the nav
+   * item did not move, the app still has it, or the user lacks the new app.
+   */
+  private async resolveMovedNavItem(
+    appId: string,
+    navItemName?: string,
+    fallbackAppName?: string,
+    section?: string
+  ): Promise<MovedNavItemTarget | null> {
+    const apps = this.appManager.GetAllApps();
+    const activeApp = apps.find(a => UUIDsEqual(a.ID, appId));
+    const appName = activeApp?.Name ?? fallbackAppName ?? this.findMetadataAppNameById(appId);
+    if (!appName) {
+      return null;
+    }
+    const resolved = navItemName
+      ? await ResolveMovedNavItem(appName, navItemName, apps, undefined, section)
+      : ResolveRetiredApplication(appName, apps);
+    if (!resolved) {
+      return null;
+    }
+    let targetNavItem: NavItem | undefined;
+    try {
+      const targetNavItems = await resolved.App.GetNavItems();
+      const targetLabel = resolved.Move.ToNavItem.trim().toLowerCase();
+      targetNavItem = targetNavItems.find(item => item.Label.trim().toLowerCase() === targetLabel);
+    } catch {
+      targetNavItem = undefined;
+    }
+    return {
+      AppId: resolved.App.ID,
+      AppName: resolved.App.Name,
+      NavItemName: resolved.Move.ToNavItem,
+      ToQueryParams: resolved.Move.ToQueryParams,
+      TargetNavItem: targetNavItem,
+    };
+  }
+
+  /** Resolves an application's Name from metadata (including retired Status='Deprecated' rows) by ID. */
+  private findMetadataAppNameById(appId: string): string | undefined {
+    try {
+      const md = Metadata.Provider; // global-provider-ok: navigation service shell singleton resolves retired application name by ID from global metadata cache
+      const hit = md?.Applications?.find(a => UUIDsEqual(a.ID, appId));
+      return hit?.Name;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The retarget run in progress, if any. */
+  private movedNavItemTabsRun: Promise<number> | null = null;
+
+  /** The retarget run queued after the one in progress, shared by the calls made meanwhile. */
+  private movedNavItemTabsQueuedRun: Promise<number> | null = null;
+
+  /** The user's app list that the last retarget run read, as a key of its app IDs. */
+  private movedNavItemTabsAppsKey: string | null = null;
+
+  /**
+   * Moves each saved tab of a moved nav item ({@link ResolveMovedNavItem}) to the new app's nav item, when the tab's
+   * app no longer has the nav item and the user has the new app. The tab keeps its id, driver class and query params.
+   * When the new app already has a tab for that nav item, the saved tab is closed instead, and the existing tab
+   * becomes active if the saved tab was. Waits for the user's app list. Runs never overlap: a call made during a run
+   * gets the one run after it, which every call made meanwhile shares.
+   * @returns The number of saved tabs it moved or closed. A failure is logged and changes nothing.
+   */
+  public RetargetMovedNavItemTabs(): Promise<number> {
+    if (this.movedNavItemTabsRun) {
+      if (!this.movedNavItemTabsQueuedRun) {
+        this.movedNavItemTabsQueuedRun = this.movedNavItemTabsRun.then(() => {
+          this.movedNavItemTabsQueuedRun = null;
+          return this.RetargetMovedNavItemTabs();
+        });
+      }
+      return this.movedNavItemTabsQueuedRun;
+    }
+    const run = this.retargetMovedNavItemTabsOnce().finally(() => {
+      this.movedNavItemTabsRun = null;
+    });
+    this.movedNavItemTabsRun = run;
+    return run;
+  }
+
+  /**
+   * Runs {@link RetargetMovedNavItemTabs} now, and again each time the user's app list changes while no app load is
+   * in progress, for example when an app is installed during the session. Resolves after the first run.
+   * @returns The subscription for the later runs. Unsubscribe it to stop them.
+   */
+  public async WatchMovedNavItemTabs(): Promise<Subscription> {
+    await this.RetargetMovedNavItemTabs();
+    return combineLatest([this.appManager.Applications, this.appManager.Loading])
+      .pipe(filter(([, loading]) => !loading))
+      .subscribe(([apps]) => {
+        if (appListKey(apps) !== this.movedNavItemTabsAppsKey) {
+          void this.RetargetMovedNavItemTabs();
+        }
+      });
+  }
+
+  /** One retarget run, after the user's app list is ready. Logs a failure and returns 0. */
+  private async retargetMovedNavItemTabsOnce(): Promise<number> {
+    try {
+      await this.appManager.WhenReady();
+      this.movedNavItemTabsAppsKey = appListKey(this.appManager.GetAllApps());
+      return this.applyMovedNavItemTabs(await this.findMovedNavItemTabs());
+    } catch (error) {
+      LogError(`NavigationService.RetargetMovedNavItemTabs: ${error instanceof Error ? error.message : String(error)}`);
+      return 0;
+    }
+  }
+
+  /** The saved tabs of a nav item that moved, keyed by tab id. */
+  private async findMovedNavItemTabs(): Promise<Map<string, MovedNavItemTab>> {
+    const movedTabs = new Map<string, MovedNavItemTab>();
+    for (const tab of this.workspaceManager.GetConfiguration()?.tabs ?? []) {
+      const navItemName = tab.configuration?.['navItemName'];
+      if (typeof navItemName !== 'string' || navItemName.length === 0) {
+        continue;
+      }
+      const fallbackAppName = typeof tab.configuration?.['appName'] === 'string' ? tab.configuration['appName'] : undefined;
+      const savedQp = tab.configuration?.['queryParams'] as Record<string, string> | undefined;
+      const savedSection = typeof savedQp?.['section'] === 'string' ? savedQp['section'] : undefined;
+      const target = await this.resolveMovedNavItem(tab.applicationId, navItemName, fallbackAppName, savedSection);
+      if (target) {
+        movedTabs.set(tab.id, { ApplicationId: tab.applicationId, NavItemName: navItemName, Target: target });
+      }
+    }
+    return movedTabs;
+  }
+
+  /**
+   * Writes the moved tabs into the current workspace and returns how many it moved or closed. A saved tab whose new
+   * place already has a tab is closed, and that tab becomes active if the saved tab was. A tab whose app or nav item
+   * changed after it was read stays as it is now.
+   */
+  private applyMovedNavItemTabs(movedTabs: Map<string, MovedNavItemTab>): number {
+    const config = this.workspaceManager.GetConfiguration();
+    if (!config || movedTabs.size === 0) {
+      return 0;
+    }
+    let { tabs, activeTabId } = config;
+    let changed = 0;
+    for (const [tabId, moved] of movedTabs) {
+      const tab = tabs.find(t => t.id === tabId);
+      if (!tab || !this.isTabOfNavItem(tab, moved.ApplicationId, moved.NavItemName)) {
+        continue;
+      }
+      if (!moved.Target.TargetNavItem) {
+        // Destination nav item is unavailable to this user (e.g., filtered out by authorization):
+        // drop the stale saved tab instead of keeping its former driver class.
+        tabs = tabs.filter(t => t.id !== tabId);
+        if (activeTabId === tabId) {
+          activeTabId = tabs[0]?.id ?? null;
+        }
+        changed++;
+        continue;
+      }
+      const existing = tabs.find(t => t.id !== tabId && this.isTabOfNavItem(t, moved.Target.AppId, moved.Target.NavItemName));
+      if (existing) {
+        tabs = tabs.filter(t => t.id !== tabId);
+        activeTabId = activeTabId === tabId ? existing.id : activeTabId;
+      } else {
+        tabs = tabs.map(t => (t.id === tabId ? this.retargetTab(t, moved.Target) : t));
+      }
+      changed++;
+    }
+    if (changed > 0) {
+      this.workspaceManager.UpdateConfiguration({ ...config, tabs, activeTabId });
+    }
+    return changed;
+  }
+
+  /** True when the tab belongs to the app and carries the nav item name. */
+  private isTabOfNavItem(tab: WorkspaceTab, appId: string, navItemName: string): boolean {
+    return UUIDsEqual(tab.applicationId, appId) && tab.configuration?.['navItemName'] === navItemName;
+  }
+
+  /**
+   * Rewrites a saved tab to target its moved application and nav item, updating
+   * resourceType, resourceRecordId, and driverClass from the target nav item when available.
+   */
+  private retargetTab(tab: WorkspaceTab, target: MovedNavItemTarget): WorkspaceTab {
+    const existingQp = (tab.configuration?.['queryParams'] as Record<string, string> | undefined) ?? undefined;
+    const mergedQp = target.ToQueryParams
+      ? { ...target.ToQueryParams, ...(existingQp ?? {}) }
+      : existingQp;
+    const nextConfig: Record<string, unknown> = {
+      ...tab.configuration,
+      appId: target.AppId,
+      appName: target.AppName,
+      navItemName: target.NavItemName,
+      ...(mergedQp ? { queryParams: mergedQp } : {}),
+    };
+    let nextRecordId = tab.resourceRecordId;
+    if (target.TargetNavItem) {
+      if (target.TargetNavItem.ResourceType) {
+        nextConfig['resourceType'] = target.TargetNavItem.ResourceType;
+      }
+      if (target.TargetNavItem.RecordID) {
+        nextRecordId = target.TargetNavItem.RecordID;
+        delete nextConfig['driverClass'];
+      } else if (target.TargetNavItem.DriverClass) {
+        nextRecordId = '';
+        nextConfig['driverClass'] = target.TargetNavItem.DriverClass;
+      }
+      if (target.TargetNavItem.Configuration) {
+        Object.assign(nextConfig, target.TargetNavItem.Configuration);
+      }
+    }
+    return {
+      ...tab,
+      applicationId: target.AppId,
+      title: target.NavItemName,
+      resourceRecordId: nextRecordId,
+      configuration: nextConfig,
+    };
   }
 
   /**
@@ -1408,6 +2246,34 @@ export class NavigationService implements OnDestroy {
   }
 
   /**
+   * Notify subscribers that a resource component in a tab has completed loading.
+   */
+  public NotifyResourceLoaded(event: ResourceLoadedEvent): void {
+    this.resourceLoaded$.next(event);
+  }
+
+  /**
+   * Resolve a nav item within an application by stable `Key` first, then `DriverClass`.
+   * Never matches by `Label`, since hosts may rename display labels.
+   */
+  public async FindNavItem(appId: string, keyOrDriverClass: string): Promise<NavItem | undefined> {
+    if (!appId || !keyOrDriverClass) {
+      return undefined;
+    }
+    const app =
+      this.appManager.GetAppById(appId) ??
+      this.appManager.GetAllApps().find(a => UUIDsEqual(a.ID, appId));
+    if (!app) {
+      return undefined;
+    }
+    const navItems = await app.GetNavItems();
+    return (
+      navItems.find(item => item.Key === keyOrDriverClass) ??
+      navItems.find(item => item.DriverClass === keyOrDriverClass)
+    );
+  }
+
+  /**
    * Notify subscribers that query params changed on a specific tab.
    * Called by the shell when back/forward navigation changes query params on the active tab.
    * The notification includes the tab ID so only the component in that tab reacts.
@@ -1429,15 +2295,111 @@ export class NavigationService implements OnDestroy {
    * component that mounts from workspace restoration can subscribe here and still
    * pick up its initial deep-link state regardless of whether the params landed in
    * the tab config before or after it mounted.
+   *
+   * With `owner`, the params arrive only while the tab shows that resource (see
+   * {@link IsTabShowingResource}). A tab can be reused for another resource while the
+   * owner stays alive in the component cache, still bound to the tab's ID. Consecutive
+   * identical param emissions for the same visible owner are deduplicated, while
+   * switching away to another resource (or temporarily removing the tab) and returning
+   * re-emits the current params even when they are unchanged.
+   *
+   * Exception: when a visible owner previously had non-empty params and becomes visible
+   * again with an empty `{}` object (a plain tab switch before the tab container restores
+   * `savedQueryParams`), that transient empty emission is skipped so cached component
+   * state is not reset. Returning with non-empty params still emits immediately, clearing
+   * params while the owner remains visible still emits `{}`, and explicit resets still
+   * flow through {@link SwitchToAppHome} (which calls {@link NotifyQueryParamsChanged}
+   * with `force = true`). State is tracked per subscription via `scan` so observers do
+   * not share it.
    */
-  public ObserveTabQueryParams(tabId: string): Observable<Record<string, string>> {
+  public ObserveTabQueryParams(tabId: string, owner?: ResourceData): Observable<Record<string, string>> {
+    const initialState: TabQueryParamEmissionState = {
+      prevShows: undefined,
+      hadNonEmptyParams: false,
+      emit: false,
+      params: {}
+    };
     return this.workspaceManager.Configuration.pipe(
-      map(config => {
+      map((config): TabQueryParamSnapshot => {
         const tab = config?.tabs?.find(t => t.id === tabId);
-        return (tab?.configuration?.['queryParams'] || {}) as Record<string, string>;
+        const shows = !owner || (!!tab && this.tabShowsResource(tab, owner));
+        const params = (tab?.configuration?.['queryParams'] || {}) as Record<string, string>;
+        return { shows, params };
       }),
-      distinctUntilChanged((a, b) => this.shallowParamsEqual(a, b))
+      distinctUntilChanged((a, b) => a.shows === b.shows && this.shallowParamsEqual(a.params, b.params)),
+      scan<TabQueryParamSnapshot, TabQueryParamEmissionState>(
+        (state, next) => this.nextQueryParamEmissionState(state, next),
+        initialState
+      ),
+      filter(state => state.emit),
+      map(state => state.params)
     );
+  }
+
+  /**
+   * Advances per-subscription visibility/params state for {@link ObserveTabQueryParams},
+   * suppressing a transient empty `{}` placeholder when an owner that previously had
+   * non-empty params becomes visible again.
+   */
+  private nextQueryParamEmissionState(
+    state: TabQueryParamEmissionState,
+    next: TabQueryParamSnapshot
+  ): TabQueryParamEmissionState {
+    const isEmpty = Object.keys(next.params).length === 0;
+    const isReturning = next.shows && state.prevShows === false;
+    const skipEmptyReturn = isReturning && isEmpty && state.hadNonEmptyParams;
+    const emit = next.shows && !skipEmptyReturn;
+    return {
+      prevShows: next.shows,
+      hadNonEmptyParams: emit ? !isEmpty : state.hadNonEmptyParams,
+      emit,
+      params: next.params
+    };
+  }
+
+  /**
+   * Emits whether `tabId` is the workspace's active (foreground) tab: the current value on subscribe, then on every
+   * change. Plain RxJS over the workspace configuration, so it reaches cached/detached resource components too. A
+   * resource that keeps live media mounted (e.g. a minimized meeting) uses it to stop acting on keyboard input while
+   * another tab is in front.
+   */
+  public ObserveTabActive(tabId: string): Observable<boolean> {
+    return this.workspaceManager.Configuration.pipe(
+      map(config => !!tabId && config?.activeTabId === tabId),
+      distinctUntilChanged()
+    );
+  }
+
+  /**
+   * True while the tab shows `owner`: the same app, resource type, driver class, entity and record as the
+   * resource data the tab container gave the owner. The app, resource type, driver class and entity are
+   * compared only when the owner has them; the record is always compared.
+   */
+  public IsTabShowingResource(tabId: string, owner: ResourceData): boolean {
+    const tab = this.workspaceManager.GetTab(tabId);
+    return !!tab && this.tabShowsResource(tab, owner);
+  }
+
+  /** The fields the tab container compares to decide that a tab's content changed. */
+  private tabShowsResource(tab: WorkspaceTab, owner: ResourceData): boolean {
+    const ownerConfig = (owner.Configuration ?? {}) as Record<string, unknown>;
+    const tabConfig = tab.configuration ?? {};
+    const sameText = (expected: unknown, actual: unknown, ignoreCase: boolean): boolean => {
+      if (expected === undefined || expected === null || expected === '') {
+        return true;
+      }
+      const expectedText = String(expected).trim();
+      const actualText = actual == null ? '' : String(actual).trim();
+      return ignoreCase ? expectedText.toLowerCase() === actualText.toLowerCase() : expectedText === actualText;
+    };
+    const ownerAppId = ownerConfig['applicationId'] as string | undefined;
+    // Same precedence as the tab container uses for the owner's ResourceRecordID
+    const tabRecordId = (tabConfig['recordId'] as string | undefined) || tab.resourceRecordId || '';
+    return (!ownerAppId || UUIDsEqual(ownerAppId, tab.applicationId)) &&
+      sameText(ownerConfig['resourceType'], tabConfig['resourceType'], true) &&
+      sameText(ownerConfig['driverClass'], tabConfig['driverClass'], false) &&
+      sameText(ownerConfig['Entity'], tabConfig['Entity'], true) &&
+      String(owner.ResourceRecordID ?? '') === String(tabRecordId);
   }
 
   private shallowParamsEqual(a: Record<string, string>, b: Record<string, string>): boolean {
@@ -1463,16 +2425,45 @@ export class NavigationService implements OnDestroy {
     };
 
     const currentDriverClass = (config['resourceTypeDriverClass'] || config['driverClass']) as string | undefined;
-    const currentRecordId = tab.resourceRecordId || (config['recordId'] as string | undefined) || '';
-    const currentEntity = (config['Entity'] || config['entity']) as string | undefined;
+    const { Entity: currentEntity, RecordId: currentRecordId } = this.recordIdentityOf(tab);
 
-    // Resource type and entity names can vary by casing/metadata spelling; class names,
-    // record IDs, and nav labels are canonical tab identity fields and stay exact-match.
+    // Resource type and entity names can vary by casing/metadata spelling; class names
+    // and nav labels are canonical tab identity fields and stay exact-match. Record IDs
+    // compare like UUIDs (UUIDsEqual: trimmed, case-insensitive — see
+    // guides/UUID_COMPARISON_GUIDE.md): a save rewrites the component's id from
+    // PrimaryKey.ToURLSegment() in the server's casing while the tab keeps the casing it
+    // was opened with, and an exact match then dropped every later write (MJ#4755).
+    //
+    // The driver class is compared only when the TAB records one. Record tabs never
+    // persist it, yet the tab container injects it into the component's
+    // Data.Configuration — where the guard is built — so requiring a match would drop
+    // every record resource's writes (MJ#4755). Identity is still held by resource
+    // type, record, nav item and entity; a tab that records a DIFFERENT class still fails.
     return matches(guard.resourceType, config['resourceType'], true) &&
-      matches(guard.driverClass, currentDriverClass) &&
-      matches(guard.recordId, currentRecordId) &&
+      (currentDriverClass == null || matches(guard.driverClass, currentDriverClass)) &&
+      (guard.recordId == null || UUIDsEqual(guard.recordId, currentRecordId)) &&
       matches(guard.navItemName, config['navItemName']) &&
       matches(guard.entity, currentEntity, true);
+  }
+
+  /**
+   * The record a tab hosts right now — entity and record id, read from the
+   * live workspace — or null when the tab no longer exists. Lets a component
+   * that may be cached (detached, tab id since reused) check it still owns
+   * its tab before reacting to that tab's query params.
+   */
+  public GetTabRecordIdentity(tabId: string): { Entity: string | undefined; RecordId: string } | null {
+    const tab = this.workspaceManager.GetTab(tabId);
+    return tab ? this.recordIdentityOf(tab) : null;
+  }
+
+  /** Entity + record id from a tab, with the legacy key spellings. Shared by the write guard and {@link GetTabRecordIdentity}. */
+  private recordIdentityOf(tab: { resourceRecordId?: string; configuration?: Record<string, unknown> }): { Entity: string | undefined; RecordId: string } {
+    const config = tab.configuration || {};
+    return {
+      Entity: (config['Entity'] || config['entity']) as string | undefined,
+      RecordId: tab.resourceRecordId || (config['recordId'] as string | undefined) || ''
+    };
   }
 
   /**
@@ -1513,4 +2504,25 @@ export class NavigationService implements OnDestroy {
       queryParams: Object.keys(mergedQueryParams).length > 0 ? mergedQueryParams : undefined
     });
   }
+}
+
+/** The app and nav item that a moved nav item opens in. */
+interface MovedNavItemTarget {
+  AppId: string;
+  AppName: string;
+  NavItemName: string;
+  ToQueryParams?: Record<string, string>;
+  TargetNavItem?: NavItem;
+}
+
+/** A saved tab of a nav item that moved: the app and nav item it was read with, and where the nav item moved. */
+interface MovedNavItemTab {
+  ApplicationId: string;
+  NavItemName: string;
+  Target: MovedNavItemTarget;
+}
+
+/** A key for a list of apps that does not depend on the order of the list. */
+function appListKey(apps: readonly { ID: string }[]): string {
+  return apps.map(app => NormalizeUUID(app.ID)).sort().join(',');
 }

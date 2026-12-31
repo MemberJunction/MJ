@@ -6,8 +6,9 @@
  * mirrors `ZoomBridge` / `TeamsBridge` (the reference drivers) — only the platform names + join-coordinate
  * parsing differ.
  *
- * Webex capability coverage (per the §8 seed row): on-demand + scheduled + invite join, inbound routing,
- * audio in/out (video/screen directional flags carried by transport), a diarized roster
+ * Webex capability coverage (per the seed row): on-demand + scheduled + invite join, inbound routing,
+ * audio in/out (no video or screen in either direction: the {@link IWebexMeetingSdk} seam carries audio
+ * only, so the seed row claims none of the video and screen flags), a diarized roster
  * (`SpeakerDiarization`), participant mute + Webex meeting chat (via the Meeting Controls channel). Native
  * raised-hand is ⚠️ partial over the Meetings SDK — wired where the platform surfaces it, tolerant of it
  * never firing. Telephony features (DTMF / transfer / recording) are NOT Webex-meeting features here, so
@@ -135,30 +136,44 @@ export class WebexBridge extends BaseRealtimeBridge {
      * @returns The bot member + meeting (external connection) identifiers, persisted by the engine.
      */
     public async Connect(ctx: RealtimeBridgeContext): Promise<BridgeConnectResult> {
-        this.applyContext(ctx);
-        this.RequireFeature('AudioIn'); // a Webex meeting bridge requires bidirectional audio at minimum
-        this.RequireFeature('AudioOut');
+        const generation = this.beginConnectAttempt();
+        try {
+            this.applyContext(ctx);
+            this.RequireFeature('AudioIn'); // a Webex meeting bridge requires bidirectional audio at minimum
+            this.RequireFeature('AudioOut');
 
-        this.sdk = this.sdkFactory(ctx.Configuration);
-        this.wireInboundAudio(this.sdk);
-        this.sdk.onMeetingEnded(() => this.handleMeetingEnded());
+            const sdk = this.sdkFactory(ctx.Configuration);
+            this.sdk = sdk;
+            this.wireInboundAudio(sdk);
+            sdk.onMeetingEnded(() => this.handleMeetingEnded());
 
-        // Roster diarization is optional per provider; only stand up the Meeting Controls source when
-        // the platform advertises it (the engine also gates participant tracking on this flag).
-        if (this.features.SpeakerDiarization === true) {
-            this.meetingControls = new WebexMeetingControlsEventSource(this.sdk);
+            // Roster diarization is optional per provider; only stand up the Meeting Controls source when
+            // the platform advertises it (the engine also gates participant tracking on this flag).
+            if (this.features.SpeakerDiarization === true) {
+                this.meetingControls = new WebexMeetingControlsEventSource(sdk);
+            }
+            // The driver owns the single SDK subscription set and fans out to BOTH its own roster handler
+            // and the Meeting Controls source (the SDK seam is latest-handler-wins, so there is one owner).
+            this.wireRoster(sdk);
+
+            const result = await sdk.join(this.buildJoinArgs(ctx));
+            if (this.sdk !== sdk || !this.isCurrentConnectAttempt(generation)) {
+                throw new Error('WebexBridge connection attempt was superseded by disconnect');
+            }
+            this.botParticipantId = result.BotParticipantId;
+
+            // Seed the initial roster now that the bot has joined.
+            await this.refreshRoster(sdk);
+            if (this.sdk !== sdk || !this.completeConnectAttempt(generation)) {
+                throw new Error('WebexBridge connection attempt was superseded by disconnect');
+            }
+
+            return { BotParticipantId: result.BotParticipantId, ExternalConnectionId: result.MeetingId };
+        } catch (err) {
+            const error = err instanceof Error ? err : new Error(String(err));
+            this.endConnectAttempt(error, generation);
+            throw err;
         }
-        // The driver owns the single SDK subscription set and fans out to BOTH its own roster handler
-        // and the Meeting Controls source (the SDK seam is latest-handler-wins, so there is one owner).
-        this.wireRoster(this.sdk);
-
-        const result = await this.sdk.join(this.buildJoinArgs(ctx));
-        this.botParticipantId = result.BotParticipantId;
-
-        // Seed the initial roster now that the bot has joined.
-        await this.refreshRoster(this.sdk);
-
-        return { BotParticipantId: result.BotParticipantId, ExternalConnectionId: result.MeetingId };
     }
 
     /**
@@ -167,6 +182,9 @@ export class WebexBridge extends BaseRealtimeBridge {
      * @param _reason Why the disconnect happened (Webex teardown is uniform; the bot simply leaves).
      */
     public async Disconnect(_reason: BridgeDisconnectReason): Promise<void> {
+        this.endConnectAttempt(
+            this.IsReady ? 'WebexBridge disconnected' : 'WebexBridge disconnected before becoming ready',
+        );
         const sdk = this.sdk;
         this.sdk = null;
         this.botParticipantId = null;
@@ -184,8 +202,8 @@ export class WebexBridge extends BaseRealtimeBridge {
 
     /**
      * Sends an outbound media frame into the meeting. Audio is fed to the SDK's outbound audio-track
-     * path; video/screen frames are gated by the directional capability flags (the transport carries
-     * them, and the SDK send is a deployment-time binding TODO — today the models emit audio).
+     * path; `video-out` and `screen-out` frames are dropped: the SDK seam has no video or screen send, so
+     * the provider row claims neither `VideoOut` nor `ScreenOut`.
      *
      * @param track The outbound track the frame targets.
      * @param frame The media frame to send.
@@ -204,8 +222,8 @@ export class WebexBridge extends BaseRealtimeBridge {
             }
             case 'video-out':
             case 'screen-out':
-                // Directional video/screen capability is declared; the SDK send binding lands with the
-                // first realtime model that emits these tracks (TODO at deployment). No-op for now.
+                // Dropped: the SDK seam has no video or screen send yet, and the provider row claims neither flag.
+                // Carrying one takes a seam method, its real binding, and the flag on the provider row.
                 break;
             default:
                 // An inbound track was passed to SendMedia — ignore (defensive).
@@ -324,8 +342,11 @@ export class WebexBridge extends BaseRealtimeBridge {
         }
     }
 
-    /** Handles the SDK's meeting-ended signal: surface an empty roster so the engine sees everyone gone. */
+    /** Handles the SDK's meeting-ended signal: update readiness and surface an empty roster so the engine sees everyone gone. */
     private handleMeetingEnded(): void {
+        this.endConnectAttempt(
+            this.IsReady ? 'WebexBridge disconnected: meeting ended' : 'WebexBridge meeting ended before becoming ready',
+        );
         this.participantHandler?.([]);
         this.meetingControls?.IngestRoster([]);
     }

@@ -1,0 +1,345 @@
+{
+  "TestId": "B3E46E55-5824-458A-96E5-62381C7322C5",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "3cc11a67",
+  "RecordedAt": "2026-12-26T23:05:01.437Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "Dismiss the 'Welcome to MemberJunction' tour modal by clicking 'Not now' so we can interact with the application switcher.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Now I will open the application switcher dropdown next to the logo to select the 'Dashboards' application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application launcher is open and 'Dashboards' is visible as link [13]. I will click it to open the Dashboards application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Dashboards",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[8]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 502,
+            "YMin": 379,
+            "XMax": 778,
+            "YMax": 458
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/dashboards/Library"
+      }
+    },
+    {
+      "Instruction": "The Dashboards Library page has loaded and the '+ New' button [23] is enabled. I will dismiss the guided tour popup by clicking 'Not now' [37] and then click '+ New' [23] to open the creation menu.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/Library"
+      }
+    },
+    {
+      "Instruction": "The Dashboards Library page has loaded and the '+ New' button [23] is enabled. I will dismiss the guided tour popup by clicking 'Not now' [37] and then click '+ New' [23] to open the creation menu.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-dashboard-browser[1]/div[1]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1157,
+            "YMin": 193,
+            "XMax": 1256,
+            "YMax": 229
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The '+ New' dropdown is open. I will click 'Dashboard' [24] to open the 'New dashboard' dialog.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Dashboard",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-dashboard-browser[1]/div[1]/div[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1096,
+            "YMin": 233,
+            "XMax": 1256,
+            "YMax": 273
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/Library"
+      }
+    },
+    {
+      "Instruction": "The 'New dashboard' dialog is open with the Name textbox [36] focused. I will type 'Throwaway Delete Test' into [36] and then click the 'Create' button as the last action of this step.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/Library",
+      "Action": {
+        "Method": "type",
+        "Text": "Throwaway Delete Test",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Name this dashboard",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-dashboard-name-dialog[1]/mj-dialog[1]/div[1]/div[1]/div[2]/label[1]/input[1]",
+          "Scope": "dialog:New dashboard",
+          "BoundingBox": {
+            "XMin": 460,
+            "YMin": 348,
+            "XMax": 820,
+            "YMax": 387
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/Library"
+      }
+    },
+    {
+      "Instruction": "The 'New dashboard' dialog is open with the Name textbox [36] focused. I will type 'Throwaway Delete Test' into [36] and then click the 'Create' button as the last action of this step.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Selector": "button:has-text(\"Create\")"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The newly created dashboard 'Throwaway Delete Test' is now open in edit mode. As instructed, I will click 'Cancel' [18] as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/button[6]",
+          "BoundingBox": {
+            "XMin": 1176,
+            "YMin": 90,
+            "XMax": 1248,
+            "YMax": 124
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
+      }
+    },
+    {
+      "Instruction": "Edit mode is cancelled and the dashboard 'Throwaway Delete Test' is now in view mode. I will click the 'Library' link [4] in the top navigation bar to return to the Library list.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Library",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 289,
+            "YMin": 13,
+            "XMax": 396,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/dashboards/Library"
+      }
+    },
+    {
+      "Instruction": "I am back on the Library list and see the 'Throwaway Delete Test' dashboard card [37]. I will hover over it to reveal its action buttons, specifically the Delete (trash) button.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/Library",
+      "Action": {
+        "Method": "hover",
+        "Target": {
+          "Role": "mj-card",
+          "Name": "Not set up yet\nThrowaway Delete Test\nYou\nToday",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-dashboard-browser[1]/div[1]/div[3]/mj-dashboard-card[1]/mj-card[1]",
+          "BoundingBox": {
+            "XMin": 264,
+            "YMin": 332,
+            "XMax": 581,
+            "YMax": 578
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/Library"
+      }
+    },
+    {
+      "Instruction": "Hovering over the 'Throwaway Delete Test' card revealed the Edit and Delete action buttons. I will click the Delete (trash) button [26] to trigger the 'Delete dashboard' confirmation dialog.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Delete Throwaway Delete Test",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-dashboard-browser[1]/div[1]/div[3]/mj-dashboard-card[1]/mj-card[1]/div[2]/button[2]",
+          "BoundingBox": {
+            "XMin": 518,
+            "YMin": 337,
+            "XMax": 544,
+            "YMax": 363
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/Library"
+      }
+    },
+    {
+      "Instruction": "The 'Delete dashboard' confirmation dialog is open, warning that 'Delete \"Throwaway Delete Test\"? This action cannot be undone.' I will click the red 'Delete' button [38] to confirm deletion.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Delete",
+          "Selector": "xpath=/html/body[1]/mj-confirm-dialog[1]/mj-dialog[1]/div[1]/div[1]/mj-dialog-actions[1]/div[1]/button[1]",
+          "Scope": "alertdialog:Delete dashboard",
+          "BoundingBox": {
+            "XMin": 460,
+            "YMin": 417,
+            "XMax": 551,
+            "YMax": 461
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/Library"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/dashboards/Library",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

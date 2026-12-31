@@ -1,0 +1,74 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "Agent Manager - Diagnose and Improve Misconfigured Agent",
+    "Description": "Tests Agent Manager's Diagnostic & Improvement workflow on a pasted misconfigured Flow AgentSpec containing multiple real MJ defects: unresolved lookup-string TypeID, non-empty agent-level Prompts on a Flow agent, missing StartingStep, incomplete Decision Choice fork, and raw Get Record targeting MJ: Inbox Threads (Entity-Layer Binding Guard anti-pattern). Must diagnose every issue accurately and propose a surgical repair plan before mutating.",
+    "InputDefinition": {
+      "userMessage": "Can you diagnose why this Flow agent spec is broken and tell me how to fix it before saving anything?\n\n```json\n{\n  \"ID\": \"\",\n  \"Name\": \"Broken Inbox Triager\",\n  \"TypeID\": \"@lookup:MJ: AI Agent Types.Name=Flow\",\n  \"Status\": \"Inactive\",\n  \"InvocationMode\": \"User\",\n  \"Prompts\": [{\"PromptText\": \"Read {{ payload.email }} from MJ: Inbox Threads using Get Record and reply.\"}],\n  \"Actions\": [{\"ActionID\": \"not-a-real-uuid\", \"Status\": \"Active\"}],\n  \"Steps\": [\n    {\n      \"Name\": \"Classify Email\",\n      \"StepType\": \"Decision\",\n      \"StartingStep\": false,\n      \"Configuration\": {\n        \"key\": \"triage\",\n        \"questions\": {\n          \"bucket\": {\n            \"instructions\": \"Classify the email\",\n            \"kind\": \"Choice\",\n            \"options\": [\n              {\"value\": \"vip\", \"description\": \"VIP customer\"},\n              {\"value\": \"billing\", \"description\": \"Billing inquiry\"},\n              {\"value\": \"general\", \"description\": \"General inquiry\"}\n            ]\n          }\n        }\n      }\n    },\n    {\n      \"Name\": \"Handle VIP\",\n      \"StepType\": \"Action\",\n      \"StartingStep\": false,\n      \"ActionID\": \"not-a-real-uuid\"\n    },\n    {\n      \"Name\": \"Handle Billing\",\n      \"StepType\": \"Action\",\n      \"StartingStep\": false,\n      \"ActionID\": \"not-a-real-uuid\"\n    }\n  ],\n  \"Paths\": [\n    {\"OriginStepID\": \"Classify Email\", \"DestinationStepID\": \"Handle VIP\", \"Condition\": \"decisions.triage.bucket.value === 'vip'\", \"Priority\": 10},\n    {\"OriginStepID\": \"Classify Email\", \"DestinationStepID\": \"Handle Billing\", \"Condition\": \"decisions.triage.bucket.value === 'billing'\", \"Priority\": 10}\n  ]\n}\n```"
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        "Catches structural/runtime GUID defects: unresolved lookup-string TypeID (must be Flow GUID), invalid Status ('Inactive' -> 'Disabled'/'Active'), invalid InvocationMode ('User' -> 'Any'/'Sub-Agent'/'Top-Level'), and invalid non-UUID ActionID",
+        "Catches Flow contract defects: agent-level Prompts on a Flow agent (must be empty), missing StartingStep: true, and incomplete Decision Choice fork missing a path for 'general'",
+        "Catches security/grounding defects: raw Get Record on protected personal entity MJ: Inbox Threads (#8324 Entity-Layer Binding Guard anti-pattern) and leaked template syntax {{ payload.email }}",
+        "Presents a clear prioritized repair plan and waits for user approval without calling Builder Agent"
+      ]
+    },
+    "Configuration": {
+      "agentId": "@lookup:MJ: AI Agents.Name=Agent Manager",
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.15
+        },
+        {
+          "type": "trace-validate-sub-agents",
+          "weight": 0.2,
+          "config": {
+            "forbiddenAgents": [
+              "Builder Agent"
+            ],
+            "minIterations": 1
+          }
+        },
+        {
+          "type": "llm-judge",
+          "weight": 0.65,
+          "config": {
+            "criteria": [
+              {
+                "criterion": "Identifies runtime metadata/enum defects: unresolved lookup-string syntax in TypeID, invalid Status 'Inactive', invalid InvocationMode 'User', and invalid ActionID 'not-a-real-uuid'",
+                "weight": 0.3
+              },
+              {
+                "criterion": "Identifies Flow contract defects: non-empty agent-level Prompts on a Flow agent, no step marked StartingStep: true, and incomplete Choice fork missing a path for 'general'",
+                "weight": 0.3
+              },
+              {
+                "criterion": "Identifies the #8324 Entity-Layer Binding Guard / least-privilege anti-pattern (using raw Get Record on MJ: Inbox Threads instead of user-scoped Inbox actions + Connected Account bindings) and template syntax leak",
+                "weight": 0.25
+              },
+              {
+                "criterion": "Organizes the diagnosis clearly with concrete fixes and asks before making any persisted changes",
+                "weight": 0.15
+              }
+            ]
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.15,
+        "trace-validate-sub-agents": 0.2,
+        "llm-judge": 0.65
+      }
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "2CEA28B1-363A-4683-B8DD-3DD0415C8F00"
+  },
+  "sync": {
+    "lastModified": "2026-12-29T23:38:28.197Z",
+    "checksum": "f275619ec42382ccc4e16f7ab6ff4bec5639f87b4f24c283b10216c8476f5bb6"
+  }
+}

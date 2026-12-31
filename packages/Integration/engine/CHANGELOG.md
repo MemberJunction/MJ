@@ -1,5 +1,1386 @@
 # @memberjunction/integration-engine
 
+## 6.3.0-edge.8
+
+### Patch Changes
+
+- 71607a5: A mapped custom property is now requested from the vendor. `FetchContext.RequestedSourceFields` was part of the connector contract but the engine never set it, so connectors for APIs that return only the properties they are asked for (HubSpot, Elevate, SFMC) requested their built-in list and a mapped property outside it never arrived (#6171). The engine now sends the distinct source fields of the active pull field maps with every page of a pull, plus the fields read by `combine` and `custom` transforms, the record filter and the source delete flag. The list is `undefined` when there is nothing to ask for, and discovery reads never carry it.
+
+  Fields that now arrive could have been written or matched on wrongly, so a sync is stricter:
+  - **Push-only field maps (`DestToSource`) no longer write on a pull.** Their source field still stays out of the overflow column. A pull of a map with only push-only field maps is skipped with an `ENTITY_MAP_HAS_NO_PULL_FIELD_MAPS` warning, in MemberJunction peer sync too.
+  - **A push sends a push-only field's local value whenever the vendor's differs**, whatever the conflict policy, because MJ owns it. A blank (null or `''`) is sent only when the last synced snapshot shows there was a value to clear, also when the vendor's record cannot be read first.
+  - **Clearing the last filled field of a record the vendor already has is now sent.** It used to be skipped as an empty update and never tried again.
+  - **A push matches MJ field names in any upper/lower case spelling**, so a pull map to `tier` and a push map from `Tier` are one two-way field and follow the conflict policy.
+  - **A key made of several fields matches existing rows only when every part has a value.** With a part missing, empty (`''`) or push-only, the record map decides, and a record with no record map is created.
+  - **A field excluded from sync is excluded in any upper/lower case spelling, and when it arrives inside a nested object**, so it is not written or kept in overflow. Its field map does not run at all, so a default value cannot stand in for it, in a key or anywhere else.
+  - **`partitionReconcile` now applies a source delete flag that is set or cleared** when no mapped field changed. The first sync after upgrading applies every partition of a map with a source delete flag once, because older partition snapshots do not record deletions.
+
+  `FieldTransformEngine.GetReferencedFields(expression)` in `@memberjunction/global` returns the record fields a custom expression reads, from the same parsed expression the engine evaluates.
+
+  Connector authors: add these names to the fields you already request, do not replace them, because the primary key, the watermark field and unmapped columns are not guaranteed to be in the list.
+
+- 6b8ca93: Warm per-connection catalog object fields in batched, budget-aware queries (`WarmCatalogObjects`) before invoking `Connector.TestConnection` in `IntegrationConnectorCreationPipeline.stageConnectionTest`, add an optional `BaseIntegrationConnector.GetConnectionTestObjectNames` hook so connectors can declare specific objects (or `[]`) to warm even on wide catalogs past `FIELD_ROW_BUDGET`, emit a diagnostic warning when default pre-warming leaves active objects cold, bound `ConnectionTest` independently of `RunDeadlineMs` (`ConnectionTestTimeoutMs`, default 16min, with override settings named in the timeout error) with an idempotent release handle and `AbortSignal`-aware `WarmCatalogObjects` so transient pins and cold-loaded rows are always released exactly once (`ReleaseTransientCatalogObjects`) even when `TestConnection` or warming hangs past the deadline or settles late, and key `BaseRESTIntegrationConnector.GetCachedFields`'s per-instance memo on `CatalogFieldCacheVersion` and `CurrentCatalogCI` so cold-start discovery runs succeed at ConnectionTest without leaking pins or leaving stale field rows resident for Introspect, syncs, or subsequent discovery runs.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [f185101]
+- Updated dependencies [e46f23a]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [c83d105]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [eb48f51]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [71607a5]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [07f701b]
+- Updated dependencies [ce90e62]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [8d4c404]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [e0e6006]
+- Updated dependencies [5460078]
+- Updated dependencies [5695bf3]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [c0e888f]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [86708c2]
+- Updated dependencies [e041051]
+- Updated dependencies [22a2db3]
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/network-utils@6.3.0-edge.8
+  - @memberjunction/health@6.3.0-edge.8
+  - @memberjunction/integration-engine-base@6.3.0-edge.8
+  - @memberjunction/integration-pk-classifier@6.3.0-edge.8
+  - @memberjunction/integration-progress-artifacts@6.3.0-edge.8
+
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- 300cb66: Guard `spClaimCompanyIntegrationRun` (SQL Server and PostgreSQL) so completed, failed, and cancelled `CompanyIntegrationRun` rows cannot be re-claimed, and prevent `RunOwnershipService` from firing `onLost` or `onCancelRequested` when an in-flight heartbeat renewal settles after `Release()`, stopping the heartbeat timer before invoking `onLost`.
+
+### Patch Changes
+
+- 20453db: Read the full per-connection catalog and choose a stable primary key during discovery.
+  - Catalog reads (`CatalogScope`, `CatalogWriter`, `CompanyIntegrationCatalogStore`), the entity-map load of a sync, and the catalog reads of `IntegrationDeleteConnection` pass `IgnoreMaxRows: true`, so a connection with more than 1,000 objects, fields, or entity maps is not cut off by `UserViewMaxRows`.
+  - `PickKeyFromStats` and the soft key pick order columns of equal distinct count by name (`DefaultPkNameRank`): the object's own `<objectName>id`, then a source `ID`/`Id`/`id`/`uuid`/`guid`/`pk` in any letter case, then other id-suffixed columns. The name never overrides the distinct count, and the order does not depend on column order or host locale.
+  - The content-hash `ID` that the REST connector adds to a record without a key is marked, so discovery uses it as the key only when no source column qualifies and never as a parent key.
+  - A key that discovery names replaces an earlier discovered key instead of joining it in a composite key.
+  - Connectors can override `DiscoveryPkOptions` to supply their own key-pick options.
+
+- 7702655: Clamp future `Timestamp` pull watermarks to the entity map's sync start time when they exceed current wall-clock time by more than 5 minutes (`DEFAULT_FUTURE_WATERMARK_TOLERANCE_MS`), preserving explicit numeric UTC offsets and emitting a `WATERMARK_FUTURE_CLAMPED` warning once per object. Also parses zoneless ISO timestamps as UTC consistently across `ClampFutureWatermark`, `SubtractWatermarkSeconds`, and full-sync watermark comparisons, and anchors full-sync and empty-fetch fallback watermarks to the map's sync start time.
+
+  Note for operators: if `WATERMARK_FUTURE_CLAMPED` fires on a stored watermark on the first run after upgrading, clamping stops further skipping going forward, but rows modified while the watermark was previously in the future were skipped and require a full sync to recover.
+
+- e87e567: Fixes live integration sync progress reporting across the engine, ownership persistence, GraphQL layer, and Explorer dashboard:
+  - Adds `SyncProgressAggregator` to aggregate per-map, per-phase (`Pull` and `Push`) totals, count `EntityMapsCompleted` strictly from completed maps, format multi-map `CurrentEntity` labels, and persist bounded `Maps` summaries in `ProgressJSON`.
+  - Serializes `RunOwnershipService.WriteProgress` with leading/trailing coalesced flushes, drains in-flight progress writes and heartbeat renewals via `FlushProgress()` before terminal saves, and preserves `ProgressJSON` across full-row entity saves.
+  - Seeds resumed runs from completed map entries without double-counting interrupted maps, preserves `StartedAt` and prior `TotalRecords`, wires `SyncLogger`/`IntegrationProgressEmitter`/run recorder on resume, and reports progress from PeerSync (`MemberJunctionConnector.RunPipeline`).
+  - Exposes `RunID`, `Status`, `RecordsDeleted`, and `Maps` on `IntegrationGetSyncProgress` / `IntegrationGetActiveOperations` and adds typed `GetSyncProgress` and `GetActiveOperations` methods to `GraphQLIntegrationClient`. Note for external API consumers: `GetSyncProgressAsync` and `IntegrationGetSyncProgress` now return `IsRunning: true` with `Status: 'Queued'` for queued runs (measuring elapsed time from enqueue `StartedAt`).
+  - Enriches only `In Progress` runs with `ProgressJSON` in Explorer's `IntegrationDataService` and `ActivityComponent` so live record counts display without downloading `ProgressJSON` for historical runs.
+
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [1056b62]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [9289779]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [bdedecb]
+- Updated dependencies [f1a0831]
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/health@6.3.0-edge.7
+  - @memberjunction/integration-engine-base@6.3.0-edge.7
+  - @memberjunction/integration-pk-classifier@6.3.0-edge.7
+  - @memberjunction/integration-progress-artifacts@6.3.0-edge.7
+  - @memberjunction/network-utils@6.3.0-edge.7
+
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- 8c2b191: Record what a connector did during each sync run and store it on the run row.
+  - `ConnectorRunRecorder` and `ClassifyFailureCause` collect the HTTP calls, the result of each object and the schema drift of one run, and give each failure one cause (credential, vendor, configuration, platform, connector or unknown), so that a failure rate can show the part that the connector is responsible for.
+  - The integration engine makes one recorder for each sync run. It records each object and direction, including an object whose sync throws, and returns the summary as `SyncResult.Analytics`.
+  - `BaseRESTIntegrationConnector.AttachRunRecorder` records each HTTP call of a REST connector: status, response time, retries and `Retry-After` headers.
+  - New column `CompanyIntegrationRun.AnalyticsJSON` (typed as `IConnectorRunAnalytics`) holds the summary. The engine writes it when the run ends, and when the run fails, with the cause of the failure. It holds no URL, no record ID, no query text and no record data. The summary itself stays on the install. With consent, the share layer sends rows made from it (one row for each run), as `docs/telemetry-shareable-schema.md` describes in "Connector runs".
+  - New package `@memberjunction/ng-integration-analytics`: functions that turn `AnalyticsJSON` into table rows and totals, the access rule, and two widgets (`mj-connector-run-table`, `mj-connector-run-detail`).
+  - New "Connector analytics" page in the Integrations app. It shows the runs that have a summary, with filters for integration and date range, the connector success rate, and the detail of one run (HTTP status counts, retries, response times, one row for each object, undeclared fields and objects). Only Owner users and users with the `Diagnostics: Run Sessions` or `System Administrator` authorization see the runs.
+  - Shared telemetry can carry the metadata IDs of integrations, integration objects and integration object fields, and the new `Integration` telemetry category.
+  - New tables `TelemetryConfig`, `TelemetryWatermark`, `TelemetryOutboundQueue` and `TelemetryAuditLog` hold the telemetry consent tier, the last window sent for each section, the signed packages waiting to be sent and one audit row for each delivery attempt. New credential type `Telemetry Signing Key`, authorization `Telemetry: Manage Consent` and API scopes `telemetry` and `telemetry:manage`.
+  - Run records also hold the connector version and the trigger of the run (`Scheduled`, `Manual` or `Webhook`).
+  - The share layer has payload providers. Each provider adds one section of tables to the package. The first provider adds the `ConnectorRuns` section: tables `Runs`, `Objects` and `MissingFields`.
+  - New Blue Cypress product sink. It sends signed packages to the Blue Cypress receiver.
+  - New hourly scheduled job `Telemetry Share`. It builds, queues and sends the packages. It ships `Disabled`. Selecting a consent tier other than `Off` turns it on. When the environment variables `MJ_TELEMETRY_SHARE_TIER`, `MJ_TELEMETRY_INSTALL_ID` and `MJ_TELEMETRY_SIGNING_KEY` are set, they give the consent and it cannot be set on the install. At server start, the server applies that consent and sets the job status to match.
+  - New consent store and two remote operations, `Telemetry.GetConsent` and `Telemetry.SetConsent`, that read and set the consent tier. After the caller is authorized, they read and write as the system user. A tier change saves the tier and the job status in one transaction.
+  - Only the server's own telemetry code writes the telemetry tables, as the system user. Server entity classes in `@memberjunction/core-entities-server` refuse other writers, audit rows cannot be updated or deleted, and only one config row can exist. The `UI` role does not read the config, queue or audit log rows.
+  - The send job checks each queued package against its stored SHA-256 and its schemas before it signs it, and does not send a package that fails. The receiver address must be https (http only for localhost, 127.0.0.1 and ::1). `MJ_TELEMETRY_ENDPOINT_URL` sets the address in place of the config row.
+  - Sending starts at consent time: when the tier rises, each section that the new tier includes starts at the time of the change, so nothing recorded before consent is sent. Connector versions are sent as major.minor.patch only.
+  - New "Telemetry sharing" page in Admin > Monitoring. It shows the consent tier and lets an administrator change it.
+  - New "Preview what sharing sends" button on the Connector analytics page. It shows the connector rows that sharing would send.
+
+- 950a469: Add multi-instance connector support (`InstanceCode` and `StorageMode` on `CompanyIntegration`), allowing a single integration connector to run multiple isolated connections in one MemberJunction installation using either `Shared` storage mode (composite Soft PK `(natural_pk, __mj_integration_InstanceCode)`) or `Per Instance` storage mode (dedicated `<integration>_<instanceCode>` schema with distinct `SchemaInfo` entity-name prefixes).
+
+  Note: A fail-closed guard (`LEGACY_SHARED_TABLE_CONFLICT`) prevents a second active connection of the same integration from syncing into legacy single-PK tables in that integration's derived schema until those tables are migrated to a composite key or the second connection uses `'Per Instance'` storage mode.
+
+### Patch Changes
+
+- 9db0caf: Fix legacy multi-connection Shared table guard (#7865) to ignore inactive sibling connections (`CompanyIntegration.IsActive = 0`), grandfather pre-#7592 `NULL`-code connection pairs sharing single-PK mirror tables with a warning, and add `mj integrations upgrade-shared` + `BuildSharedMultiInstanceUpgradePlan` for in-place composite-PK upgrades without a full re-sync.
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [9455f9c]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [efc5416]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/integration-engine-base@6.3.0-edge.6
+  - @memberjunction/health@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/integration-pk-classifier@6.3.0-edge.6
+  - @memberjunction/integration-progress-artifacts@6.3.0-edge.6
+  - @memberjunction/network-utils@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Minor Changes
+
+- ff4f26e: Reads of per-user data now follow the records they describe. A read of one record by ID, through GraphQL, REST, the MCP entity tools or the A2A entity operations, runs the same read hooks as a view read, and a record the hooks remove is reported as not found; an update or delete of such a record through any of these paths, or as an item of a transaction group, changes nothing and is reported as not found. A mapped list of records leaves out each record the hooks remove. When `MJ: Files` is not already row-filtered for a caller, a file linked to records is readable only when the caller can read at least one of those records; files with no links and callers whose `MJ: Files` read is already row-filtered are unchanged. Record attachments store the full key of a record with a composite key. Peer sync refuses to page the change history of an entity unless the sync user is the system user or can read every record of that entity; a run records that refusal as a failure of that entity and continues with the other entities. The UI role metadata permissions scope reads to the caller's own diagnostic session chunks, agent run media, prompt run media, and own or shared agent examples, scope updates to the caller's own agent run media, and remove read access to diagnostic sender registrations. New core helpers `ParseStoredRecordKey`, `RecordKeyText`, `UserReadsEveryRecord`, `ReadableRecordKeyTexts`, `RecordPassesReadHooks`, `RowsPassingReadHooks` and `LoadRecordPassingReadHooks` check which stored record keys a user can read.
+
+### Patch Changes
+
+- 0d6674c: Skip unused row totals when paging through integration maps, archives, vector inputs and graph data. Group list members in a single pass, preserve the caller's selection order and keep distinct record keys separate in the membership cache.
+
+  Build Top-N charts once per refresh while preserving totals and drill-downs when a real category shares the overflow label.
+
+  Avoid allocating regular expressions for SQL string values that contain neither quotes nor null bytes.
+
+- e8ca954: Failed entity saves and deletes no longer hand the executed SQL to the caller. Before, a caller not restricted by field-level security received the provider's full error, including the generated statement, its literal values and the audit-trail JSON; the SQL is now removed for every caller (the server log keeps the original). Unique-key and foreign-key violations become plain messages built from metadata, for example "A User with this Email already exists." (with the key fields in `LatestResult.Errors`, so a form can highlight them) and "This Role can't be deleted because other records still reference it (User Roles via Role).", on the direct, delete and transaction-group paths. In a failed transaction group only the item a violation concerns is told about it; the others read that their change was rolled back. MJServer's Apollo server also removes provider SQL from any GraphQL error message as a last line of defence.
+
+  Code that reacts to a violation now reads a typed field instead of the message: `BaseEntityResult.ConstraintViolation` (`{ Kind: 'unique' | 'referenced' | 'missing-reference', EntityName, FieldNames, RelatedEntityName }`, no constraint name, value or SQL), checked with `IsUniqueViolation()` / `IsConstraintViolation()`. It reaches browser code through the GraphQL error's `extensions.constraintViolation`, a transaction group's serialized result and a remote graph save. The unique-key race recoveries (OAuth connected accounts and tokens, note promotion links, artifact version restore, inbound mailbox de-duplication), the integration engine's `DUPLICATE_KEY` / `FK_CONSTRAINT_VIOLATION` classification, the CRUD and scheduled-job delete actions, metadata-sync's troubleshooting tips and the credential and Theme Studio duplicate-name checks all use it.
+
+- 83d9aea: Add flat non-paginated HTTP ETag conditional GET (`If-None-Match` → `304 Not Modified`) with engine-side `ChangeToken` watermark persistence, and incremental-only `GetParentExtraFilter` / `Configuration.parentExtraFilter` parent filtering skipped during full syncs.
+- 0d6674c: Keep dataset status checks on their originating provider and combine duplicate requests within a batch. Stream documents as storage delivers them and preserve exact byte ranges.
+
+  Batch outbound peer-sync mapping reads before saving the cursor. Limit the built-in Add All to List fetch to record keys and a readable label while preserving full-record events for custom consumers.
+
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/integration-engine-base@6.3.0-edge.5
+  - @memberjunction/integration-pk-classifier@6.3.0-edge.5
+  - @memberjunction/integration-progress-artifacts@6.3.0-edge.5
+  - @memberjunction/network-utils@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- Updated dependencies [7df23fc]
+- Updated dependencies [5ef6e11]
+- Updated dependencies [7bbef32]
+- Updated dependencies [5a7e203]
+- Updated dependencies [b1d94ee]
+- Updated dependencies [2206a9d]
+- Updated dependencies [e0a9b18]
+- Updated dependencies [89d161b]
+- Updated dependencies [63a0a01]
+- Updated dependencies [44c3aa4]
+- Updated dependencies [2ae81c7]
+- Updated dependencies [d9e5bb0]
+- Updated dependencies [432accc]
+- Updated dependencies [029bb81]
+- Updated dependencies [8600c9c]
+- Updated dependencies [24fdcd5]
+- Updated dependencies [1b0908b]
+- Updated dependencies [0d74614]
+- Updated dependencies [27ecc39]
+- Updated dependencies [e75d0be]
+- Updated dependencies [825c48c]
+- Updated dependencies [9ccfb50]
+- Updated dependencies [f7bacaf]
+- Updated dependencies [9c7c6f9]
+- Updated dependencies [8d49a6c]
+- Updated dependencies [8953400]
+- Updated dependencies [879b310]
+- Updated dependencies [05b3c73]
+- Updated dependencies [23f0b1d]
+- Updated dependencies [dbba158]
+- Updated dependencies [8092e61]
+- Updated dependencies [67d5c39]
+- Updated dependencies [6e30e7a]
+- Updated dependencies [2226ab6]
+- Updated dependencies [eb9ec88]
+- Updated dependencies [c42ab64]
+- Updated dependencies [1cab9bb]
+- Updated dependencies [145b3d3]
+- Updated dependencies [5dbb9bf]
+- Updated dependencies [e384333]
+- Updated dependencies [b122654]
+- Updated dependencies [d764d60]
+- Updated dependencies [5553c61]
+- Updated dependencies [87241a9]
+- Updated dependencies [b770f6c]
+- Updated dependencies [7394157]
+- Updated dependencies [8a333a1]
+- Updated dependencies [6f3880c]
+- Updated dependencies [01848f5]
+- Updated dependencies [41f9a49]
+- Updated dependencies [1aa7a89]
+- Updated dependencies [31b3b9c]
+- Updated dependencies [2e2c80e]
+- Updated dependencies [14efaa9]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [f0e2e42]
+- Updated dependencies [312ea76]
+- Updated dependencies [1b9337e]
+- Updated dependencies [f208eb1]
+- Updated dependencies [311bca9]
+- Updated dependencies [8e8b713]
+- Updated dependencies [8b89d4c]
+- Updated dependencies [cb62cb6]
+- Updated dependencies [68b4778]
+- Updated dependencies [f0cea80]
+- Updated dependencies [8755efd]
+- Updated dependencies [b063e05]
+- Updated dependencies [10e23d3]
+- Updated dependencies [e7dcc1d]
+- Updated dependencies [611f4a4]
+- Updated dependencies [8d1a878]
+- Updated dependencies [9745fa2]
+- Updated dependencies [8713092]
+- Updated dependencies [272c84c]
+- Updated dependencies [29f39b5]
+- Updated dependencies [569a39a]
+- Updated dependencies [eed908a]
+- Updated dependencies [4ba07bc]
+- Updated dependencies [7f8082b]
+- Updated dependencies [286b142]
+- Updated dependencies [35eb436]
+- Updated dependencies [aec9c43]
+- Updated dependencies [0cea10e]
+- Updated dependencies [d2c20d6]
+- Updated dependencies [33cdef4]
+- Updated dependencies [f58e880]
+- Updated dependencies [87c7784]
+- Updated dependencies [7ae044e]
+- Updated dependencies [b9cb4a1]
+- Updated dependencies [b3f7d63]
+- Updated dependencies [f4d0a03]
+- Updated dependencies [3ffb4e4]
+- Updated dependencies [93c92f6]
+- Updated dependencies [4abeff5]
+  - @memberjunction/core@6.3.0-edge.4
+  - @memberjunction/core-entities@6.3.0-edge.4
+  - @memberjunction/integration-engine-base@6.3.0-edge.4
+  - @memberjunction/integration-pk-classifier@6.3.0-edge.4
+  - @memberjunction/integration-progress-artifacts@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+  - @memberjunction/network-utils@6.3.0-edge.4
+
+## 6.3.0-edge.3
+
+### Minor Changes
+
+- 09041a8: The website crawl behind `AutotagWebsite.Discover` reports only pages it has fetched and found alive, and reads sites politely.
+
+  A link is now fetched before it is reported: a lasting client error (a 4xx other than 408, 425 and 429) is remembered as dead and never becomes an item; a Cloudflare challenge (`cf-mitigated`), a server error or no answer is tried once more at the end of the queue and then reported for Extract to decide; a file that is not HTML is reported without its links being read. The pages one level past `MaxDepth` are fetched (to know they are alive) but not read for links. `MaxPages` keeps its meaning, the most pages whose links are read: once it is reached the pages already found are still checked and reported, unread, and dead pages, files and retries do not count. A page's `Last-Modified` (read from the crawl's own fetch) now filters it against the walk's `Since`, as a sitemap `lastmod` already did; the separate HEAD request per page that did this before is gone (a rendered page keeps the `Last-Modified` of the HEAD or plain fetch before it). `Website.CheckLeafPages: false` reports the pages whose links will not be read unfetched, as before, saving the crawl one request per page at the cost of dead links becoming items. The resume token is now version 2; a version-1 token restarts the walk from the start page.
+
+  Politeness: each host has its own rate limiter; a host that answers 429 (or 503 with Retry-After) is slowed and the fetch retried after the longer of what it asks and an exponential backoff; a page still limited goes to the back of the queue rather than losing its links (`Configuration.Website.RateLimit`: `MaxRetries` 3, `BackoffMs` 2000, `MaxBackoffMs` 60000, `RequestsPerSecond` 10, `MinRequestsPerSecond` 0.5).
+
+  `RetryAfter` (`ParseRetryAfterValue`, `ExtractRetryAfterFromError`), `RetryRunner` (`WithRetry`, which gains a `Sleep` hook) and `RateLimiter` move from `@memberjunction/integration-engine` to `@memberjunction/network-utils`, unchanged otherwise, so the crawl shares them; integration-engine now imports them from there and **no longer exports them: code that imported them from `@memberjunction/integration-engine` must import them from `@memberjunction/network-utils`**. `Website.Concurrency` (default 1) fetches that many pages at a time.
+
+  New, all off by default: `Website.MergeWwwAndScheme`, `StripTrackingParams` / `StripQueryParams`, `DedupCanonical`, `DedupRedirects`, `LoopLimit`, `SkipCalendarPaths`, `IncludePatterns` / `ExcludePatterns` (substrings, or `re:` regular expressions; the start page is always visited for its links), `UserAgent` (default `Mozilla/5.0 (compatible; MemberJunction/1.0)`, for the crawl's and Extract's plain requests; before, they sent the runtime's own) and `MaxResponseBytes`. A page's body that has not finished arriving 30 s after its headers, or when the walk is cancelled, is given up rather than read forever. `network-utils` gains `HttpRequestConfig.UserAgent` and `MaxResponseBytes` (refused while reading, `HttpError.IsTooLarge`; an error answer past it keeps its status, with no body). A sitemap is read up to the protocol's 50 MB rather than `MaxResponseBytes`, and a sitemap that cannot be read is logged. The options are documented on `IContentSourceConfiguration` (metadata JSONType); the generated `MJContentSourceEntity_IContentSource*` types are regenerated with them. To change the crawl, subclass: `AutotagWebsite.CreateCrawl` / `CreateCrawlFetchers`, and `WebsiteCrawl.ParsePage` / `CreateScope` / `CreateRateLimiter` are protected extension points.
+
+  Safety and order: a URL the SSRF guard refuses is dropped (never rendered, retried or reported); a link that redirects off the site or onto an excluded page is not reported; `RootURL` is matched by origin and path segment (`/docs` does not cover `/docs-private`, and a look-alike host or another port is outside); robots.txt- and index-named sitemaps are read only on the start page's site, an HTML answer is not a sitemap, and sitemap reading resumes across parts. In `Always` mode a HEAD answering 429, 503 with Retry-After, or a challenge backs off instead of rendering; a failed render keeps the plain fetch's `retry-after` / `cf-mitigated`; a host's pause is capped at `MaxBackoffMs`, and only a real answer counts as a success for the rate limiter. The crawl's settings follow the pipeline's order: run, source `Configuration`, `SourceSpecificConfiguration` (its flat crawl keys included), source type, then the type's declared defaults. Each walk carries its own request, so overlapping walks on one driver never share a session or drop the SSRF guard. `MaxPages` of 0 or less means no limit; a duplicate page (`DedupCanonical` / `DedupRedirects`) does not count toward it. Login sessions' per-origin cookies (`AccessArtifact.OriginHeaders`) are sent by the crawl and by the RSS feed driver only to their own origin.
+
+  The RSS feed driver sends a session only when the feed is on one of the session's origins (`AccessAppliesTo`, content-pipeline-base, which the content fetcher now shares). A page outside the results claims no dedup identity, so it cannot hide the page it redirects to or names as canonical; a start page outside the results that lands on a page inside them reports where it landed. A blank or null key in the settings' own `Website` no longer hides the same flat setting.
+
+### Patch Changes
+
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [09041a8]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [09041a8]
+- Updated dependencies [77de7d0]
+- Updated dependencies [be86b49]
+- Updated dependencies [f386d68]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/network-utils@6.3.0-edge.3
+  - @memberjunction/integration-engine-base@6.3.0-edge.3
+  - @memberjunction/integration-pk-classifier@6.3.0-edge.3
+  - @memberjunction/integration-progress-artifacts@6.3.0-edge.3
+
+## 6.3.0-edge.2
+
+### Minor Changes
+
+- 5f514f2: Implement the MJ Peer Sync (`MemberJunctionConnector`) core and in-process pipeline (#6021 / #6502), including the `RecordChange` T-SQL migration (`CHK_RecordChange_Source` `'Sync'`, `spCreateRecordChange_Internal` `@IntegrationID`, and `IX_RecordChange_EntityID_ChangedAt`), server-only `BaseEntity.SetSyncContext` (`RecordChange.Source = 'Sync'`, `Integration.ID` FK binding, and `IRecordChangeSyncContext` provenance with optional `OriginUserEmail` for service accounts across `MJCore` and SQL Server / PostgreSQL data providers), Tarjan SCC + two-pass nullable FK cycle planning in `@memberjunction/record-graph`, per-record `EntityVectorSyncer.VectorizeRecords` and batch `DuplicateRecordDetector.FindCandidatesForValues`, `ComputeThreeWayFieldMerge` and the `BaseIntegrationConnector.RunPipeline` seam (plus incremental push `'MJ: Record Changes'` and `EntityID` record-map lookup fixes), and the `SchemaPlanner`, `ChangeSetPlanner`, `PeerIdentityGate`, `PeerSyncApplier`, `PeerSyncEndpointService` (`InProcessPeerSyncTransport` + per-run `FlushDeferredForeignKeys`), `PeerSyncDoorbell`, and `MemberJunctionConnector` modules.
+
+### Patch Changes
+
+- b428089: Incremental push (Push / Bidirectional entity maps) now selects, pushes and advances correctly. Four defects in `IntegrationEngine`'s push path, found while proving the Informz bidirectional connector against the real engine, each made incremental push a silent no-op or a permanently stalled loop for every connector:
+  - **Record Changes entity name.** The push loader queried the unprefixed `Record Changes` entity; the only registration is `MJ: Record Changes`, so the RunView failed, the loader returned nothing, and no incremental push ever found a change.
+  - **JSON-quoted push watermark.** A `simple` RunView returns `ChangedAt` as a `Date`; assigned to the text watermark it serialised with quotes (`"2026-…Z"`), and the next pass's `ChangedAt > '…'` filter could never match. `ChangedAt` is now normalised to ISO text in the loader.
+  - **A Delete that cannot be performed errored forever.** A Delete for a record with no record map (never pushed) or for a connector without delete support was routed into the create/update branches with no attributes, refused by the connector, counted errored, and re-selected on every pass because the watermark was held. It is now a documented `PUSH_SKIPPED` and the watermark may advance (while a failed record-map read throws so transient lookup errors retry instead of skipping). The push record-map lookup also scopes by `EntityID`.
+  - **Watermark precision.** `ChangedAt` has up to seven fractional digits in the database but reaches the engine at millisecond precision, so a record changed at `.2666667` sat above a `.266` watermark and was re-pushed on the next pass. The stored push watermark rounds up to the next whole millisecond whenever doing so remains strictly below the earliest failed record's timestamp.
+
+  Deployed Push or Bidirectional maps that have silently pushed nothing will begin pushing MJ changes to their vendors after this lands. On a map with no existing push watermark (`WatermarkValue` null), the first incremental push runs with no `ChangedAt` lower bound and replays the entity's full `MJ: Record Changes` history (excluding System-user rows); operators who want to push only new changes going forward should set a push watermark before upgrading.
+
+- Updated dependencies [4d51997]
+- Updated dependencies [c6b3913]
+- Updated dependencies [f41ea95]
+- Updated dependencies [0360f3f]
+- Updated dependencies [3c70bf7]
+- Updated dependencies [2f41586]
+- Updated dependencies [03e803d]
+- Updated dependencies [30460b0]
+- Updated dependencies [4fe5106]
+- Updated dependencies [cd98580]
+- Updated dependencies [916fe91]
+- Updated dependencies [d7a630c]
+- Updated dependencies [d7a630c]
+- Updated dependencies [3c2a521]
+- Updated dependencies [dfc0449]
+- Updated dependencies [2122c07]
+- Updated dependencies [0711e70]
+- Updated dependencies [90174df]
+- Updated dependencies [29f6a8b]
+- Updated dependencies [c799eea]
+- Updated dependencies [a1ed57b]
+- Updated dependencies [4feb8ad]
+- Updated dependencies [d7a630c]
+- Updated dependencies [59afb5f]
+- Updated dependencies [9499d4b]
+- Updated dependencies [d635ec5]
+- Updated dependencies [5f514f2]
+- Updated dependencies [3d5adab]
+- Updated dependencies [9471265]
+- Updated dependencies [d529e66]
+- Updated dependencies [942e220]
+- Updated dependencies [62f6560]
+- Updated dependencies [346795c]
+- Updated dependencies [6d26f4f]
+- Updated dependencies [a5dbc84]
+- Updated dependencies [c63e493]
+- Updated dependencies [96bf010]
+- Updated dependencies [b7ee801]
+- Updated dependencies [193d979]
+- Updated dependencies [49a5866]
+- Updated dependencies [6cd3f38]
+- Updated dependencies [be7f58e]
+  - @memberjunction/core-entities@6.3.0-edge.2
+  - @memberjunction/core@6.3.0-edge.2
+  - @memberjunction/global@6.3.0-edge.2
+  - @memberjunction/integration-engine-base@6.3.0-edge.2
+  - @memberjunction/integration-pk-classifier@6.3.0-edge.2
+  - @memberjunction/integration-progress-artifacts@6.3.0-edge.2
+
+## 6.3.0-edge.1
+
+### Minor Changes
+
+- d4350c0: Integration engine fixes, with two migrations (minor).
+  - Connection Configuration `batchSize`, `maxBatchesPerMap` and `watermarkLookbackSeconds`. Reaching the page cap fails the run with `BATCH_CAP_REACHED`; any Critical error fails the run; stale CRUD procedures stop the object after one error (`SchemaNotGeneratedError.Reason = 'Stale'`); monotonic timestamp watermarks re-read a short overlap (300 s for external-data-source connectors).
+  - SoftDelete on an entity without tombstone columns is refused with `SOFT_DELETE_UNSUPPORTED` instead of counting a delete that never happened. Entity-map `sourceDeleteField` / `sourceDeleteValue` follow `DeleteBehavior` for sources that flag deletions. New `CompanyIntegrationRecordMap.Origin` (`Created` / `Adopted`); neither the orphan sweep nor a source delete flag under HardDelete hard-deletes an adopted row. A flagged row under HardDelete prunes its record map once deleted, and a matched row already gone counts as skipped, not errored.
+  - New index `IX_CompanyIntegrationRun_CompanyIntegrationID_StartedAt`; `vwCompanyIntegrations` finds the latest run with `OUTER APPLY`.
+  - Staging columns keep declared integer, decimal, float, boolean and date types for new columns; CodeGen re-selects a created row NULL-safely on nullable key columns.
+  - The Integration Connections Create Tables panel shows a listing failure with Retry.
+
+### Patch Changes
+
+- 2b4969f: Replace backtracking regexes (CodeQL `js/polynomial-redos`) with linear scans: new `TrimTrailingChars`, `TrimLeadingChars`, `TrimChars` and `IsEmailShaped` helpers in `@memberjunction/global`, used for URL, path and base64 trims and email-shape checks, plus index scans for Markdown fences and Slack link conversion. Results are unchanged for every input.
+- Updated dependencies [d4350c0]
+- Updated dependencies [2f64a46]
+- Updated dependencies [e5a392f]
+- Updated dependencies [5c0fba9]
+- Updated dependencies [2d938cf]
+- Updated dependencies [2006748]
+- Updated dependencies [7a3333e]
+- Updated dependencies [0f4d357]
+- Updated dependencies [1351528]
+- Updated dependencies [3abebb3]
+- Updated dependencies [4ba5642]
+- Updated dependencies [44b885a]
+- Updated dependencies [e768fd4]
+- Updated dependencies [e912249]
+- Updated dependencies [acd082e]
+- Updated dependencies [e73f729]
+- Updated dependencies [7b84db6]
+- Updated dependencies [8c2b0d0]
+- Updated dependencies [c5a5197]
+- Updated dependencies [8c2b0d0]
+- Updated dependencies [0fdcb51]
+- Updated dependencies [880a114]
+- Updated dependencies [fa811cc]
+- Updated dependencies [bc39181]
+- Updated dependencies [09cdf29]
+- Updated dependencies [1f24d8a]
+- Updated dependencies [c51c6f3]
+- Updated dependencies [35bffba]
+- Updated dependencies [86326f2]
+- Updated dependencies [a9e640a]
+- Updated dependencies [46173bd]
+- Updated dependencies [4262206]
+- Updated dependencies [f53f828]
+- Updated dependencies [2b4969f]
+- Updated dependencies [dc30912]
+- Updated dependencies [d1bf1c9]
+- Updated dependencies [0af123e]
+- Updated dependencies [cdcbfd1]
+- Updated dependencies [05100bd]
+- Updated dependencies [fff3a52]
+- Updated dependencies [f5ccd44]
+- Updated dependencies [38ca94f]
+- Updated dependencies [6ea73e6]
+- Updated dependencies [7ad8b8a]
+- Updated dependencies [1197598]
+- Updated dependencies [ce32cbf]
+- Updated dependencies [64cc6f4]
+- Updated dependencies [7747b73]
+- Updated dependencies [3e9d745]
+- Updated dependencies [687393c]
+  - @memberjunction/core@6.3.0-edge.1
+  - @memberjunction/core-entities@6.3.0-edge.1
+  - @memberjunction/global@6.3.0-edge.1
+  - @memberjunction/integration-engine-base@6.3.0-edge.1
+  - @memberjunction/integration-pk-classifier@6.3.0-edge.1
+  - @memberjunction/integration-progress-artifacts@6.3.0-edge.1
+
+## 6.3.0-edge.0
+
+### Patch Changes
+
+- 3615622: Pull entity maps can now drop source records and resolve parent references, both declared on the entity map's `Configuration` (#5254).
+  - **`recordFilter`** — conditions on the source record's own fields, e.g. `{"recordFilter":[{"field":"accountType","notIn":["Heading","Total","Begin-Total","End-Total"]}]}`. Every condition must hold for a record to be kept. Excluded records count as skipped, not errored, and are still seen by orphan detection. Deletes are never filtered. A malformed filter fails the map before anything is fetched.
+  - **`resolveReferences`** — destination foreign-key fields whose mapped value is the parent's external id, e.g. `{"resolveReferences":["DimensionID"]}`. The engine swaps each value for the parent's MJ id through this company integration's record maps for the field's related entity (written when the parent's map synced, which the dependency layers run first). A value with no record map is a `MATCH_RESOLUTION_ERROR` on that record, which is not written. A field that is not a foreign key fails the map.
+  - New sync log event `sync.entity-map.filtered`. New exports from `RecordFilter` and `ReferenceResolver`.
+
+- d693139: A pull entity map with no field maps is no longer synced, and the post-restart apply builds field maps from the connection's persisted catalog.
+  - **Engine.** A pull map with no active field maps is skipped right after its field maps load, before the watermark read and before any fetch. The skip records one Critical `CONFIGURATION_ERROR` (the run's ErrorLog is written from it), puts the object on `IncompleteObjects`, emits an `ENTITY_MAP_HAS_NO_FIELD_MAPS` warning and a `sync.entity-map.skipped` event, and counts no records. Before this, the engine fetched the object in full: a soft-key table refused every record (`KEYLESS_RECORD_REFUSED`) and any other table got empty rows. A failed field-map read now throws `FIELD_MAPS_UNREADABLE` and fails that map, instead of reading as "no field maps".
+  - **Server.** After an apply's restart, each object's field maps come from the connection's persisted ACTIVE field rows (`LoadScopedFieldsForBuild`, now narrowable to named objects). The connector's `IntrospectSchema` runs only for objects with no persisted fields, and only those objects are warmed. Before this, every object was introspected, which is a live re-discovery on a connector whose introspection calls the vendor. A map that still ends with no field maps is logged with `console.error('[RSU] NO FIELD MAPS for …')`, is not counted as mapped, and fails the run's CreateEntityMaps stage with the objects named. Field-map save failures are logged with the entity's error.
+
+- 66fcfde: Preserve native SQL column types (`INT`, `BIGINT`, `SMALLINT`, `TINYINT`, `DECIMAL(p,s)`, `FLOAT`, `BIT`/`BOOLEAN`, `DATE`, `DATETIMEOFFSET`/`TIMESTAMPTZ`, `TIME`, `UNIQUEIDENTIFIER`/`UUID`) and `Precision`/`Scale` across `IntegrationSchemaSync` and `TypeMapper` instead of falling back to `NVARCHAR`/`NVARCHAR(MAX)`, while warning and skipping cross-family `ALTER COLUMN` conversions (such as `NVARCHAR` to `INT` or `DECIMAL`) on existing columns in `SchemaEvolution.DiffSchema` to prevent conversion failures or precision loss on existing data. Add idempotent non-unique auto-indexing for Soft PKs (`IX_*_PK`), Soft FKs (`IX_*_FK_*`), and Organic Keys (`IX_*_OK_*`) across runtime `CREATE TABLE` and `SchemaEvolution` `ALTER TABLE` with SQL Server key-width capping (`<= 450` chars) and `sys.index_columns` key-tuple deduplication.
+- Updated dependencies [62eca59]
+- Updated dependencies [4d2c52d]
+- Updated dependencies [7ed32af]
+- Updated dependencies [567d7b9]
+- Updated dependencies [c07f654]
+- Updated dependencies [9ec4dce]
+- Updated dependencies [0d484c2]
+- Updated dependencies [03bb8b6]
+- Updated dependencies [a01e840]
+- Updated dependencies [6555a44]
+- Updated dependencies [0ebebfe]
+- Updated dependencies [9eb002d]
+- Updated dependencies [1dd1af1]
+- Updated dependencies [87ac205]
+- Updated dependencies [18bb8fa]
+- Updated dependencies [6049806]
+- Updated dependencies [63636e0]
+- Updated dependencies [abb285b]
+- Updated dependencies [4884a47]
+- Updated dependencies [5c3d369]
+- Updated dependencies [b2789ee]
+- Updated dependencies [31cc053]
+- Updated dependencies [2641e47]
+- Updated dependencies [b332459]
+- Updated dependencies [100b9c2]
+- Updated dependencies [6bd8271]
+- Updated dependencies [6fd9fb7]
+- Updated dependencies [70b5e38]
+- Updated dependencies [28cec7d]
+- Updated dependencies [b68d388]
+- Updated dependencies [5c4fa7c]
+- Updated dependencies [8c3c8a4]
+- Updated dependencies [fbbc06a]
+- Updated dependencies [7ace3ee]
+- Updated dependencies [2b349b9]
+- Updated dependencies [d87bb40]
+- Updated dependencies [c889b72]
+  - @memberjunction/core@6.3.0-edge.0
+  - @memberjunction/core-entities@6.3.0-edge.0
+  - @memberjunction/global@6.3.0-edge.0
+  - @memberjunction/integration-engine-base@6.3.0-edge.0
+  - @memberjunction/integration-pk-classifier@6.3.0-edge.0
+  - @memberjunction/integration-progress-artifacts@6.3.0-edge.0
+
+## 6.2.0
+
+### Minor Changes
+
+- ccfd553: Integration GraphQL additions: `IntegrationStartSchemaRefresh` (detached discovery start returning a tailable run id), live `RecordsCreated/Updated/Errored/Skipped` that actually count, offset paging on sync history and run listing with per-entity counts recovered from the run artifact, `IntegrationGetActiveOperations`, and `IntegrationProbeCredentials` (tests credentials without persisting anything).
+
+### Patch Changes
+
+- b1295d2: Discovery stops for memory instead of being killed, and no longer has to hold the whole catalog to finish.
+  - **A memory budget beside the time budget.** Introspect and PK classification stop taking on new work when the V8 heap reaches `HEAP_STOP_FRACTION` of its limit or resident memory reaches `RSS_STOP_FRACTION` of the box, keep what they gathered, and report `HOST_MEMORY_PRESSURE`. PK classification refreshes only the catalog (not every engine dataset) and yields to the collector every 25 objects. A discovery sample never requests a page larger than its target.
+  - **An absolute heap floor.** `heap_size_limit` includes a fixed ~192 MB young-generation reserve that live data never occupies, so a fraction of it alone sits above V8's real abort line on any heap under ~2.4 GB. The heap gate also stops when no more than `HEAP_STOP_MIN_HEADROOM_BYTES` (320 MB) remain; large heaps are unaffected.
+  - **Streaming introspection.** `IntrospectSchemaOptions.OnObject` lets a caller take each object as a base connector builds it (`SourceSchemaInfo.Streamed` says it did). The creation pipeline uses it to sample and persist each object as it is produced, carrying only object names to a final pass that retires absent objects — so peak memory is one object, not the catalog. `PersistDiscoveredSchema` gains `DeactivateAbsentObjects` / `DeactivateAbsentFields`, each defaulting to `DeactivateAbsent`. Connectors whose `IntrospectSchema` does not forward the option behave exactly as before.
+
+- 420fc02: Discovery no longer persists an object with no fields. Two independent routes led there, both ending with an object that maps to nothing and syncs nothing, while the run reported a sample that had succeeded.
+  - **A runtime-discovered object was never sampled at all.** `BaseRESTIntegrationConnector.DiscoverySampleRecordStream` opened by resolving the object from the engine cache, and that lookup throws when the object has no persisted row. Sampling is what decides what the row will contain, so it necessarily runs before the row exists: the throw fired on the first line, before the connector was consulted, and unwound into the failure fallback. The whole sampling chain therefore ran with zero records for precisely the objects discovery exists to learn — no statistical primary key, no observed column widths. The lookup is now optional. A missing row disqualifies only the record-constrained sampler, which reads the object's API path and ID; the generic `FetchChanges` loop needs neither and hands routing to the connector, which owns first contact with an object the catalog has never seen. Deadline and watchdog forwarding on that route are unchanged.
+  - **An empty source table produced a fieldless object.** A sample returns zero fields whenever it saw zero records, which is the ordinary state of an empty table rather than a malfunction — so it never threw, never took the existing fallback, and the empty result was written out verbatim as the object's schema. Because discovery does not re-run on its own, the emptiness of a table at one moment became a permanent property of the schema, even though the connector's describe surface knew the columns throughout. `StageIntrospect` now consults that describe surface as a last resort before persisting an object with no fields, and reports it on the existing `discover-fields-fallback` channel so a discovery that learned nothing stays distinguishable from one that succeeded.
+
+    The backstop is deliberately placed at the point of persistence and gated on there being no declared fields either, because zero fields is also a _designed_ outcome: a composition child whose parent tuple is unknowable adjourns to declared-only fields on purpose. Only the two paths where the sample is the sole source of fields — a runtime-discovered object, and a name-only declaration — can reach the backstop; an object that declared fields keeps them and merges exactly as before.
+
+- f68e17b: The discovery run deadline — the outermost bound, and the only one that can fail a whole run — is configurable per connection and defaults to 12 hours. Resolution order is the explicit `RunDeadlineMs` argument, then the connection's `Configuration.runDeadlineMs`, then `MJ_INTEGRATION_RUN_DEADLINE_MS`, then the default; `0` disables the ceiling, and a negative, non-numeric or malformed value falls through rather than disabling it. The default was 45 minutes, which failed large catalogs mid-introspection and discarded everything gathered; the ceiling exists to release a run that has hung, not to bound one that is merely big.
+- 794660a: Discovery no longer caps a sampled string width at 4000 when twice the observed value exceeds it: past 2,000 observed characters it returns MAX, and `MergeLength` treats MAX as unbounded (1,001–2,000 observed keeps 4000, which holds 2–4x it); fixes that lived only in a deployed patch set — the first-discovery heal (now scoped to the objects it missed, reported as a warning if it fails, and reporting the first pass's counts), the run-boundary watermark pin, the prefetch-cache leak — are in source with pinning tests; a relative import without `.js` is a guarded boot error. A keyset scan whose page hits the fetch timeout is suspended for the run (no retry, no page-skip re-request stacked on the abandoned attempt) and resumes from its persisted key next run, where the page is retried; the record-map and run-detail saves enrol in an active write group like the entity saves. A run that leaves objects INCOMPLETE — suspended, aborted, pages skipped or overlapped, or short of the source's stated total — names them in its completion message after any error count, and the REST base now passes the API's stated total out as `SourceTotalRecords`.
+- a1a7e2c: Schema evolution acts on the watermark-field change it already detects, and the remaining bare RSU pipeline calls retry.
+
+  **A watermark-field change now resets the watermark (MJ-RUN-37).**
+
+  When a connector upgrade moves an object's incremental cursor to a different source column, `IntegrationSchemaSync.UpsertObject` has always overlaid `IntegrationObject.IncrementalWatermarkField` and recorded `'IncrementalWatermarkField'` on a local `changes` array. Nothing consumed that array. The schema evolution's `changedObjects` — the only input to `ResetPullWatermarks` — was built from a physical column diff and a field-map add/disable, and a cursor swap produces neither: no column moves and no field map changes. So the object read as unchanged, its Pull watermark survived, and the next incremental sync applied the OLD column's stored value as a lower bound on the NEW one.
+
+  Where the new column sorts later than the old one, every row below that value is filtered out at the source and never fetched again. Nothing reports it. On an incremental the source returns a total consistent with the filter it was handed, so the run's fetch-integrity check sees fetched equal to expected and closes clean — the defect produces silent, permanent absence rather than an error or a duplicate.
+
+  The fix is wiring, not detection. `ObjectMergeLog` now carries the `ChangedAttributes` the persist layer already computed, and `IntegrationSchemaEvolution` consumes it through a new pure helper, `ObjectsWithWatermarkFieldChange`, so such an object is marked changed and its Pull watermark is reset exactly as a column change already does. The helper is scoped to the evolution's CONTINUING entity maps and excludes newly-created objects, so it cannot inflate the change set (and therefore `HasChanges`, and therefore a full re-fetch) with objects nothing can act on.
+
+  `SupportsIncrementalSync` is deliberately NOT covered: the persist layer never writes that column on an existing row, so there is no detected change to consume. Making it work is a detection change, not a wiring one.
+
+  **The remaining bare `RunPipelineBatch` calls retry (MJ-APPLY-6 residual).**
+
+  `SchemaBuilder.RunSchemaPipeline` already states the reason: the pipeline's expensive middle steps (`ExecuteMigration`, `RunCodeGen`, `CompileTypeScript`, `RestartMJAPI`) fail transiently, `RunPipelineBatchWithRetry` whitelists exactly those and refuses to replay once anything has been applied, and "the callers simply never used it". Three of the four remaining bare call sites now do: `IntegrationApplySchemaBatch` (parity with its single-connector sibling, which retries), `IntegrationSchemaEvolution`, and the post-sync `CustomColumnPromoter` (which runs unattended, mid-sync, where a dropped promotion is invisible).
+
+  `RunRuntimeSchemaUpdateBatch` deliberately keeps the bare call, now with the reason stated in the code: it replays CALLER-AUTHORED SQL, and `executeMigration` is not transactional — it issues one `ExecuteSQL` per GO/statement chunk, so a migration that fails on a later chunk leaves earlier chunks committed while the step records `failed`, which is exactly the state a replay reads as safe. For SchemaBuilder-generated DDL that risk is accepted upstream; for arbitrary operator SQL it is not.
+
+- 4283a82: `SafeExpressionEvaluator` now allowlists identifiers instead of denying a fixed list, and field-rule / integration formulas go through the same screen before they compile (#5569, CodeQL #183, #184, #185).
+  - **Identifiers.** A free name must be an evaluation-context key, an arrow-function parameter in scope, `undefined`/`NaN`/`Infinity`, or an approved global (`APPROVED_EXPRESSION_GLOBALS`) used as a call. `fetch`, `setTimeout` and every other host global are refused, as are approved globals used as values or callbacks (`Math.PI`, `items.map(Number)`, `Object.assign`).
+  - **Callbacks.** `.some()`, `.every()`, `.find()`, `.filter()`, `.map()` and `.reduce()` take only an inline arrow function. Arrow functions are not allowed anywhere else. `JSON.parse`/`JSON.stringify` take only a literal or array literal as the reviver/replacer.
+  - **Context keys** must match `/^[A-Za-z_$][\w$]*$/`; any other key fails the evaluation. Function-valued properties of class instances are dropped from the cloned context.
+  - **New API.** `SafeExpressionEvaluator.ScreenExpression(expression, allowedIdentifiers)` screens without compiling. `ValidateSyntax` takes optional `contextKeys`.
+  - **Formulas.** `FieldTransformEngine` screens `formula` and `custom` expressions with `value` and `fields` as the only names. A rejected expression throws `Expression rejected: ...` and is handled by the step's `OnError` policy like a compile error.
+  - **Methods.** Added pure string/array/number methods to the safe-method list: `split`, `slice`, `substring`, `join`, `concat`, `charAt`, `at`, `padStart`, `padEnd`, `toFixed`, `toPrecision`.
+  - Unbalanced-parenthesis errors are reported only when the expression fails to parse, so a parenthesis inside a string literal no longer rejects it.
+  - Tests in `ai-core-plus` and `integration-engine` updated for the new rules (approved namespace methods are no longer readable as values; a malformed custom expression is now refused by the screen before `Function` is reached).
+
+- d659bb2: `ActionMetadataGenerator` writes a `primaryKey` on every generated Action, Action Param and Action Result Code. Before, its records carried only `fields`, so `mj sync push` inserted every action again on each push of regenerated metadata. A new optional `ExistingActionRecords` config takes the previously generated records and reuses their IDs: actions match by `Name`, params by `Name` + `Type`, result codes by `ResultCode`. A regenerated file then updates the rows it created before. No ID is handed out twice.
+- 477b49b: A sync no longer keeps the response pages of a connector in memory after it has processed them.
+
+  A connector that parses response text with a regex returns values that point into the page they came from, so keeping one value keeps the whole page. The engine kept three kinds of these values after their batch:
+  - **Record IDs for orphan detection.** The ID of every record of an entity map stays in a Set until the map ends, so every page of the map stayed in memory until then.
+  - **Samples of IDs that a later page serves again.** Up to 5 per entity map stay until the map ends, for the overlapping-pages warning.
+  - **Samples of unmapped columns.** Up to 20 values per unmapped column stay in the run result until the run ends, for schema promotion. A column that is mostly empty takes its samples from many pages. A sample can also be an object or an array (for example, from an XML parser) that holds parsed strings.
+
+  All three now keep a copy (`DetachString`; a plain object or array sample is parsed back from its JSON), so a page is released when its batch is done. On a production sync of wide objects (about 7 MB per page of 200 rows), these values kept more than 2 GB of pages in memory.
+
+- 2c38278: `IntegrationEngineBase` no longer loads `MJ: Company Integration Field Maps` at startup. A consumer reads the field maps of one entity map on demand with `LoadFieldMapsForEntityMap(entityMapID, contextUser?, provider?)`.
+
+  The engine is `@RegisterForStartup`, so every server process and every browser tab loaded the whole field-map table. A deployment with about 86,000 field maps read about 88 MB per load. That result is larger than the per-entry cache limit, so it was never cached and every load went back to the database. On a production API each load blocked the event loop for 9 to 13 seconds. The only reader, the integration mapping workspace, reads one entity map at a time.
+  - Removed from `IntegrationEngineBase`: the `FieldMaps` getter, `GetFieldMapsForEntityMap`, and the `FieldMaps` option of `SeedForTesting`.
+  - Removed from `IntegrationEngine`: the `FieldMaps` pass-through. `GetFieldMapsForEntityMap` is replaced by `LoadFieldMapsForEntityMap(entityMapID, contextUser?)`.
+  - `IntegrationDataService.LoadFieldMaps` reads through `LoadFieldMapsForEntityMap` and now uses the provider it is given.
+  - `LoadFieldMapsForEntityMap` throws when the read fails, so a failed read is not taken for an entity map with no field maps.
+
+- 80905a1: Rename public class members and exported functions to PascalCase, per MJ's naming convention,
+  **without breaking a single consumer**.
+
+  Every renamed symbol keeps its old name beside the new one as a `@deprecated` stub that forwards to
+  it — a delegating method or function, a getter/setter pair for a property, and for Angular a
+  readable accessor pair for an `@Input` and a second `@Output` sharing the same `EventEmitter`, so a
+  template still binding the old name keeps receiving events. Old names still compile, still resolve,
+  and still behave identically; the deprecation tag rides through to the published `.d.ts`, so editors
+  point callers at the replacement. Where a package re-exports through an explicit `export { … }`
+  list, the new name is added alongside the old, so the correct name is actually on the public surface
+  rather than merely declared.
+
+  The rename is deliberately refused wherever a mechanical stub would not be equivalent, because
+  several of those shapes change a type contract while still compiling in the package that declares
+  them:
+  - an **optional** property or parameter property — TypeScript has no optional accessor, so a stub
+    would promote `foo?` to a required member and break every object literal that omits it;
+  - a class that is a **data shape** (no methods, or `@ObjectType`/`@InputType`) — object literals are
+    assigned to it, and an accessor stub changes what they must supply;
+  - a property whose **subclass redeclares it**, since TypeScript forbids a property overriding an
+    accessor (TS2610);
+  - a name whose PascalCase form is **already bound** in that file or class;
+  - decorated members, `get`/`set` pairs behind a decorator, generators, destructured parameters,
+    overload sets and abstract members.
+
+  **One wire-visible consequence, for version skew only.** `BaseInfo.toJSON` walks `_`-prefixed
+  backing fields and emits them through their public getter, preferring the PascalCase one. Renaming
+  the 23 field aliases in `MJCore/src/generic` therefore changes what `AllMetadata` carries:
+  `EntityInfo.spCreate` and friends now serialize as `SpCreate`. A same-version client is unaffected —
+  `copyInitData` accepts a value through a settable accessor, so either spelling lands on the right
+  field. An OLDER client against a newer server has no such path in its `copyInitData` and drops those
+  fields silently. Same-version deployments, which is the supported configuration, see no change.
+
+  Each package was verified against its own pre-change baseline rather than against zero, because
+  several packages in this repo do not typecheck cleanly to begin with. Angular packages were verified
+  with `ngc`, not `tsc`: a plain typecheck does not compile templates, and an earlier write-only
+  `@Input` alias passed `tsc` while breaking six template reads.
+
+- 315e8f7: Per-connection integration catalog, engine half: a resolution API and catalog scope (`WithCatalogScope`/`RunInCatalogScope`), a `CatalogSource` flag (`Shared` | `PerConnection`, per connection or via `MJ_INTEGRATION_CATALOG_SOURCE`), and a catalog writer that persists discovery into the connection's own rows and rebases them from the declared definition. Flag off is byte-identical behaviour. `MJ_INTEGRATION_CATALOG_STRICT=1` makes the declared catalog read-only at runtime. The per-connection rows are never loaded at boot: a catalog scope loads its connection's objects and a narrow dependency-edge set, and field rows are warmed per object into a row-bounded cache that the sync loop warms and pins around each entity map. Catalog reads made during a run (the scope's loads, the catalog store, the catalog writer) bypass the query-result cache, whose entries for these entities are not invalidated by the run's own writes.
+- 9c2a051: Fix "Maximum call stack size exceeded" in the full-sync orphan sweep and full push on large record maps. The record-map loader set `IgnoreMaxRows`, which also drops `MaxRows`, so its first "page" was the whole map (~126k rows on one HubSpot portal) and `rows.push(...page)` overflowed the stack. It now pages at `MaxRows` and appends without spreading.
+- 9a2d7cc: RunView's `TotalRowCount` contract is now explicit: a number is always a real total, and `undefined` means the caller passed `SkipTotalRowCount: true`.
+
+  **Contract change.** `RunViewResult.TotalRowCount` is now optional (`TotalRowCount?: number`). With `SkipTotalRowCount: true` it is always `undefined`, including on a page that was not full, where it used to be the number of rows returned. A caller that needs a total must not pass the flag. Strict TypeScript consumers that read the field will see a compile error; a call without the flag always gets a number, so `?? 0` is safe there. `ResultType: 'count_only'` ignores the flag and always counts.
+
+  `MaxRows: 1` is no longer special-cased: a full page of one row now runs the same count as any other full page and reports the real total. Callers that only read `Results` should pass `SkipTotalRowCount: true` to avoid that second query; about 270 such reads in this repo now do. `SkipTotalRowCount` is now sent over GraphQL, so browser callers can use it too.
+
+- 0a348e2: `RunViewParams.SkipTotalRowCount` — an explicit caller opt-out of the extra COUNT round trip. A row-limited read that comes back exactly full runs the count SQL as a second, sequential query, and a paginated read counts up front; a caller that only consumes `Results` can now skip both. (`next` already skips the full-page count for a `MaxRows: 1` probe; this covers every other read that never reads `TotalRowCount`.) With the flag, `TotalRowCount` is the number of rows returned; `count_only` ignores it. Calls with the flag get their own RunView cache slot (`strc:1`), so a counted and an uncounted result are never served for each other. The integration engine's per-record match lookups set it explicitly.
+- 3f92ec2: Sync lifecycle: `IntegrationGetResourcePressure` plus run warnings before a host runs out of memory or disk; deactivating a connection pauses its schedules, requests cancel of an in-flight sync and refuses refresh/evolution with a named reason; schema evolution offers accumulated custom columns and materialises accepted ones in the same migration; connectors declare a `SettingsSchema` exposed by `IntegrationGetConnectorSettingsSchema`.
+- 48d2b32: Sync sheds load under host memory pressure instead of only warning about it.
+
+  `ResourcePressure` previously watched the V8 heap, which cannot see the memory that actually
+  kills a sync: `--max-old-space-size` bounds old space only, while an HTTP response body lives in
+  `Buffer`/`ArrayBuffer` — external, and counted in neither. A throttle watching the heap reads
+  healthy right up to the kill. Measured on a 3,830 MB box: the kernel killed node at 3,478 MB RSS
+  against a 1,964 MB heap ceiling — 1.8x — with heap usage unremarkable.
+
+  It now also reads host RAM from `/proc/meminfo` (MemAvailable, not MemFree, which excludes
+  reclaimable page cache and reads far tighter than what a process can obtain) and reports
+  `ResidentFraction`. Where both thresholds trip, the worse of the two is reported under one code,
+  so a caller has a single number to act on.
+
+  `MemoryGovernor` decides and `RunMemoryControl` applies, split so the decision is testable without
+  a live sync. The governor runs PER BATCH rather than between entity maps: a table fetching twelve
+  consecutive 2,000-record pages allocates all of it without ever reaching a boundary, which is the
+  difference between noticing and dying. One control per run, never shared — the engine is a
+  singleton across concurrent syncs, so calibration held on it would let one connection's behaviour
+  throttle another's.
+
+  `AdaptiveConcurrency` gains `Hold()`/`Release()`: stop the cap GROWING without lowering it. The
+  cheapest possible response — everything in flight keeps running and nothing new is admitted — so
+  it costs no throughput. Without it the only options were "carry on" and "halve", and halving work
+  that is already succeeding is a real cost paid for a problem holding would have solved.
+
+  Memory pressure feeds the SAME AIMD signal a source rate-limit uses, so no per-connector tuning
+  and no advance knowledge of which connector misbehaves is required: a connector returning 10x the
+  requested batch costs 10x the memory, the reading notices, and the cap follows. The floor is 1, so
+  a sync always makes progress rather than deadlocking on a full box.
+
+  `ResourcePressureOutput` exposes `ResidentFraction`, `HostMemTotalMB` and `HostMemAvailableMB`.
+
+  The governor judges pressure on the HOST — memory in use, `MemTotal - MemAvailable` — not this
+  process's RSS, and sheds above 0.85 / releases below 0.75. RSS counts heap the deployment gave V8
+  on purpose: with the heap sized at (RAM - 1 GB) x 0.70, a large workspace sits at 72.7% of RAM five
+  minutes after a restart with nothing running, so a 0.70 trigger fired on ordinary work and a 0.55
+  release line sat below the idle floor. It takes at most one step per run every 10 s
+  (`DECISION_INTERVAL_MS`), whichever map reports, and under the release line gives one step back:
+  `ReleaseAdmissions` lets the concurrency controller ramp again and the page doubles back to its
+  configured size. Measured on a 825-table sync before this: five tables at 25 records a page for 75
+  minutes while 711 never started. `EvaluatePressure` uses the same reading and line.
+
+- 94e3a12: A sync's numbers, warnings and successes now correspond to what the run did: `RecordsSynced` counts records written (not created+updated+skipped+errored) and is finalised after the loop, so an object that completes in one page no longer sits at 0 forever; a discovery re-checks its connection before persisting and refuses when it has been deleted (which on the shared catalog used to succeed and overwrite the declared floor); discovery completion messages name the field counts, so a run that created 69 fields no longer reports "0 objects created, 0 updated"; repeated warnings are rolled up by code instead of burying a run under one cause, and the rollup keeps what each rolled-up occurrence reported; the batch apply and the schema evolution surface the declared-but-deactivated row warnings the single apply already had; the single apply reads `APIRestarted` from the pipeline, filters its fallback describe, and invalidates the catalog caches the batch always did; and the record-map read streams to its caller rather than holding every row of the table in memory.
+- b8a9e5e: Remove nested `UUIDsEqual` scans where both lists grow with the data or the code runs on every render. Fix one cross-database lookup bug.
+  - **Rubric publish validation could miss advisory parents.** `ValidateRubricTree` looked a raw `parentId` up in a map with normalized keys. On SQL Server (upper-case IDs) the advisory-ancestor walk silently stopped, so a non-advisory criterion under an advisory group was not reported. The map is now a `UUIDMap`.
+  - **Per-render getters no longer rescan the entity list.** The Entity form's `FormChromeCandidates`, the Data Explorer's `RecentEntities` / `FavoriteEntities` and the storage admin's `FilteredAccountRows` now read cached or once-built indexes.
+  - **Entity lookups by ID** in the ERD, the get-entity-details and list-entities actions, recent-access and the form builder now use the provider's indexed `EntityByID`. The application dialog uses a once-built index.
+  - **Other once-built indexes:** tag lookups, permission grantee names, orphaned-conversation owners and flow-editor node moves.
+  - `createFakeProvider` (`ng-test-utils`) now implements `EntityByID`, like a real provider.
+  - **New helper:** `GroupByUUID(items, getId?)` in `@memberjunction/global` groups items by a UUID in one pass, each group in input order.
+  - **Server sites that matched two growing lists:** the user cache (users × user roles), resource-permission deduplication, user/role sync, default-app user applications, scheduled-job statistics, MCP action discovery, REST connector schema introspection and rubric calibration.
+  - **Offline tools:** CodeGen relationship sync and CHECK-constraint value lists, CodeGen's related-entity form lookups, and `mj artifacts reclassify`.
+  - **Angular screens that scale with the data:** the AI Agent form's linked prompts and actions, the prompt priority matrix, the Testing explorer, the conversations message cache, the Query Browser tree, the Actions overview and categories, the dashboard browser, list-form bulk remove and credentials bulk actions.
+
+  Behaviour is unchanged otherwise, and each site has a test that also passes against the old code.
+
+- c8fb9d7: Keep the real row total where a variable `MaxRows` can be 1 (#6000). Run-history retention reads `keep + 1` runs and counts them, so `MJ_INTEGRATION_MAX_RUNS_PER_CI=1` prunes again. The list, view and filter record-set sources read two rows for a batch of one and keep the first, so the reported progress total stays the full count.
+- 5ba9ce9: The discovery watchdog stops reporting work that is not running.
+
+  `End` is called in a `finally`, so an in-flight entry survives its owner only when the owner never unwound at all — a process killed mid-discovery, or an await that neither settled nor rejected. The registry had no way to notice: the entry stayed, and every report line kept claiming `"Orders" 4211s still in flight`.
+
+  That is the failure this class exists to prevent, pointed the other way. Its own doc argues a watchdog that under-reports what is in flight is worse than no watchdog, because the whole contract is that the report is true; a watchdog that OVER-reports sends an operator chasing a sample that stopped existing an hour ago.
+
+  `Tick` now evicts entries older than `StaleAfterMs` (default one hour, `<= 0` disables) before building the report, so a single tick can never both describe an entry and bury it. Eviction is loud: a sample disappearing quietly would read as completion, which is the opposite of what happened, so each one is named along with how long it sat and what stage it died at.
+
+  This is not a timeout and it cancels nothing. It only decides when the watchdog should stop asserting something it cannot know.
+
+- Updated dependencies [0d81c53]
+- Updated dependencies [1419ba7]
+- Updated dependencies [a709bb6]
+- Updated dependencies [39b35f1]
+- Updated dependencies [e97d95c]
+- Updated dependencies [38c4a81]
+- Updated dependencies [e51296c]
+- Updated dependencies [a50948e]
+- Updated dependencies [2552b1e]
+- Updated dependencies [25bb295]
+- Updated dependencies [432cb73]
+- Updated dependencies [3080e83]
+- Updated dependencies [4c6a28b]
+- Updated dependencies [c93c0f8]
+- Updated dependencies [6c36fb6]
+- Updated dependencies [0eeb89d]
+- Updated dependencies [ecf36eb]
+- Updated dependencies [cc36de5]
+- Updated dependencies [9cb815b]
+- Updated dependencies [709de1a]
+- Updated dependencies [c159e2f]
+- Updated dependencies [29129bd]
+- Updated dependencies [1d6e3e8]
+- Updated dependencies [d2db108]
+- Updated dependencies [dfe40a4]
+- Updated dependencies [d43d86e]
+- Updated dependencies [a3539d2]
+- Updated dependencies [db39145]
+- Updated dependencies [41274aa]
+- Updated dependencies [91cba84]
+- Updated dependencies [b14c72f]
+- Updated dependencies [29b16ee]
+- Updated dependencies [a6a4656]
+- Updated dependencies [c671f85]
+- Updated dependencies [49f26d9]
+- Updated dependencies [5e4205c]
+- Updated dependencies [7be1684]
+- Updated dependencies [21f9e15]
+- Updated dependencies [1090caa]
+- Updated dependencies [c8c48e1]
+- Updated dependencies [f2248d5]
+- Updated dependencies [81aea34]
+- Updated dependencies [7384dd6]
+- Updated dependencies [6849b00]
+- Updated dependencies [67f6c85]
+- Updated dependencies [ac9b00b]
+- Updated dependencies [eb3a8d3]
+- Updated dependencies [5465489]
+- Updated dependencies [3bace5a]
+- Updated dependencies [88e6902]
+- Updated dependencies [6dc3aa9]
+- Updated dependencies [c87f87a]
+- Updated dependencies [f4cd5fb]
+- Updated dependencies [e1fd4c1]
+- Updated dependencies [4248fb3]
+- Updated dependencies [e1dd673]
+- Updated dependencies [d29b5c2]
+- Updated dependencies [59e32e0]
+- Updated dependencies [d122a41]
+- Updated dependencies [0a7c255]
+- Updated dependencies [0adaf76]
+- Updated dependencies [0ff7523]
+- Updated dependencies [d86bcbc]
+- Updated dependencies [307da67]
+- Updated dependencies [42df19d]
+- Updated dependencies [4283a82]
+- Updated dependencies [d6b39c4]
+- Updated dependencies [5f0baf7]
+- Updated dependencies [f65fec7]
+- Updated dependencies [ef43cf3]
+- Updated dependencies [6e6e3f1]
+- Updated dependencies [9b5b489]
+- Updated dependencies [cb205de]
+- Updated dependencies [b44c7cf]
+- Updated dependencies [0c634ba]
+- Updated dependencies [a6f8c1c]
+- Updated dependencies [56d7614]
+- Updated dependencies [223669e]
+- Updated dependencies [683f652]
+- Updated dependencies [914e6ff]
+- Updated dependencies [a8be410]
+- Updated dependencies [7316ac3]
+- Updated dependencies [2274f42]
+- Updated dependencies [9ce7cf4]
+- Updated dependencies [0fb3649]
+- Updated dependencies [131f3c4]
+- Updated dependencies [2c38278]
+- Updated dependencies [ccfd553]
+- Updated dependencies [902d086]
+- Updated dependencies [62c91ea]
+- Updated dependencies [705ab4e]
+- Updated dependencies [a7da50b]
+- Updated dependencies [0f04590]
+- Updated dependencies [5fed75a]
+- Updated dependencies [4c0eaec]
+- Updated dependencies [1cb1d52]
+- Updated dependencies [f26084f]
+- Updated dependencies [db39145]
+- Updated dependencies [f48dffc]
+- Updated dependencies [41c2c08]
+- Updated dependencies [630bb88]
+- Updated dependencies [e69634e]
+- Updated dependencies [6779eed]
+- Updated dependencies [b73e3bc]
+- Updated dependencies [08be974]
+- Updated dependencies [29b6ec3]
+- Updated dependencies [44faf83]
+- Updated dependencies [17cc774]
+- Updated dependencies [dae1d31]
+- Updated dependencies [bfd67c6]
+- Updated dependencies [80905a1]
+- Updated dependencies [315e8f7]
+- Updated dependencies [4c97994]
+- Updated dependencies [397ae9a]
+- Updated dependencies [08b3d7b]
+- Updated dependencies [7e72c86]
+- Updated dependencies [a17a228]
+- Updated dependencies [6b08ebf]
+- Updated dependencies [5fed75a]
+- Updated dependencies [ee1f0d9]
+- Updated dependencies [ce758af]
+- Updated dependencies [89a5b59]
+- Updated dependencies [1ea4085]
+- Updated dependencies [aee2d53]
+- Updated dependencies [8420f36]
+- Updated dependencies [4ef13d6]
+- Updated dependencies [25f7b82]
+- Updated dependencies [8b90b41]
+- Updated dependencies [104125c]
+- Updated dependencies [7e57b48]
+- Updated dependencies [7e57b48]
+- Updated dependencies [d296edd]
+- Updated dependencies [66fd011]
+- Updated dependencies [6a5fb64]
+- Updated dependencies [0e93e1f]
+- Updated dependencies [509d2aa]
+- Updated dependencies [68f5c01]
+- Updated dependencies [196160a]
+- Updated dependencies [5513c2a]
+- Updated dependencies [90829e3]
+- Updated dependencies [5986939]
+- Updated dependencies [14c7719]
+- Updated dependencies [48c974e]
+- Updated dependencies [4d647e6]
+- Updated dependencies [c35f7e5]
+- Updated dependencies [8c120db]
+- Updated dependencies [9a2d7cc]
+- Updated dependencies [3ab85f9]
+- Updated dependencies [aac148b]
+- Updated dependencies [17a4137]
+- Updated dependencies [b4afc13]
+- Updated dependencies [36a3f9e]
+- Updated dependencies [539dfe3]
+- Updated dependencies [c65f754]
+- Updated dependencies [49d0d3c]
+- Updated dependencies [5931f0d]
+- Updated dependencies [60bd774]
+- Updated dependencies [0a348e2]
+- Updated dependencies [33226e0]
+- Updated dependencies [ac18db8]
+- Updated dependencies [35da130]
+- Updated dependencies [5b41d48]
+- Updated dependencies [4b9542c]
+- Updated dependencies [28c92e0]
+- Updated dependencies [5f707d1]
+- Updated dependencies [369e229]
+- Updated dependencies [ba00ac7]
+- Updated dependencies [8a5d2c0]
+- Updated dependencies [d13cf6b]
+- Updated dependencies [aca4317]
+- Updated dependencies [d52f9ba]
+- Updated dependencies [ec97ad4]
+- Updated dependencies [0e5a4cd]
+- Updated dependencies [b968642]
+- Updated dependencies [68a7e3b]
+- Updated dependencies [718b01c]
+- Updated dependencies [57fea6a]
+- Updated dependencies [374b1a4]
+- Updated dependencies [2c590b0]
+- Updated dependencies [1ba9315]
+- Updated dependencies [b8a9e5e]
+- Updated dependencies [e8258a1]
+- Updated dependencies [2854a2e]
+- Updated dependencies [b0b2cc9]
+- Updated dependencies [dc38250]
+- Updated dependencies [49e0bd8]
+  - @memberjunction/core-entities@6.2.0
+  - @memberjunction/global@6.2.0
+  - @memberjunction/core@6.2.0
+  - @memberjunction/integration-engine-base@6.2.0
+  - @memberjunction/integration-progress-artifacts@6.2.0
+  - @memberjunction/integration-pk-classifier@6.2.0
+
+## 6.2.0-edge.8
+
+### Patch Changes
+
+- 477b49b: A sync no longer keeps the response pages of a connector in memory after it has processed them.
+
+  A connector that parses response text with a regex returns values that point into the page they came from, so keeping one value keeps the whole page. The engine kept three kinds of these values after their batch:
+  - **Record IDs for orphan detection.** The ID of every record of an entity map stays in a Set until the map ends, so every page of the map stayed in memory until then.
+  - **Samples of IDs that a later page serves again.** Up to 5 per entity map stay until the map ends, for the overlapping-pages warning.
+  - **Samples of unmapped columns.** Up to 20 values per unmapped column stay in the run result until the run ends, for schema promotion. A column that is mostly empty takes its samples from many pages. A sample can also be an object or an array (for example, from an XML parser) that holds parsed strings.
+
+  All three now keep a copy (`DetachString`; a plain object or array sample is parsed back from its JSON), so a page is released when its batch is done. On a production sync of wide objects (about 7 MB per page of 200 rows), these values kept more than 2 GB of pages in memory.
+
+- Updated dependencies [6c36fb6]
+- Updated dependencies [9cb815b]
+- Updated dependencies [d2db108]
+- Updated dependencies [c671f85]
+- Updated dependencies [6849b00]
+- Updated dependencies [59e32e0]
+- Updated dependencies [5f0baf7]
+- Updated dependencies [a6f8c1c]
+- Updated dependencies [56d7614]
+- Updated dependencies [9ce7cf4]
+- Updated dependencies [902d086]
+- Updated dependencies [62c91ea]
+- Updated dependencies [e69634e]
+- Updated dependencies [539dfe3]
+- Updated dependencies [ac18db8]
+  - @memberjunction/core@6.2.0-edge.8
+  - @memberjunction/core-entities@6.2.0-edge.8
+  - @memberjunction/global@6.2.0-edge.8
+  - @memberjunction/integration-engine-base@6.2.0-edge.8
+  - @memberjunction/integration-pk-classifier@6.2.0-edge.8
+  - @memberjunction/integration-progress-artifacts@6.2.0-edge.8
+
+## 6.2.0-edge.7
+
+### Minor Changes
+
+- ccfd553: Integration GraphQL additions: `IntegrationStartSchemaRefresh` (detached discovery start returning a tailable run id), live `RecordsCreated/Updated/Errored/Skipped` that actually count, offset paging on sync history and run listing with per-entity counts recovered from the run artifact, `IntegrationGetActiveOperations`, and `IntegrationProbeCredentials` (tests credentials without persisting anything).
+
+### Patch Changes
+
+- 794660a: Discovery no longer caps a sampled string width at 4000 when twice the observed value exceeds it: past 2,000 observed characters it returns MAX, and `MergeLength` treats MAX as unbounded (1,001–2,000 observed keeps 4000, which holds 2–4x it); fixes that lived only in a deployed patch set — the first-discovery heal (now scoped to the objects it missed, reported as a warning if it fails, and reporting the first pass's counts), the run-boundary watermark pin, the prefetch-cache leak — are in source with pinning tests; a relative import without `.js` is a guarded boot error. A keyset scan whose page hits the fetch timeout is suspended for the run (no retry, no page-skip re-request stacked on the abandoned attempt) and resumes from its persisted key next run, where the page is retried; the record-map and run-detail saves enrol in an active write group like the entity saves. A run that leaves objects INCOMPLETE — suspended, aborted, pages skipped or overlapped, or short of the source's stated total — names them in its completion message after any error count, and the REST base now passes the API's stated total out as `SourceTotalRecords`.
+- 4283a82: `SafeExpressionEvaluator` now allowlists identifiers instead of denying a fixed list, and field-rule / integration formulas go through the same screen before they compile (#5569, CodeQL #183, #184, #185).
+  - **Identifiers.** A free name must be an evaluation-context key, an arrow-function parameter in scope, `undefined`/`NaN`/`Infinity`, or an approved global (`APPROVED_EXPRESSION_GLOBALS`) used as a call. `fetch`, `setTimeout` and every other host global are refused, as are approved globals used as values or callbacks (`Math.PI`, `items.map(Number)`, `Object.assign`).
+  - **Callbacks.** `.some()`, `.every()`, `.find()`, `.filter()`, `.map()` and `.reduce()` take only an inline arrow function. Arrow functions are not allowed anywhere else. `JSON.parse`/`JSON.stringify` take only a literal or array literal as the reviver/replacer.
+  - **Context keys** must match `/^[A-Za-z_$][\w$]*$/`; any other key fails the evaluation. Function-valued properties of class instances are dropped from the cloned context.
+  - **New API.** `SafeExpressionEvaluator.ScreenExpression(expression, allowedIdentifiers)` screens without compiling. `ValidateSyntax` takes optional `contextKeys`.
+  - **Formulas.** `FieldTransformEngine` screens `formula` and `custom` expressions with `value` and `fields` as the only names. A rejected expression throws `Expression rejected: ...` and is handled by the step's `OnError` policy like a compile error.
+  - **Methods.** Added pure string/array/number methods to the safe-method list: `split`, `slice`, `substring`, `join`, `concat`, `charAt`, `at`, `padStart`, `padEnd`, `toFixed`, `toPrecision`.
+  - Unbalanced-parenthesis errors are reported only when the expression fails to parse, so a parenthesis inside a string literal no longer rejects it.
+  - Tests in `ai-core-plus` and `integration-engine` updated for the new rules (approved namespace methods are no longer readable as values; a malformed custom expression is now refused by the screen before `Function` is reached).
+
+- d659bb2: `ActionMetadataGenerator` writes a `primaryKey` on every generated Action, Action Param and Action Result Code. Before, its records carried only `fields`, so `mj sync push` inserted every action again on each push of regenerated metadata. A new optional `ExistingActionRecords` config takes the previously generated records and reuses their IDs: actions match by `Name`, params by `Name` + `Type`, result codes by `ResultCode`. A regenerated file then updates the rows it created before. No ID is handed out twice.
+- 2c38278: `IntegrationEngineBase` no longer loads `MJ: Company Integration Field Maps` at startup. A consumer reads the field maps of one entity map on demand with `LoadFieldMapsForEntityMap(entityMapID, contextUser?, provider?)`.
+
+  The engine is `@RegisterForStartup`, so every server process and every browser tab loaded the whole field-map table. A deployment with about 86,000 field maps read about 88 MB per load. That result is larger than the per-entry cache limit, so it was never cached and every load went back to the database. On a production API each load blocked the event loop for 9 to 13 seconds. The only reader, the integration mapping workspace, reads one entity map at a time.
+  - Removed from `IntegrationEngineBase`: the `FieldMaps` getter, `GetFieldMapsForEntityMap`, and the `FieldMaps` option of `SeedForTesting`.
+  - Removed from `IntegrationEngine`: the `FieldMaps` pass-through. `GetFieldMapsForEntityMap` is replaced by `LoadFieldMapsForEntityMap(entityMapID, contextUser?)`.
+  - `IntegrationDataService.LoadFieldMaps` reads through `LoadFieldMapsForEntityMap` and now uses the provider it is given.
+  - `LoadFieldMapsForEntityMap` throws when the read fails, so a failed read is not taken for an entity map with no field maps.
+
+- 9a2d7cc: RunView's `TotalRowCount` contract is now explicit: a number is always a real total, and `undefined` means the caller passed `SkipTotalRowCount: true`.
+
+  **Contract change.** `RunViewResult.TotalRowCount` is now optional (`TotalRowCount?: number`). With `SkipTotalRowCount: true` it is always `undefined`, including on a page that was not full, where it used to be the number of rows returned. A caller that needs a total must not pass the flag. Strict TypeScript consumers that read the field will see a compile error; a call without the flag always gets a number, so `?? 0` is safe there. `ResultType: 'count_only'` ignores the flag and always counts.
+
+  `MaxRows: 1` is no longer special-cased: a full page of one row now runs the same count as any other full page and reports the real total. Callers that only read `Results` should pass `SkipTotalRowCount: true` to avoid that second query; about 270 such reads in this repo now do. `SkipTotalRowCount` is now sent over GraphQL, so browser callers can use it too.
+
+- 3f92ec2: Sync lifecycle: `IntegrationGetResourcePressure` plus run warnings before a host runs out of memory or disk; deactivating a connection pauses its schedules, requests cancel of an in-flight sync and refuses refresh/evolution with a named reason; schema evolution offers accumulated custom columns and materialises accepted ones in the same migration; connectors declare a `SettingsSchema` exposed by `IntegrationGetConnectorSettingsSchema`.
+- 48d2b32: Sync sheds load under host memory pressure instead of only warning about it.
+
+  `ResourcePressure` previously watched the V8 heap, which cannot see the memory that actually
+  kills a sync: `--max-old-space-size` bounds old space only, while an HTTP response body lives in
+  `Buffer`/`ArrayBuffer` — external, and counted in neither. A throttle watching the heap reads
+  healthy right up to the kill. Measured on a 3,830 MB box: the kernel killed node at 3,478 MB RSS
+  against a 1,964 MB heap ceiling — 1.8x — with heap usage unremarkable.
+
+  It now also reads host RAM from `/proc/meminfo` (MemAvailable, not MemFree, which excludes
+  reclaimable page cache and reads far tighter than what a process can obtain) and reports
+  `ResidentFraction`. Where both thresholds trip, the worse of the two is reported under one code,
+  so a caller has a single number to act on.
+
+  `MemoryGovernor` decides and `RunMemoryControl` applies, split so the decision is testable without
+  a live sync. The governor runs PER BATCH rather than between entity maps: a table fetching twelve
+  consecutive 2,000-record pages allocates all of it without ever reaching a boundary, which is the
+  difference between noticing and dying. One control per run, never shared — the engine is a
+  singleton across concurrent syncs, so calibration held on it would let one connection's behaviour
+  throttle another's.
+
+  `AdaptiveConcurrency` gains `Hold()`/`Release()`: stop the cap GROWING without lowering it. The
+  cheapest possible response — everything in flight keeps running and nothing new is admitted — so
+  it costs no throughput. Without it the only options were "carry on" and "halve", and halving work
+  that is already succeeding is a real cost paid for a problem holding would have solved.
+
+  Memory pressure feeds the SAME AIMD signal a source rate-limit uses, so no per-connector tuning
+  and no advance knowledge of which connector misbehaves is required: a connector returning 10x the
+  requested batch costs 10x the memory, the reading notices, and the cap follows. The floor is 1, so
+  a sync always makes progress rather than deadlocking on a full box.
+
+  `ResourcePressureOutput` exposes `ResidentFraction`, `HostMemTotalMB` and `HostMemAvailableMB`.
+
+  The governor judges pressure on the HOST — memory in use, `MemTotal - MemAvailable` — not this
+  process's RSS, and sheds above 0.85 / releases below 0.75. RSS counts heap the deployment gave V8
+  on purpose: with the heap sized at (RAM - 1 GB) x 0.70, a large workspace sits at 72.7% of RAM five
+  minutes after a restart with nothing running, so a 0.70 trigger fired on ordinary work and a 0.55
+  release line sat below the idle floor. It takes at most one step per run every 10 s
+  (`DECISION_INTERVAL_MS`), whichever map reports, and under the release line gives one step back:
+  `ReleaseAdmissions` lets the concurrency controller ramp again and the page doubles back to its
+  configured size. Measured on a 825-table sync before this: five tables at 25 records a page for 75
+  minutes while 711 never started. `EvaluatePressure` uses the same reading and line.
+
+- 94e3a12: A sync's numbers, warnings and successes now correspond to what the run did: `RecordsSynced` counts records written (not created+updated+skipped+errored) and is finalised after the loop, so an object that completes in one page no longer sits at 0 forever; a discovery re-checks its connection before persisting and refuses when it has been deleted (which on the shared catalog used to succeed and overwrite the declared floor); discovery completion messages name the field counts, so a run that created 69 fields no longer reports "0 objects created, 0 updated"; repeated warnings are rolled up by code instead of burying a run under one cause, and the rollup keeps what each rolled-up occurrence reported; the batch apply and the schema evolution surface the declared-but-deactivated row warnings the single apply already had; the single apply reads `APIRestarted` from the pipeline, filters its fallback describe, and invalidates the catalog caches the batch always did; and the record-map read streams to its caller rather than holding every row of the table in memory.
+- c8fb9d7: Keep the real row total where a variable `MaxRows` can be 1 (#6000). Run-history retention reads `keep + 1` runs and counts them, so `MJ_INTEGRATION_MAX_RUNS_PER_CI=1` prunes again. The list, view and filter record-set sources read two rows for a batch of one and keep the first, so the reported progress total stays the full count.
+- Updated dependencies [1419ba7]
+- Updated dependencies [c93c0f8]
+- Updated dependencies [ecf36eb]
+- Updated dependencies [91cba84]
+- Updated dependencies [29b16ee]
+- Updated dependencies [a6a4656]
+- Updated dependencies [c8c48e1]
+- Updated dependencies [3bace5a]
+- Updated dependencies [f4cd5fb]
+- Updated dependencies [42df19d]
+- Updated dependencies [4283a82]
+- Updated dependencies [d6b39c4]
+- Updated dependencies [f65fec7]
+- Updated dependencies [0fb3649]
+- Updated dependencies [2c38278]
+- Updated dependencies [ccfd553]
+- Updated dependencies [4c0eaec]
+- Updated dependencies [6779eed]
+- Updated dependencies [397ae9a]
+- Updated dependencies [89a5b59]
+- Updated dependencies [4ef13d6]
+- Updated dependencies [8b90b41]
+- Updated dependencies [509d2aa]
+- Updated dependencies [14c7719]
+- Updated dependencies [9a2d7cc]
+- Updated dependencies [36a3f9e]
+- Updated dependencies [4b9542c]
+- Updated dependencies [ba00ac7]
+- Updated dependencies [aca4317]
+- Updated dependencies [b0b2cc9]
+  - @memberjunction/global@6.2.0-edge.7
+  - @memberjunction/core-entities@6.2.0-edge.7
+  - @memberjunction/core@6.2.0-edge.7
+  - @memberjunction/integration-engine-base@6.2.0-edge.7
+  - @memberjunction/integration-progress-artifacts@6.2.0-edge.7
+  - @memberjunction/integration-pk-classifier@6.2.0-edge.7
+
+## 6.2.0-edge.6
+
+### Patch Changes
+
+- b1295d2: Discovery stops for memory instead of being killed, and no longer has to hold the whole catalog to finish.
+  - **A memory budget beside the time budget.** Introspect and PK classification stop taking on new work when the V8 heap reaches `HEAP_STOP_FRACTION` of its limit or resident memory reaches `RSS_STOP_FRACTION` of the box, keep what they gathered, and report `HOST_MEMORY_PRESSURE`. PK classification refreshes only the catalog (not every engine dataset) and yields to the collector every 25 objects. A discovery sample never requests a page larger than its target.
+  - **An absolute heap floor.** `heap_size_limit` includes a fixed ~192 MB young-generation reserve that live data never occupies, so a fraction of it alone sits above V8's real abort line on any heap under ~2.4 GB. The heap gate also stops when no more than `HEAP_STOP_MIN_HEADROOM_BYTES` (320 MB) remain; large heaps are unaffected.
+  - **Streaming introspection.** `IntrospectSchemaOptions.OnObject` lets a caller take each object as a base connector builds it (`SourceSchemaInfo.Streamed` says it did). The creation pipeline uses it to sample and persist each object as it is produced, carrying only object names to a final pass that retires absent objects — so peak memory is one object, not the catalog. `PersistDiscoveredSchema` gains `DeactivateAbsentObjects` / `DeactivateAbsentFields`, each defaulting to `DeactivateAbsent`. Connectors whose `IntrospectSchema` does not forward the option behave exactly as before.
+
+- 420fc02: Discovery no longer persists an object with no fields. Two independent routes led there, both ending with an object that maps to nothing and syncs nothing, while the run reported a sample that had succeeded.
+  - **A runtime-discovered object was never sampled at all.** `BaseRESTIntegrationConnector.DiscoverySampleRecordStream` opened by resolving the object from the engine cache, and that lookup throws when the object has no persisted row. Sampling is what decides what the row will contain, so it necessarily runs before the row exists: the throw fired on the first line, before the connector was consulted, and unwound into the failure fallback. The whole sampling chain therefore ran with zero records for precisely the objects discovery exists to learn — no statistical primary key, no observed column widths. The lookup is now optional. A missing row disqualifies only the record-constrained sampler, which reads the object's API path and ID; the generic `FetchChanges` loop needs neither and hands routing to the connector, which owns first contact with an object the catalog has never seen. Deadline and watchdog forwarding on that route are unchanged.
+  - **An empty source table produced a fieldless object.** A sample returns zero fields whenever it saw zero records, which is the ordinary state of an empty table rather than a malfunction — so it never threw, never took the existing fallback, and the empty result was written out verbatim as the object's schema. Because discovery does not re-run on its own, the emptiness of a table at one moment became a permanent property of the schema, even though the connector's describe surface knew the columns throughout. `StageIntrospect` now consults that describe surface as a last resort before persisting an object with no fields, and reports it on the existing `discover-fields-fallback` channel so a discovery that learned nothing stays distinguishable from one that succeeded.
+
+    The backstop is deliberately placed at the point of persistence and gated on there being no declared fields either, because zero fields is also a _designed_ outcome: a composition child whose parent tuple is unknowable adjourns to declared-only fields on purpose. Only the two paths where the sample is the sole source of fields — a runtime-discovered object, and a name-only declaration — can reach the backstop; an object that declared fields keeps them and merges exactly as before.
+
+- f68e17b: The discovery run deadline — the outermost bound, and the only one that can fail a whole run — is configurable per connection and defaults to 12 hours. Resolution order is the explicit `RunDeadlineMs` argument, then the connection's `Configuration.runDeadlineMs`, then `MJ_INTEGRATION_RUN_DEADLINE_MS`, then the default; `0` disables the ceiling, and a negative, non-numeric or malformed value falls through rather than disabling it. The default was 45 minutes, which failed large catalogs mid-introspection and discarded everything gathered; the ceiling exists to release a run that has hung, not to bound one that is merely big.
+- a1a7e2c: Schema evolution acts on the watermark-field change it already detects, and the remaining bare RSU pipeline calls retry.
+
+  **A watermark-field change now resets the watermark (MJ-RUN-37).**
+
+  When a connector upgrade moves an object's incremental cursor to a different source column, `IntegrationSchemaSync.UpsertObject` has always overlaid `IntegrationObject.IncrementalWatermarkField` and recorded `'IncrementalWatermarkField'` on a local `changes` array. Nothing consumed that array. The schema evolution's `changedObjects` — the only input to `ResetPullWatermarks` — was built from a physical column diff and a field-map add/disable, and a cursor swap produces neither: no column moves and no field map changes. So the object read as unchanged, its Pull watermark survived, and the next incremental sync applied the OLD column's stored value as a lower bound on the NEW one.
+
+  Where the new column sorts later than the old one, every row below that value is filtered out at the source and never fetched again. Nothing reports it. On an incremental the source returns a total consistent with the filter it was handed, so the run's fetch-integrity check sees fetched equal to expected and closes clean — the defect produces silent, permanent absence rather than an error or a duplicate.
+
+  The fix is wiring, not detection. `ObjectMergeLog` now carries the `ChangedAttributes` the persist layer already computed, and `IntegrationSchemaEvolution` consumes it through a new pure helper, `ObjectsWithWatermarkFieldChange`, so such an object is marked changed and its Pull watermark is reset exactly as a column change already does. The helper is scoped to the evolution's CONTINUING entity maps and excludes newly-created objects, so it cannot inflate the change set (and therefore `HasChanges`, and therefore a full re-fetch) with objects nothing can act on.
+
+  `SupportsIncrementalSync` is deliberately NOT covered: the persist layer never writes that column on an existing row, so there is no detected change to consume. Making it work is a detection change, not a wiring one.
+
+  **The remaining bare `RunPipelineBatch` calls retry (MJ-APPLY-6 residual).**
+
+  `SchemaBuilder.RunSchemaPipeline` already states the reason: the pipeline's expensive middle steps (`ExecuteMigration`, `RunCodeGen`, `CompileTypeScript`, `RestartMJAPI`) fail transiently, `RunPipelineBatchWithRetry` whitelists exactly those and refuses to replay once anything has been applied, and "the callers simply never used it". Three of the four remaining bare call sites now do: `IntegrationApplySchemaBatch` (parity with its single-connector sibling, which retries), `IntegrationSchemaEvolution`, and the post-sync `CustomColumnPromoter` (which runs unattended, mid-sync, where a dropped promotion is invisible).
+
+  `RunRuntimeSchemaUpdateBatch` deliberately keeps the bare call, now with the reason stated in the code: it replays CALLER-AUTHORED SQL, and `executeMigration` is not transactional — it issues one `ExecuteSQL` per GO/statement chunk, so a migration that fails on a later chunk leaves earlier chunks committed while the step records `failed`, which is exactly the state a replay reads as safe. For SchemaBuilder-generated DDL that risk is accepted upstream; for arbitrary operator SQL it is not.
+
+- 315e8f7: Per-connection integration catalog, engine half: a resolution API and catalog scope (`WithCatalogScope`/`RunInCatalogScope`), a `CatalogSource` flag (`Shared` | `PerConnection`, per connection or via `MJ_INTEGRATION_CATALOG_SOURCE`), and a catalog writer that persists discovery into the connection's own rows and rebases them from the declared definition. Flag off is byte-identical behaviour. `MJ_INTEGRATION_CATALOG_STRICT=1` makes the declared catalog read-only at runtime. The per-connection rows are never loaded at boot: a catalog scope loads its connection's objects and a narrow dependency-edge set, and field rows are warmed per object into a row-bounded cache that the sync loop warms and pins around each entity map. Catalog reads made during a run (the scope's loads, the catalog store, the catalog writer) bypass the query-result cache, whose entries for these entities are not invalidated by the run's own writes.
+- 0a348e2: `RunViewParams.SkipTotalRowCount` — an explicit caller opt-out of the extra COUNT round trip. A row-limited read that comes back exactly full runs the count SQL as a second, sequential query, and a paginated read counts up front; a caller that only consumes `Results` can now skip both. (`next` already skips the full-page count for a `MaxRows: 1` probe; this covers every other read that never reads `TotalRowCount`.) With the flag, `TotalRowCount` is the number of rows returned; `count_only` ignores it. Calls with the flag get their own RunView cache slot (`strc:1`), so a counted and an uncounted result are never served for each other. The integration engine's per-record match lookups set it explicitly.
+- 5ba9ce9: The discovery watchdog stops reporting work that is not running.
+
+  `End` is called in a `finally`, so an in-flight entry survives its owner only when the owner never unwound at all — a process killed mid-discovery, or an await that neither settled nor rejected. The registry had no way to notice: the entry stayed, and every report line kept claiming `"Orders" 4211s still in flight`.
+
+  That is the failure this class exists to prevent, pointed the other way. Its own doc argues a watchdog that under-reports what is in flight is worse than no watchdog, because the whole contract is that the report is true; a watchdog that OVER-reports sends an operator chasing a sample that stopped existing an hour ago.
+
+  `Tick` now evicts entries older than `StaleAfterMs` (default one hour, `<= 0` disables) before building the report, so a single tick can never both describe an entry and bury it. Eviction is loud: a sample disappearing quietly would read as completion, which is the opposite of what happened, so each one is named along with how long it sat and what stage it died at.
+
+  This is not a timeout and it cancels nothing. It only decides when the watchdog should stop asserting something it cannot know.
+
+- Updated dependencies [4c6a28b]
+- Updated dependencies [cc36de5]
+- Updated dependencies [709de1a]
+- Updated dependencies [d43d86e]
+- Updated dependencies [1090caa]
+- Updated dependencies [f2248d5]
+- Updated dependencies [0ff7523]
+- Updated dependencies [cb205de]
+- Updated dependencies [914e6ff]
+- Updated dependencies [f26084f]
+- Updated dependencies [dae1d31]
+- Updated dependencies [315e8f7]
+- Updated dependencies [4c97994]
+- Updated dependencies [d296edd]
+- Updated dependencies [6a5fb64]
+- Updated dependencies [0e93e1f]
+- Updated dependencies [68f5c01]
+- Updated dependencies [48c974e]
+- Updated dependencies [c65f754]
+- Updated dependencies [49d0d3c]
+- Updated dependencies [5931f0d]
+- Updated dependencies [0a348e2]
+- Updated dependencies [33226e0]
+- Updated dependencies [5b41d48]
+- Updated dependencies [718b01c]
+- Updated dependencies [374b1a4]
+  - @memberjunction/core-entities@6.2.0-edge.6
+  - @memberjunction/core@6.2.0-edge.6
+  - @memberjunction/global@6.2.0-edge.6
+  - @memberjunction/integration-engine-base@6.2.0-edge.6
+  - @memberjunction/integration-progress-artifacts@6.2.0-edge.6
+  - @memberjunction/integration-pk-classifier@6.2.0-edge.6
+
+## 6.2.0-edge.5
+
+### Patch Changes
+
+- 9c2a051: Fix "Maximum call stack size exceeded" in the full-sync orphan sweep and full push on large record maps. The record-map loader set `IgnoreMaxRows`, which also drops `MaxRows`, so its first "page" was the whole map (~126k rows on one HubSpot portal) and `rows.push(...page)` overflowed the stack. It now pages at `MaxRows` and appends without spreading.
+- Updated dependencies [0d81c53]
+- Updated dependencies [39b35f1]
+- Updated dependencies [3080e83]
+- Updated dependencies [c159e2f]
+- Updated dependencies [29129bd]
+- Updated dependencies [db39145]
+- Updated dependencies [b14c72f]
+- Updated dependencies [5e4205c]
+- Updated dependencies [81aea34]
+- Updated dependencies [ac9b00b]
+- Updated dependencies [5465489]
+- Updated dependencies [d29b5c2]
+- Updated dependencies [0c634ba]
+- Updated dependencies [223669e]
+- Updated dependencies [2274f42]
+- Updated dependencies [5fed75a]
+- Updated dependencies [1cb1d52]
+- Updated dependencies [db39145]
+- Updated dependencies [b73e3bc]
+- Updated dependencies [08be974]
+- Updated dependencies [7e72c86]
+- Updated dependencies [5fed75a]
+- Updated dependencies [ce758af]
+- Updated dependencies [8420f36]
+- Updated dependencies [8c120db]
+- Updated dependencies [3ab85f9]
+- Updated dependencies [17a4137]
+- Updated dependencies [b4afc13]
+- Updated dependencies [5f707d1]
+- Updated dependencies [dc38250]
+  - @memberjunction/core-entities@6.2.0-edge.5
+  - @memberjunction/core@6.2.0-edge.5
+  - @memberjunction/global@6.2.0-edge.5
+  - @memberjunction/integration-engine-base@6.2.0-edge.5
+  - @memberjunction/integration-pk-classifier@6.2.0-edge.5
+  - @memberjunction/integration-progress-artifacts@6.2.0-edge.5
+
+## 6.2.0-edge.4
+
+### Patch Changes
+
+- b8a9e5e: Remove nested `UUIDsEqual` scans where both lists grow with the data or the code runs on every render. Fix one cross-database lookup bug.
+  - **Rubric publish validation could miss advisory parents.** `ValidateRubricTree` looked a raw `parentId` up in a map with normalized keys. On SQL Server (upper-case IDs) the advisory-ancestor walk silently stopped, so a non-advisory criterion under an advisory group was not reported. The map is now a `UUIDMap`.
+  - **Per-render getters no longer rescan the entity list.** The Entity form's `FormChromeCandidates`, the Data Explorer's `RecentEntities` / `FavoriteEntities` and the storage admin's `FilteredAccountRows` now read cached or once-built indexes.
+  - **Entity lookups by ID** in the ERD, the get-entity-details and list-entities actions, recent-access and the form builder now use the provider's indexed `EntityByID`. The application dialog uses a once-built index.
+  - **Other once-built indexes:** tag lookups, permission grantee names, orphaned-conversation owners and flow-editor node moves.
+  - `createFakeProvider` (`ng-test-utils`) now implements `EntityByID`, like a real provider.
+  - **New helper:** `GroupByUUID(items, getId?)` in `@memberjunction/global` groups items by a UUID in one pass, each group in input order.
+  - **Server sites that matched two growing lists:** the user cache (users × user roles), resource-permission deduplication, user/role sync, default-app user applications, scheduled-job statistics, MCP action discovery, REST connector schema introspection and rubric calibration.
+  - **Offline tools:** CodeGen relationship sync and CHECK-constraint value lists, CodeGen's related-entity form lookups, and `mj artifacts reclassify`.
+  - **Angular screens that scale with the data:** the AI Agent form's linked prompts and actions, the prompt priority matrix, the Testing explorer, the conversations message cache, the Query Browser tree, the Actions overview and categories, the dashboard browser, list-form bulk remove and credentials bulk actions.
+
+  Behaviour is unchanged otherwise, and each site has a test that also passes against the old code.
+
+- Updated dependencies [a709bb6]
+- Updated dependencies [432cb73]
+- Updated dependencies [1d6e3e8]
+- Updated dependencies [49f26d9]
+- Updated dependencies [7384dd6]
+- Updated dependencies [88e6902]
+- Updated dependencies [6dc3aa9]
+- Updated dependencies [c87f87a]
+- Updated dependencies [0a7c255]
+- Updated dependencies [d86bcbc]
+- Updated dependencies [7316ac3]
+- Updated dependencies [08b3d7b]
+- Updated dependencies [1ea4085]
+- Updated dependencies [aee2d53]
+- Updated dependencies [25f7b82]
+- Updated dependencies [90829e3]
+- Updated dependencies [aac148b]
+- Updated dependencies [d52f9ba]
+- Updated dependencies [0e5a4cd]
+- Updated dependencies [b968642]
+- Updated dependencies [68a7e3b]
+- Updated dependencies [57fea6a]
+- Updated dependencies [1ba9315]
+- Updated dependencies [b8a9e5e]
+- Updated dependencies [e8258a1]
+  - @memberjunction/core-entities@6.2.0-edge.4
+  - @memberjunction/core@6.2.0-edge.4
+  - @memberjunction/global@6.2.0-edge.4
+  - @memberjunction/integration-engine-base@6.2.0-edge.4
+  - @memberjunction/integration-pk-classifier@6.2.0-edge.4
+  - @memberjunction/integration-progress-artifacts@6.2.0-edge.4
+
 ## 6.2.0-edge.3
 
 ### Patch Changes

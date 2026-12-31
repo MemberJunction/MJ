@@ -185,12 +185,20 @@ export class SummarizeContentAction extends BaseAction {
                 };
             }
 
-            // Build action params
-            const actionParams: ActionParam[] = [{
-                Name: "url",
-                Type: "Input",
-                Value: url
-            }];
+            // Build action params — opt into selector-free main-content extraction so navigation/cookie chrome
+            // is stripped before summarization (MJ #7825).
+            const actionParams: ActionParam[] = [
+                {
+                    Name: "url",
+                    Type: "Input",
+                    Value: url
+                },
+                {
+                    Name: "ExtractMainContent",
+                    Type: "Input",
+                    Value: true
+                }
+            ];
 
             const runParams = new RunActionParams();
             runParams.Action = action;
@@ -198,9 +206,11 @@ export class SummarizeContentAction extends BaseAction {
             runParams.ContextUser = params.ContextUser;
             runParams.SkipActionLog = true;
 
-            // Execute the action
+            // Execute the fixed inner fetch action as part of this already-authorized outer action.
             const engine = ActionEngineServer.Instance;
-            const result = await engine.RunAction(runParams);
+            const result = typeof engine.RunNestedAction === 'function'
+                ? await engine.RunNestedAction(runParams)
+                : await engine.RunAction(runParams);
 
             if (!result.Success) {
                 return {

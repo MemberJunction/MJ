@@ -58,18 +58,28 @@ import {
 } from './ColumnNormalizer.js';
 import { ColumnClusterer, ClustererInputColumn } from './ColumnClusterer.js';
 import { CreateEmbeddingProvider, EmbeddingProviderName } from './EmbeddingProvider.js';
+import { DefaultEmbeddingProviderFor } from './embedding-provider-default.js';
+import { CachedTableNormalization } from '../types/incremental.js';
+import {
+    BuildUpdatedNormalizationCache,
+    EmbedNormalizedColumnsWithCache,
+    PartitionTableNormalizations,
+} from '../incremental/OrganicKeyCache.js';
 
 const AUDIT_COLUMN_PATTERN = /^(modified|created|updated|inserted|changed)(date|at|time|by|on)?$|^rowguid$|^timestamp$|^row_?version$|^__mj_.*$/i;
 const NON_VALUEMATCHABLE_TYPES = /(binary|blob|image|varbinary|xml|geography|geometry|hierarchyid|sql_variant)/i;
 
 // ─── Prefilter cardinality cutoffs ───────────────────────────────────────────
 /**
- * A column with fewer than this many distinct values AND a uniqueness ratio below
- * {@link MIN_UNIQUENESS_RATIO} is treated as a low-cardinality categorical (boolean/enum),
- * not an identity-bearing column, and is dropped before clustering.
+ * Minimum distinct values for a column to be identity-bearing. Default 50.
+ *
+ * Raised from 10. At 10, a `payment_method_id` with 33 distinct values over 24,000
+ * rows is an identity-bearing key as far as the prefilter is concerned, and goes on
+ * to become an organic key whose related-record view value-joins a non-unique
+ * category column — an N×N join presented to the user as "related" rows. 50 is the
+ * floor an operator arrived at by post-filtering a real run's output.
  */
-const MIN_DISTINCT_FOR_KEY = 10;
-const MIN_UNIQUENESS_RATIO = 0.001;
+const MIN_DISTINCT_FOR_KEY = 50;
 
 // ─── Embedding-input sample caps ─────────────────────────────────────────────
 /** At most this many sample values are appended to a column's embedding text. */
@@ -104,6 +114,7 @@ type RawCluster = { memberIndexes: number[]; members: OrganicKeyClusterMember[];
 export interface SemanticPhaseResult {
     clusters: OrganicKeyCluster[];  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     tokens: { input: number; output: number; total: number };  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
+    CachedNormalizations?: Record<string, CachedTableNormalization>;
     Summary: {
         columnsInScope: number;
         columnsNormalized: number;
@@ -114,6 +125,15 @@ export interface SemanticPhaseResult {
         clustersFound: number;
         /** Sub-clusters discarded during the split for falling below minClusterSize / minDistinctTables. */
         clustersDropped: number;
+        /**
+         * Tables never normalized because `tokenBudget` ran out. Non-zero means every count above
+         * is a floor, not a finding: the clusters that would have come from those tables were
+         * never looked for. Reporting a short run as a complete one is how a budget cap becomes a
+         * silent quality regression.
+         */
+        tablesSkippedForBudget: number;
+        tablesNormalizedCount?: number;
+        tablesCachedCount?: number;
     };
 }
 
@@ -133,36 +153,103 @@ export async function RunSemanticPhase(
         return emptyResult(candidates.length);
     }
 
-    // ─── 2. Normalize to business space (LLM per-table) ──────────────────────
-    progress('semantic: normalizing column descriptions to business space');
-    const tableInputs = groupColumnsByTable(state, candidates);
-    const normResult = await new TableNormalizer(aiConfig).normalizeAll(tableInputs, {
-        Concurrency: config.refinementConcurrency ?? DEFAULT_DETECTOR_CONFIG.RefinementConcurrency,
-        MaxRetries: config.maxRefinementRetries ?? 2,
-        OnProgress: () => {},
-    });
-    progress(`semantic: ${normResult.Normalized.length} columns kept (${normResult.rejected} rejected by PR-#2193 axes)`);
+    // Resolve the embedding provider BEFORE the paid normalization calls. A vendor with no
+    // embedding driver, or a driver package that is not registered, is a configuration error the
+    // pass cannot get past, so it has to fail here rather than after every table was normalized.
+    const embedProvider = ResolveEmbeddingProvider(config, aiConfig);
 
-    if (normResult.Normalized.length < (config.minClusterSize ?? DEFAULT_DETECTOR_CONFIG.MinClusterSize)) {
+    // ─── 2. Normalize to business space (LLM per-table, reusing incremental cache) ──
+    const tableInputs = groupColumnsByTable(state, candidates);
+    const priorCache = state.phases?.organicKeyDetection?.CachedNormalizations;
+    const partitioned = PartitionTableNormalizations(tableInputs, priorCache);
+    if (partitioned.CachedTablesCount > 0) {
+        progress(
+            `semantic: reusing cached normalization for ${partitioned.CachedTablesCount} unchanged table(s); normalizing ${partitioned.DirtyInputs.length} table(s)`,
+        );
+    } else {
+        progress('semantic: normalizing column descriptions to business space');
+    }
+
+    const normResult = partitioned.DirtyInputs.length > 0
+        ? await new TableNormalizer(aiConfig).normalizeAll(partitioned.DirtyInputs, {
+              Concurrency: config.refinementConcurrency ?? DEFAULT_DETECTOR_CONFIG.RefinementConcurrency,
+              MaxRetries: config.maxRefinementRetries ?? 2,
+              TokenBudget: config.tokenBudget,
+              OnProgress: () => {},
+          })
+        : { Normalized: [], rejected: 0, errors: 0, tokens: { total: 0, input: 0, output: 0 }, BudgetExhausted: false, TablesSkippedForBudget: 0 };
+
+    const allNormalized = [...partitioned.CachedNormalized, ...normResult.Normalized];
+    const totalRejected = partitioned.CachedRejectedCount + normResult.rejected;
+    const skippedLowerTables = recordDirtyRejectedCounts(
+        partitioned.DirtyInputs,
+        normResult.Normalized,
+        normResult.TablesSkippedForBudget,
+        normResult.FailedTables ?? [],
+        partitioned.RejectedCountByTable,
+    );
+
+    progress(`semantic: ${allNormalized.length} columns kept (${totalRejected} rejected by PR-#2193 axes)`);
+    if (normResult.BudgetExhausted) {
+        progress(
+            `semantic: PARTIAL — token budget reached, ${normResult.TablesSkippedForBudget} table(s) not normalized`,
+        );
+    }
+
+    if (allNormalized.length < (config.minClusterSize ?? DEFAULT_DETECTOR_CONFIG.MinClusterSize)) {
+        const minCache = BuildUpdatedNormalizationCache(
+            tableInputs,
+            allNormalized,
+            [],
+            [],
+            embedProvider.name,
+            partitioned.RejectedCountByTable,
+            skippedLowerTables,
+            priorCache,
+        );
         return {
             clusters: [],
             tokens: normResult.tokens,
+            CachedNormalizations: minCache,
             Summary: {
                 columnsInScope: candidates.length,
-                columnsNormalized: normResult.Normalized.length,
-                columnsRejectedByNormalizer: normResult.rejected,
+                columnsNormalized: allNormalized.length,
+                columnsRejectedByNormalizer: totalRejected,
                 clustersBeforeSplit: 0,
                 clustersFound: 0,
                 clustersDropped: 0,
+                tablesSkippedForBudget: normResult.TablesSkippedForBudget,
+                tablesNormalizedCount: Math.max(0, partitioned.DirtyInputs.length - normResult.TablesSkippedForBudget),
+                tablesCachedCount: partitioned.CachedTablesCount,
             },
         };
     }
 
-    // ─── 3. Embed the normalized descriptions ────────────────────────────────
-    const embedProvider = resolveEmbeddingProvider(config, aiConfig);
-    progress(`semantic: embedding ${normResult.Normalized.length} descriptions via ${embedProvider.name}`);
-    const texts = normResult.Normalized.map((n) => buildEmbeddingText(n));
-    const embeddings = await embedProvider.embed(texts);
+    // ─── 3. Embed the normalized descriptions (reusing cached vectors when matched) ──
+    const texts = allNormalized.map((n) => buildEmbeddingText(n));
+    const embedResult = await EmbedNormalizedColumnsWithCache(
+        allNormalized,
+        texts,
+        embedProvider.name,
+        (batch) => embedProvider.embed(batch),
+        partitioned.CachedEmbeddings,
+    );
+    progress(
+        embedResult.ReusedCount > 0
+            ? `semantic: embedded ${embedResult.ComputedCount} new description(s) and reused ${embedResult.ReusedCount} cached vector(s) via ${embedProvider.name}`
+            : `semantic: embedding ${allNormalized.length} descriptions via ${embedProvider.name}`,
+    );
+    const embeddings = embedResult.Embeddings;
+    const updatedCache = BuildUpdatedNormalizationCache(
+        tableInputs,
+        allNormalized,
+        texts,
+        embeddings,
+        embedProvider.name,
+        partitioned.RejectedCountByTable,
+        skippedLowerTables,
+        priorCache,
+    );
 
     // ─── 4. Cluster columns by embedding distance ────────────────────────────
     const sensitivity = config.clusteringSensitivity ?? 'balanced';
@@ -173,7 +260,7 @@ export async function RunSemanticPhase(
         MinClusterSize: config.minClusterSize ?? DEFAULT_DETECTOR_CONFIG.MinClusterSize,
         MinDistinctTables: config.minDistinctTables ?? DEFAULT_DETECTOR_CONFIG.MinDistinctTables,
     });
-    const clustererInputs: ClustererInputColumn[] = normResult.Normalized.map((n, i) => ({
+    const clustererInputs: ClustererInputColumn[] = allNormalized.map((n, i) => ({
         schema: n.schema,
         table: n.table,
         column: n.Column,
@@ -190,7 +277,7 @@ export async function RunSemanticPhase(
     const minDistinctTables = config.minDistinctTables ?? DEFAULT_DETECTOR_CONFIG.MinDistinctTables;
     const { clusters: split, dropped } = splitClustersByConceptName(
         rawClusters,
-        normResult.Normalized,
+        allNormalized,
         minClusterSize,
         minDistinctTables,
     );
@@ -200,20 +287,24 @@ export async function RunSemanticPhase(
 
     // ─── 6. Label clusters from member votes ─────────────────────────────────
     const clusters: OrganicKeyCluster[] = split.map((rc, idx) => {
-        const memberNormalized = rc.memberIndexes.map((i) => normResult.Normalized[i]);
+        const memberNormalized = rc.memberIndexes.map((i) => allNormalized[i]);
         return labelCluster(memberNormalized, rc.members, rc.maxIntraDistance, idx);
     });
 
     return {
         clusters,
         tokens: normResult.tokens,
+        CachedNormalizations: updatedCache,
         Summary: {
             columnsInScope: candidates.length,
-            columnsNormalized: normResult.Normalized.length,
-            columnsRejectedByNormalizer: normResult.rejected,
+            columnsNormalized: allNormalized.length,
+            columnsRejectedByNormalizer: totalRejected,
             clustersBeforeSplit: rawClusters.length,
             clustersFound: clusters.length,
             clustersDropped: dropped,
+            tablesSkippedForBudget: normResult.TablesSkippedForBudget,
+            tablesNormalizedCount: Math.max(0, partitioned.DirtyInputs.length - normResult.TablesSkippedForBudget),
+            tablesCachedCount: partitioned.CachedTablesCount,
         },
     };
 }
@@ -309,9 +400,28 @@ function prefilter(state: DatabaseDocumentation, config: OrganicKeyDetectionConf
                 if (AUDIT_COLUMN_PATTERN.test(col.name)) continue;
                 if (col.statistics) {
                     const distinct = col.statistics.distinctCount ?? 0;
-                    const ratio = col.statistics.uniquenessRatio ?? 0;
-                    // Drop ultra-low-cardinality / near-boolean columns.
-                    if (distinct < MIN_DISTINCT_FOR_KEY && ratio < MIN_UNIQUENESS_RATIO) continue;
+                    // Drop low-cardinality / categorical columns.
+                    //
+                    // This was `distinct < MIN && ratio < MIN` — a conjunction, so a
+                    // column had to fail BOTH tests to be dropped. Clearing either one
+                    // was enough to be treated as identity-bearing, which is why the
+                    // gate never removed anything it was written to remove:
+                    //
+                    //   - a boolean on a 100-row table has distinct=2 (fails) but
+                    //     ratio=0.02 (passes), so the AND is false and it is KEPT;
+                    //   - a `payment_method_id` with 33 distinct over 24,000 rows has
+                    //     ratio=0.0014 (fails at the old floor) but distinct=33
+                    //     (passes at the old floor of 10), so it is KEPT.
+                    //
+                    // Both are categorical, and both have too few distinct values to identify
+                    // anything, so the distinct floor alone drops them.
+                    //
+                    // The uniqueness ratio is not a gate. It is distinct over ALL rows, so it
+                    // reads low for exactly the columns organic keys need as spokes: an
+                    // attendance table with 40,000 members over 2.5M rows has a ratio of 0.016
+                    // on its member_email column, which repeats because each member has many
+                    // rows, not because it is a category.
+                    if (distinct < MIN_DISTINCT_FOR_KEY) continue;
                 }
                 out.push({
                     schema: schema.name,
@@ -355,11 +465,39 @@ function groupColumnsByTable(state: DatabaseDocumentation, columns: NormalizerIn
         return {
             schema,
             table,
-            schemaDescription: schemaDesc.get(schema),
-            tableDescription: tableDesc.get(k),
+            SchemaDescription: schemaDesc.get(schema),
+            TableDescription: tableDesc.get(k),
             columns: cols,
         };
     });
+}
+
+function recordDirtyRejectedCounts(
+    dirtyInputs: TableNormalizationInput[],
+    freshNormalized: NormalizedColumn[],
+    skippedForBudgetCount: number,
+    failedTables: string[],
+    rejectedByTable: Map<string, number>,
+): Set<string> {
+    const survivingCount = new Map<string, number>();
+    for (const col of freshNormalized) {
+        const key = `${col.schema}.${col.table}`.toLowerCase();
+        survivingCount.set(key, (survivingCount.get(key) ?? 0) + 1);
+    }
+    const failedLower = new Set(failedTables.map((t) => t.toLowerCase()));
+    const skippedLower = new Set<string>(failedLower);
+    const cutoff = Math.max(0, dirtyInputs.length - skippedForBudgetCount);
+    for (let i = 0; i < dirtyInputs.length; i++) {
+        const input = dirtyInputs[i];
+        const lower = `${input.schema}.${input.table}`.toLowerCase();
+        if (i >= cutoff || failedLower.has(lower)) {
+            skippedLower.add(lower);
+            continue;
+        }
+        const kept = survivingCount.get(lower) ?? 0;
+        rejectedByTable.set(lower, Math.max(0, input.columns.length - kept));
+    }
+    return skippedLower;
 }
 
 /**
@@ -482,12 +620,16 @@ interface EmbeddingProviderHandle {
     embed: (texts: string[]) => Promise<Float32Array[]>;
 }
 
-function resolveEmbeddingProvider(
+/** Exported for test: the default this picks is the fix, so it needs to be assertable directly. */
+export function ResolveEmbeddingProvider(
     config: OrganicKeyDetectionConfig,
     aiConfig: AIConfig,
 ): EmbeddingProviderHandle {
     const cfg = config.embedding ?? {};
-    const provider = (cfg.provider ?? 'openai') as EmbeddingProviderName;
+    // No configured provider means "use the vendor whose key we already have". Hardcoding openai
+    // here sent a Gemini key to OpenAIEmbedding under the SHIPPED DEFAULTS — see
+    // DefaultEmbeddingProviderFor.
+    const provider = (cfg.provider ?? DefaultEmbeddingProviderFor(aiConfig.provider)) as EmbeddingProviderName;
     const apiKey = aiConfig.apiKey;
     const impl = CreateEmbeddingProvider({
         provider,
@@ -496,12 +638,20 @@ function resolveEmbeddingProvider(
         Dimensions: cfg.dimensions,
         BatchSize: cfg.batchSize,
         Endpoint: cfg.endpoint,
+        CallTimeoutMs: aiConfig.callTimeoutMs,
     });
     return {
         name: `${provider}:${cfg.model ?? 'default'}`,
         embed: (texts: string[]) => impl.Embed(texts),
     };
 }
+
+/**
+ * Re-export for tests / observability, matching the `TestHooks` convention in Composer.
+ * The selectivity gate is the cheapest and highest-volume filter in the pipeline and is
+ * worth pinning directly rather than through a run that needs an LLM and an embedder.
+ */
+export const TestHooks = { prefilter, MIN_DISTINCT_FOR_KEY };
 
 function emptyResult(columnsInScope: number): SemanticPhaseResult {
     return {
@@ -514,6 +664,7 @@ function emptyResult(columnsInScope: number): SemanticPhaseResult {
             clustersBeforeSplit: 0,
             clustersFound: 0,
             clustersDropped: 0,
+            tablesSkippedForBudget: 0,
         },
     };
 }

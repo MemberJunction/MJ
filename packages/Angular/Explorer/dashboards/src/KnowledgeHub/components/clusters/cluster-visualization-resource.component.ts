@@ -12,9 +12,9 @@
 
 import { Component, ChangeDetectorRef, OnDestroy, AfterViewInit, inject, ViewChild, Input, Output, EventEmitter } from '@angular/core';
 import { Subject } from 'rxjs';
-import { CompositeKey, Metadata, EntityFieldInfo } from '@memberjunction/core';
-import { ResourceData, UserInfoEngine, MJUserSettingEntity, KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
-import { RegisterClass } from '@memberjunction/global';
+import { CompositeKey, Metadata, EntityFieldInfo, HasVectorStore, PickPreferredEntityDocument } from '@memberjunction/core';
+import { ResourceData, UserInfoEngine, MJEntityDocumentEntity, MJUserSettingEntity, KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
+import { RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService, ActivityService } from '@memberjunction/ng-shared';
 import { GraphQLDataProvider, GraphQLAIClient } from '@memberjunction/graphql-dataprovider';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -148,16 +148,44 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
     // Lifecycle
     // ================================================================
 
+    private pendingSavedIdParam: string | null = null;
+
     async ngAfterViewInit(): Promise<void> {
         await this.loadEntityOptions();
         this.loadSavedVisualizations();
         this.restoreLastSession();
+        if (!this.Embedded) {
+            const savedParam = this.GetQueryParams()['saved']?.trim();
+            if (savedParam) {
+                this.pendingSavedIdParam = savedParam;
+            }
+        }
+        const matchedParam = this.pendingSavedIdParam
+            ? this.SavedVisualizations.find(s => UUIDsEqual(s.Id, this.pendingSavedIdParam!))
+            : undefined;
+        if (matchedParam) {
+            this.pendingSavedIdParam = null;
+            await this.OnSelectSaved(matchedParam);
+        } else if (!this.Result && !this.ActiveSavedId && this.SavedVisualizations.length > 0) {
+            this.OnSelectSaved(this.SavedVisualizations[0]);
+        }
         // When embedded in the Visualize host, the host owns agent context +
         // the resource load lifecycle; skip them here to avoid double-reporting.
         if (!this.Embedded) {
             this.emitAgentContext();
             this.registerAgentTools();
             this.NotifyLoadComplete();
+        }
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if (this.Embedded) return;
+        const savedId = params['saved']?.trim();
+        if (savedId && !UUIDsEqual(this.ActiveSavedId ?? '', savedId)) {
+            const match = this.SavedVisualizations.find(s => UUIDsEqual(s.Id, savedId));
+            if (match) {
+                void this.OnSelectSaved(match);
+            }
         }
     }
 
@@ -518,6 +546,9 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
         this.ScatterPlot?.CloseDetailPanel();
         this.ActiveSavedId = saved.Id;
         this.VisualizationTitle = saved.Name;
+        if (!this.Embedded) {
+            this.UpdateQueryParams({ saved: saved.Id });
+        }
 
         // Reconstruct config
         const config: ClusterConfig = {
@@ -600,21 +631,18 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
             const engine = KnowledgeHubMetadataEngine.Instance;
             await engine.Config(false);
 
-            const entityNames = engine.GetEntitiesWithDocuments();
+            // Only documents whose vectors can be fetched: any other leads to a run that finds nothing.
+            const documents = engine.GetVectorBackedEntityDocuments()
+                .map(d => ({ ID: d.ID, Name: d.Name, EntityName: d.Entity ?? '' }))
+                .filter(d => d.EntityName);
+            const entityNames = [...new Set(documents.map(d => d.EntityName))].sort();
             if (entityNames.length > 0) {
                 this.EntityOptions = entityNames.map(name => ({ Name: name }));
             }
 
             // Build the cross-entity document list that powers the multi-entity
             // source selector (each option tagged with its owning entity).
-            const allDocs: ClusterConfigPanelEntityDocOption[] = [];
-            for (const name of entityNames) {
-                const docs = engine.GetEntityDocumentsForEntity(name).filter(d => d.Status === 'Active');
-                for (const d of docs) {
-                    allDocs.push({ ID: d.ID, Name: d.Name, EntityName: name });
-                }
-            }
-            this.AllEntityDocOptions = allDocs;
+            this.AllEntityDocOptions = documents.sort((a, b) => a.EntityName.localeCompare(b.EntityName));
 
             // Set default entity if config is blank
             if (this.EntityOptions.length > 0 && !this.ActiveConfig.EntityName) {
@@ -629,6 +657,12 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
         this.cdr.detectChanges();
     }
 
+    /** The entity's active documents whose vectors can be fetched. */
+    private clusterableDocuments(entityName: string): MJEntityDocumentEntity[] {
+        return KnowledgeHubMetadataEngine.Instance.GetEntityDocumentsForEntity(entityName)
+            .filter(d => d.Status === 'Active' && HasVectorStore(d));
+    }
+
     /** Update entity document options when the selected entity changes */
     private updateEntityDocOptions(entityName: string): void {
         if (!entityName) {
@@ -636,17 +670,16 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
             return;
         }
 
-        const engine = KnowledgeHubMetadataEngine.Instance;
-        const docs = engine.GetEntityDocumentsForEntity(entityName)
-            .filter(d => d.Status === 'Active');
+        const docs = this.clusterableDocuments(entityName);
 
         this.EntityDocOptions = docs.map(d => ({ ID: d.ID, Name: d.Name }));
 
-        // Auto-select the first doc (or clear if none)
-        if (docs.length > 0 && !this.ActiveConfig.EntityDocumentID) {
-            this.ActiveConfig.EntityDocumentID = docs[0].ID;
-        } else if (docs.length === 0) {
+        // Auto-select the entity's preferred document (or clear if none)
+        const preferred = PickPreferredEntityDocument(docs);
+        if (!preferred) {
             this.ActiveConfig.EntityDocumentID = '';
+        } else if (!this.ActiveConfig.EntityDocumentID) {
+            this.ActiveConfig.EntityDocumentID = preferred.ID;
         }
     }
 
@@ -662,7 +695,9 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
         }
 
         const isMulti = docIDs.length > 1;
-        const docEntityMap = new Map(this.AllEntityDocOptions.map(d => [d.ID, d.EntityName ?? '']));
+        const docEntityMap = new UUIDMap(
+            this.AllEntityDocOptions.map(d => [d.ID, d.EntityName ?? ''] as const),
+        );
         const provider = this.ProviderToUse as GraphQLDataProvider;
         const aiClient = new GraphQLAIClient(provider);
 
@@ -696,7 +731,12 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
                 const metadata = this.parseVectorMetadata(item.Metadata);
                 // Ensure each point knows its source entity for color-by-entity.
                 if (isMulti && !metadata['EntityName']) {
-                    metadata['EntityName'] = docEntityMap.get(docID) ?? metadata['Entity'] ?? '';
+                    const templateID = metadata['TemplateID'];
+                    metadata['EntityName'] =
+                        docEntityMap.Get(docID) ??
+                        (templateID ? docEntityMap.Get(templateID) : undefined) ??
+                        metadata['Entity'] ??
+                        '';
                 }
                 const label = this.buildLabel(metadata);
 
@@ -720,9 +760,8 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
         if (config.EntityDocumentID) {
             return [config.EntityDocumentID];
         }
-        const engine = KnowledgeHubMetadataEngine.Instance;
-        const docs = engine.GetEntityDocumentsForEntity(config.EntityName).filter(d => d.Status === 'Active');
-        return docs.length > 0 ? [docs[0].ID] : [];
+        const preferred = PickPreferredEntityDocument(this.clusterableDocuments(config.EntityName));
+        return preferred ? [preferred.ID] : [];
     }
 
     /** Parse the JSON metadata string from the vector DB into a record */
@@ -900,15 +939,26 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
         }
     }
 
-    /** Apply cluster labels to the result's Clusters array (sets the Label property) */
+    /** Apply cluster labels immutably so OnPush children (e.g. cluster-scatter) detect label updates */
     private applyLabelsToResult(): void {
         if (!this.Result || this.ClusterLabels.length === 0) return;
 
-        for (const label of this.ClusterLabels) {
-            const cluster = this.Result.Clusters.find(c => c.Id === label.ClusterId);
-            if (cluster) {
-                cluster.Label = label.Label;
+        const labelById = new Map(this.ClusterLabels.map(l => [l.ClusterId, l.Label]));
+        let anyChanged = false;
+        const nextClusters = this.Result.Clusters.map(cluster => {
+            const nextLabel = labelById.get(cluster.Id);
+            if (nextLabel !== undefined && nextLabel !== cluster.Label) {
+                anyChanged = true;
+                return { ...cluster, Label: nextLabel };
             }
+            return cluster;
+        });
+
+        if (anyChanged) {
+            this.Result = {
+                ...this.Result,
+                Clusters: nextClusters,
+            };
         }
     }
 
@@ -944,7 +994,7 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
     }
 
     /**
-     * Auto-save the current session to localStorage so it can be restored
+     * Auto-save the current session via UserInfoEngine so it can be restored
      * when the user navigates away and comes back.
      */
     private saveLastSession(): void {
@@ -957,20 +1007,23 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
                 Title: this.VisualizationTitle,
                 Viewport: this.ScatterPlot?.GetViewportTransform() ?? null,
             };
-            localStorage.setItem(buildEnvScopedKey(LAST_SESSION_BASE_KEY), JSON.stringify(session));
+            UserInfoEngine.Instance.SetSettingDebounced(
+                buildEnvScopedKey(LAST_SESSION_BASE_KEY),
+                JSON.stringify(session)
+            );
         } catch {
-            // localStorage quota exceeded or not available — non-critical
+            // UserInfoEngine not initialized yet — non-critical
         }
     }
 
     /**
-     * Restore the last session from localStorage if no saved visualization is active.
+     * Restore the last session from UserInfoEngine if no saved visualization is active.
      * This handles the "navigate away and come back" case.
      */
     private restoreLastSession(): void {
         if (this.Result || this.ActiveSavedId) return; // Already showing something
         try {
-            const raw = localStorage.getItem(buildEnvScopedKey(LAST_SESSION_BASE_KEY));
+            const raw = UserInfoEngine.Instance.GetSetting(buildEnvScopedKey(LAST_SESSION_BASE_KEY));
             if (!raw) return;
             const session = JSON.parse(raw) as {
                 Result: ClusterVisualizationResult;
@@ -994,7 +1047,7 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
                 }, 50);
             }
         } catch {
-            localStorage.removeItem(buildEnvScopedKey(LAST_SESSION_BASE_KEY));
+            void UserInfoEngine.Instance.SetSetting(buildEnvScopedKey(LAST_SESSION_BASE_KEY), '');
         }
     }
 

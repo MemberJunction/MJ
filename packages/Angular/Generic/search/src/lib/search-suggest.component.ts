@@ -11,13 +11,15 @@ import {
     EventEmitter,
     Input,
     OnInit,
+    OnDestroy,
     Output,
     ChangeDetectorRef,
     inject
 } from '@angular/core';
+import { Subscription } from 'rxjs';
 import { StartupManager } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
-import { SearchResultItem, RecentRecordItem } from './search-types';
+import { SearchResultItem, RecentRecordItem, PassesSemanticFloor } from './search-types';
 import { RecentSearch } from './search.service';
 import { MJEventType, MJGlobal } from '@memberjunction/global';
 
@@ -33,8 +35,9 @@ const MIN_RELEVANCE_OPTIONS = [0, 15, 30, 50, 70];
     templateUrl: './search-suggest.component.html',
     styleUrls: ['./search-suggest.component.css']
 })
-export class SearchSuggestComponent implements OnInit {
+export class SearchSuggestComponent implements OnInit, OnDestroy {
     private cdr = inject(ChangeDetectorRef);
+    private _mjGlobalSub: Subscription | null = null;
 
     // --- Configuration Inputs ---
 
@@ -128,6 +131,14 @@ export class SearchSuggestComponent implements OnInit {
 
     async ngOnInit(): Promise<void> {
         await this.loadMinRelevanceSetting();
+    }
+
+    /**
+     * Cleans up the `MJGlobal` login event listener when the suggest dropdown is destroyed.
+     */
+    ngOnDestroy(): void {
+        this._mjGlobalSub?.unsubscribe();
+        this._mjGlobalSub = null;
     }
 
     // --- Public Methods ---
@@ -265,7 +276,7 @@ export class SearchSuggestComponent implements OnInit {
     public get VisiblePreviewResults(): SearchResultItem[] {
         const minScore = this.MinRelevancePercent / 100;
         return [...this.PreviewResults]
-            .filter(r => r.Score >= minScore)
+            .filter(r => PassesSemanticFloor(r, minScore))
             .sort((a, b) => b.Score - a.Score)
             .slice(0, this.MaxPreviewResults);
     }
@@ -313,6 +324,40 @@ export class SearchSuggestComponent implements OnInit {
     /** Check if an item at the given index is highlighted */
     public IsHighlighted(index: number): boolean {
         return this.HighlightedIndex === index;
+    }
+
+    /**
+     * Resolve the cleanest display title for a preview result.
+     * Prefers a real record name/title over raw schema-qualified `<EntityName> Record` placeholders.
+     */
+    public GetResultTitle(result: SearchResultItem): string {
+        const rawSentinel = `${result.EntityName} Record`;
+        const friendlyFallback = `${result.EntityDisplayName || result.EntityName} Record`;
+        const candidates = [result.Title, result.RecordName];
+        for (const candidate of candidates) {
+            const trimmed = candidate?.trim() ?? '';
+            if (trimmed.length > 0 && trimmed !== rawSentinel) {
+                return trimmed;
+            }
+        }
+        return friendlyFallback;
+    }
+
+    /**
+     * Return a concise snippet preview when meaningful (omitting empty or generic
+     * `"Matched from index ..."` / `"Matched in ..."` placeholder strings).
+     */
+    public GetResultSnippet(result: SearchResultItem): string | null {
+        const snippet = result.Snippet?.replace(/\s+/g, ' ').trim() ?? '';
+        if (snippet.length === 0) return null;
+        if (snippet.startsWith('Matched from index ') || snippet.startsWith('Matched in ')) {
+            return null;
+        }
+        const title = this.GetResultTitle(result);
+        if (snippet.toLowerCase() === title.toLowerCase()) return null;
+        const entityLabel = (result.EntityDisplayName || result.EntityName).trim();
+        if (snippet.toLowerCase() === entityLabel.toLowerCase()) return null;
+        return snippet;
     }
 
     /** Format a score value as a percentage */
@@ -377,7 +422,8 @@ export class SearchSuggestComponent implements OnInit {
     private async loadMinRelevanceSetting(): Promise<void> {
         try {
             // Wait for all startup engines (including UserInfoEngine) to finish loading
-            MJGlobal.Instance.GetEventListener(true).subscribe( async (event) => {
+            this._mjGlobalSub?.unsubscribe();
+            this._mjGlobalSub = MJGlobal.Instance.GetEventListener(true).subscribe( async (event) => {
                 switch (event.event) {
                     case MJEventType.LoggedIn:
                         // Wait for StartupManager to complete before refreshing 

@@ -2,10 +2,16 @@ import { ApolloServer, ApolloServerOptions, ApolloServerPlugin } from '@apollo/s
 import { ApolloServerPluginDrainHttpServer } from '@apollo/server/plugin/drainHttpServer';
 import { Disposable } from 'graphql-ws';
 import { Server } from 'http';
-import { enableIntrospection } from '../config.js';
+import * as serverConfig from '../config.js';
+import { CreateOperationLimitRules } from './OperationLimits.js';
+import { CreateReadLimitsBudgetPlugin } from './ReadLimitsBudgetPlugin.js';
+import { CreateImpersonationApolloPlugin } from '../auth/impersonationGuard.js';
 import { AppContext } from '../types.js';
 import { Metadata } from '@memberjunction/core';
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
+import { StringifyGraphQLResult } from '../generic/columnarWireFormat.js';
+import { StripSQLFromGraphQLError } from './formatError.js';
+import { CreateGraphQLDosTelemetryPlugin, IsGraphQLDosTelemetryEnabled } from './graphqlDosTelemetryPlugin.js';
 
 /**
  * Creates and configures an Apollo Server instance with built-in plugins
@@ -75,11 +81,14 @@ const integrationOperationTracer: ApolloServerPlugin = {
 const buildApolloServer = (
   configOverride: ApolloServerOptions<AppContext>,
   { httpServer, serverCleanup }: { httpServer: Server; serverCleanup: Disposable },
-  additionalPlugins?: ApolloServerPlugin[]
+  additionalPlugins?: ApolloServerPlugin<AppContext>[]
 ) => {
-  const builtInPlugins: ApolloServerPlugin[] = [
+  const builtInPlugins: ApolloServerPlugin<AppContext>[] = [
     ApolloServerPluginDrainHttpServer({ httpServer }),
+    CreateImpersonationApolloPlugin(),
+    CreateReadLimitsBudgetPlugin(),
     integrationOperationTracer,
+    ...(IsGraphQLDosTelemetryEnabled() ? [CreateGraphQLDosTelemetryPlugin({ Enabled: true })] : []),
     {
       async serverWillStart() {
         return {
@@ -91,16 +100,31 @@ const buildApolloServer = (
     }
   ];
 
-  const allPlugins = additionalPlugins
+  const allPlugins: ApolloServerPlugin<AppContext>[] = additionalPlugins
     ? [...builtInPlugins, ...additionalPlugins]
     : builtInPlugins;
 
-  return new ApolloServer({
+  return new ApolloServer<AppContext>({
     csrfPrevention: true,
+    stringifyResult: StringifyGraphQLResult,
     cache: 'bounded',
     plugins: allPlugins,
-    introspection: enableIntrospection,
+    introspection: serverConfig.enableIntrospection,
+    // Never send stack traces. Apollo's default turns them on unless NODE_ENV is 'production' or 'test', so a
+    // host that boots with NODE_ENV unset would hand its filesystem layout and dependency versions to any
+    // caller (MJ#4172). A plugin cannot strip them from every response: Apollo answers a request with no
+    // usable body before the plugin pipeline exists. A caller of buildApolloServer can still opt in
+    // explicitly through configOverride, which is spread after this line.
+    includeStacktraceInErrorResponses: false,
+    // Never send executed SQL either: a resolver can throw a data-provider error whose message carries the
+    // statement, its parameters and literal values. A caller that passes its own formatError in configOverride
+    // replaces this one and takes on that job.
+    formatError: StripSQLFromGraphQLError,
     ...configOverride,
+    validationRules: [
+      ...CreateOperationLimitRules('configInfo' in serverConfig ? serverConfig.configInfo?.graphqlQueryLimits : undefined),
+      ...(configOverride.validationRules ?? []),
+    ],
   });
 };
 

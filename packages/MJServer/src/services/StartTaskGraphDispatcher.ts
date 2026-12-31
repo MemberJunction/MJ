@@ -17,19 +17,32 @@
  * @module @memberjunction/server
  */
 import { UserInfo } from '@memberjunction/core';
-import { LoadTaskGraphOperations, TaskGraphDispatcher } from '@memberjunction/task-graph';
+import { ShutdownRegistry } from '@memberjunction/global';
+import {
+    CombineTaskGraphObservers,
+    LoadTaskGraphOperations,
+    type ProviderFactory,
+    TaskGraphDispatcher,
+    WorkflowEnrollmentTaskGraphObserver,
+} from '@memberjunction/task-graph';
 import { TaskGraphPromptRunner } from './TaskGraphPromptRunner.js';
 import sql from 'mssql';
 import { DurableEntityActionRegistry } from '@memberjunction/actions-base';
-import { CreateTaskGraphProviderFactory } from './TaskGraphProviderFactory.js';
+import {
+    CreateTaskGraphProviderFactory,
+    IsSQLServerConnectionPool,
+    type IndependentInstanceProvider,
+} from './TaskGraphProviderFactory.js';
 import { TaskGraphActionRunner } from './TaskGraphActionRunner.js';
 import { TaskGraphAgentRunner } from './TaskGraphAgentRunner.js';
 import { randomBytes } from 'node:crypto';
 import { DurableEntityActionTaskSubmitter } from './DurableEntityActionTaskSubmitter.js';
 import { TaskGraphContinuationDeliverer } from './TaskGraphContinuationDeliverer.js';
-import { TaskGraphUserResolver } from './TaskGraphUserResolver.js';
 import { PubSubManager } from '../generic/PubSubManager.js';
 import { TaskGraphFrameBroadcaster } from '../resolvers/TaskGraphFrameResolver.js';
+import { CreateDefaultIsolationRunners } from './isolation/index.js';
+import { RecoverQueuedGraphCallerNotifications, RegisterTaskGraphWorkQueueBridge } from './TaskGraphWorkQueueService.js';
+import { TaskGraphDispatcherOverrides, type TaskGraphDispatcherSettings } from '../backgroundSweepConfigUnits.js';
 
 /**
  * Starts one dispatcher for this process and returns it.
@@ -54,14 +67,29 @@ function defaultInstanceID(): string {
     return `${host}-${process.pid}-${entropy}`;
 }
 
+function isProviderFactory(
+    source: sql.ConnectionPool | IndependentInstanceProvider | ProviderFactory,
+): source is ProviderFactory {
+    return (
+        !IsSQLServerConnectionPool(source) &&
+        typeof source === 'object' &&
+        source !== null &&
+        'CreateProvider' in source &&
+        typeof source.CreateProvider === 'function'
+    );
+}
+
 export async function StartTaskGraphDispatcher(
-    pool: sql.ConnectionPool,
+    poolOrSource: sql.ConnectionPool | IndependentInstanceProvider | ProviderFactory,
     contextUser: UserInfo,
     instanceID?: string,
+    settings: TaskGraphDispatcherSettings = {},
 ): Promise<TaskGraphDispatcher> {
     LoadTaskGraphOperations();
 
-    const providerFactory = CreateTaskGraphProviderFactory(pool);
+    const providerFactory = isProviderFactory(poolOrSource)
+        ? poolOrSource
+        : CreateTaskGraphProviderFactory(poolOrSource);
     const pubSub = PubSubManager.Instance.PubSubEngine;
     const dispatcher = new TaskGraphDispatcher(
         providerFactory,
@@ -73,13 +101,25 @@ export async function StartTaskGraphDispatcher(
         // id defeats every `ClaimedBy=@me` guard at once: A's heartbeat renews B's lease, and A's
         // stale terminal write lands over B's live execution. An explicit `instanceID` still wins,
         // for hosts that have a real identity to supply.
-        { InstanceID: instanceID ?? defaultInstanceID() },
+        {
+            InstanceID: instanceID ?? defaultInstanceID(),
+            IsolationRunners: CreateDefaultIsolationRunners(),
+            // mj.config `taskGraphDispatcher` / MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS. A split
+            // api/worker deployment needs this: user actions run on an api replica, so no local wake
+            // reaches this dispatcher and the idle-graph cap bounds how late they are seen.
+            ...TaskGraphDispatcherOverrides(settings),
+        },
         // Without this the dispatcher had nowhere to deliver: a finished graph logged its outcome,
         // marked itself delivered, and said nothing to the conversation that asked for it.
-        new TaskGraphContinuationDeliverer(providerFactory, contextUser),
-        // Live signal. Supplied only when a PubSub engine exists — in a worker or a test there is
-        // nobody to publish to, and the dispatcher runs identically without one.
-        pubSub ? new TaskGraphFrameBroadcaster(pubSub) : undefined,
+        new TaskGraphContinuationDeliverer(providerFactory, contextUser, pubSub),
+        // Live signal. The broadcaster is supplied only when a PubSub engine exists — in a worker or
+        // a test there is nobody to publish to. The workflow-enrollment observer is always present:
+        // it keeps `MJ: Workflow Enrollments` (current step, Waiting/Active, settled status) in step
+        // with the graphs journeys run, and costs nothing for graphs no enrollment owns.
+        CombineTaskGraphObservers(
+            pubSub ? new TaskGraphFrameBroadcaster(pubSub, true) : undefined,
+            new WorkflowEnrollmentTaskGraphObserver(providerFactory, contextUser),
+        ),
         // Action nodes — the third execution shape, beside agents and people. Durable After* entity
         // actions land as these.
         new TaskGraphActionRunner(),
@@ -87,15 +127,59 @@ export async function StartTaskGraphDispatcher(
         // stalls on a task nothing can execute — which is why the shipped User Onboarding
         // Flow Agent could not run at all before this seam existed.
         new TaskGraphPromptRunner(),
-        // Decision nodes: the package default (one AIDecisionRunner call per node).
-        undefined,
-        // Who each step runs as. `contextUser` above is the service account the dispatcher reads
-        // and writes its own bookkeeping as; every prompt, action, agent and decision step runs as
-        // the person who submitted its graph, looked up here. Without this a graph a person
-        // submitted cannot run at all — it never falls back to the service account.
-        new TaskGraphUserResolver(),
     );
-    await dispatcher.Start();
+    // Tie background notification recovery directly to dispatcher shutdown BEFORE `dispatcher.Start()`
+    // registers the dispatcher with `ShutdownRegistry`, so `ShutdownAll()`'s snapshot always drains
+    // recovery even if shutdown starts while startup or recovery is in flight.
+    let resolveRecoveryDone!: () => void;
+    const recoveryDonePromise = new Promise<void>((resolve) => {
+        resolveRecoveryDone = resolve;
+    });
+    const unregisterRecoveryParticipant = dispatcher.RegisterShutdownParticipant(() => recoveryDonePromise);
+
+    if (ShutdownRegistry.Instance.IsShuttingDown) {
+        unregisterRecoveryParticipant();
+        resolveRecoveryDone();
+        return dispatcher;
+    }
+
+    try {
+        await dispatcher.Start();
+    } catch (err) {
+        unregisterRecoveryParticipant();
+        resolveRecoveryDone();
+        throw err;
+    }
+    // If Stop() or ShutdownAll() landed during Start(), do not launch background notification
+    // recovery or register a durable submitter against a stopped/shutting-down dispatcher.
+    if (!dispatcher.IsRunning || ShutdownRegistry.Instance.IsShuttingDown) {
+        unregisterRecoveryParticipant();
+        resolveRecoveryDone();
+        return dispatcher;
+    }
+    // Idempotent. Also registered on EVERY node by StartWorkflowEnrollmentLifecycle (server startup),
+    // together with the EngagementEvent goal-exit listener — API-only and PostgreSQL hosts accept
+    // enrollments and save engagement events too, so neither may depend on this dispatcher booting.
+    RegisterTaskGraphWorkQueueBridge();
+    void (async () => {
+        if (!dispatcher.IsRunning || ShutdownRegistry.Instance.IsShuttingDown) return;
+        const recoveryProvider = await providerFactory.CreateProvider();
+        try {
+            if (!dispatcher.IsRunning || ShutdownRegistry.Instance.IsShuttingDown) return;
+            await RecoverQueuedGraphCallerNotifications(recoveryProvider, contextUser);
+        } finally {
+            try {
+                await providerFactory.ReleaseProvider?.(recoveryProvider);
+            } catch {
+                // Best-effort cleanup
+            }
+        }
+    })().catch((err) => {
+        console.warn(`[TaskGraphWorkQueue] Notification recovery skipped: ${err instanceof Error ? err.message : String(err)}`);
+    }).finally(() => {
+        unregisterRecoveryParticipant();
+        resolveRecoveryDone();
+    });
 
     // Registered only AFTER the dispatcher is running, and only here. A submitter without a
     // dispatcher writes Task rows nobody picks up — strictly worse than staying inline, because the

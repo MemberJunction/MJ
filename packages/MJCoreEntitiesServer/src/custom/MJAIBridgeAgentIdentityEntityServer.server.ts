@@ -1,37 +1,181 @@
-import { BaseEntity, IMetadataProvider, RunView, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import {
+    AsyncLocalStorage,
+} from 'node:async_hooks';
+import {
+    BaseEntity,
+    BaseEntityResult,
+    EntityDeleteOptions,
+    EntitySaveOptions,
+    IMetadataProvider,
+    RunView,
+    ValidationErrorInfo,
+    ValidationErrorType,
+    ValidationResult,
+    WellKnownUserSource,
+} from '@memberjunction/core';
+import { EscapeSQLString, RegisterClass, IsEmailShaped } from '@memberjunction/global';
 import { MJAIBridgeAgentIdentityEntity } from '@memberjunction/core-entities';
 
+const agentAddressIdentitySyncStorage = new AsyncLocalStorage<boolean>();
+
 /**
- * Server-side `MJ: AI Bridge Agent Identities` entity. An identity is how an agent is reachable on
- * a platform — a calendar mailbox (`Email`), an inbound DID (`PhoneNumber`), or a platform-native
- * account (`AccountID`). Invite watchers and inbound routing resolve a connection to an agent by
- * matching `(ProviderID, IdentityValue)`, so that pair MUST be unique, and the value SHOULD look
- * like its declared `IdentityType`.
+ * Runs `fn` inside the trusted server scope used by `MJAIAgentEntityServer` when synchronizing
+ * `AIAgent.EmailAddress` and `AIAgent.PhoneNumber` to `MJ: AI Bridge Agent Identities`.
+ */
+export function RunWithAgentAddressIdentitySyncScope<T>(fn: () => Promise<T>): Promise<T> {
+    return agentAddressIdentitySyncStorage.run(true, fn);
+}
+
+/** Returns true when executing inside `RunWithAgentAddressIdentitySyncScope`. */
+export function IsAgentAddressIdentitySyncScopeActive(): boolean {
+    return agentAddressIdentitySyncStorage.getStore() === true;
+}
+
+/** Canonicalizes an Email (lowercase + trim) or PhoneNumber (E.164 trim) identity value. */
+export function NormalizeBridgeIdentityValue(
+    identityType: string | null | undefined,
+    value: string | null | undefined
+): string {
+    const trimmed = (value ?? '').trim();
+    if (!trimmed) return '';
+    if (identityType === 'Email') {
+        return trimmed.toLowerCase();
+    }
+    if (identityType === 'PhoneNumber') {
+        const cleaned = trimmed.replace(/[\s().-]+/g, '');
+        if (cleaned.startsWith('+')) {
+            return '+' + cleaned.slice(1).replace(/\D/g, '');
+        }
+        const digits = cleaned.replace(/\D/g, '');
+        return digits.length === 10 ? `+1${digits}` : digits.length > 0 ? `+${digits}` : '';
+    }
+    return trimmed;
+}
+
+/**
+ * Pure format validation for `MJ: AI Bridge Agent Identities.IdentityValue`.
+ */
+export function ValidateIdentityValueFormat(
+    identityType: string | null | undefined,
+    value: string | null | undefined
+): ValidationErrorInfo | null {
+    const trimmed = (value ?? '').trim();
+    if (!trimmed) return null; // required-field validation handles empty
+
+    if (identityType === 'Email') {
+        if (/\s/.test(trimmed) || !IsEmailShaped(trimmed)) {
+            return new ValidationErrorInfo(
+                'IdentityValue',
+                `IdentityValue '${trimmed}' must be a valid email address without whitespace when IdentityType is 'Email'.`,
+                value,
+                ValidationErrorType.Failure
+            );
+        }
+        return null;
+    }
+
+    if (identityType === 'PhoneNumber') {
+        if (!/^\+?[0-9(][0-9\s().-]{6,30}$/.test(trimmed)) {
+            return new ValidationErrorInfo(
+                'IdentityValue',
+                `IdentityValue '${trimmed}' contains unsupported characters for an E.164 phone number when IdentityType is 'PhoneNumber'.`,
+                value,
+                ValidationErrorType.Failure
+            );
+        }
+        const normalizedPhone = NormalizeBridgeIdentityValue('PhoneNumber', trimmed);
+        if (!/^\+[0-9]{7,15}$/.test(normalizedPhone)) {
+            return new ValidationErrorInfo(
+                'IdentityValue',
+                `IdentityValue '${trimmed}' must normalize to a valid E.164 phone number (+ followed by 7 to 15 digits) when IdentityType is 'PhoneNumber'.`,
+                value,
+                ValidationErrorType.Failure
+            );
+        }
+        return null;
+    }
+
+    return null;
+}
+
+/**
+ * Pure duplicate-identity error builder (exported for unit tests).
+ * A negative `conflictCount` indicates a failed uniqueness lookup (fail closed!).
+ */
+export function BuildDuplicateIdentityError(
+    providerId: string | null | undefined,
+    identityValue: string | null | undefined,
+    conflictCount: number
+): ValidationErrorInfo | null {
+    if (conflictCount < 0) {
+        return new ValidationErrorInfo(
+            'IdentityValue',
+            `Unable to verify uniqueness of IdentityValue '${identityValue ?? ''}' (provider '${providerId ?? ''}') because the database lookup failed. Refusing save fail-closed.`,
+            identityValue,
+            ValidationErrorType.Failure
+        );
+    }
+    if (conflictCount > 0) {
+        return new ValidationErrorInfo(
+            'IdentityValue',
+            `IdentityValue '${identityValue ?? ''}' is already assigned to another agent identity.`,
+            identityValue,
+            ValidationErrorType.Failure
+        );
+    }
+    return null;
+}
+
+/**
+ * Server-side `MJ: AI Bridge Agent Identities` entity subclass.
  *
- * Invariants (see `/plans/realtime/realtime-bridges-architecture.md` §5):
- *   1. **`(ProviderID, IdentityValue)` is unique** across rows — two agents reachable at the same
- *      address on the same provider would make inbound routing ambiguous. Cross-record RunView,
- *      gated on dirty, self-excluded on update (the `countRows` pattern). The column-level docs say
- *      "Unique per provider"; there is no DB UNIQUE constraint on the pair, so this is the real
- *      enforcement (case-insensitive, which a raw SQL UNIQUE would not be on a case-sensitive
- *      collation).
- *   2. **`IdentityValue` shape matches `IdentityType`** — an `Email` looks like an email, a
- *      `PhoneNumber` is digits with an optional leading `+`. `AccountID` is opaque (no shape check).
- *      PURE helper `ValidateIdentityValueFormat`.
+ * Enforces:
+ * 1. Canonical normalization for `Email` (lowercase) and `PhoneNumber` (E.164).
+ * 2. Single source of truth: direct non-System mutations to `Email` / `PhoneNumber` rows are
+ *    refused outside `RunWithAgentAddressIdentitySyncScope` (edit `AIAgent.EmailAddress` /
+ *    `AIAgent.PhoneNumber` instead).
+ * 3. Fail-closed cross-provider uniqueness check for `Email` and `PhoneNumber` (backed by DB
+ *    filtered unique index `UQ_AIBridgeAgentIdentity_ContactAddress`), and per-provider uniqueness
+ *    for `AccountID`.
  */
 @RegisterClass(BaseEntity, 'MJ: AI Bridge Agent Identities')
 export class MJAIBridgeAgentIdentityEntityServer extends MJAIBridgeAgentIdentityEntity {
-    /** Enable async validation so the cross-record uniqueness check runs. */
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
+    }
+
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        if (!options?.ReplayOnly) {
+            const directEditRefusal = this.evaluateDirectContactIdentityMutationRefusal('save');
+            if (directEditRefusal) {
+                this.recordDenied(this.IsSaved ? 'update' : 'create', directEditRefusal);
+                return false;
+            }
+            if (this.IdentityType === 'Email' || this.IdentityType === 'PhoneNumber') {
+                const normalized = NormalizeBridgeIdentityValue(this.IdentityType, this.IdentityValue);
+                if (normalized && normalized !== this.IdentityValue) {
+                    this.IdentityValue = normalized;
+                }
+            }
+        }
+        return super.Save(options);
+    }
+
+    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        if (!options?.ReplayOnly) {
+            const directEditRefusal = this.evaluateDirectContactIdentityMutationRefusal('delete');
+            if (directEditRefusal) {
+                this.recordDenied('delete', directEditRefusal);
+                return false;
+            }
+        }
+        return super.Delete(options);
     }
 
     public override async ValidateAsync(): Promise<ValidationResult> {
         const result = await super.ValidateAsync();
         if (!result.Success) return result;
 
-        // (2) Format check — cheap, only when new or the relevant fields changed.
         const valueDirty = this.GetFieldByName('IdentityValue')?.Dirty ?? false;
         const typeDirty = this.GetFieldByName('IdentityType')?.Dirty ?? false;
         if (!this.IsSaved || valueDirty || typeDirty) {
@@ -39,16 +183,12 @@ export class MJAIBridgeAgentIdentityEntityServer extends MJAIBridgeAgentIdentity
             if (formatError) {
                 result.Errors.push(formatError);
                 result.Success = false;
-                // Fall through is fine, but a malformed value also makes the uniqueness compare
-                // meaningless — return early.
                 return result;
             }
         }
 
-        // (1) Uniqueness of (ProviderID, IdentityValue) — cross-record, only when new or
-        // ProviderID/IdentityValue changed.
         const providerDirty = this.GetFieldByName('ProviderID')?.Dirty ?? false;
-        if (!this.IsSaved || providerDirty || valueDirty) {
+        if (!this.IsSaved || providerDirty || valueDirty || typeDirty) {
             const conflict = await this.countOtherIdentitiesWithSameValue();
             const dupError = BuildDuplicateIdentityError(this.ProviderID, this.IdentityValue, conflict);
             if (dupError) {
@@ -60,20 +200,43 @@ export class MJAIBridgeAgentIdentityEntityServer extends MJAIBridgeAgentIdentity
         return result;
     }
 
+    private evaluateDirectContactIdentityMutationRefusal(op: 'save' | 'delete'): string | null {
+        const priorType = this.IsSaved
+            ? (this.GetFieldByName('IdentityType')?.OldValue as string | null | undefined)
+            : null;
+        const touchesContactIdentity =
+            this.IdentityType === 'Email' ||
+            this.IdentityType === 'PhoneNumber' ||
+            priorType === 'Email' ||
+            priorType === 'PhoneNumber';
+        if (!touchesContactIdentity) {
+            return null;
+        }
+        if (IsAgentAddressIdentitySyncScopeActive()) {
+            return null;
+        }
+        if (WellKnownUserSource.Instance.IsSystemUser(this.ContextCurrentUser)) {
+            return null;
+        }
+        return `Direct ${op} of Email/PhoneNumber rows in MJ: AI Bridge Agent Identities is not permitted. Update AIAgent.EmailAddress or AIAgent.PhoneNumber instead so addresses remain synchronized with a single source of truth.`;
+    }
+
     /**
-     * Counts OTHER identity rows on the same provider with the same `IdentityValue` (excluding this
-     * row when updating). A failed query counts as 0 (fail-open; re-checks on next save).
+     * Counts OTHER identity rows with the same normalized `IdentityValue` (cross-provider for
+     * `Email`/`PhoneNumber`, per-provider for `AccountID`). Fails CLOSED (`-1`) on query error.
      */
     private async countOtherIdentitiesWithSameValue(): Promise<number> {
         if (!this.ProviderID || !this.IdentityValue) {
-            return 0; // required-field violations are sync Validate()'s job
+            return 0;
         }
         try {
             const md = this.ProviderToUse as unknown as IMetadataProvider;
-            const selfExclusion = this.IsSaved ? ` AND ID <> '${this.safeLiteral(this.ID)}'` : '';
-            const filter =
-                `ProviderID='${this.safeLiteral(this.ProviderID)}' AND ` +
-                `IdentityValue='${this.safeLiteral(this.IdentityValue)}'${selfExclusion}`;
+            const normalizedVal = NormalizeBridgeIdentityValue(this.IdentityType, this.IdentityValue);
+            const selfExclusion = this.IsSaved ? ` AND ID <> '${EscapeSQLString(this.ID)}'` : '';
+            const isContactType = this.IdentityType === 'Email' || this.IdentityType === 'PhoneNumber';
+            const filter = isContactType
+                ? `IdentityType='${EscapeSQLString(this.IdentityType)}' AND LOWER(IdentityValue)='${EscapeSQLString(normalizedVal.toLowerCase())}'${selfExclusion}`
+                : `ProviderID='${EscapeSQLString(this.ProviderID)}' AND IdentityValue='${EscapeSQLString(this.IdentityValue)}'${selfExclusion}`;
             const rv = RunView.FromMetadataProvider(md);
             const result = await rv.RunView<{ ID: string }>(
                 {
@@ -84,89 +247,22 @@ export class MJAIBridgeAgentIdentityEntityServer extends MJAIBridgeAgentIdentity
                 },
                 this.ContextCurrentUser
             );
-            return result.Success ? (result.Results?.length ?? 0) : 0;
+            if (!result.Success) {
+                return -1; // Fail closed on query failure
+            }
+            return result.Results?.length ?? 0;
         } catch {
-            return 0;
+            return -1; // Fail closed on exception
         }
     }
 
-    /** Escapes a UUID/string for safe inclusion in an ExtraFilter literal. */
-    private safeLiteral(value: string): string {
-        return value.replace(/'/g, "''");
+    private recordDenied(type: 'create' | 'update' | 'delete', message: string): void {
+        const entry = new BaseEntityResult();
+        entry.Success = false;
+        entry.Type = type;
+        entry.Message = message;
+        entry.StartedAt = new Date();
+        entry.EndedAt = new Date();
+        this.RegisterResultHistoryEntry(entry);
     }
-}
-
-/**
- * PURE invariant: `IdentityValue` must look like its `IdentityType`. Returns the error, or `null`
- * when valid (or when not shape-checkable — `AccountID` is opaque, and missing values are the sync
- * validator's job).
- *
- * - `Email`: a single `@` with non-empty local part and a dotted domain.
- * - `PhoneNumber`: an optional leading `+` followed by 7–15 digits (E.164-ish), tolerating spaces,
- *   dashes, parentheses, and dots as separators.
- * - `AccountID`: opaque — no shape enforced.
- */
-export function ValidateIdentityValueFormat(
-    identityType: 'AccountID' | 'Email' | 'PhoneNumber' | null | undefined,
-    identityValue: string | null | undefined
-): ValidationErrorInfo | null {
-    if (identityType == null || identityValue == null || identityValue.trim().length === 0) {
-        return null; // required checks are sync Validate()'s job
-    }
-    const value = identityValue.trim();
-
-    if (identityType === 'Email') {
-        if (!isEmailLike(value)) {
-            return buildFormatError(`IdentityValue '${value}' is not a valid email address (required for IdentityType 'Email').`, identityValue);
-        }
-        return null;
-    }
-    if (identityType === 'PhoneNumber') {
-        if (!isPhoneNumberLike(value)) {
-            return buildFormatError(
-                `IdentityValue '${value}' is not a valid phone number (required for IdentityType 'PhoneNumber' — ` +
-                    'an optional leading + and 7–15 digits).',
-                identityValue
-            );
-        }
-        return null;
-    }
-    return null; // AccountID — opaque
-}
-
-/**
- * PURE invariant: `(ProviderID, IdentityValue)` must be unique. Returns the error when
- * `existingCount` other rows already use this value on the provider, else `null`.
- */
-export function BuildDuplicateIdentityError(
-    providerID: string | null,
-    identityValue: string | null,
-    existingCount: number
-): ValidationErrorInfo | null {
-    if (existingCount <= 0) {
-        return null;
-    }
-    return new ValidationErrorInfo(
-        'IdentityValue',
-        `Identity value '${identityValue}' is already registered on this provider (${existingCount} other row(s)). ` +
-            'Each (provider, identity value) pair must be unique so inbound connections route to exactly one agent.',
-        identityValue,
-        ValidationErrorType.Failure
-    );
-}
-
-/** Loose email shape check: `local@domain.tld`, no spaces, single `@`. */
-function isEmailLike(value: string): boolean {
-    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
-}
-
-/** Loose E.164-ish phone check: optional leading `+`, 7–15 digits, common separators ignored. */
-function isPhoneNumberLike(value: string): boolean {
-    const stripped = value.replace(/[\s().-]/g, '');
-    return /^\+?\d{7,15}$/.test(stripped);
-}
-
-/** Builds an `IdentityValue` format failure with the standard source/type. */
-function buildFormatError(message: string, value: string): ValidationErrorInfo {
-    return new ValidationErrorInfo('IdentityValue', message, value, ValidationErrorType.Failure);
 }

@@ -3,13 +3,11 @@
  * (@octokit/rest), so these tests mock the Octokit class and assert on the REST
  * methods it calls (repos.getContent / git.getRef / repos.listTags / repos.listReleases)
  * and the auth token each constructed client receives.
- *
- * File CONTENT is read from raw.githubusercontent.com first, through the global `fetch`. That is
- * stubbed for every test — a unit test must never reach the network — and answers 404 by default,
- * which sends each read down the Contents API path the older assertions here were written against.
- * The raw path itself is covered by its own describe blocks below.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 
 // Hoisted shared mocks: every `new Octokit()` returns an object backed by the SAME
 // method mocks, so a test can stub the next response and assert on the call args.
@@ -20,10 +18,8 @@ const mocks = vi.hoisted(() => ({
     listReleases: vi.fn(),
     getRef: vi.fn(),
     getBlob: vi.fn(),
+    get: vi.fn(),
 }));
-
-/** The global fetch: every raw.githubusercontent.com read goes through it. */
-const rawFetch = vi.hoisted(() => vi.fn());
 
 /**
  * Stand-in for Octokit's paginate plugin: calls the endpoint page by page and concatenates the
@@ -44,9 +40,10 @@ async function fakePaginate(endpoint: PagedEndpoint, params: Record<string, unkn
 
 vi.mock('@octokit/rest', () => ({
     Octokit: class {
-        repos = { getContent: mocks.getContent, listTags: mocks.listTags, listReleases: mocks.listReleases };
+        repos = { getContent: mocks.getContent, listTags: mocks.listTags, listReleases: mocks.listReleases, get: mocks.get };
         git = { getRef: mocks.getRef, getBlob: mocks.getBlob };
         paginate = fakePaginate;
+        hook = { wrap: () => undefined };
         constructor(opts: { auth?: string; userAgent?: string }) {
             mocks.ctor(opts);
         }
@@ -58,12 +55,13 @@ import {
     ListGitHubTags,
     ListGitHubReleases,
     GetLatestVersion,
+    DescribeUnresolvedVersion,
     ParseGitHubUrl,
     FetchManifestFromGitHub,
     IsPrereleaseVersion,
     ClearGitHubTagCache,
-    ListGitHubTagNames,
-    GitHubAccessError,
+    FindVersionTagName,
+    DownloadMigrations,
 } from '../github/github-client.js';
 import type { GitHubClientOptions } from '../github/github-client.js';
 
@@ -71,6 +69,16 @@ import type { GitHubClientOptions } from '../github/github-client.js';
 function lastAuth(): string | undefined {
     const calls = mocks.ctor.mock.calls;
     return calls.length > 0 ? (calls[calls.length - 1][0] as { auth?: string }).auth : undefined;
+}
+
+/** The repository-visibility probe succeeds: the repo IS readable, so a 404 inside it is genuine. */
+function stubRepoReadable(): void {
+    mocks.get.mockResolvedValueOnce({ data: { private: false } });
+}
+
+/** The repository-visibility probe 404s too: GitHub will not show this repo to this caller. */
+function stubRepoUnreadable(): void {
+    mocks.get.mockRejectedValueOnce({ status: 404 });
 }
 
 /** A getContent response for a small inline file. */
@@ -94,13 +102,6 @@ beforeEach(() => {
     // stubs `listTags` could be served the PREVIOUS test's tag list and pass for the wrong reason
     // — or assert a call count that a cache hit had silently absorbed.
     ClearGitHubTagCache();
-    rawFetch.mockReset();
-    rawFetch.mockImplementation(async () => new Response('404: Not Found', { status: 404 }));
-    vi.stubGlobal('fetch', rawFetch);
-});
-
-afterEach(() => {
-    vi.unstubAllGlobals();
 });
 
 describe('ParseGitHubUrl', () => {
@@ -121,13 +122,6 @@ describe('ParseGitHubUrl', () => {
 
     it('ignores a trailing slash (no subpath)', () => {
         expect(ParseGitHubUrl('https://github.com/Acme/App/')?.Subpath).toBeUndefined();
-    });
-
-    it('trims any run of slashes around the subpath, keeping the inner ones', () => {
-        const slashes = '/'.repeat(10_000);
-        const result = ParseGitHubUrl(`https://github.com/Acme/App${slashes}CRM/HubSpot${slashes}`);
-        expect(result?.Subpath).toBe('CRM/HubSpot');
-        expect(ParseGitHubUrl('https://github.com/Acme/App//CRM//HubSpot//')?.Subpath).toBe('CRM//HubSpot');
     });
 
     it('returns null for invalid URL', () => {
@@ -153,11 +147,134 @@ describe('ValidateGitHubTag', () => {
 
     it('returns Exists: false with helpful message when tag not found', async () => {
         mocks.getRef.mockRejectedValueOnce({ status: 404 });
+        stubRepoReadable();
 
         const result = await ValidateGitHubTag('https://github.com/Acme/App', '9.9.9', {});
         expect(result.Exists).toBe(false);
         expect(result.ErrorMessage).toContain("Tag 'v9.9.9' not found");
         expect(result.ErrorMessage).toContain('Acme/App');
+    });
+
+    it('links to the REPOSITORY tags page for a multi-app subpath URL', async () => {
+        // github.com/<owner>/<repo>/<subpath>/tags is a 404 page; the tags live at the repo root.
+        mocks.getRef.mockRejectedValueOnce({ status: 404 });
+        stubRepoReadable();
+
+        const result = await ValidateGitHubTag('https://github.com/Acme/Mono/apps/crm', '1.0.0', {});
+
+        expect(result.ErrorMessage).toContain('Available versions can be checked at https://github.com/Acme/Mono/tags');
+        expect(result.ErrorMessage).not.toContain('/apps/crm/tags');
+    });
+
+    it('names the missing credential when a 404 is the REPOSITORY, not the tag (#4505)', async () => {
+        // GitHub returns 404 — never 403 — for a private repo the caller cannot see, so the tag
+        // lookup and the repo lookup both 404. The tag may well exist; we simply cannot see it.
+        mocks.getRef.mockRejectedValueOnce({ status: 404 });
+        stubRepoUnreadable();
+
+        const result = await ValidateGitHubTag('https://github.com/MemberJunction/bizapps-ats', '6.0.0', {});
+
+        expect(result.Exists).toBe(false);
+        expect(result.ErrorMessage).toContain('Cannot read MemberJunction/bizapps-ats');
+        expect(result.ErrorMessage).toContain('GITHUB_TOKEN');
+        expect(result.ErrorMessage).toContain('openApps.github.token');
+        // The old message blamed the tag and sent the reader to /tags, where a signed-in
+        // maintainer sees the tag and concludes the CLI is right. It must not appear.
+        expect(result.ErrorMessage).not.toContain("Tag 'v6.0.0' not found");
+        expect(result.ErrorMessage).not.toContain('/tags');
+    });
+
+    it('blames the credential, not its absence, when a token WAS supplied and the repo still 404s', async () => {
+        mocks.getRef.mockRejectedValueOnce({ status: 404 });
+        stubRepoUnreadable();
+
+        const result = await ValidateGitHubTag('https://github.com/Acme/Private', '1.0.0', { Token: 'ghp_wrong' });
+
+        expect(result.Exists).toBe(false);
+        expect(result.ErrorMessage).toContain('does not grant access');
+        // Telling someone who supplied a token to supply a token is the wrong remedy.
+        expect(result.ErrorMessage).not.toContain('no GitHub credential was supplied');
+    });
+
+    it('blames the credential, not its absence, when the repo is configured via TokenMap and still 404s', async () => {
+        // The existing "token WAS supplied" test above drives the credential-supplied branch via
+        // `{ Token }`. The per-repo TokenMap is the configuration private-repo users actually run,
+        // and ResolveToken checks it FIRST — it must reach the same branch.
+        mocks.getRef.mockRejectedValueOnce({ status: 404 });
+        stubRepoUnreadable();
+
+        const options: GitHubClientOptions = { TokenMap: { 'https://github.com/Acme/Private': 'ghp_wrong' } };
+        const result = await ValidateGitHubTag('https://github.com/Acme/Private', '1.0.0', options);
+
+        expect(result.Exists).toBe(false);
+        expect(result.ErrorMessage).toContain('does not grant access');
+        expect(result.ErrorMessage).not.toContain('no GitHub credential was supplied');
+    });
+
+    it('does not probe visibility when the tag lookup fails with a non-404 status', async () => {
+        // Pins the probe INSIDE the 404 branch: a future refactor that hoisted DescribeNotFound out
+        // of `if (OctokitStatus(error) === 404)` would start probing on every failure, including
+        // ones the probe has nothing useful to say about.
+        mocks.getRef.mockRejectedValueOnce(Object.assign(new Error('internal server error'), { status: 500 }));
+
+        const result = await ValidateGitHubTag('https://github.com/Acme/App', '1.0.0', {});
+
+        expect(result.Exists).toBe(false);
+        expect(result.ErrorMessage).toContain('internal server error');
+        expect(mocks.get).not.toHaveBeenCalled();
+    });
+
+    it('still blames the tag when the repository IS readable', async () => {
+        mocks.getRef.mockRejectedValueOnce({ status: 404 });
+        stubRepoReadable();
+
+        const result = await ValidateGitHubTag('https://github.com/Acme/App', '9.9.9', {});
+
+        expect(result.Exists).toBe(false);
+        expect(result.ErrorMessage).toContain("Tag 'v9.9.9' not found");
+        expect(result.ErrorMessage).not.toContain('GITHUB_TOKEN');
+    });
+
+    it('probes visibility with the SAME credential the failed call used', async () => {
+        // A probe made without the caller's token would 404 on every private repo and report
+        // "no credential supplied" to someone who supplied one.
+        mocks.getRef.mockRejectedValueOnce({ status: 404 });
+        stubRepoReadable();
+
+        await ValidateGitHubTag('https://github.com/Acme/App', '1.0.0', { Token: 'ghp_abc' });
+
+        expect(mocks.get).toHaveBeenCalledWith({ owner: 'Acme', repo: 'App' });
+        expect(lastAuth()).toBe('ghp_abc');
+    });
+
+    it('does not claim the tag is absent when the visibility probe itself failed', async () => {
+        // A probe that errored has NOT established the repo is readable. Saying "tag not found"
+        // flatly would reintroduce the same misattribution in a narrower corner.
+        mocks.getRef.mockRejectedValueOnce({ status: 404 });
+        mocks.get.mockRejectedValueOnce(Object.assign(new Error('rate limit exceeded'), { status: 429 }));
+
+        const result = await ValidateGitHubTag('https://github.com/Acme/App', '1.0.0', {});
+
+        expect(result.Exists).toBe(false);
+        expect(result.ErrorMessage).toContain('Could not confirm');
+        expect(result.ErrorMessage).toContain('rate limit exceeded');
+        // Pins A4's inversion specifically: both assertions above also passed under the OLD
+        // `${describeMissingTarget()} (Could not confirm ...)` form, so neither would catch a
+        // revert. The doubt must be the FIRST thing in the message, not a parenthetical at the end.
+        expect(result.ErrorMessage).toMatch(/^Could not confirm/);
+        // Both assertions above also survive deleting the trailing "If it is readable, then:
+        // ${describeMissingTarget()}" clause outright — this pins that the original diagnostic is
+        // still reachable, not just that the doubt leads.
+        expect(result.ErrorMessage).toContain("Tag 'v1.0.0' not found");
+    });
+
+    it('does not probe at all when the tag lookup succeeded', async () => {
+        mocks.getRef.mockResolvedValueOnce({ data: {} });
+
+        const result = await ValidateGitHubTag('https://github.com/Acme/App', '1.0.0', {});
+
+        expect(result.Exists).toBe(true);
+        expect(mocks.get).not.toHaveBeenCalled();
     });
 
     it('returns error for invalid GitHub URL', async () => {
@@ -203,6 +320,25 @@ describe('ListGitHubTags', () => {
         mocks.listTags.mockRejectedValueOnce({ status: 404 });
         const result = await ListGitHubTags('https://github.com/Acme/App', {});
         expect(result).toEqual([]);
+    });
+});
+
+describe('DescribeUnresolvedVersion', () => {
+    it('names the missing credential when the repository itself cannot be read (#4505)', async () => {
+        stubRepoUnreadable();
+
+        const message = await DescribeUnresolvedVersion('https://github.com/Acme/Private', {});
+
+        expect(message).toContain('Cannot read Acme/Private');
+        expect(message).toContain('GITHUB_TOKEN');
+    });
+
+    it('keeps the original message when the repository is readable but has no versions', async () => {
+        stubRepoReadable();
+
+        const message = await DescribeUnresolvedVersion('https://github.com/Acme/App', {});
+
+        expect(message).toBe('Could not determine target version: no version tags or releases found in Acme/App');
     });
 });
 
@@ -340,12 +476,42 @@ describe('FetchManifestFromGitHub', () => {
         expect(mocks.getBlob).toHaveBeenCalledWith({ owner: 'Acme', repo: 'App', file_sha: 'bigsha' });
     });
 
-    it('returns a not-found error on 404', async () => {
+    it('names the missing credential when the repo — not the manifest — is what 404s (#4505)', async () => {
+        // `mj app install <private-url>` with no --version never reaches tag validation: it fails
+        // here first, and "mj-app.json not found at ref HEAD" is misleading in the same way.
         mocks.getContent.mockRejectedValueOnce({ status: 404 });
+        stubRepoUnreadable();
+
+        const result = await FetchManifestFromGitHub('https://github.com/MemberJunction/bizapps-ats', undefined, {});
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain('Cannot read MemberJunction/bizapps-ats');
+        expect(result.ErrorMessage).toContain('GITHUB_TOKEN');
+        expect(result.ErrorMessage).not.toContain('mj-app.json not found');
+    });
+
+    it('still blames the manifest path when the repository IS readable', async () => {
+        mocks.getContent.mockRejectedValueOnce({ status: 404 });
+        stubRepoReadable();
 
         const result = await FetchManifestFromGitHub('https://github.com/Acme/App', undefined, {});
+
         expect(result.Success).toBe(false);
-        expect(result.ErrorMessage).toContain('not found');
+        expect(result.ErrorMessage).toContain('mj-app.json not found in Acme/App at ref HEAD');
+        expect(result.ErrorMessage).not.toContain('GITHUB_TOKEN');
+    });
+
+    it('does not probe visibility when the manifest fetch fails with a non-404 status', async () => {
+        // Mirrors the ValidateGitHubTag test of the same shape: pins the probe inside the 404
+        // guard at THIS call site too, so a future hoist of DescribeNotFound out of
+        // `if (OctokitStatus(error) === 404)` is caught here even if the other call site is missed.
+        mocks.getContent.mockRejectedValueOnce(Object.assign(new Error('internal server error'), { status: 500 }));
+
+        const result = await FetchManifestFromGitHub('https://github.com/Acme/App', undefined, {});
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain('Failed to fetch manifest:');
+        expect(mocks.get).not.toHaveBeenCalled();
     });
 });
 
@@ -396,6 +562,39 @@ describe('TokenMap resolution', () => {
 
         await FetchManifestFromGitHub('https://github.com/Acme/App.git', undefined, options);
         expect(lastAuth()).toBe('app-token');
+    });
+
+    it('matches a TokenMap entry keyed by the repository when the URL carries a multi-app subpath', async () => {
+        // `mj app install https://github.com/<owner>/<repo>/<subpath>` passes the subpath URL through,
+        // while a GitHub credential belongs to the repository — so a repo-keyed entry must apply.
+        mocks.getContent.mockResolvedValueOnce(fileResponse('{}'));
+
+        const options: GitHubClientOptions = { TokenMap: { 'https://github.com/Acme/Mono': 'mono-token' } };
+
+        await FetchManifestFromGitHub('https://github.com/Acme/Mono/apps/crm', undefined, options);
+        expect(lastAuth()).toBe('mono-token');
+    });
+
+    it('prefers a TokenMap entry keyed by the exact subpath URL over one keyed by its repository', async () => {
+        mocks.getContent.mockResolvedValueOnce(fileResponse('{}'));
+
+        const options: GitHubClientOptions = {
+            TokenMap: { 'https://github.com/Acme/Mono': 'mono-token', 'https://github.com/Acme/Mono/apps/crm': 'crm-token' },
+        };
+
+        await FetchManifestFromGitHub('https://github.com/Acme/Mono/apps/crm', undefined, options);
+        expect(lastAuth()).toBe('crm-token');
+    });
+
+    it('does not report a missing credential for a subpath URL whose repository is in TokenMap', async () => {
+        mocks.getRef.mockRejectedValueOnce({ status: 404 });
+        stubRepoUnreadable();
+
+        const options: GitHubClientOptions = { TokenMap: { 'https://github.com/Acme/Mono': 'ghp_wrong' } };
+        const result = await ValidateGitHubTag('https://github.com/Acme/Mono/apps/crm', '1.0.0', options);
+
+        expect(result.ErrorMessage).toContain('does not grant access');
+        expect(result.ErrorMessage).not.toContain('no GitHub credential was supplied');
     });
 
     it('sends no auth token when no token matches and no default', async () => {
@@ -507,6 +706,29 @@ describe('tag listing — prerelease sorting and pagination', () => {
         expect(mocks.listReleases).toHaveBeenCalledTimes(2);
         expect(releases).toHaveLength(101);
         expect(releases.some(r => !r.PreRelease)).toBe(true);
+    });
+});
+
+describe('tag listing — a single-app repo resolves its versions when an app name is passed', () => {
+    // A single-app repo has no folder, so ScopedTagCandidates(undefined, appName) yields [appName].
+    // That used to switch the matcher to the scoped `<name>@<semver>` form ONLY, so a repo tagged
+    // `v2.0.0` resolved zero versions the moment a caller passed the app's name. Single-app repos
+    // accept both forms; multi-app repos stay scoped-only (a repo-wide `v` tag there belongs to
+    // nobody in particular).
+
+    it('a single-app repo tagged v<semver> resolves when the app name is passed', async () => {
+        stubTags(['v2.0.0', 'v1.5.0', 'not-semver']);
+        expect(await ListGitHubTags('https://github.com/Acme/PheedLoop', {}, undefined, 'PheedLoop')).toEqual(['v2.0.0', 'v1.5.0']);
+    });
+
+    it('a single-app repo tagged <name>@<semver> still resolves when the app name is passed', async () => {
+        stubTags(['PheedLoop@1.4.6', '@acme/PheedLoop@1.4.5']);
+        expect(await ListGitHubTags('https://github.com/Acme/PheedLoop', {}, undefined, 'PheedLoop')).toEqual(['1.4.6', '1.4.5']);
+    });
+
+    it('a multi-app repo stays scoped-only: a repo-wide v<semver> tag is not this app\'s version', async () => {
+        stubTags(['v9.9.9', 'CRM-HubSpot@1.1.2']);
+        expect(await ListGitHubTags('https://github.com/MemberJunction/Integrations', {}, 'CRM/HubSpot')).toEqual(['1.1.2']);
     });
 });
 
@@ -702,274 +924,267 @@ describe('scoped (multi-app) version resolution', () => {
     });
 });
 
-describe('FetchManifestFromGitHub — content from raw.githubusercontent.com', () => {
-    /** Answers every raw read with `body` (a string or exact bytes). */
-    function serveRaw(body: string | Uint8Array): void {
-        rawFetch.mockImplementation(async () => new Response(body, { status: 200 }));
-    }
-    const rawUrl = (call = 0): string => String(rawFetch.mock.calls[call][0]);
-    const rawInit = (call = 0): RequestInit => rawFetch.mock.calls[call][1] as RequestInit;
 
-    it('reads the default-branch manifest from raw and makes no REST request at all', async () => {
-        serveRaw('{"manifestVersion":1}');
+// ── The package-tagged monorepo ──────────────────────────────────────────────────────────────
+//
+// A connector lives at `Events/PheedLoop` but releases through changesets, so its tag is the
+// PACKAGE name: `@memberjunction/connector-pheedloop@1.4.6`. Deriving the tag from the folder
+// produced `Events-PheedLoop@…`, which matches nothing — so every such app resolved to no version
+// and `mj app upgrade` reported 'Could not determine target version'. Installs hid it, because a
+// version-less install resolves to HEAD and never reads a tag.
+const PHEEDLOOP_TAGS = {
+    data: [
+        { name: '@memberjunction/connector-pheedloop@1.4.6' },
+        { name: '@memberjunction/connector-pheedloop@1.4.5' },
+        { name: '@memberjunction/connector-nimble-ams@1.3.2' },
+        { name: 'not-semver' },
+    ],
+};
 
-        const result = await FetchManifestFromGitHub('https://github.com/Acme/App', undefined, {});
-
-        expect(result).toEqual({ Success: true, ManifestJSON: '{"manifestVersion":1}' });
-        expect(rawUrl()).toBe('https://raw.githubusercontent.com/Acme/App/HEAD/mj-app.json');
-        expect(mocks.getContent).not.toHaveBeenCalled();
-        expect(mocks.ctor).not.toHaveBeenCalled(); // no REST client was even needed
+describe('scoped tags named after the package, not the folder', () => {
+    it('finds the version when the app name is supplied', async () => {
+        mocks.listTags.mockResolvedValueOnce(PHEEDLOOP_TAGS);
+        const v = await GetLatestVersion(
+            'https://github.com/MemberJunction/Integrations', {}, 'Events/PheedLoop', 'connector-pheedloop'
+        );
+        expect(v).toBe('1.4.6');
     });
 
-    it('addresses a version as refs/tags/v<version>, so a same-named branch cannot shadow the tag', async () => {
-        serveRaw('{}');
-
-        await FetchManifestFromGitHub('https://github.com/Acme/App', '1.2.0', {});
-
-        expect(rawUrl()).toBe('https://raw.githubusercontent.com/Acme/App/refs/tags/v1.2.0/mj-app.json');
+    it('is the regression: without the app name the folder form matches nothing', async () => {
+        mocks.listTags.mockResolvedValueOnce(PHEEDLOOP_TAGS);
+        const v = await GetLatestVersion(
+            'https://github.com/MemberJunction/Integrations', {}, 'Events/PheedLoop'
+        );
+        expect(v).toBeNull();
     });
 
-    it('percent-encodes a scoped multi-app tag so its @ is not read as URL syntax', async () => {
-        serveRaw('{}');
-
-        await FetchManifestFromGitHub('https://github.com/MemberJunction/Integrations/CRM/HubSpot', '1.2.0', {});
-
-        expect(rawUrl()).toBe('https://raw.githubusercontent.com/MemberJunction/Integrations/refs/tags/CRM-HubSpot%401.2.0/CRM/HubSpot/mj-app.json');
+    it('does not bleed across connectors sharing the repo', async () => {
+        mocks.listTags.mockResolvedValueOnce(PHEEDLOOP_TAGS);
+        const v = await GetLatestVersion(
+            'https://github.com/MemberJunction/Integrations', {}, 'AMS/NimbleAMS', 'connector-nimble-ams'
+        );
+        expect(v).toBe('1.3.2');
     });
 
-    it('sends the per-repository token as a Bearer header, and refuses redirects while holding it', async () => {
-        serveRaw('{}');
-        const options: GitHubClientOptions = { Token: 'default-token', TokenMap: { 'https://github.com/Acme/SpecialRepo': 'special-token' } };
-
-        await FetchManifestFromGitHub('https://github.com/Acme/SpecialRepo', undefined, options);
-
-        expect(rawInit().headers).toEqual({ Authorization: 'Bearer special-token' });
-        expect(rawInit().redirect).toBe('manual');
+    it('resolves the REAL tag name for a version, not one built from the folder', async () => {
+        mocks.listTags.mockResolvedValueOnce(PHEEDLOOP_TAGS);
+        const tag = await FindVersionTagName(
+            'https://github.com/MemberJunction/Integrations', {}, '1.4.6', 'Events/PheedLoop', 'connector-pheedloop'
+        );
+        expect(tag).toBe('@memberjunction/connector-pheedloop@1.4.6');
     });
 
-    it('sends no Authorization header without a token, and treats an empty GITHUB_TOKEN as none', async () => {
-        serveRaw('{}');
-
-        await FetchManifestFromGitHub('https://github.com/Acme/App', undefined, { Token: '' });
-
-        expect(rawInit().headers).toBeUndefined();
-        expect(rawInit().redirect).toBe('follow');
+    it('returns null for a version that is not tagged', async () => {
+        mocks.listTags.mockResolvedValueOnce(PHEEDLOOP_TAGS);
+        const tag = await FindVersionTagName(
+            'https://github.com/MemberJunction/Integrations', {}, '9.9.9', 'Events/PheedLoop', 'connector-pheedloop'
+        );
+        expect(tag).toBeNull();
     });
 
-    it('keeps a UTF-8 byte-order mark, exactly as the Contents API path decodes it', async () => {
-        serveRaw(Buffer.from('﻿{"a":1}', 'utf-8'));
-
-        const result = await FetchManifestFromGitHub('https://github.com/Acme/App', undefined, {});
-
-        expect(result.ManifestJSON).toBe('﻿{"a":1}');
-    });
-
-    it('falls back to the Contents API when raw will not serve the file (e.g. a private repo it does not authorize)', async () => {
-        // rawFetch answers 404 by default.
-        mocks.getContent.mockResolvedValueOnce(fileResponse('{"from":"api"}'));
-
-        const result = await FetchManifestFromGitHub('https://github.com/Acme/Private', undefined, { Token: 'ghp_x' });
-
-        expect(result.ManifestJSON).toBe('{"from":"api"}');
-        expect(mocks.getContent).toHaveBeenCalledWith({ owner: 'Acme', repo: 'Private', path: 'mj-app.json', ref: 'HEAD' });
-        expect(lastAuth()).toBe('ghp_x');
-    });
-
-    it('falls back to the API when the raw host is unreachable, and skips raw for later reads', async () => {
-        rawFetch.mockRejectedValue(new TypeError('fetch failed', { cause: new Error('getaddrinfo ENOTFOUND raw.githubusercontent.com') }));
-        mocks.getContent.mockResolvedValueOnce(fileResponse('{"n":1}')).mockResolvedValueOnce(fileResponse('{"n":2}'));
-
-        const first = await FetchManifestFromGitHub('https://github.com/Acme/One', undefined, {});
-        const second = await FetchManifestFromGitHub('https://github.com/Acme/Two', undefined, {});
-
-        expect([first.ManifestJSON, second.ManifestJSON]).toEqual(['{"n":1}', '{"n":2}']);
-        // A blocked host costs one failed connection, not one per file.
-        expect(rawFetch).toHaveBeenCalledTimes(1);
-    });
-
-    it('treats a 429 from raw as the host being unavailable for a while', async () => {
-        rawFetch.mockImplementation(async () => new Response('slow down', { status: 429 }));
-        mocks.getContent.mockResolvedValue(fileResponse('{}'));
-
-        await FetchManifestFromGitHub('https://github.com/Acme/One', undefined, {});
-        await FetchManifestFromGitHub('https://github.com/Acme/Two', undefined, {});
-
-        expect(rawFetch).toHaveBeenCalledTimes(1);
-        expect(mocks.getContent).toHaveBeenCalledTimes(2);
-    });
-
-    it('serves a repeat fetch of the same manifest from memory, but never across tokens', async () => {
-        serveRaw('{}');
-
-        await FetchManifestFromGitHub('https://github.com/Acme/App', '1.0.0', {});
-        await FetchManifestFromGitHub('https://github.com/Acme/App', '1.0.0', {});
-        expect(rawFetch).toHaveBeenCalledTimes(1);
-
-        await FetchManifestFromGitHub('https://github.com/Acme/App', '1.0.0', { Token: 'ghp_other' });
-        expect(rawFetch).toHaveBeenCalledTimes(2);
-    });
-
-    it('does not remember a failed fetch', async () => {
-        mocks.getContent.mockRejectedValueOnce({ status: 404 });
-        const missing = await FetchManifestFromGitHub('https://github.com/Acme/App', undefined, {});
-        expect(missing.Success).toBe(false);
-
-        serveRaw('{"pushed":true}');
-        const found = await FetchManifestFromGitHub('https://github.com/Acme/App', undefined, {});
-        expect(found.ManifestJSON).toBe('{"pushed":true}');
+    it('still honours a repo that genuinely tags by folder', async () => {
+        mocks.listTags.mockResolvedValueOnce({ data: [{ name: 'Events-PheedLoop@2.0.0' }] });
+        const v = await GetLatestVersion(
+            'https://github.com/MemberJunction/Integrations', {}, 'Events/PheedLoop', 'connector-pheedloop'
+        );
+        expect(v).toBe('2.0.0');
     });
 });
 
-describe('rate limits — explained, never a bare 403', () => {
-    const RESET_EPOCH = Math.floor(Date.UTC(2026, 9, 7, 21, 34, 0) / 1000);
 
-    /** An Octokit RequestError as GitHub returns it when the hourly allowance is spent. */
-    function rateLimited(headers: Record<string, string> = {}) {
-        return Object.assign(new Error("API rate limit exceeded for 203.0.113.7. (But here's the good news: Authenticated requests get a higher rate limit.)"), {
-            status: 403,
-            response: { headers: { 'x-ratelimit-limit': '60', 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(RESET_EPOCH), ...headers } },
-        });
-    }
+// ── DownloadMigrations: the THIRD ResolveRef consumer ─────────────────────────────────────────
+//
+// The manifest fetch and the tag validation both learned to resolve the tag that exists; the
+// migration download did not, and it is the one call that ALWAYS has a version — `manifest.version`
+// is required by the manifest schema, so it never falls back to HEAD. For a package-tagged monorepo
+// app WITH migrations that made every install and upgrade 404 in the Migration phase
+// ('Failed to download migrations: Not Found'), and made the PostgreSQL `-pg` probe — which reads a
+// 404 as "no PG variant here" — skip the PG set silently.
+const REAL_TAG = '@memberjunction/connector-pheedloop@1.4.6';
 
-    it('ListGitHubTags throws a GitHubAccessError that says when the limit resets and how to raise it', async () => {
-        mocks.listTags.mockRejectedValueOnce(rateLimited());
+/**
+ * Serves the migrations tree ONLY at `atRef`; every other ref 404s exactly as GitHub does for a tag
+ * that was never pushed. A test therefore cannot pass by COMPOSING a ref — the bug composed a ref
+ * that looked right and did not exist — it has to request the one the repo really has.
+ */
+function serveMigrationsOnlyAt(atRef: string, treePath: string): void {
+    mocks.getContent.mockImplementation(async ({ ref, path }: { ref: string; path: string }) => {
+        if (ref !== atRef) throw Object.assign(new Error('Not Found'), { status: 404 });
+        if (path === treePath) {
+            return { data: [{ type: 'file', name: 'V1__seed.sql', path: `${treePath}/V1__seed.sql`, sha: 'sha-1' }] };
+        }
+        return { data: { type: 'file', sha: 'sha-1', encoding: 'base64', content: Buffer.from('-- seed').toString('base64') } };
+    });
+}
 
-        const error = await ListGitHubTags('https://github.com/Acme/App', {}).catch((e: unknown) => e);
+/** Every ref `getContent` was asked for, in order. */
+function requestedRefs(): string[] {
+    return mocks.getContent.mock.calls.map((c) => (c[0] as { ref: string }).ref);
+}
 
-        expect(error).toBeInstanceOf(GitHubAccessError);
-        const access = error as GitHubAccessError;
-        expect(access.Status).toBe(403);
-        expect(access.IsRateLimit).toBe(true);
-        expect(access.ResetAt?.toISOString()).toBe('2026-10-07T21:34:00.000Z');
-        expect(access.message).toContain("GitHub's API rate limit was reached while listing tags");
-        expect(access.message).toContain('It resets at 2026-10-07 21:34:00 UTC');
-        expect(access.message).toContain('Without a token GitHub allows 60 requests per hour');
-        expect(access.message).toContain('Set GITHUB_TOKEN (or openApps.github.token in mj.config.cjs) to raise the limit to 5,000 requests per hour');
-        expect(access.message).toContain('NOT the same as "no versions found"');
+describe('DownloadMigrations resolves the tag that exists', () => {
+    let dir: string;
+
+    beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), 'mj-dlmig-'));
     });
 
-    it('FetchManifestFromGitHub explains the limit instead of relaying Octokit\'s message', async () => {
-        mocks.getContent.mockRejectedValueOnce(rateLimited());
+    afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-        const result = await FetchManifestFromGitHub('https://github.com/Acme/App', undefined, {});
+    it('requests the package-scoped tag, not one composed from the folder', async () => {
+        stubTags(PHEEDLOOP_TAGS.data.map((t) => t.name));
+        serveMigrationsOnlyAt(REAL_TAG, 'Events/PheedLoop/migrations');
 
-        expect(result.Success).toBe(false);
-        expect(result.ErrorMessage).toContain("GitHub's API rate limit was reached while fetching mj-app.json from Acme/App");
-        expect(result.ErrorMessage).toContain('2026-10-07 21:34:00 UTC');
-        expect(result.ErrorMessage).toContain('GITHUB_TOKEN');
-    });
+        const result = await DownloadMigrations(
+            'https://github.com/MemberJunction/Integrations', '1.4.6', 'migrations', dir, {},
+            'Events/PheedLoop', 'connector-pheedloop'
+        );
 
-    it('with a token configured, blames the token\'s allowance and never prints the token', async () => {
-        mocks.getRef.mockRejectedValueOnce(rateLimited({ 'x-ratelimit-limit': '5000' }));
-
-        const result = await ValidateGitHubTag('https://github.com/Acme/App', '1.0.0', { Token: 'ghp_supersecret' });
-
-        expect(result.Exists).toBe(false);
-        expect(result.ErrorMessage).toContain("checking that tag 'v1.0.0' exists in Acme/App");
-        expect(result.ErrorMessage).toContain("The configured GitHub token's allowance of 5,000 requests per hour is used up");
-        expect(result.ErrorMessage).not.toContain('ghp_supersecret');
-        expect(result.ErrorMessage).not.toContain('GITHUB_TOKEN');
-    });
-
-    it('a secondary (burst) limit says how long to wait', async () => {
-        mocks.listReleases.mockRejectedValueOnce(Object.assign(new Error('You have exceeded a secondary rate limit.'), {
-            status: 403, response: { headers: { 'retry-after': '60', 'x-ratelimit-remaining': '41' } },
-        }));
-
-        const error = await ListGitHubReleases('https://github.com/Acme/App', {}).catch((e: unknown) => e) as GitHubAccessError;
-
-        expect(error.IsRateLimit).toBe(true);
-        expect(error.message).toContain("GitHub's secondary rate limit (too many requests in a short time) was reached while listing releases");
-        expect(error.message).toContain('Retry in 60 seconds');
-    });
-
-    it('a 429 is a rate limit even without headers', async () => {
-        mocks.listTags.mockRejectedValueOnce(Object.assign(new Error('Too Many Requests'), { status: 429 }));
-
-        const error = await ListGitHubTags('https://github.com/Acme/App', {}).catch((e: unknown) => e) as GitHubAccessError;
-
-        expect(error.IsRateLimit).toBe(true);
-        expect(error.message).toContain("GitHub's API rate limit was reached while listing tags");
-    });
-
-    it('a 403 that is NOT a rate limit stays an access error, not a misleading limit message', async () => {
-        mocks.listTags.mockRejectedValueOnce(Object.assign(new Error('Resource not accessible by personal access token'), {
-            status: 403, response: { headers: { 'x-ratelimit-remaining': '4321' } },
-        }));
-
-        const error = await ListGitHubTags('https://github.com/Acme/App', { Token: 'ghp_x' }).catch((e: unknown) => e) as GitHubAccessError;
-
-        expect(error).toBeInstanceOf(GitHubAccessError);
-        expect(error.IsRateLimit).toBe(false);
-        expect(error.message).toContain('GitHub API returned 403 (rate limit or access denied) while listing tags');
-    });
-});
-
-describe('ValidateGitHubTag — answered by a tag list fetched moments earlier', () => {
-    it('makes no request when the freshly fetched list names the tag', async () => {
-        stubTags(['v1.0.7', 'v1.0.6']);
-        await ListGitHubTags('https://github.com/Acme/App', {});
-
-        const result = await ValidateGitHubTag('https://github.com/Acme/App', '1.0.7', {});
-
-        expect(result).toEqual({ Exists: true });
-        expect(mocks.getRef).not.toHaveBeenCalled();
-    });
-
-    it('still asks GitHub when the list does not name the tag — it may have been pushed since', async () => {
-        stubTags(['v1.0.6']);
-        await ListGitHubTags('https://github.com/Acme/App', {});
-        mocks.getRef.mockResolvedValueOnce({ data: {} });
-
-        const result = await ValidateGitHubTag('https://github.com/Acme/App', '1.0.7', {});
-
-        expect(result.Exists).toBe(true);
-        expect(mocks.getRef).toHaveBeenCalledWith({ owner: 'Acme', repo: 'App', ref: 'tags/v1.0.7' });
-    });
-
-    it('never answers from a list fetched with a different token', async () => {
-        stubTags(['v1.0.7']);
-        await ListGitHubTags('https://github.com/Acme/Private', { Token: 'privileged' });
-        mocks.getRef.mockRejectedValueOnce({ status: 404 });
-
-        const result = await ValidateGitHubTag('https://github.com/Acme/Private', '1.0.7', {});
-
-        expect(result.Exists).toBe(false);
-        expect(mocks.getRef).toHaveBeenCalledTimes(1);
-    });
-
-    it('matches the scoped tag of a multi-app repository', async () => {
-        stubTags(['CRM-HubSpot@1.2.0', 'CRM-Salesforce@1.2.0']);
-        await ListGitHubTags('https://github.com/MemberJunction/Integrations/CRM/HubSpot', {});
-
-        const result = await ValidateGitHubTag('https://github.com/MemberJunction/Integrations/CRM/HubSpot', '1.2.0', {});
-
-        expect(result.Exists).toBe(true);
-        expect(mocks.getRef).not.toHaveBeenCalled();
-    });
-});
-
-describe('ListGitHubTagNames', () => {
-    it('returns every tag name unfiltered, from the same single fetch ListGitHubTags uses', async () => {
-        stubTags(['v1.0.0', 'v1.2.3+build.7', 'nightly', 'CRM-HubSpot@1.0.0']);
-
-        const names = await ListGitHubTagNames('https://github.com/Acme/App', {});
-        const tags = await ListGitHubTags('https://github.com/Acme/App', {});
-
-        expect(names).toEqual(['v1.0.0', 'v1.2.3+build.7', 'nightly', 'CRM-HubSpot@1.0.0']);
-        expect(tags).toEqual(['v1.0.0']);
+        expect(result.Success).toBe(true);
+        expect(result.Files).toEqual(['V1__seed.sql']);
+        // The EXACT ref, not merely "it succeeded": the original bug composed a ref that was
+        // well-formed and absent, so only the literal string distinguishes fixed from broken.
+        expect(requestedRefs()).toEqual([REAL_TAG, REAL_TAG]);
+        expect(requestedRefs().every((r) => r === REAL_TAG)).toBe(true);
+        // One tag listing, genuinely issued — a warm memo would make this 0 and the pin vacuous.
         expect(mocks.listTags).toHaveBeenCalledTimes(1);
     });
 
-    it('surfaces a rate limit as GitHubAccessError rather than an empty list', async () => {
-        mocks.listTags.mockRejectedValueOnce(Object.assign(new Error('rate limited'), { status: 429 }));
+    it('is the regression: the folder form ALONE resolves nothing', async () => {
+        stubTags(PHEEDLOOP_TAGS.data.map((t) => t.name));
+        serveMigrationsOnlyAt(REAL_TAG, 'Events/PheedLoop/migrations');
 
-        await expect(ListGitHubTagNames('https://github.com/Acme/App', {})).rejects.toBeInstanceOf(GitHubAccessError);
+        // No app name — exactly how all three orchestrator call sites used to call it.
+        const result = await DownloadMigrations(
+            'https://github.com/MemberJunction/Integrations', '1.4.6', 'migrations', dir, {},
+            'Events/PheedLoop'
+        );
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toMatch(/Failed to download migrations/);
+        expect(requestedRefs()).toEqual(['Events-PheedLoop@1.4.6']);
+        expect(result.Files).toBeUndefined();
     });
 
-    it('returns [] for any other failure, as ListGitHubTags does', async () => {
-        mocks.listTags.mockRejectedValueOnce({ status: 404 });
+    it('leaves a single-app repo on its repo-wide v-tag', async () => {
+        stubTags(['v2.0.0']);
+        serveMigrationsOnlyAt('v2.0.0', 'migrations');
 
-        expect(await ListGitHubTagNames('https://github.com/Acme/Gone', {})).toEqual([]);
+        const result = await DownloadMigrations('https://github.com/Acme/App', '2.0.0', 'migrations', dir, {});
+
+        expect(result.Success).toBe(true);
+        expect(requestedRefs()).toEqual(['v2.0.0', 'v2.0.0']);
+        // No candidates to resolve against, so no tag listing is issued at all.
+        expect(mocks.listTags).not.toHaveBeenCalled();
+    });
+
+    it('still falls back to the composed folder ref when the repo really tags that way', async () => {
+        stubTags(['Events-PheedLoop@1.4.6']);
+        serveMigrationsOnlyAt('Events-PheedLoop@1.4.6', 'Events/PheedLoop/migrations');
+
+        const result = await DownloadMigrations(
+            'https://github.com/MemberJunction/Integrations', '1.4.6', 'migrations', dir, {},
+            'Events/PheedLoop', 'connector-pheedloop'
+        );
+
+        expect(result.Success).toBe(true);
+        expect(requestedRefs()).toEqual(['Events-PheedLoop@1.4.6', 'Events-PheedLoop@1.4.6']);
+    });
+
+    it('reads no tag at all when no version is requested (HEAD install is untouched)', async () => {
+        serveMigrationsOnlyAt('HEAD', 'Events/PheedLoop/migrations');
+
+        const result = await DownloadMigrations(
+            'https://github.com/MemberJunction/Integrations', undefined, 'migrations', dir, {},
+            'Events/PheedLoop', 'connector-pheedloop'
+        );
+
+        expect(result.Success).toBe(true);
+        expect(requestedRefs()).toEqual(['HEAD', 'HEAD']);
+        expect(mocks.listTags).not.toHaveBeenCalled();
+    });
+});
+
+// ── #4520: the unreadable-repo message names the token in use and every token kind's remedy ──────
+describe('UnreadableRepoMessage names the credential that was used (#4520)', () => {
+    async function unreadableMessage(options: GitHubClientOptions, url = 'https://github.com/Acme/Private'): Promise<string> {
+        mocks.getRef.mockRejectedValueOnce({ status: 404 });
+        stubRepoUnreadable();
+        const result = await ValidateGitHubTag(url, '1.0.0', options);
+        return result.ErrorMessage ?? '';
+    }
+
+    it('names openApps.github.token, and that it outranks GITHUB_TOKEN, for a config token', async () => {
+        const message = await unreadableMessage({ Token: 'ghp_stale', TokenSource: 'Config' });
+        expect(message).toContain('openApps.github.token in mj.config.cjs');
+        expect(message).toContain('take precedence over GITHUB_TOKEN');
+    });
+
+    it('names the GITHUB_TOKEN environment variable for an environment token', async () => {
+        const message = await unreadableMessage({ Token: 'ghp_env', TokenSource: 'Environment' });
+        expect(message).toContain('the GITHUB_TOKEN environment variable');
+        expect(message).not.toContain('take precedence');
+    });
+
+    it('names the matching openApps.github.tokens entry when the per-repo map supplied the token', async () => {
+        const message = await unreadableMessage({
+            Token: 'ghp_default', TokenSource: 'Environment',
+            TokenMap: { 'https://github.com/Acme/Private': 'ghp_mapped' },
+        });
+        expect(message).toContain('openApps.github.tokens entry for https://github.com/Acme/Private');
+        expect(message).not.toContain('GITHUB_TOKEN environment variable');
+    });
+
+    it('falls back to "the supplied token" when the caller did not say where the token came from', async () => {
+        const message = await unreadableMessage({ Token: 'ghp_x' });
+        expect(message).toContain('the supplied token');
+    });
+
+    it('covers classic, fine-grained and SSO-enforced tokens, not only the classic repo scope', async () => {
+        const message = await unreadableMessage({ Token: 'ghp_x', TokenSource: 'Environment' });
+        expect(message).toContain("'repo' scope");
+        expect(message).toContain('fine-grained token lists Acme/Private under repository access with Contents: Read');
+        expect(message).toContain('SAML SSO');
+    });
+});
+
+// ── #4520: DownloadMigrations against a manifest repository the credential cannot read ──────────
+describe('DownloadMigrations on a 404 (#4520)', () => {
+    let dir: string;
+
+    beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), 'mj-dlmig404-'));
+    });
+
+    afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+    it('reports the unreadable repository instead of a bare "Not Found"', async () => {
+        mocks.getContent.mockRejectedValueOnce(Object.assign(new Error('Not Found'), { status: 404 }));
+        stubRepoUnreadable();
+
+        const result = await DownloadMigrations('https://github.com/Acme/Private', undefined, 'migrations', dir, {});
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain('Cannot read Acme/Private');
+        expect(result.ErrorMessage).toContain('no GitHub credential was supplied');
+    });
+
+    it('keeps the download failure, with the path and ref, when the repository is readable', async () => {
+        mocks.getContent.mockRejectedValueOnce(Object.assign(new Error('Not Found'), { status: 404 }));
+        stubRepoReadable();
+
+        const result = await DownloadMigrations('https://github.com/Acme/App', undefined, 'migrations', dir, {});
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toMatch(/^Failed to download migrations: Not Found \(migrations in Acme\/App at ref/);
+    });
+
+    it('does not probe visibility for a non-404 failure', async () => {
+        mocks.getContent.mockRejectedValueOnce(Object.assign(new Error('server error'), { status: 500 }));
+
+        const result = await DownloadMigrations('https://github.com/Acme/App', undefined, 'migrations', dir, {});
+
+        expect(result.ErrorMessage).toBe('Failed to download migrations: server error');
+        expect(mocks.get).not.toHaveBeenCalled();
     });
 });

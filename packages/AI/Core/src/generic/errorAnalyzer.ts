@@ -1,5 +1,15 @@
 import { AIErrorInfo, AIErrorType, ErrorSeverity } from './errorTypes.js';
+import { IsAbortError, REQUEST_CANCELLED_CODE } from './cancellation.js';
 import { ContainsInOrderOnOneLine, FirstBraceSpanOnOneLine } from './linearTextScan.js';
+
+interface ProviderError {
+    code?: string | number;
+    errorCode?: string | number;
+    error?: { code?: string | number };
+    response?: { data?: { error?: { code?: string | number } } };
+    message?: string;
+    errorMessage?: string;
+}
 
 /**
  * Utility class for analyzing errors from various AI providers and mapping them to standardized error information.
@@ -126,12 +136,52 @@ export class ErrorAnalyzer {
      */
     private static extractHttpStatusCode(error: any): number | undefined {
         // Common patterns across different provider SDKs
-        return error?.status || 
-               error?.statusCode || 
-               error?.response?.status || 
-               error?.response?.statusCode ||
-               error?.code ||
-               undefined;
+        const candidates = [error?.status, error?.statusCode, error?.response?.status, error?.response?.statusCode, error?.code];
+        // `code` is also where Node puts a system error code ('ECONNRESET') and a DOMException its
+        // legacy number (20 for an abort), so only a number in the HTTP range counts as a status.
+        return candidates.find((c): c is number => typeof c === 'number' && c >= 100 && c <= 599);
+    }
+
+    /**
+     * Error codes Node and its built-in fetch (undici) put on a failure to reach the server or to
+     * read its response. They describe the connection, never the request, so another attempt or
+     * another vendor can succeed.
+     */
+    private static readonly TRANSPORT_ERROR_CODES: ReadonlySet<string> = new Set([
+        'ECONNREFUSED', 'ECONNRESET', 'ECONNABORTED', 'EPIPE', 'ETIMEDOUT',
+        'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'ENETDOWN', 'EHOSTUNREACH', 'EHOSTDOWN',
+        'UND_ERR_SOCKET', 'UND_ERR_CLOSED', 'UND_ERR_CONNECT_TIMEOUT',
+        'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+    ]);
+
+    /** How far down an error's `cause` chain to look; SDKs wrap at most two or three levels deep. */
+    private static readonly MAX_CAUSE_DEPTH = 5;
+
+    /**
+     * Whether the error is a connection failure that its message does not name. Node's fetch
+     * reports one as `TypeError: fetch failed` (or `terminated` when the socket closes mid-response)
+     * and keeps the real reason — `ECONNRESET`, `ENOTFOUND` — on `cause`. SDKs built on fetch,
+     * such as `@google/genai`, rethrow that error unchanged, so the message alone reads as unknown.
+     *
+     * A plain `AbortError` is deliberately not a transport failure: it is also what a caller's
+     * cancellation looks like, and a cancellation must not fail over.
+     */
+    private static isTransportFailure(error: Error | null | undefined): boolean {
+        return this.causeChain(error).some((link) =>
+            (typeof link.code === 'string' && this.TRANSPORT_ERROR_CODES.has(link.code)) ||
+            (link.name === 'TypeError' && (link.message === 'fetch failed' || link.message === 'terminated'))
+        );
+    }
+
+    /** The error followed by each `cause` beneath it, stopping at a non-error, a cycle or the depth limit. */
+    private static causeChain(error: Error | null | undefined): Array<Error & { code?: string | number }> {
+        const chain: Array<Error & { code?: string | number }> = [];
+        let current: Error['cause'] = error;
+        while (current instanceof Error && chain.length < this.MAX_CAUSE_DEPTH && !chain.includes(current)) {
+            chain.push(current);
+            current = current.cause;
+        }
+        return chain;
     }
     
     /**
@@ -145,6 +195,12 @@ export class ErrorAnalyzer {
      * @returns {AIErrorType} The categorized error type
      */
     private static determineErrorType(error: any, statusCode?: number): AIErrorType {
+        // An aborted request is a cancellation, whatever its message says. A timeout abort is named
+        // TimeoutError, not AbortError, and is classified as a network error below.
+        if (IsAbortError(error) || error?.code === REQUEST_CANCELLED_CODE) {
+            return 'Cancelled';
+        }
+
         // IMPORTANT: Check error message patterns FIRST before status codes
         // This allows us to correctly classify vendor-specific errors that may use
         // non-standard status codes (e.g., xAI using 403 for billing/quota issues)
@@ -214,7 +270,8 @@ export class ErrorAnalyzer {
             errorString.includes('timeout') ||
             errorString.includes('econnrefused') ||
             errorString.includes('dns') ||
-            errorString.includes('connection reset')) {
+            errorString.includes('connection reset') ||
+            this.isTransportFailure(error)) {
             return 'NetworkError';
         }
 
@@ -324,6 +381,9 @@ export class ErrorAnalyzer {
             case 'ContextLengthExceeded':
                 return 'Fatal';
 
+            case 'Cancelled':             // The caller's decision - retrying would defeat it
+                return 'Fatal';
+
             default:
                 return 'Transient';
         }
@@ -358,6 +418,7 @@ export class ErrorAnalyzer {
             // Clear client-side structural/configuration errors - DO NOT failover (won't help)
             case 'InvalidRequest':         // Malformed JSON/syntax won't work anywhere
             case 'NoCredentials':          // No credentials configured for ANY provider - failover won't help
+            case 'Cancelled':              // The caller cancelled - another provider must not be tried
                 return false;
 
             // Unknown errors - DEFAULT to allowing failover (permissive approach)
@@ -403,24 +464,20 @@ export class ErrorAnalyzer {
         return undefined;
     }
     
-    /**
-     * Extracts the provider-specific error code from the error object.
-     * Different providers store error codes in different locations.
-     * 
-     * @private
-     * @static
-     * @param {any} error - The error object to extract provider code from
-     * @returns {string | undefined} The provider error code if found, undefined otherwise
-     */
-    private static extractProviderErrorCode(error: any): string | undefined {
-        // Try to extract from various common locations
-        const code = error?.code || 
-               error?.errorCode || 
-               error?.error?.code ||
-               error?.response?.data?.error?.code ||
-               undefined;
-               
-        if (code) {
+    /** Some SDKs use a numeric HTTP status where others supply a named code. */
+    private static normalizeProviderCode(code?: string | number): string | undefined {
+        if (typeof code === 'string' && code.length > 0) {
+            return code;
+        }
+        return typeof code === 'number' && Number.isFinite(code) ? String(code) : undefined;
+    }
+
+    private static extractProviderErrorCode(error: ProviderError | null | undefined): string | undefined {
+        const code = this.normalizeProviderCode(error?.code)
+            ?? this.normalizeProviderCode(error?.errorCode)
+            ?? this.normalizeProviderCode(error?.error?.code)
+            ?? this.normalizeProviderCode(error?.response?.data?.error?.code);
+        if (code !== undefined) {
             return code;
         }
         
@@ -432,8 +489,8 @@ export class ErrorAnalyzer {
                 // on provider-controlled text (CodeQL js/polynomial-redos).
                 const jsonSpan = FirstBraceSpanOnOneLine(errorMessage);
                 if (jsonSpan) {
-                    const parsed = JSON.parse(jsonSpan);
-                    return parsed?.error?.code || parsed?.code || undefined;
+                    const parsed: ProviderError | null = JSON.parse(jsonSpan);
+                    return this.normalizeProviderCode(parsed?.error?.code) ?? this.normalizeProviderCode(parsed?.code);
                 }
             } catch (parseError) {
                 // If JSON parsing fails, continue with undefined

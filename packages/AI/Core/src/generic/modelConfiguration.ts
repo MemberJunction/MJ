@@ -25,8 +25,10 @@
  * **Lockstep contract**: these interfaces mirror
  * `metadata/entities/JSONType-interfaces/IAIConfiguration.ts`, which is pushed into
  * `EntityField.JSONTypeDefinition` and drives the CodeGen-generated `ModelConfigurationObject` /
- * `PromptConfigurationObject` accessors on the five entities. Keep the two in step when adding a section
- * or property — the same pact `IAgentSettings` follows with `@memberjunction/ai-core-plus`.
+ * `PromptConfigurationObject` / `ConfigurationObject` accessors on the six entities. Keep the two in
+ * step when adding a section or property — the same pact `IAgentSettings` follows with
+ * `@memberjunction/ai-core-plus`. The JSONType source carries its own copy of the track types this
+ * file imports from `realtimeTracks.ts`. `modelConfiguration.test.ts` fails when the two differ.
  *
  * **Boundary rule** (also documented on the metadata interface): anything the engine filters,
  * sorts, or joins on stays a COLUMN (`PowerRank`, `IsActive`, `Priority`, `Status` — SQL cannot
@@ -35,10 +37,10 @@
  * a real column when it needs a foreign key or becomes a first-class platform concept.
  */
 
-import { IsPlainObject } from '@memberjunction/global';
+import { IsPlainObject, SafeDeepMerge } from '@memberjunction/global';
 
-import { JSONObject, JSONValue } from './baseRealtime';
 import type { RealtimeTrackDescriptor } from './realtimeTracks';
+import type { EmbeddingInputType } from './embed.types';
 
 /**
  * MJ-normalized turn-detection mode vocabulary — provider-neutral by design so a shared model
@@ -64,12 +66,32 @@ export type RealtimeTurnDetectionMode = 'default' | 'serverVad' | 'semanticVad' 
 export interface RealtimeTurnDetectionSettings {
     /** The normalized mode; absent = `'default'`. */
     Mode?: RealtimeTurnDetectionMode;
-    /** Semantic-VAD aggressiveness (OpenAI `eagerness`); ignored by profiles without a mapping. */
+    /**
+     * The cross-driver patient (`low`) / normal (`auto`) / eager (`high`) turn-taking dial; ignored by drivers without a
+     * mapping. OpenAI and Eleven Realtime: semantic-VAD `eagerness`, applied only with `Mode: 'semanticVad'`. xAI: an
+     * end-of-turn silence ladder (off when any layer sets `SilenceDurationMs`). Gemini: end-of-speech sensitivity.
+     * ElevenLabs Agents: turn eagerness.
+     */
     Eagerness?: 'low' | 'auto' | 'high';
-    /** Server-VAD activation threshold (0–1); ignored by profiles without a mapping. */
+    /**
+     * Server-VAD activation threshold (0–1); ignored by profiles without a mapping. A profile whose provider has
+     * coarser controls maps it as an approximate value: Gemini Live has two start-of-speech buckets, so below 0.5 is START_SENSITIVITY_HIGH
+     * and 0.5 or more is START_SENSITIVITY_LOW.
+     */
     Threshold?: number;
     /** Server-VAD trailing-silence duration in ms; ignored by profiles without a mapping. */
     SilenceDurationMs?: number;
+    /**
+     * Proactive re-engagement: once the assistant has finished speaking, how long (ms) the user may
+     * stay silent before the provider takes a turn on its own (a check-in such as "are you still
+     * there?"). The timer re-arms after every response. Server-VAD only; profiles without a mapping
+     * ignore it. Absent = never re-engage.
+     *
+     * On OpenAI-protocol endpoints this is `turn_detection.idle_timeout_ms` (OpenAI GA, xAI Grok
+     * Voice); a request carrying it with no `Mode` asks for server VAD, since that is the only mode
+     * the timer runs in.
+     */
+    IdleTimeoutMs?: number;
 
     /**
      * What a turn's input is allowed to include. Distinct from DETECTION (when a turn ends):
@@ -99,6 +121,12 @@ export type RealtimeTurnCoverage = 'audioActivityOnly' | 'audioActivityAndAllVid
 export type RealtimeReasoningPlane = 'local' | 'remote';
 
 /**
+ * A reasoning effort in MJ's neutral vocabulary. Each provider profile maps the values its model
+ * accepts (Gemini: `low` / `medium` / `high` on Extended Thinking) and warns on the rest.
+ */
+export type RealtimeReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+
+/**
  * Configuration for remote reasoning delegation.
  */
 export interface RealtimeRemoteReasoning {
@@ -107,7 +135,7 @@ export interface RealtimeRemoteReasoning {
     /** 'gpt-5.6-terra' | 'anthropic/claude-sonnet-4-6' | 'MJ Realtime Co-Agent'. */
     Ref?: string;
     /** Reasoning effort level for supported models. */
-    Effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+    Effort?: RealtimeReasoningEffort;
     /** Maximum output tokens for the remote reasoning pass. */
     MaxOutputTokens?: number;
 }
@@ -122,6 +150,14 @@ export interface RealtimeReasoningSettings {
     Remote?: RealtimeRemoteReasoning;
 
     /**
+     * How hard the model itself reasons (Gemini `thinkingConfig.thinkingLevel`), as the catalog
+     * seeds it for Gemini 3.8 Live Extended Thinking. A profile that cannot honour the value logs a
+     * warning and uses its own default; the Gemini driver reads `Remote.Effort` first when both are
+     * set.
+     */
+    Level?: RealtimeReasoningEffort;
+
+    /**
      * Ask the model to emit human-readable summaries of its own reasoning as it works
      * (Gemini `thinkingConfig.includeThoughts`).
      *
@@ -130,6 +166,75 @@ export interface RealtimeReasoningSettings {
      * off; a profile with no mapping ignores it.
      */
     IncludeThoughtSummaries?: boolean;
+}
+
+/**
+ * One price for a quantity a realtime session produces, in one currency. It applies only when all
+ * three fields are set; a partial price, or a unit or currency the reader does not handle, counts
+ * as no price.
+ *
+ * Mirrors the JSONType source member for member, including the `| null`s, so a CodeGen-generated
+ * copy assigns into this type.
+ */
+export interface RealtimeUnitPrice {
+    /** The amount charged per {@link RealtimeUnitPrice.Unit}. Never negative. */
+    Price?: number | null;
+    /**
+     * The billing unit, named as in `MJ: AI Model Price Unit Types`. `'Per Minute'`: one minute.
+     * `'Per 1M Tokens'`: one million tokens.
+     */
+    Unit?: 'Per Minute' | 'Per 1M Tokens' | null;
+    /** ISO 4217 currency code, uppercase (e.g. `USD`), as on `MJ: AI Model Costs`. */
+    Currency?: string | null;
+}
+
+/**
+ * Prices for realtime usage that the model's cost rows (`MJ: AI Model Costs`) do not price on
+ * their own: avatar video, and audio tokens, which providers bill at a different rate from the
+ * text tokens a cost row prices. The cost rows stay the authority for every other token price. A
+ * price belongs to the host that charges it, so set this on the model-vendor row: a price on the
+ * model or the model type would reach every vendor that serves the model.
+ */
+export interface RealtimePricingSettings {
+    /**
+     * The price of avatar video output, charged on top of the session's token cost. `'Per Minute'`
+     * prices the seconds of avatar video the model generates; `'Per 1M Tokens'` prices the output
+     * tokens the provider counts as video. Set the price and its unit together: the cascade merges
+     * per key, so a layer that sets only one of them keeps the other from the layer below.
+     *
+     * Gemini 3.8 Live on Vertex AI is seeded at Google's $1.00 per 1M avatar video output tokens.
+     * Google bills avatar video only while the avatar speaks, so a token price follows the bill; a
+     * per-minute price would also count the idle avatar between answers.
+     */
+    AvatarVideoOutput?: RealtimeUnitPrice | null;
+    /**
+     * The price of audio input tokens, charged on a line of its own instead of at the cost row's
+     * input rate. Realtime providers bill audio tokens at a different rate from text tokens (GPT
+     * Realtime: several times the text rate), and a cost row holds one input rate. `'Per 1M Tokens'`
+     * only; any other unit is not applied. Cached audio input tokens are priced at the cost row's cache-read rate, not here. Without this
+     * price, audio input tokens are priced at the cost row's input rate and the run's default cost
+     * line is marked as blended.
+     */
+    AudioInput?: RealtimeUnitPrice | null;
+    /**
+     * The price of audio output tokens, charged on a line of its own instead of at the cost row's
+     * output rate. `'Per 1M Tokens'` only; any other unit is not applied. Without this price, audio
+     * output tokens are priced at the cost row's output rate and the run's default cost line is
+     * marked as blended.
+     */
+    AudioOutput?: RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: RealtimeUnitPrice | null;
 }
 
 /** The `Realtime` section — knobs the realtime drivers consume. */
@@ -184,6 +289,50 @@ export interface RealtimeConfigurationSettings {
      * work at the wrong moment; those models report `'interactionStatus'` instead.
      */
     IdleSignal?: RealtimeIdleSignal;
+
+    /**
+     * Prices for output the token cost rows do not cover, such as avatar video. Set it on the
+     * model-vendor row.
+     */
+    Pricing?: RealtimePricingSettings | null;
+
+    /**
+     * Maximum duration in seconds of a single underlying provider transport connection
+     * (WebSocket or WebRTC call) before the provider closes or resets the socket
+     * (for example, 600s on Gemini Live WebSockets, 3600s on OpenAI Realtime, 7200s on xAI).
+     *
+     * Set on `MJ: AI Models.ModelConfiguration` and overridable on
+     * `MJ: AI Model Vendors.ModelConfiguration`. When elapsed (minus `ReconnectBufferSeconds`),
+     * the realtime framework triggers a proactive in-place reconnect on `BaseRealtimeModel` /
+     * `BaseRealtimeClient`.
+     */
+    ConnectionMaxSeconds?: number | null;
+
+    /**
+     * Maximum duration in seconds of a single provider credential or session ceiling
+     * when it differs from `ConnectionMaxSeconds` (for example, 1800s ephemeral token ceiling
+     * on Gemini Developer API vs. 600s per WebSocket connection, or 3600s client_secret TTL on xAI
+     * vs. 7200s WebSocket session ceiling). Overridable at the `MJ: AI Model Vendors` level.
+     */
+    SessionMaxSeconds?: number | null;
+
+    /**
+     * Buffer in seconds before `ConnectionMaxSeconds` expiry at which the framework initiates
+     * a proactive reconnect. Defaults to 10 seconds when omitted.
+     */
+    ReconnectBufferSeconds?: number | null;
+
+    /**
+     * Whether the provider's native session resumption handle/ID reliably restores prior
+     * conversation turns on this endpoint.
+     *
+     * - `true`: pass the native resumption handle/ID and do NOT re-inject conversation history
+     *   (e.g., Gemini Enterprise / Vertex AI `v1`, xAI `resumption.enabled` + `conversation_id`).
+     * - `false`: feed `RealtimeConversationMemory` history into the reconnected session even if
+     *   the provider emits a resumption handle (e.g., Gemini Developer API `v1alpha` ephemeral tokens).
+     * - `null` / `undefined`: defer to the driver's runtime default.
+     */
+    TrustNativeResumption?: boolean | null;
 }
 
 /**
@@ -292,6 +441,16 @@ export interface LLMConfigurationSettings {
     SupportsForcedToolChoice?: boolean | null;
 
     /**
+     * **Catalog layers only.** Whether this serving path accepts function tools on Chat Completions
+     * only with reasoning turned off (`reasoning_effort: 'none'`); GPT-6 Luna on OpenAI is one. When
+     * `true` and a request declares tools, the prompt runner sets `ChatParams.toolsRequireNoReasoning`
+     * and the OpenAI driver sends `reasoning_effort: 'none'` on the first request, instead of learning
+     * it from the provider's 400. Absent or `false` changes nothing; the driver still recovers from
+     * that 400 for models the catalog does not mark.
+     */
+    ChatCompletionsToolsRequireNoReasoning?: boolean | null;
+
+    /**
      * **Catalog layers only.** Whether this serving path's prompt cache is an exact BYTE-PREFIX match:
      * it reuses a prior request only when that request's entire prompt is a prefix of the new one
      * (OpenAI's automatic cache, xAI). Per-iteration framework state must then be appended, never
@@ -310,6 +469,72 @@ export interface LLMConfigurationSettings {
      * `@memberjunction/ai-agents`.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for `OpenAICompatibleLLM` (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /** Vision knobs. Reserved — no consumers yet. */
@@ -323,12 +548,42 @@ export interface AudioConfigurationSettings {
 }
 
 /**
- * Typed-decision knobs, consumed at call time by the decision runner. They declare what a decision
- * model accepts, so an oversized request can be refused with a clear message before the call,
- * instead of being truncated or rejected by the provider. Each is a limit of the model itself: set
- * it on the catalog layers (`MJ: AI Models`, `MJ: AI Model Vendors`). Absent means no limit is
- * declared. A decision always needs at least two Choice options or Score levels; that minimum
- * belongs to `BaseDecision`, not to this bag.
+ * One Platt calibration for a decision model's answers to one question of one use, fitted on labelled
+ * data (`ApplyPlattCalibration` applies it). A decision model's raw probabilities are not calibrated,
+ * so a consumer that acts on a threshold looks its fit up here, by the use and question it asked and
+ * the exact model that answered. A fit holds only for the model it was fitted on, so an answer from
+ * any other model has no calibration and the consumer treats it as unsure.
+ *
+ * Set it on the `MJ: AI Models` row of the decision model that answered (`Jev`, `LLM Decision`). An
+ * array replaces, never merges, across the catalog layers, so a row that sets `Calibrations` replaces
+ * the list of the layer below it.
+ */
+export interface DecisionCalibrationEntry {
+    /** The decision use the fit is for, such as `conversation-routing` or `agent-discovery`. */
+    Use: string;
+    /** The question key within that use, such as `continues`. For a Choice the fit applies to its confidence. */
+    Question: string;
+    /**
+     * The exact model the driver reported behind the MJ decision model (`DecisionResult.ResolvedModel`):
+     * the vendor's dated model, such as `typesafe/jev-1.13-20260917`, or the chat model for `LLM Decision`.
+     */
+    ResolvedModel: string;
+    /** The slope on logit(p). */
+    A: number;
+    /** The intercept. */
+    B: number;
+    /** What the fit was made on: corpus, date and out-of-fold figures. Documentation only. */
+    FittedOn?: string | null;
+}
+
+/**
+ * Typed-decision settings, read at call time. The limits declare what a decision model accepts: the
+ * decision runner splits a request with more questions than `MaxQuestionsPerCall` into several calls,
+ * and refuses one over the other limits with a clear message before the call, instead of letting the
+ * provider truncate or reject it. Each limit is a property of the model itself: set it on the catalog
+ * layers (`MJ: AI Models`, `MJ: AI Model Vendors`). Absent means no limit is declared. A decision always
+ * needs at least two Choice options or Score levels; that minimum belongs to `BaseDecision`, not to this
+ * bag. `Calibrations` holds the model's fitted calibrations ({@link DecisionCalibrationEntry}).
  */
 export interface DecisionConfigurationSettings {
     /** The most questions one call may carry. */
@@ -339,6 +594,43 @@ export interface DecisionConfigurationSettings {
     MaxScoreLevels?: number | null;
     /** The largest state the model reads, in tokens. */
     MaxStateTokens?: number | null;
+    /**
+     * Platt calibrations of this model's answers, per decision use and question, each tied to the exact
+     * model it was fitted on. Read through `AIEngineBase.GetDecisionCalibration`.
+     */
+    Calibrations?: DecisionCalibrationEntry[] | null;
+}
+
+/**
+ * Privacy posture of the model deployment this configuration describes. Set it on the catalog layers
+ * (`MJ: AI Models`, `MJ: AI Model Vendors`, a vendor's `ModelDefaults`): data retention is a property of
+ * how a model is SERVED, so the vendor row is usually where it is true.
+ */
+export interface PrivacyConfigurationSettings {
+    /**
+     * Whether this model is served under a zero-data-retention agreement: the provider does not store
+     * prompts, audio, images or outputs beyond serving the request. `true` is a positive claim that
+     * somebody verified; absent, `null` and `false` all mean "not declared", never "retained", because
+     * an undeclared model is not known to be bad. It is read by realtime channel exposure policy:
+     * an agent that requires zero data retention for a channel's `'state'` or `'pixels'` exposure has
+     * that exposure lowered on any model that does not declare `true` here.
+     */
+    ZeroDataRetention?: boolean | null;
+}
+
+/**
+ * Embedding knobs, read at call time by the embedding resolvers (`AIEngine.EmbedText`,
+ * `AIEmbeddingRunner`). Set them on the catalog layers (`MJ: AI Models`, `MJ: AI Model Vendors`).
+ * Asymmetric models such as EmbeddingGemma 2 or Gemini Embedding 2 are trained to read a different
+ * instruction prefix on a search query than on a stored document; the resolvers prepend the one that
+ * matches the call's `inputType`, so drivers and callers never hardcode model-specific strings.
+ * Providers with a native input-type parameter (Cohere) leave these unset.
+ */
+export interface EmbeddingConfigurationSettings {
+    /** Prepended to a text embedded as a search query (`inputType: 'query'`), e.g. `'task: search result | query: '`. */
+    QueryPrefix?: string | null;
+    /** Prepended to a text embedded as a stored document (`inputType: 'document'`, the default), e.g. `'title: none | text: '`. */
+    DocumentPrefix?: string | null;
 }
 
 /**
@@ -356,6 +648,10 @@ export interface AIConfigurationSections {
     Audio?: AudioConfigurationSettings | null;
     /** Typed-decision limits. Honored at the catalog layers. */
     Decision?: DecisionConfigurationSettings | null;
+    /** Privacy posture of the model deployment. Honored at the catalog layers. */
+    Privacy?: PrivacyConfigurationSettings | null;
+    /** Embedding query/document prefixes. Honored at the catalog layers. */
+    Embedding?: EmbeddingConfigurationSettings | null;
 }
 
 /**
@@ -435,14 +731,14 @@ function parseConfigurationBag<T>(json: string | null | undefined, caller: strin
 
 /**
  * Resolves the EFFECTIVE model configuration by deep-merging the catalog layers, base first —
- * type default < model < vendor default < model-vendor. Merge semantics are identical to the realtime config
- * cascade (`DeepMergeConfigs` in `@memberjunction/ai-agents` — duplicated here because package
- * layering runs the other way):
+ * type default < model < vendor default < model-vendor, via `SafeDeepMerge` in `@memberjunction/global`
+ * (the same merge the realtime config cascade, `DeepMergeConfigs` in `@memberjunction/ai-agents`, uses):
  *
  * - plain object vs plain object → recursive per-key merge (a vendor row overriding ONE
  *   `Realtime.TurnDetection` knob does not wipe the model's other sections);
  * - anything else (arrays, strings, numbers, booleans, `null`) → the later value REPLACES;
- * - `null`/`undefined` LAYERS are skipped entirely; inputs are never mutated.
+ * - `null`/`undefined` LAYERS are skipped entirely; inputs are never mutated;
+ * - `__proto__`, `constructor` and `prototype` keys are skipped at every depth.
  *
  * @param layers The catalog layers, base first (type, model, vendor).
  * @returns The merged configuration, or `null` when every layer is absent/empty.
@@ -450,36 +746,18 @@ function parseConfigurationBag<T>(json: string | null | undefined, caller: strin
 export function ResolveEffectiveModelConfiguration(
     ...layers: Array<AIModelConfiguration | null | undefined>
 ): AIModelConfiguration | null {
-    const result: JSONObject = {};
-    for (const layer of layers) {
-        if (!IsPlainObject(layer)) {
-            continue;
-        }
-        mergeInto(result, layer as unknown as JSONObject);
-    }
+    const result = SafeDeepMerge(...layers);
     return Object.keys(result).length > 0 ? (result as AIModelConfiguration) : null;
 }
 
-/** Recursive worker for {@link ResolveEffectiveModelConfiguration} — merges `source` into `target`. */
-function mergeInto(target: JSONObject, source: JSONObject): void {
-    for (const key of Object.keys(source)) {
-        const incoming = source[key];
-        if (incoming === undefined) {
-            continue;
-        }
-        const existing = target[key];
-        if (IsPlainObject(existing) && IsPlainObject(incoming)) {
-            mergeInto(existing, incoming);
-        } else if (IsPlainObject(incoming)) {
-            const copy: JSONObject = {};
-            mergeInto(copy, incoming);
-            target[key] = copy;
-        } else if (Array.isArray(incoming)) {
-            target[key] = incoming.slice() as JSONValue[];
-        } else {
-            target[key] = incoming;
-        }
-    }
+/**
+ * Whether an effective model configuration declares the model is served under zero data retention
+ * (`Privacy.ZeroDataRetention === true`). Absent, `null` and `false` all read as "not declared". Read
+ * it through {@link ResolveEffectiveModelConfiguration} (or `AIEngineBase.GetEffectiveModelConfiguration`)
+ * so the most specific layer's answer wins.
+ */
+export function IsZeroDataRetention(config: AIModelConfiguration | null | undefined): boolean {
+    return config?.Privacy?.ZeroDataRetention === true;
 }
 
 /**
@@ -490,6 +768,22 @@ function mergeInto(target: JSONObject, source: JSONObject): void {
  */
 export function IsPrefixPromptCache(config: AIModelConfiguration | null | undefined): boolean {
     return config?.LLM?.PrefixPromptCache === true;
+}
+
+/**
+ * Prepends the model's configured embedding prefix for `inputType` (omitted means `'document'`).
+ * Returns the text unchanged when the effective configuration declares no prefix for that role.
+ * Read the configuration through {@link ResolveEffectiveModelConfiguration} (or
+ * `AIEngineBase.GetEffectiveModelConfiguration`) so the most specific layer's prefix wins.
+ */
+export function ApplyEmbeddingInputPrefix(
+    text: string,
+    inputType: EmbeddingInputType | undefined,
+    config: AIModelConfiguration | null | undefined
+): string {
+    const section = config?.Embedding;
+    const prefix = inputType === 'query' ? section?.QueryPrefix : section?.DocumentPrefix;
+    return prefix ? prefix + text : text;
 }
 
 /**

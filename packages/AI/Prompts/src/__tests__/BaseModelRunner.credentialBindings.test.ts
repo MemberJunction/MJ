@@ -52,6 +52,7 @@ const h = vi.hoisted(() => {
                 : [];
         },
         PromptModels: [],
+        PromptModelsByPromptID: new Map(),
         VendorsByID: new Map(),
     };
 
@@ -77,7 +78,24 @@ vi.mock('@memberjunction/credentials', async (importOriginal) => {
             Instance: {
                 Config: vi.fn().mockResolvedValue(undefined),
                 getCredentialById: (id: string) => ({ ID: id, Name: id, IsActive: true, ExpiresAt: null }),
-                getCredential: vi.fn(async (_name: string, options: { credentialId: string }) => ({ values: { apiKey: `key-of-${options.credentialId}` } })),
+                // The runner asks the engine whether a credential is still usable rather than comparing
+                // ExpiresAt itself; a credential with no ExpiresAt (or one in the future) is usable.
+                GetExpirationStatus: (c: { ExpiresAt: Date | null }) => {
+                    const expired = c.ExpiresAt != null && new Date(c.ExpiresAt).getTime() < Date.now();
+                    return {
+                        status: expired ? 'expired' : 'valid',
+                        expiresAt: c.ExpiresAt ?? null,
+                        msUntilExpiration: null,
+                        daysUntilExpiration: null,
+                        withinGrace: false,
+                        usable: !expired,
+                    };
+                },
+                getCredential: vi.fn(async (_name: string, options: { credentialId: string }) => ({
+                    values: options.credentialId === 'cred-empty'
+                        ? { apiKey: '   ' }
+                        : { apiKey: `key-of-${options.credentialId}` },
+                })),
             },
         },
     };
@@ -103,6 +121,12 @@ class CredentialLookupRunner extends BaseModelRunner {
     public Resolve(modelId: string): Promise<string> {
         return this.ResolveCredentialForExecution('PerplexityDecision', undefined, modelId, VENDOR, new AIPromptParams());
     }
+
+    public ResolveById(modelId: string, credentialId: string): Promise<string> {
+        const params = new AIPromptParams();
+        params.credentialId = credentialId;
+        return this.ResolveCredentialForExecution('GeminiLLM', undefined, modelId, VENDOR, params);
+    }
 }
 
 describe('BaseModelRunner ModelVendor credential bindings', () => {
@@ -122,7 +146,7 @@ describe('BaseModelRunner ModelVendor credential bindings', () => {
         h.state.bound.add(INFERENCE_ROW.ID);
 
         expect(runner.HasCredentials(MODEL)).toBe(true);
-        expect(await runner.Resolve(MODEL)).toBe(JSON.stringify({ apiKey: 'key-of-credential-for-row-inference' }));
+        expect(await runner.Resolve(MODEL)).toBe('key-of-credential-for-row-inference');
     });
 
     it("prefers the Inference Provider row's binding when both rows have one", async () => {
@@ -130,7 +154,7 @@ describe('BaseModelRunner ModelVendor credential bindings', () => {
         h.state.bound.add(DEVELOPER_ROW.ID);
         h.state.bound.add(INFERENCE_ROW.ID);
 
-        expect(await runner.Resolve(MODEL)).toBe(JSON.stringify({ apiKey: 'key-of-credential-for-row-inference' }));
+        expect(await runner.Resolve(MODEL)).toBe('key-of-credential-for-row-inference');
     });
 
     it("still reads a binding on the model's only row for the vendor", async () => {
@@ -138,7 +162,7 @@ describe('BaseModelRunner ModelVendor credential bindings', () => {
         h.state.bound.add(DEVELOPER_ROW.ID);
 
         expect(runner.HasCredentials(MODEL)).toBe(true);
-        expect(await runner.Resolve(MODEL)).toBe(JSON.stringify({ apiKey: 'key-of-credential-for-row-developer' }));
+        expect(await runner.Resolve(MODEL)).toBe('key-of-credential-for-row-developer');
     });
 
     it("ignores a binding on another model's row for the same vendor", async () => {
@@ -155,5 +179,10 @@ describe('BaseModelRunner ModelVendor credential bindings', () => {
 
         expect(runner.HasCredentials(MODEL)).toBe(false);
         expect(await runner.Resolve(MODEL)).toBe('');
+    });
+
+    it('unwraps single-field apiKey credentials on explicit per-request credentialId override and throws on empty values', async () => {
+        expect(await runner.ResolveById(MODEL, 'cred-explicit')).toBe('key-of-cred-explicit');
+        await expect(runner.ResolveById(MODEL, 'cred-empty')).rejects.toThrow('resolved with empty values');
     });
 });

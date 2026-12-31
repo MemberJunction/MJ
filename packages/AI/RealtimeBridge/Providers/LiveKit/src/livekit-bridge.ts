@@ -10,10 +10,11 @@
  * so it builds + unit-tests with NO network and NO real LiveKit SDK (the Zoom `SetSdkFactory`
  * testability pattern).
  *
- * LiveKit capability coverage (per the §4c / §8 seed row): on-demand join, **full** audio/video/screen
- * in+out (LiveKit does the lot), and per-participant diarization (`SpeakerDiarization`) — the SFU
- * delivers tracks per participant, so speaker labels come free. No scheduled/invite/telephony features.
- * Those virtual base methods keep throwing `BridgeCapabilityNotSupportedError`.
+ * LiveKit capability coverage (per the §4c / §8 seed row): on-demand join, audio in+out, camera and
+ * screen in, video out as the agent's live avatar only (no raw video frames, no screen share out), and
+ * per-participant diarization (`SpeakerDiarization`) — the SFU delivers tracks per participant, so speaker
+ * labels come free. No scheduled/invite/telephony features. Those virtual base methods keep throwing
+ * `BridgeCapabilityNotSupportedError`.
  *
  * ## Echo / self-audio
  * A LiveKit SFU **never delivers a participant its own published track back**, so the bot does not hear
@@ -27,14 +28,17 @@
 
 import { RegisterClass } from '@memberjunction/global';
 import { LogError, LogStatus } from '@memberjunction/core';
+import { IsAgentParticipantIdentity, UnnamedVideoSourceLabel } from '@memberjunction/ai';
 import {
     BaseRealtimeBridge,
+    BridgeAvatarFailure,
     BridgeConnectResult,
     BridgeDisconnectReason,
     BridgeMediaFrame,
     BridgeMediaTrackKind,
     BridgeParticipantInfo,
     BridgeParticipantRole,
+    BridgeVideoSourceEnd,
     RealtimeBridgeContext,
     IBridgeMeetingControlsEventSource,
 } from '@memberjunction/ai-bridge-base';
@@ -44,9 +48,20 @@ import {
     LiveKitParticipant,
     LiveKitParticipantRole,
     LiveKitAudioFrame,
+    LiveKitAvatarStatus,
     LiveKitConnectArgs,
+    LiveKitSdkDataMessage,
+    LiveKitVideoFrame,
+    LiveKitVideoSourceEnd,
+    LiveKitVideoSourceKind,
 } from './livekit-sdk';
 import { LiveKitMeetingControlsEventSource } from './livekit-meeting-controls';
+import {
+    IsHandRaisedTopic,
+    LIVEKIT_CANONICAL_ATTRIBUTES,
+    LIVEKIT_CANONICAL_TOPICS,
+    type LiveKitAgentState,
+} from './topic-registry';
 
 /**
  * The `DriverClass` key {@link LiveKitBridge} registers under. A `MJ: AI Bridge Providers` row with
@@ -73,25 +88,54 @@ function mapParticipantRole(role: LiveKitParticipantRole, isLocal: boolean | und
 }
 
 /**
- * The bot-identity convention the LiveKit room coordinator mints (`agent-<agentSessionId>`). A bridge only
- * knows its OWN bot via `IsLocal`; OTHER agents in a multi-agent room are REMOTE participants, so they must
- * be recognized by this identity prefix. Without it every other agent reads as a human — breaking
- * turn-taking's agent-exclusion (an agent treats another agent's speech as being addressed) AND the
+ * Maps a LiveKit participant onto the bridge's {@link BridgeParticipantInfo}. A bridge knows only its OWN bot, through
+ * `IsLocal`; OTHER agents in a multi-agent room are REMOTE participants, recognized by the identity the room coordinator
+ * gives every bot (`IsAgentParticipantIdentity` in `@memberjunction/ai`). Without it every other agent reads as a
+ * human, breaking turn-taking's agent exclusion (an agent treats another agent's speech as being addressed) AND the
  * "are any humans still present?" occupancy check the engine uses to auto-leave an empty room.
  */
-function isAgentParticipantIdentity(identity: string | undefined): boolean {
-    return typeof identity === 'string' && identity.toLowerCase().startsWith('agent-');
-}
-
-/** Maps a LiveKit participant onto the bridge's {@link BridgeParticipantInfo}. */
 function toBridgeParticipant(p: LiveKitParticipant): BridgeParticipantInfo {
     return {
         ExternalId: p.Identity,
         DisplayName: p.DisplayName,
         Role: mapParticipantRole(p.Role, p.IsLocal),
         // The local bot OR any remote agent bot (by identity convention) counts as an agent, not a human.
-        IsAgent: p.IsLocal === true || isAgentParticipantIdentity(p.Identity),
+        IsAgent: p.IsLocal === true || IsAgentParticipantIdentity(p.Identity),
     };
+}
+
+/** The bridge track a participant's video source arrives on: a camera is `video-in`, a shared screen `screen-in`. */
+export function VideoTrackOf(source: LiveKitVideoSourceKind): Extract<BridgeMediaTrackKind, 'video-in' | 'screen-in'> {
+    return source === 'screen' ? 'screen-in' : 'video-in';
+}
+
+/**
+ * The stable key of one participant's video source (`participant:<identity>:camera|screen`): the same while they keep
+ * sharing, so the host can tell sources apart and notice a switch.
+ */
+export function VideoSourceIdOf(participantIdentity: string, source: LiveKitVideoSourceKind): string {
+    return `participant:${participantIdentity}:${source}`;
+}
+
+/**
+ * Whether an outbound `video-out` frame is a piece of an agent's live avatar (fragmented MP4, published by the room
+ * client as a camera track with the voice) rather than a raw video frame.
+ */
+export function IsAvatarMediaFrame(frame: BridgeMediaFrame): boolean {
+    return /^video\/mp4\b/i.test(frame.MimeType?.trim() ?? '');
+}
+
+/** The outbound tracks a frame can arrive on that the room has no publisher for (beyond an avatar on `video-out`). */
+type UnpublishedOutboundTrack = Extract<BridgeMediaTrackKind, 'video-out' | 'screen-out'>;
+
+/**
+ * The name the model is given for a video source: "Ada's camera", "Ada's screen". A source whose person has no display
+ * name gets the name for an unnamed source in `@memberjunction/ai` ("a participant's camera";
+ * {@link UnnamedVideoSourceLabel}), the one the bridge engine gives a source its driver didn't name.
+ */
+export function VideoSourceLabelOf(displayName: string | undefined, source: LiveKitVideoSourceKind): string {
+    const name = displayName?.trim();
+    return name ? `${name}'s ${source}` : UnnamedVideoSourceLabel(source);
 }
 
 /**
@@ -118,8 +162,17 @@ export class LiveKitBridge extends BaseRealtimeBridge {
     /** The roster-change handler registered via {@link OnParticipantChange}. */
     private participantHandler?: (participants: BridgeParticipantInfo[]) => void;
 
+    /** The handler registered via {@link OnVideoSourceEnded}. */
+    private videoSourceEndedHandler?: (source: BridgeVideoSourceEnd) => void;
+
+    /** The handler registered via {@link OnAvatarUnavailable}. */
+    private avatarUnavailableHandler?: (reason: BridgeAvatarFailure) => void;
+
     /** The Meeting Controls event source for this session (only when diarization is supported). */
     private meetingControls: LiveKitMeetingControlsEventSource | null = null;
+
+    /** The outbound tracks whose dropped frames this session has already logged (one line per track per session). */
+    private readonly loggedDrops = new Set<UnpublishedOutboundTrack>();
 
     /**
      * The SDK creation seam. Defaults to a factory that throws an explicit "bind the real LiveKit SDK"
@@ -147,6 +200,22 @@ export class LiveKitBridge extends BaseRealtimeBridge {
     // ── Abstract — every bridge MUST implement ───────────────────────────────────────
 
     /**
+     * Awaits until the LiveKit bridge has finished connecting to the room and seeded its initial roster.
+     *
+     * Resolves immediately when already connected and ready; waits asynchronously while {@link Connect} is
+     * in flight; rejects cleanly if `timeoutMs` expires, if `signal` (`AbortSignal`) cancels the wait, or
+     * if the bridge disconnects or fails before becoming ready. Timers and `AbortSignal` listeners are always
+     * cleaned up on settlement.
+     *
+     * @param timeoutMs Optional maximum wait duration in milliseconds.
+     * @param signal Optional {@link AbortSignal} to cancel waiting early.
+     * @returns A promise that resolves once the LiveKit room bridge is ready.
+     */
+    public override WaitForReady(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
+        return super.WaitForReady(timeoutMs, signal);
+    }
+
+    /**
      * Connects to the MJ-native LiveKit room and brings the bot online. Captures the capability context,
      * builds the SDK from the {@link sdkFactory}, wires the inbound per-participant audio path and
      * room-disconnected callback, connects, and (when the provider diarizes) constructs + seeds the
@@ -157,30 +226,59 @@ export class LiveKitBridge extends BaseRealtimeBridge {
      * @returns The bot identity + room (external connection) identifiers, persisted by the engine.
      */
     public async Connect(ctx: RealtimeBridgeContext): Promise<BridgeConnectResult> {
-        this.applyContext(ctx);
-        this.RequireFeature('AudioIn'); // a LiveKit room bridge requires bidirectional audio at minimum
-        this.RequireFeature('AudioOut');
+        const generation = this.beginConnectAttempt();
+        try {
+            this.applyContext(ctx);
+            this.RequireFeature('AudioIn'); // a LiveKit room bridge requires bidirectional audio at minimum
+            this.RequireFeature('AudioOut');
+            this.loggedDrops.clear();
 
-        this.sdk = this.sdkFactory(ctx.Configuration);
-        this.wireInboundAudio(this.sdk);
-        this.sdk.onDisconnected((reason) => this.handleRoomDisconnected(reason));
+            // The provider's directional video flags travel with the session configuration, so the room client reads only
+            // the kinds of video this provider allows in.
+            const sdk = this.sdkFactory({
+                ...ctx.Configuration,
+                VideoIn: this.features.VideoIn === true,
+                ScreenIn: this.features.ScreenIn === true,
+            });
+            this.sdk = sdk;
+            this.wireInboundAudio(sdk);
+            this.wireInboundVideo(sdk);
+            sdk.onAvatarStatus?.((status) => this.handleAvatarStatus(status));
+            sdk.onDisconnected((reason) => this.handleRoomDisconnected(reason));
 
-        // Roster diarization is native to LiveKit (per-participant tracks); only stand up the Meeting
-        // Controls source when the provider advertises it (the engine also gates on this flag).
-        if (this.features.SpeakerDiarization === true) {
-            this.meetingControls = new LiveKitMeetingControlsEventSource(this.sdk);
+            // Roster diarization is native to LiveKit (per-participant tracks); only stand up the Meeting
+            // Controls source when the provider advertises it (the engine also gates on this flag).
+            if (this.features.SpeakerDiarization === true) {
+                this.meetingControls = new LiveKitMeetingControlsEventSource(sdk);
+            }
+            // The driver owns the single SDK subscription set and fans out to BOTH its own roster handler
+            // and the Meeting Controls source (the SDK seam is latest-handler-wins, so there is one owner).
+            this.wireRoster(sdk);
+            this.wireDataChannel(sdk);
+
+            const result = await sdk.connect(this.buildConnectArgs(ctx));
+            if (this.sdk !== sdk || !this.isCurrentConnectAttempt(generation)) {
+                throw new Error('LiveKitBridge connection attempt was superseded by disconnect');
+            }
+            this.botIdentity = result.BotIdentity;
+            await this.SetAgentState('initializing');
+
+            // Seed the initial roster now that the bot has joined.
+            await this.refreshRoster(sdk);
+            if (this.sdk !== sdk || !this.isCurrentConnectAttempt(generation)) {
+                throw new Error('LiveKitBridge connection attempt was superseded by disconnect');
+            }
+            await this.SetAgentState('listening');
+            if (this.sdk !== sdk || !this.completeConnectAttempt(generation)) {
+                throw new Error('LiveKitBridge connection attempt was superseded by disconnect');
+            }
+
+            return { BotParticipantId: result.BotIdentity, ExternalConnectionId: result.RoomName };
+        } catch (err) {
+            const error = err instanceof Error ? err : new Error(String(err));
+            this.endConnectAttempt(error, generation);
+            throw err;
         }
-        // The driver owns the single SDK subscription set and fans out to BOTH its own roster handler
-        // and the Meeting Controls source (the SDK seam is latest-handler-wins, so there is one owner).
-        this.wireRoster(this.sdk);
-
-        const result = await this.sdk.connect(this.buildConnectArgs(ctx));
-        this.botIdentity = result.BotIdentity;
-
-        // Seed the initial roster now that the bot has joined.
-        await this.refreshRoster(this.sdk);
-
-        return { BotParticipantId: result.BotIdentity, ExternalConnectionId: result.RoomName };
     }
 
     /**
@@ -189,12 +287,17 @@ export class LiveKitBridge extends BaseRealtimeBridge {
      * @param _reason Why the disconnect happened (LiveKit teardown is uniform; the bot simply leaves).
      */
     public async Disconnect(_reason: BridgeDisconnectReason): Promise<void> {
+        this.endConnectAttempt(
+            this.IsReady ? 'LiveKitBridge disconnected' : 'LiveKitBridge disconnected before becoming ready',
+        );
         const sdk = this.sdk;
         this.sdk = null;
         this.botIdentity = null;
         this.meetingControls = null;
         this.mediaHandler = undefined;
         this.participantHandler = undefined;
+        this.videoSourceEndedHandler = undefined;
+        this.avatarUnavailableHandler = undefined;
         if (sdk) {
             try {
                 await sdk.disconnect();
@@ -204,19 +307,21 @@ export class LiveKitBridge extends BaseRealtimeBridge {
         }
     }
 
-    /**
-     * Sends an outbound media frame into the room. LiveKit does the FULL media set, so audio, video, and
-     * screen are all published on their respective tracks (gated by the directional capability flags —
-     * the realtime models light audio first, video/screen ride the same path once a model emits them).
-     *
-     * @param track The outbound track the frame targets.
-     * @param frame The media frame to send.
-     */
     /** Flushes the agent's queued outbound voice on barge-in (the user interrupted the agent). */
     public override FlushOutboundMedia(): void {
         this.sdk?.flushOutboundAudio();
     }
 
+    /**
+     * Sends an outbound media frame into the room: the agent's voice on `audio-out`, and on `video-out` the pieces of its
+     * live avatar (fragmented MP4), which the room client decodes and publishes with the voice. The avatar is the bot's
+     * only video: the room has no publisher for a raw video frame or a `screen-out` frame, so each is dropped, with one log
+     * line per track per session when the provider allows that track. Video and screen are gated by the directional
+     * capability flags (`VideoOut`, `ScreenOut`).
+     *
+     * @param track The outbound track the frame targets.
+     * @param frame The media frame to send.
+     */
     public SendMedia(track: BridgeMediaTrackKind, frame: BridgeMediaFrame): void {
         if (!this.sdk) {
             return; // not connected — drop
@@ -230,19 +335,45 @@ export class LiveKitBridge extends BaseRealtimeBridge {
                 this.sdk.publishAudioFrame(bytes);
                 break;
             case 'video-out':
-                if (this.features.VideoOut === true) {
-                    this.sdk.publishVideoFrame(bytes);
-                }
+                this.sendVideoOut(this.sdk, frame, bytes);
                 break;
             case 'screen-out':
                 if (this.features.ScreenOut === true) {
-                    this.sdk.publishScreenFrame(bytes);
+                    this.logDroppedOnce('screen-out', 'a screen-share frame');
                 }
                 break;
             default:
                 // An inbound track was passed to SendMedia — ignore (defensive).
                 break;
         }
+    }
+
+    /**
+     * Publishes a piece of the agent's avatar when the provider allows video out. Any other video frame has no publisher
+     * in the room: it is dropped, and the first one is logged.
+     */
+    private sendVideoOut(sdk: ILiveKitRoomSdk, frame: BridgeMediaFrame, bytes: ArrayBuffer): void {
+        if (this.features.VideoOut !== true) {
+            return;
+        }
+        if (IsAvatarMediaFrame(frame)) {
+            // An agent's live avatar: the room client decodes it and publishes the face and the voice together.
+            sdk.publishAvatarMedia?.({ Bytes: bytes, MimeType: frame.MimeType ?? 'video/mp4' });
+            return;
+        }
+        this.logDroppedOnce('video-out', `a video frame that is not an avatar's MP4 (type ${frame.MimeType?.trim() || 'none'})`);
+    }
+
+    /** Logs a dropped outbound frame once per track per session; later drops on that track are silent. */
+    private logDroppedOnce(track: UnpublishedOutboundTrack, what: string): void {
+        if (this.loggedDrops.has(track)) {
+            return;
+        }
+        this.loggedDrops.add(track);
+        LogStatus(
+            `[LiveKitBridge] Dropped ${what} on ${track}: the room publishes only the agent's avatar. ` +
+                `Later ${track} frames in this session are dropped without a log line.`,
+        );
     }
 
     /**
@@ -253,6 +384,26 @@ export class LiveKitBridge extends BaseRealtimeBridge {
      */
     public OnMedia(handler: (frame: BridgeMediaFrame) => void): void {
         this.mediaHandler = handler;
+    }
+
+    /**
+     * Registers the handler for a camera or screen the room client stopped reading (the person opted out, left, stopped
+     * sharing or turned it off, or the client moved the agent's view to another source), so the engine can tell the model.
+     *
+     * @param handler Invoked with each source that ended.
+     */
+    public override OnVideoSourceEnded(handler: (source: BridgeVideoSourceEnd) => void): void {
+        this.videoSourceEndedHandler = handler;
+    }
+
+    /**
+     * Registers the handler for an avatar the room client took down (its decoders kept failing, or the room refused the
+     * camera track), so the engine can replace the model session with an audio-only one.
+     *
+     * @param handler Invoked with why the avatar can no longer be shown.
+     */
+    public override OnAvatarUnavailable(handler: (reason: BridgeAvatarFailure) => void): void {
+        this.avatarUnavailableHandler = handler;
     }
 
     // ── Capability-gated virtuals LiveKit supports (gated by SupportedFeatures) ───────
@@ -304,14 +455,35 @@ export class LiveKitBridge extends BaseRealtimeBridge {
      *
      * @param text The data/chat message to send.
      */
-    public async SendDataMessage(text: string): Promise<void> {
+    public async SendDataMessage(text: string, topic: string = LIVEKIT_CANONICAL_TOPICS.Chat): Promise<void> {
         if (!this.sdk) {
             return;
         }
         try {
-            await this.sdk.sendDataMessage(text);
+            await this.sdk.sendDataMessage(text, topic);
         } catch (err) {
             LogError(`[LiveKitBridge] sendDataMessage failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
+    /** Publishes a chat turn message onto the canonical `mj.chat` LiveKit data channel. */
+    public override async SendChatMessage(text: string): Promise<boolean> {
+        if (!this.sdk) {
+            return false;
+        }
+        await this.SendDataMessage(text, LIVEKIT_CANONICAL_TOPICS.Chat);
+        return true;
+    }
+
+    /** Updates the bot participant's `lk.agent.state` attribute (`initializing` / `listening` / `thinking` / `speaking` / `idle`). */
+    public override async SetAgentState(state: LiveKitAgentState): Promise<void> {
+        if (!this.sdk?.setAttributes) {
+            return;
+        }
+        try {
+            await this.sdk.setAttributes({ [LIVEKIT_CANONICAL_ATTRIBUTES.AgentState]: state });
+        } catch (err) {
+            LogError(`[LiveKitBridge] setAttributes failed: ${err instanceof Error ? err.message : String(err)}`);
         }
     }
 
@@ -341,6 +513,45 @@ export class LiveKitBridge extends BaseRealtimeBridge {
     }
 
     /**
+     * Wires the SDK's sampled camera and screen frames (only people who let agents see them; the room client decides)
+     * to inbound `video-in` / `screen-in` frames carrying the source's key and name, the image's size, and the key-frame
+     * flag every JPEG gets (it decodes on its own), and its ended sources to {@link OnVideoSourceEnded}'s handler. Each
+     * frame re-checks the provider's directional flag, as {@link SendMedia} does for outbound video. Optional on the SDK
+     * seam: an SDK without inbound video wires nothing.
+     */
+    private wireInboundVideo(sdk: ILiveKitRoomSdk): void {
+        sdk.onVideoTrack?.((frame: LiveKitVideoFrame) => {
+            const track = VideoTrackOf(frame.Source);
+            if (!this.allowsVideoIn(track)) {
+                return;
+            }
+            this.mediaHandler?.({
+                Track: track,
+                Bytes: frame.Bytes,
+                MimeType: frame.MimeType,
+                Width: frame.Width,
+                Height: frame.Height,
+                KeyFrame: true,
+                SourceID: VideoSourceIdOf(frame.ParticipantIdentity, frame.Source),
+                SourceLabel: VideoSourceLabelOf(frame.DisplayName, frame.Source),
+                TimestampMs: frame.TimestampMs,
+            });
+        });
+        sdk.onVideoSourceEnded?.((source: LiveKitVideoSourceEnd) => {
+            this.videoSourceEndedHandler?.({
+                Track: VideoTrackOf(source.Source),
+                SourceID: VideoSourceIdOf(source.ParticipantIdentity, source.Source),
+                SourceLabel: VideoSourceLabelOf(source.DisplayName, source.Source),
+            });
+        });
+    }
+
+    /** Whether the provider lets this kind of video in: cameras need `VideoIn`, shared screens `ScreenIn`. */
+    private allowsVideoIn(track: Extract<BridgeMediaTrackKind, 'video-in' | 'screen-in'>): boolean {
+        return track === 'screen-in' ? this.features.ScreenIn === true : this.features.VideoIn === true;
+    }
+
+    /**
      * Wires the SDK's participant join/leave streams ONCE (the driver is the single owner; the SDK seam
      * is latest-handler-wins). Each roster change fans out to both the driver's own roster-change
      * handler and the Meeting Controls source.
@@ -361,11 +572,43 @@ export class LiveKitBridge extends BaseRealtimeBridge {
         }
     }
 
-    /** Handles the SDK's room-disconnected signal: surface an empty roster so the engine sees everyone gone. */
+    /** Handles a change in what the room client shows of the avatar: a take-down goes to the engine; publishing is logged. */
+    private handleAvatarStatus(status: LiveKitAvatarStatus): void {
+        if (status.State === 'on') {
+            LogStatus("[LiveKitBridge] the agent's avatar is published in the room");
+            return;
+        }
+        LogStatus(`[LiveKitBridge] the agent's avatar was taken down (${status.Reason ?? 'unknown'}); the agent goes on audio only`);
+        if (status.Reason) {
+            this.avatarUnavailableHandler?.(status.Reason);
+        }
+    }
+
+    /** Handles the SDK's room-disconnected signal: update readiness and surface an empty roster so the engine sees everyone gone. */
     private handleRoomDisconnected(reason?: string): void {
+        const suffix = reason ? ` (${reason})` : '';
+        this.endConnectAttempt(
+            this.IsReady
+                ? `LiveKit room disconnected${suffix}`
+                : `LiveKit room disconnected before becoming ready${suffix}`,
+        );
         LogStatus(`[LiveKitBridge] room disconnected${reason ? ` (${reason})` : ''}`);
         this.participantHandler?.([]);
         this.meetingControls?.IngestRoster([]);
+    }
+
+    /** Routes inbound data-channel topics (`mj.handRaised`) to the bridge's meeting-controls surface. */
+    private wireDataChannel(sdk: ILiveKitRoomSdk): void {
+        sdk.onDataReceived?.((msg: LiveKitSdkDataMessage) => {
+            if (!IsHandRaisedTopic(msg.Topic)) {
+                return;
+            }
+            const parsed = parseHandRaisePayload(msg.Text, msg.SenderIdentity);
+            if (!parsed) {
+                return;
+            }
+            this.meetingControls?.IngestHandRaise(parsed.ParticipantId, parsed.Raised);
+        });
     }
 
     /** Builds the SDK connect args from the bridge context (Address is the room URL; token from config). */
@@ -413,4 +656,37 @@ export class LiveKitBridge extends BaseRealtimeBridge {
  */
 export function LoadLiveKitBridge(): void {
     // Intentionally empty — referencing the module is what prevents tree-shaking.
+}
+
+interface HandRaiseJsonPayload {
+    participantId?: string;
+    ParticipantId?: string;
+    identity?: string;
+    raised?: boolean;
+    Raised?: boolean;
+}
+
+function parseHandRaisePayload(
+    rawText: string,
+    senderIdentity?: string,
+): { ParticipantId: string; Raised: boolean } | null {
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+        return senderIdentity ? { ParticipantId: senderIdentity, Raised: true } : null;
+    }
+    try {
+        const parsed = JSON.parse(trimmed) as HandRaiseJsonPayload;
+        const idRaw = parsed.participantId ?? parsed.ParticipantId ?? parsed.identity ?? senderIdentity;
+        if (typeof idRaw !== 'string' || idRaw.trim().length === 0) {
+            return null;
+        }
+        const raisedRaw = parsed.raised ?? parsed.Raised;
+        const raised = typeof raisedRaw === 'boolean' ? raisedRaw : true;
+        return { ParticipantId: idRaw.trim(), Raised: raised };
+    } catch {
+        if (!senderIdentity) {
+            return null;
+        }
+        return { ParticipantId: senderIdentity, Raised: trimmed.toLowerCase() !== 'false' };
+    }
 }

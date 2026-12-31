@@ -16,7 +16,21 @@
 import type { RequestHandler, ErrorRequestHandler, Application } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
 import type { GraphQLSchema } from 'graphql';
-import type { RunViewParams, UserInfo, BaseEntity, RunViewResult } from '@memberjunction/core';
+import type { IMetadataProvider, RunViewParams, UserInfo, BaseEntity, RunViewResult } from '@memberjunction/core';
+
+/**
+ * What the server hands each middleware at startup.
+ */
+export interface ServerMiddlewareContext {
+    /**
+     * Builds the path of a route under MJAPI's base path (`MJAPI_BASE_PATH`).
+     * `subpath` must start with `/`. Use it for every route a middleware registers or compares against.
+     * With `{ absolute: true }` it returns the public URL of the route (`MJAPI_PUBLIC_URL` + subpath).
+     * The options type is written out here, not imported from `apiRoot.ts`: packages that read this
+     * file's types from source must not compile `config.ts`.
+     */
+    ApiRoute: (subpath: string, options?: { absolute?: boolean }) => string;
+}
 
 export abstract class BaseServerMiddleware {
     // --- Identity ---
@@ -37,9 +51,11 @@ export abstract class BaseServerMiddleware {
 
     /**
      * Optional async initialization (read config, warm caches, etc.).
-     * Called by serve() after instantiation, before middleware/hooks are extracted.
+     * Called by serve() after instantiation, before middleware/hooks are extracted,
+     * so a context stored here is available to every other hook.
+     * @param context - The server's route builder. serve() always passes it.
      */
-    async Initialize(): Promise<void> { /* no-op by default */ }
+    async Initialize(context?: ServerMiddlewareContext): Promise<void> { /* no-op by default */ }
 
     // --- Express Middleware ---
     // Each method corresponds to a named slot in the request pipeline.
@@ -73,8 +89,9 @@ export abstract class BaseServerMiddleware {
      * Called once during server setup with the Express app instance.
      * Use for: trust proxy settings, custom CORS, body parser config.
      * Return undefined to skip (default).
+     * @param context - The server's route builder. serve() always passes it.
      */
-    ConfigureExpressApp?(app: Application): void | Promise<void>;
+    ConfigureExpressApp?(app: Application, context?: ServerMiddlewareContext): void | Promise<void>;
 
     // --- Apollo / GraphQL Extensions ---
 
@@ -119,7 +136,7 @@ export abstract class BaseServerMiddleware {
      * Hook that runs before a RunView operation. Can modify the RunViewParams
      * (e.g., injecting tenant filters) before execution.
      */
-    PreRunView(params: RunViewParams, contextUser: UserInfo | undefined): RunViewParams | Promise<RunViewParams> {
+    PreRunView(params: RunViewParams, contextUser: UserInfo | undefined, provider?: IMetadataProvider): RunViewParams | Promise<RunViewParams> {
         return params;
     }
 
@@ -140,7 +157,11 @@ export abstract class BaseServerMiddleware {
      * Hook that runs before a Save operation on a BaseEntity.
      * Return true to allow, false to reject silently, or a string to reject with that error message.
      */
-    PreSave(entity: BaseEntity, contextUser: UserInfo | undefined): boolean | string | Promise<boolean | string> {
+    PreSave(entity: BaseEntity, contextUser: UserInfo | undefined, provider?: IMetadataProvider): boolean | string | Promise<boolean | string> {
+        return true;
+    }
+
+    public async PreDelete(_entity: BaseEntity, _contextUser?: UserInfo, _provider?: IMetadataProvider): Promise<boolean> {
         return true;
     }
 }

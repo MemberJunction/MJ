@@ -1,60 +1,39 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
-import { RegisterClass, SQLExpressionValidator } from "@memberjunction/global";
+import { GetInternalQueryFailureMessage } from "@memberjunction/generic-database-provider";
+import { RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
-import { MJGlobal } from "@memberjunction/global";
-import { BaseEntity, LogError } from "@memberjunction/core";
-import { QueryCompositionEngine, QueryPagingEngine } from "@memberjunction/generic-database-provider";
-import { SQLServerDataProvider } from "@memberjunction/sqlserver-dataprovider";
+import { LogError } from "@memberjunction/core";
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AIPromptParams } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
-
-/** One column of the result set, as reported by the database driver. */
-type QueryColumnInfo = { ColumnName: string; DataType: string; IsNullable: boolean };
-
-/**
- * The output parameters this action declares in `metadata/actions/.run-adhoc-query.json`. A Flow
- * step's ActionOutputMapping copies only declared Output params into the payload, so the rows and
- * counts have to be here, not only in the Message and the returned object (the engine drops the
- * object's extra fields).
- */
-const OUTPUT_PARAM_NAMES = new Set(
-    ['Results', 'Columns', 'RowCount', 'ExecutionTimeMs', 'WasTruncated', 'ValidationWarnings', 'Analysis']
-        .map(name => name.toLowerCase())
-);
-
-/** The values a successful run publishes as output parameters. */
-interface AdhocQueryOutputs {
-    /** Untrimmed rows, or undefined when ReturnType excludes data. */
-    Rows: Record<string, unknown>[] | undefined;
-    Columns: QueryColumnInfo[];
-    RowCount: number;
-    ExecutionTimeMs: number;
-    WasTruncated: boolean;
-    ValidationWarnings: string[];
-    /** Undefined when no analysis was requested, or it could not be produced. */
-    Analysis: string | undefined;
-}
+import { AgentDataPolicyGuard } from '../crud/agent-data-policy-guard';
+import { AdhocQueryFailure, CheckAdhocSQL } from './adhoc-sql-gate';
 
 /**
  * Action that executes read-only SQL SELECT queries for research purposes with
  * security validation.
  *
- * Security Features:
- * - SELECT-only enforcement (rejects INSERT, UPDATE, DELETE, DROP, etc.)
- * - Dangerous operation detection (EXEC, xp_, sp_, dynamic SQL, etc.)
- * - Query timeout protection
- * - Audit logging of all queries
- * - Result size limiting
+ * Security — the same gates as the ExecuteAdhocQuery resolver:
+ * - Scope-limited sessions (magic-link and widget guests, resource-scoped links) are refused: raw SQL
+ *   never applies the row-level filters that confine them.
+ * - The SQL runs only on the host's read-only database login
+ *   (`ActionEngineServer.GetReadOnlyProvider`), never on the read-write pool; with no read-only
+ *   login configured the action refuses.
+ * - The host's ad-hoc SQL checks (`ActionEngineServer.AdhocSQLAuthorizer`) must accept the SQL:
+ *   MJServer registers ExecuteAdhocQuery's own check, so the SQL must be one read statement and every
+ *   table it reads an entity view the caller may read in full. The host also limits the timeout.
+ * - It runs through the provider's ad-hoc read path (`RunQuery` with `SQL`), which accepts one read
+ *   statement only, refuses functions that read outside the query, and enforces the timeout and row
+ *   limit in the database.
+ * - The dangerous-keyword screen (SQLExpressionValidator) runs first.
+ *
+ * These checks live in `CheckAdhocSQL` (adhoc-sql-gate.ts), shared with every action that runs caller SQL.
  *
  * Performance Features:
  * - Configurable row limits to prevent overwhelming results
  * - Execution time tracking
  * - Validation warnings for potentially slow queries
- *
- * Note: SQL syntax validation is handled by SQL Server during execution.
- * This provides more accurate error messages than a JavaScript parser.
  *
  * @example
  * ```typescript
@@ -85,9 +64,6 @@ export class RunAdhocQueryAction extends BaseAction {
 
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         const startTime = Date.now();
-        // Outputs are set only on success. Clearing first means a params array reused from an
-        // earlier run can never hand a failed run's caller that run's rows.
-        this.clearOutputs(params);
 
         try {
             // Extract parameters
@@ -100,64 +76,48 @@ export class RunAdhocQueryAction extends BaseAction {
                 } as ActionResultSimple;
             }
 
-            const maxRows = this.getNumericParam(params, "maxrows", 1000);
-            const timeout = this.getNumericParam(params, "timeout", 30);
-            const dataFormat = this.getStringParam(params, "dataformat") || 'csv';
+            const maxRows = this.positiveOrDefault(this.getNumericParam(params, "maxrows", 1000), 1000);
+            // A rendered copy of the rows is produced only when the caller asked for one. With no format the
+            // rows go out once, in `Results`; a default rendering alongside it put every result set into an
+            // agent's context twice.
+            const dataFormat = this.getStringParam(params, "dataformat") || this.getStringParam(params, "outputformat");
             const analysisRequest = this.getStringParam(params, "analysisrequest");
             const returnType = this.getStringParam(params, "returntype") ||
                 (analysisRequest ? 'data and analysis' : 'data only');
-            const columnMaxLength = this.getNumericParam(params, "columnmaxlength", 50); // Default: 50 chars, 0 = no limit
+            const columnMaxLength = this.getNumericParam(params, "columnmaxlength", 200); // Default: 200 chars, 0 = no limit
 
-            // Normalize literal escape sequences — agent-generated SQL may have
-            // literal \n instead of real newlines from double-escaped JSON
-            const normalizedQuery = this.normalizeSQLWhitespace(query);
-
-            // Validate query security using centralized SQLExpressionValidator
-            const validator = SQLExpressionValidator.Instance;
-            const securityValidation = validator.validateFullQuery(normalizedQuery);
-            if (!securityValidation.valid) {
-                return {
-                    Success: false,
-                    ResultCode: 'DANGEROUS_QUERY',
-                    Message: securityValidation.error || 'SQL validation failed'
-                } as ActionResultSimple;
+            // The scope, host, keyword, authorizer and agent-policy checks every caller-SQL action applies.
+            const gate = await CheckAdhocSQL(params, 'Run Ad-hoc Query', query, this.getNumericParam(params, "timeout", 0));
+            if ('Blocked' in gate) {
+                return gate.Blocked;
             }
-
-            // Resolve {{query:"..."}} composition macros if present
-            const resolvedQuery = this.resolveCompositionTokens(normalizedQuery, params);
-
-            // Ensure query returns limited results
-            const limitedQuery = this.ensureRowLimit(resolvedQuery, maxRows);
-
-            const dataProvider = BaseEntity.Provider as SQLServerDataProvider;
+            const { SQL: normalizedQuery, Provider: readOnlyProvider, TimeoutSeconds: timeout, DeniedFieldPatterns } = gate.Allowed;
 
             try {
-                // Execute the query with timeout
+                // Execute on the read-only login through the provider's ad-hoc read path, which renders
+                // the SQL, requires a single read statement, and applies the row limit and timeout in
+                // the database.
                 const queryStartTime = Date.now();
 
-                const results = await Promise.race([
-                    dataProvider.ExecuteSQL(limitedQuery, null, {
-                        description: 'Run Ad-hoc Query',
-                        ignoreLogging: false,
-                        isMutation: false
-                    }, params.ContextUser),
-                    new Promise((_, reject) =>
-                        setTimeout(() => reject(new Error('Query timeout exceeded')), timeout * 1000)
-                    )
-                ]) as any;
+                const queryResult = await readOnlyProvider.RunQuery({
+                    SQL: normalizedQuery,
+                    MaxRows: maxRows,
+                    TimeoutSeconds: timeout
+                }, params.ContextUser);
+                if (!queryResult.Success) {
+                    return AdhocQueryFailure(GetInternalQueryFailureMessage(queryResult) ?? queryResult.ErrorMessage, timeout);
+                }
+                const results = AgentDataPolicyGuard.MaskRows(
+                    (queryResult.Results || []) as Record<string, unknown>[],
+                    DeniedFieldPatterns
+                );
 
                 const executionTimeMs = Date.now() - queryStartTime;
 
                 // Get column metadata
-                const columns = results && results.columns
-                    ? Object.entries(results.columns).map(([name, col]: [string, any]) => ({
-                        ColumnName: name,
-                        DataType: col.type?.name || 'unknown',
-                        IsNullable: col.nullable !== false
-                    }))
-                    : [];
+                const columns = this.describeColumns(results);
 
-                const wasTruncated = results.length >= maxRows;
+                const wasTruncated = queryResult.TotalRowCount > results.length || results.length >= maxRows;
 
                 // Generate validation warnings
                 const warnings = this.generateValidationWarnings(query, results.length, executionTimeMs);
@@ -171,6 +131,8 @@ export class RunAdhocQueryAction extends BaseAction {
                         ? this.trimResultColumns(results, columnMaxLength)
                         : results;
                     formattedData = JSON.stringify(trimmedResults, null, 2);
+                } else if (dataFormat === 'markdown' || dataFormat === 'table') {
+                    formattedData = this.formatAsMarkdownTable(results, columnMaxLength);
                 }
 
                 // Perform analysis if requested
@@ -221,11 +183,37 @@ export class RunAdhocQueryAction extends BaseAction {
                     warnings,
                     returnType,
                     formattedData,
-                    analysis
+                    analysis,
+                    columnMaxLength
                 );
 
+                // Populate structured output parameters on params.Params so Flow steps and callers can map them
+                this.setOutputParam(params, "Results", results);
+                if (formattedData !== undefined) {
+                    this.setOutputParam(params, "FormattedResults", formattedData);
+                }
+                this.setOutputParam(params, "RowCount", results.length);
+                this.setOutputParam(params, "Columns", columns);
+                this.setOutputParam(params, "ExecutionTimeMs", executionTimeMs);
+                this.setOutputParam(params, "TotalTimeMs", totalExecutionTime);
+                this.setOutputParam(params, "WasTruncated", wasTruncated);
+                if (analysis !== undefined) {
+                    this.setOutputParam(params, "Analysis", analysis);
+                }
+
                 // Build result object based on return type
-                const resultData = {
+                const resultData: ActionResultSimple & {
+                    Columns?: Array<{ ColumnName: string; DataType: string; IsNullable: boolean }>;
+                    RowCount?: number;
+                    ExecutionTimeMs?: number;
+                    TotalTimeMs?: number;
+                    WasTruncated?: boolean;
+                    ValidationWarnings?: string[];
+                    Query?: string;
+                    Results?: unknown;
+                    Analysis?: string;
+                    AnalysisError?: string;
+                } = {
                     Success: true,
                     ResultCode: "SUCCESS",
                     Message: message,
@@ -235,65 +223,26 @@ export class RunAdhocQueryAction extends BaseAction {
                     TotalTimeMs: totalExecutionTime,
                     WasTruncated: wasTruncated,
                     ValidationWarnings: warnings,
-                    Query: limitedQuery
-                } as ActionResultSimple;
+                    Query: normalizedQuery
+                };
 
-                // Add data and/or analysis to results based on returnType. The same two flags decide
-                // the output parameters below, so the returned object and the outputs cannot disagree.
-                const includeData = returnType === 'data only' || returnType === 'data and analysis';
-                const includeAnalysis = returnType === 'analysis only' || returnType === 'data and analysis';
-                if (includeData) {
-                    (resultData as any).Results = formattedData || results;
+                // Add data and/or analysis to results based on returnType
+                if (returnType === 'data only' || returnType === 'data and analysis') {
+                    resultData.Results = formattedData || results;
                 }
-                if (includeAnalysis) {
-                    (resultData as any).Analysis = analysis;
+                if (returnType === 'analysis only' || returnType === 'data and analysis') {
+                    resultData.Analysis = analysis;
                 }
                 // The data still stands; say why there is no analysis instead of leaving it silently empty.
                 if (analysisError) {
-                    const withError = resultData as ActionResultSimple & { AnalysisError?: string };
-                    withError.AnalysisError = analysisError;
-                    withError.Message = `${withError.Message}\n\nThe analysis could not be produced: ${analysisError}`;
+                    resultData.AnalysisError = analysisError;
+                    resultData.Message = `${resultData.Message}\n\nThe analysis could not be produced: ${analysisError}`;
                 }
-
-                this.setSuccessOutputs(params, {
-                    Rows: includeData ? [...results] : undefined,
-                    Columns: columns,
-                    RowCount: results.length,
-                    ExecutionTimeMs: executionTimeMs,
-                    WasTruncated: wasTruncated,
-                    ValidationWarnings: warnings,
-                    Analysis: includeAnalysis ? analysis : undefined
-                });
 
                 return resultData;
 
-            } catch (queryError: any) {
-                // Handle query timeout
-                if (queryError.message && queryError.message.includes('timeout')) {
-                    return {
-                        Success: false,
-                        ResultCode: "QUERY_TIMEOUT",
-                        Message: `Query execution exceeded ${timeout} second timeout. Consider optimizing query or increasing timeout parameter.`
-                    } as ActionResultSimple;
-                }
-
-                // Handle permission errors
-                if (queryError.message &&
-                    (queryError.message.toLowerCase().includes('permission') ||
-                     queryError.message.toLowerCase().includes('denied'))) {
-                    return {
-                        Success: false,
-                        ResultCode: "PERMISSION_DENIED",
-                        Message: `Insufficient permissions to execute query: ${queryError.message}`
-                    } as ActionResultSimple;
-                }
-
-                // Handle other database errors
-                return {
-                    Success: false,
-                    ResultCode: "DATABASE_ERROR",
-                    Message: `Database error occurred: ${queryError.message || String(queryError)}`
-                } as ActionResultSimple;
+            } catch (queryError) {
+                return AdhocQueryFailure(queryError instanceof Error ? queryError.message : String(queryError), timeout);
             }
 
         } catch (error) {
@@ -306,35 +255,28 @@ export class RunAdhocQueryAction extends BaseAction {
         }
     }
 
-    /**
-     * Ensures query has a row limit to prevent overwhelming results.
-     *
-     * The prior regex `query.replace(/^(\s*SELECT\s+)/i, \`$1TOP ${maxRows} \`)`
-     * produced INVALID T-SQL for `SELECT DISTINCT …` inputs — it injected
-     * `TOP N` between `SELECT` and `DISTINCT`, but T-SQL requires
-     * `SELECT DISTINCT TOP N …` (DISTINCT first). The agent's "Run Ad-hoc
-     * Query" tool routinely emits DISTINCT and was getting stuck in retry
-     * loops because every SQL it tried got mangled. The same regex also
-     * silently dropped the cap on WITH/CTE inputs and only capped the first
-     * branch of UNION/INTERSECT/EXCEPT queries.
-     *
-     * Delegating to QueryPagingEngine.WrapWithMaxRows uses the AST-based
-     * row-cap path with full DISTINCT / set-op / CTE / TOP-PERCENT / WITH-TIES
-     * handling. Same function used by RenderPipeline for saved queries.
-     */
-    private ensureRowLimit(query: string, maxRows: number): string {
-        try {
-            const provider = BaseEntity.Provider as SQLServerDataProvider;
-            const platform = (provider?.PlatformKey ?? 'sqlserver') as 'sqlserver' | 'postgresql';
-            return QueryPagingEngine.WrapWithMaxRows(query, maxRows, platform);
-        } catch {
-            // Ultimate safety net: if WrapWithMaxRows throws, fall back to a
-            // DISTINCT-aware regex (still better than the original).
-            const hasTop = /SELECT\s+TOP\s+\d+/i.test(query);
-            const hasOffsetFetch = /OFFSET\s+\d+\s+ROWS\s+FETCH/i.test(query);
-            if (hasTop || hasOffsetFetch) return query;
-            return query.replace(/^(\s*SELECT\s+(?:DISTINCT\s+|ALL\s+)?)/i, `$1TOP ${maxRows} `);
+    /** The value when it is a positive number, else the default. */
+    private positiveOrDefault(value: number, defaultValue: number): number {
+        return Number.isFinite(value) && value > 0 ? value : defaultValue;
+    }
+
+    /** Column names and value types, read from the returned rows. */
+    private describeColumns(rows: Record<string, unknown>[]): Array<{ ColumnName: string; DataType: string; IsNullable: boolean }> {
+        if (rows.length === 0) {
+            return [];
         }
+        return Object.keys(rows[0]).map(name => ({
+            ColumnName: name,
+            DataType: this.describeValueType(rows.find(row => row[name] != null)?.[name]),
+            IsNullable: rows.some(row => row[name] == null)
+        }));
+    }
+
+    private describeValueType(value: unknown): string {
+        if (value === null || value === undefined) {
+            return 'unknown';
+        }
+        return value instanceof Date ? 'datetime' : typeof value;
     }
 
     /**
@@ -388,7 +330,7 @@ export class RunAdhocQueryAction extends BaseAction {
                 if (columnMaxLength > 0 && value != null) {
                     const stringValue = String(value);
                     if (stringValue.length > columnMaxLength) {
-                        value = stringValue.substring(0, columnMaxLength) + '...';
+                        value = stringValue.substring(0, columnMaxLength) + '[...truncated]';
                     }
                 }
                 return this.formatCSVValue(value);
@@ -412,7 +354,7 @@ export class RunAdhocQueryAction extends BaseAction {
      * - All string values are quoted and escaped
      * - Numbers and booleans are converted to strings and quoted
      */
-    private formatCSVValue(value: any): string {
+    private formatCSVValue(value: unknown): string {
         if (value == null) {
             return '""';
         }
@@ -427,6 +369,36 @@ export class RunAdhocQueryAction extends BaseAction {
         return `"${escaped}"`;
     }
 
+    private formatAsMarkdownTable(results: Record<string, unknown>[], columnMaxLength: number = 0): string {
+        if (results.length === 0) return '*No rows returned*';
+
+        const headers = Object.keys(results[0]);
+        const headerRow = `| ${headers.join(' | ')} |`;
+        const separatorRow = `| ${headers.map(() => '---').join(' | ')} |`;
+
+        let wasColumnTruncated = false;
+        const dataRows = results.map(row => {
+            const values = headers.map(header => {
+                let value = row[header];
+                if (value == null) return '';
+
+                let strVal = String(value);
+                if (columnMaxLength > 0 && strVal.length > columnMaxLength) {
+                    strVal = strVal.substring(0, columnMaxLength) + '[...truncated]';
+                    wasColumnTruncated = true;
+                }
+                return strVal.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\n/g, ' ');
+            });
+            return `| ${values.join(' | ')} |`;
+        });
+
+        const table = [headerRow, separatorRow, ...dataRows].join('\n');
+        if (wasColumnTruncated) {
+            return `${table}\n\n*Note: Column values longer than ${columnMaxLength} characters were truncated with \`[...truncated]\`. Pass \`ColumnMaxLength: 0\` for full values.*`;
+        }
+        return table;
+    }
+
     /**
      * Trims columns in result set to maximum length
      * Used for JSON format results to prevent verbose fields from overwhelming context
@@ -434,12 +406,12 @@ export class RunAdhocQueryAction extends BaseAction {
      * @param maxLength Maximum length for string values
      * @returns New array with trimmed values
      */
-    private trimResultColumns(results: any[], maxLength: number): any[] {
+    private trimResultColumns(results: Record<string, unknown>[], maxLength: number): Record<string, unknown>[] {
         return results.map(row => {
-            const trimmedRow: any = {};
+            const trimmedRow: Record<string, unknown> = {};
             for (const [key, value] of Object.entries(row)) {
                 if (value != null && typeof value === 'string' && value.length > maxLength) {
-                    trimmedRow[key] = value.substring(0, maxLength) + '...';
+                    trimmedRow[key] = value.substring(0, maxLength) + '[...truncated]';
                 } else {
                     trimmedRow[key] = value;
                 }
@@ -524,39 +496,6 @@ export class RunAdhocQueryAction extends BaseAction {
     }
 
     /**
-     * Normalize literal escape sequences in SQL strings.
-     * Agent-generated SQL sometimes arrives with literal \n (backslash + n)
-     * instead of actual newlines from double-escaped JSON.
-     */
-    private normalizeSQLWhitespace(sql: string): string {
-        return sql
-            .replace(/\\r\\n/g, '\n')
-            .replace(/\\n/g, '\n')
-            .replace(/\\r/g, '\r')
-            .replace(/\\t/g, '\t');
-    }
-
-    /**
-     * Resolves {{query:"..."}} composition macros in ad-hoc SQL.
-     * This enables agents to write SQL that references saved reusable queries
-     * using the same composition syntax as stored queries.
-     */
-    private resolveCompositionTokens(sql: string, params: RunActionParams): string {
-        const engine = new QueryCompositionEngine();
-        if (!engine.HasCompositionTokens(sql)) {
-            return sql;
-        }
-
-        const result = engine.ResolveComposition(
-            sql,
-            'sqlserver',
-            params.ContextUser
-        );
-
-        return result.ResolvedSQL;
-    }
-
-    /**
      * Helper to get string parameter value
      */
     private getStringParam(params: RunActionParams, paramName: string): string | undefined {
@@ -582,46 +521,31 @@ export class RunAdhocQueryAction extends BaseAction {
         return defaultValue;
     }
 
-    /**
-     * Removes any of this action's output params already on the array, in place: the engine and its
-     * callers may hold a reference to `params.Params`.
-     */
-    private clearOutputs(params: RunActionParams): void {
-        for (let i = params.Params.length - 1; i >= 0; i--) {
-            const param = params.Params[i];
-            if (param.Type === 'Output' && OUTPUT_PARAM_NAMES.has(param.Name.trim().toLowerCase())) {
-                params.Params.splice(i, 1);
-            }
+    private setOutputParam(params: RunActionParams, name: string, value: unknown): void {
+        const existing = params.Params.find(
+            p => p.Name.toLowerCase() === name.toLowerCase() && (p.Type === 'Output' || p.Type === 'Both')
+        );
+        if (existing) {
+            existing.Value = value;
+        } else {
+            params.Params.push({ Name: name, Type: 'Output', Value: value });
         }
     }
 
-    /**
-     * Publishes a successful run as output parameters. `Results` carries the full, untrimmed rows:
-     * DataFormat and ColumnMaxLength shape the copy in the Message for a model to read, not data a
-     * Flow passes on. `Results` and `Analysis` follow ReturnType, as the returned object does.
-     */
-    private setSuccessOutputs(params: RunActionParams, outputs: AdhocQueryOutputs): void {
-        const set = (name: string, value: unknown): void => {
-            params.Params.push({ Name: name, Type: 'Output', Value: value });
-        };
-        if (outputs.Rows) {
-            set('Results', outputs.Rows);
+    /** The `## Data` section: where the rows are, never the rows. */
+    private describeDataLocation(rowCount: number, hasFormattedResults: boolean): string {
+        if (rowCount === 0) {
+            return `## Data\n*No rows returned*`;
         }
-        set('Columns', outputs.Columns);
-        set('RowCount', outputs.RowCount);
-        set('ExecutionTimeMs', outputs.ExecutionTimeMs);
-        set('WasTruncated', outputs.WasTruncated);
-        set('ValidationWarnings', outputs.ValidationWarnings);
-        if (outputs.Analysis !== undefined) {
-            set('Analysis', outputs.Analysis);
-        }
+        const alsoFormatted = hasFormattedResults ? ' (also rendered in the `FormattedResults` output parameter)' : '';
+        return `## Data\n${rowCount.toLocaleString()} row${rowCount !== 1 ? 's' : ''} in the \`Results\` output parameter${alsoFormatted}.`;
     }
 
     /**
      * Build detailed message with query results for agent consumption
      */
     private buildDetailedMessage(
-        results: any[],
+        results: Record<string, unknown>[],
         columns: Array<{ ColumnName: string; DataType: string; IsNullable: boolean }>,
         executionTimeMs: number,
         totalTimeMs: number,
@@ -629,7 +553,8 @@ export class RunAdhocQueryAction extends BaseAction {
         warnings: string[],
         returnType: string,
         formattedData?: string,
-        analysis?: string
+        analysis?: string,
+        columnMaxLength: number = 0
     ): string {
         const lines: string[] = [];
 
@@ -641,6 +566,9 @@ export class RunAdhocQueryAction extends BaseAction {
 
         if (wasTruncated) {
             lines.push(`**Note:** Results were truncated to maximum row limit`);
+        }
+        if (columnMaxLength > 0 && formattedData?.includes('[...truncated]')) {
+            lines.push(`**Note:** Column values longer than ${columnMaxLength} characters were truncated with \`[...truncated]\`. Pass \`ColumnMaxLength: 0\` for full values.`);
         }
 
         lines.push(`\n---\n`);
@@ -671,26 +599,12 @@ export class RunAdhocQueryAction extends BaseAction {
             lines.push('');
         }
 
-        // Results Data (if applicable)
+        // The rows themselves are NOT repeated here. They go out in the Results output parameter (and in
+        // FormattedResults when a format was asked for), which an agent reads alongside this message; a
+        // copy in the message put every result set into the context a second (and third) time.
         if (returnType === 'data only' || returnType === 'data and analysis') {
-            if (results.length > 0) {
-                lines.push(`## Data (${results.length} row${results.length !== 1 ? 's' : ''})\n`);
-                if (formattedData) {
-                    lines.push('```');
-                    lines.push(formattedData);
-                    lines.push('```');
-                } else {
-                    lines.push('```json');
-                    lines.push(JSON.stringify(results, null, 2));
-                    lines.push('```');
-                }
-            } else {
-                lines.push(`## Data\n*No rows returned*`);
-            }
+            lines.push(this.describeDataLocation(results.length, formattedData !== undefined));
         }
-
-        lines.push(`\n---`);
-        lines.push(`\n**The full result set is available in the Results output parameter for further processing.**`);
 
         return lines.join('\n');
     }

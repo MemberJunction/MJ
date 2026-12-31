@@ -1,0 +1,68 @@
+<!--
+  The widget's surface. One @switch on the phase; the live phase hands the whole screen to MJ's realtime
+  overlay (voice orb, live thread, channel surfaces, mute, end), which reads its streams from the shared
+  runtime service the controller started the call on.
+-->
+<mj-realtime-widget-global-styles />
+
+@switch (phase()) {
+  @case ('idle') {
+    <div class="mjw-center">
+      <button type="button" mjButton variant="primary" class="mjw-start" (click)="onStart()">
+        <i class="fa-solid fa-microphone" aria-hidden="true"></i>
+        <span>{{ startLabel() }}</span>
+      </button>
+    </div>
+  }
+  @case ('consent') {
+    <mj-realtime-widget-consent-gate
+      [Strings]="strings()"
+      [AgentName]="displayName()"
+      (Accepted)="onConsentAccepted()"
+      (Declined)="onConsentDeclined()" />
+  }
+  @case ('live') {
+    <mj-realtime-session-overlay
+      class="mjw-overlay"
+      [AgentName]="displayName()"
+      [Chrome]="effectiveChrome()"
+      [Compact]="widgetConfig().compact"
+      [AllowTextReveal]="widgetConfig().allowTextReveal"
+      [AllowTyping]="widgetConfig().allowTyping"
+      [ShowHeader]="widgetConfig().showHeader"
+      [ShowOrb]="widgetConfig().showOrb"
+      [ShowTranscript]="widgetConfig().showTranscript"
+      [ShowComposer]="widgetConfig().showComposer"
+      [ShowChannelTabs]="widgetConfig().showChannelTabs"
+      [ShowCaptionsControl]="widgetConfig().showCaptionsControl"
+      [ShowDensityPicker]="widgetConfig().showDensityPicker"
+      [ShowMinimize]="widgetConfig().showMinimize"
+      [ShowEnd]="widgetConfig().showEnd"
+      [ShowSurfacePanel]="widgetConfig().showSurfacePanel"
+      [ShowChannels]="widgetConfig().showChannels"
+      [ShowActivityRail]="widgetConfig().showActivityRail"
+      [ShowDevLinks]="widgetConfig().showDevLinks"
+      [AllowResize]="widgetConfig().allowResize"
+      [OutputMode]="widgetConfig().outputMode"
+      [ToolPolicy]="widgetConfig().toolPolicy"
+      [AllowedChannels]="widgetConfig().allowedChannels"
+      [ExcludedChannels]="widgetConfig().excludedChannels"
+      [ExternalAudioTap]="widgetConfig().externalAudioTap"
+      [PreferredModelId]="widgetConfig().preferredModelId"
+      [AgentIds]="widgetConfig().agentIds"
+      (Ended)="onOverlayEnded()"
+      (OpenEntityRecord)="onOverlayOpenEntityRecord($event)"
+      (OpenApp)="onOverlayOpenApp($event)"
+      (OpenUrl)="onOverlayOpenUrl($event)"
+      (RunProposedAction)="onOverlayRunProposedAction($event)" />
+  }
+  @default {
+    <mj-realtime-widget-status
+      [Phase]="phase()"
+      [Strings]="strings()"
+      [AgentName]="displayName()"
+      [Message]="phase() === 'error' ? errorMessage() : null"
+      (Retry)="onStart()"
+      (Restart)="onStart()" />
+  }
+}

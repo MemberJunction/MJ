@@ -14,8 +14,10 @@ import {
     SearchResponse,
     SearchResultSelectedEvent,
     StreamingProviderStatus,
+    PassesSemanticFloor,
 } from '@memberjunction/ng-search';
 import { WordCloudItem, WordCloudItemEvent } from '@memberjunction/ng-word-cloud';
+import { IsInboxSearchEntity, TryOpenInboxSearchResult } from '../utils/inbox-search-navigation';
 
 @RegisterClass(BaseResourceComponent, 'SearchResultsResource')
 @Component({
@@ -655,6 +657,26 @@ export class SearchResultsResource extends BaseResourceComponent {
         // `RecordID` is a compact CompositeKey segment (bare value for a single-column key, "F1|v1||F2|v2"
         // for a composite one) and the key column can have any name — resolve it against the entity's
         // metadata instead of assuming `ID`. See ShellComponent.OnSearchResultSelected for the full note.
+        if (IsInboxSearchEntity(result.EntityName)) {
+            void this.openEntityOrInboxResult(result);
+            return;
+        }
+        const entityInfo = this.ProviderToUse.EntityByName(result.EntityName);
+        const pkey = CompositeKey.FromURLSegment(entityInfo, result.RecordID);
+        this.navigationService.OpenEntityRecord(result.EntityName, pkey);
+    }
+
+    private async openEntityOrInboxResult(result: SearchResultItem): Promise<void> {
+        const handled = await TryOpenInboxSearchResult({
+            EntityName: result.EntityName,
+            RecordID: result.RecordID,
+            RawMetadata: result.RawMetadata,
+            Navigation: this.navigationService,
+            Provider: this.ProviderToUse,
+        });
+        if (handled) {
+            return;
+        }
         const entityInfo = this.ProviderToUse.EntityByName(result.EntityName);
         const pkey = CompositeKey.FromURLSegment(entityInfo, result.RecordID);
         this.navigationService.OpenEntityRecord(result.EntityName, pkey);
@@ -698,9 +720,9 @@ export class SearchResultsResource extends BaseResourceComponent {
     }
 
     /**
-     * Phase 2C streaming variant. Subscribes to `streamScopedSearch` and progressively
-     * populates the result list as each provider reports back. The 'final' event carries
-     * the canonical fused/reranked list, which replaces any partials the user already saw.
+     * Phase 2C streaming variant. Subscribes to `streamScopedSearch`, shows each provider's
+     * count in the chip strip as it reports back, and renders the result list from the 'final'
+     * event. A 'provider' event carries no rows: they arrive before the server's permission pass.
      *
      * Cancellation: a new query starts by tearing down the in-flight stream so events
      * from a stale search do not bleed into the current view.
@@ -722,21 +744,16 @@ export class SearchResultsResource extends BaseResourceComponent {
         this.currentStream = this.searchService.StreamSearch(request).subscribe({
             next: (event) => {
                 if (event.Phase === 'provider' && event.ProviderName) {
-                    const count = event.Results?.length ?? 0;
+                    // Progress only: the count, never the rows (they precede the permission pass).
                     this.StreamingProviders = [
                         ...this.StreamingProviders,
                         {
                             Name: event.ProviderName,
-                            Count: count,
+                            Count: event.ResultCount ?? 0,
                             ElapsedMs: event.ElapsedMs ?? 0,
                             State: 'Completed',
                         },
                     ];
-                    if (event.Results && event.Results.length > 0) {
-                        this.allResults = [...this.allResults, ...event.Results].sort((a, b) => b.Score - a.Score);
-                        this.ServerResultCount = this.allResults.length;
-                        this.applyClientFilters();
-                    }
                 } else if (event.Phase === 'final' && event.Results) {
                     this.allResults = [...event.Results].sort((a, b) => b.Score - a.Score);
                     this.ServerResultCount = this.allResults.length;
@@ -772,10 +789,11 @@ export class SearchResultsResource extends BaseResourceComponent {
     private applyClientFilters(): void {
         let results = this.allResults;
 
-        // Apply min score filter FIRST (this determines what's "available")
+        // Apply the similar-meaning cutoff FIRST (this determines what's "available"). It judges
+        // semantic similarity only; text matches always pass (see PassesSemanticFloor).
         if (this.MinScorePercent > 0) {
             const minScore = this.MinScorePercent / 100;
-            results = results.filter(r => r.Score >= minScore);
+            results = results.filter(r => PassesSemanticFloor(r, minScore));
         }
 
         // Rebuild filters from score-filtered results so counts are accurate

@@ -15,7 +15,7 @@
  */
 import type * as sql from 'mssql';
 import { LocalCacheManager, InMemoryLocalStorageProvider } from '@memberjunction/core';
-import type { UserInfo, IMetadataProvider, ILocalStorageProvider } from '@memberjunction/core';
+import type { UserInfo, IMetadataProvider, ILocalStorageProvider, LoadAllResult, LoadResult } from '@memberjunction/core';
 import { InstrumentedLocalStorageProvider } from './instrumented-cache';
 import type { DbConfig, ClientConfig } from './config';
 
@@ -136,22 +136,36 @@ export function getActiveIntegrationClientBootstrap(): IntegrationClientContext 
  * and the tsx scripts so they preflight identically.
  */
 export async function PreflightMJAPI(url: string, apiKey: string): Promise<void> {
-    let response: Response;
-    try {
-        response = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-mj-api-key': apiKey },
-            body: JSON.stringify({ query: '{ __typename }' }),
-            signal: AbortSignal.timeout(5000)
-        });
-    } catch (error) {
-        throw new Error(
-            `MJAPI is not reachable at ${url} (${error instanceof Error ? error.message : String(error)}). ` +
-            `Start it first: cd packages/MJAPI && npm run start`
-        );
-    }
-    if (!response.ok) {
-        throw new Error(`MJAPI at ${url} answered HTTP ${response.status} — check MJ_API_KEY and server logs.`);
+    const deadline = Date.now() + 180_000;
+    for (;;) {
+        let response: Response;
+        try {
+            response = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'x-mj-api-key': apiKey },
+                body: JSON.stringify({ query: '{ __typename }' }),
+                signal: AbortSignal.timeout(15_000)
+            });
+        } catch (error) {
+            const causeCode = (error as { cause?: { code?: string } } | null)?.cause?.code;
+            const message = error instanceof Error ? error.message : String(error);
+            const isConnRefused =
+                causeCode === 'ECONNREFUSED' ||
+                causeCode === 'ENOTFOUND' ||
+                /ECONNREFUSED|ENOTFOUND/.test(message);
+            if (!isConnRefused && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 2_000));
+                continue;
+            }
+            throw new Error(
+                `MJAPI is not reachable at ${url} (${message}). ` +
+                `Start it first: cd packages/MJAPI && npm run start`
+            );
+        }
+        if (!response.ok) {
+            throw new Error(`MJAPI at ${url} answered HTTP ${response.status} — check MJ_API_KEY and server logs.`);
+        }
+        return;
     }
 }
 
@@ -199,7 +213,10 @@ export async function InstallInstrumentedCacheFirst(opts: { VerboseCacheLogging?
         return null;
     }
     const storage = new InstrumentedLocalStorageProvider(new InMemoryLocalStorageProvider());
-    await LocalCacheManager.Instance.Initialize(storage, { verboseLogging: opts.VerboseCacheLogging ?? false });
+    await LocalCacheManager.Instance.Initialize(storage, {
+        verboseLogging: opts.VerboseCacheLogging ?? false,
+        maxSizeBytes: 512 * 1024 * 1024
+    });
     activeStorage = storage;
     return storage;
 }
@@ -207,4 +224,26 @@ export async function InstallInstrumentedCacheFirst(opts: { VerboseCacheLogging?
 /** @deprecated Use {@link InstallInstrumentedCacheFirst}. */
 export async function installInstrumentedCacheFirst(opts: { VerboseCacheLogging?: boolean } = {}): Promise<InstrumentedLocalStorageProvider | null> {
     return InstallInstrumentedCacheFirst(opts);
+}
+
+/** Surfaces any fatal or failed deferred/startup engine loads visibly during integration bootstrap. */
+export function AssertIntegrationStartupSucceeded(
+    platformLabel: string,
+    startupResult: LoadAllResult | null,
+    flushed: LoadResult[]
+): void {
+    const allResults: LoadResult[] = [...(startupResult?.results ?? []), ...flushed];
+    for (const r of allResults) {
+        if (!r.success) {
+            console.error(`[${platformLabel} bootstrap] Startup engine '${r.className}' failed (severity=${r.severity ?? 'error'}):`, r.error);
+        }
+    }
+    const fatal = allResults.find(r => !r.success && r.severity === 'fatal');
+    if (fatal || (startupResult && !startupResult.success)) {
+        const cause = fatal?.error ?? startupResult?.fatalError;
+        throw new Error(
+            `Fatal startup engine failure during ${platformLabel} integration bootstrap` +
+            `${fatal ? ` (${fatal.className})` : ''}: ${cause?.message ?? 'unknown error'}`
+        );
+    }
 }

@@ -1,0 +1,171 @@
+[
+  {
+    "fields": {
+      "Name": "Build Record Digest",
+      "Config": {
+        "sideEffectLevel": "write"
+      },
+      "Description": "Builds or refreshes a dated, cited Record Digest for a target entity record using an approved Record Digest Type.",
+      "DriverClass": "Build Record Digest",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=System&ParentID=null",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-file-lines"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target MJ entity name (e.g. MJ_BizApps_Common: People).",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "2EC8A172-438B-49A1-AC41-4A9491151DB9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Compact serialized primary key of the target record.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "CD141E7D-3366-4273-B0D4-026D150C081A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DigestTypeKey",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Record Digest Type key or ID.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "02AADC46-06BC-4AB6-8159-B084B1719068"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ForceRefresh",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, forces recollection regardless of max age.",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "495CAF65-DC5A-4B05-8DB1-4E779B4C128E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxAgeSeconds",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional max acceptable age in seconds to reuse an existing ready digest.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "598868A0-2710-41A9-8907-73D619319777"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordDigestID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Resulting RecordDigestID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9B0AFE78-D6BC-4FA5-A24F-D73FB190574A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ArtifactVersionID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Pinned ArtifactVersionID of the resulting MJ Doc.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4CCB184A-1105-4A49-A4CF-836C144E641C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Status",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Terminal build status (Ready, Unchanged, Limited, Failed).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "EC517ED4-F211-48E1-B171-8DF7D5AD3672"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Record Digest built or reused successfully."
+          },
+          "primaryKey": {
+            "ID": "FBE5F0F5-81F2-4C0E-BC3D-500F27EEA746"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ACCESS_DENIED",
+            "IsSuccess": false,
+            "Description": "Caller lacks permission for the target record or digest type."
+          },
+          "primaryKey": {
+            "ID": "F6DAADF3-2B58-4C35-812A-28ED58ECD647"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "FAILED",
+            "IsSuccess": false,
+            "Description": "Digest generation failed."
+          },
+          "primaryKey": {
+            "ID": "3027DBEF-FDE4-4B26-ACB4-3DD00378D30A"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "96CBD7CA-FF19-4534-B9DF-2EDF4763F490"
+    }
+  }
+]

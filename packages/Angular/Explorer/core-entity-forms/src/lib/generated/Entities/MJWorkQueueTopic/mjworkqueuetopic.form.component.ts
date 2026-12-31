@@ -19,7 +19,8 @@ export class MJWorkQueueTopicFormComponent extends BaseFormComponent {
             { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'mJWorkQueueSubscriptions', sectionName: 'Work Queue Subscriptions', isExpanded: false },
             { sectionKey: 'mJWorkQueueDeduplications', sectionName: 'Work Queue Deduplications', isExpanded: false },
-            { sectionKey: 'mJWorkQueueMessages', sectionName: 'Work Queue Messages', isExpanded: false }
+            { sectionKey: 'mJWorkQueueMessages', sectionName: 'Work Queue Messages', isExpanded: false },
+            { sectionKey: 'mJRecordProcesses', sectionName: 'Record Processes', isExpanded: false }
         ]);
     }
 }

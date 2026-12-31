@@ -1,12 +1,14 @@
 import { Arg, Ctx, Query, Resolver, Field, Int, InputType } from 'type-graphql';
 import { LogError } from '@memberjunction/core';
-import type { DatabasePlatform, IMetadataProvider, RunQueryResult, UserInfo } from '@memberjunction/core';
-import { RenderPipeline } from '@memberjunction/generic-database-provider';
+import type { DatabaseProviderBase, RunQueryResult, UserInfo } from '@memberjunction/core';
+import { ClientClauseScreen, RenderPipeline } from '@memberjunction/generic-database-provider';
+import type { AdhocSQLAuthorizer } from '@memberjunction/actions';
 import { AppContext } from '../types.js';
 import { configInfo } from '../config.js';
 import { GetReadOnlyProvider } from '../util.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
+import { GetImpersonationSession } from '../auth/impersonationGuard.js';
 import { RunQueryResultType } from './QueryResolver.js';
 import { ClampAdhocTimeoutSeconds } from './adhocTimeout.js';
 
@@ -68,12 +70,15 @@ export class AdhocQueryResolver extends ResolverBase {
         if (IsScopeLimitedPrincipal(context.userPayload?.userRecord)) {
             return this.buildErrorResult('Ad-hoc SQL execution is not permitted for scope-limited sessions.');
         }
-        const provider = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: false });
+        if (GetImpersonationSession(context.userPayload) !== null) {
+            return this.buildErrorResult('Ad-hoc SQL execution is not permitted during user impersonation sessions.');
+        }
+        const provider = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: false, purpose: 'adhoc' });
         if (!provider) {
             return this.buildErrorResult('No read-only data source available for ad-hoc query execution');
         }
         const contextUser = context.userPayload?.userRecord;
-        const refusal = this.authorizeRenderedSQL(input.SQL, provider.PlatformKey, context, contextUser);
+        const refusal = this.AuthorizeRenderedSQL(input.SQL, provider, contextUser);
         if (refusal) {
             return this.buildErrorResult(refusal, Date.now() - startTime);
         }
@@ -104,12 +109,20 @@ export class AdhocQueryResolver extends ResolverBase {
      * because raw SQL applies neither (see assertFullQueryUsesReadableEntityViews). The provider
      * renders the same input the same way and only wraps it in server-built paging and a count,
      * so the rendered SQL is the full set of reads. Returns the refusal message, or null.
+     *
+     * `provider` is the read-only provider the SQL will run on; it supplies the platform and the
+     * entity metadata. {@link CreateAdhocSQLAuthorizer} exposes this check to the action engine.
      */
-    private authorizeRenderedSQL(sqlText: string, platform: DatabasePlatform, context: AppContext, contextUser: UserInfo | undefined): string | null {
+    public AuthorizeRenderedSQL(sqlText: string, provider: DatabaseProviderBase, contextUser: UserInfo | undefined): string | null {
         try {
-            const rendered = RenderPipeline.Run(sqlText, { Platform: platform, ContextUser: contextUser, RequireReadStatement: true });
-            const mdProvider: IMetadataProvider | undefined = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: true }) ?? undefined;
-            this.assertFullQueryUsesReadableEntityViews(rendered.Trace.AfterTemplates, mdProvider, contextUser, 'ad-hoc SQL');
+            const rendered = RenderPipeline.Run(sqlText, {
+                Platform: provider.PlatformKey,
+                ContextUser: contextUser,
+                RequireReadStatement: true,
+                ProtectedBaseTables: ClientClauseScreen.ProtectedBaseTablesOf(provider),
+                Entities: provider.Entities,
+            });
+            this.assertFullQueryUsesReadableEntityViews(rendered.Trace.AfterTemplates, provider, contextUser, 'ad-hoc SQL');
             return null;
         } catch (err) {
             return err instanceof Error ? err.message : String(err);
@@ -136,6 +149,7 @@ export class AdhocQueryResolver extends ResolverBase {
             QueryID: '',
             QueryName: 'Ad-Hoc Query',
             Success: true,
+            // fls-guard: query rows; the SQL is refused before it runs if it reads a field the caller is denied
             Results: JSON.stringify(result.Results),
             RowCount: result.RowCount,
             TotalRowCount: result.TotalRowCount,
@@ -160,4 +174,19 @@ export class AdhocQueryResolver extends ResolverBase {
             ErrorMessage: errorMessage
         };
     }
+}
+
+/**
+ * The ad-hoc SQL checks MJServer registers with the action engine, so that Run Ad-hoc Query applies
+ * the same checks as {@link AdhocQueryResolver.ExecuteAdhocQuery}: the rendered SQL must be one read
+ * statement that reads only entity views the caller may read in full, and the timeout is limited by
+ * the server's request timeout.
+ * @param requestTimeoutMs the server's request timeout in milliseconds; 0 or less means no limit
+ */
+export function CreateAdhocSQLAuthorizer(requestTimeoutMs: number): AdhocSQLAuthorizer {
+    const resolver = new AdhocQueryResolver();
+    return {
+        Authorize: (sql, provider, contextUser) => resolver.AuthorizeRenderedSQL(sql, provider, contextUser),
+        ClampTimeoutSeconds: (requestedSeconds) => ClampAdhocTimeoutSeconds(requestedSeconds, requestTimeoutMs),
+    };
 }

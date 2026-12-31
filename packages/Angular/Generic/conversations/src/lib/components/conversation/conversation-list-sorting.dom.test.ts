@@ -9,7 +9,6 @@ import type { MJConversationEntity, MJProjectEntity } from '@memberjunction/core
 import { renderComponentFixture, query, queryAll } from '@memberjunction/ng-test-utils';
 import { ConversationListComponent } from './conversation-list.component';
 import { DialogService } from '../../services/dialog.service';
-import { NotificationService } from '../../services/notification.service';
 import { ActiveTasksService } from '../../services/active-tasks.service';
 
 /**
@@ -57,6 +56,8 @@ const stubEngine = (conversations: MJConversationEntity[], projects: MJProjectEn
   Projects: projects,
   GetSharedByInfo: () => null,
   CanEditConversation: ConversationEngine.prototype.CanEditConversation,
+  CanMoveConversation: ConversationEngine.prototype.CanMoveConversation,
+  GetProjectVisibilityTier: (): 'Private' | 'Shared' | 'Public' => 'Private',
   GetConversation: (id: string) => conversations.find(c => c.ID === id)
 });
 
@@ -69,7 +70,6 @@ const render = (
     declarations: [ConversationListComponent, StubNotificationBadgeComponent, StubShareDialogComponent],
     providers: [
       { provide: DialogService, useValue: {} },
-      { provide: NotificationService, useValue: {} },
       { provide: ActiveTasksService, useValue: { conversationIdsWithTasks$: { subscribe: () => {} } } },
       { provide: MJDialogService, useValue: {} },
     ],

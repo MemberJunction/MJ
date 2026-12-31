@@ -120,7 +120,7 @@ describe('DetectCandidates', () => {
     expect(candidates.map((c) => c.Name)).toEqual(['bizapps-real']);
   });
 
-  it('loads member metadata the builders need (root manifest, packages, turbo.json)', () => {
+  it('loads member metadata the builders need (root manifest, packages) and ignores a member turbo.json', () => {
     parent = CreateFixtureParent({
       'bizapps-x': {
         RootPackageJson: { name: 'x', devDependencies: { turbo: '^2.5.0' } },
@@ -133,7 +133,7 @@ describe('DetectCandidates', () => {
     expect(candidate.RootPackageJson.devDependencies).toEqual({ turbo: '^2.5.0' });
     expect(candidate.Packages).toHaveLength(1);
     expect(candidate.Packages[0].RelPath).toBe('packages/Entities');
-    expect(candidate.TurboJson).toBe('{"tasks":{}}');
+    expect(Object.keys(candidate)).not.toContain('TurboJson'); // #4913: no longer copied to the parent
     expect(candidate.Path).toBe(path.join(parent, 'bizapps-x'));
   });
 
@@ -234,6 +234,57 @@ describe('LoadRepo', () => {
     expect(loaded.Packages.map((p) => p.RelPath)).toEqual(['packages/AI/Engine', 'packages/MJCore']);
   });
 
+  it('loads multi-level nested MJ-shaped workspace globs after other YAML sections', () => {
+    parent = CreateFixtureParent({
+      MJ: {
+        RootPackageJson: { name: MJ_MONOREPO_PACKAGE_NAME },
+        PnpmWorkspaceYaml: [
+          'linkWorkspacePackages: true',
+          'onlyBuiltDependencies:',
+          "  - 'esbuild'",
+          'minimumReleaseAgeExclude:',
+          "  - '@memberjunction/*'",
+          '',
+          'packages:',
+          "  - 'packages/*'",
+          "  - 'packages/AI/RealtimeBridge/Providers/*'",
+          "  - 'packages/AI/AICLI'",
+          "  - 'packages/OpenApp/*'",
+          "  - 'packages/WorkQueue/*'",
+          "  - 'packages/eSignature/Providers/*'",
+          '',
+        ].join('\n'),
+        Files: {
+          'packages/MJCore/package.json': JSON.stringify({ name: '@memberjunction/core' }),
+          'packages/AI/RealtimeBridge/Providers/LiveKit/package.json': JSON.stringify({ name: '@memberjunction/ai-bridge-livekit' }),
+          'packages/AI/AICLI/package.json': JSON.stringify({ name: '@memberjunction/ai-cli' }),
+          'packages/OpenApp/Engine/package.json': JSON.stringify({ name: '@memberjunction/open-app-engine' }),
+          'packages/WorkQueue/core/package.json': JSON.stringify({ name: '@memberjunction/work-queue-core' }),
+          'packages/eSignature/Providers/DocuSign/package.json': JSON.stringify({ name: '@memberjunction/esignature-docusign' }),
+        },
+      },
+    });
+    const loaded = LoadRepo(parent, 'MJ')!;
+    expect(loaded.WorkspaceGlobsSource).toBe('member-workspace-yaml');
+    expect(loaded.UnsupportedGlobs).toEqual([]);
+    expect(loaded.WorkspaceGlobs).toEqual([
+      'packages/*',
+      'packages/AI/RealtimeBridge/Providers/*',
+      'packages/AI/AICLI',
+      'packages/OpenApp/*',
+      'packages/WorkQueue/*',
+      'packages/eSignature/Providers/*',
+    ]);
+    expect(loaded.Packages.map((p) => p.PackageJson.name)).toEqual([
+      '@memberjunction/ai-cli',
+      '@memberjunction/ai-bridge-livekit',
+      '@memberjunction/core',
+      '@memberjunction/open-app-engine',
+      '@memberjunction/work-queue-core',
+      '@memberjunction/esignature-docusign',
+    ]);
+  });
+
   it('expands a recursive packages/** glob, honoring a !**/dist/** negation', () => {
     parent = CreateFixtureParent({
       mjc: {
@@ -275,7 +326,7 @@ describe('LoadRepo', () => {
     const locked = LoadRepo(parent, 'locked')!;
     const lockfile = locked.Lockfile;
     if (lockfile?.Kind !== 'pnpm') throw new Error(`expected a pnpm lockfile, got ${lockfile?.Kind}`);
-    expect(lockfile.Direct).toEqual([{ Name: 'chalk', Version: '5.6.2' }]);
+    expect(lockfile.Direct).toEqual([{ Name: 'chalk', Version: '5.6.2', Importer: '.' }]);
     expect(LoadRepo(parent, 'bare')!.Lockfile).toBeNull();
   });
 

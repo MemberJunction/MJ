@@ -23,7 +23,8 @@ import { RunView, UserInfo, IMetadataProvider } from '@memberjunction/core';
 import { AgentRunner, type PayloadChangeResultSummary } from '@memberjunction/ai-agents';
 import { ResolveContextUserOrThrow, ResolvePromptRunIdsForAgentRuns, RequireRows } from './agent-live-shared';
 import type { MJAIAgentEntity } from '@memberjunction/core-entities';
-import type { ExecuteAgentParams, ExecuteAgentResult } from '@memberjunction/ai-core-plus';
+import { ApplyResolvedPayloadAtStart, ApplyResolvedPayloadAtEnd } from '@memberjunction/ai-core-plus';
+import type { AgentPayloadChangeRequest, ExecuteAgentParams, ExecuteAgentResult } from '@memberjunction/ai-core-plus';
 
 /** Shared fixture tag stamped on every row a bundle creates (safe-to-delete sweep anchor). */
 export const IT_FIXTURE_TAG = '(mj-integration-test — safe to delete)';
@@ -43,9 +44,13 @@ export interface AgentStepRow {
     ID: string;
     StepType: string | null;
     Status: string | null;
+    /** ID of what the step ran. On a Sub-Agent step, the child agent's ID. */
+    TargetID: string | null;
     TargetLogID: string | null;
     PayloadAtStart: string | null;
+    PayloadAtStartSourceStepID: string | null;
     PayloadAtEnd: string | null;
+    PayloadAtEndSourceStepID: string | null;
     OutputData: string | null;
     ErrorMessage: string | null;
     FinalPayloadValidationMessages: string | null;
@@ -89,11 +94,12 @@ export function ResolveClient(provider: IMetadataProvider, user: UserInfo): Agen
         // returns a Promise, and a sync throw would escape a `.catch(...)`-style caller.
         RunAIAgent: async (params: ExecuteAgentParams) => {
             const contextUser = ResolveContextUserOrThrow(params.contextUser, user, 'resolveClient');
-            return new AgentRunner(provider).RunAgent({
-                ...params,
-                contextUser,
-                provider,
-            } as ExecuteAgentParams);
+            try {
+                return await new AgentRunner(provider).RunAgent({ ...params, contextUser, provider });
+            } catch {
+                // Provider exceptions may include request bodies or credentials.
+                throw new Error('agent-run-failed: AgentRunner threw before returning a result');
+            }
         },
     };
 }
@@ -161,10 +167,22 @@ export async function runAgentClient(
     return RunAgentClient(client, agent, userMessage, payload);
 }
 
+/** Check after registering the run for teardown. PG6/PG8 deliberately provoke a scope failure. */
+export async function AssertAgentExecution(
+    result: Pick<ExecuteAgentResult, 'success'> & { agentRun?: Pick<ExecuteAgentResult['agentRun'], 'ID' | 'Status'> },
+    label: string,
+    expectedFailure?: (runId: string) => Promise<boolean>
+): Promise<void> {
+    const run = result.agentRun;
+    if (!run?.ID) throw new Error(`agent-run-failed: ${label} returned no run ID`);
+    if (result.success && run.Status !== 'Failed' && run.Status !== 'Cancelled') return;
+    if (run.Status === 'Failed' && await expectedFailure?.(run.ID)) return;
+    throw new Error(`agent-run-failed: ${label} runId=${run.ID} status=${run.Status} success=${result.success}`);
+}
+
 /** Extract the persisted root run ID from a completed client result (undefined if none persisted). */
 export function RunIdOf(result: ExecuteAgentResult): string | undefined {
-    const run = (result as unknown as { agentRun?: { ID?: string } }).agentRun;
-    return run?.ID;
+    return result.agentRun?.ID;
 }
 
 /** @deprecated Use {@link RunIdOf}. */
@@ -201,17 +219,23 @@ export async function readRun(provider: IMetadataProvider, user: UserInfo, runId
     return ReadRun(provider, user, runId);
 }
 
-/** Read every step of a run fresh, oldest first. */
+/**
+ * Read every step of a run fresh, oldest first. A step that points at an earlier step's end payload
+ * (`PayloadAtStartSourceStepID` / `PayloadAtEndSourceStepID`) gets that payload resolved in place.
+ */
 export async function ReadSteps(provider: IMetadataProvider, user: UserInfo, runId: string): Promise<AgentStepRow[]> {
     const r = await RunView.FromMetadataProvider(provider).RunView<AgentStepRow>({
         EntityName: 'MJ: AI Agent Run Steps',
         ExtraFilter: `AgentRunID='${runId}'`,
-        Fields: ['ID', 'StepType', 'Status', 'TargetLogID', 'PayloadAtStart', 'PayloadAtEnd', 'OutputData', 'ErrorMessage', 'FinalPayloadValidationMessages'],
+        Fields: ['ID', 'StepType', 'Status', 'TargetID', 'TargetLogID', 'PayloadAtStart', 'PayloadAtStartSourceStepID', 'PayloadAtEnd', 'PayloadAtEndSourceStepID', 'OutputData', 'ErrorMessage', 'FinalPayloadValidationMessages'],
         OrderBy: '__mj_CreatedAt ASC',
         ResultType: 'simple',
         BypassCache: true
     }, user);
-    return RequireRows(r, `step read for run ${runId}`);
+    const steps = RequireRows(r, `step read for run ${runId}`);
+    ApplyResolvedPayloadAtEnd(steps);
+    ApplyResolvedPayloadAtStart(steps);
+    return steps;
 }
 
 /** @deprecated Use {@link ReadSteps}. */
@@ -340,6 +364,25 @@ export function ReadPayloadAudit(steps: AgentStepRow[]): PayloadAudit {
 /** @deprecated Use {@link ParseStepPayloadChange}. */
 export function parseStepPayloadChange(step: AgentStepRow): PayloadChangeResultSummary | undefined {
     return ParseStepPayloadChange(step);
+}
+
+type ScriptPayload = Record<string, string | Record<string, string>>;
+
+/** Require every scripted write in ONE response. Neither input Messages nor model prose proves an attempt. */
+export function ProposedPayloadWrites(
+    runs: ReadonlyArray<Pick<PromptRunRow, 'Result'>>, expected: Record<string, string>
+): boolean {
+    return runs.some(({ Result }) => {
+        const request = ParseJsonObject(Result).payloadChangeRequest as AgentPayloadChangeRequest<ScriptPayload> | undefined;
+        if (!request || typeof request !== 'object') return false;
+        const writes = [request.newElements, request.updateElements, request.replaceElements];
+        return Object.entries(expected).every(([path, value]) => writes.some(bucket => {
+            // PayloadManager accepts dotted keys and nested objects for these one- or two-level paths.
+            const [root, leaf] = path.split('.');
+            const nested = bucket?.[root];
+            return bucket?.[path] === value || (leaf && typeof nested === 'object' && nested?.[leaf] === value);
+        }));
+    });
 }
 
 /** Safe JSON.parse to a record; returns {} on failure. */
@@ -487,8 +530,8 @@ export async function RunWithCompliance(
     if (diagnose && lastRunId) {
         try {
             evidence = `\n  last attempt (runId=${lastRunId}):\n${await diagnose(lastRunId)}`;
-        } catch (e) {
-            evidence = `\n  (diagnostic for runId=${lastRunId} failed: ${e instanceof Error ? e.message : String(e)})`;
+        } catch {
+            evidence = `\n  (diagnostic for runId=${lastRunId} failed)`;
         }
     }
     throw new Error(

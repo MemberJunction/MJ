@@ -228,6 +228,13 @@ if (saved) {
 await newUser.Delete();
 ```
 
+#### High-Throughput Saves with `SaveReturnMode: 'datestamps_only'`
+
+When saving high-write entities (such as `AIPromptRun`, `AIAgentRun`, `AIAgentRunStep`, `ConversationDetail`, or `AuditLog`) whose UUID primary keys are pre-populated on `NewRecord()` and whose `BaseView` includes expensive joins or large `NVARCHAR(MAX)` columns, `SQLServerDataProvider` supports `SaveReturnMode: 'datestamps_only'` at both the entity level (`Entity.Configuration.SaveReturnMode`) and per-save (`EntitySaveOptions.SaveReturnMode`):
+
+- **Entity-level `SaveReturnMode: 'datestamps_only'`**: CodeGen generates `spCreate*` and `spUpdate*` procedures that return only `[PK], [__mj_CreatedAt], [__mj_UpdatedAt]` directly from `BaseTable` (skipping `BaseView`). When `TrackRecordChanges` is enabled, `SQLServerDataProvider` declares a narrow `@ResultTable` matching only those primary key and timestamp columns, captures the `EXEC` output, and returns `SELECT [PK], [__mj_CreatedAt], [__mj_UpdatedAt] FROM @ResultTable`.
+- **Per-save `options.SaveReturnMode = 'datestamps_only'` on a `'full'` entity**: Even when the compiled stored procedure returns the full view row (and regardless of whether `TrackRecordChanges` is enabled), `SQLServerDataProvider` captures `EXEC` into a `@ResultTable` matching the stored procedure's full output shape and projects only `SELECT [PK], [__mj_CreatedAt], [__mj_UpdatedAt] FROM @ResultTable` over the TDS wire. `DatabaseProviderBase` then merges the returned primary key and database-generated timestamps onto the in-memory `BaseEntity` fields (omitting unloaded virtual columns on new records so they remain `NotLoaded = true`) so optimistic concurrency checking (`__mj_UpdatedAt`) remains accurate without transferring large `NVARCHAR(MAX)` columns back from SQL Server.
+
 ### Transaction Groups
 
 Transaction groups execute multiple entity operations within a single database transaction, with automatic rollback on failure.
@@ -778,3 +785,10 @@ For comprehensive documentation on virtual entities, their configuration, and ad
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../LICENSE) for details.
+
+## Related Guides
+
+- [Transactions & Batching Guide](../../guides/TRANSACTIONS_AND_BATCHING_GUIDE.md)
+- [Caching & Pub/Sub Guide](../../guides/CACHING_AND_PUBSUB_GUIDE.md)
+- [Native Row-Level Security Guide](../../guides/NATIVE_RLS_GUIDE.md)
+- [Serverless Database Auto-Pause Guide](../../guides/SERVERLESS_DATABASE_AUTO_PAUSE_GUIDE.md)

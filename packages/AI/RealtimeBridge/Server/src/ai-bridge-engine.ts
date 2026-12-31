@@ -7,12 +7,27 @@ import {
     LogStatusEx,
     RunView,
     RegisterForStartup,
+    EntitySaveOptions,
 } from '@memberjunction/core';
 import { performance } from 'node:perf_hooks';
+import { hostname } from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { BaseSingleton, MJGlobal, EscapeSQLString } from '@memberjunction/global';
 import {
+    Fmp4AudioSeconds,
+    InboundVideoRateOf,
+    InboundVideoStreamsOf,
     IRealtimeSession,
+    IsAgentParticipantIdentity,
+    ReadFmp4Init,
+    RealtimeMediaKind,
     RealtimeTranscript,
+    UnnamedVideoSourceLabel,
+    VideoSourceEndedNote,
+    VideoSourceSeenNote,
+    type Fmp4Init,
+    type RealtimeInputFrame,
+    type RealtimeVideoFrame,
 } from '@memberjunction/ai';
 import {
     MJAIBridgeProviderEntity,
@@ -26,10 +41,13 @@ import {
     AIBridgeEngineBase,
     BaseRealtimeBridge,
     BaseTelephonyBridge,
+    BridgeAvatarFailure,
+    type BridgeConfiguration,
     BridgeMediaFrame,
     BridgeMediaTrackKind,
     BridgeParticipantInfo,
     BridgeDisconnectReason,
+    BridgeVideoSourceEnd,
     RealtimeBridgeContext,
     TurnTakingPolicy,
     TurnTakingPolicyConfig,
@@ -52,15 +70,18 @@ import {
     TurnAddressingMode,
 } from '@memberjunction/ai-bridge-base';
 import { MultiAgentRoomCoordinator, RoomCoordinatorLimits, RoomFloorState } from './multi-agent-room-coordinator';
-import { FullDuplexTurnGate, HumanSpeechDetector, OutputVerdict } from './full-duplex-turn-gate';
+import { FullDuplexTurnGate, HumanSpeechDetector, OutputGateResult, OutputVerdict } from './full-duplex-turn-gate';
 import { DtmfCoalescer } from './dtmf-coalescer';
 import { AppendTranscriptTurn, BridgeTranscriptTurn, BuildPriorTranscript } from './bridge-prior-transcript';
+import { BuildRoomRosterContextNote, DedupeRoomHumans, RoomRosterHuman } from './room-roster-context';
 
 /**
  * Entity names — centralised so the `MJ:`-prefix convention is applied in exactly one place.
  */
 const SESSION_BRIDGE_ENTITY = 'MJ: AI Agent Session Bridges';
 const SESSION_BRIDGE_PARTICIPANT_ENTITY = 'MJ: AI Agent Session Bridge Participants';
+/** {@link ActiveBridgeSession.LastRosterSignature} once a session has been told everyone else left. */
+const ROOM_EMPTY_SIGNATURE = '[room:empty]';
 
 /**
  * Grace window after the last human leaves a room before the bot auto-leaves. Long enough that a page
@@ -118,7 +139,26 @@ const SESSION_HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
 const ORPHAN_RECONCILE_INTERVAL_MS = 10 * 60 * 1000;
 
 /** How many times a dropped model session is re-opened before the call is ended. Never a loop. */
-const MAX_MODEL_RECOVERY_ATTEMPTS = 1;
+export const MAX_MODEL_RECOVERY_ATTEMPTS = 1;
+
+/**
+ * Hard-max failsafe timeout (ms) for inbound audio suppression during an initial greeting when
+ * `MaxDurationMs` is omitted — bounds suppression so a stalled or dropped greeting never leaves
+ * inbound audio muted indefinitely.
+ */
+export const DEFAULT_GREETING_SUPPRESSION_MAX_MS = 15_000;
+
+/**
+ * Default timeout (ms) spent waiting on `IRealtimeSession.WaitForReady` before triggering or
+ * re-triggering the initial greeting.
+ */
+export const DEFAULT_GREETING_READY_TIMEOUT_MS = 10_000;
+
+/**
+ * Default upper bound on queued inbound audio frames when `SuppressInboundAudioDuringGreeting`
+ * runs in `'buffer'` mode — protects memory against prolonged greeting stalls via FIFO eviction.
+ */
+export const DEFAULT_GREETING_BUFFER_MAX_FRAMES = 500;
 
 /** Said to the caller, at the carrier, when the model session is lost and cannot be recovered. */
 const MODEL_LOSS_CALLER_MESSAGE =
@@ -166,6 +206,16 @@ export interface BridgeTranscriptLine {
     SpeakerParticipantID?: string;
     /** The final transcript text for the turn. */
     Text: string;
+    /** When true, this final line refines/replaces the previous persisted row for this speaker role. */
+    ReplacesPrevious?: boolean;
+    /** When true, this represents model-authored internal thought and MUST NOT be persisted. */
+    IsThought?: boolean;
+    /** `'normal'` conversation speech or `'narration'` progress updates. */
+    Kind?: 'normal' | 'narration';
+    /** Epoch-ms start timestamp of the utterance. */
+    UtteranceStartMs?: number;
+    /** Epoch-ms end timestamp of the utterance. */
+    UtteranceEndMs?: number;
 }
 
 /**
@@ -241,38 +291,57 @@ export interface TurnModeratorContext {
  */
 export type TurnModerator = (ctx: TurnModeratorContext) => Promise<string[]>;
 
+/** What follows an instance's prefix in a `HostInstanceID`: a process id, then a boot id. */
+const PID_AND_BOOT_ID = /^\d+:[^:]+$/;
+
 /**
- * The host-instance identity provider the engine uses to stamp `HostInstanceID` for node affinity
- * and orphan reconciliation. Mirrors `@memberjunction/server`'s `HostInstance` helper but is
- * **injected** so this server-tier engine has no hard dependency on MJServer (which would create a
- * layering inversion) and so tests can supply a deterministic identity.
+ * The identity of the server instance that hosts this engine, and of its current boot. The engine stamps
+ * {@link IHostInstanceIdentity.GetHostInstanceID} into the `HostInstanceID` of every `MJ: AI Agent Session Bridges`
+ * row it creates, and its orphan reconcile ({@link AIBridgeEngine.ReconcileOrphans}) closes the rows that
+ * {@link IHostInstanceIdentity.IsPriorBoot} says an earlier boot of this instance left.
+ *
+ * An instance must be something only one live process can be at a time, so that a row stamped by another boot of it
+ * was left by a process that has ended. MJServer's instance is a host and the port it serves on; it injects the
+ * identity its `MJ: AI Agent Sessions` rows carry (`hostname:port:pid:bootId`). The identity is **injected**
+ * ({@link AIBridgeEngine.SetHostInstanceIdentity}) so this server-tier engine has no dependency on MJServer (a
+ * layering inversion) and tests can supply a fixed one; a {@link DefaultHostInstanceIdentity} applies until then.
  *
  * @see `/plans/realtime/realtime-bridges-architecture.md` §10 (host affinity + janitor).
  */
 export interface IHostInstanceIdentity {
-    /** Returns this process's stable host-instance identity (`hostname:pid:bootId`). */
+    /** This boot's id, stamped into the `HostInstanceID` of the bridge rows it creates. */
     GetHostInstanceID(): string;
 
-    /** Returns the host-name prefix (`hostname:`) matching ANY boot of this OS host. */
-    GetHostNamePrefix(): string;
+    /**
+     * The prefix every boot of this instance stamps and no other instance's id starts with. The reconcile reads the
+     * open bridge rows under it (a SQL `LIKE`), then asks {@link IHostInstanceIdentity.IsPriorBoot} about each one.
+     */
+    GetInstancePrefix(): string;
+
+    /**
+     * Whether a `HostInstanceID` was stamped by another boot of this instance, a process that has ended. False for
+     * this boot's id, for any other instance's, and for null. The reconcile closes a row only when this is true, so
+     * the check must be exact: a SQL `LIKE` reads a `_` in a host name as any character.
+     *
+     * @param hostInstanceID A bridge row's `HostInstanceID`.
+     */
+    IsPriorBoot(hostInstanceID: string | null | undefined): boolean;
 }
 
 /**
- * A default {@link IHostInstanceIdentity} for standalone use (and a sane fallback when the host
- * application does not inject one). Generates a stable `unknown-host:pid:bootId` identity at module
- * load. Production hosts (MJServer) inject the real `HostInstance` helper so the janitor's host
- * affinity matches across the whole deployment.
+ * The {@link IHostInstanceIdentity} the engine uses until the host injects one: this process alone, on this host.
+ * Its id is `hostname:pid-<pid>:<pid>:<bootId>`, the shape MJServer gives a process that serves no port, so
+ * {@link DefaultHostInstanceIdentity.IsPriorBoot} matches only an earlier process that had this pid on this host,
+ * which has ended. It never matches another live process's bridges. A host whose instance outlives a restart (MJServer:
+ * a host and a port) injects its own identity, so that its reconcile closes what an earlier boot left.
  */
 export class DefaultHostInstanceIdentity implements IHostInstanceIdentity {
-    private readonly hostName: string;
+    private readonly instancePrefix: string;
     private readonly instanceId: string;
 
     constructor() {
-        const pid = typeof process !== 'undefined' && process.pid ? process.pid : 0;
-        // A cheap, dependency-free random boot id; good enough for the fallback path.
-        const bootId = Math.random().toString(36).slice(2) + Date.now().toString(36);
-        this.hostName = 'unknown-host';
-        this.instanceId = `${this.hostName}:${pid}:${bootId}`;
+        this.instancePrefix = `${hostname()}:pid-${process.pid}:`;
+        this.instanceId = `${this.instancePrefix}${process.pid}:${randomUUID()}`;
     }
 
     /** @inheritdoc */
@@ -281,8 +350,17 @@ export class DefaultHostInstanceIdentity implements IHostInstanceIdentity {
     }
 
     /** @inheritdoc */
-    public GetHostNamePrefix(): string {
-        return `${this.hostName}:`;
+    public GetInstancePrefix(): string {
+        return this.instancePrefix;
+    }
+
+    /** @inheritdoc */
+    public IsPriorBoot(hostInstanceID: string | null | undefined): boolean {
+        if (!hostInstanceID || hostInstanceID === this.instanceId) {
+            return false;
+        }
+        const prefix = this.instancePrefix;
+        return hostInstanceID.startsWith(prefix) && PID_AND_BOOT_ID.test(hostInstanceID.slice(prefix.length));
     }
 }
 
@@ -372,7 +450,7 @@ export interface StartBridgeSessionParams {
     DisableAutoResponse?: boolean;
 
     /** Per-session bridge configuration (resolved credential refs, region, …) passed to the driver. */
-    Configuration?: Record<string, unknown>;
+    Configuration?: BridgeConfiguration;
 
     /**
      * Optional server-side channel-plane host (Part A — the generic channel wiring). When supplied,
@@ -452,11 +530,139 @@ export interface StartBridgeSessionParams {
     RecoverRealtimeSession?: BridgeRealtimeSessionRecovery;
 
     /**
+     * Re-opens the model session WITHOUT its avatar, seeded with the conversation so far, when the bridge reports it can
+     * no longer show the avatar ({@link BaseRealtimeBridge.OnAvatarUnavailable}: its decoders kept failing, or the room
+     * refused the video track). The replacement renders audio only, so the model stops generating video nobody sees.
+     * Called at most once per session, apart from {@link RecoverRealtimeSession}'s attempts. When absent, the session goes
+     * on as it is (audio still plays; the avatar's video is generated and not shown).
+     */
+    RecoverRealtimeSessionWithoutAvatar?: BridgeRealtimeSessionRecovery;
+
+    /**
+     * Told every time the bridge reports it can no longer show the avatar (including again after its room client
+     * rejoins), so the host can mark the agent audio-only in the room on the server's authority. The bot's own token
+     * cannot change its attributes. Errors are logged, never thrown into the bridge.
+     */
+    OnAvatarUnavailable?: (reason: BridgeAvatarFailure) => void | Promise<void>;
+
+    /**
      * Called once at the end of {@link AIBridgeEngine.StopBridgeSession} for this session, after the bridge row is
      * terminal — the place for the host to close the rest of the session's bookkeeping (the agent session row, a
      * capacity lease). Must not throw; a throw is logged and swallowed.
      */
     OnSessionEnded?: (reason: BridgeDisconnectReason) => void | Promise<void>;
+
+    /**
+     * Domain-neutral configuration for suppressing inbound audio while the session's initial greeting
+     * plays. Accepts `true` (shorthand for `{ Mode: 'drop' }` with {@link DEFAULT_GREETING_SUPPRESSION_MAX_MS})
+     * or a {@link GreetingInboundSuppressionOptions} object specifying explicit `'drop'` vs `'buffer'`
+     * semantics, hard-max failsafe duration, and optional greeting trigger / mid-window recovery re-trigger.
+     */
+    SuppressInboundAudioDuringGreeting?: boolean | GreetingInboundSuppressionOptions;
+
+    /** Existing `AIAgentSessionBridge` row to transition in place instead of creating a new row. */
+    ExistingBridgeRow?: MJAIAgentSessionBridgeEntity;
+
+    /** Existing `AIAgentSessionBridge` row ID to load and transition in place instead of creating a new row. */
+    ExistingBridgeRowID?: string;
+}
+
+/** How inbound audio frames are handled while the initial greeting suppression window is active. */
+export type GreetingInboundAudioMode = 'drop' | 'buffer';
+
+/** Reason a greeting inbound audio suppression window ended. */
+export type GreetingSuppressionReleaseReason =
+    | 'greeting-completed'
+    | 'explicit'
+    | 'failsafe'
+    | 'ready-failed'
+    | 'teardown';
+
+/**
+ * Context passed to {@link GreetingInboundSuppressionOptions.OnTriggerGreeting} when the engine
+ * triggers the initial greeting or re-triggers it after a mid-window model recovery.
+ */
+export interface GreetingTriggerContext {
+    /** `true` when triggered after recovering a dropped model session mid-window; `false` at initial start. */
+    IsRecovery: boolean;
+    /** `0` at initial start, or the 1-based recovery attempt number (`<= MAX_MODEL_RECOVERY_ATTEMPTS`). */
+    Attempt: number;
+}
+
+/**
+ * Domain-neutral configuration for suppressing inbound audio while a session's initial greeting
+ * plays. Protects the greeting from premature VAD interruption or background noise, enforces an
+ * explicit `'drop'` vs `'buffer'` policy, bounds the window with a hard-max failsafe timer, and
+ * supports re-triggering the greeting on mid-window model recovery.
+ */
+export interface GreetingInboundSuppressionOptions {
+    /**
+     * Explicit inbound audio policy while the greeting suppression window is active:
+     * - `'drop'` (default): discard inbound `audio-in` frames until the window releases.
+     * - `'buffer'`: queue inbound `audio-in` frames (bounded by {@link MaxBufferedFrames}) and
+     *   flush them in FIFO order to `IRealtimeSession.SendInput` when the window releases.
+     */
+    Mode?: GreetingInboundAudioMode;
+
+    /**
+     * Hard-max failsafe timeout (ms) after which suppression releases unconditionally even if no
+     * greeting completion signal arrives. Defaults to {@link DEFAULT_GREETING_SUPPRESSION_MAX_MS}.
+     */
+    MaxDurationMs?: number;
+
+    /**
+     * Optional domain-neutral instructions used to trigger the greeting via
+     * `IRealtimeSession.RequestSpokenTurn` (falling back to `RequestSpokenUpdate` when absent),
+     * and to re-trigger it if the model session drops and recovers mid-window.
+     */
+    GreetingInstructions?: string;
+
+    /**
+     * Optional domain-neutral callback invoked once the `IRealtimeSession` is ready (`WaitForReady?`)
+     * to trigger the greeting at session start and on mid-window model recovery. Takes precedence
+     * over {@link GreetingInstructions} when both are provided.
+     */
+    OnTriggerGreeting?: (session: IRealtimeSession, context: GreetingTriggerContext) => void | Promise<void>;
+
+    /**
+     * Maximum time (ms) to await `IRealtimeSession.WaitForReady?` before triggering or re-triggering
+     * the greeting. Defaults to {@link DEFAULT_GREETING_READY_TIMEOUT_MS}.
+     */
+    ReadyTimeoutMs?: number;
+
+    /**
+     * Maximum number of inbound audio frames retained when `Mode === 'buffer'` before evicting the
+     * oldest buffered frame FIFO. Defaults to {@link DEFAULT_GREETING_BUFFER_MAX_FRAMES}.
+     */
+    MaxBufferedFrames?: number;
+}
+
+/** Live runtime state for {@link StartBridgeSessionParams.SuppressInboundAudioDuringGreeting}. */
+export interface GreetingSuppressionState {
+    /** `true` while inbound audio suppression is currently active. */
+    Active: boolean;
+    /** `true` once the greeting window has completed or timed out (prevents post-greeting recovery re-triggers). */
+    Completed: boolean;
+    /** Effective inbound audio policy (`'drop'` or `'buffer'`). */
+    Mode: GreetingInboundAudioMode;
+    /** Configured hard-max failsafe timeout in milliseconds. */
+    MaxDurationMs: number;
+    /** Configured readiness wait timeout in milliseconds. */
+    ReadyTimeoutMs: number;
+    /** Configured FIFO buffer cap when `Mode === 'buffer'`. */
+    MaxBufferedFrames: number;
+    /** Optional instructions used to trigger/re-trigger the greeting. */
+    GreetingInstructions?: string;
+    /** Optional callback used to trigger/re-trigger the greeting. */
+    OnTriggerGreeting?: (session: IRealtimeSession, context: GreetingTriggerContext) => void | Promise<void>;
+    /** Buffered inbound audio frames awaiting release (only populated when `Mode === 'buffer'`). */
+    BufferedFrames: RealtimeInputFrame[];
+    /** Failsafe timer handle; always cleared on release or teardown. */
+    FailsafeTimer?: ReturnType<typeof setTimeout>;
+    /** Cancels any pending `WaitForReady` greeting wait on release, recovery replacement, or teardown. */
+    ReadyAbortController?: AbortController;
+    /** Why the window was released, once {@link Active} transitions to `false`. */
+    ReleaseReason?: GreetingSuppressionReleaseReason;
 }
 
 /** What {@link StartBridgeSessionParams.RecoverRealtimeSession} is told about the loss it is recovering from. */
@@ -563,6 +769,18 @@ export interface ActiveBridgeSession {
     TurnTakingAnnounced?: boolean;
 
     /**
+     * The last room-roster context note sent to this session (model-native mode). A roster broadcast skips a session
+     * whose note would be identical, so a roster event that changes nothing this agent can see sends nothing.
+     */
+    LastRosterSignature?: string;
+
+    /**
+     * The humans this session's driver last reported in the room (from its participant roster). Feeds the room-roster
+     * context note; absent when the provider reports no roster.
+     */
+    KnownHumanParticipants?: Array<{ Identity: string; DisplayName: string }>;
+
+    /**
      * Whether the model's blind auto-response is OFF for this session (multi-agent meeting). When `true`
      * the bridge is the sole speech trigger — a `Speak` decision issues one `RequestSpokenUpdate`. When
      * `false` the model auto-responds and the engine stays hands-off (forcing would double-fire).
@@ -596,6 +814,12 @@ export interface ActiveBridgeSession {
      */
     IsTranscriptScribe: boolean;
 
+    /** Most recent advertised agent state (`initializing` | `listening` | `thinking` | `speaking` | `idle`). */
+    CurrentAgentState?: 'idle' | 'initializing' | 'listening' | 'thinking' | 'speaking';
+
+    /** Epoch timestamp captured on the first partial transcript fragment of an active utterance. */
+    PendingUtteranceStartMs?: number;
+
     /**
      * Whether this session currently holds the room's speaking floor (multi-agent floor control). Set when
      * the engine claims the floor before triggering speech in meeting mode, cleared when the agent's own
@@ -622,6 +846,14 @@ export interface ActiveBridgeSession {
      * no speaker label. Approximate (single-speaker-at-a-time); `undefined` until the first diarized frame.
      */
     LastInboundSpeaker?: string;
+
+    /**
+     * The camera and screen sources whose frames reached the current model session (`SourceID` → the label the model was
+     * given). A source not in it is new to the model, which is told what it can now see before its first frame; when one
+     * in it ends, the model is told, by that label, that it can no longer see it (and only about sources it actually saw).
+     * Cleared when a recovered session replaces the model.
+     */
+    SeenVideoSources: Map<string, string>;
 
     /** This agent's participation style for the room moderator (`'proactive'` | `'addressed-only'`). */
     ParticipationMode: 'proactive' | 'addressed-only';
@@ -676,6 +908,21 @@ export interface ActiveBridgeSession {
     /** Model-session recovery factory (see {@link StartBridgeSessionParams.RecoverRealtimeSession}). */
     RecoverRealtimeSession?: BridgeRealtimeSessionRecovery;
 
+    /** The audio-only replacement factory (see {@link StartBridgeSessionParams.RecoverRealtimeSessionWithoutAvatar}). */
+    RecoverRealtimeSessionWithoutAvatar?: BridgeRealtimeSessionRecovery;
+
+    /** The host's avatar take-down listener (see {@link StartBridgeSessionParams.OnAvatarUnavailable}). */
+    OnAvatarUnavailable?: (reason: BridgeAvatarFailure) => void | Promise<void>;
+
+    /** Whether the model session was already replaced because its avatar could not be shown (once per session). */
+    AvatarReplaced?: boolean;
+
+    /**
+     * The avatar stream's latest init segment, read: its audio track's timescale lets the floor gate count an avatar
+     * piece's speaking time. Every stream (a turn, a resumed or replaced model session) opens with its own init.
+     */
+    AvatarInit?: Fmp4Init | null;
+
     /** End-of-session hook (see {@link StartBridgeSessionParams.OnSessionEnded}). */
     OnSessionEnded?: (reason: BridgeDisconnectReason) => void | Promise<void>;
 
@@ -699,6 +946,9 @@ export interface ActiveBridgeSession {
 
     /** Epoch-ms of the last write of the agent session row's `LastActiveAt`. */
     LastSessionHeartbeatMs: number;
+
+    /** Live inbound-audio greeting suppression state when configured via {@link StartBridgeSessionParams.SuppressInboundAudioDuringGreeting}. */
+    GreetingSuppression?: GreetingSuppressionState;
 }
 
 /**
@@ -724,8 +974,8 @@ export interface ActiveBridgeSession {
  *   `AIAgentSessionBridgeParticipant` rows.
  * - **Turn-taking integration** — holds a {@link TurnTakingPolicy} per session and feeds diarized
  *   transcript segments through it, acting on the decision (Speak / PostToChat / Silent).
- * - **Janitor scaffold** — {@link ReconcileOrphans} force-closes Connected bridges left by a dead
- *   host, following the `SessionJanitor` shape.
+ * - **Janitor scaffold** — {@link ReconcileOrphans} force-closes Connected bridges left by an earlier
+ *   boot of this instance (see {@link IHostInstanceIdentity}), following the `SessionJanitor` shape.
  *
  * The engine never constructs the realtime model: the {@link IRealtimeSession} is injected via
  * {@link StartBridgeSessionParams}, keeping the only coupling the transport seam itself and making
@@ -759,11 +1009,18 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
 
     /** roomKey (lowercased) → the bridge id of that room's current transcript scribe. Election dedup. */
     private readonly roomScribes = new Map<string, string>();
-    /** Diagnostic: session ids that have already logged their first inbound / outbound media frame. */
-    private diagInbound = new Set<string>();
-    private diagOutbound = new Set<string>();
+    /**
+     * Diagnostic: the bridges (by `SessionBridgeID`) that have logged their first inbound media frame. An ending bridge
+     * adds no id, and {@link StopBridgeSession} drops its id, so a long-running host keeps only its live bridges.
+     */
+    private readonly diagInbound = new Set<string>();
+    /** Diagnostic: the bridges that have logged the agent's first outbound audio, kept the same way as {@link diagInbound}. */
+    private readonly diagOutbound = new Set<string>();
     /** In-memory registry of bridged sessions this process currently hosts, keyed by bridge id (lowercased). */
     private activeSessions = new Map<string, ActiveBridgeSession>();
+
+    /** In-flight teardown promises keyed by bridge id (lowercased) so concurrent stops deduplicate cleanly. */
+    private stoppingSessions = new Map<string, Promise<boolean>>();
 
     /** Per-room, per-utterance-text last-dispatch timestamps — collapses duplicate transcriptions (see {@link ROOM_TURN_DEDUP_MS}). */
     private recentRoomTurnDispatch = new Map<string, number>();
@@ -780,8 +1037,14 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     /** Per-room count of consecutive agent-only turns since the last human turn (optional ping-pong backstop). */
     private roomConsecutiveAgentTurns = new Map<string, number>();
 
-    /** Rooms with a moderator decision in flight — prevents overlapping moderator calls for one room. */
-    private roomModeratorBusy = new Set<string>();
+    /** Per-room active moderator call token — ensures exclusive moderator execution and owner-only unlock. */
+    private roomModeratorBusy = new Map<string, number>();
+
+    /** Monotonic counter generating unique per-call tokens for {@link roomModeratorBusy}. */
+    private nextModeratorToken = 0;
+
+    /** Per-room monotonic epoch incremented on barge-in and teardown to invalidate in-flight moderator calls. */
+    private roomModeratorEpoch = new Map<string, number>();
 
     /** Per-room latest turn that arrived while the moderator was busy — run once the in-flight call finishes (no turn lost). */
     private roomPendingTurn = new Map<string, ModeratorLookbackTurn>();
@@ -822,7 +1085,11 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     /**
      * Deferred-startup entry point (per {@link IStartupSink}). Warms the ONE composed base cache by
      * delegating to {@link AIBridgeEngineBase.Config}; mirrors `AIEngine.HandleStartup`. No double
-     * load — there is only the base's cache to warm.
+     * load — there is only the base's cache to warm. Then starts the same-process stale-session sweep.
+     *
+     * It does not start the orphan reconcile. The host starts that ({@link StartOrphanReconciliation}) once it owns
+     * its instance: the deferred startup can run before MJServer listens on its port, while another live MJAPI may
+     * still hold that port, and a reconcile then would close that MJAPI's bridges as this instance's orphans.
      *
      * @param contextUser The boot/system user context.
      * @param provider Optional metadata provider override (multi-provider scenarios).
@@ -832,10 +1099,6 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         // Begin reaping stale live sessions (idle / over-duration) — the same-process backstop to the
         // occupancy auto-leave + the prior-boot orphan reconcile. Idempotent.
         this.StartStaleSessionSweep();
-        // Reconcile prior-boot orphans now and periodically. Needs a user + provider for the writes.
-        if (contextUser && provider) {
-            this.StartOrphanReconciliation(contextUser, provider);
-        }
     }
 
     /**
@@ -956,11 +1219,12 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     }
 
     /**
-     * Injects the host-instance identity provider used for `HostInstanceID` stamping and janitor
-     * affinity. Production hosts (MJServer) call this once at boot with the real `HostInstance`
-     * helper; standalone callers can rely on the {@link DefaultHostInstanceIdentity}.
+     * Injects the identity of the server instance hosting this engine ({@link IHostInstanceIdentity}): the engine
+     * stamps it into every bridge row it creates and reconciles orphans by it. Call it once at boot, before anything
+     * can start a bridge. MJServer's `Serve` passes the identity its agent-session rows carry, right after it sets its
+     * port. Until then the engine uses a {@link DefaultHostInstanceIdentity}.
      *
-     * @param identity The identity provider to use.
+     * @param identity The identity to use.
      */
     public SetHostInstanceIdentity(identity: IHostInstanceIdentity): void {
         this.hostIdentity = identity;
@@ -1038,36 +1302,36 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * 3. Transition to `Connecting`, build the {@link RealtimeBridgeContext}, call `driver.Connect`.
      * 4. On success: persist the platform handles, transition to `Connected`, wire the transport seam,
      *    wire participant tracking + turn-taking, register the live session.
-     * 5. On failure: transition to `Failed` and rethrow.
+     * 5. On failure: disconnect a connected driver, transition to `Failed` and rethrow. The caller closes the
+     *    {@link IRealtimeSession} of a failed start.
      *
      * @param params The session parameters (including the injected {@link IRealtimeSession}).
      * @returns The live {@link ActiveBridgeSession} handle.
      * @throws When the driver cannot be resolved or `Connect` fails (the row is stamped `Failed`).
      */
     public async StartBridgeSession(params: StartBridgeSessionParams): Promise<ActiveBridgeSession> {
+        const greetingConfig = this.normalizeGreetingSuppressionOptions(params.SuppressInboundAudioDuringGreeting);
         const fullDuplex = params.FullDuplex ?? params.RealtimeSession.Capabilities?.FullDuplex === true;
         const turn = this.buildTurnPolicy(params, fullDuplex);
-        const bridgeRow = await this.createBridgeRow(params, turn.Mode);
+        const bridgeRow = await this.resolveOrCreateBridgeRow(params, turn.Mode);
+        const sessionKey = bridgeRow.ID.toLowerCase();
+        let active: ActiveBridgeSession | undefined;
+        let connectedDriver: BaseRealtimeBridge | undefined;
 
         try {
-            // Resolve the driver inside the try so a resolution failure still stamps the row Failed
-            // (the row already exists at this point — it must not be left dangling as Pending).
             const driver = this.resolveDriver(params.Provider);
-            // Bind the driver's SDK factory BEFORE Connect (Connect constructs the SDK from it). A
-            // per-session BindSdk override wins; otherwise apply the provider's registered native binding.
-            // Resolved drivers start with a default factory that throws "no SDK bound", so this is what
-            // makes a real provider session actually connect.
             this.bindDriverSdk(params, driver);
             await this.transitionStatus(bridgeRow, 'Connecting', params);
             const ctx = this.buildBridgeContext(params);
             const result = await driver.Connect(ctx);
+            connectedDriver = driver;
 
             bridgeRow.ExternalConnectionID = result.ExternalConnectionId;
             bridgeRow.BotParticipantID = result.BotParticipantId;
             bridgeRow.ConnectedAt = new Date();
             await this.transitionStatus(bridgeRow, 'Connected', params);
 
-            const active: ActiveBridgeSession = {
+            active = {
                 SessionBridgeID: bridgeRow.ID,
                 AgentSessionID: params.AgentSessionID,
                 AgentID: params.AgentID,
@@ -1098,18 +1362,20 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 TranscriptSink: params.TranscriptSink,
                 OnBargeIn: params.OnBargeIn,
                 RecoverRealtimeSession: params.RecoverRealtimeSession,
+                RecoverRealtimeSessionWithoutAvatar: params.RecoverRealtimeSessionWithoutAvatar,
+                OnAvatarUnavailable: params.OnAvatarUnavailable,
                 OnSessionEnded: params.OnSessionEnded,
                 TranscriptTail: [],
                 ModelRecoveryAttempts: 0,
                 ModelRecovering: false,
                 Ending: false,
                 LastSessionHeartbeatMs: Date.now(),
+                SeenVideoSources: new Map<string, string>(),
+                GreetingSuppression: greetingConfig ? this.createGreetingSuppressionState(greetingConfig) : undefined,
             };
 
+            this.activeSessions.set(sessionKey, active);
             this.electTranscriptScribe(active);
-            // Join the room's floor-control roster (keyed on the shared room). For a single-agent room this
-            // is a 1-member room where the floor is always free — so floor control is a no-op until a 2nd
-            // agent joins, at which point they take turns. Unregistered on teardown.
             if (active.RoomKey) {
                 this.roomCoordinator.RegisterRoomParticipant(active.RoomKey, active.AgentSessionID);
             }
@@ -1119,22 +1385,41 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             this.wireTurnTaking(active);
             this.wireFullDuplexTurnGate(active, params);
             await this.wireChannelPlane(active);
-            this.wireTurnTakingTools(active);
 
-            this.activeSessions.set(bridgeRow.ID.toLowerCase(), active);
-            this.announceTurnTaking(active.RoomKey); // after registration, so the newcomer is counted among the room's agents
+            if (active.Ending || !this.activeSessions.has(sessionKey)) {
+                return active;
+            }
+
+            this.wireTurnTakingTools(active);
+            this.announceTurnTaking(active.RoomKey);
+            this.broadcastRoomRosterContext(active.RoomKey);
+            if (active.GreetingSuppression?.Active) {
+                this.armGreetingFailsafeTimer(active);
+                await this.kickoffInitialGreeting(active);
+            }
             LogStatus(`[AIBridgeEngine] Bridge session ${bridgeRow.ID} connected via ${params.Provider.Name}`);
             return active;
         } catch (err) {
-            await this.failBridgeRow(bridgeRow, params, err);
+            if (active && !active.Ending) {
+                active.Ending = true;
+                this.activeSessions.delete(sessionKey);
+                await this.releaseBridge(active, 'Error');
+            } else if (!active && connectedDriver) {
+                await this.disconnectBridge(connectedDriver, bridgeRow.ID, 'Error');
+            }
+            // A row another host claimed is that host's to update.
+            if (!bridgeRow.LatestResult?.ConcurrencyConflict) {
+                await this.failBridgeRow(bridgeRow, params, err instanceof Error ? err.message : String(err));
+            }
             throw err;
         }
     }
 
     /**
      * Stops a bridged session: disconnects the driver, tears down the wired listeners, and transitions
-     * the bridge row to `Disconnected` with the supplied `CloseReason`. Idempotent — stopping a
-     * session this process no longer holds still attempts to reconcile the durable row.
+     * the bridge row to `Disconnected` with the supplied `CloseReason`. Idempotent — concurrent calls
+     * share the in-flight teardown promise, and stopping a session this process no longer holds still
+     * reconciles the durable row.
      *
      * @param sessionBridgeID The `AIAgentSessionBridge` row id to stop.
      * @param reason Why the bridge is closing (mirrors `CloseReason`).
@@ -1149,24 +1434,66 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         provider?: IMetadataProvider,
     ): Promise<boolean> {
         const key = sessionBridgeID.toLowerCase();
-        const active = this.activeSessions.get(key);
-
-        if (active) {
-            active.Ending = true; // ignore model-loss signals that race the teardown
-            await this.disconnectDriver(active, reason);
-            this.activeSessions.delete(key);
-            const done = await this.markBridgeDisconnected(
-                sessionBridgeID,
-                reason,
-                active.ContextUser ?? contextUser,
-                active.MetadataProvider ?? provider,
-            );
-            await this.runSessionEndedHook(active, reason);
-            return done;
+        const inFlight = this.stoppingSessions.get(key);
+        if (inFlight) {
+            return inFlight;
         }
 
-        // Not held by this process — still reconcile the durable row (janitor / cross-host close).
+        const active = this.activeSessions.get(key);
+        if (active) {
+            active.Ending = true;
+            this.activeSessions.delete(key);
+            this.releaseTranscriptScribe(active);
+            const stopPromise = this.finishStopActiveSession(active, sessionBridgeID, reason, contextUser, provider)
+                .finally(() => {
+                    this.stoppingSessions.delete(key);
+                });
+            this.stoppingSessions.set(key, stopPromise);
+            return stopPromise;
+        }
+
         return this.markBridgeDisconnected(sessionBridgeID, reason, contextUser, provider);
+    }
+
+    /** Completes async teardown for a session already removed from {@link activeSessions}. */
+    private async finishStopActiveSession(
+        active: ActiveBridgeSession,
+        sessionBridgeID: string,
+        reason: BridgeDisconnectReason,
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<boolean> {
+        await Promise.resolve();
+        await this.disconnectDriver(active, reason);
+        this.releaseTranscriptScribe(active);
+        this.broadcastRoomRosterContext(active.RoomKey);
+        this.diagInbound.delete(active.SessionBridgeID);
+        this.diagOutbound.delete(active.SessionBridgeID);
+        const done = await this.markBridgeDisconnected(
+            sessionBridgeID,
+            reason,
+            active.ContextUser ?? contextUser,
+            active.MetadataProvider ?? provider,
+        );
+        await this.runSessionEndedHook(active, reason);
+        return done;
+    }
+
+    /**
+     * Releases an active greeting inbound-audio suppression window early (for example, when a host
+     * confirms greeting playout completed via an out-of-band signal). Clears the hard-max failsafe
+     * timer and flushes any buffered frames in `'buffer'` mode. Idempotent.
+     *
+     * @param sessionBridgeID The live bridge session ID.
+     * @returns `true` if suppression was active and released; `false` otherwise.
+     */
+    public CompleteGreetingSuppression(sessionBridgeID: string): boolean {
+        const active = this.activeSessions.get(sessionBridgeID.toLowerCase());
+        if (!active?.GreetingSuppression?.Active) {
+            return false;
+        }
+        this.releaseGreetingSuppression(active, 'explicit');
+        return true;
     }
 
     /** Runs the host's end-of-session hook. A failure is logged — teardown bookkeeping must not be blocked by it. */
@@ -1189,9 +1516,11 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * that pipe.
      *
      * Two hooks, one per direction:
-     * - **Inbound** (`bridge.OnMedia` → `session.SendInput`): what the agent HEARS. Each inbound
-     *   {@link BridgeMediaFrame} from the endpoint is unwrapped to its raw `ArrayBuffer` payload and
-     *   streamed straight to the model.
+     * - **Inbound** (`bridge.OnMedia` → `session.SendInput`): what the agent HEARS (and, for a video model, SEES).
+     *   Each inbound {@link BridgeMediaFrame} from the endpoint is unwrapped to its raw `ArrayBuffer` payload and
+     *   streamed straight to the model. Camera and screen frames go only to a session that declares inbound video; the
+     *   first frame of a source new to the model session is preceded by a note naming it, and the end of a source the
+     *   model saw is followed by one (see {@link VideoSourceSeenNote}, {@link VideoSourceEndedNote}).
      * - **Outbound** (`session.OnOutput` → `bridge.SendMedia`): what the agent SAYS. Each model
      *   output `ArrayBuffer` is wrapped in an outbound audio {@link BridgeMediaFrame} and sent into
      *   the meeting/call.
@@ -1210,9 +1539,11 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             return;
         }
 
-        // Inbound: endpoint media → the agent hears (and, for a video model, SEES) it. The frame's
-        // Track tags the plane, so a human's camera (`video-in`) reaches the model as a `video` frame.
-        // Always read `active.RealtimeSession` — a recovered session replaces it mid-call.
+        // Inbound: endpoint media → the agent hears (and, for a video model, SEES) it. The frame's Track tags the
+        // plane: a camera (`video-in`) or a shared screen (`screen-in`) reaches the model as a `video` frame. Only a
+        // session that declares inbound video gets one; any other driver would read the image as audio. Always read
+        // `active.RealtimeSession` — a recovered session replaces it mid-call.
+        let videoDropNoted = false;
         Bridge.OnMedia((frame: BridgeMediaFrame) => {
             active.LastActivityMs = Date.now();
             // DIARIZATION: the inbound frame carries the speaking participant's identity (when the provider
@@ -1222,16 +1553,81 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             if (frame.Track === 'audio-in' && frame.SpeakerLabel) {
                 active.LastInboundSpeaker = frame.SpeakerLabel;
             }
+            const kind = mediaKindOf(frame.Track);
+            if (kind === 'video' && InboundVideoStreamsOf(active.RealtimeSession.Capabilities) === 0) {
+                if (!videoDropNoted) {
+                    videoDropNoted = true;
+                    LogStatusEx({ message: `[AIBridgeEngine] ${frame.Track} frames are not sent to bridge ${active.SessionBridgeID}: its realtime session does not take inbound video.`, verboseOnly: true });
+                }
+                return;
+            }
             const chunk = this.frameToArrayBuffer(frame);
+            if (kind === 'audio' && this.handleSuppressedInboundAudio(active, frame, chunk)) {
+                return;
+            }
             this.observeInboundHumanSpeech(active, frame, chunk);
             if (chunk && !active.ModelRecovering) {
-                if (!this.diagInbound.has(active.SessionBridgeID)) {
+                if (!active.Ending && !this.diagInbound.has(active.SessionBridgeID)) {
                     this.diagInbound.add(active.SessionBridgeID);
-                    LogStatusEx({ message: `[AIBridgeEngine][diag] FIRST inbound media frame reached the agent (bridge ${active.SessionBridgeID}, track=${frame.Track}). The agent is HEARING you.`, verboseOnly: true });
+                    LogStatusEx({ message: `[AIBridgeEngine][diag] FIRST inbound media frame reached the agent (bridge ${active.SessionBridgeID}, track=${frame.Track}). ${firstInboundFrameMeaning(frame.Track)}`, verboseOnly: true });
                 }
-                active.RealtimeSession.SendInput(chunk, frame.Track === 'video-in' ? 'video' : 'audio');
+                if (kind === 'video') {
+                    this.tellModelVideoSourceSeen(active, frame);
+                }
+                active.RealtimeSession.SendInput({
+                    Data: chunk,
+                    Kind: kind,
+                    MimeType: frame.MimeType,
+                    TimestampMs: frame.TimestampMs,
+                });
             }
         });
+        Bridge.OnVideoSourceEnded((source: BridgeVideoSourceEnd) => this.tellModelVideoSourceEnded(active, source));
+        Bridge.OnAvatarUnavailable((reason: BridgeAvatarFailure) => {
+            void this.notifyHostAvatarUnavailable(active, reason);
+            void this.replaceModelSessionWithoutAvatar(active, reason);
+        });
+    }
+
+    /**
+     * Tells the model what it can now see, right before the first frame of a camera or screen new to the current model
+     * session: the first source, the next one after a switch, a source seen again after it ended, or a replacement
+     * session's first frame. Records the source, so its end is reported. A frame without a `SourceID` is not tracked.
+     * Reads `active.RealtimeSession` each time: a recovered session replaces it.
+     *
+     * @param active The live bridged session.
+     * @param frame The camera or screen frame about to be sent.
+     */
+    private tellModelVideoSourceSeen(active: ActiveBridgeSession, frame: BridgeMediaFrame): void {
+        if (!frame.SourceID || active.SeenVideoSources.has(frame.SourceID)) {
+            return;
+        }
+        const label = frame.SourceLabel ?? fallbackVideoSourceLabel(frame.Track);
+        active.SeenVideoSources.set(frame.SourceID, label);
+        active.RealtimeSession.SendContextNote?.(VideoSourceSeenNote(label));
+    }
+
+    /**
+     * Tells the model it can no longer see a camera or screen whose frames reached it (the person stopped letting agents
+     * see them, left, stopped sharing or turned the camera off, or the view moved to another source), so it stops
+     * describing the last frame as current. The note names the source as the model was told with its first frame, not by
+     * the label the driver reports at the end: the two differ when the person was renamed in between, or had no name when
+     * that first frame was read. A source the model never saw is ignored. Reads `active.RealtimeSession` each time: a
+     * recovered session replaces it.
+     *
+     * @param active The live bridged session.
+     * @param source The source that ended, as the driver reported it.
+     */
+    private tellModelVideoSourceEnded(active: ActiveBridgeSession, source: BridgeVideoSourceEnd): void {
+        const seenLabel = active.SeenVideoSources.get(source.SourceID);
+        if (seenLabel === undefined) {
+            return;
+        }
+        active.SeenVideoSources.delete(source.SourceID);
+        if (active.SeenVideoSources.size === 0) {
+            active.RealtimeSession.ClearVideoLimit?.();
+        }
+        active.RealtimeSession.SendContextNote?.(VideoSourceEndedNote(seenLabel));
     }
 
     /**
@@ -1244,6 +1640,8 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     private wireModelSession(active: ActiveBridgeSession): void {
         const { Bridge } = active;
         const session = active.RealtimeSession;
+        // A replacement model session has seen no frames yet; the sources it sees are recorded afresh as they arrive.
+        active.SeenVideoSources.clear();
 
         // Barge-in: on a TRUE interruption (the user speaks over the agent), the model stops generating —
         // but the driver may still hold queued outbound audio that would keep playing. Flush it so the
@@ -1269,7 +1667,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                     verboseOnly: true,
                 });
             }
-            if (!this.diagOutbound.has(active.SessionBridgeID)) {
+            if (!active.Ending && !this.diagOutbound.has(active.SessionBridgeID)) {
                 this.diagOutbound.add(active.SessionBridgeID);
                 LogStatusEx({ message: `[AIBridgeEngine][diag] FIRST outbound audio from the agent (bridge ${active.SessionBridgeID}). The agent is SPEAKING into the room.`, verboseOnly: true });
             }
@@ -1281,12 +1679,16 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 return;
             }
             const track: BridgeMediaTrackKind = 'audio-out';
+            this.transitionAgentState(active, 'speaking');
             Bridge.SendMedia(track, this.arrayBufferToFrame(chunk, track));
         });
 
-        // Outbound VIDEO: a video-capable session ALSO emits a synced avatar/video track. Optional —
-        // audio-only sessions don't implement OnVideoOutput, so call it null-safely. The bridge driver
-        // gates the actual publish on its `VideoOut` capability.
+        // Outbound VIDEO: a video-capable session also emits typed frames (a live avatar's fragmented MP4, encoded
+        // chunks, images). Optional: audio-only sessions don't implement OnVideoFrame, so call it null-safely. The
+        // bridge driver gates the actual publish on its `VideoOut` capability.
+        session.OnVideoFrame?.((frame: RealtimeVideoFrame) => this.forwardVideoFrame(active, session, frame));
+
+        // The deprecated untyped video output, still forwarded as it was (bytes without a MIME type).
         session.OnVideoOutput?.((chunk: ArrayBuffer) => {
             if (active.RealtimeSession !== session) {
                 return;
@@ -1295,6 +1697,52 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             const track: BridgeMediaTrackKind = 'video-out';
             Bridge.SendMedia(track, this.arrayBufferToFrame(chunk, track));
         });
+    }
+
+    /**
+     * Sends one frame of the agent's video to the bridge on `video-out`, with its MIME type so the driver can publish it
+     * (a fragmented MP4 piece as an avatar), and what the frame says about its video (see {@link frameVideoFacts}). In a
+     * full-duplex multi-agent room the frame passes the floor gate first.
+     */
+    private forwardVideoFrame(active: ActiveBridgeSession, session: IRealtimeSession, frame: RealtimeVideoFrame): void {
+        if (active.RealtimeSession !== session) {
+            return; // a stale (replaced) session
+        }
+        active.LastActivityMs = Date.now();
+        const verdict = this.gateVideoFrame(active, frame);
+        if (verdict !== 'Forward') {
+            if (verdict === 'Cut') {
+                active.Bridge.FlushOutboundMedia(); // the burst was just refused — drop what is queued for it, voice and face
+            }
+            return;
+        }
+        active.Bridge.SendMedia('video-out', {
+            Track: 'video-out',
+            Bytes: frame.Data,
+            MimeType: frame.MimeType,
+            TimestampMs: Date.now(),
+            ...frameVideoFacts(frame, active.AvatarInit),
+        });
+    }
+
+    /**
+     * The floor gate's verdict on one video frame. An fMP4 piece carries the voice on its audio track, so a fragment is
+     * counted by its audio's duration: that is how long the agent speaks. A fragment its driver marks `Idle` (the face an
+     * avatar shows between answers) counts as no speech, whatever its audio track holds; so does one with video only.
+     * Neither starts a burst or takes the floor (see {@link FullDuplexTurnGate.OnOutputDuration}). An init segment
+     * carries no speech: it is remembered (its audio track's timescale times the fragments) and passes. An encoded chunk
+     * or an image carries no voice (that comes through `OnOutput`, which is gated) and passes.
+     */
+    private gateVideoFrame(active: ActiveBridgeSession, frame: RealtimeVideoFrame): OutputVerdict {
+        if (frame.Kind !== 'fmp4') {
+            return 'Forward';
+        }
+        if (frame.Piece === 'init') {
+            active.AvatarInit = ReadFmp4Init(frame.Data) ?? active.AvatarInit;
+            return 'Forward';
+        }
+        const speechSeconds = frame.Idle || !active.AvatarInit ? 0 : (Fmp4AudioSeconds(frame.Data, active.AvatarInit) ?? 0);
+        return this.gateOutputDuration(active, speechSeconds * 1000);
     }
 
     /** A true barge-in: flush queued audio, drop stale room moderator state, free the floor, tell the host. */
@@ -1315,6 +1763,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 this.releaseRoomFloor(active);
             }
         }
+        this.transitionAgentState(active, 'listening');
         this.notifyBargeIn(active);
     }
 
@@ -1399,6 +1848,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         try {
             active.Bridge.OnParticipantChange((participants: BridgeParticipantInfo[]) => {
                 void this.upsertParticipants(active, participants);
+                this.onRosterParticipantsChanged(active, participants);
                 // Auto-leave an emptied room: the dominant teardown path (the user just closes the tab never
                 // calls StopBridgeSession), so without this the bot lingers Connected and its co-agent run
                 // dangles in Running forever. Routed through the normal stop, so the run finalizes cleanly.
@@ -1416,6 +1866,9 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     private wireTelephonyLifecycle(active: ActiveBridgeSession): void {
         if (active.Bridge instanceof BaseTelephonyBridge) {
             active.Bridge.OnCallEnded(() => {
+                if (active.Ending) {
+                    return;
+                }
                 LogStatus(`[AIBridgeEngine] Telephony call ended for bridge ${active.SessionBridgeID} — stopping bridge session.`);
                 void this.StopBridgeSession(active.SessionBridgeID, 'HostEnded', active.ContextUser, active.MetadataProvider);
             });
@@ -1481,6 +1934,12 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 Reason: why,
             });
             await this.adoptRecoveredSession(active, lost, fresh);
+            if (active.GreetingSuppression?.Active && !active.Ending && active.ModelRecoveryAttempts <= MAX_MODEL_RECOVERY_ATTEMPTS) {
+                void this.triggerGreetingWhenReady(active, fresh, {
+                    IsRecovery: true,
+                    Attempt: active.ModelRecoveryAttempts,
+                });
+            }
         } catch (err) {
             LogError(`[AIBridgeEngine] model session recovery failed for bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`);
             active.ModelRecovering = false;
@@ -1489,7 +1948,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     }
 
     /** Swaps a recovered model session in for the lost one, or refuses it when it cannot carry the call's audio. */
-    private async adoptRecoveredSession(active: ActiveBridgeSession, lost: IRealtimeSession, fresh: IRealtimeSession): Promise<void> {
+    private async adoptRecoveredSession(active: ActiveBridgeSession, lost: IRealtimeSession, fresh: IRealtimeSession, note = `attempt ${active.ModelRecoveryAttempts}`): Promise<void> {
         const sameRates = (fresh.InputSampleRate ?? 24000) === (lost.InputSampleRate ?? 24000) && (fresh.OutputSampleRate ?? 24000) === (lost.OutputSampleRate ?? 24000);
         if (active.Ending || !sameRates) {
             await this.closeQuietly(fresh);
@@ -1499,8 +1958,44 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         this.wireModelSession(active);
         this.wireTurnTaking(active);
         active.ModelRecovering = false;
-        LogStatus(`[AIBridgeEngine] model session re-opened for bridge ${active.SessionBridgeID} (attempt ${active.ModelRecoveryAttempts}).`);
+        this.flushPendingGreetingBuffer(active);
+        LogStatus(`[AIBridgeEngine] model session re-opened for bridge ${active.SessionBridgeID} (${note}).`);
         await this.closeQuietly(lost); // releases the dead socket and finalizes its observability run
+    }
+
+    /** Tells the host the avatar is down (see {@link StartBridgeSessionParams.OnAvatarUnavailable}); logs, never throws. */
+    private async notifyHostAvatarUnavailable(active: ActiveBridgeSession, reason: BridgeAvatarFailure): Promise<void> {
+        try {
+            await active.OnAvatarUnavailable?.(reason);
+        } catch (err) {
+            LogError(`[AIBridgeEngine] the host's avatar take-down handler failed for bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
+    /**
+     * The bridge can no longer show the agent's avatar: replace the model session, once, with one that renders no avatar
+     * (through the host's {@link StartBridgeSessionParams.RecoverRealtimeSessionWithoutAvatar}), seeded with what was said,
+     * so the model stops generating video nobody sees and, if the voice decoder was the one that failed, the voice comes
+     * back as PCM. Inbound audio is held back while the replacement opens, as in a recovery. If it fails, the session goes
+     * on as it was.
+     */
+    private async replaceModelSessionWithoutAvatar(active: ActiveBridgeSession, reason: BridgeAvatarFailure): Promise<void> {
+        const replace = active.RecoverRealtimeSessionWithoutAvatar;
+        if (active.Ending || active.ModelRecovering || active.AvatarReplaced || !replace) {
+            LogStatus(`[AIBridgeEngine] bridge ${active.SessionBridgeID} lost its avatar (${reason}); its model session is not replaced${replace ? ' (busy, ending or already replaced)' : ' (the host gave no audio-only replacement)'}.`);
+            return;
+        }
+        active.AvatarReplaced = true;
+        active.ModelRecovering = true;
+        const lost = active.RealtimeSession;
+        LogStatus(`[AIBridgeEngine] bridge ${active.SessionBridgeID} lost its avatar (${reason}); replacing its model session with an audio-only one.`);
+        try {
+            const fresh = await replace({ PriorTranscript: BuildPriorTranscript(active.TranscriptTail), Attempt: 1, Reason: `the avatar could not be shown (${reason})` });
+            await this.adoptRecoveredSession(active, lost, fresh, `audio only, after the avatar's ${reason}`);
+        } catch (err) {
+            LogError(`[AIBridgeEngine] the audio-only replacement for bridge ${active.SessionBridgeID} failed; the session goes on as it was: ${err instanceof Error ? err.message : String(err)}`);
+            active.ModelRecovering = false;
+        }
     }
 
     /** Ends a call whose model session cannot be recovered: a spoken goodbye at the carrier (telephony), then a clean stop. */
@@ -1541,6 +2036,17 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * @param participants The current roster from the driver.
      */
     private evaluateRoomOccupancy(active: ActiveBridgeSession, participants: BridgeParticipantInfo[]): void {
+        if (participants.length === 0 && active.Bridge.ReadinessState === 'failed') {
+            if (active.LeaveGraceTimer) {
+                clearTimeout(active.LeaveGraceTimer);
+                active.LeaveGraceTimer = undefined;
+            }
+            if (!active.Ending && this.activeSessions.has(active.SessionBridgeID.toLowerCase())) {
+                LogStatus(`[AIBridgeEngine] Bridge ${active.SessionBridgeID} disconnected from room; stopping session immediately.`);
+                void this.StopBridgeSession(active.SessionBridgeID, 'HostEnded', active.ContextUser, active.MetadataProvider);
+            }
+            return;
+        }
         const humanPresent = participants.some(p => !p.IsAgent);
         if (humanPresent) {
             active.HasSeenHuman = true;
@@ -1557,8 +2063,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         }
         active.LeaveGraceTimer = setTimeout(() => {
             active.LeaveGraceTimer = undefined;
-            // A re-join cleared this timer; a prior stop removed the session. Only act if it's still live.
-            if (this.activeSessions.has(active.SessionBridgeID.toLowerCase())) {
+            if (!active.Ending && this.activeSessions.has(active.SessionBridgeID.toLowerCase())) {
                 LogStatus(`[AIBridgeEngine] All humans left bridge ${active.SessionBridgeID}; auto-leaving (grace elapsed).`);
                 void this.StopBridgeSession(active.SessionBridgeID, 'HostEnded', active.ContextUser, active.MetadataProvider);
             }
@@ -1680,19 +2185,30 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             }
             active.LastActivityMs = Date.now(); // any transcript = the session is alive (drives the idle sweep)
             if (!t.IsFinal) {
+                if (active.PendingUtteranceStartMs === undefined) {
+                    active.PendingUtteranceStartMs = Date.now();
+                }
                 return; // partials fire per-word — act only on a completed turn (and don't flood the log)
+            }
+            const utteranceEndMs = Date.now();
+            const utteranceStartMs = active.PendingUtteranceStartMs ?? utteranceEndMs;
+            active.PendingUtteranceStartMs = undefined;
+            if (t.IsThought === true) {
+                return; // F12: internal model thoughts are never persisted or broadcast into room conversation
             }
             LogStatusEx({ message: `[AIBridgeEngine][diag] transcript(final): role=${t.Role} text="${(t.Text ?? '').slice(0, 80)}" (bridge ${active.SessionBridgeID})`, verboseOnly: true });
             if (t.Role === 'user') {
                 active.LastUserSpeechEndMs = performance.now();
             }
-            if (t.Role === 'user' || t.Role === 'assistant') {
+            if ((t.Role === 'user' || t.Role === 'assistant') && t.Kind !== 'narration') {
                 AppendTranscriptTurn(active.TranscriptTail, { Role: t.Role, Text: t.Text ?? '' });
             }
             // Persist the transcript: this session's own sink, or the unified room transcript (scribe only).
-            this.emitTranscriptLine(active, t);
-            // Record into the room's diarized lookback so the moderator (and observability) see the full thread.
-            this.recordRoomTurn(active, t);
+            this.emitTranscriptLine(active, t, utteranceStartMs, utteranceEndMs);
+            if (t.Kind !== 'narration') {
+                // Record into the room's diarized lookback so the moderator (and observability) see the full thread.
+                this.recordRoomTurn(active, t);
+            }
 
             if (t.Role === 'assistant') {
                 // Full-duplex gate: settle the turn first so a short acknowledgement is reclassified as a backchannel.
@@ -1702,6 +2218,10 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 // executes while the agent's audio is still playing out, hiding the moderator latency.
                 if (active.HoldsFloor) {
                     this.releaseRoomFloor(active);
+                }
+                this.transitionAgentState(active, 'listening');
+                if (active.GreetingSuppression?.Active) {
+                    this.releaseGreetingSuppression(active, 'greeting-completed');
                 }
                 this.onAgentTurnCompleted(active, t.Text ?? '');
                 return;
@@ -1732,9 +2252,9 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         // Only a REAL human turn counts as presence. In a multi-agent room every agent transcribes its peers'
         // speech as a 'user' turn (it has no other role to assign overheard audio); if those counted as a human,
         // an agents-only room would keep cancelling its own auto-leave and babble forever after the humans left —
-        // burning realtime tokens at full cost. The diarized inbound speaker tells us: an `agent-…` identity is a
-        // peer agent, NOT a human, so it must NOT keep the room alive.
-        const overheardAgent = source.LastInboundSpeaker?.toLowerCase().startsWith('agent-') === true;
+        // burning realtime tokens at full cost. The diarized inbound speaker tells us: an agent's identity
+        // (`agent-…`, IsAgentParticipantIdentity) is a peer agent, NOT a human, so it must NOT keep the room alive.
+        const overheardAgent = IsAgentParticipantIdentity(source.LastInboundSpeaker);
         if (!overheardAgent) {
             // A real human just spoke → definitive presence for EVERY agent in the room. Cancel any pending
             // empty-room auto-leave + reset the consecutive-agent-only counter.
@@ -1788,9 +2308,12 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     /** Evaluates ONE agent's addressed-matcher against a user utterance and acts on the decision (fallback path). */
     private evaluateUserTurnForAgent(active: ActiveBridgeSession, text: string): void {
         const segment: TurnTranscriptSegment = { Text: text, IsAgent: false, EndMs: Date.now() };
-        const decision = active.TurnPolicy.EvaluateTurn({ Segment: segment });
+        const decision = active.TurnPolicy.EvaluateTurn({
+            Segment: segment,
+            ChatAvailable: this.isChatAvailable(active),
+        });
         LogStatusEx({ message: `[AIBridgeEngine][diag] turn decision=${decision.Action} for user turn "${(text ?? '').slice(0, 60)}" (bridge ${active.SessionBridgeID})`, verboseOnly: true });
-        this.applyTurnDecision(active, decision.Action);
+        this.applyTurnDecision(active, decision.Action, text, decision.Reason);
     }
 
     /** All active bridged sessions sharing a room (by external room key), case-insensitive. */
@@ -1803,6 +2326,67 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             }
         }
         return out;
+    }
+
+    // ── Model-native room awareness (default, MJ_REALTIME_MODERATOR_MODE !== 'on') ─────────────────────────
+
+    /**
+     * Records the humans a session's driver now reports and, when that changes who is in the room, re-broadcasts the
+     * room roster to its agents.
+     */
+    private onRosterParticipantsChanged(active: ActiveBridgeSession, participants: BridgeParticipantInfo[]): void {
+        const humans = DedupeRoomHumans(
+            participants
+                .filter((p) => !p.IsAgent && !IsAgentParticipantIdentity(p.ExternalId))
+                .map((p) => ({ Identity: p.ExternalId, DisplayName: p.DisplayName?.trim() || p.ExternalId })),
+        );
+        const before = (active.KnownHumanParticipants ?? []).map((h) => h.Identity.toLowerCase()).sort().join('|');
+        const after = humans.map((h) => h.Identity.toLowerCase()).sort().join('|');
+        active.KnownHumanParticipants = humans;
+        if (before !== after) {
+            this.broadcastRoomRosterContext(active.RoomKey);
+        }
+    }
+
+    /**
+     * Tells every agent in a room who is in it right now — its own name and specialty, the people present, the other
+     * AI agents with their specialties — plus natural conversational norms when the room is shared. This is how
+     * model-native turn-taking works: no moderator and no turn-taking tools, just a model that knows the room.
+     * Deduplicated per session ({@link ActiveBridgeSession.LastRosterSignature}). A no-op in moderator mode, whose
+     * agents are framed by the moderator path instead.
+     *
+     * @param roomKey The room to broadcast in (no-op when `undefined`).
+     */
+    private broadcastRoomRosterContext(roomKey: string | undefined): void {
+        if (!roomKey || process.env.MJ_REALTIME_MODERATOR_MODE === 'on') {
+            return;
+        }
+        const agents = this.roomAgents(roomKey).filter((a) => !a.Ending);
+        const humans = DedupeRoomHumans(agents.flatMap((a) => a.KnownHumanParticipants ?? []));
+        for (const agent of agents) {
+            this.sendRosterNote(agent, agents, humans);
+        }
+    }
+
+    /** Sends one session its roster note when it differs from the last one it got. */
+    private sendRosterNote(agent: ActiveBridgeSession, roomAgents: ActiveBridgeSession[], humans: RoomRosterHuman[]): void {
+        const others = roomAgents
+            .filter((a) => a.SessionBridgeID !== agent.SessionBridgeID)
+            .map((a) => ({ Name: this.speakerLabel(a, true), Role: a.AgentRole }));
+        const note = BuildRoomRosterContextNote({ Self: { Name: this.speakerLabel(agent, true), Role: agent.AgentRole }, OtherAgents: others, Humans: humans });
+        if (note === null) {
+            // Alone now: say so once, if this session was ever told about others.
+            if (agent.LastRosterSignature !== undefined && agent.LastRosterSignature !== ROOM_EMPTY_SIGNATURE) {
+                agent.RealtimeSession.SendContextNote?.('[room] Everyone else has left the room; you are now on your own.');
+                agent.LastRosterSignature = ROOM_EMPTY_SIGNATURE;
+            }
+            return;
+        }
+        if (note === agent.LastRosterSignature) {
+            return;
+        }
+        agent.RealtimeSession.SendContextNote?.(note);
+        agent.LastRosterSignature = note;
     }
 
     // ── Room turn moderator (LLM router) — the multi-agent path used when SetTurnModerator is wired ─────────
@@ -1834,7 +2418,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             if (!active.IsTranscriptScribe) {
                 return; // only the scribe records human turns (avoids one copy per transcribing agent)
             }
-            if (active.LastInboundSpeaker?.toLowerCase().startsWith('agent-')) {
+            if (IsAgentParticipantIdentity(active.LastInboundSpeaker)) {
                 return; // the scribe is overhearing another agent — that agent's own bridge records it
             }
         }
@@ -1897,22 +2481,30 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             return;
         }
         if (this.roomModeratorBusy.has(key)) {
-            // A decision is already in flight for this room → remember the LATEST turn so it isn't dropped
-            // (e.g. a human speaks while a continuation is mid-call); it runs as soon as the current one finishes.
             this.roomPendingTurn.set(key, latest);
             return;
         }
         const ctx = this.buildModeratorContext(roomKey, latest);
         if (ctx.Roster.length <= 1) {
-            return; // not a multi-agent room
+            return;
         }
-        this.roomModeratorBusy.add(key);
+        const token = ++this.nextModeratorToken;
+        const epoch = this.roomModeratorEpoch.get(key) ?? 0;
+        this.roomModeratorBusy.set(key, token);
         try {
             const sessionIds = await this.turnModerator(ctx);
-            const valid = sessionIds.filter((id) => ctx.Roster.some((r) => r.AgentSessionID.toLowerCase() === id.toLowerCase()));
+            const currentEpoch = this.roomModeratorEpoch.get(key) ?? 0;
+            const liveAgents = this.roomAgents(roomKey).filter((a) => !a.Ending);
+            if (currentEpoch !== epoch || liveAgents.length <= 1) {
+                LogStatusEx({
+                    message: `[AIBridgeEngine][diag] discarding stale moderator decision for room ${roomKey} (epoch ${epoch}→${currentEpoch}, agents=${liveAgents.length})`,
+                    verboseOnly: true,
+                });
+                return;
+            }
+            const liveIds = new Set(liveAgents.map((a) => a.AgentSessionID.toLowerCase()));
+            const valid = sessionIds.filter((id) => liveIds.has(id.toLowerCase()));
             LogStatusEx({ message: `[AIBridgeEngine][diag] moderator${isContinuation ? '(continuation)' : ''} routed turn "${latest.Text.slice(0, 50)}" → [${valid.map((id) => this.agentSessionLabel(id)).join(', ') || 'nobody'}]`, verboseOnly: true });
-            // Moderator chose to go quiet → the (possible) agent↔agent exchange ended; reset the consecutive
-            // counter so a later resumption starts fresh rather than near the hard ceiling.
             if (valid.length === 0) {
                 this.roomConsecutiveAgentTurns.set(key, 0);
             }
@@ -1921,8 +2513,12 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         } catch (err) {
             LogError(`[AIBridgeEngine] turn moderator failed for room ${roomKey}: ${err instanceof Error ? err.message : String(err)}`);
         } finally {
-            this.roomModeratorBusy.delete(key);
-            // Process the latest turn that arrived while we were busy (if any) so no turn is lost.
+            if (this.roomModeratorBusy.get(key) === token) {
+                this.roomModeratorBusy.delete(key);
+                if (!this.roomAgents(roomKey).some((a) => !a.Ending)) {
+                    this.roomModeratorEpoch.delete(key);
+                }
+            }
             const pending = this.roomPendingTurn.get(key);
             if (pending) {
                 this.roomPendingTurn.delete(key);
@@ -1934,7 +2530,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     /** Builds the {@link TurnModeratorContext} for a room from the live roster + diarized lookback. */
     private buildModeratorContext(roomKey: string, latest: ModeratorLookbackTurn): TurnModeratorContext {
         const key = roomKey.toLowerCase();
-        const agents = this.roomAgents(roomKey);
+        const agents = this.roomAgents(roomKey).filter((a) => !a.Ending);
         const roster: ModeratorRosterAgent[] = agents.map((a) => ({
             AgentSessionID: a.AgentSessionID,
             AgentID: a.AgentID,
@@ -1943,7 +2539,6 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             Role: a.AgentRole,
             Mode: a.ParticipationMode,
         }));
-        // A representative session for observability/provider context (the scribe if we have it, else the first).
         const rep = agents.find((a) => a.IsTranscriptScribe) ?? agents[0];
         return {
             RoomKey: roomKey,
@@ -1965,21 +2560,17 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         if (!queue || queue.length === 0) {
             return;
         }
-        // Don't start the next speaker while someone in the room still holds the floor.
-        if (this.roomAgents(roomKey).some((a) => a.HoldsFloor)) {
+        const liveAgents = this.roomAgents(roomKey).filter((a) => !a.Ending);
+        if (liveAgents.some((a) => a.HoldsFloor)) {
             return;
         }
         const nextSessionId = queue.shift()!;
         this.roomSpeakerQueue.set(key, queue);
-        const next = this.roomAgents(roomKey).find((a) => a.AgentSessionID.toLowerCase() === nextSessionId.toLowerCase());
+        const next = liveAgents.find((a) => a.AgentSessionID.toLowerCase() === nextSessionId.toLowerCase());
         if (!next) {
-            this.drainSpeakerQueue(roomKey); // session gone — skip to the next
+            this.drainSpeakerQueue(roomKey);
             return;
         }
-        // If the trigger didn't actually start a turn (driver skipped → floor already freed by
-        // triggerMeetingSpeak), advance to the next queued speaker rather than stalling the queue. A floor
-        // DENIAL re-enters here too, but the holds-floor guard above makes the recursion a safe no-op (it waits
-        // for the holder's release to drive the next drain).
         if (!this.triggerMeetingSpeak(next)) {
             this.drainSpeakerQueue(roomKey);
         }
@@ -2023,15 +2614,21 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         return sessionId.slice(0, 8);
     }
 
-    /** Clears a room's moderator state (lookback, queue, counter) — on barge-in (queue only) or teardown (all). */
+    /**
+     * Clears a room's moderator state and advances its epoch to invalidate in-flight decisions. A full clear
+     * (the room is empty) also drops the epoch, unless a call in flight still has to compare against it.
+     */
     private clearRoomModeratorState(roomKey: string, full: boolean): void {
         const key = roomKey.toLowerCase();
+        this.roomModeratorEpoch.set(key, (this.roomModeratorEpoch.get(key) ?? 0) + 1);
         this.roomSpeakerQueue.delete(key);
-        this.roomPendingTurn.delete(key); // a barge-in/teardown invalidates any turn staged behind an in-flight call
+        this.roomPendingTurn.delete(key);
         if (full) {
             this.roomLookback.delete(key);
             this.roomConsecutiveAgentTurns.delete(key);
-            this.roomModeratorBusy.delete(key);
+            if (!this.roomModeratorBusy.has(key)) {
+                this.roomModeratorEpoch.delete(key);
+            }
         }
     }
 
@@ -2042,9 +2639,15 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * @param active The live bridged session.
      * @param action The decided action (`Speak` / `PostToChat` / `Silent`).
      */
-    private applyTurnDecision(active: ActiveBridgeSession, action: 'Speak' | 'PostToChat' | 'Silent'): void {
+    private applyTurnDecision(
+        active: ActiveBridgeSession,
+        action: 'Speak' | 'PostToChat' | 'Silent',
+        triggerText?: string,
+        reason?: string,
+    ): void {
         switch (action) {
             case 'Speak':
+                this.transitionAgentState(active, 'thinking');
                 if (active.DisableAutoResponse) {
                     this.triggerMeetingSpeak(active);
                 } else {
@@ -2054,15 +2657,41 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                     // Rely on auto-response.
                 }
                 break;
-            case 'PostToChat':
-                // Bridge chat is a Phase 2 channel surface; the hook is here so the wiring is complete.
-                // A chat-capable driver/channel will consume this once the server-side channel plane lands.
-                LogStatus(`[AIBridgeEngine] Turn decision PostToChat for bridge ${active.SessionBridgeID} (chat hook).`);
+            case 'PostToChat': {
+                const chatText = buildPostToChatMessage(triggerText, reason);
+                if (chatText.length > 0) {
+                    void active.Bridge.SendChatMessage(chatText).catch((err) => {
+                        LogError(
+                            `[AIBridgeEngine] PostToChat SendChatMessage failed for bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`,
+                        );
+                    });
+                }
+                LogStatus(`[AIBridgeEngine] Turn decision PostToChat published for bridge ${active.SessionBridgeID}.`);
                 break;
+            }
             case 'Silent':
             default:
                 break;
         }
+    }
+
+    private isChatAvailable(active: ActiveBridgeSession): boolean {
+        return active.Bridge.SendChatMessage !== BaseRealtimeBridge.prototype.SendChatMessage;
+    }
+
+    private transitionAgentState(
+        active: ActiveBridgeSession,
+        next: 'idle' | 'initializing' | 'listening' | 'thinking' | 'speaking',
+    ): void {
+        if (active.CurrentAgentState === next) {
+            return;
+        }
+        active.CurrentAgentState = next;
+        void active.Bridge.SetAgentState(next).catch((err) => {
+            LogError(
+                `[AIBridgeEngine] SetAgentState('${next}') failed for bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+        });
     }
 
     // ──────────────────────────────────────────────────────────────────────────────
@@ -2107,11 +2736,27 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * @returns Whether to forward the chunk, drop it, or cut the burst (drop + flush queued audio).
      */
     private gateOutput(active: ActiveBridgeSession, byteLength: number): OutputVerdict {
+        return this.applyTurnGate(active, (gate) => gate.OnOutputAudio(byteLength));
+    }
+
+    /**
+     * Runs one chunk of a full-duplex model's outbound speech through its floor gate by how long it plays (an avatar
+     * piece). Sessions without a gate, and rooms with a single agent, are never gated.
+     *
+     * @param active The speaking session.
+     * @param durationMs How long the chunk's speech plays.
+     */
+    private gateOutputDuration(active: ActiveBridgeSession, durationMs: number): OutputVerdict {
+        return this.applyTurnGate(active, (gate) => gate.OnOutputDuration(durationMs));
+    }
+
+    /** Asks the session's floor gate about one chunk (when it is gated at all) and acts on the floor it took or lost. */
+    private applyTurnGate(active: ActiveBridgeSession, decide: (gate: FullDuplexTurnGate) => OutputGateResult): OutputVerdict {
         const gate = active.TurnGate;
         if (!gate || !active.RoomKey || !this.roomCoordinator.IsMultiAgentRoom(active.RoomKey)) {
             return 'Forward';
         }
-        const result = gate.OnOutputAudio(byteLength);
+        const result = decide(gate);
         if (result.TookFloor) {
             this.armFloorHold(active);
         }
@@ -2123,7 +2768,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
 
     /** Whether an inbound speaker label belongs to a human (diarized, and not a peer `agent-…` bot). */
     private isHumanSpeaker(label: string | undefined): boolean {
-        return label !== undefined && label.length > 0 && !label.toLowerCase().startsWith('agent-');
+        return label !== undefined && label.length > 0 && !IsAgentParticipantIdentity(label);
     }
 
     /**
@@ -2176,7 +2821,9 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     private wireTurnTakingTools(active: ActiveBridgeSession): void {
         const moderatorMode = process.env.MJ_REALTIME_MODERATOR_MODE === 'on';
         const isFullDuplex = active.FullDuplex;
-        if (isFullDuplex && !moderatorMode) {
+        // Model-native mode (the default): no turn-taking tools, except for an explicit model-side opt-in on a
+        // turn-based model. The room roster note ({@link broadcastRoomRosterContext}) carries the turn-taking norms.
+        if (!moderatorMode && !(active.AddressingMode === 'ModelSide' && !isFullDuplex)) {
             return;
         }
         if (!active.RoomKey || !(active.AddressingMode === 'ModelSide' || active.TurnGate)) {
@@ -2478,7 +3125,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         this.roomScribes.delete(roomKey);
         active.IsTranscriptScribe = false;
         for (const other of this.activeSessions.values()) {
-            if (other !== active && other.RoomKey?.toLowerCase() === roomKey) {
+            if (other !== active && !other.Ending && !other.TranscriptSink && other.RoomKey?.toLowerCase() === roomKey) {
                 this.roomScribes.set(roomKey, other.SessionBridgeID);
                 other.IsTranscriptScribe = true;
                 LogStatus(`[AIBridgeEngine] Transcript scribe handed to bridge ${other.SessionBridgeID} (prior scribe left).`);
@@ -2495,7 +3142,15 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * @param active The scribe session.
      * @param t The final transcript line.
      */
-    private emitTranscriptLine(active: ActiveBridgeSession, t: RealtimeTranscript): void {
+    private emitTranscriptLine(
+        active: ActiveBridgeSession,
+        t: RealtimeTranscript,
+        utteranceStartMs: number,
+        utteranceEndMs: number,
+    ): void {
+        if (t.IsThought === true) {
+            return;
+        }
         const sink = active.TranscriptSink ?? (active.IsTranscriptScribe ? this.transcriptSink : undefined);
         if (!sink || !active.RoomKey) {
             return;
@@ -2517,6 +3172,11 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                     // "a user". Falls back to undefined when the provider doesn't diarize.
                     SpeakerParticipantID: isAgentSpeech ? active.BotParticipantID : active.LastInboundSpeaker,
                     Text: text,
+                    ReplacesPrevious: t.ReplacesPrevious,
+                    IsThought: t.IsThought,
+                    Kind: t.Kind,
+                    UtteranceStartMs: utteranceStartMs,
+                    UtteranceEndMs: utteranceEndMs,
                 },
                 active.ContextUser,
                 active.MetadataProvider,
@@ -2568,6 +3228,11 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 : undefined;
 
             await host.StartSessionChannels(active.AgentSessionID, meetingControls, sink);
+
+            if (active.Ending) {
+                await this.closeChannelPlane(active);
+                return;
+            }
 
             active.ServerChannelTools = host.GetSessionServerTools(active.AgentSessionID) ?? [];
             active.ExecuteServerChannelTool = (toolName: string, argsJson: string) =>
@@ -2714,8 +3379,12 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * Reconciles prior-boot orphans ({@link ReconcileOrphans}) once now and then every
      * {@link ORPHAN_RECONCILE_INTERVAL_MS}. Idempotent — a no-op while already scheduled. The timer is `unref`'d.
      *
+     * The host calls it once it owns its instance, so that no other live process can be that instance: MJServer calls
+     * it after the server listens on its port. {@link HandleStartup} does not start it.
+     *
      * @param contextUser The user the reconciliation writes run as.
      * @param provider The metadata provider for the reads/writes.
+     * @param intervalMs How often to reconcile after the first pass.
      */
     public StartOrphanReconciliation(contextUser: UserInfo, provider: IMetadataProvider, intervalMs: number = ORPHAN_RECONCILE_INTERVAL_MS): void {
         if (this.orphanReconcileTimer) {
@@ -2748,22 +3417,26 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     }
 
     /**
-     * Force-closes `Connected`/`Connecting` bridges left behind by a **previous boot of this host**
-     * (matching hostname prefix, differing instance id), stamping `CloseReason = 'Janitor'`. Mirrors
-     * `SessionJanitor.RunStartupRecovery`: a crash/redeploy vaporizes the in-memory driver sockets
-     * but leaves the durable rows reading `Connected` forever; this reconciles them.
+     * Force-closes the `Connected`/`Connecting` bridges an **earlier boot of this instance** left, stamping
+     * `CloseReason = 'Janitor'` and finalizing each one's co-agent run. Mirrors `SessionJanitor.RunStartupRecovery`:
+     * a crash/redeploy vaporizes the in-memory driver sockets but leaves the durable rows reading `Connected`
+     * forever; this reconciles them.
      *
-     * The actual *scheduling* (run once at boot + periodic sweep) is intentionally left to the host
-     * application (MJServer's startup + janitor timer) so this engine package carries no timer/IO of
-     * its own; call this method from that scheduler.
+     * Ownership comes from the injected {@link IHostInstanceIdentity}: the read is narrowed to the rows under its
+     * instance prefix other than this boot's, and a row is closed only when
+     * {@link IHostInstanceIdentity.IsPriorBoot} says another boot of this instance stamped it. Another instance's
+     * bridges (another MJAPI on this host, or on another host) are never touched, live or not.
+     *
+     * Run it only once this process owns its instance; {@link StartOrphanReconciliation} schedules it.
      *
      * @param contextUser The system user the reconciliation writes run as.
      * @param provider The metadata provider for the reconciliation reads/writes.
      * @returns The number of orphaned bridges closed.
      */
     public async ReconcileOrphans(contextUser: UserInfo, provider: IMetadataProvider): Promise<number> {
-        const prefix = EscapeSQLString(this.hostIdentity.GetHostNamePrefix());
-        const current = EscapeSQLString(this.hostIdentity.GetHostInstanceID());
+        const identity = this.hostIdentity;
+        const prefix = EscapeSQLString(identity.GetInstancePrefix());
+        const current = EscapeSQLString(identity.GetHostInstanceID());
         const filter =
             `Status IN ('Connecting','Connected') ` +
             `AND HostInstanceID LIKE '${prefix}%' ` +
@@ -2772,18 +3445,25 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         const rows = await this.loadOrphanRows(filter, contextUser, provider);
         let closed = 0;
         for (const row of rows) {
+            // The LIKE narrows the read; the identity decides, since LIKE reads a `_` in a host name as any character.
+            if (!identity.IsPriorBoot(row.HostInstanceID)) {
+                continue;
+            }
             const ok = await this.markBridgeDisconnected(row.ID, 'Janitor', contextUser, provider);
             if (ok) {
                 closed++;
             }
         }
         if (closed > 0) {
-            LogStatus(`[AIBridgeEngine] Janitor reconciled ${closed} orphaned bridge(s) from a prior boot of this host`);
+            LogStatus(
+                `[AIBridgeEngine] Janitor reconciled ${closed} orphaned bridge(s) from an earlier boot of this instance ` +
+                    `(${identity.GetInstancePrefix()})`,
+            );
         }
         return closed;
     }
 
-    /** Loads the orphaned bridge rows matching the janitor filter. */
+    /** Loads the bridge rows the janitor filter matches: the candidates {@link ReconcileOrphans} checks one by one. */
     private async loadOrphanRows(
         filter: string,
         contextUser: UserInfo,
@@ -2880,9 +3560,57 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 ...params.Configuration,
                 InboundSampleRate: params.RealtimeSession.InputSampleRate ?? 24000,
                 OutboundSampleRate: params.RealtimeSession.OutputSampleRate ?? 24000,
+                // The model's video facts, for a driver that sends camera or screen frames: how many sources it may send
+                // at once and how often. Read from the session, so the rate always comes from the model.
+                InboundVideoStreams: InboundVideoStreamsOf(params.RealtimeSession.Capabilities),
+                InboundVideoRate: InboundVideoRateOf(params.RealtimeSession.Capabilities),
             },
             ContextUser: params.ContextUser,
         };
+    }
+
+    /**
+     * Resolves an existing `Scheduled`/`Pending` bridge row when supplied in `params`, or creates a
+     * new `Pending` `AIAgentSessionBridge` row stamped with this host instance.
+     */
+    private async resolveOrCreateBridgeRow(
+        params: StartBridgeSessionParams,
+        addressingMode?: ResolvedTurnAddressingMode,
+    ): Promise<MJAIAgentSessionBridgeEntity> {
+        if (params.ExistingBridgeRow || params.ExistingBridgeRowID) {
+            let row = params.ExistingBridgeRow;
+            if (!row) {
+                const provider = params.MetadataProvider;
+                if (!provider) {
+                    throw new Error('AIBridgeEngine.StartBridgeSession requires a MetadataProvider.');
+                }
+                row = await provider.GetEntityObject<MJAIAgentSessionBridgeEntity>(
+                    SESSION_BRIDGE_ENTITY,
+                    params.ContextUser,
+                );
+                const loaded = await row.Load(params.ExistingBridgeRowID!);
+                if (!loaded) {
+                    throw new Error(`AIAgentSessionBridge ${params.ExistingBridgeRowID} not found.`);
+                }
+            }
+            if (row.Status !== 'Scheduled' && row.Status !== 'Pending') {
+                throw new Error(
+                    `AIAgentSessionBridge ${row.ID} cannot be started from status '${row.Status}'.`,
+                );
+            }
+            row.HostInstanceID = this.hostIdentity.GetHostInstanceID();
+            if (params.TurnMode) {
+                row.TurnMode = params.TurnMode;
+            }
+            if (addressingMode) {
+                row.TurnAddressing = addressingMode;
+            }
+            if (params.Address) {
+                row.Address = params.Address;
+            }
+            return row;
+        }
+        return this.createBridgeRow(params, addressingMode);
     }
 
     /**
@@ -2925,7 +3653,9 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     }
 
     /**
-     * Transitions a bridge row to a new `Status` and persists it.
+     * Transitions a bridge row to a new `Status` and persists it. The move to `Connecting` is the claim on the
+     * row: it is saved with an enforced concurrency check, so when two hosts start one row, the second host's
+     * `HostInstanceID` conflicts with the stored one and its save fails.
      *
      * @param row The bridge row to transition.
      * @param status The target status.
@@ -2937,7 +3667,11 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         params: StartBridgeSessionParams,
     ): Promise<void> {
         row.Status = status;
-        const saved = await row.Save();
+        const options = new EntitySaveOptions();
+        if (status === 'Connecting') {
+            options.ConcurrencyCheck = 'enforce';
+        }
+        const saved = await row.Save(options);
         if (!saved) {
             throw new Error(
                 `Failed to transition bridge ${row.ID} to '${status}': ` +
@@ -2950,11 +3684,10 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     private async failBridgeRow(
         row: MJAIAgentSessionBridgeEntity,
         params: StartBridgeSessionParams,
-        cause: unknown,
+        causeMessage: string,
     ): Promise<void> {
         LogError(
-            `[AIBridgeEngine] Bridge ${row.ID} failed to connect via ${params.Provider.Name}: ` +
-                `${cause instanceof Error ? cause.message : String(cause)}`,
+            `[AIBridgeEngine] Bridge ${row.ID} failed to connect via ${params.Provider.Name}: ${causeMessage}`,
         );
         try {
             row.Status = 'Failed';
@@ -2966,9 +3699,26 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         }
     }
 
-    /** Disconnects the driver of a live session, tolerant of driver teardown errors, and closes its channels. */
+    /** Releases a live session's bridge and closes its model session, tolerant of teardown errors. */
     private async disconnectDriver(active: ActiveBridgeSession, reason: BridgeDisconnectReason): Promise<void> {
-        // Cancel any pending auto-leave timer so it can't fire against an already-torn-down session.
+        await this.releaseBridge(active, reason);
+        // Close the realtime model session too — releases the provider connection AND triggers the
+        // co-agent run/prompt-run finalizer the agent layer wrapped onto Close() (otherwise the run dangles
+        // in `Running` and the model socket leaks). Tolerant: a provider Close error must not block teardown.
+        try {
+            await active.RealtimeSession.Close();
+        } catch (err) {
+            LogError(
+                `[AIBridgeEngine] realtime session Close failed for bridge ${active.SessionBridgeID}: ` +
+                    `${err instanceof Error ? err.message : String(err)}`,
+            );
+        }
+    }
+
+    /** Takes a session out of its room, closes its channels and disconnects its driver. Leaves the model session open. */
+    private async releaseBridge(active: ActiveBridgeSession, reason: BridgeDisconnectReason): Promise<void> {
+        // Cancel any pending auto-leave timer or greeting suppression window so neither fires after teardown.
+        this.disposeGreetingSuppression(active);
         if (active.LeaveGraceTimer) {
             clearTimeout(active.LeaveGraceTimer);
             active.LeaveGraceTimer = undefined;
@@ -2984,29 +3734,23 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             this.roomCoordinator.UnregisterRoomParticipant(active.RoomKey, active.AgentSessionID);
             // Last agent out → drop the room's moderator state (lookback/queue/counter). A still-occupied room
             // keeps its lookback so the conversation thread survives one agent leaving.
-            if (this.roomAgents(active.RoomKey).filter((a) => a.SessionBridgeID !== active.SessionBridgeID).length === 0) {
+            if (this.roomAgents(active.RoomKey).filter((a) => a.SessionBridgeID !== active.SessionBridgeID && !a.Ending).length === 0) {
                 this.clearRoomModeratorState(active.RoomKey, true);
             }
         }
         // Close the channel plane first so its post-close hooks see the session still mid-teardown,
         // then release the driver's media plane.
         await this.closeChannelPlane(active);
+        await this.disconnectBridge(active.Bridge, active.SessionBridgeID, reason);
+    }
+
+    /** Disconnects a driver; a driver error is logged. */
+    private async disconnectBridge(bridge: BaseRealtimeBridge, bridgeID: string, reason: BridgeDisconnectReason): Promise<void> {
         try {
-            await active.Bridge.Disconnect(reason);
+            await bridge.Disconnect(reason);
         } catch (err) {
             LogError(
-                `[AIBridgeEngine] driver Disconnect failed for bridge ${active.SessionBridgeID}: ` +
-                    `${err instanceof Error ? err.message : String(err)}`,
-            );
-        }
-        // Close the realtime model session too — releases the provider connection AND triggers the
-        // co-agent run/prompt-run finalizer the agent layer wrapped onto Close() (otherwise the run dangles
-        // in `Running` and the model socket leaks). Tolerant: a provider Close error must not block teardown.
-        try {
-            await active.RealtimeSession.Close();
-        } catch (err) {
-            LogError(
-                `[AIBridgeEngine] realtime session Close failed for bridge ${active.SessionBridgeID}: ` +
+                `[AIBridgeEngine] driver Disconnect failed for bridge ${bridgeID}: ` +
                     `${err instanceof Error ? err.message : String(err)}`,
             );
         }
@@ -3068,4 +3812,327 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         }
         return saved;
     }
+
+    // ──────────────────────────────────────────────────────────────────────────────
+    // Greeting inbound-audio suppression & bounded mid-window recovery re-trigger.
+    // ──────────────────────────────────────────────────────────────────────────────
+
+    /** Validates and normalizes {@link StartBridgeSessionParams.SuppressInboundAudioDuringGreeting}. */
+    private normalizeGreetingSuppressionOptions(
+        option: StartBridgeSessionParams['SuppressInboundAudioDuringGreeting'],
+    ): Required<Pick<GreetingInboundSuppressionOptions, 'Mode' | 'MaxDurationMs' | 'ReadyTimeoutMs' | 'MaxBufferedFrames'>> &
+        Pick<GreetingInboundSuppressionOptions, 'GreetingInstructions' | 'OnTriggerGreeting'> |
+        null {
+        if (!option) {
+            return null;
+        }
+        const raw: GreetingInboundSuppressionOptions = option === true ? {} : option;
+        const maxDurationMs = raw.MaxDurationMs ?? DEFAULT_GREETING_SUPPRESSION_MAX_MS;
+        if (typeof maxDurationMs !== 'number' || !Number.isFinite(maxDurationMs) || maxDurationMs < 0) {
+            throw new RangeError('SuppressInboundAudioDuringGreeting.MaxDurationMs must be a finite non-negative number');
+        }
+        const readyTimeoutMs = raw.ReadyTimeoutMs ?? DEFAULT_GREETING_READY_TIMEOUT_MS;
+        if (typeof readyTimeoutMs !== 'number' || !Number.isFinite(readyTimeoutMs) || readyTimeoutMs <= 0) {
+            throw new RangeError('SuppressInboundAudioDuringGreeting.ReadyTimeoutMs must be a finite positive number');
+        }
+        const maxBufferedFrames = raw.MaxBufferedFrames ?? DEFAULT_GREETING_BUFFER_MAX_FRAMES;
+        if (typeof maxBufferedFrames !== 'number' || !Number.isFinite(maxBufferedFrames)) {
+            throw new RangeError('SuppressInboundAudioDuringGreeting.MaxBufferedFrames must be a finite integer >= 1');
+        }
+        const flooredMaxBufferedFrames = Math.floor(maxBufferedFrames);
+        if (flooredMaxBufferedFrames < 1) {
+            throw new RangeError('SuppressInboundAudioDuringGreeting.MaxBufferedFrames must be a finite integer >= 1');
+        }
+        return {
+            Mode: raw.Mode ?? 'drop',
+            MaxDurationMs: maxDurationMs,
+            ReadyTimeoutMs: readyTimeoutMs,
+            MaxBufferedFrames: flooredMaxBufferedFrames,
+            GreetingInstructions: raw.GreetingInstructions,
+            OnTriggerGreeting: raw.OnTriggerGreeting,
+        };
+    }
+
+    /** Creates the per-session runtime state for inbound-audio greeting suppression. */
+    private createGreetingSuppressionState(
+        config: NonNullable<ReturnType<AIBridgeEngine['normalizeGreetingSuppressionOptions']>>,
+    ): GreetingSuppressionState {
+        const active = config.MaxDurationMs > 0;
+        return {
+            Active: active,
+            Completed: !active,
+            Mode: config.Mode,
+            MaxDurationMs: config.MaxDurationMs,
+            ReadyTimeoutMs: config.ReadyTimeoutMs,
+            MaxBufferedFrames: config.MaxBufferedFrames,
+            GreetingInstructions: config.GreetingInstructions,
+            OnTriggerGreeting: config.OnTriggerGreeting,
+            BufferedFrames: [],
+            ReleaseReason: active ? undefined : 'failsafe',
+        };
+    }
+
+    /** Arms the hard-max failsafe timer so suppression always releases even if the greeting stalls. */
+    private armGreetingFailsafeTimer(active: ActiveBridgeSession): void {
+        const state = active.GreetingSuppression;
+        if (!state || !state.Active || state.FailsafeTimer) {
+            return;
+        }
+        state.FailsafeTimer = setTimeout(() => {
+            state.FailsafeTimer = undefined;
+            if (!active.Ending && state.Active) {
+                LogStatus(`[AIBridgeEngine] greeting suppression failsafe (${state.MaxDurationMs}ms) expired for bridge ${active.SessionBridgeID}; releasing inbound audio.`);
+                this.releaseGreetingSuppression(active, 'failsafe');
+            }
+        }, state.MaxDurationMs);
+        (state.FailsafeTimer as { unref?: () => void })?.unref?.();
+    }
+
+    /**
+     * Intercepts inbound audio frames while greeting suppression is active, applying explicit
+     * `'drop'` vs `'buffer'` handling. Returns `true` when the frame was consumed by suppression.
+     */
+    private handleSuppressedInboundAudio(
+        active: ActiveBridgeSession,
+        frame: BridgeMediaFrame,
+        chunk: ArrayBuffer | undefined,
+    ): boolean {
+        const state = active.GreetingSuppression;
+        if (!state?.Active) {
+            return false;
+        }
+        if (!chunk || active.Ending) {
+            return true;
+        }
+        if (state.Mode === 'buffer') {
+            while (state.BufferedFrames.length >= state.MaxBufferedFrames) {
+                state.BufferedFrames.shift();
+            }
+            state.BufferedFrames.push({
+                Data: chunk,
+                Kind: 'audio',
+                MimeType: frame.MimeType,
+                TimestampMs: frame.TimestampMs,
+            });
+        }
+        return true;
+    }
+
+    /** Triggers initial greeting on start, letting an already-ready `WaitForReady` fire before returning. */
+    private async kickoffInitialGreeting(active: ActiveBridgeSession): Promise<void> {
+        const promise = this.triggerGreetingWhenReady(active, active.RealtimeSession, { IsRecovery: false, Attempt: 0 });
+        if (typeof active.RealtimeSession.WaitForReady === 'function') {
+            await Promise.race([promise, Promise.resolve()]);
+        } else {
+            await promise;
+        }
+    }
+
+    /** Awaits optional `IRealtimeSession.WaitForReady` and invokes the greeting trigger if still valid. */
+    private async triggerGreetingWhenReady(
+        active: ActiveBridgeSession,
+        session: IRealtimeSession,
+        context: GreetingTriggerContext,
+    ): Promise<void> {
+        const state = active.GreetingSuppression;
+        if (!state || !state.Active) {
+            return;
+        }
+        if (!state.OnTriggerGreeting && state.GreetingInstructions === undefined) {
+            return;
+        }
+        state.ReadyAbortController?.abort('superseded by newer greeting trigger');
+        const controller = new AbortController();
+        state.ReadyAbortController = controller;
+        try {
+            if (typeof session.WaitForReady === 'function') {
+                await session.WaitForReady(state.ReadyTimeoutMs, controller.signal);
+            }
+        } catch (err) {
+            if (state.ReadyAbortController === controller) {
+                state.ReadyAbortController = undefined;
+            }
+            if (active.Ending || active.RealtimeSession !== session || !state.Active || controller.signal.aborted) {
+                return;
+            }
+            LogError(`[AIBridgeEngine] WaitForReady failed before greeting on bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`);
+            this.releaseGreetingSuppression(active, 'ready-failed');
+            return;
+        }
+        if (state.ReadyAbortController === controller) {
+            state.ReadyAbortController = undefined;
+        }
+        if (active.Ending || active.RealtimeSession !== session || !state.Active || controller.signal.aborted) {
+            return;
+        }
+        await this.invokeGreetingTrigger(active, session, state, context);
+    }
+
+    /** Invokes the caller-supplied greeting hook or sends `GreetingInstructions` via `RequestSpokenTurn` / `RequestSpokenUpdate`. */
+    private async invokeGreetingTrigger(
+        active: ActiveBridgeSession,
+        session: IRealtimeSession,
+        state: GreetingSuppressionState,
+        context: GreetingTriggerContext,
+    ): Promise<void> {
+        try {
+            if (state.OnTriggerGreeting) {
+                await state.OnTriggerGreeting(session, context);
+            } else if (state.GreetingInstructions !== undefined) {
+                if (typeof session.RequestSpokenTurn === 'function') {
+                    session.RequestSpokenTurn(state.GreetingInstructions);
+                } else if (typeof session.RequestSpokenUpdate === 'function') {
+                    session.RequestSpokenUpdate(state.GreetingInstructions);
+                }
+            }
+        } catch (err) {
+            LogError(`[AIBridgeEngine] greeting trigger failed on bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`);
+            if (!active.Ending && active.RealtimeSession === session && state.Active) {
+                this.releaseGreetingSuppression(active, 'ready-failed');
+            }
+        }
+    }
+
+    /** Releases greeting suppression, cancels timers/waits, and flushes buffered frames unless tearing down. */
+    private releaseGreetingSuppression(active: ActiveBridgeSession, reason: GreetingSuppressionReleaseReason): void {
+        const state = active.GreetingSuppression;
+        if (!state || !state.Active) {
+            return;
+        }
+        state.Active = false;
+        state.Completed = true;
+        state.ReleaseReason = reason;
+        if (state.FailsafeTimer) {
+            clearTimeout(state.FailsafeTimer);
+            state.FailsafeTimer = undefined;
+        }
+        if (state.ReadyAbortController) {
+            state.ReadyAbortController.abort(`greeting suppression released (${reason})`);
+            state.ReadyAbortController = undefined;
+        }
+        if (reason === 'teardown' || active.Ending || state.Mode !== 'buffer') {
+            state.BufferedFrames.length = 0;
+            return;
+        }
+        if (active.ModelRecovering) {
+            return;
+        }
+        this.flushPendingGreetingBuffer(active);
+    }
+
+    /** Flushes any buffered inbound audio frames to the active realtime session in FIFO order. */
+    private flushPendingGreetingBuffer(active: ActiveBridgeSession): void {
+        const state = active.GreetingSuppression;
+        if (!state || state.Active || active.Ending || active.ModelRecovering || state.Mode !== 'buffer' || state.BufferedFrames.length === 0) {
+            return;
+        }
+        const frames = state.BufferedFrames.splice(0, state.BufferedFrames.length);
+        for (const frame of frames) {
+            if (!active.Ending && !this.diagInbound.has(active.SessionBridgeID)) {
+                this.diagInbound.add(active.SessionBridgeID);
+                LogStatusEx({
+                    message: `[AIBridgeEngine][diag] FIRST inbound media frame reached the agent (bridge ${active.SessionBridgeID}, track=audio-in). ${firstInboundFrameMeaning('audio-in')}`,
+                    verboseOnly: true,
+                });
+            }
+            try {
+                active.RealtimeSession.SendInput(frame);
+            } catch (err) {
+                LogError(
+                    `[AIBridgeEngine] Failed to flush buffered inbound audio frame on bridge ${active.SessionBridgeID}: ` +
+                        `${err instanceof Error ? err.message : String(err)}`,
+                );
+                break;
+            }
+        }
+    }
+
+    /** Deterministically cleans up all greeting suppression timers, waits, and buffers during teardown. */
+    private disposeGreetingSuppression(active: ActiveBridgeSession): void {
+        const state = active.GreetingSuppression;
+        if (!state) {
+            return;
+        }
+        if (state.Active) {
+            this.releaseGreetingSuppression(active, 'teardown');
+            return;
+        }
+        if (state.FailsafeTimer) {
+            clearTimeout(state.FailsafeTimer);
+            state.FailsafeTimer = undefined;
+        }
+        if (state.ReadyAbortController) {
+            state.ReadyAbortController.abort('bridge session disposed');
+            state.ReadyAbortController = undefined;
+        }
+        state.BufferedFrames.length = 0;
+    }
+}
+
+/** The realtime media plane a bridge track feeds: cameras and shared screens are both video to the model. */
+function mediaKindOf(track: BridgeMediaTrackKind): RealtimeMediaKind {
+    return track === 'video-in' || track === 'screen-in' ? 'video' : 'audio';
+}
+
+/**
+ * The name a camera or screen gets in a note when its driver gave none, never its `SourceID`: the name for an unnamed
+ * source in `@memberjunction/ai` ({@link UnnamedVideoSourceLabel}), which the LiveKit bridge also gives a person with no
+ * display name.
+ */
+function fallbackVideoSourceLabel(track: BridgeMediaTrackKind): string {
+    return UnnamedVideoSourceLabel(track === 'screen-in' ? 'screen' : 'camera');
+}
+
+/**
+ * What a bridge's first inbound frame tells the diagnostic log: a camera or screen frame means the agent can see it, and
+ * any other frame means the agent hears the room.
+ */
+function firstInboundFrameMeaning(track: BridgeMediaTrackKind): string {
+    switch (track) {
+        case 'video-in':
+            return 'The agent can SEE your camera.';
+        case 'screen-in':
+            return 'The agent can SEE your screen.';
+        default:
+            return 'The agent is HEARING you.';
+    }
+}
+
+/**
+ * What a frame of the agent's video says about its video, for the bridge frame that carries it (`Width`, `Height`,
+ * `KeyFrame`; absent means unknown), copied from the frame. An image always stands alone: a key frame. A chunk says
+ * whether it is a key frame. An fMP4 init segment carries its own size (read from the piece itself, never from an earlier
+ * stream) and no key frame: it holds no frame. An fMP4 fragment with video carries whether its first video frame is a key
+ * frame and the size the stream's init segment gives the video track; an audio-only fragment, a fragment before any init,
+ * or one the driver couldn't read carries nothing.
+ *
+ * @param frame The frame.
+ * @param streamInit The init segment of the stream an fMP4 fragment belongs to, read.
+ */
+function frameVideoFacts(frame: RealtimeVideoFrame, streamInit: Fmp4Init | null | undefined): Pick<BridgeMediaFrame, 'Width' | 'Height' | 'KeyFrame'> {
+    const ownSize = frame.Width && frame.Height ? { Width: frame.Width, Height: frame.Height } : {};
+    if (frame.Kind === 'image') {
+        return { ...ownSize, KeyFrame: true };
+    }
+    if (frame.Kind === 'chunk') {
+        return { ...ownSize, KeyFrame: frame.KeyFrame };
+    }
+    if (frame.Piece === 'init') {
+        return ownSize;
+    }
+    if (frame.KeyFrame === undefined) {
+        return {};
+    }
+    const video = streamInit?.Tracks.find((track) => track.Handler === 'vide');
+    const streamSize = video?.Width && video.Height ? { Width: video.Width, Height: video.Height } : {};
+    return { ...streamSize, KeyFrame: frame.KeyFrame };
+}
+
+function buildPostToChatMessage(triggerText?: string, reason?: string): string {
+    const cleanedReason = reason?.trim() ?? '';
+    const cleanedTrigger = triggerText?.trim() ?? '';
+    if (cleanedReason.length > 0 && cleanedTrigger.length > 0) {
+        return `${cleanedReason} ("${cleanedTrigger.slice(0, 120)}")`;
+    }
+    return cleanedReason || cleanedTrigger;
 }

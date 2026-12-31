@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { mkdirSync } from 'fs';
+import { ComputeRemoteOperationContractFingerprint } from '@memberjunction/core';
 import { MJRemoteOperationEntity } from '@memberjunction/core-entities';
 import { ordinalCompare } from '@memberjunction/global';
 import { logError } from './status_logging';
@@ -11,7 +12,12 @@ import { logError } from './status_logging';
  * generation prompt (`remote-operation-generation.template.md`) advertises the same defaults, so the model
  * never declares them. All are exported by `@memberjunction/core`.
  */
-export const DEFAULT_REMOTE_OP_LIBRARY_ITEMS: ReadonlyArray<string> = ['RunView', 'Metadata', 'RunQuery'];
+export const DEFAULT_REMOTE_OP_LIBRARY_ITEMS: ReadonlyArray<string> = [
+    'RunView',
+    'Metadata',
+    'RunQuery',
+    'RemoteOperationError',
+];
 
 /**
  * Minimal entity descriptor shape needed to resolve a Remote Operation's schema.
@@ -149,10 +155,21 @@ export class RemoteOperationGeneratorBase {
                 .filter((o) => o.Status === 'Active')
                 .sort((a, b) => ordinalCompare(a.OperationKey, b.OperationKey));
 
-            const anyBody = active.some((o) => this.hasGeneratedBody(o));
-            const header = this.buildFileHeader(active, anyBody);
-            const typeDefs = this.collectTypeDefinitions(active);
-            const operations = active.map((o) => this.GenerateSingleOperation(o)).join('\n');
+            // Skip Manual operations whose InputTypeName/OutputTypeName are declared externally
+            // (e.g. hand-authored in another package with no InputTypeDefinition/OutputTypeDefinition
+            // in metadata) so remote_operations.ts never emits uncompilable references.
+            const declaredNames = this.collectDeclaredTypeNames(active);
+            const emittable = active.filter(
+                (o) =>
+                    this.hasGeneratedBody(o) ||
+                    (this.isResolvableTypeReference(o.InputTypeName, declaredNames) &&
+                        this.isResolvableTypeReference(o.OutputTypeName, declaredNames)),
+            );
+
+            const anyBody = emittable.some((o) => this.hasGeneratedBody(o));
+            const header = this.buildFileHeader(emittable, anyBody);
+            const typeDefs = this.collectTypeDefinitions(emittable);
+            const operations = emittable.map((o) => this.GenerateSingleOperation(o)).join('\n');
 
             mkdirSync(directory, { recursive: true });
             fs.writeFileSync(filePath, header + typeDefs + operations + '\n');
@@ -266,6 +283,32 @@ export class RemoteOperationGeneratorBase {
         return decls;
     }
 
+    /** Collects every top-level exported type/interface/enum/class/const name declared by the batch. */
+    protected collectDeclaredTypeNames(ops: MJRemoteOperationEntity[]): Set<string> {
+        const names = new Set<string>();
+        for (const op of ops) {
+            for (const def of [op.InputTypeDefinition, op.OutputTypeDefinition]) {
+                const trimmed = def?.trim();
+                if (!trimmed) continue;
+                for (const decl of this.splitDeclarations(trimmed)) {
+                    if (decl.name) names.add(decl.name);
+                }
+            }
+        }
+        return names;
+    }
+
+    /** True when a type name is empty, a built-in/inline TS type, or declared in this generated file. */
+    protected isResolvableTypeReference(typeName: string | null | undefined, declaredNames: ReadonlySet<string>): boolean {
+        const trimmed = typeName?.trim();
+        if (!trimmed) return true;
+        if (/[{<|&(]/.test(trimmed)) return true;
+        const base = trimmed.replace(/\[\]$/, '').trim();
+        const builtins = new Set(['unknown', 'void', 'any', 'never', 'string', 'number', 'boolean', 'object', 'null', 'undefined', 'bigint', 'symbol']);
+        if (builtins.has(base)) return true;
+        return declaredNames.has(base);
+    }
+
     /**
      * Emits every distinct Input/Output type definition ONCE (de-duped by name and content), as a shared block above
      * the classes. Operations frequently share a type (e.g. the pause/resume/cancel control ops all use
@@ -328,7 +371,7 @@ export class RemoteOperationGeneratorBase {
 
         add('@memberjunction/core', ['BaseRemotableOperation']);
         if (anyBody) {
-            add('@memberjunction/core', ['IMetadataProvider', 'UserInfo', ...DEFAULT_REMOTE_OP_LIBRARY_ITEMS]);
+            add('@memberjunction/core', ['IMetadataProvider', 'RemoteOpServerContext', 'UserInfo', ...DEFAULT_REMOTE_OP_LIBRARY_ITEMS]);
             add('@memberjunction/global', ['RegisterClass']);
             for (const op of ops) {
                 if (this.hasGeneratedBody(op)) {
@@ -384,7 +427,7 @@ ${jsdoc}
 export class ${className} extends BaseRemotableOperation<${inputName}, ${outputName}> {
 ${members}
 
-    protected async InternalExecute(input: ${inputName}, provider: IMetadataProvider, user: UserInfo): Promise<${outputName}> {
+    protected async InternalExecute(input: ${inputName}, provider: IMetadataProvider, user: UserInfo, context: RemoteOpServerContext): Promise<${outputName}> {
         ${body}
     }
 }
@@ -413,10 +456,21 @@ ${members}
     protected buildMembers(op: MJRemoteOperationEntity): string {
         const execMode = op.ExecutionMode === 'LongRunning' ? "'LongRunning'" : "'Sync'";
         const scopeLine = op.RequiredScope ? `\n    public readonly RequiredScope = ${JSON.stringify(op.RequiredScope)};` : '';
+        const fingerprint = ComputeRemoteOperationContractFingerprint({
+            OperationKey: op.OperationKey,
+            ExecutionMode: op.ExecutionMode,
+            InputTypeName: op.InputTypeName,
+            InputTypeDefinition: op.InputTypeDefinition,
+            InputTypeIsArray: op.InputTypeIsArray,
+            OutputTypeName: op.OutputTypeName,
+            OutputTypeDefinition: op.OutputTypeDefinition,
+            OutputTypeIsArray: op.OutputTypeIsArray,
+        });
         return (
             `    public readonly OperationKey = ${JSON.stringify(op.OperationKey)};\n` +
             `    public readonly ExecutionMode = ${execMode} as const;${scopeLine}\n` +
-            `    public readonly RequiresSystemUser = ${op.RequiresSystemUser ? 'true' : 'false'};`
+            `    public readonly RequiresSystemUser = ${op.RequiresSystemUser ? 'true' : 'false'};\n` +
+            `    public readonly ContractFingerprint = ${JSON.stringify(fingerprint)};`
         );
     }
 }

@@ -30,6 +30,11 @@ vi.mock('@memberjunction/core', () => ({
             },
         },
     },
+    RLSSessionContext: {
+        Instance: {
+            RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
+        },
+    },
     UserInfo: class {
         ID: string;
         Name: string;
@@ -112,6 +117,7 @@ function makeProviderStub(
             return [
                 { Scope: 'users', RowCount: stamp.users, MaxUpdatedAt: stamp.updatedAt },
                 { Scope: 'roles', RowCount: stamp.roles, MaxUpdatedAt: stamp.updatedAt },
+                { Scope: 'roledefs', RowCount: 0, MaxUpdatedAt: null },
             ];
         }
         queries.push(query);
@@ -289,21 +295,24 @@ describe('UserCache', () => {
 
         it('should build UserInfo objects with their roles attached', async () => {
             const stub = makeProviderStub({
-                users: [{ ID: 'id1', Name: 'Alice' }, { ID: 'id2', Name: 'Bob' }],
+                users: [{ ID: 'id1', Name: 'Alice' }, { ID: 'id2', Name: 'Bob' }, { ID: 'id3', Name: 'Carol' }],
                 roles: [
                     { UserID: 'id1', Role: 'Developer' },
-                    { UserID: 'ID1', Role: 'Integration' },
                     { UserID: 'id2', Role: 'UI' },
+                    { UserID: 'ID1', Role: 'Integration' },
                 ],
             });
 
             await UserCache.Instance.Refresh(stub.Provider);
 
             const users = UserCache.Instance.Users;
-            expect(users).toHaveLength(2);
-            // Role matching is UUID-comparison based, so the case-variant UserID still matches
-            expect((users[0] as unknown as { UserRoles: unknown[] }).UserRoles).toHaveLength(2);
-            expect((users[1] as unknown as { UserRoles: unknown[] }).UserRoles).toHaveLength(1);
+            const roleNames = (user: UserInfo) => (user as unknown as { UserRoles: { Role: string }[] }).UserRoles.map(r => r.Role);
+            expect(users).toHaveLength(3);
+            // Role matching is UUID-comparison based, so the case-variant UserID still matches,
+            // and each user's roles keep the order the view returned them in.
+            expect(roleNames(users[0])).toEqual(['Developer', 'Integration']);
+            expect(roleNames(users[1])).toEqual(['UI']);
+            expect(roleNames(users[2])).toEqual([]);
         });
 
         it('reads the views metadata names, when metadata is loaded', async () => {
@@ -563,6 +572,9 @@ describe('UserCache', () => {
             await UserCache.Instance.Refresh(stub.Provider);
             stub.Queries.length = 0;
 
+            // A peer writes the stamp only after a change, and a stamp notice now runs the database
+            // delta check: the database must show that change, or the check rightly finds nothing.
+            stub.Stamp.updatedAt = '2026-09-18T00:00:00.000Z';
             deliverCacheEvent({ CacheKey: USER_CACHE_STAMP_KEY, Category: 'default', Action: 'set' });
             await settle();
 
@@ -582,6 +594,7 @@ describe('UserCache', () => {
             stub.Written.length = 0;
 
             raiseEntityEvent('MJ: Users');                                                        // ours
+            stub.Stamp.updatedAt = '2026-09-18T00:00:00.000Z'; // the peer's change, which its stamp follows
             deliverCacheEvent({ CacheKey: USER_CACHE_STAMP_KEY, Category: 'default', Action: 'set' }); // theirs
             await settle();
 
@@ -839,6 +852,28 @@ describe('UserCache', () => {
             expect(stub.Queries).toHaveLength(0); // not even the stamp probe
         });
 
+        it('checks when forced, for a host whose users are written by a process it hears nothing from', async () => {
+            // The MCP server beside MJAPI: same stock entities and private cache as the test above,
+            // but users are deactivated and roles reassigned in the other process. Nothing here
+            // would ever find out, so the host asks for the check itself.
+            const stub = makeProviderStub({
+                users: [{ ID: 'id1', Name: 'Alice' }], roles: [],
+                entities: [
+                    { Name: 'MJ: Users', SchemaName: '__mj', BaseView: 'vwUsers', TrustServerCacheCompletely: true },
+                    { Name: 'MJ: User Roles', SchemaName: '__mj', BaseView: 'vwUserRoles', TrustServerCacheCompletely: true },
+                ],
+            });
+            await UserCache.Instance.Refresh(stub.Provider);
+            stub.Queries.length = 0;
+
+            expect(await UserCache.Instance.RefreshIfChangedInDatabase(true)).toBe(false);
+            expect(stub.Queries).toHaveLength(0); // nothing changed: the probe only, no reload
+
+            stub.Stamp.updatedAt = '2026-09-18T00:00:00.000Z'; // MJAPI deactivated a user
+            expect(await UserCache.Instance.RefreshIfChangedInDatabase(true)).toBe(true);
+            expect(stub.Queries).toHaveLength(2);
+        });
+
         it('runs when EITHER entity declares out-of-band writes', async () => {
             const stub = makeProviderStub({
                 users: [{ ID: 'id1', Name: 'Alice' }], roles: [],
@@ -923,7 +958,7 @@ describe('UserCache', () => {
             (stub.Provider as unknown as { ExecuteSQL: unknown }); // provider unchanged; the rows below are new
             const rows = [{ ID: 'id2', Name: 'Bob', Email: 'bob@example.com' }];
             stub.ExecuteSQL.mockImplementation(async (query: string) => {
-                if (query.includes('UNION ALL')) return [{ Scope: 'users', RowCount: 2, MaxUpdatedAt: '' }, { Scope: 'roles', RowCount: 0, MaxUpdatedAt: '' }];
+                if (query.includes('UNION ALL')) return [{ Scope: 'users', RowCount: 2, MaxUpdatedAt: '' }, { Scope: 'roles', RowCount: 0, MaxUpdatedAt: '' }, { Scope: 'roledefs', RowCount: 0, MaxUpdatedAt: '' }];
                 if (query.includes('vwUserRoles')) return [];
                 stub.Queries.push(query);
                 return query.includes('WHERE') ? rows : rows;

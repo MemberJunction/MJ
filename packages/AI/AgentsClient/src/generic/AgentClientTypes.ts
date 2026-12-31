@@ -7,6 +7,9 @@
  * @module @memberjunction/ai-agent-client
  */
 
+import type { ClientToolMediaItem } from '@memberjunction/ai-core-plus';
+import type { AgentReplyAcknowledgement } from '@memberjunction/graphql-dataprovider';
+
 /**
  * Message sent from client to server.
  */
@@ -68,7 +71,7 @@ export interface AgentMessage {
 }
 
 /**
- * A request from the server to execute a client-side tool.
+ * A subscription or local request to execute a client-side tool.
  */
 export interface ClientToolRequest {
     /** Unique request ID for correlation with the response */
@@ -77,7 +80,7 @@ export interface ClientToolRequest {
     ToolName: string;
     /** Parameters to pass to the tool handler */
     Params: Record<string, unknown>;
-    /** Maximum time in ms the server will wait for a response */
+    /** Maximum time in ms to wait for a result */
     TimeoutMs: number;
 }
 
@@ -103,6 +106,8 @@ export interface ClientToolResult {
     Success: boolean;
     /** The result data */
     Data?: unknown;
+    /** Images for the model, when the tool returns any */
+    Media?: ClientToolMediaItem[];
     /** Error message if execution failed */
     ErrorMessage?: string;
 }
@@ -190,9 +195,9 @@ export type ClientToolDecorator = (
  *
  * **Cancel semantics:** the host's RxJS subscriber runs synchronously inside the
  * `Subject.next()` call. After the synchronous notify completes,
- * {@link AgentClientSession.handleToolRequest} reads `event.Cancel`; if `true`,
+ * the session reads `event.Cancel`; if `true`,
  * the tool handler is NOT executed, {@link AgentClientSession.ToolExecuted$} does
- * NOT fire, and a failure result is sent back to the server with
+ * NOT fire, and the caller receives a failure result with
  * `Tool dispatch canceled by host[: <CancelReason>]` as the error message.
  *
  * **Use cases:** permission/role gates, destructive-action confirmation dialogs,
@@ -201,14 +206,14 @@ export type ClientToolDecorator = (
  * `Cancel` at its default `false`.
  */
 export interface ClientToolRequestEvent {
-    /** The raw request from the server */
+    /** The request being dispatched */
     Request: ClientToolRequest;
     /** The agent run that triggered this request */
     AgentRunID: string;
     /**
      * When set to `true` by any synchronous subscriber, the session will short-circuit
      * dispatch: no tool handler runs, `ToolExecuted$` is NOT emitted, and a failure
-     * response is sent to the server. Defaults to `false` (proceed with dispatch).
+     * result is returned to the caller. Defaults to `false` (proceed with dispatch).
      */
     Cancel: boolean;
     /**
@@ -271,8 +276,11 @@ export interface RunAgentParams {
     /** Skill IDs the user requested via `/skill-name` mentions. Server intersects these with the
      *  agent's accepted skills AND the user's Run permission before any are activated. */
     RequestedSkillIDs?: string[];
-    /** Optional conversation detail ID (triggers artifact/notification creation) */
-    ConversationDetailId?: string;
+    /**
+     * The person's message the run answers, already saved. The run goes through `RunAIAgentFromConversationDetail`,
+     * which needs one: the server creates the agent's reply row for it.
+     */
+    UserMessageId?: string;
     /** Whether to create artifacts from the agent's payload */
     CreateArtifacts?: boolean;
     /** Whether to create a user notification on completion */
@@ -290,8 +298,29 @@ export interface RunAgentParams {
  * This is the optimized path that loads conversation history server-side.
  */
 export interface RunAgentFromConversationDetailParams {
-    /** The ID of the conversation detail (user's message) */
-    ConversationDetailId: string;
+    /**
+     * The person's message this turn answers, already saved. The server creates the agent's reply row (only the server
+     * writes agent replies) and names it to {@link OnAccepted}.
+     */
+    UserMessageId: string;
+    /**
+     * Called once the server accepts the run, before any progress, with the reply row it created: its ID keys the
+     * run's progress and completion, and its creation time starts the reply's timer. Not called when a headless
+     * provider runs the turn synchronously; the result's `agentRun.ConversationDetailID` names the row then.
+     */
+    OnAccepted?: (reply: AgentReplyAcknowledgement) => void;
+    /** The message the reply threads under, when not the user's message: one of the same conversation. */
+    ReplyParentId?: string;
+    /**
+     * An active agent whose fixed line "Continuing with **{agent}** for refinement..." the server posts before the
+     * reply, which then threads under it. {@link OnAccepted} names the line as `AnnouncementDetailId`.
+     */
+    AnnouncedByAgentId?: string;
+    /**
+     * The fork the reply and history run on, when the turn forks from {@link UserMessageId} (such as Regenerate).
+     * Checked by the server to be a branch of the conversation whose path holds {@link UserMessageId}.
+     */
+    ReplyBranchId?: string | null;
     /** The ID of the agent to run */
     AgentId: string;
     /** Maximum number of history messages to include */

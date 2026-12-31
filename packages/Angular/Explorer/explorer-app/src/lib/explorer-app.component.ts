@@ -8,36 +8,78 @@
  *   <mj-explorer-app></mj-explorer-app>
  */
 
-import { Component, OnInit, OnDestroy, Inject, Input, Optional, ViewEncapsulation, ChangeDetectorRef, ViewContainerRef, ComponentRef, Type, EnvironmentInjector, ContentChildren, QueryList, TemplateRef } from '@angular/core';
+import { Component, OnInit, OnDestroy, Inject, Input, Optional, ViewEncapsulation, ChangeDetectorRef, ViewContainerRef, ComponentRef, Type, EnvironmentInjector, ContentChildren, QueryList, TemplateRef, viewChild, inject } from '@angular/core';
 import { DOCUMENT } from '@angular/common';
 import { Router, NavigationEnd } from '@angular/router';
 import { Subject } from 'rxjs';
 import { filter, take, takeUntil } from 'rxjs/operators';
-import { CompositeKey, EntityInfo, LogError, Metadata, SetProductionStatus, type PublicAuthProviderInfo } from '@memberjunction/core';
+import { CompositeKey, EntityInfo, LogError, Metadata, ResolveMJAPIURL, SetProductionStatus, type PublicAuthProviderInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import {
   MJAuthBase,
   StandardUserInfo,
   AuthErrorType,
   AuthProviderCatalog,
+  LoginScreenLoader,
   MJ_AUTH_PROVIDER_RESOLUTION,
+  DesktopBridgeService,
   type AuthProviderResolution
 } from '@memberjunction/ng-auth-services';
+import { LoginDesignTokens, LoginThemeTokens, type LoginBlock, type LoginDesign, type LoginRegion, type PublicLoginScreen, type ThemeLogos } from '@memberjunction/theme-engine';
 import { WorkspaceInitializerService } from '@memberjunction/ng-workspace-initializer';
-import { MJEnvironmentConfig, MJ_ENVIRONMENT } from '@memberjunction/ng-bootstrap';
-import { SystemValidationService, ServerConnectivityService } from '@memberjunction/ng-explorer-core';
-import { NavigationService, AgentContextUpdate, RecordSourceContext } from '@memberjunction/ng-shared';
+import { MJEnvironmentConfig, MJ_ENVIRONMENT } from '@memberjunction/ng-bootstrap/types';
+import { ValidateExplorerEnvironment } from './environment-validation';
+import { SystemValidationService, ServerConnectivityService, ServerConnectivityBannerComponent, ShellComponent, ExplorerTourHost, HandlePushNotificationToastClick } from '@memberjunction/ng-explorer-core';
+import { NavigationService, SharedService, AgentContextUpdate, RecordSourceContext, ThemeService } from '@memberjunction/ng-shared';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { ClientToolResultEvent } from '@memberjunction/ai-agent-client';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { ConversationBridgeService, RealtimeSessionService } from '@memberjunction/ng-conversations';
+import { ConversationBridgeService, RealtimeSessionService, UICommandHandlerService } from '@memberjunction/ng-conversations';
+import { EnableChannelFrameCapture } from '@memberjunction/ng-realtime-channels';
 import { ApplicationManager, WorkspaceStateManager } from '@memberjunction/ng-base-application';
 import { AppContextSnapshot, ClientToolMetadata } from '@memberjunction/ai-core-plus';
 import { InstanceConfigEngine } from '@memberjunction/core-entities';
+import { ITourHostAgentBridge, TourActiveContextSnapshot, TourClientToolDefinition, TourSessionGuideMode } from '@memberjunction/tours-runtime';
 
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJ_PRE_SHELL_GUARD, PreShellGuard } from './pre-shell-guard';
 import { MJLoginSlotDirective, type MJLoginSlotName } from './login-slot.directive';
 import type { MJLoginCard, MJLoginLayout } from './login-screen.types';
+import { ExplorerClientTools, WithoutMedia } from './explorer-client-tools';
+import type { ClientToolDefinition } from '@memberjunction/ai-agent-client';
+export { WithoutMedia } from './explorer-client-tools';
+
+/** Owner key of Guided Tours global client tools in the realtime ContextTool registry. */
+const REALTIME_TOUR_GLOBAL_TOOL_OWNER = 'explorer.tourGlobal';
+
+/** Owner key of an active guided tour's session-scoped client tools in the realtime ContextTool registry. */
+const REALTIME_TOUR_SESSION_TOOL_OWNER = 'explorer.tourSession';
+
+/** App context snapshot extended with live Guided Tours state. */
+type ExplorerAppContextSnapshot = AppContextSnapshot & {
+  ActiveTour?: TourActiveContextSnapshot['ActiveTour'];
+  AvailableTours?: TourActiveContextSnapshot['AvailableTours'];
+};
+
+interface StartTourCommandPayload {
+  type: 'start:tour';
+  tourKey: string;
+  guideMode?: TourSessionGuideMode;
+  startAtStepKey?: string;
+}
+
+function isStartTourCommand(command: unknown): command is StartTourCommandPayload {
+  if (typeof command !== 'object' || command === null) {
+    return false;
+  }
+  const obj = command as Record<string, unknown>;
+  return obj['type'] === 'start:tour' && typeof obj['tourKey'] === 'string' && obj['tourKey'].trim().length > 0;
+}
+import { CarryAdditionalContext, SurfaceContextTracker } from './app-context-snapshot';
+import { IsStandaloneRoute } from './standalone-routes';
+import { AgentComponentDirectory } from '@memberjunction/ui-primitives-core/angular';
+import { BuildComponentUITool } from './component-ui-tool';
+
 @Component({
   standalone: false,
   selector: 'mj-explorer-app',
@@ -118,11 +160,10 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
    * Extra content for the login screen expressed as data rather than markup — a support route, a
    * trust mark, a policy link. Each card names the region it belongs to (see {@link MJLoginCard}).
    *
-   * This is the channel a *configured* deployment uses: nothing about the login screen can come
-   * from MJ metadata, because the screen renders before any authenticated call is possible (the
-   * only pre-auth server surface is the allow-listed public provider catalog). A host that keeps
-   * per-tenant branding somewhere resolves it itself — as Explorer already resolves the provider
-   * catalog before bootstrap — and binds it here.
+   * This is the channel a *configured* deployment uses from code. A host that keeps per-tenant
+   * branding somewhere resolves it itself — as Explorer already resolves the provider catalog before
+   * bootstrap — and binds it here. A design published in Login Studio is the data-driven route
+   * instead: see {@link PublishedLoginScreen}.
    *
    * A host that needs richer content than a card projects a template into the region's slot
    * instead, which takes over from the cards there.
@@ -143,6 +184,58 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
    */
   public LoginSlotTemplate(name: MJLoginSlotName): TemplateRef<unknown> | null {
     return this.loginSlotChildren?.find((s) => s.SlotName === name)?.Template ?? null;
+  }
+
+  /**
+   * Draw the default theme's published sign-in page (Login Studio) and wear its brand colors before
+   * sign-in. A published design wins over {@link LoginLayout}, {@link LoginBannerAlignment} and
+   * {@link LoginHeading}, and over {@link LoginCards} in a region it fills; a host's `mjLoginSlot`
+   * templates still win over it, region by region. Set false to keep the login screen exactly as this host's inputs and CSS draw it.
+   * @since 6.2.0
+   */
+  @Input() UsePublishedLoginScreen = true;
+
+  /**
+   * The default theme's published sign-in page (`GET /auth/login-screen`), or `null` while it loads,
+   * when there is none, when the server predates the route, or when {@link UsePublishedLoginScreen} is off.
+   * @since 6.2.0
+   */
+  public PublishedLoginScreen: PublicLoginScreen | null = null;
+
+  /**
+   * The default theme's brand and the published design's `--mj-login-*` tokens, on the login wrapper
+   * only: it exists while signed out, so it cannot race the user's own theme applied after sign-in.
+   */
+  public LoginDesignStyle: Record<string, string> = {};
+
+  public get LoginDesign(): LoginDesign | null {
+    return this.PublishedLoginScreen?.Design ?? null;
+  }
+
+  /** A published region's blocks, or `null` when the design leaves that region to the stock content. */
+  public LoginDesignBlocks(region: LoginRegion): readonly LoginBlock[] | null {
+    const blocks = this.LoginDesign?.Regions[region];
+    return blocks?.length ? blocks : null;
+  }
+
+  public get LoginLogos(): ThemeLogos {
+    return this.PublishedLoginScreen?.Logos ?? {};
+  }
+
+  public get LoginBrandName(): string | null {
+    return this.PublishedLoginScreen?.ThemeName ?? null;
+  }
+
+  public get EffectiveLoginLayout(): MJLoginLayout {
+    return this.LoginDesign?.Layout ?? this.LoginLayout;
+  }
+
+  public get EffectiveLoginAlignment(): 'start' | 'center' {
+    return this.LoginDesign?.Alignment ?? this.LoginBannerAlignment;
+  }
+
+  public get EffectiveLoginHeading(): string | null {
+    return this.LoginDesign ? this.LoginDesign.Heading : this.LoginHeading;
   }
 
   /** Cards configured for the story panel. */
@@ -184,8 +277,14 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
   public set showValidationOnly(value) {
     this.ShowValidationOnly = value;
   }
-  /** True when the current URL is the OAuth callback route - used for conditional rendering */
+  /** True when the current URL is the OAuth callback route */
   public IsOAuthCallback = false;
+  /**
+   * True on a route that renders on its own, with no shell or login screen (the OAuth callback and the
+   * Excel add-in's connect page). Drives the template; follows navigation, since some identity providers
+   * return to the page through the router rather than by reloading it.
+   */
+  public IsStandaloneRoute = false;
 
   /** @deprecated Use {@link IsOAuthCallback}. */
   public get isOAuthCallback() {
@@ -210,6 +309,21 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
   }
   /** Suppresses chat overlay during initial app load — set true after workspace initializes */
   public IsChatOverlayReady = false;
+
+  /**
+   * True when the active resource surface publishes `SuppressChatOverlay: true` in its agent
+   * context because it hosts its own right-edge conversation slide-in, preventing two right-edge
+   * chat entry points from appearing at the same time.
+   */
+  public get IsChatOverlaySuppressedBySurface(): boolean {
+    const additional = this.AppContextSnapshot?.AdditionalContext;
+    if (!additional || typeof additional !== 'object') {
+      return false;
+    }
+    const record = additional as Record<string, unknown>;
+    return record['SuppressChatOverlay'] === true;
+  }
+
 
   /**
    * Instance-config chrome flags, resolved once and cached. The getters below are
@@ -237,13 +351,28 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     return flags;
   }
 
-  /** Instance Config gate for the floating chat overlay bubble. */
+  /**
+   * Gate for the floating chat overlay bubble. With the shell rendered this is the shell's
+   * RESOLVED answer — Instance Config narrowed by the host's chrome policy (LXP P4: a learner
+   * portal that owns its own AI surface hides the bubble per audience, not with CSS). The shell
+   * marks for check when its policy changes, and that marks this parent dirty too, so the bubble
+   * follows.
+   *
+   * The Instance Config fallback is live in exactly one state: the shell is gone (`HasError`, or
+   * a pre-shell guard) while `IsChatOverlayReady` is already true — the error screen after a
+   * workspace that had loaded. There it keeps the pre-policy behaviour (the key alone decides),
+   * which is what shipped before the overlay followed the policy. On a normal load the overlay
+   * is gated on workspace init, which comes after the shell, so the shell always answers.
+   */
   public get ShowChatOverlay(): boolean {
-    return this.chromeFlags.chatOverlay;
+    return this.shellRef()?.ChromeFlags.chatOverlay ?? this.chromeFlags.chatOverlay;
   }
 
-  /** Instance Config gate for the service-worker update toast. */
+  /** Instance Config gate for the service-worker update toast (suppressed in Electron, where ShellComponent renders the native update pill). */
   public get ShowUpdateNotifications(): boolean {
+    if (this.desktopBridge?.IsElectron) {
+      return false;
+    }
     return this.chromeFlags.updateNotifications;
   }
 
@@ -262,27 +391,46 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
   }
 
   /** Application context snapshot for AI agent awareness — updated on every app/tab transition */
-  public AppContextSnapshot: AppContextSnapshot | null = null;
+  public AppContextSnapshot: ExplorerAppContextSnapshot | null = null;
+
+  private readonly tourHost = inject(ExplorerTourHost, { optional: true });
+  private readonly uiCommandHandler = inject(UICommandHandlerService, { optional: true });
+  /** True while an active Guided Tour is docking the Sage voice bar inside the tour card. */
+  public TourVoiceGuideActive = false;
+  private latestTourContext: TourActiveContextSnapshot | null = null;
+  private tourGlobalToolNames: string[] = [];
+  private tourSessionToolNames: string[] = [];
+  private tourSessionToolManifest: ClientToolMetadata[] = [];
 
   /** Shell-header height in pixels — matches `.shell-header { height: 60px }`. */
   private static readonly SHELL_HEADER_PX = 60;
 
+  /** The offline banner above the shell header; absent until the shell renders. */
+  private readonly connectivityBanner = viewChild(ServerConnectivityBannerComponent);
+  /** The shell, when rendered — the source of the resolved chrome flags (see {@link ShowChatOverlay}). */
+  private readonly shellRef = viewChild(ShellComponent);
+
   /**
    * Top boundary (in px) the chat overlay bubble cannot be dragged past. The
    * shell-header is 60px tall, but if the server-connectivity banner is showing
-   * it sits above the shell-header and pushes everything down. The banner
-   * component publishes its height to `--mj-connectivity-banner-height` on
-   * `<html>`, so we add it in. Re-evaluated on every change-detection pass —
-   * Angular's animation events fire CD when the banner show/hides finish.
+   * it sits above the shell-header and pushes everything down, so we add its
+   * height in.
+   *
+   * The height is read from the banner's `HeightPx` signal, never from the DOM.
+   * The banner publishes it from an animation-done listener that can fire while
+   * views are refreshing; a DOM read is invisible to change detection, so this
+   * binding went stale and dev mode reported NG0100 on every later pass
+   * (MJ #4377). A signal read registers this view as a consumer, so the write
+   * re-refreshes it.
    */
   public get ChatOverlayTopBoundaryPx(): number {
-    const bannerHeight = parseFloat(
-      getComputedStyle(document.documentElement).getPropertyValue('--mj-connectivity-banner-height')
-    ) || 0;
-    return MJExplorerAppComponent.SHELL_HEADER_PX + bannerHeight;
+    return MJExplorerAppComponent.SHELL_HEADER_PX + (this.connectivityBanner()?.HeightPx() ?? 0);
   }
 
   private destroy$ = new Subject<void>();
+  private readonly sharedService = inject(SharedService, { optional: true });
+  private readonly componentDirectory = inject(AgentComponentDirectory);
+  private readonly desktopBridge = inject(DesktopBridgeService, { optional: true });
 
   constructor(
     private router: Router,
@@ -309,8 +457,14 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     private environmentInjector: EnvironmentInjector,
     private viewContainerRef: ViewContainerRef,
     @Optional() @Inject(MJ_AUTH_PROVIDER_RESOLUTION) private authResolution: AuthProviderResolution | null,
+    private themeService: ThemeService,
   ) {
     super();
+    // Before anything renders: put the persisted org brand overlay back so the sign-in page and
+    // the shell's loading screen paint branded on a cold load, instead of waiting for workspace
+    // bootstrap to re-emit the overlay (which is a session Blob and does not survive a reload).
+    this.themeService.RestorePersistedBrandOverlay();
+    this.browserTools = new ExplorerClientTools(this.agentClient, this.realtimeSession);
     this.registerClientTools();
   }
 
@@ -397,19 +551,32 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
   /**
    * Resumes the login flow after a picker choice forced a reload, so switching providers reads
-   * as a single action. The flag is consumed during resolution, so this fires exactly once.
+   * as a single action. `AuthServicesModule.ForRoot` consumes the request when it publishes the
+   * resolution, so this fires on that one page load only.
+   *
+   * It starts a login only when the session restored at startup left the user signed out: the
+   * providers' `login()` does not check for an active session, so calling it anyway would send a
+   * signed-in user through a needless redirect.
    */
   private startAutoLoginIfPending(): void {
-    if (this.authResolution?.autoLogin) {
-      this.SigningIn = true;
-      this.AuthBase.login().subscribe({
-        error: (error: unknown) => {
-          this.SigningIn = false;
-          LogError(`[Auth] Automatic sign-in after provider switch failed: ${error instanceof Error ? error.message : String(error)}`);
-          this.cdr.detectChanges();
-        }
-      });
+    if (!this.authResolution?.autoLogin) {
+      return;
     }
+    this.AuthBase.isAuthenticated()
+      .pipe(take(1))
+      .subscribe((authenticated: boolean) => {
+        if (authenticated) {
+          return;
+        }
+        this.SigningIn = true;
+        this.AuthBase.login().subscribe({
+          error: (error: unknown) => {
+            this.SigningIn = false;
+            LogError(`[Auth] Automatic sign-in after provider switch failed: ${error instanceof Error ? error.message : String(error)}`);
+            this.cdr.detectChanges();
+          }
+        });
+      });
   }
 
   /**
@@ -423,6 +590,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
       const result = await this.workspaceInit.initializeWorkspace(token, userInfo, {
         GRAPHQL_URI: this.environment.GRAPHQL_URI,
         GRAPHQL_WS_URI: this.environment.GRAPHQL_WS_URI,
+        MJAPI_URI: this.environment.MJAPI_URI,
         MJ_CORE_SCHEMA_NAME: this.environment.MJ_CORE_SCHEMA_NAME
       });
 
@@ -436,11 +604,50 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
         // Suppress toast for agent completions when the user is actively viewing the conversation
         this.notifications.ShouldSuppressToast = (statusObj: Record<string, unknown>) => {
-          const convoId = statusObj['conversationId'] as string;
+          const resourceConfig = typeof statusObj['resourceConfiguration'] === 'object'
+            && statusObj['resourceConfiguration'] !== null
+            && !Array.isArray(statusObj['resourceConfiguration'])
+            ? (statusObj['resourceConfiguration'] as Record<string, unknown>)
+            : null;
+          const convoId = (typeof statusObj['conversationId'] === 'string' && statusObj['conversationId'].trim())
+            || (typeof resourceConfig?.['conversationId'] === 'string' && resourceConfig['conversationId'].trim())
+            || '';
           if (!convoId) return false;
-          const isViewingConvo = this.bridge.ActiveConversationID$.value === convoId
-            && (this.bridge.OverlayActive$.value || this.IsChatRoute);
+          const isViewingConvo = UUIDsEqual(this.bridge.ActiveConversationID$.value, convoId)
+            && (this.bridge.OverlayActive$.value || this.bridge.WorkspaceActive$.value || this.IsChatRoute);
           return isViewingConvo;
+        };
+
+        // Navigate directly to the notification's target when the user clicks a live push toast
+        this.notifications.OnPushNotificationClick = (statusObj: Record<string, unknown>) => {
+          if (!this.sharedService) {
+            return;
+          }
+          const resourceConfig = typeof statusObj['resourceConfiguration'] === 'object'
+            && statusObj['resourceConfiguration'] !== null
+            && !Array.isArray(statusObj['resourceConfiguration'])
+            ? (statusObj['resourceConfiguration'] as Record<string, unknown>)
+            : null;
+          const convoId = (typeof statusObj['conversationId'] === 'string' && statusObj['conversationId'].trim())
+            || (typeof resourceConfig?.['conversationId'] === 'string' && resourceConfig['conversationId'].trim())
+            || '';
+          const messageId = (typeof statusObj['messageId'] === 'string' && statusObj['messageId'].trim())
+            || (typeof resourceConfig?.['messageId'] === 'string' && resourceConfig['messageId'].trim())
+            || '';
+
+          void HandlePushNotificationToastClick(statusObj, {
+            SharedService: this.sharedService,
+            NavigationService: this.navigationService,
+            AppManager: this.appManager,
+            Provider: this.ProviderToUse,
+          }).then((handled) => {
+            if (convoId && (handled || this.bridge.WorkspaceActive$.value || this.bridge.OverlayActive$.value)) {
+              this.bridge.NavigateToConversation({
+                ConversationID: convoId,
+                ...(messageId ? { MessageID: messageId } : {}),
+              });
+            }
+          });
         };
 
         // Start server connectivity monitoring
@@ -448,6 +655,10 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
         // Chat overlay can now render — workspace is initialized
         this.IsChatOverlayReady = true;
+        if (this.tourHost) {
+          this.tourHost.SetProvider(this.ProviderToUse);
+          void this.tourHost.EnsureToolkit();
+        }
         this.cdr.detectChanges();
 
         // Check if a pre-shell guard wants to block the shell (e.g., onboarding wizard)
@@ -461,16 +672,14 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
           }
         }
 
-        // Navigate to initial route
-        if (this.initialPath === '/') {
-          // use first nav item url instead
-          setTimeout(() => {
-            // Find the KendoDrawer element, and simulate a click for the first item
-            const drawerElement = this.Document.querySelector('li.k-drawer-item.k-level-0') as HTMLElement;
-            if (drawerElement) drawerElement.click();
-          }, 10); // wait for the drawer to finish rerender and then do this
-        } else {
-          this.router.navigateByUrl(this.initialPath, { replaceUrl: true });
+        // Navigate to the initial route. A deep link is replayed through the router;
+        // a bare '/' is left to the router's default route (the Home app), and standalone
+        // routes (e.g. `/meet/:code`, `/guest/meet`) stay on their active standalone view
+        // without replaying raw pathname (which may include the subpath base href).
+        if (this.initialPath !== '/' && !this.IsStandaloneRoute) {
+          this.router.navigateByUrl(this.initialPath, { replaceUrl: true })?.catch(() => {
+            void this.router.navigateByUrl('/', { replaceUrl: true });
+          });
         }
       } else if (result.error) {
         // Handle errors based on type
@@ -529,14 +738,18 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
             if (token) {
               await this.HandleLogin(token, userInfo);
             } else {
-              // Token expired or missing — attempt a full refresh which will
-              // redirect to the identity provider if interaction is required.
+              // Token expired or missing — attempt a fast refresh which will
+              // immediately redirect to the identity provider if interaction is required.
               console.warn('User info available but no token found, attempting refresh...');
+              this.SubHeaderText = 'Session expired — redirecting to sign in...';
+              this.cdr.detectChanges();
               try {
                 const refreshedToken = await this.AuthBase.refreshToken();
                 await this.HandleLogin(refreshedToken.idToken, userInfo);
               } catch (e) {
                 console.error('Token refresh failed, redirecting to login:', e);
+                this.SubHeaderText = 'Your session has expired. Redirecting to sign in...';
+                this.cdr.detectChanges();
                 // refreshToken() normally redirects (and never returns) when
                 // interaction is required.  If we reach here, force login as
                 // a last-resort safety net.
@@ -589,13 +802,15 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
   ngOnInit() {
     SetProductionStatus(this.environment.production);
 
-    // Check if this is the OAuth callback route - used for conditional rendering in template
+    // Explorer opts in to letting a realtime agent SEE interactive components (a picture of the component, sent only while
+    // the user allows pixels and the model has a video track). Registered before any session is minted: whether the
+    // channel can source video is decided at mint. Hosts that do not call this keep state-only perception.
+    EnableChannelFrameCapture();
+
+    // Standalone routes (OAuth callback, Excel connect page) render without the shell or login screen.
     // Note: We still run setupAuth() to restore the user's session
     this.IsOAuthCallback = window.location.pathname.startsWith('/oauth/callback');
-
-    // Resume sign-in when a picker choice required a provider switch (and therefore a reload),
-    // so switching providers stays a single user action.
-    this.startAutoLoginIfPending();
+    this.IsStandaloneRoute = IsStandaloneRoute(window.location.pathname, new URL(document.baseURI).pathname);
 
     // Track route changes to hide chat overlay on Conversations workspace
     this.router.events
@@ -605,6 +820,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
       )
       .subscribe((event) => {
         const url = (event as NavigationEnd).urlAfterRedirects || (event as NavigationEnd).url;
+        this.updateStandaloneRoute(url);
         const nowChatRoute = url.includes('/chat') || url.includes('/conversations');
         const activeConvoId = this.bridge.ActiveConversationID$.value;
         // Symmetric conversation handoff across the chat-route boundary, so a live call / chat
@@ -626,7 +842,11 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     // Track active app changes for AI agent context awareness
     this.appManager.ActiveApp
       .pipe(takeUntil(this.destroy$))
-      .subscribe(() => this.updateAppContext());
+      .subscribe(() => {
+        this.componentDirectory.Invalidate();
+        this.clearStaleSurfaceTools();
+        void this.updateAppContext();
+      });
 
     // Track tab changes for active nav item context
     this.workspaceState.Configuration
@@ -638,8 +858,34 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
       .pipe(takeUntil(this.destroy$))
       .subscribe((update) => this.handleAgentContextUpdate(update));
 
+    // Wire guided tours global + session client tools, live tour context, and 'start:tour' UI commands
+    if (this.tourHost) {
+      this.tourHost.SetProvider(this.ProviderToUse);
+      this.attachTourAgentBridge();
+      this.tourHost.VoiceGuideActive$
+        .pipe(takeUntil(this.destroy$))
+        .subscribe((active) => {
+          this.TourVoiceGuideActive = active;
+          this.cdr.markForCheck();
+        });
+    }
+    this.uiCommandHandler?.ActionableCommandRequested
+      .pipe(takeUntil(this.destroy$))
+      .subscribe((request) => {
+        if (isStartTourCommand(request.command)) {
+          void this.tourHost?.StartTour(request.command.tourKey, {
+            Mode: request.command.guideMode,
+            StartAtStepKey: request.command.startAtStepKey,
+            LaunchSource: 'Agent',
+          });
+        }
+      });
+
     // Apply saved or OS-preferred theme for the login page
     this.applyLoginTheme();
+
+    // The sign-in page published in Login Studio, and the default theme's brand under it
+    void this.loadPublishedLoginScreen();
 
     // Re-apply login theme when the user logs out (ThemeService.Reset() clears data-theme)
     this.AuthBase.isAuthenticated()
@@ -658,12 +904,27 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
       return;
     }
 
+    // Resume sign-in when a picker choice required a provider switch (and therefore a reload),
+    // so switching providers stays a single user action.
+    this.startAutoLoginIfPending();
+
     // Always run auth setup - this restores the user's session
     // For OAuth callback, once authenticated, the OAuthCallbackComponent handles the code exchange
     this.SetupAuth();
   }
 
+  /** Re-evaluates {@link IsStandaloneRoute} after a navigation; router URLs never carry the base href. */
+  private updateStandaloneRoute(url: string): void {
+    const standalone = IsStandaloneRoute(url);
+    if (standalone !== this.IsStandaloneRoute) {
+      this.IsStandaloneRoute = standalone;
+      this.cdr.detectChanges();
+    }
+  }
+
   ngOnDestroy() {
+    this.browserTools.Dispose();
+    this.componentDirectory.Invalidate();
     this.connectivityService.Stop();
     this.destroy$.next();
     this.destroy$.complete();
@@ -710,6 +971,46 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     this.navigationService.OpenNavItemByName('Conversations', params, chatApp?.ID);
   }
 
+  /** Handle artifact and app/nav-item navigation requests emitted from the floating chat overlay */
+  public async OnOverlayNavigationRequested(event: {
+    navItemName: string;
+    appName?: string;
+    queryParams?: Record<string, string>;
+    ArtifactID?: string;
+    ArtifactName?: string;
+  }): Promise<void> {
+    if (event.ArtifactID) {
+      this.navigationService.OpenArtifact(event.ArtifactID, event.ArtifactName);
+      return;
+    }
+    const normalize = (v: string | null | undefined): string =>
+      String(v ?? '').toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const apps = this.ProviderToUse?.Applications || [];
+    const targetApp = event.appName
+      ? apps.find(a =>
+          a.ID?.toLowerCase() === event.appName?.toLowerCase() ||
+          a.Name?.toLowerCase() === event.appName?.toLowerCase() ||
+          a.Path?.toLowerCase() === event.appName?.toLowerCase() ||
+          normalize(a.Name) === normalize(event.appName) ||
+          normalize(a.Path) === normalize(event.appName)
+        )
+      : undefined;
+
+    if (targetApp) {
+      const navHint = event.navItemName && normalize(event.navItemName) !== normalize(event.appName)
+        ? event.navItemName
+        : undefined;
+      await this.navigationService.SwitchToApp(targetApp.ID, navHint, event.queryParams);
+      return;
+    }
+
+    if (event.navItemName) {
+      await this.navigationService.OpenNavItemByName(event.navItemName, undefined, undefined, {
+        queryParams: event.queryParams
+      });
+    }
+  }
+
   /** Build and update the application context snapshot for AI agent awareness */
   private async updateAppContext(): Promise<void> {
     // Guard: this fires from BehaviorSubjects during early boot, before the provider is ready —
@@ -725,7 +1026,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     if (!activeApp) {
       // No specific app is open, but the co-agent must STILL be able to navigate the user into one
       // and run the global tools — so ship a navigable baseline instead of a null (thin) snapshot.
-      this.AppContextSnapshot = {
+      this.AppContextSnapshot = this.applyTourContext({
         App: { Name: 'MemberJunction', Description: 'No specific app is open right now — you can open one.' },
         ActiveNavItem: { Name: '(none)' },
         OtherNavItems: [],
@@ -735,7 +1036,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
           Roles: currentUser?.UserRoles?.map(r => r.Role) || []
         },
         Capabilities: { Tools: this.currentToolManifest }
-      };
+      });
       this.navigationService.PublishAppContextSnapshot(this.AppContextSnapshot);
       this.realtimeSession.UpdateAppContext(this.AppContextSnapshot);
       this.cdr.detectChanges();
@@ -752,7 +1053,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
       ? navItems.find(n => n.Label === activeNavItemName)
       : navItems.find(n => n.isDefault) || navItems[0];
 
-    this.AppContextSnapshot = {
+    const rebuilt: AppContextSnapshot = {
       App: {
         Name: activeApp.Name,
         Description: activeApp.Description || ''
@@ -776,6 +1077,10 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
       // snapshot rebuilt on app/nav change never drops the surface tools (see currentToolManifest).
       Capabilities: { Tools: this.currentToolManifest }
     };
+    // The attached surface's context (SetAgentContext) survives an app or nav change, like its tools do.
+    this.AppContextSnapshot = this.applyTourContext(
+      CarryAdditionalContext(rebuilt, this.activeSurfaceContext.Context)
+    );
     // Publish to any embedded chat-area subscribers (Form Builder
     // cockpit, future domain dashboards). The floating overlay sees
     // the change directly via its [AppContext] template binding; this
@@ -800,18 +1105,19 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
   /**
    * Handle agent context/tools updates from resource components.
-   * Updates the AppContextSnapshot.DashboardContext so the next agent message
-   * includes the dashboard's current state. Also manages tool registration.
+   * Updates the AppContextSnapshot.AdditionalContext so the next agent message
+   * includes the attached surface's current state: a surface's report sets it, the
+   * detach of its tab clears it, and the reattach of a tab restores that tab's context.
+   * Also manages tool registration.
    */
   private handleAgentContextUpdate(update: AgentContextUpdate): void {
     const callerName = update.Caller?.constructor?.name ?? 'unknown';
 
     // Update AdditionalContext in the current snapshot
-    if (update.AgentContext !== undefined && this.AppContextSnapshot) {
-      this.AppContextSnapshot = {
-        ...this.AppContextSnapshot,
-        AdditionalContext: update.AgentContext,
-      };
+    if (this.trackSurfaceContext(update) && this.AppContextSnapshot) {
+      this.AppContextSnapshot = this.applyTourContext(
+        CarryAdditionalContext(this.AppContextSnapshot, this.activeSurfaceContext.Context)
+      );
       // Republish so any embedded chat-area subscribers (Form Builder
       // cockpit, future dashboards with their own AI pane) pick up the
       // new dashboard slice — the floating overlay sees it via the
@@ -825,44 +1131,11 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
     // Register/update client tools
     if (update.AgentClientTools !== undefined) {
-      // Unregister any previously registered dashboard tools
-      if (this.activeDashboardToolNames.length > 0) {
-        for (const toolName of this.activeDashboardToolNames) {
-          this.agentClient.UnregisterTool(toolName);
-        }
-      }
-
-      // Register the new tools
-      this.activeDashboardToolNames = update.AgentClientTools.map(t => t.Name);
-      for (const tool of update.AgentClientTools) {
-        this.agentClient.RegisterTool({
-          Name: tool.Name,
-          Description: tool.Description,
-          ParameterSchema: tool.ParameterSchema,
-          Handler: tool.Handler as (params: Record<string, unknown>) => Promise<{ Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string }>,
-        });
-      }
-
-      // Mirror the surface tools into the realtime session so the co-agent's ContextTool proxy can
-      // execute them client-side — MERGED with the always-available global tools (NavigateToApp,
-      // NavigateToRecord, …) so the co-agent can navigate AND drive the current surface.
-      this.realtimeSession.RegisterAppClientTools([
-        ...this.globalAgentTools,
-        ...update.AgentClientTools.map(t => ({ Name: t.Name, Handler: t.Handler })),
-      ]);
-
-      // PERSIST the active surface's capability manifest (names + schemas, no handlers) so EVERY
-      // snapshot (re)build merges it on top of the globals — not just this immediate update. Without
-      // persisting it, a snapshot rebuilt on a later app/nav change (or one that ran BEFORE the
-      // surface registered its tools) resets Capabilities.Tools to globals-only, and the agent loses
-      // the surface's tools even though their handlers are still registered — so it can't call them
-      // and falls back to a global tool with an invented arg. This is the "continually pass available
-      // client tools" half of client-context delivery.
-      this.activeDashboardToolManifest = update.AgentClientTools.map(t => ({
-        Name: t.Name,
-        Description: t.Description,
-        InputSchema: t.ParameterSchema,
-      }));
+      this.activeDashboardToolsAppId = this.appManager.GetActiveApp()?.ID ?? null;
+      // Existing dashboard definitions use a wider result type for legacy tools.
+      this.browserTools.ReplaceSurface(update.AgentClientTools.map(tool => ({
+        ...tool, Handler: tool.Handler as ClientToolDefinition['Handler'],
+      })));
       if (this.AppContextSnapshot) {
         this.AppContextSnapshot = {
           ...this.AppContextSnapshot,
@@ -875,38 +1148,171 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     }
   }
 
-  /** Names of currently registered dashboard-specific tools (for cleanup on switch) */
-  private activeDashboardToolNames: string[] = [];
-
-  /** Capability manifest (names + schemas) of the active surface's tools, persisted so it can be
-   *  merged into every snapshot (re)build — see handleAgentContextUpdate for why. */
-  private activeDashboardToolManifest: ClientToolMetadata[] = [];
-
-  /** The full client-tool manifest the agent should see: always-available globals + the active
-   *  surface's persisted tools. Used by every AppContextSnapshot build so the surface tools are
-   *  never dropped when the snapshot is rebuilt (the bug this fixes). NOTE: a known follow-up is
-   *  that on cross-app navigation the prior app's surface tools can linger until the new surface
-   *  registers — the proper place to clear/re-register per the tab lifecycle is the
-   *  ComponentCacheManager (it already caches each component's AgentClientTools for that purpose). */
-  private get currentToolManifest(): ClientToolMetadata[] {
-    return [...this.globalToolManifest, ...this.activeDashboardToolManifest];
+  /**
+   * Applies an update to the attached surface's context (see {@link activeSurfaceContext}): a tab
+   * detach clears the context its surface reported, a tab reattach restores that tab's context, and a
+   * surface's report sets it. Returns true when the context changed.
+   */
+  private trackSurfaceContext(update: AgentContextUpdate): boolean {
+    if (update.Lifecycle) this.componentDirectory.Invalidate();
+    if (update.Lifecycle === 'Detached') {
+      return this.activeSurfaceContext.Detach(update.Caller);
+    }
+    if (update.Lifecycle === 'Reattached') {
+      return this.activeSurfaceContext.Reattach(update.Caller);
+    }
+    return update.AgentContext !== undefined && this.activeSurfaceContext.Report(update.Caller, update.AgentContext);
   }
 
-  /** Register Explorer-specific client tool handlers with the AgentClientService */
   /**
-   * Global client tools (Name + Handler), captured so the REALTIME co-agent's `ContextTool` can
-   * execute them too — not just the async chat agent. Merged with the active surface's tools in
-   * {@link handleAgentContextUpdate}. Without this, the realtime ContextTool can't perform
-   * NavigateToApp / NavigateToRecord / etc. and the co-agent falls back to (failing) delegation.
+   * The context the attached surface reported through SetAgentContext, kept so every snapshot
+   * (re)build carries it while that surface's tab is attached, as the browser tool manifest
+   * keeps its tools. Cleared when the tab is detached, restored when it is reattached.
    */
-  private globalAgentTools: Array<{ Name: string; Handler: (params: Record<string, unknown>) => Promise<unknown> | unknown }> = [];
+  private readonly activeSurfaceContext = new SurfaceContextTracker();
+
+  private readonly browserTools: ExplorerClientTools;
+
+  /** The app that was active when the current surface registered its tools — the key to telling a
+   *  surface's tools from a previous app's once the user switches apps. */
+  private activeDashboardToolsAppId: string | null = null;
 
   /**
-   * Catalog (name + description + schema, no handlers) of the global tools, merged into
-   * {@link AppContextSnapshot}.Capabilities.Tools so the realtime context note tells the co-agent
-   * HOW to call NavigateToApp/NavigateToRecord/etc. (their params) — not just that they exist.
+   * Drops the previous app's surface tools when the user switches apps.
+   *
+   * A surface registers its tools when it loads and nothing unregistered them when the user left it, so
+   * after an app switch the co-agent was still offered (and could run) tools of a screen that is no
+   * longer there — until the new surface happened to register its own. They are cleared from the async
+   * agent client, the realtime ContextTool registry and the streamed capability manifest alike. A
+   * surface that already registered for the NEW app is left alone (its recorded app id matches).
    */
-  private globalToolManifest: ClientToolMetadata[] = [];
+  private clearStaleSurfaceTools(): void {
+    const activeAppId = this.appManager.GetActiveApp()?.ID ?? null;
+    if (UUIDsEqual(this.activeDashboardToolsAppId, activeAppId)) return;
+    this.browserTools.ReplaceSurface([]);
+    this.activeDashboardToolsAppId = null;
+  }
+
+  private get currentToolManifest(): ClientToolMetadata[] {
+    const tourGlobalSet = new Set(this.tourGlobalToolNames);
+    const tourGlobalManifest = this.agentClient
+      .GetRegisteredTools()
+      .filter((t) => tourGlobalSet.has(t.Name))
+      .map((t) => ({ Name: t.Name, Description: t.Description, InputSchema: t.ParameterSchema }));
+    return [...this.browserTools.Manifest, ...tourGlobalManifest, ...this.tourSessionToolManifest];
+  }
+
+  private applyTourContext(snapshot: AppContextSnapshot): ExplorerAppContextSnapshot {
+    if (!this.latestTourContext) {
+      return snapshot;
+    }
+    const available = this.latestTourContext.AvailableTours.slice(0, 3);
+    // Preserve snapshot.AdditionalContext by reference so EntityRecordResource's
+    // identity check doesn't trigger an infinite AppContextSnapshot$ republish loop.
+    return {
+      ...snapshot,
+      ActiveTour: this.latestTourContext.ActiveTour,
+      AvailableTours: available,
+    };
+  }
+
+  private attachTourAgentBridge(): void {
+    if (!this.tourHost) {
+      return;
+    }
+    const bridge: ITourHostAgentBridge = {
+      RegisterGlobalTools: (tools: TourClientToolDefinition[]) => {
+        for (const existing of this.tourGlobalToolNames) {
+          this.agentClient.UnregisterTool(existing);
+        }
+
+        this.tourGlobalToolNames = tools.map((t) => t.Name);
+        for (const tool of tools) {
+          const wrappedHandler = async (params: Record<string, unknown>) =>
+            tool.Handler(params) as Promise<{ Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string }>;
+          this.agentClient.RegisterTool({
+            Name: tool.Name,
+            Description: tool.Description,
+            ParameterSchema: tool.InputSchema,
+            Handler: wrappedHandler,
+          });
+        }
+
+        this.realtimeSession.RegisterAppClientTools(
+          tools.map((t) => ({
+            Name: t.Name,
+            Description: t.Description,
+            InputSchema: t.InputSchema,
+            Handler: async (params: Record<string, unknown>) => WithoutMedia(await t.Handler(params)),
+          })),
+          REALTIME_TOUR_GLOBAL_TOOL_OWNER,
+        );
+        this.refreshSnapshotTools();
+      },
+      RegisterSessionTools: (tools: TourClientToolDefinition[]) => {
+        for (const existing of this.tourSessionToolNames) {
+          this.agentClient.UnregisterTool(existing);
+        }
+        this.tourSessionToolNames = tools.map((t) => t.Name);
+        this.tourSessionToolManifest = tools.map((t) => ({
+          Name: t.Name,
+          Description: t.Description,
+          InputSchema: t.InputSchema,
+        }));
+        for (const tool of tools) {
+          this.agentClient.RegisterTool({
+            Name: tool.Name,
+            Description: tool.Description,
+            ParameterSchema: tool.InputSchema,
+            Handler: (params) =>
+              tool.Handler(params) as Promise<{ Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string }>,
+          });
+        }
+        this.realtimeSession.RegisterAppClientTools(
+          tools.map((t) => ({
+            Name: t.Name,
+            Description: t.Description,
+            InputSchema: t.InputSchema,
+            Handler: async (params: Record<string, unknown>) => WithoutMedia(await t.Handler(params)),
+          })),
+          REALTIME_TOUR_SESSION_TOOL_OWNER,
+        );
+        this.refreshSnapshotTools();
+      },
+      ClearSessionTools: () => {
+        for (const existing of this.tourSessionToolNames) {
+          this.agentClient.UnregisterTool(existing);
+        }
+        this.tourSessionToolNames = [];
+        this.tourSessionToolManifest = [];
+        this.realtimeSession.UnregisterAppClientTools(REALTIME_TOUR_SESSION_TOOL_OWNER);
+        this.refreshSnapshotTools();
+      },
+      UpdateContextSnapshot: (tourSnapshot: TourActiveContextSnapshot) => {
+        this.latestTourContext = tourSnapshot;
+        if (this.AppContextSnapshot) {
+          this.AppContextSnapshot = this.applyTourContext(this.AppContextSnapshot);
+          this.navigationService.PublishAppContextSnapshot(this.AppContextSnapshot);
+          this.realtimeSession.UpdateAppContext(this.AppContextSnapshot);
+          this.cdr.detectChanges();
+        }
+      },
+    };
+    this.tourHost.AttachAgentBridge(bridge);
+  }
+
+  private refreshSnapshotTools(): void {
+    if (!this.AppContextSnapshot) {
+      return;
+    }
+    this.AppContextSnapshot = {
+      ...this.AppContextSnapshot,
+      Capabilities: { ...this.AppContextSnapshot.Capabilities, Tools: this.currentToolManifest },
+    };
+    this.navigationService.PublishAppContextSnapshot(this.AppContextSnapshot);
+    this.realtimeSession.UpdateAppContext(this.AppContextSnapshot);
+    this.cdr.detectChanges();
+  }
 
   /**
    * Case-insensitive parameter lookup across candidate keys. The realtime co-agent calls tools via
@@ -947,20 +1353,12 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
   }
 
   private registerClientTools(): void {
-    // Register each global tool on BOTH the async agent-client AND capture it for the realtime
-    // session (one set of handlers, both agents) + the streamed capability manifest (schemas).
-    this.globalAgentTools = [];
-    this.globalToolManifest = [];
-    const register = (tool: {
-      Name: string;
-      Description: string;
-      ParameterSchema: Record<string, unknown>;
-      Handler: (params: Record<string, unknown>) => Promise<{ Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string }>;
-    }): void => {
-      this.agentClient.RegisterTool(tool);
-      this.globalAgentTools.push({ Name: tool.Name, Handler: tool.Handler });
-      this.globalToolManifest.push({ Name: tool.Name, Description: tool.Description, InputSchema: tool.ParameterSchema });
-    };
+    const definitions: ClientToolDefinition[] = [];
+    const register = (tool: ClientToolDefinition) => definitions.push(tool);
+    // Only the application's own workspace participates. Chat chrome, detached tabs and
+    // separate embedded Explorer instances must never become targets of the same command.
+    this.componentDirectory.RestrictTo(host => !!host.closest('mj-shell[data-mj-tab-control-root]'));
+    register(BuildComponentUITool(this.componentDirectory));
     register({
       Name: 'NavigateToRecord',
       Description: 'Open ONE specific, existing entity record by its primary key (the record\'s ID). ' +
@@ -1138,16 +1536,16 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
       }
     });
 
-    // Make the global tools available to the realtime co-agent's ContextTool from the start
-    // (handleAgentContextUpdate later merges in the active surface's tools).
-    this.realtimeSession.RegisterAppClientTools(this.globalAgentTools);
+    this.browserTools.Install(definitions);
   }
 
   /**
-   * Derive the health check URL from GRAPHQL_URI and start the connectivity polling service.
+   * Build the health check URL off the MJAPI URL and start the connectivity polling service.
    */
   private startConnectivityMonitoring(): void {
-    const healthUrl = new URL('/healthcheck', this.environment.GRAPHQL_URI).toString();
+    // MJAPI_URI when configured (MJ #5674); otherwise the pre-#5674 origin-relative URL.
+    const mjapiUrl = ResolveMJAPIURL(this.environment.MJAPI_URI);
+    const healthUrl = mjapiUrl ? `${mjapiUrl}/healthcheck` : new URL('/healthcheck', this.environment.GRAPHQL_URI).toString();
     this.connectivityService.Start(healthUrl);
   }
 
@@ -1155,90 +1553,15 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
    * Validates that required environment variables are present before auth initialization.
    * Surfaces clear error messages via SystemValidationService instead of letting the app
    * crash with cryptic runtime errors like "can't read endsWith() on undefined".
+   * A provider resolved from the server's catalog supplies its own settings (see
+   * {@link ValidateExplorerEnvironment}).
    */
   private validateEnvironment(): boolean {
-    const env = this.environment;
-    let valid = true;
-
-    const requiredFields: { key: keyof MJEnvironmentConfig; label: string }[] = [
-      { key: 'GRAPHQL_URI', label: 'GraphQL HTTP endpoint URL' },
-      { key: 'GRAPHQL_WS_URI', label: 'GraphQL WebSocket endpoint URL' },
-      { key: 'AUTH_TYPE', label: 'Authentication provider type (msal or auth0)' },
-      { key: 'MJ_CORE_SCHEMA_NAME', label: 'MJ Core schema name' },
-    ];
-
-    for (const field of requiredFields) {
-      if (!env[field.key]) {
-        this.validationService.addIssue({
-          id: `env-missing-${String(field.key)}`,
-          message: `Missing required environment variable: ${String(field.key)}`,
-          severity: 'error',
-          details: `The "${String(field.key)}" property is empty or missing in your environment configuration file.`,
-          help: `Add ${String(field.key)} (${field.label}) to your environment.ts file. Example files are in src/environments/.`
-        });
-        valid = false;
-      }
+    const issues = ValidateExplorerEnvironment(this.environment, !!this.authResolution?.active);
+    for (const issue of issues) {
+      this.validationService.addIssue(issue);
     }
-
-    // Conditionally required based on AUTH_TYPE
-    const authType = env.AUTH_TYPE?.toLowerCase();
-    if (authType === 'msal') {
-      valid = this.validateMsalFields(env) && valid;
-    } else if (authType === 'auth0') {
-      valid = this.validateAuth0Fields(env) && valid;
-    }
-
-    return valid;
-  }
-
-  private validateMsalFields(env: MJEnvironmentConfig): boolean {
-    let valid = true;
-    if (!env.CLIENT_ID) {
-      this.validationService.addIssue({
-        id: 'env-missing-CLIENT_ID',
-        message: 'Missing required environment variable: CLIENT_ID',
-        severity: 'error',
-        details: 'MSAL authentication requires CLIENT_ID (Azure AD/Entra Application Client ID).',
-        help: 'Add your Azure AD Application (client) ID to the environment file.'
-      });
-      valid = false;
-    }
-    if (!env.TENANT_ID) {
-      this.validationService.addIssue({
-        id: 'env-missing-TENANT_ID',
-        message: 'Missing required environment variable: TENANT_ID',
-        severity: 'error',
-        details: 'MSAL authentication requires TENANT_ID (Azure AD/Entra Tenant ID).',
-        help: 'Add your Azure AD Directory (tenant) ID to the environment file.'
-      });
-      valid = false;
-    }
-    return valid;
-  }
-
-  private validateAuth0Fields(env: MJEnvironmentConfig): boolean {
-    let valid = true;
-    if (!env.AUTH0_DOMAIN) {
-      this.validationService.addIssue({
-        id: 'env-missing-AUTH0_DOMAIN',
-        message: 'Missing required environment variable: AUTH0_DOMAIN',
-        severity: 'error',
-        details: 'Auth0 authentication requires AUTH0_DOMAIN.',
-        help: 'Add your Auth0 domain (e.g. myapp.us.auth0.com) to the environment file.'
-      });
-      valid = false;
-    }
-    if (!env.AUTH0_CLIENTID) {
-      this.validationService.addIssue({
-        id: 'env-missing-AUTH0_CLIENTID',
-        message: 'Missing required environment variable: AUTH0_CLIENTID',
-        severity: 'error',
-        details: 'Auth0 authentication requires AUTH0_CLIENTID.',
-        help: 'Add your Auth0 Client ID to the environment file.'
-      });
-      valid = false;
-    }
-    return valid;
+    return issues.length === 0;
   }
 
   /**
@@ -1258,6 +1581,24 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     this.applyThemeToDOM();
   }
 
+  /** Loads the published sign-in page (usually already fetched by the app's bootstrap preload). */
+  private async loadPublishedLoginScreen(): Promise<void> {
+    if (!this.UsePublishedLoginScreen) return;
+    const screen = await LoginScreenLoader.Load(this.environment.GRAPHQL_URI, undefined, this.environment.MJAPI_URI);
+    if (!screen) return;
+    this.PublishedLoginScreen = screen;
+    this.refreshLoginStyle();
+    this.cdr.detectChanges();
+  }
+
+  /** The brand's stock mapping differs by color mode, so this follows the login screen's theme toggle. */
+  private refreshLoginStyle(): void {
+    const screen = this.PublishedLoginScreen;
+    this.LoginDesignStyle = screen
+      ? { ...LoginThemeTokens(screen.Seeds, this.IsDarkMode), ...LoginDesignTokens(screen.Design) }
+      : {};
+  }
+
   /**
    * Set or remove the data-theme attribute on the document root
    */
@@ -1267,6 +1608,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     } else {
       this.Document.documentElement.removeAttribute('data-theme');
     }
+    this.refreshLoginStyle();
   }
 
   /**

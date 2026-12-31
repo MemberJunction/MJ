@@ -23,6 +23,11 @@
  *   3. Threads `contextUser` through the call so MJ's row-level security
  *      still applies.
  *
+ * Records and view rows leave through `projectRecord` / `projectRows`: values
+ * read in this process are decrypted, and an encrypted field the API may not
+ * decrypt reaches the sandbox only as the masked placeholder. Sending that
+ * placeholder back in a save leaves the stored value unchanged.
+ *
  * On any permission denial the handler throws an Error whose message the
  * sandbox re-throws as a runtime error inside the user's code (via the
  * envelope-based error protocol in the worker).
@@ -40,6 +45,8 @@ import {
     CompositeKey,
     LogError,
     Metadata,
+    ProjectEntityValueRowsForUser,
+    ProjectEntityValuesForUser,
     RunQuery,
     RunView
 } from '@memberjunction/core';
@@ -325,6 +332,16 @@ interface RunViewArgs {
     ResultType?: 'simple' | 'entity_object';
 }
 
+/** View rows as sandboxed code may receive them. See "Security model" in the file header. */
+function projectRows(
+    ctx: BridgeContext,
+    entityName: string,
+    rows: Record<string, unknown>[] | null | undefined
+): Record<string, unknown>[] {
+    const md = ctx.provider ?? new Metadata();
+    return ProjectEntityValueRowsForUser(md, md.EntityByName(entityName), rows, ctx.contextUser) ?? [];
+}
+
 async function handleRunView(
     ctx: BridgeContext,
     args: RunViewArgs
@@ -353,7 +370,7 @@ async function handleRunView(
     );
     return {
         Success: result.Success,
-        Results: (result.Results ?? []) as Record<string, unknown>[],
+        Results: projectRows(ctx, args.EntityName, result.Results),
         TotalRowCount: result.TotalRowCount ?? 0,
         ErrorMessage: result.ErrorMessage ?? null
     };
@@ -393,9 +410,9 @@ async function handleRunViews(
         })),
         ctx.contextUser
     );
-    return results.map((r) => ({
+    return results.map((r, i) => ({
         Success: r.Success,
-        Results: (r.Results ?? []) as Record<string, unknown>[],
+        Results: projectRows(ctx, args[i].EntityName, r.Results),
         TotalRowCount: r.TotalRowCount ?? 0,
         ErrorMessage: r.ErrorMessage ?? null
     }));
@@ -451,14 +468,22 @@ async function handleRunQuery(
 // entity (CRUD) handlers
 // =========================================================================
 //
-// All CRUD handlers return plain JSON via BaseEntity.GetAll() so the sandbox
-// never sees class instances. They enforce `allowedEntities` at the top and
-// surface Save/Delete failures via the structured `LatestResult.CompleteMessage`.
+// All CRUD handlers return plain JSON via projectRecord() so the sandbox
+// never sees class instances or a value its user may not read. They enforce
+// `allowedEntities` at the top and surface Save/Delete failures via the
+// structured `LatestResult.CompleteMessage`.
 
 interface EntityResult {
     Success: boolean;
     Record: Record<string, unknown> | null;
     ErrorMessage: string | null;
+}
+
+/** The record's values as sandboxed code may receive them. See "Security model" in the file header. */
+function projectRecord(ctx: BridgeContext, entity: BaseEntity): Record<string, unknown> {
+    // fls-guard: projected by ProjectEntityValuesForUser below
+    const values: Record<string, unknown> = entity.GetAll();
+    return ProjectEntityValuesForUser(ctx.provider ?? new Metadata(), entity.EntityInfo, values, ctx.contextUser) ?? values;
 }
 
 async function handleEntityLoad(
@@ -485,7 +510,7 @@ async function handleEntityLoad(
                 `Could not load ${args.entityName} record with ID ${args.id}.`
         };
     }
-    return { Success: true, Record: entity.GetAll(), ErrorMessage: null };
+    return { Success: true, Record: projectRecord(ctx, entity), ErrorMessage: null };
 }
 
 async function handleEntityCreate(
@@ -508,13 +533,13 @@ async function handleEntityCreate(
     if (!saved) {
         return {
             Success: false,
-            Record: entity.GetAll(),
+            Record: projectRecord(ctx, entity),
             ErrorMessage:
                 entity.LatestResult?.CompleteMessage ??
                 `Failed to create ${args.entityName} record.`
         };
     }
-    return { Success: true, Record: entity.GetAll(), ErrorMessage: null };
+    return { Success: true, Record: projectRecord(ctx, entity), ErrorMessage: null };
 }
 
 async function handleEntityUpdate(
@@ -546,13 +571,13 @@ async function handleEntityUpdate(
     if (!saved) {
         return {
             Success: false,
-            Record: entity.GetAll(),
+            Record: projectRecord(ctx, entity),
             ErrorMessage:
                 entity.LatestResult?.CompleteMessage ??
                 `Failed to update ${args.entityName} record ${args.id}.`
         };
     }
-    return { Success: true, Record: entity.GetAll(), ErrorMessage: null };
+    return { Success: true, Record: projectRecord(ctx, entity), ErrorMessage: null };
 }
 
 async function handleEntityDelete(
@@ -627,13 +652,13 @@ async function handleEntitySave(
     if (!saved) {
         return {
             Success: false,
-            Record: entity.GetAll(),
+            Record: projectRecord(ctx, entity),
             ErrorMessage:
                 entity.LatestResult?.CompleteMessage ??
                 `Failed to save ${args.entityName} record.`
         };
     }
-    return { Success: true, Record: entity.GetAll(), ErrorMessage: null };
+    return { Success: true, Record: projectRecord(ctx, entity), ErrorMessage: null };
 }
 
 function assignFields(entity: BaseEntity, data: Record<string, unknown>): void {
@@ -676,18 +701,18 @@ interface InvokeActionArgs {
 function resolveAllowedAction(
     ctx: BridgeContext,
     args: InvokeActionArgs
-): MJActionEntity_IRuntimeActionReference {
+): { ref: MJActionEntity_IRuntimeActionReference; fromExplicitAllowlist: boolean } {
     const allowed = ctx.config.permissions.allowedActions;
     const allowAny = (ctx.config.permissions as { allowAnyAction?: boolean }).allowAnyAction === true;
     if (args.ActionID) {
         const hit = allowed.find((a) => UUIDsEqual(a.id, args.ActionID!));
-        if (hit) return hit;
-        if (allowAny) return { id: args.ActionID, name: args.ActionName ?? args.ActionID };
+        if (hit) return { ref: hit, fromExplicitAllowlist: true };
+        if (allowAny) return { ref: { id: args.ActionID, name: args.ActionName ?? args.ActionID }, fromExplicitAllowlist: false };
     }
     if (args.ActionName) {
         const hit = resolveAllowedByName(allowed, args.ActionName);
-        if (hit) return hit;
-        if (allowAny) return { id: args.ActionName, name: args.ActionName };
+        if (hit) return { ref: hit, fromExplicitAllowlist: true };
+        if (allowAny) return { ref: { id: args.ActionName, name: args.ActionName }, fromExplicitAllowlist: false };
     }
     throw new Error(
         `Action '${args.ActionName ?? args.ActionID}' is not in this runtime action's allowedActions. ` +
@@ -704,7 +729,7 @@ async function handleInvokeAction(
     Message: string | null;
     OutputParams: Record<string, unknown>;
 }> {
-    const allowedRef = resolveAllowedAction(ctx, args);
+    const { ref: allowedRef, fromExplicitAllowlist } = resolveAllowedAction(ctx, args);
 
     const engine = ActionEngineServer.Instance;
     // Lazy-load action metadata.
@@ -729,14 +754,25 @@ async function handleInvokeAction(
         return p;
     });
 
-    const result = await engine.RunAction({
+    const dispatchParams = {
         Action: actionRecord,
         ContextUser: ctx.contextUser,
+        ...(ctx.provider ? { Provider: ctx.provider } : {}),
         Filters: [],
         Params: runParams,
         AbortSignal: ctx.abortSignal,
-        SkipActionLog: false
-    });
+        SkipActionLog: false,
+        // The calling run's bounds: a nested Scoped Search searches the run's tenant, and an audience reaches the
+        // nested action (which the engine refuses unless the action supports it) instead of being dropped.
+        RunScope: ctx.runScope,
+        Audience: ctx.audience
+    };
+    const useTrustedNested = ctx.trustAllowedActionsAsNested === true
+        && fromExplicitAllowlist
+        && typeof engine.RunNestedAction === 'function';
+    const result = useTrustedNested
+        ? await engine.RunNestedAction(dispatchParams)
+        : await engine.RunAction(dispatchParams);
 
     const outputParams: Record<string, unknown> = {};
     for (const p of result.Params ?? []) {
@@ -747,7 +783,7 @@ async function handleInvokeAction(
 
     return {
         Success: result.Success,
-        ResultCode: result.Result?.ResultCode ?? null,
+        ResultCode: result.Result?.ResultCode ?? result.ResultCode ?? null,
         Message: result.Message ?? null,
         OutputParams: outputParams
     };
@@ -849,12 +885,24 @@ async function handleAgentRun(
         return { role, content: m.content };
     });
 
+    // A run under an audience is bounded by its readers; this bridge cannot hand that on, so it refuses rather than
+    // start an agent with the caller's full reach. (The engine refuses Runtime actions under an audience today.)
+    if (ctx.audience !== undefined) {
+        throw new Error(`Agent '${allowedRef.name}' cannot be run from this action: the calling run is bounded by an audience.`);
+    }
+
     const runner = new AgentRunner();
     const result = await runner.RunAgent({
         agent,
         contextUser: ctx.contextUser,
         conversationMessages,
+        // Sandboxed code writes `Data`, so the run is never trusted with reserved scope keys there; the calling run's
+        // scope goes on as first-class fields instead, so the nested agent searches the same tenant.
         data: args.Data,
+        PrimaryScopeEntityName: ctx.runScope?.PrimaryScopeEntityName ?? undefined,
+        PrimaryScopeRecordID: ctx.runScope?.PrimaryScopeRecordID ?? undefined,
+        SecondaryScopes: ctx.runScope?.SecondaryScopes ?? undefined,
+        SearchScopeIDs: ctx.runScope?.SearchScopeIDs ?? undefined,
         maxExecutionTimeMs: args.MaxExecutionTimeMs,
         cancellationToken: ctx.abortSignal
     });

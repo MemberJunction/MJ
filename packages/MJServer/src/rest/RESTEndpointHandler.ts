@@ -1,11 +1,28 @@
 import express from 'express';
+import { SafeValidationErrors } from '../apolloServer/formatError.js';
 import {
-    BaseEntity, CompositeKey, EntityDeleteOptions, EntityInfo,
-    EntityPermissionType, EntitySaveOptions, LogError, Metadata,
-    RunView, RunViewParams, UserInfo
+    IsClientSafeRefusal, ResolvePublicOperationError, BaseEntity, CompositeKey, EntityDeleteOptions, EntityInfo,
+    EntityPermissionType, EntityRecordNameResult, EntitySaveOptions, IMetadataProvider, LogError, Metadata,
+    RunView, RunViewParams, StripServerOnlyRunViewParams, UserInfo
 } from '@memberjunction/core';
 import { EntityCRUDHandler } from './EntityCRUDHandler.js';
 import { ViewOperationsHandler } from './ViewOperationsHandler.js';
+import { AssertAPIKeyScopeForRequest } from '../auth/APIKeyRequestScope.js';
+import { RecordNameAccess } from '../generic/RecordNameAccess.js';
+
+function operationMessage<T>(error: T): string {
+    return ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message;
+}
+
+function writeFailure(result: { error?: string; validationErrors?: readonly unknown[]; details?: { Errors?: readonly unknown[] } }) {
+    const validationErrors = SafeValidationErrors(result.validationErrors ?? result.details?.Errors);
+    return validationErrors.length ? { error: 'Validation failed', validationErrors } : { error: resultMessage(result, 'Other') };
+}
+
+function resultMessage(result: { error?: string }, operation: 'View' | 'Other'): string {
+    if (result.error && IsClientSafeRefusal(result)) return result.error;
+    return ResolvePublicOperationError({ Operation: operation }).Message;
+}
 
 /**
  * Configuration options for RESTEndpointHandler
@@ -51,8 +68,19 @@ export class RESTEndpointHandler {
 
     constructor(options: RESTEndpointHandlerOptions = {}) {
         this.router = express.Router();
-        this.options = options;
+        // Normalize every list to lowercase once, so the exact-name comparisons in
+        // isEntityAllowed match whatever casing the caller configured.
+        this.options = {
+            IncludeEntities: RESTEndpointHandler.lowercaseList(options.IncludeEntities),
+            ExcludeEntities: RESTEndpointHandler.lowercaseList(options.ExcludeEntities),
+            IncludeSchemas: RESTEndpointHandler.lowercaseList(options.IncludeSchemas),
+            ExcludeSchemas: RESTEndpointHandler.lowercaseList(options.ExcludeSchemas),
+        };
         this.setupRoutes();
+    }
+
+    private static lowercaseList(list: string[] | undefined): string[] | undefined {
+        return list?.map(item => item.toLowerCase());
     }
 
     /**
@@ -155,13 +183,14 @@ export class RESTEndpointHandler {
         this.router.use('/users/:userId/favorites/:entityName', this.checkEntityAccess.bind(this));
 
         // Entity collection operations
-        this.router.get('/entities/:entityName', this.getEntityList.bind(this));
-        this.router.post('/entities/:entityName', this.createEntity.bind(this));
+        // Listing an entity is a RunView, so it takes the same scope as POST /views/:entityName
+        this.router.get('/entities/:entityName', this.requireAPIKeyScope('view:run', this.entityResource.bind(this)), this.getEntityList.bind(this));
+        this.router.post('/entities/:entityName', this.requireAPIKeyScope('entity:create', this.entityResource.bind(this)), this.createEntity.bind(this));
 
         // Individual entity operations
         this.router.get('/entities/:entityName/:id', this.getEntity.bind(this));
-        this.router.put('/entities/:entityName/:id', this.updateEntity.bind(this));
-        this.router.delete('/entities/:entityName/:id', this.deleteEntity.bind(this));
+        this.router.put('/entities/:entityName/:id', this.requireAPIKeyScope('entity:update', this.entityResource.bind(this)), this.updateEntity.bind(this));
+        this.router.delete('/entities/:entityName/:id', this.requireAPIKeyScope('entity:delete', this.entityResource.bind(this)), this.deleteEntity.bind(this));
         
         // Record changes and dependencies
         this.router.get('/entities/:entityName/:id/changes', this.getRecordChanges.bind(this));
@@ -169,8 +198,8 @@ export class RESTEndpointHandler {
         this.router.get('/entities/:entityName/:id/name', this.getEntityRecordName.bind(this));
 
         // View operations
-        this.router.post('/views/:entityName', this.runView.bind(this));
-        this.router.post('/views/batch', this.runViews.bind(this));
+        this.router.post('/views/:entityName', this.requireAPIKeyScope('view:run', this.entityResource.bind(this)), this.runView.bind(this));
+        this.router.post('/views/batch', this.requireAPIKeyScope('view:batch'), this.runViews.bind(this));
         this.router.get('/views/entity', this.getViewEntity.bind(this));
         
         // Metadata endpoints
@@ -183,8 +212,8 @@ export class RESTEndpointHandler {
         // User operations
         this.router.get('/users/current', this.getCurrentUser.bind(this));
         this.router.get('/users/:userId/favorites/:entityName/:id', this.getRecordFavoriteStatus.bind(this));
-        this.router.put('/users/:userId/favorites/:entityName/:id', this.setRecordFavoriteStatus.bind(this));
-        this.router.delete('/users/:userId/favorites/:entityName/:id', this.removeRecordFavoriteStatus.bind(this));
+        this.router.put('/users/:userId/favorites/:entityName/:id', this.requireAPIKeyScope('entity:update', () => 'User Favorites'), this.setRecordFavoriteStatus.bind(this));
+        this.router.delete('/users/:userId/favorites/:entityName/:id', this.requireAPIKeyScope('entity:delete', () => 'User Favorites'), this.removeRecordFavoriteStatus.bind(this));
         
         // Transaction operations
         this.router.post('/transactions', this.executeTransaction.bind(this));
@@ -232,6 +261,52 @@ export class RESTEndpointHandler {
     }
 
     /**
+     * Route middleware enforcing the API-key SCOPE tier on this transport. GraphQL checks
+     * `entity:create|update|delete` / `view:run` / `view:batch` on every CRUD and view resolver
+     * (ResolverBase.CheckAPIKeyScopeAuthorization); without this, a narrowly-scoped key (e.g.
+     * `agent:execute` only) would get full entity writes and RunView through `/api/v1/*`, silently
+     * voiding the scope tier on a whole transport. It runs the same `AssertAPIKeyScopeForRequest`
+     * the resolvers run, which does nothing for a session not authenticated via API key, so JWT
+     * users are unaffected.
+     */
+    private requireAPIKeyScope(
+        scopePath: string,
+        resourceFrom?: (req: express.Request) => string
+    ): express.RequestHandler {
+        // Parameters are typed as `express.Request` explicitly: contextual typing from
+        // `express.RequestHandler` gives the core Request, which lacks the `userPayload` augmentation.
+        return async (req: express.Request, res: express.Response, next: express.NextFunction): Promise<void> => {
+            try {
+                const user = req['mjUser'] as UserInfo | undefined;
+                if (!user) {
+                    res.status(401).json({ error: 'Authentication required' });
+                    return;
+                }
+                await AssertAPIKeyScopeForRequest(
+                    req.userPayload?.apiKeyHash,
+                    scopePath,
+                    resourceFrom ? resourceFrom(req) : '*',
+                    user,
+                    {
+                        endpoint: req.originalUrl,
+                        method: req.method,
+                        ipAddress: req.ip,
+                        userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+                    }
+                );
+                next();
+            } catch (error) {
+                res.status(403).json({ error: 'Access denied.' });
+            }
+        };
+    }
+
+    /** Resolves the `:entityName` route param for scope-check resource attribution. */
+    private entityResource(req: express.Request): string {
+        return this.getStringParam(req.params.entityName) || '*';
+    }
+
+    /**
      * Error handling middleware
      */
     private errorHandler(err: Error, req: express.Request, res: express.Response, next: express.NextFunction): void {
@@ -242,7 +317,7 @@ export class RESTEndpointHandler {
             return;
         }
 
-        res.status(500).json({ error: err.message || 'Internal server error' });
+        res.status(500).json({ error: operationMessage(err) });
     }
 
     /**
@@ -266,7 +341,7 @@ export class RESTEndpointHandler {
             });
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -294,7 +369,7 @@ export class RESTEndpointHandler {
             res.json(result);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -315,11 +390,11 @@ export class RESTEndpointHandler {
             if (result.success) {
                 res.json(result.entity);
             } else {
-                res.status(result.error.includes('not found') ? 404 : 400).json({ error: result.error });
+                res.status(result.error?.includes('not found') ? 404 : 400).json({ error: resultMessage(result, 'Other') });
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -338,14 +413,11 @@ export class RESTEndpointHandler {
             if (result.success) {
                 res.status(201).json(result.entity);
             } else {
-                res.status(400).json({ 
-                    error: result.error,
-                    details: result.details
-                });
+                res.status(400).json(writeFailure(result));
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -365,14 +437,11 @@ export class RESTEndpointHandler {
             if (result.success) {
                 res.json(result.entity);
             } else {
-                res.status(result.error.includes('not found') ? 404 : 400).json({ 
-                    error: result.error,
-                    details: result.details
-                });
+                res.status(result.error?.includes('not found') ? 404 : 400).json(writeFailure(result));
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -398,11 +467,11 @@ export class RESTEndpointHandler {
             if (result.success) {
                 res.status(204).send();
             } else {
-                res.status(result.error.includes('not found') ? 404 : 400).json({ error: result.error });
+                res.status(result.error?.includes('not found') ? 404 : 400).json(writeFailure(result));
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -430,7 +499,7 @@ export class RESTEndpointHandler {
             res.json(changes);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -458,34 +527,77 @@ export class RESTEndpointHandler {
             res.json(dependencies);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
     /**
-     * Get entity record name
+     * Get entity record name: the display name of one record, looked up through the provider as
+     * the request user (`GetEntityRecordNames`), so the read row filter, field-level security and
+     * declared-column security all apply.
+     *
+     * 404 for an unknown entity; 404 with `Success: false` and one status for a record that is
+     * missing, hidden from the user (no read on the entity included) or named by a key that does
+     * not fit the entity, so the endpoint cannot be used to probe for records; 500 when the
+     * lookup itself failed.
      */
     private async getEntityRecordName(req: express.Request, res: express.Response): Promise<void> {
         try {
             const entityName = this.getStringParam(req.params.entityName);
             const id = this.getStringParam(req.params.id);
-            const user = req['mjUser'];
+            const user: UserInfo = req['mjUser'];
 
-            // Get the entity object
-            const md = new Metadata(); // global-provider-ok: REST endpoint — no per-request provider injection in REST middleware yet
-            const entity = await md.GetEntityObject(entityName, user);
-
-            // Create a composite key
-            const compositeKey = this.createCompositeKey(entity.EntityInfo, id);
-            
-            // Use a direct approach for getting entity record name
-            // Note: This is a simplification. The actual implementation may need to be adjusted
-            const recordName = "Record Name"; // This would be populated with the actual record name
-            
-            res.json({ recordName });
+            const provider = Metadata.Provider; // global-provider-ok: REST endpoint — no per-request provider injection in REST middleware yet
+            const entity = provider.EntityByName(entityName);
+            if (!entity) {
+                res.status(404).json({ error: `Entity '${entityName}' not found` });
+                return;
+            }
+            const canRead = entity.GetUserPermisions(user).CanRead;
+            const compositeKey = this.tryCreateCompositeKey(entity, id);
+            const recordName = canRead && compositeKey ? await this.lookUpRecordName(provider, entity, compositeKey, user) : null;
+            if (recordName === undefined) {
+                res.status(500).json({ error: 'Record name lookup failed' });
+            } else if (recordName === null) {
+                const status = RecordNameAccess.NotFoundStatus(compositeKey ?? id);
+                res.status(404).json({ Success: false, error: status });
+            } else {
+                res.json({ recordName });
+            }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
+        }
+    }
+
+    /**
+     * The record's name for `user`, through the same gates as the GraphQL record-name lookup;
+     * null when there is no name to show, undefined when the lookup failed.
+     */
+    private async lookUpRecordName(provider: IMetadataProvider, entity: EntityInfo, compositeKey: CompositeKey, user: UserInfo): Promise<string | null | undefined> {
+        if (RecordNameAccess.IsForbiddenWhileImpersonating(entity, undefined, user)) {
+            return null;
+        }
+        const visible = await RecordNameAccess.ConversationKeysVisible(provider, entity, [compositeKey], user);
+        if (visible === null) {
+            return undefined;
+        }
+        if (!visible[0]) {
+            return null;
+        }
+        const [answer] = await provider.GetEntityRecordNames([{ EntityName: entity.Name, CompositeKey: compositeKey }], user);
+        if (EntityRecordNameResult.IsLookupFailure(answer)) {
+            return undefined;
+        }
+        return answer?.Success && answer.RecordName ? answer.RecordName : null;
+    }
+
+    /** {@link createCompositeKey}, or null when the `:id` segment does not fit the entity's key. */
+    private tryCreateCompositeKey(entityInfo: EntityInfo, id: string): CompositeKey | null {
+        try {
+            return this.createCompositeKey(entityInfo, id);
+        } catch {
+            return null;
         }
     }
 
@@ -499,10 +611,11 @@ export class RESTEndpointHandler {
             
             const user = req['mjUser'];
             
-            // Create RunViewParams from the request body
+            // Create RunViewParams from the request body, without the fields only server code sets;
+            // the time zone comes from the x-mj-timezone header, as on the GraphQL path
             const params: RunViewParams = {
-                EntityName: entityName,
-                ...viewParams
+                ...StripServerOnlyRunViewParams({ ...viewParams, EntityName: entityName }),
+                TimeZone: req.userPayload?.TimeZone
             };
             
             const result = await ViewOperationsHandler.runView(params, user);
@@ -510,11 +623,11 @@ export class RESTEndpointHandler {
             if (result.success) {
                 res.json(result.result);
             } else {
-                res.status(400).json({ error: result.error });
+                res.status(400).json({ error: resultMessage(result, 'View') });
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -533,7 +646,9 @@ export class RESTEndpointHandler {
             
             // Filter out any views for entities that aren't allowed
             // using our enhanced entity filtering with wildcards and schema support
-            const filteredParams = params.filter(p => this.isEntityAllowed(p.EntityName));
+            const filteredParams = params
+                .filter(p => this.isEntityAllowed(p.EntityName))
+                .map(p => ({ ...StripServerOnlyRunViewParams(p), TimeZone: req.userPayload?.TimeZone }));
             
             // If all requested entities were filtered out, return an error
             if (filteredParams.length === 0 && params.length > 0) {
@@ -549,11 +664,11 @@ export class RESTEndpointHandler {
             if (result.success) {
                 res.json(result.results);
             } else {
-                res.status(400).json({ error: result.error });
+                res.status(400).json({ error: resultMessage(result, 'View') });
             }
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -576,7 +691,7 @@ export class RESTEndpointHandler {
             res.json({ entityName });
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -615,7 +730,7 @@ export class RESTEndpointHandler {
             res.json(result);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -659,7 +774,7 @@ export class RESTEndpointHandler {
             res.json(result);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -679,7 +794,7 @@ export class RESTEndpointHandler {
             res.json(views);
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -707,7 +822,7 @@ export class RESTEndpointHandler {
             res.json({ isFavorite });
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -735,7 +850,7 @@ export class RESTEndpointHandler {
             res.status(204).send();
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -763,7 +878,7 @@ export class RESTEndpointHandler {
             res.status(204).send();
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -776,7 +891,7 @@ export class RESTEndpointHandler {
             res.status(501).json({ error: 'Not implemented' });
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 
@@ -789,7 +904,7 @@ export class RESTEndpointHandler {
             res.status(501).json({ error: 'Not implemented' });
         } catch (error) {
             LogError(error);
-            res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+            res.status(500).json({ error: operationMessage(error) });
         }
     }
 

@@ -55,6 +55,12 @@ class StubSafeRichHtmlPipe implements PipeTransform {
   }
 }
 
+@Component({ standalone: true, selector: 'mj-field-override-badge', template: '' })
+class StubFieldOverrideBadgeComponent {
+  @Input() FieldName = '';
+  @Input() Record: BaseEntity | null = null;
+}
+
 // ---- Fixtures ----
 
 class TestOrderEntity extends BaseEntity {}
@@ -172,7 +178,7 @@ function renderFK(inputs: Record<string, unknown> = {}): ComponentFixture<MjForm
   const provider = fkProvider();
   return renderComponentFixture(MjFormFieldComponent, {
     declarations: [MjFormFieldComponent],
-    imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+    imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
     inputs: {
       Record: makeOrder(),
       FieldName: 'PartyID',
@@ -337,6 +343,25 @@ describe('mj-form-field FK lookup strategy', () => {
       expect(f.componentInstance.FKGroups.map(g => g.Key)).toEqual(['results']);
       expect(f.componentInstance.FKSuggestions.map(x => x.DisplayName)).toEqual(['Northwind Institute']);
       expect(f.componentInstance.FKScopeLabels).toBeNull();
+    } finally {
+      boom.mockRestore();
+    }
+  });
+
+  it('shows the error row when a strategy throws and MJ\'s own lookup fails too', async () => {
+    const boom = vi
+      .spyOn(GroupedTestStrategy.prototype, 'Lookup')
+      .mockRejectedValue(new Error('strategy exploded'));
+    const provider = fkProvider();
+    (provider as unknown as { RunView: () => Promise<{ Success: boolean; ErrorMessage: string; Results: [] }> }).RunView =
+      async () => ({ Success: false, ErrorMessage: 'Gateway Timeout', Results: [] });
+    try {
+      const f = renderFK({ Provider: provider });
+      await openDropdown(f);
+
+      expect(f.componentInstance.FKLoading).toBe(false);
+      expect(f.componentInstance.FKNoMatches).toBe(false);
+      expect(text(f, '.mj-fk-status--error')).toContain('The search failed.');
     } finally {
       boom.mockRestore();
     }
@@ -652,6 +677,184 @@ describe('mj-form-field FK lookup strategy', () => {
       await sleep(250);
       f.detectChanges();
       expect(f.componentInstance.ShowFKDropdown).toBe(true);
+    });
+  });
+
+  describe('async FK selection and display name resolution safety', () => {
+    function mousedownSuggestionRow(fixture: ComponentFixture<MjFormFieldComponent>): void {
+      const selector = '.mj-fk-grid-row:not(.mj-fk-grid-row--header):not(.mj-fk-group-head)';
+      const el = query(fixture, selector) ?? document.querySelector(selector);
+      if (!el) throw new Error(`mousedownSuggestionRow(): no element matched "${selector}"`);
+      el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    }
+
+    it('aborts selectFKSuggestion without mutating a new Record if Record changes while BeforeSelect is pending', async () => {
+      let resolveBeforeSelect: ((allowed: boolean) => void) | undefined;
+      const beforeSelectSpy = vi.spyOn(GroupedTestStrategy.prototype, 'BeforeSelect').mockImplementation(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveBeforeSelect = resolve;
+          }),
+      );
+
+      try {
+        const record1 = makeOrder({ ID: '11111111-1111-1111-1111-111111111111', PartyID: RECENT_ID });
+        const record2 = makeOrder({ ID: '22222222-2222-2222-2222-222222222222', PartyID: null });
+        const f = renderFK({ Record: record1, EditMode: true });
+        await f.whenStable();
+        f.detectChanges();
+        await openDropdown(f);
+
+        // User picks Customer on record1 -> BeforeSelect awaits confirmation
+        mousedownSuggestionRow(f);
+        expect(beforeSelectSpy).toHaveBeenCalledTimes(1);
+        expect(resolveBeforeSelect).toBeDefined();
+
+        // Before confirmation resolves, the form switches to record2
+        f.componentRef.setInput('Record', record2);
+        f.detectChanges();
+
+        // Now BeforeSelect resolves true
+        resolveBeforeSelect!(true);
+        await f.whenStable();
+        f.detectChanges();
+
+        // Neither record2 nor the component value may be mutated by the stale selection
+        expect(record2.Get('PartyID')).toBeNull();
+        expect(f.componentInstance.Value).toBeNull();
+      } finally {
+        beforeSelectSpy.mockRestore();
+      }
+    });
+
+    it('aborts selectFKSuggestion if EditMode becomes false while BeforeSelect is pending', async () => {
+      let resolveBeforeSelect: ((allowed: boolean) => void) | undefined;
+      const beforeSelectSpy = vi.spyOn(GroupedTestStrategy.prototype, 'BeforeSelect').mockImplementation(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveBeforeSelect = resolve;
+          }),
+      );
+
+      try {
+        const record1 = makeOrder({ ID: '33333333-3333-3333-3333-333333333333', PartyID: null });
+        const f = renderFK({ Record: record1, EditMode: true });
+        await openDropdown(f);
+
+        mousedownSuggestionRow(f);
+        expect(beforeSelectSpy).toHaveBeenCalledTimes(1);
+        expect(resolveBeforeSelect).toBeDefined();
+
+        // Exit edit mode while BeforeSelect is still pending
+        f.componentRef.setInput('EditMode', false);
+        f.detectChanges();
+
+        resolveBeforeSelect!(true);
+        await f.whenStable();
+        f.detectChanges();
+
+        expect(record1.Get('PartyID')).toBeNull();
+      } finally {
+        beforeSelectSpy.mockRestore();
+      }
+    });
+
+    it('aborts selectFKSuggestion if component is destroyed while BeforeSelect is pending', async () => {
+      let resolveBeforeSelect: ((allowed: boolean) => void) | undefined;
+      const beforeSelectSpy = vi.spyOn(GroupedTestStrategy.prototype, 'BeforeSelect').mockImplementation(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveBeforeSelect = resolve;
+          }),
+      );
+
+      try {
+        const recordDestroy = makeOrder({ ID: '33333333-3333-3333-3333-333333333334', PartyID: null });
+        const f = renderFK({ Record: recordDestroy, EditMode: true });
+        await openDropdown(f);
+
+        mousedownSuggestionRow(f);
+        expect(beforeSelectSpy).toHaveBeenCalledTimes(1);
+        expect(resolveBeforeSelect).toBeDefined();
+        f.destroy();
+
+        resolveBeforeSelect!(true);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(recordDestroy.Get('PartyID')).toBeNull();
+      } finally {
+        beforeSelectSpy.mockRestore();
+      }
+    });
+
+    it('aborts selectCreatedFKRecord Complete callback if Record changed or EditMode ended before create completes', async () => {
+      const record1 = makeOrder({ ID: '44444444-4444-4444-4444-444444444444', PartyID: null });
+      const record2 = makeOrder({ ID: '55555555-5555-5555-5555-555555555555', PartyID: null });
+      const provider = fkProvider();
+      const partyInfo = partyEntityInfo();
+      const f = renderFK({ Record: record1, EditMode: true, Provider: provider, AllowFKCreate: true });
+
+      let capturedComplete: ((created: BaseEntity | null) => void) | undefined;
+      f.componentInstance.Navigate.subscribe((evt) => {
+        if (evt.Kind === 'create-related') {
+          capturedComplete = evt.Complete;
+        }
+      });
+
+      f.componentInstance.OnFKCreateNew(new MouseEvent('mousedown'));
+      expect(capturedComplete).toBeDefined();
+
+      // Switch to record2 before host calls Complete(created)
+      f.componentRef.setInput('Record', record2);
+      f.detectChanges();
+
+      const createdParty = {
+        EntityInfo: partyInfo,
+        Get: (field: string) => (field === 'ID' ? CUSTOMER_ID : 'Newly Created Party'),
+      } as unknown as BaseEntity;
+
+      capturedComplete!(createdParty);
+      f.detectChanges();
+
+      expect(record2.Get('PartyID')).toBeNull();
+      expect(f.componentInstance.Value).toBeNull();
+    });
+
+    it('prevents an in-flight resolveFKNameAsync for prior value V1 from poisoning FKDisplayName after selectFKSuggestion picks V2', async () => {
+      let resolveOldName!: (name: string) => void;
+      const provider = fkProvider();
+      provider.GetEntityRecordName = vi.fn(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveOldName = resolve;
+          }),
+      );
+
+      const record = makeOrder({ PartyID: RECENT_ID });
+      const f = renderFK({ Record: record, Provider: provider, EditMode: true });
+
+      // Trigger async FKDisplayName lookup for prior value V1 (RECENT_ID)
+      expect(f.componentInstance.FKDisplayName).toBeNull();
+      expect(provider.GetEntityRecordName).toHaveBeenCalledTimes(1);
+
+      // While V1 lookup is in flight, user picks V2 (CUSTOMER_ID / 'Northwind Institute')
+      await openDropdown(f);
+      mousedown(f, '.mj-fk-grid-row:not(.mj-fk-grid-row--header):not(.mj-fk-group-head)');
+      await f.whenStable();
+      f.detectChanges();
+
+      expect(f.componentInstance.Value).toBe(CUSTOMER_ID);
+      expect(f.componentInstance.FKDisplayName).toBe('Northwind Institute');
+
+      // Now stale GetEntityRecordName for V1 resolves with 'Stale Prior Party'
+      resolveOldName('Stale Prior Party');
+      await Promise.resolve();
+      await Promise.resolve();
+      f.detectChanges();
+
+      // FKDisplayName must still return V2's display name, NOT V1's stale label
+      expect(f.componentInstance.Value).toBe(CUSTOMER_ID);
+      expect(f.componentInstance.FKDisplayName).toBe('Northwind Institute');
     });
   });
 });

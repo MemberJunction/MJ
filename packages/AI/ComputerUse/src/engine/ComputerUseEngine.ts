@@ -33,7 +33,19 @@ import { HybridJudge } from '../judge/HybridJudge.js';
 import { ToolProvider } from '../tools/ToolProvider.js';
 import { ResponseParser } from './ResponseParser.js';
 import { RunContext } from './RunContext.js';
-import { ComputePerceptualHash, HashesSimilar } from '../utils/perceptual-hash.js';
+import { ComputePerceptualHash, HashesSimilar, ScreenshotsPixelIdentical } from '../utils/perceptual-hash.js';
+import type {
+    AdapterOwnershipMode,
+    CompletionEvidence,
+    ObservationPolicyMode,
+    TrajectoryEvent,
+} from '../contracts/index.js';
+import {
+    BuildSafeComputerUseProjection,
+    EvaluateCompletionEvidence,
+    ProjectSafeTrajectoryEvent,
+    SanitizeSafeSummaryText,
+} from '../controls/index.js';
 import type { ReplayFrame } from './verdict.js';
 
 import { RunComputerUseParams, ModelConfig, RunCheckpoint, ReplayHealPolicy } from '../types/params.js';
@@ -46,6 +58,7 @@ import {
     ActionExecutionResult,
     NavigateAction,
     ClickAction,
+    RefreshAction,
     ScrollAction,
     ElementInfo,
     InteractiveElement,
@@ -70,15 +83,30 @@ import {
     DEFAULT_MAX_ACTIONS_PER_BATCH,
 } from './step-control.js';
 import { SerializeInteractiveElements, FormatDiagnosticsDigest } from './perception.js';
-import { TraceUrlMatches, HashGoal } from './trace.js';
+import { SelectElementByLogprobs } from '../grounding/LogprobElementSelector.js';
+import { AreControlNamesSynonymous, ExtractAnchorTokens, GetRowAnchorMatchQuality, PageHasMatchingRowAnchor, SettleTwinByRowProximity } from '../grounding/control-synonyms.js';
+import { EvaluateVetoOnlySafety, MAX_DIALOG_SCAN_CHARS } from '../grounding/VetoOnlySafetyGate.js';
+import type { VetoSafetyInput } from '../grounding/VetoOnlySafetyGate.js';
+import { ExtractVisibleDialogTextInPage } from '../grounding/PlaywrightDomTreeProvider.js';
+import { IsSpaRootEntryRedirect, TraceUrlMatches, HashGoal } from './trace.js';
 import {
     PlanReplayActions,
     EvaluatePrecondition,
+    EntryUrlMatches,
+    ClassifyTargetIdentity,
+    DescribeReplayedStep,
+    REPLAY_STEP_NOT_DONE,
+    ReplayScreenshotDepth,
+    TargetIdentity,
     EvaluatePostcondition,
+    ExitUrlMatches,
+    SiteRootRedirectTarget,
     TargetSelector,
     ReresolveTarget,
     ShouldAcceptHeal,
     IsSelectorHealable,
+    WithVariableValues,
+    SubstituteVariables,
 } from './replay.js';
 import type { GuardResult } from './replay.js';
 import {
@@ -98,10 +126,22 @@ import {
     FindCheckpoint,
     CheckpointVisualCriteria,
     SelectCheckpointFrame,
+    SelectCheckpointWindowFrames,
+    VisualMetCheckpointNames,
     BuildFailureMemo,
 } from './verdict.js';
 import type { ComputerUseFailureReason } from '../types/results.js';
-import { ComputerUseTrace, ReplayInfo, ReplayStepResult, TraceStep, TraceAction, TraceTarget } from '../types/trace.js';
+import {
+    ComputerUseTrace,
+    ReplayInfo,
+    ReplayStepResult,
+    TraceStep,
+    TraceAction,
+    TraceTarget,
+    StepPrecondition,
+    StepPostcondition,
+    GoalPostcondition,
+} from '../types/trace.js';
 import {
     JudgeContext,
     JudgeVerdict,
@@ -138,9 +178,18 @@ export class ComputerUseEngine {
      *  delays return promptly instead of holding a worker slot to step's end.
      *  Recreated per Run() so a reused engine instance starts un-aborted. */
     private abortController: AbortController = new AbortController();
+    private activeRunContext?: RunContext;
+    private finalJudgeAbortController?: AbortController;
+
+    /** Monotonic invocation token incremented on every Run()/Replay() to isolate abandoned async work on reused engines. */
+    private activeRunToken: number = 0;
 
     /** Whether this engine owns its browser adapter lifecycle (Launch/Close) */
     private _ownsAdapter: boolean = true;
+    private adapterOwnership: AdapterOwnershipMode = 'owned';
+    private pixelFramesCaptured: number = 0;
+    private trajectorySeq: number = 0;
+    private mutatingActionsIssued: number = 0;
 
     constructor() {
         // Components are initialized lazily in Run() based on params.
@@ -166,27 +215,37 @@ export class ComputerUseEngine {
      */
     public async Run(params: RunComputerUseParams): Promise<ComputerUseResult> {
         this.cancelled = false;
+        const runToken = ++this.activeRunToken;
         this.abortController = new AbortController();
-        this.activeParams = params;
-        const context = new RunContext(params);
+        const effectiveParams = (params.ObservationMode === 'structured_only' || params.ObservationMode === 'structured_first') && !params.ElementGrounding
+            ? Object.assign(new RunComputerUseParams(), params, { ElementGrounding: true })
+            : params;
+        this.activeParams = effectiveParams;
+        this.pixelFramesCaptured = 0;
+        this.trajectorySeq = 0;
+        this.mutatingActionsIssued = 0;
+        const context = new RunContext(effectiveParams);
+        context.RunToken = runToken;
+        context.Adapter = this.browserAdapter;
+        this.activeRunContext = context;
 
-        this.log(`Run starting — Goal: "${params.Goal}"`);
-        this.log(`  StartUrl: ${params.StartUrl ?? '(none)'}`);
-        this.log(`  MaxSteps: ${params.MaxSteps}, Headless: ${params.Headless}, ScreenshotDelayMs: ${params.ScreenshotDelayMs}`);
-        this.log(`  ControllerModel: ${params.ControllerModel ? `${params.ControllerModel.Vendor}:${params.ControllerModel.Model}` : '(not set — will use executeControllerPrompt override or fail)'}`);
-        this.log(`  JudgeModel: ${params.JudgeModel ? `${params.JudgeModel.Vendor}:${params.JudgeModel.Model}` : '(not set — will use executeJudgePrompt override or heuristics only)'}`);
-        this.log(`  Tools: ${params.Tools?.length ?? 0} registered`);
+        this.log(`Run starting — Goal: "${effectiveParams.Goal}"`);
+        this.log(`  StartUrl: ${effectiveParams.StartUrl ?? '(none)'}`);
+        this.log(`  MaxSteps: ${effectiveParams.MaxSteps}, Headless: ${effectiveParams.Headless}, ScreenshotDelayMs: ${effectiveParams.ScreenshotDelayMs}`);
+        this.log(`  ControllerModel: ${effectiveParams.ControllerModel ? `${effectiveParams.ControllerModel.Vendor}:${effectiveParams.ControllerModel.Model}` : '(not set — will use executeControllerPrompt override or fail)'}`);
+        this.log(`  JudgeModel: ${effectiveParams.JudgeModel ? `${effectiveParams.JudgeModel.Vendor}:${effectiveParams.JudgeModel.Model}` : '(not set — will use executeJudgePrompt override or heuristics only)'}`);
+        this.log(`  Tools: ${effectiveParams.Tools?.length ?? 0} registered`);
 
         let result: ComputerUseResult | undefined;
         try {
-            this.initializeComponents(params);
-            await this.launchBrowser(params);
+            this.initializeComponents(effectiveParams);
+            await this.launchBrowser(effectiveParams);
             this.log('Browser launched');
-            await this.applyContextSeed(params);
-            await this.startTracingIfRequested(params);
+            await this.applyContextSeed(effectiveParams);
+            await this.startTracingIfRequested(effectiveParams);
             await this.runGlobalAuthCallback();
-            await this.navigateToStartUrl(params, context);
-            if (params.StartUrl) {
+            await this.navigateToStartUrl(effectiveParams, context);
+            if (effectiveParams.StartUrl) {
                 this.log(`Navigated to start URL: ${context.CurrentUrl}`);
             }
             await this.runPrelude(context);
@@ -197,11 +256,17 @@ export class ComputerUseEngine {
             result = this.buildErrorResult(context, error);
             return result;
         } finally {
+            if (this.activeRunContext === context) {
+                this.activeRunContext = undefined;
+            }
             // Stop the trace (if any) BEFORE the context closes, stamping the
             // path on the result so the caller can retain-or-discard.
-            await this.stopTracingIfRequested(params, result);
+            await this.stopTracingIfRequested(effectiveParams, result);
             await this.closeBrowser();
             this.log('Browser closed');
+            if (this.activeRunToken === runToken) {
+                this.activeParams = undefined;
+            }
         }
     }
 
@@ -244,9 +309,10 @@ export class ComputerUseEngine {
      * When set, the engine skips Launch()/Close() — the caller owns the lifecycle.
      * Used by parallel test execution to share browser contexts across tests.
      */
-    public SetBrowserAdapter(adapter: BaseBrowserAdapter): void {
+    public SetBrowserAdapter(adapter: BaseBrowserAdapter, ownership: AdapterOwnershipMode = 'pooled'): void {
         this.browserAdapter = adapter;
-        this._ownsAdapter = false;
+        this.adapterOwnership = ownership;
+        this._ownsAdapter = ownership === 'owned';
     }
 
     /**
@@ -271,6 +337,8 @@ export class ComputerUseEngine {
     public Stop(): void {
         this.cancelled = true;
         this.abortController.abort();
+        this.activeRunContext?.Cancel();
+        this.finalJudgeAbortController?.abort();
     }
 
     /**
@@ -291,8 +359,25 @@ export class ComputerUseEngine {
      * actions, judge) so the step unwinds promptly; the main loop maps the throw
      * to a single clean `Cancelled` status.
      */
-    private ensureNotCancelled(): void {
+    private ensureNotCancelled(context?: RunContext): void {
+        if (context) {
+            this.ensureContextActive(context);
+            return;
+        }
         if (this.cancelled) {
+            throw new CancellationError();
+        }
+    }
+
+    /** Throw {@link CancellationError} when the run context's originating invocation was cancelled or superseded by a later run. */
+    private ensureContextActive(context: RunContext): void {
+        if (context.IsCancelled || context.AbortSignal.aborted) {
+            throw new CancellationError();
+        }
+        if (context.RunToken !== undefined && context.RunToken !== this.activeRunToken) {
+            throw new CancellationError();
+        }
+        if (this.cancelled && (context.RunToken === undefined || context.RunToken === this.activeRunToken)) {
             throw new CancellationError();
         }
     }
@@ -310,9 +395,13 @@ export class ComputerUseEngine {
      */
     public async Replay(trace: ComputerUseTrace, params: RunComputerUseParams): Promise<ComputerUseResult> {
         this.cancelled = false;
+        const runToken = ++this.activeRunToken;
         this.abortController = new AbortController();
         this.activeParams = params;
-        const context = new RunContext(params);
+        const context = new RunContext(params, ReplayScreenshotDepth(params.ScreenshotHistoryDepth, trace.Steps.length));
+        this.activeRunContext = context;
+        context.RunToken = runToken;
+        context.Adapter = this.browserAdapter;
         const replay = new ReplayInfo();
 
         this.log(`Replay starting — Test ${trace.TestId}, ${trace.Steps.length} recorded steps`);
@@ -325,7 +414,7 @@ export class ComputerUseEngine {
             await this.startTracingIfRequested(params);
             await this.runGlobalAuthCallback();
             await this.navigateToStartUrl(params, context);
-            result = await this.executeReplayLoop(trace, context, replay);
+            result = await this.executeReplayLoop(WithVariableValues(trace, params.VariableValues ?? {}), context, replay);
             return result;
         } catch (error) {
             if (error instanceof CancellationError) {
@@ -336,9 +425,8 @@ export class ComputerUseEngine {
             }
             if (error instanceof StepDeadlineError) {
                 this.log(`Replay time budget exceeded — ${error.Reason}; expiring gracefully`);
-                // Same as the LLM tier: the abandoned step is still running, so tell
-                // it to unwind rather than leaving it free to drive the page.
                 this.cancelled = true;
+                context.Cancel();
                 this.abortController.abort();
                 result = this.buildResult(context, 'TimeBudgetExceeded', false);
                 result.Replay = replay;
@@ -349,9 +437,15 @@ export class ComputerUseEngine {
             result.Replay = replay;
             return result;
         } finally {
+            if (this.activeRunContext === context) {
+                this.activeRunContext = undefined;
+            }
             await this.stopTracingIfRequested(params, result);
             await this.closeBrowser();
             this.log('Browser closed');
+            if (this.activeRunToken === runToken) {
+                this.activeParams = undefined;
+            }
         }
     }
 
@@ -401,6 +495,7 @@ export class ComputerUseEngine {
         goal: string;
         elements: InteractiveElement[];
         recorded: TraceTarget;
+        signal?: AbortSignal;
     }): Promise<{ index?: number; confidence: number }> {
         return { confidence: 0 };
     }
@@ -482,13 +577,22 @@ export class ComputerUseEngine {
     // ─── Browser Lifecycle ──────────────────────────────────
 
     private async launchBrowser(params: RunComputerUseParams): Promise<void> {
-        // If adapter was injected externally and is already open, just launch a
-        // new page within the existing context (SharedContextBrowserAdapter handles this)
-        const config = params.BrowserConfig ?? new BrowserConfig();
+        // Clone BrowserConfig so applying params.Headless or initial storageState never mutates caller input (M13).
+        const config = params.BrowserConfig
+            ? Object.assign(new BrowserConfig(), params.BrowserConfig)
+            : new BrowserConfig();
         config.Headless = params.Headless;
 
+        if (this.adapterOwnership === 'borrowed') {
+            // G17: borrowed watched session already owns its page, context, and browser across goals.
+            if (!this.browserAdapter.IsOpen) {
+                await this.browserAdapter.Launch(config);
+            }
+            return;
+        }
+
         if (!this._ownsAdapter) {
-            // Shared adapter: Launch() creates a new page in the shared context
+            // Pooled shared adapter: Launch() creates a new page in the shared context
             await this.browserAdapter.Launch(config);
             return;
         }
@@ -565,6 +669,10 @@ export class ComputerUseEngine {
     }
 
     private async closeBrowser(): Promise<void> {
+        if (this.adapterOwnership === 'borrowed') {
+            // G17: borrowed watched session keeps its page, state, and view alive across goals and human takeover.
+            return;
+        }
         if (!this._ownsAdapter) {
             // Shared adapter: the BrowserContext lives on between tests, so scrub
             // per-session state (IndexedDB, sessionStorage, non-auth localStorage,
@@ -654,7 +762,7 @@ export class ComputerUseEngine {
         this.log(`Running deterministic prelude — ${prelude.Actions.length} scripted actions (zero LLM)`);
         try {
             for (const action of prelude.Actions) {
-                this.ensureNotCancelled();
+                this.ensureNotCancelled(context);
                 const result = await this.executeSingleBrowserAction(action, context);
                 if (!result.Success) {
                     this.logError(`Prelude action ${action.Type} failed: ${result.Error ?? 'unknown'}`);
@@ -682,7 +790,7 @@ export class ComputerUseEngine {
         }
         const volatile = context.Params.AppProfile?.Loop?.VolatileParams ?? [];
         const selectorVisible = hasSelector
-            ? await this.waitForTargetVisible(prelude.ExpectSelector!, ComputerUseEngine.REPLAY_PRECONDITION_TIMEOUT_MS)
+            ? await this.waitForTargetVisible(prelude.ExpectSelector!, ComputerUseEngine.REPLAY_PRECONDITION_TIMEOUT_MS, context)
             : false;
         const urlMatched = hasUrl
             ? TraceUrlMatches(prelude.ExpectUrlPattern!, this.browserAdapter.CurrentUrl, volatile)
@@ -730,7 +838,7 @@ export class ComputerUseEngine {
 
         for (let stepNumber = 1; stepNumber <= context.Params.MaxSteps; stepNumber++) {
             // Check cancellation
-            if (this.cancelled) {
+            if (context.IsCancelled) {
                 return this.buildResult(context, 'Cancelled', false, this.terminalVerdict(context, lastVerdict));
             }
 
@@ -778,14 +886,19 @@ export class ComputerUseEngine {
                 }
                 if (error instanceof StepDeadlineError) {
                     this.log(`Time budget exceeded — ${error.Reason} — DURING step ${stepNumber}; expiring gracefully`);
-                    // The step we stopped waiting on is still running: a page call
-                    // cannot be cancelled. Tell it to unwind at its next cooperative
-                    // checkpoint, or it makes a model call per expiry and — on the
-                    // shared-context path, where workers reuse one browser — can act
-                    // on whatever page the NEXT test has since opened.
                     this.cancelled = true;
+                    context.Cancel();
                     this.abortController.abort();
-                    const verdict = await this.finalVerdictOnTermination(context, stepNumber, lastVerdict);
+                    const finalJudgeAbort = new AbortController();
+                    this.finalJudgeAbortController = finalJudgeAbort;
+                    let verdict: JudgeVerdict | undefined;
+                    try {
+                        verdict = await this.finalVerdictOnTermination(context, stepNumber, lastVerdict, finalJudgeAbort.signal);
+                    } finally {
+                        if (this.finalJudgeAbortController === finalJudgeAbort) {
+                            this.finalJudgeAbortController = undefined;
+                        }
+                    }
                     const result = this.buildResult(context, 'TimeBudgetExceeded', false, verdict);
                     this.onRunComplete(result);
                     return result;
@@ -804,7 +917,10 @@ export class ComputerUseEngine {
                 const metBefore = CountMetCheckpoints(context.Params.Checkpoints, context.CheckpointState);
                 this.updateCheckpointLatches(context, step);
                 if (step.JudgeVerdict) {
-                    LatchVisualFromVerdict(context.Params.Checkpoints, context.CheckpointState, step.JudgeVerdict, stepNumber);
+                    const confirmedBefore = VisualMetCheckpointNames(context.Params.Checkpoints, context.CheckpointState);
+                    LatchVisualFromVerdict(context.Params.Checkpoints, context.CheckpointState, step.JudgeVerdict, stepNumber, step.JudgedCheckpoint);
+                    step.CheckpointsConfirmed = VisualMetCheckpointNames(context.Params.Checkpoints, context.CheckpointState)
+                        .filter(name => !confirmedBefore.includes(name));
                 }
                 // A newly-latched checkpoint IS progress, so the loop detectors
  // must start over. Without this, a tour dies on
@@ -1001,14 +1117,14 @@ export class ComputerUseEngine {
         const maxMs = context.Params.MaxExecutionTimeMs;
         // No budget configured: still race the abort, so Stop() can unwind.
         if (!maxMs || maxMs <= 0) {
-            return RaceStepAgainstDeadline(step, null, 'no budget', this.abortController.signal);
+            return RaceStepAgainstDeadline(step, null, 'no budget', context.AbortSignal);
         }
         const ceiling = WallClockCeilingMs(maxMs);
         return RaceStepAgainstDeadline(
             step,
             Math.max(0, ceiling - context.ElapsedMs),
             `wall-clock ceiling (${ceiling}ms, settle included)`,
-            this.abortController.signal
+            context.AbortSignal
         );
     }
 
@@ -1051,7 +1167,7 @@ export class ComputerUseEngine {
     private updateCheckpointLatches(context: RunContext, step: StepRecord): void {
         const checkpoints = context.Params.Checkpoints ?? [];
         const volatileParams = context.Params.AppProfile?.Loop?.VolatileParams ?? [];
-        const elements = step.InteractiveElements;
+        const elements = step.PostActionInteractiveElements ?? step.InteractiveElements;
         // Both URLs are states the run genuinely passed through this step. Latching
         // the BEFORE url too matters on the replay tier, where one step can carry
         // the whole transition between two tour sections (A → B): scoring only the
@@ -1095,12 +1211,13 @@ export class ComputerUseEngine {
     private async finalVerdictOnTermination(
         context: RunContext,
         stepNumber: number,
-        lastVerdict?: JudgeVerdict
+        lastVerdict?: JudgeVerdict,
+        signalOverride?: AbortSignal
     ): Promise<JudgeVerdict | undefined> {
         if (IsCheckpointRun(context.Params.Checkpoints)) {
             return SynthesizeCheckpointVerdict(context.Params.Checkpoints, context.CheckpointState);
         }
-        return this.forceFinalJudge(context, stepNumber, lastVerdict);
+        return this.forceFinalJudge(context, stepNumber, lastVerdict, signalOverride);
     }
 
     /**
@@ -1124,7 +1241,8 @@ export class ComputerUseEngine {
     private async forceFinalJudge(
         context: RunContext,
         stepNumber: number,
-        lastVerdict?: JudgeVerdict
+        lastVerdict?: JudgeVerdict,
+        signalOverride?: AbortSignal
     ): Promise<JudgeVerdict | undefined> {
         try {
             const lastStep = context.StepHistory[context.StepHistory.length - 1];
@@ -1133,7 +1251,15 @@ export class ComputerUseEngine {
             if (lastStep?.JudgeVerdict) {
                 return lastStep.JudgeVerdict;
             }
-            const verdict = await this.evaluateJudge(context, stepNumber, true, lastStep?.ScreenshotHash ?? '', context.LastDiagnosticsDigest ?? '');
+            const verdict = await this.evaluateJudge(
+                context,
+                stepNumber,
+                true,
+                lastStep?.ScreenshotHash ?? '',
+                context.LastDiagnosticsDigest ?? '',
+                undefined,
+                signalOverride
+            );
             return verdict ?? lastVerdict;
         } catch (error) {
             this.logError('Forced final judge evaluation failed', error);
@@ -1273,7 +1399,7 @@ export class ComputerUseEngine {
         const values = context.Params.VariableValues ?? {};
 
         for (let i = 0; i < trace.Steps.length; i++) {
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
             // Bounded exactly like an LLM-tier step. Replay reaches the page through
             // the same uncancellable calls — a screenshot that never returns strands
             // Replay() forever, and Stop() has no checkpoint to land on.
@@ -1319,7 +1445,13 @@ export class ComputerUseEngine {
         // is necessary but not sufficient; the end-state must also satisfy the
         // goal. A miss short-circuits to Failed so the driver falls back to LLM.
         if (trace.GoalPostconditions.length > 0) {
-            const gp = await this.scoreGoalPostconditions(trace, volatile);
+            if (!IsCheckpointRun(context.Params.Checkpoints)) {
+                // The terminal checkpoint pass already settled a tour. A non-tour's
+                // judge will check visual stability, so only drain pending data here.
+                const cfg = context.Params.AppProfile?.Settle ?? new SettleConfig();
+                await this.waitForReplayNetwork(Math.min(cfg.NetworkIdleCapMs, cfg.MaxWaitMs));
+            }
+            const gp = await this.scoreGoalPostconditions(trace, volatile, values);
             if (!gp.passed) {
                 return this.buildReplayResult(context, replay, false, `goal postconditions failed: ${gp.detail}`);
             }
@@ -1333,7 +1465,7 @@ export class ComputerUseEngine {
         // judge cost. A not-Done or absent verdict returns Failed so the driver
         // falls back to the LLM tier. Tours are scored on latch state instead.
         if (IsCheckpointRun(context.Params.Checkpoints)) {
-            return await this.buildReplayCheckpointResult(context, replay, trace.Steps.length);
+            return await this.buildReplayCheckpointResult(context, replay, trace);
         }
 
         if (context.Params.ValidationCriteria && context.Params.ValidationCriteria.length > 0) {
@@ -1360,8 +1492,29 @@ export class ComputerUseEngine {
      */
     private async scoreGoalPostconditions(
         trace: ComputerUseTrace,
-        volatile: string[]
+        volatile: string[],
+        values: Record<string, string> = {}
     ): Promise<{ passed: boolean; detail: string }> {
+        // Resolve `%var%` tokens (e.g. `%baseUrl%`) in recorded goal postconditions so a
+        // trace recorded on one port/host replays cleanly on another without mutating the trace.
+        const resolvedPosts = trace.GoalPostconditions.map(post => {
+            const copy = Object.assign(new GoalPostcondition(), post);
+            if (copy.UrlPattern) {
+                copy.UrlPattern = SubstituteVariables(copy.UrlPattern, values);
+            }
+            if (copy.Target) {
+                const targetCopy = Object.assign(new TraceTarget(), copy.Target);
+                if (targetCopy.Name) {
+                    targetCopy.Name = SubstituteVariables(targetCopy.Name, values);
+                }
+                if (targetCopy.Selector) {
+                    targetCopy.Selector = SubstituteVariables(targetCopy.Selector, values);
+                }
+                copy.Target = targetCopy;
+            }
+            return copy;
+        });
+
         // The goal is asserted the instant the last step returns — but the last
         // action may still be navigating. A client-side router finishing a
         // post-login redirect is the common case: the login trajectory replays
@@ -1369,7 +1522,7 @@ export class ComputerUseEngine {
         // because the SPA has not yet routed to its landing page. Step
         // postconditions already poll for exactly this; the goal check sampled
         // once, so the two guards disagreed about the same kind of evidence.
-        for (const post of trace.GoalPostconditions) {
+        for (const post of resolvedPosts) {
             if (post.Kind === 'url' && post.UrlPattern) {
                 await this.waitForUrlMatch(post.UrlPattern, volatile, this.replayGuardTimeoutMs());
             }
@@ -1378,10 +1531,13 @@ export class ComputerUseEngine {
         let elements: InteractiveElement[] = [];
         try {
             elements = await this.browserAdapter.ExtractInteractiveElements();
-        } catch {
+        } catch (error) {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
             /* empty list → presence postconditions fail honestly */
         }
-        const { passed, results } = ExecuteGoalPostconditions(trace.GoalPostconditions, {
+        const { passed, results } = ExecuteGoalPostconditions(resolvedPosts, {
             url: this.browserAdapter.CurrentUrl,
             elements,
             volatileParams: volatile,
@@ -1392,11 +1548,12 @@ export class ComputerUseEngine {
 
     /**
      * Score a fully-replayed checkpoint tour from its latch state. Sections latched
-     * deterministically during replay; any checkpoint with still-pending visual
-     * criteria gets one end-state judge call narrowed to those criteria, skipped
-     * entirely when nothing is pending (so a URL-anchored tour replays with zero LLM
-     * cost). The synthesized verdict is always returned so the goal-completion
-     * oracle can't fall through to "no judge verdict available".
+     * deterministically during replay; each checkpoint with still-pending visual
+     * criteria is judged on its own frame, then on the frames between its neighbors
+     * and at the end state ({@link judgeReplayCheckpoints}). Nothing is judged when
+     * nothing is pending (so a URL-anchored tour replays with zero LLM cost). The
+     * synthesized verdict is always returned so the goal-completion oracle can't
+     * fall through to "no judge verdict available".
      *
      * Strict: passes iff every checkpoint is met, so a partial tour returns Failed
      * and the driver falls back to the LLM tier instead of false-passing.
@@ -1404,20 +1561,10 @@ export class ComputerUseEngine {
     private async buildReplayCheckpointResult(
         context: RunContext,
         replay: ReplayInfo,
-        stepNumber: number
+        trace: ComputerUseTrace
     ): Promise<ComputerUseResult> {
         const checkpoints = context.Params.Checkpoints ?? [];
-        await this.judgeCheckpointsAgainstOwnFrames(context, checkpoints);
-
-        const pendingVisual = UnlatchedVisualCriteria(checkpoints, context.CheckpointState);
-        if (pendingVisual.length > 0) {
-            const verdict = await this.judgeReplayEndState(context, stepNumber);
-            if (verdict) {
-                LatchVisualFromVerdict(checkpoints, context.CheckpointState, verdict, stepNumber);
-            }
-        } else {
-            this.log(`Replay — all checkpoint sections latched deterministically; no judge call needed`);
-        }
+        await this.judgeReplayCheckpoints(context, checkpoints, trace);
 
         const verdict = SynthesizeCheckpointVerdict(checkpoints, context.CheckpointState);
         const allMet = AllCheckpointsMet(checkpoints, context.CheckpointState);
@@ -1454,26 +1601,122 @@ export class ComputerUseEngine {
      * the honest price of verifying N independent visual claims.
      *
      * A checkpoint with no URL anchor, or one the trajectory never reached, is
-     * left alone for the end-state pass that follows.
+     * left alone for the passes that follow. Records the frame step of each
+     * checkpoint confirmed here in `confirmedAt`, and returns the frame step of
+     * each own frame that did not confirm its checkpoint (by lower-case name).
      */
-    private async judgeCheckpointsAgainstOwnFrames(context: RunContext, checkpoints: RunCheckpoint[]): Promise<void> {
-        const frames = this.replayFrames(context);
-        if (frames.length === 0) {
-            return;
-        }
+    private async judgeCheckpointsAgainstOwnFrames(
+        context: RunContext,
+        checkpoints: RunCheckpoint[],
+        trace: ComputerUseTrace,
+        frames: ReplayFrame[],
+        confirmedAt: Map<string, number>
+    ): Promise<Map<string, number>> {
+        const rejectedAt = new Map<string, number>();
         const volatile = context.Params.AppProfile?.Loop?.VolatileParams ?? [];
         for (const cp of checkpoints) {
-            if (CheckpointVisualCriteria(checkpoints, context.CheckpointState, cp.Name).length === 0) {
+            if (!this.hasPendingVisual(context, checkpoints, cp)) {
                 continue;   // nothing visual pending for this section
             }
-            const frame = SelectCheckpointFrame(cp, frames, volatile);
+            const frame = SelectCheckpointFrame(cp, frames, volatile, trace.Steps, trace.EndCheckpoints);
             if (!frame) {
-                continue;   // no URL anchor, or never reached — the end-state pass covers it
+                continue;   // no recorded step and no URL anchor, or never reached — the later passes cover it
             }
             const verdict = await this.judgeReplayFrame(context, frame, cp.Name);
             if (verdict) {
                 LatchVisualFromVerdict(checkpoints, context.CheckpointState, verdict, frame.stepNumber, cp.Name);
-                this.log(`Replay — checkpoint "${cp.Name}" judged at its own frame (step ${frame.stepNumber}, ${frame.url})`);
+                this.log(`Replay — checkpoint "${cp.Name}" judged at its own frame (step ${frame.stepNumber}, ${frame.url}): Done=${verdict.Done}. ${verdict.Reason}`);
+            }
+            const outcome = this.hasPendingVisual(context, checkpoints, cp) ? rejectedAt : confirmedAt;
+            outcome.set(cp.Name.trim().toLowerCase(), frame.stepNumber);
+        }
+        return rejectedAt;
+    }
+
+    /**
+     * Judges the visual criteria of every checkpoint that replay did not latch.
+     *
+     * Each checkpoint is first judged on its own frame. A checkpoint that its own
+     * frame did not confirm is then judged on the frames between its neighbors in the
+     * tour, and then at the end state. A checkpoint with no frame of its own (for
+     * example one the recording run confirmed only at the end) is judged at the end
+     * state first, because the end state is the frame of the last section, and then
+     * on the frames between its neighbors. Checkpoints are taken in tour order, so the
+     * frame that confirms one checkpoint bounds the window of the next.
+     */
+    private async judgeReplayCheckpoints(
+        context: RunContext,
+        checkpoints: RunCheckpoint[],
+        trace: ComputerUseTrace
+    ): Promise<void> {
+        const frames = this.replayFrames(context);
+        const confirmedAt = new Map<string, number>();
+        const rejectedAt = await this.judgeCheckpointsAgainstOwnFrames(context, checkpoints, trace, frames, confirmedAt);
+        if (!checkpoints.some(cp => this.hasPendingVisual(context, checkpoints, cp))) {
+            this.log(`Replay — all checkpoint sections latched deterministically; no judge call needed`);
+            return;
+        }
+        for (const cp of checkpoints) {
+            if (!this.hasPendingVisual(context, checkpoints, cp)) {
+                continue;
+            }
+            const ownStep = rejectedAt.get(cp.Name.trim().toLowerCase());
+            if (ownStep !== undefined) {
+                await this.judgeCheckpointInWindow(context, checkpoints, cp, frames, confirmedAt, ownStep);
+            }
+            if (this.hasPendingVisual(context, checkpoints, cp)) {
+                await this.judgeCheckpointAtEndState(context, checkpoints, cp, trace.Steps.length);
+            }
+            if (ownStep === undefined && this.hasPendingVisual(context, checkpoints, cp)) {
+                await this.judgeCheckpointInWindow(context, checkpoints, cp, frames, confirmedAt);
+            }
+        }
+    }
+
+    /** True while a checkpoint has visual criteria that no judge call has confirmed. */
+    private hasPendingVisual(context: RunContext, checkpoints: RunCheckpoint[], cp: RunCheckpoint): boolean {
+        return CheckpointVisualCriteria(checkpoints, context.CheckpointState, cp.Name).length > 0;
+    }
+
+    /** Judges one checkpoint at the end state of the replay. */
+    private async judgeCheckpointAtEndState(
+        context: RunContext,
+        checkpoints: RunCheckpoint[],
+        cp: RunCheckpoint,
+        stepNumber: number
+    ): Promise<void> {
+        const verdict = await this.judgeReplayEndState(context, stepNumber, cp.Name);
+        if (verdict) {
+            LatchVisualFromVerdict(checkpoints, context.CheckpointState, verdict, stepNumber, cp.Name);
+            this.log(`Replay — checkpoint "${cp.Name}" judged at the end state: Done=${verdict.Done}. ${verdict.Reason}`);
+        }
+    }
+
+    /**
+     * Judges one checkpoint on the frames between its neighbors in the tour
+     * ({@link SelectCheckpointWindowFrames}), oldest first, until a frame confirms it.
+     * Records the confirming frame step in `confirmedAt`.
+     */
+    private async judgeCheckpointInWindow(
+        context: RunContext,
+        checkpoints: RunCheckpoint[],
+        cp: RunCheckpoint,
+        frames: ReplayFrame[],
+        confirmedAt: Map<string, number>,
+        skipStep?: number
+    ): Promise<void> {
+        const volatileParams = context.Params.AppProfile?.Loop?.VolatileParams ?? [];
+        const window = SelectCheckpointWindowFrames(cp, checkpoints, frames, confirmedAt, { SkipStep: skipStep, VolatileParams: volatileParams });
+        for (const frame of window) {
+            const verdict = await this.judgeReplayFrame(context, frame, cp.Name);
+            if (!verdict) {
+                continue;
+            }
+            LatchVisualFromVerdict(checkpoints, context.CheckpointState, verdict, frame.stepNumber, cp.Name);
+            this.log(`Replay — checkpoint "${cp.Name}" judged on a frame between its neighbors (step ${frame.stepNumber}, ${frame.url}): Done=${verdict.Done}. ${verdict.Reason}`);
+            if (!this.hasPendingVisual(context, checkpoints, cp)) {
+                confirmedAt.set(cp.Name.trim().toLowerCase(), frame.stepNumber);
+                return;
             }
         }
     }
@@ -1487,12 +1730,15 @@ export class ComputerUseEngine {
 
     /**
      * Judge ONE checkpoint's pending visual criteria against one recorded frame.
+     * The judge also gets the frames of the steps before it, up to the screenshot
+     * history depth, so that it can confirm a change (a row added and then removed),
+     * and the summary of those steps only.
      *
      * The screenshot hash is deliberately withheld: it is what keys the
      * cross-attempt judge cache, and that key is (goal, url, frame) with no notion
      * of WHICH criteria were asked — so two sections sharing a URL would serve each
-     * other's verdict. Correctness beats the cache hit here. Never throws; a judge
-     * failure leaves the section pending for the end-state pass.
+     * other's verdict. A judge failure leaves the section pending for the end-state pass.
+     * Cancellation propagates to Replay.
      */
     private async judgeReplayFrame(
         context: RunContext,
@@ -1500,32 +1746,109 @@ export class ComputerUseEngine {
         checkpointName: string
     ): Promise<JudgeVerdict | undefined> {
         const savedUrl = context.CurrentUrl;
+        const earlierCount = Math.max(0, context.Params.ScreenshotHistoryDepth - 1);
+        const earlier = earlierCount === 0
+            ? []
+            : this.replayFrames(context).filter(f => f.stepNumber < frame.stepNumber).map(f => f.screenshot).slice(-earlierCount);
+        const savedScreenshots = context.ReplaceScreenshots([...earlier, frame.screenshot]);
+        const savedSteps = context.StepHistory;
+        context.StepHistory = savedSteps.filter(s => s.StepNumber < frame.stepNumber);
         try {
-            context.AddScreenshot(frame.screenshot);
+            this.judgeWithHistory = true;
             context.CurrentUrl = frame.url;
-            return await this.evaluateJudge(context, frame.stepNumber, true, '', '', checkpointName);
+            const verdict = await this.evaluateJudge(context, frame.stepNumber, true, '', '', checkpointName);
+            this.ensureContextActive(context);
+            return verdict;
         } catch (error) {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
             this.logError(`Replay frame judge for checkpoint "${checkpointName}" failed`, error);
             return undefined;
         } finally {
+            this.judgeWithHistory = false;
+            context.ReplaceScreenshots(savedScreenshots);
+            context.StepHistory = savedSteps;
             context.CurrentUrl = savedUrl;
         }
     }
 
+    /** True while a judge call must get the screenshot history as images. */
+    private judgeWithHistory = false;
+
+    /** Longest wait for the page to change after an end-state verdict that did not confirm the goal. */
+    private static readonly REPLAY_LATE_CHANGE_WAIT_MS = 6_000;
+
+    /** Allow several progress updates while bounding judge costs on continuously animated pages. */
+    private static readonly REPLAY_MAX_VISUAL_RETRIES = 3;
+
+    /** Give slow fetches time to render results after a progress update before spending another judge call. */
+    private static readonly REPLAY_VISUAL_SETTLE_MS = 2_500;
+
+    /** Retry a failed end-state verdict only when the page has changed since the last judged frame. */
     private async judgeReplayEndState(
         context: RunContext,
-        stepNumber: number
+        stepNumber: number,
+        checkpointName?: string
     ): Promise<JudgeVerdict | undefined> {
         try {
-            await this.settleBeforePerception(context);
-            const screenshot = await this.captureScreenshot(context);
-            context.AddScreenshot(screenshot);
-            context.CurrentUrl = this.browserAdapter.CurrentUrl;
-            return await this.evaluateJudge(context, stepNumber, true, ComputePerceptualHash(screenshot), '');
+            this.judgeWithHistory = true;
+            let frame = await this.judgeCurrentFrame(context, stepNumber, checkpointName);
+            const waitMs = Math.min(ComputerUseEngine.REPLAY_LATE_CHANGE_WAIT_MS, this.replayGuardTimeoutMs());
+            for (let retry = 1; retry <= ComputerUseEngine.REPLAY_MAX_VISUAL_RETRIES; retry++) {
+                if (frame.verdict.Done || !(await this.waitForFrameChange(frame.screenshot, waitMs, context))) {
+                    break;
+                }
+                this.log(`Replay — the page changed after the end-state verdict. Settling before retry ${retry}/${ComputerUseEngine.REPLAY_MAX_VISUAL_RETRIES}`);
+                await this.delay(ComputerUseEngine.REPLAY_VISUAL_SETTLE_MS, context);
+                this.ensureNotCancelled(context);
+                frame = await this.judgeCurrentFrame(context, stepNumber, checkpointName);
+            }
+            return frame.verdict;
         } catch (error) {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
             this.logError('Replay end-state judge evaluation failed', error);
             return undefined;
+        } finally {
+            this.judgeWithHistory = false;
         }
+    }
+
+    /** Settles, captures the current frame and asks the judge about it. */
+    private async judgeCurrentFrame(
+        context: RunContext,
+        stepNumber: number,
+        checkpointName?: string
+    ): Promise<{ screenshot: string; verdict: JudgeVerdict }> {
+        await this.settleBeforePerception(context, true);
+        const screenshot = await this.captureScreenshot(context);
+        context.AddScreenshot(screenshot);
+        context.CurrentUrl = this.browserAdapter.CurrentUrl;
+        // A call for one checkpoint gets no screenshot hash: the judge cache key has no notion of which criteria were asked.
+        const hash = checkpointName ? '' : ComputePerceptualHash(screenshot);
+        const verdict = await this.evaluateJudge(context, stepNumber, true, hash, '', checkpointName);
+        this.ensureContextActive(context);
+        return { screenshot, verdict };
+    }
+
+    /** Polls until the page looks different from the given frame. Returns false on timeout. */
+    private async waitForFrameChange(baseline: string, timeoutMs: number, context?: RunContext): Promise<boolean> {
+        const baselineHash = ComputePerceptualHash(baseline);
+        const start = performance.now();
+        while (performance.now() - start < timeoutMs) {
+            this.ensureNotCancelled(context);
+            await this.delay(ComputerUseEngine.REPLAY_POLL_MS, context);
+            this.ensureNotCancelled(context);
+            const frame = await this.browserAdapter.CaptureScreenshot();
+            const hash = ComputePerceptualHash(frame);
+            const changed = baselineHash && hash ? hash !== baselineHash : frame !== baseline;
+            if (changed) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1545,70 +1868,28 @@ export class ComputerUseEngine {
         const result = new ReplayStepResult();
         result.StepIndex = index;
         result.Instruction = traceStep.Instruction;
+        const step = await this.beginReplayStep(traceStep, index, context, volatile);
+        const stepResolveStartMs = performance.now();
+        const diverge = (reason: string) => this.divergeOrHeal(trace, index, context, step, result, reason, stepResolveStartMs);
 
-        const step = new StepRecord();
-        step.StepNumber = index + 1;
-        step.StartedAt = Date.now();
+        const { target, redone } = await this.identifyReplayTarget(trace, index, context, volatile, values);
+        step.InteractiveElements = target.elements;
+        context.LastInteractiveElements = target.elements;
+        if (target.identity === 'different') {
+            return diverge('target identity — the recorded selector now points at a different element and no element matches the recorded role and name');
+        }
 
-        const settle = await this.settleBeforePerception(context);
-        step.SettleMs = settle.ms;
-        step.SettleReason = settle.reason;
-        this.ensureNotCancelled();
-
-        const screenshot = await this.captureScreenshot(context);
-        step.Screenshot = screenshot;
-        step.ScreenshotHash = ComputePerceptualHash(screenshot);
-        step.UrlBefore = this.browserAdapter.CurrentUrl;
-        step.Url = step.UrlBefore;
-        step.UrlAfter = step.UrlBefore;
-        step.ControllerReasoning = `[replay] ${traceStep.Instruction}`;
-        context.CurrentUrl = step.UrlBefore;
-
-        // One perception per replay step, with two consumers: confirming the
-        // recorded selector still points at the recorded element (below), and
-        // latching checkpoints whose assertions name elements rather than URLs.
-        step.InteractiveElements = await this.safeExtractElements();
-
-        // Re-point only while we are on the page the step was recorded on. The live
-        // element list on the WRONG page still contains same-named controls, so an
-        // ungated re-point rewrites the target to a control that merely shares a
-        // role and name — flow drift repaired as if it were selector drift. The
-        // precondition below would still catch it, but only when the step happened
-        // to record a UrlPattern; without this the rewritten selector is what the
-        // rest of the step acts on.
-        const onRecordedPage = !traceStep.Precondition?.UrlPattern
-            || TraceUrlMatches(traceStep.Precondition.UrlPattern, this.browserAdapter.CurrentUrl, volatile);
-        const repointed = onRecordedPage
-            && this.repointDriftedSelector(traceStep, step.InteractiveElements, step.StepNumber, context.Params.ReplayHeal ?? 'llm');
-
-        const pre = await this.replayPrecondition(traceStep, volatile);
+        const pre = await this.replayPrecondition(traceStep, volatile, values, index === 0, context);
         if (!pre.pass) {
-            return this.divergeOrHeal(trace, index, context, step, result, `precondition — ${pre.reason}`);
+            return diverge(`precondition — ${pre.reason}`);
         }
-
-        const actions = PlanReplayActions(traceStep, values);
-        if (actions.length === 0) {
-            return this.divergeOrHeal(trace, index, context, step, result, 'no replayable action (missing recorded selector)');
+        const actionFailure = await this.runReplayActions(traceStep, step, context, values);
+        if (actionFailure) {
+            return diverge(actionFailure);
         }
-        step.ActionsRequested = actions;
-        step.ActionResults = [];
-        const actionStart = performance.now();
-        for (const action of actions) {
-            this.ensureNotCancelled();
-            const r = await this.executeSingleBrowserAction(action, context);
-            step.ActionResults.push(r);
-            if (!r.Success) {
-                step.ActionMs = performance.now() - actionStart;
-                return this.divergeOrHeal(trace, index, context, step, result, `action ${action.Type} failed — ${r.Error ?? 'unknown'}`);
-            }
-        }
-        step.ActionMs = performance.now() - actionStart;
-        step.UrlAfter = this.browserAdapter.CurrentUrl;
-        context.CurrentUrl = step.UrlAfter;
-
-        const post = await this.replayPostcondition(traceStep, volatile);
+        const post = await this.replayPostcondition(traceStep, volatile, values, context);
         if (!post.pass) {
-            return this.divergeOrHeal(trace, index, context, step, result, `postcondition — ${post.reason}`);
+            return diverge(`postcondition — ${post.reason}`);
         }
 
         // A re-pointed selector counts as a heal even though it was corrected
@@ -1616,9 +1897,116 @@ export class ComputerUseEngine {
         // re-resolution behind the same confidence gate, and the heal RATE is what
         // demotes a drifting script back to the LLM tier. Reporting these as plain
         // hits would let a script drift arbitrarily far while looking pristine.
+        const repointed = target.repointed || redone;
         result.Outcome = repointed ? 'healed' : 'hit';
-        result.Detail = repointed ? 'healed: re-pointed a drifted selector before acting' : 'ok';
+        result.Detail = redone
+            ? 'healed: repeated the previous action, which had no effect the first time'
+            : repointed ? 'healed: re-pointed a drifted selector before acting' : 'ok';
         return { result, step };
+    }
+
+    /** Settles the page, waits for the entry URL and starts the record of a replay step. */
+    private async beginReplayStep(
+        traceStep: TraceStep,
+        index: number,
+        context: RunContext,
+        volatile: string[]
+    ): Promise<StepRecord> {
+        const step = new StepRecord();
+        step.StepNumber = index + 1;
+        step.StartedAt = Date.now();
+
+        // These pre-action frames are the only evidence for a checkpoint left behind on the next click.
+        const settle = await this.settleBeforePerception(context, IsCheckpointRun(context.Params.Checkpoints));
+        step.SettleMs = settle.ms;
+        step.SettleReason = settle.reason;
+        this.ensureNotCancelled(context);
+
+        // A route change started by the previous step can still be in flight.
+        await this.waitForEntryUrl(traceStep, volatile, this.replayGuardTimeoutMs(), context);
+
+        // An action on the site root before the app's redirect of it can stop that redirect.
+        const redirectTarget = SiteRootRedirectTarget(traceStep, this.browserAdapter.CurrentUrl);
+        if (redirectTarget) {
+            await this.waitForSiteRootRedirect(context, redirectTarget, volatile, index === 0);
+        }
+
+        const screenshot = await this.captureScreenshot(context);
+        this.ensureNotCancelled(context);
+        step.Screenshot = screenshot;
+        step.ScreenshotHash = ComputePerceptualHash(screenshot);
+        step.UrlBefore = this.browserAdapter.CurrentUrl;
+        step.Url = step.UrlBefore;
+        step.UrlAfter = step.UrlBefore;
+        step.ControllerReasoning = REPLAY_STEP_NOT_DONE;
+        context.CurrentUrl = step.UrlBefore;
+        return step;
+    }
+
+    /**
+     * Perceives until the recorded target of a step is identified or the bound passes.
+     * Re-pointing is tried only on the page the step was recorded on: the wrong page can
+     * hold controls with the same role and name. When the target is absent, the previous
+     * action is repeated one time. An identity of 'different' is reported only when
+     * the step must not act.
+     */
+    private async identifyReplayTarget(
+        trace: ComputerUseTrace,
+        index: number,
+        context: RunContext,
+        volatile: string[],
+        values: Record<string, string>
+    ): Promise<{ target: { elements: InteractiveElement[]; repointed: boolean; identity: TargetIdentity }; redone: boolean }> {
+        const traceStep = trace.Steps[index];
+        const resolvedPreUrl = SubstituteVariables(traceStep.Precondition?.UrlPattern, values);
+        const onRecordedPage = EntryUrlMatches(traceStep, this.browserAdapter.CurrentUrl, volatile)
+            || (index === 0 && resolvedPreUrl !== undefined && IsSpaRootEntryRedirect(resolvedPreUrl, this.browserAdapter.CurrentUrl));
+        const heal = context.Params.ReplayHeal ?? 'llm';
+        const canHeal = onRecordedPage && heal !== 'off';
+        const groundingInstruction = SubstituteVariables(traceStep.Instruction, values);
+        let target = await this.resolveReplayTarget(traceStep, index + 1, canHeal ? heal : 'off', groundingInstruction, context);
+        let redone = false;
+        if (canHeal && target.identity === 'absent' && index > 0) {
+            redone = await this.redoPreviousAction(trace.Steps[index - 1], index, context, values);
+            if (redone) {
+                target = await this.resolveReplayTarget(traceStep, index + 1, heal, groundingInstruction, context);
+                redone = target.identity === 'confirmed' || target.identity === 'similar';
+            }
+        }
+        if (!canHeal && target.identity === 'different') {
+            target = { ...target, identity: 'unknown' };
+        }
+        return { target, redone };
+    }
+
+    /** Runs the recorded actions of a step. Returns the reason of the failure, if one occurs. */
+    private async runReplayActions(
+        traceStep: TraceStep,
+        step: StepRecord,
+        context: RunContext,
+        values: Record<string, string>
+    ): Promise<string | undefined> {
+        const actions = PlanReplayActions(traceStep, values);
+        if (actions.length === 0) {
+            return 'no replayable action (missing recorded selector)';
+        }
+        step.ActionsRequested = actions;
+        step.ActionResults = [];
+        const actionStart = performance.now();
+        for (const action of actions) {
+            this.ensureNotCancelled(context);
+            const r = await this.executeReplayAction(action, context);
+            step.ActionResults.push(r);
+            if (!r.Success) {
+                step.ActionMs = performance.now() - actionStart;
+                return `action ${action.Type} failed — ${r.Error ?? 'unknown'}`;
+            }
+        }
+        step.ActionMs = performance.now() - actionStart;
+        step.UrlAfter = this.browserAdapter.CurrentUrl;
+        context.CurrentUrl = step.UrlAfter;
+        step.ControllerReasoning = DescribeReplayedStep(traceStep);
+        return undefined;
     }
 
     /**
@@ -1632,13 +2020,15 @@ export class ComputerUseEngine {
         context: RunContext,
         step: StepRecord,
         result: ReplayStepResult,
-        reason: string
+        reason: string,
+        stepResolveStartMs: number = performance.now()
     ): Promise<{ result: ReplayStepResult; step: StepRecord }> {
-        const healed = await this.healReplayStep(trace, index, context, step, reason);
+        const healed = await this.healReplayStep(trace, index, context, step, reason, stepResolveStartMs);
         if (healed) {
             result.Outcome = 'healed';
             result.Detail = `healed after: ${reason}`;
             step.UrlAfter = this.browserAdapter.CurrentUrl;
+            step.ControllerReasoning = DescribeReplayedStep(trace.Steps[index]);
             context.CurrentUrl = step.UrlAfter;
         } else {
             result.Outcome = 'diverged';
@@ -1667,7 +2057,8 @@ export class ComputerUseEngine {
         stepIndex: number,
         context: RunContext,
         step: StepRecord,
-        reason: string
+        reason: string,
+        stepResolveStartMs: number = performance.now()
     ): Promise<boolean> {
         if ((context.Params.ReplayHeal ?? 'llm') === 'off') {
             this.log(`Replay step ${stepIndex + 1} not healed — ReplayHeal is off; the recorded step is the contract`);
@@ -1679,29 +2070,38 @@ export class ComputerUseEngine {
             return false;   // navigate/keypress (no target) or flow drift → re-derive territory
         }
 
+        const adapter = context.Adapter ?? this.browserAdapter;
         let elements: InteractiveElement[];
         try {
-            elements = await this.browserAdapter.ExtractInteractiveElements();
-        } catch {
+            elements = await adapter.ExtractInteractiveElements();
+        } catch (error) {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
             return false;
         }
+        this.ensureContextActive(context);
         if (elements.length === 0) {
             return false;
         }
+        context.LastInteractiveElements = elements;
 
-        const resolution = await this.resolveHealSelector(traceStep, context, recorded, elements);
+        const resolution = await this.resolveHealSelector(traceStep, context, recorded, elements, stepResolveStartMs);
+        this.ensureContextActive(context);
         if (!resolution || !ShouldAcceptHeal(resolution.confidence) || !resolution.selector) {
             this.log(`Replay step ${stepIndex + 1} heal declined — ${resolution?.reason ?? 'no candidate'} (a wrong cached click is worse than a slow one)`);
             return false;
         }
 
         const executed = await this.executeHealedAction(traceStep, resolution.selector, context, step);
+        this.ensureContextActive(context);
         if (!executed) {
             return false;
         }
 
         const volatile = context.Params.AppProfile?.Loop?.VolatileParams ?? [];
-        const post = await this.replayPostcondition(traceStep, volatile);
+        const values = context.Params.VariableValues ?? {};
+        const post = await this.replayPostcondition(traceStep, volatile, values, context);
         if (!post.pass) {
             return false;
         }
@@ -1714,6 +2114,20 @@ export class ComputerUseEngine {
         return true;
     }
 
+    /** Build `ReresolveTarget` options honoring `DeterministicGrounding` (default ON). */
+    private buildReresolveOptions(
+        context: RunContext | undefined,
+        instruction?: string
+    ): { Instruction?: string; EnableSynonyms: boolean; EnableRowProximity: boolean } {
+        const enabled = context?.Params.DeterministicGrounding !== false
+            && this.activeParams?.DeterministicGrounding !== false;
+        return {
+            Instruction: enabled ? instruction : undefined,
+            EnableSynonyms: enabled,
+            EnableRowProximity: enabled,
+        };
+    }
+
     /**
      * Resolve the healed selector: deterministic role+name re-resolution first,
      * escalating an ambiguous/failed match to the focused LLM seam.
@@ -1722,26 +2136,153 @@ export class ComputerUseEngine {
         traceStep: TraceStep,
         context: RunContext,
         recorded: TraceTarget,
-        elements: InteractiveElement[]
+        elements: InteractiveElement[],
+        stepResolveStartMs: number = performance.now()
     ): Promise<{ selector?: string; confidence: number; reason: string } | undefined> {
-        const deterministic = ReresolveTarget(recorded, elements);
+        const signal = context.AbortSignal ?? this.abortController.signal;
+        const adapter = context.Adapter ?? this.browserAdapter;
+        this.ensureContextActive(context);
+        const groundingInstruction = SubstituteVariables(traceStep.Instruction, context.Params.VariableValues ?? {});
+        const deterministic = ReresolveTarget(recorded, elements, this.buildReresolveOptions(context, groundingInstruction));
+        // Enforce the same grace window AND whole-page precedence on reactive heals as proactive resolveReplayTarget.
+        const isSynonymHeal = deterministic.reason.includes('synonym');
+        const isRowProximityHeal = deterministic.reason.includes('row proximity');
+        const isPositionalOrSubstringHeal = deterministic.reason.includes('recorded position')
+            || deterministic.reason.includes('name-substring');
+        const reresolveOpts = this.buildReresolveOptions(context, groundingInstruction);
+        const isUniqueViewportWithAnchorMismatch = Boolean(
+            deterministic.element &&
+            deterministic.reason === 'unique role+name match' &&
+            reresolveOpts.EnableRowProximity &&
+            groundingInstruction &&
+            ExtractAnchorTokens(groundingInstruction, recorded.Name, recorded.Role).length > 0 &&
+            GetRowAnchorMatchQuality(deterministic.element, elements, groundingInstruction, recorded.Name, recorded.Role) !== 'exact'
+        );
+        const elapsedMs = performance.now() - stepResolveStartMs;
+        const synonymGraceDeclined = isSynonymHeal && elapsedMs < ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS;
+        let wholePageDeclined = false;
+
         if (ShouldAcceptHeal(deterministic.confidence)) {
-            return deterministic;
+            if (isSynonymHeal || isRowProximityHeal || isPositionalOrSubstringHeal || isUniqueViewportWithAnchorMismatch) {
+                // Check whole-page literal precedence AND whole-page twin disambiguation before accepting
+                // a viewport-only synonym, row-proximity, positional, substring, or anchor-mismatched unique match.
+                const allowWholeSynonyms = isSynonymHeal || isUniqueViewportWithAnchorMismatch;
+                const wholePage = await this.resolveTargetInWholePage(
+                    recorded,
+                    groundingInstruction,
+                    !allowWholeSynonyms,
+                    isSynonymHeal,
+                    adapter
+                );
+                this.ensureContextActive(context);
+                if (wholePage.status === 'recorded-selector-valid' && recorded.Selector) {
+                    context.LastInteractiveElements = this.mergeResolvedElement(context.LastInteractiveElements ?? elements, wholePage.element);
+                    return { selector: recorded.Selector, confidence: 0.9, reason: 'recorded selector valid offscreen' };
+                }
+                if (wholePage.status === 'resolved') {
+                    const wholePageIsSynonym = wholePage.reason.includes('synonym');
+                    const wholePageGraceDeclined = wholePageIsSynonym && elapsedMs < ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS;
+                    if (!wholePageGraceDeclined) {
+                        context.LastInteractiveElements = this.mergeResolvedElement(context.LastInteractiveElements ?? elements, wholePage.element);
+                        return { selector: wholePage.selector, confidence: wholePage.confidence, reason: wholePage.reason };
+                    }
+                    wholePageDeclined = true;
+                } else if (wholePage.status === 'unavailable' && !synonymGraceDeclined) {
+                    return deterministic;
+                } else if (wholePage.status === 'ambiguous' || wholePage.status === 'not-found' || wholePage.status === 'different') {
+                    wholePageDeclined = true;
+                }
+                if ((context.Params.ReplayHeal ?? 'llm') !== 'llm') {
+                    return {
+                        confidence: 0,
+                        reason: wholePageDeclined
+                            ? `${deterministic.reason} (declined: ambiguous across whole page)`
+                            : `${deterministic.reason} (declined: synonym grace period ${ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS}ms not elapsed)`,
+                    };
+                }
+            } else {
+                return deterministic;
+            }
         }
         if ((context.Params.ReplayHeal ?? 'llm') !== 'llm') {
             return { ...deterministic, reason: `${deterministic.reason} (LLM disambiguation disabled)` };
         }
+        const redactedRecorded = this.redactTraceTargetForExternal(recorded, context.Params.VariableValues);
+        const redactedGoal = this.redactVariableValues(context.Params.Goal, context.Params.VariableValues) ?? context.Params.Goal;
+        const redactedElements = this.redactElementsForExternal(elements, context.Params.VariableValues);
+        if (context.Params.LogprobHeal) {
+            this.ensureContextActive(context);
+            const logprobResult = await SelectElementByLogprobs(
+                context.Params.LogprobHeal.LLM,
+                context.Params.LogprobHeal.Model,
+                {
+                    Instruction: traceStep.Instruction,
+                    Goal: redactedGoal,
+                    Recorded: redactedRecorded,
+                    Elements: redactedElements,
+                },
+                {
+                    ...context.Params.LogprobHeal.Options,
+                    Signal: signal,
+                }
+            );
+            this.ensureContextActive(context);
+            if (logprobResult.Cost && logprobResult.Cost > 0) {
+                context.Params.LogprobHeal.OnUsageCost?.(logprobResult.Cost);
+            }
+            if (logprobResult.Matched && (logprobResult.ElementIndex !== undefined || logprobResult.Selector)) {
+                // Map the winner back to the live unredacted element by Index so variable redaction
+                // can never corrupt the dispatched selector (e.g. #commit-12345 vs #commit-%orderId%).
+                const liveWinner = logprobResult.ElementIndex !== undefined
+                    ? elements.find(e => e.Index === logprobResult.ElementIndex)
+                    : undefined;
+                const liveSelector = liveWinner?.Selector ?? logprobResult.Selector;
+                if (liveSelector && ShouldAcceptHeal(logprobResult.Confidence)) {
+                    return {
+                        selector: liveSelector,
+                        confidence: logprobResult.Confidence,
+                        reason: `logprob disambiguation (p=${logprobResult.Confidence.toFixed(2)}, passes=${logprobResult.PassCount})`,
+                    };
+                }
+                return {
+                    confidence: 0,
+                    reason: `logprob disambiguation declined (below engine heal threshold: p=${logprobResult.Confidence.toFixed(2)})`,
+                };
+            }
+            // Runtime provider failures (server down / missing logprobs) fall through to
+            // standard healTargetViaLLM instead of degrading healing below baseline.
+            // Calibrated abstentions (abstained_none, order_inconsistent, below_*_threshold) decline.
+            if (logprobResult.Reason !== 'llm_error' && logprobResult.Reason !== 'missing_logprobs') {
+                return {
+                    confidence: 0,
+                    reason: `logprob disambiguation declined (${logprobResult.Reason})`,
+                };
+            }
+            this.log(`Logprob disambiguation unavailable (${logprobResult.Reason}); falling back to standard LLM heal`);
+        }
+        this.ensureContextActive(context);
         const llm = await this.healTargetViaLLM({
             instruction: traceStep.Instruction,
-            goal: context.Params.Goal,
-            elements,
-            recorded,
+            goal: redactedGoal,
+            elements: redactedElements,
+            recorded: redactedRecorded,
+            signal,
         });
+        this.ensureContextActive(context);
         if (llm.index !== undefined && ShouldAcceptHeal(llm.confidence)) {
             const el = elements.find(e => e.Index === llm.index);
             if (el) {
                 return { selector: el.Selector, confidence: llm.confidence, reason: 'LLM disambiguation' };
             }
+        }
+        // Never resurrect a viewport match that was rejected by whole-page ambiguity or the synonym grace window.
+        if (synonymGraceDeclined || wholePageDeclined) {
+            return {
+                confidence: 0,
+                reason: wholePageDeclined
+                    ? `${deterministic.reason} (declined: ambiguous across whole page)`
+                    : `${deterministic.reason} (declined: synonym grace period ${ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS}ms not elapsed)`,
+            };
         }
         return deterministic;   // best available (below the gate) — caller declines it
     }
@@ -1764,7 +2305,7 @@ export class ComputerUseEngine {
         step.ActionsRequested = actions;
         step.ActionResults = [];
         for (const action of actions) {
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
             const r = await this.executeSingleBrowserAction(action, context);
             step.ActionResults.push(r);
             if (!r.Success) {
@@ -1775,28 +2316,49 @@ export class ComputerUseEngine {
     }
 
     /** Evaluate a replay step's precondition against the live page (bounded wait). */
-    private async replayPrecondition(traceStep: TraceStep, volatile: string[]): Promise<GuardResult> {
+    private async replayPrecondition(
+        traceStep: TraceStep,
+        volatile: string[],
+        values: Record<string, string> = {},
+        isEntryStep: boolean = false,
+        context?: RunContext
+    ): Promise<GuardResult> {
         const pre = traceStep.Precondition;
-        const urlMatched = pre.UrlPattern
-            ? TraceUrlMatches(pre.UrlPattern, this.browserAdapter.CurrentUrl, volatile)
-            : true;
+        const resolvedUrlPattern = SubstituteVariables(pre.UrlPattern, values);
+        const effectivePre = resolvedUrlPattern !== pre.UrlPattern
+            ? Object.assign(new StepPrecondition(), pre, { UrlPattern: resolvedUrlPattern })
+            : pre;
+        const effectiveStep = effectivePre === pre ? traceStep : Object.assign(new TraceStep(), traceStep, { Precondition: effectivePre });
+        const urlMatched = EntryUrlMatches(effectiveStep, this.browserAdapter.CurrentUrl, volatile)
+            || (isEntryStep && resolvedUrlPattern !== undefined && IsSpaRootEntryRedirect(resolvedUrlPattern, this.browserAdapter.CurrentUrl));
         const sel = TargetSelector(traceStep);
         const targetChecked = pre.WaitForTarget && sel !== undefined;
         let targetVisible = false;
         if (targetChecked && sel) {
-            targetVisible = await this.waitForTargetVisible(sel, this.replayGuardTimeoutMs());
+            targetVisible = await this.waitForTargetVisible(sel, this.replayGuardTimeoutMs(), context);
         }
-        return EvaluatePrecondition(pre, { urlMatched, targetVisible, targetChecked, url: this.browserAdapter.CurrentUrl });
+        return EvaluatePrecondition(effectivePre, { urlMatched, targetVisible, targetChecked, url: this.browserAdapter.CurrentUrl });
     }
 
     /** Evaluate a replay step's postcondition against the live page. */
-    private async replayPostcondition(traceStep: TraceStep, volatile: string[]): Promise<GuardResult> {
+    private async replayPostcondition(
+        traceStep: TraceStep,
+        volatile: string[],
+        values: Record<string, string> = {},
+        context?: RunContext
+    ): Promise<GuardResult> {
         const post = traceStep.Postcondition;
         if (!post) {
             return { pass: true, reason: 'no postcondition recorded' };
         }
-        const urlMatched = post.UrlPattern
-            ? await this.waitForUrlMatch(post.UrlPattern, volatile, this.replayGuardTimeoutMs())
+        const resolvedUrlPattern = SubstituteVariables(post.UrlPattern, values);
+        const effectivePost = resolvedUrlPattern !== post.UrlPattern
+            ? Object.assign(new StepPostcondition(), post, { UrlPattern: resolvedUrlPattern })
+            : post;
+        const effectiveStep = effectivePost === post ? traceStep : Object.assign(new TraceStep(), traceStep, { Postcondition: effectivePost });
+        const urlMatched = resolvedUrlPattern
+            ? ExitUrlMatches(effectiveStep, this.browserAdapter.CurrentUrl, volatile)
+                || await this.waitForUrlMatch(resolvedUrlPattern, volatile, this.replayGuardTimeoutMs(), context)
             : true;
         const sel = post.ExpectVisible?.Selector;
         const expectChecked = sel !== undefined;
@@ -1805,7 +2367,7 @@ export class ComputerUseEngine {
             const info = await this.safeQuery(sel);
             expectVisibleOk = info.Exists && info.Visible;
         }
-        return EvaluatePostcondition(post, { urlMatched, expectVisibleOk, expectChecked, url: this.browserAdapter.CurrentUrl });
+        return EvaluatePostcondition(effectivePost, { urlMatched, expectVisibleOk, expectChecked, url: this.browserAdapter.CurrentUrl });
     }
 
     /**
@@ -1832,17 +2394,47 @@ export class ComputerUseEngine {
      * The URL is always checked at least once, so a zero bound degrades to the
      * previous single-sample behavior rather than skipping the check.
      */
-    private async waitForUrlMatch(pattern: string, volatile: string[], timeoutMs: number): Promise<boolean> {
+    private async waitForUrlMatch(pattern: string, volatile: string[], timeoutMs: number, context?: RunContext): Promise<boolean> {
         const start = performance.now();
         for (;;) {
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
             if (TraceUrlMatches(pattern, this.browserAdapter.CurrentUrl, volatile)) {
                 return true;
             }
             if (performance.now() - start >= timeoutMs) {
                 return false;
             }
-            await this.delay(ComputerUseEngine.REPLAY_URL_POLL_MS);
+            await this.delay(ComputerUseEngine.REPLAY_URL_POLL_MS, context);
+        }
+    }
+
+    /**
+     * Waits for the app to leave the site root for `target`. An app that stays on the site root
+     * before the first step does not react to navigation, so the page is reloaded one time.
+     */
+    private async waitForSiteRootRedirect(context: RunContext, target: string, volatile: string[], mayReload: boolean): Promise<void> {
+        const timeoutMs = this.replayGuardTimeoutMs();
+        if (await this.waitForUrlMatch(target, volatile, timeoutMs, context) || !mayReload) {
+            return;
+        }
+        this.log(`Replay — WARNING: the app stayed on the site root for ${timeoutMs}ms and did not go to ${target}; reloading the page`);
+        await this.browserAdapter.ExecuteAction(new RefreshAction());
+        await this.settleBeforePerception(context);
+        await this.waitForUrlMatch(target, volatile, timeoutMs, context);
+    }
+
+    /** Poll until the live page is an acceptable entry page for the step, bounded by `timeoutMs`. */
+    private async waitForEntryUrl(traceStep: TraceStep, volatile: string[], timeoutMs: number, context?: RunContext): Promise<boolean> {
+        const start = performance.now();
+        for (;;) {
+            this.ensureNotCancelled(context);
+            if (EntryUrlMatches(traceStep, this.browserAdapter.CurrentUrl, volatile)) {
+                return true;
+            }
+            if (performance.now() - start >= timeoutMs) {
+                return false;
+            }
+            await this.delay(ComputerUseEngine.REPLAY_URL_POLL_MS, context);
         }
     }
 
@@ -1854,7 +2446,7 @@ export class ComputerUseEngine {
      * trajectory, not to add a phantom step to the storyboard.
      */
     private async latchTerminalState(context: RunContext, stepNumber: number): Promise<void> {
-        await this.settleBeforePerception(context);
+        await this.settleBeforePerception(context, true);
         const terminal = new StepRecord();
         terminal.StepNumber = stepNumber;
         terminal.InteractiveElements = await this.safeExtractElements();
@@ -1868,89 +2460,840 @@ export class ComputerUseEngine {
     private async safeExtractElements(): Promise<InteractiveElement[]> {
         try {
             return await this.browserAdapter.ExtractInteractiveElements();
-        } catch {
+        } catch (error) {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
             return [];
         }
     }
 
+    /** Shortest time between two replayed clicks on one element. A shorter gap makes a double click. */
+    private static readonly REPLAY_SAME_TARGET_CLICK_GAP_MS = 700;
+
+    /** Selector and time of the last replayed click. */
+    private lastReplayClick?: { selector: string; at: number };
+
+    /** Give a trailing UI preference debounce a second to start the save before reload cancels it. */
+    private static readonly REPLAY_SAVE_DEBOUNCE_MS = 1_000;
+    /** A slow save gets a short grace period, but a long poll must never block reload indefinitely. */
+    private static readonly REPLAY_SAVE_TIMEOUT_MS = 3_000;
+
+    private async settleReplayRefresh(context: RunContext): Promise<void> {
+        const previous = context.StepHistory.at(-1);
+        if (!previous?.ActionsRequested.some(action =>
+            action.Type === 'Click' || action.Type === 'Keypress' || action.Type === 'Type' || action.Type === 'SelectOption')) {
+            return;
+        }
+        await this.delay(ComputerUseEngine.REPLAY_SAVE_DEBOUNCE_MS);
+        this.ensureNotCancelled();
+        const cap = ComputerUseEngine.REPLAY_SAVE_TIMEOUT_MS;
+        if (this.browserAdapter.IsNetworkQuiet === undefined) {
+            await this.raceWithTimeout(this.browserAdapter.WaitForLoadState('networkidle'), cap);
+        } else {
+            await this.waitForReplayNetwork(cap);
+        }
+        this.ensureNotCancelled();
+    }
+
+    /** Runs one replay action. Two clicks on one element are kept apart so the browser sees two single clicks. */
+    private async executeReplayAction(action: BrowserAction, context: RunContext): Promise<ActionExecutionResult> {
+        if (action.Type === 'Refresh') {
+            await this.settleReplayRefresh(context);
+        }
+        if (action.Type === 'Click' && action.Selector) {
+            const last = this.lastReplayClick;
+            const wait = last && last.selector === action.Selector
+                ? ComputerUseEngine.REPLAY_SAME_TARGET_CLICK_GAP_MS - (performance.now() - last.at)
+                : 0;
+            if (wait > 0) {
+                await this.delay(wait, context);
+                this.ensureNotCancelled(context);
+                // Re-extract live elements AFTER the same-selector delay when VetoSafetyGate is enabled
+                // so a control that morphed during the wait (e.g. "Next" -> "Delete") is screened against live DOM.
+                if (context.Params.VetoSafetyGate?.Enabled) {
+                    context.LastInteractiveElements = await this.safeExtractElements();
+                }
+            }
+        }
+        const result = await this.executeSingleBrowserAction(action, context);
+        if (action.Type === 'Click' && action.Selector) {
+            this.lastReplayClick = { selector: action.Selector, at: performance.now() };
+        }
+        return result;
+    }
+
     /**
-     * Re-point a recorded selector that no longer identifies the element it named.
-     *
-     * A recorded selector is an absolute path. After a DOM reshuffle it often still
-     * resolves — to a *different* element — so the click succeeds mechanically and
-     * does the wrong thing. The postcondition catches the consequence a step later,
-     * by which point {@link healReplayStep} rightly refuses to help: re-clicking
-     * after a wrong click has already landed is not safe.
-     *
-     * The trace records role+name alongside the selector precisely so replay can
-     * check identity *before* acting. On a confident mismatch the step is re-pointed
-     * in place; otherwise everything is left exactly as recorded, so this can only
-     * correct a drifted step, never destabilise a sound one.
+     * Repeats the click or key press of the previous step one time. Used when the
+     * target of the current step did not appear: a replay acts faster than a person,
+     * and an action can land before the page is ready to handle it. Typed text and
+     * navigation are not repeated. Returns true when the action ran again.
      */
-    private repointDriftedSelector(
-        traceStep: TraceStep,
-        elements: InteractiveElement[],
-        stepNumber: number,
-        heal: ReplayHealPolicy
-    ): boolean {
-        if (heal === 'off') {
-            return false;   // the recorded selector is the contract; drift is the finding
-        }
-        const recorded = traceStep.Action.Target;
-        if (!recorded?.Selector || (!recorded.Role && !recorded.Name)) {
-            return false;   // nothing recorded to verify against
-        }
-        if (elements.length === 0) {
-            // Perceiving NOTHING is not the same as perceiving a changed page,
-            // and it silently disables the whole heal ladder: without a live
-            // list there is nothing to re-resolve against, so the recorded
-            // selector is used unverified and any failure downstream looks like
-            // app drift. Say so, or the next investigation starts from a guess.
-            this.log(
-                `Replay step ${stepNumber} — perceived NO interactive elements; ` +
-                `cannot verify or re-point "${[recorded.Role, recorded.Name].filter(Boolean).join(' ')}" ` +
-                `(heal ladder unavailable this step)`
-            );
+    private async redoPreviousAction(
+        previous: TraceStep,
+        index: number,
+        context: RunContext,
+        values: Record<string, string>
+    ): Promise<boolean> {
+        const method = previous.Action.Method;
+        if (method !== 'click' && method !== 'keypress') {
             return false;
         }
-        const live = elements.find(e => e.Selector === recorded.Selector);
-        const identityHolds =
-            live !== undefined &&
-            (!recorded.Role || (live.Role ?? '').trim().toLowerCase() === recorded.Role.trim().toLowerCase()) &&
-            (!recorded.Name || (live.Name ?? '').trim().toLowerCase() === recorded.Name.trim().toLowerCase());
-        if (identityHolds) {
-            return false;
+        this.log(`Replay step ${index + 1} — target did not appear; repeating the ${method} of step ${index} one time`);
+        // Refresh the live interactive element snapshot before re-executing the previous action so
+        // safety gates see the CURRENT control at the selector (e.g. if "Next" morphed into "Delete").
+        context.LastInteractiveElements = await this.safeExtractElements();
+        for (const action of PlanReplayActions(previous, values)) {
+            this.ensureNotCancelled(context);
+            const r = await this.executeReplayAction(action, context);
+            if (!r.Success) {
+                return false;
+            }
         }
-        const resolution = ReresolveTarget(recorded, elements);
-        if (!ShouldAcceptHeal(resolution.confidence) || !resolution.selector || resolution.selector === recorded.Selector) {
-            // Say why. A decline means the recorded selector is about to be used
-            // even though it no longer names the recorded element — the click then
-            // lands somewhere arbitrary and only a postcondition catches it, one
-            // step too late to explain. Without this the failure reads as "the app
-            // navigated somewhere else" and costs an instrumented re-run to unpick.
-            this.log(
-                `Replay step ${stepNumber} — recorded selector no longer identifies ` +
-                `"${[recorded.Role, recorded.Name].filter(Boolean).join(' ')}" and was NOT re-pointed: ` +
-                `${resolution.reason} (confidence ${resolution.confidence}, ${elements.length} elements perceived)`
-            );
-            return false;   // no confident alternative — proceed as recorded and let the guards judge
-        }
-        const identity = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
-        this.log(`Replay step ${stepNumber} — recorded selector no longer identifies "${identity}"; re-pointed (${resolution.reason})`);
-        recorded.Selector = resolution.selector;
+        await this.settleBeforePerception(context);
         return true;
     }
 
+    /** Grace period for a target whose name changed only in a small part. */
+    private static readonly REPLAY_SIMILAR_NAME_GRACE_MS = 1_500;
+
+    /**
+     * Perceives the page until the recorded target of a step is identified, bounded by
+     * the replay guard timeout. The target is identified when the element at the recorded
+     * selector has the recorded role and name, or when one confident match elsewhere
+     * lets the selector be re-pointed. With heal 'off' the page is perceived one time
+     * and the recorded selector is used as recorded.
+     */
+    private async resolveReplayTarget(
+        traceStep: TraceStep,
+        stepNumber: number,
+        heal: ReplayHealPolicy,
+        groundingInstruction: string | undefined = traceStep.Instruction,
+        context?: RunContext
+    ): Promise<{ elements: InteractiveElement[]; repointed: boolean; identity: TargetIdentity }> {
+        const recorded = traceStep.Action.Target;
+        const timeoutMs = this.replayGuardTimeoutMs();
+        const start = performance.now();
+        for (;;) {
+            this.ensureNotCancelled(context);
+            const elements = await this.safeExtractElements();
+            const identity = recorded ? ClassifyTargetIdentity(recorded, elements) : 'unknown';
+            const elapsed = performance.now() - start;
+            const reresolveOpts = this.buildReresolveOptions(undefined, groundingInstruction);
+
+            // When a positional selector matches an identical twin's role+name — or a synonymous
+            // multi-word rename ("Delete Team Member" -> "Remove Team Member") — verify row-anchor
+            // AND scope evidence before accepting it as settled.
+            const graceElapsed = elapsed >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS;
+            const liveAtRecorded = recorded?.Selector
+                ? elements.find(e => e.Selector === recorded.Selector)
+                : undefined;
+            const recordedScope = recorded?.Scope?.trim().toLowerCase();
+            const liveScope = liveAtRecorded?.Scope?.trim().toLowerCase();
+            const scopeMismatched = Boolean(recordedScope && liveScope && recordedScope !== liveScope);
+            const liveIsSimilarSynonym = identity === 'similar'
+                && Boolean(recorded?.Name && liveAtRecorded?.Name && AreControlNamesSynonymous(recorded.Name, liveAtRecorded.Name));
+            const similarSynonymCheckDue = liveIsSimilarSynonym && (graceElapsed || elapsed >= timeoutMs);
+            let similarSynonymRejectedByWholePage = false;
+
+            if (
+                (identity === 'confirmed' || similarSynonymCheckDue) &&
+                heal !== 'off' &&
+                recorded &&
+                reresolveOpts.EnableRowProximity
+            ) {
+                const hasAnchorTokens = Boolean(
+                    groundingInstruction &&
+                    ExtractAnchorTokens(groundingInstruction, recorded.Name, recorded.Role).length > 0
+                );
+                const allowConfirmedSynonyms = Boolean(reresolveOpts.EnableSynonyms && graceElapsed);
+                const reordered = hasAnchorTokens && groundingInstruction
+                    ? this.settleConfirmedTwinByRow(recorded, elements, groundingInstruction, liveAtRecorded?.Name, allowConfirmedSynonyms)
+                    : undefined;
+                if (reordered && reordered.MatchQuality === 'exact' && !scopeMismatched && (!liveIsSimilarSynonym || graceElapsed)) {
+                    const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
+                    this.log(`Replay step ${stepNumber} — "${label}" moved across rows; re-pointed by row proximity`);
+                    recorded.Selector = reordered.Selector;
+                    return { elements, repointed: true, identity: 'confirmed' };
+                }
+
+                const liveMatchQuality = liveAtRecorded && hasAnchorTokens && groundingInstruction
+                    ? GetRowAnchorMatchQuality(liveAtRecorded, elements, groundingInstruction, recorded.Name, recorded.Role)
+                    : 'none';
+
+                // If a similar-synonym control on a mismatched row hits timeout BEFORE the 1,500ms synonym
+                // grace elapses (e.g. visible Bob & Alice "Remove Team Member" with 250ms timeout), decline
+                // cleanly rather than clicking wrong-row Bob OR bypassing the synonym grace period.
+                if (liveIsSimilarSynonym && !graceElapsed && hasAnchorTokens && liveMatchQuality !== 'exact' && elapsed >= timeoutMs) {
+                    similarSynonymRejectedByWholePage = true;
+                }
+
+                // Check whole page whenever:
+                //  - the live element's Scope drifted from the recorded Scope (e.g. Archive vs Users), OR
+                //  - the viewport lacks an exact full-field row anchor match (e.g. Bob/Delete visible while Alice/Remove or Alice/Delete is offscreen).
+                if (!similarSynonymRejectedByWholePage && liveAtRecorded && (scopeMismatched || (hasAnchorTokens && liveMatchQuality !== 'exact'))) {
+                    const wholePage = await this.resolveTargetInWholePage(
+                        recorded,
+                        groundingInstruction,
+                        !graceElapsed,
+                        false
+                    );
+                    if (wholePage.status === 'resolved' && wholePage.selector !== recorded.Selector) {
+                        const wholeIsSynonym = wholePage.reason.includes('synonym');
+                        if (!wholeIsSynonym || graceElapsed) {
+                            const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
+                            this.log(`Replay step ${stepNumber} — "${label}" moved to an offscreen row; re-pointed by row proximity`);
+                            recorded.Selector = wholePage.selector;
+                            return {
+                                elements: this.mergeResolvedElement(elements, wholePage.element),
+                                repointed: true,
+                                identity: 'confirmed',
+                            };
+                        }
+                    }
+                    if (wholePage.status === 'ambiguous' && liveIsSimilarSynonym) {
+                        similarSynonymRejectedByWholePage = true;
+                    }
+                }
+
+                // Wait for the synonym grace period before settling onto a mismatched confirmed row when
+                // an offscreen synonym might match the instruction's row anchor.
+                if (identity === 'confirmed' && hasAnchorTokens && liveMatchQuality === 'none' && reresolveOpts.EnableSynonyms && !graceElapsed && elapsed < timeoutMs) {
+                    const offscreenSynCheck = await this.resolveTargetInWholePage(recorded, groundingInstruction, false, false);
+                    if (offscreenSynCheck.status === 'resolved' && offscreenSynCheck.selector !== recorded.Selector) {
+                        await this.delay(ComputerUseEngine.REPLAY_POLL_MS);
+                        continue;
+                    }
+                }
+
+                // No better exact offscreen match existed — accept a unique visible contiguous row-proximity match if found.
+                if (reordered && !similarSynonymRejectedByWholePage && !scopeMismatched && (!liveIsSimilarSynonym || graceElapsed)) {
+                    const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
+                    this.log(`Replay step ${stepNumber} — "${label}" moved across rows; re-pointed by row proximity`);
+                    recorded.Selector = reordered.Selector;
+                    return { elements, repointed: true, identity: 'confirmed' };
+                }
+            }
+
+            // Never terminate prematurely on ambiguous similar synonyms before timeoutMs (the real literal
+            // control may still render before timeoutMs!). Only return 'different' once timeoutMs expires.
+            if (similarSynonymRejectedByWholePage && elapsed >= timeoutMs) {
+                return { elements, repointed: false, identity: 'different' };
+            }
+
+            const settled = identity === 'confirmed'
+                || (identity === 'unknown' && elements.length > 0)
+                || (identity === 'similar' && graceElapsed && !similarSynonymRejectedByWholePage);
+            if (heal === 'off' || !recorded || settled) {
+                return { elements, repointed: false, identity };
+            }
+            const resolution = ReresolveTarget(recorded, elements, reresolveOpts);
+            const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
+            // Wait for the grace window before accepting a synonym-tier heal so a synonym
+            // never hijacks the first poll while the real recorded target is still rendering.
+            const isSynonymHeal = resolution.reason.includes('synonym');
+            const isRowProximityHeal = resolution.reason.includes('row proximity');
+            const isPositionalOrSubstringHeal = resolution.reason.includes('recorded position')
+                || resolution.reason.includes('name-substring');
+            const isUniqueViewportWithScopeMismatch = Boolean(
+                resolution.element &&
+                resolution.reason === 'unique role+name match' &&
+                recordedScope &&
+                (resolution.element.Scope ?? '').trim().toLowerCase() !== recordedScope
+            );
+            const isUniqueViewportWithAnchorMismatch = Boolean(
+                resolution.element &&
+                resolution.reason === 'unique role+name match' &&
+                reresolveOpts.EnableRowProximity &&
+                groundingInstruction &&
+                ExtractAnchorTokens(groundingInstruction, recorded.Name, recorded.Role).length > 0 &&
+                GetRowAnchorMatchQuality(resolution.element, elements, groundingInstruction, recorded.Name, recorded.Role) !== 'exact'
+            );
+            const synonymGraceSatisfied = !isSynonymHeal || graceElapsed;
+
+            // Only validated synonym renames (never substring/literal matches like "Subscribe" -> "Unsubscribe"
+            // or "Save" -> "Delete saved card") may reuse the unchanged recorded selector when identity is 'different'.
+            const allowSameSelectorSynonym = identity === 'different' && isSynonymHeal;
+
+            // Before accepting a visible synonym, row-proximity, positional, substring, or anchor/scope-mismatched
+            // unique viewport heal, verify against the whole page so:
+            //  - an exact/literal offscreen target (or still-valid offscreen recorded selector) beats a visible synonym, substring, or positional guess
+            //  - an offscreen row-anchored twin beats a viewport-clipped match
+            //  - whole-page ambiguity or pending offscreen replacement blocks viewport-only uniqueness
+            let viewportHealBlockedByWholePage = false;
+            if (
+                identity !== 'unknown' &&
+                (isSynonymHeal || isRowProximityHeal || isPositionalOrSubstringHeal || isUniqueViewportWithAnchorMismatch || isUniqueViewportWithScopeMismatch) &&
+                synonymGraceSatisfied &&
+                ShouldAcceptHeal(resolution.confidence)
+            ) {
+                const allowWholeSynonyms = graceElapsed && (isSynonymHeal || isUniqueViewportWithAnchorMismatch || isRowProximityHeal || isPositionalOrSubstringHeal);
+                const wholePage = await this.resolveTargetInWholePage(
+                    recorded,
+                    groundingInstruction,
+                    !allowWholeSynonyms,
+                    allowSameSelectorSynonym
+                );
+                if (wholePage.status === 'recorded-selector-valid') {
+                    return {
+                        elements: this.mergeResolvedElement(elements, wholePage.element),
+                        repointed: false,
+                        identity: 'confirmed',
+                    };
+                }
+                if (wholePage.status === 'resolved') {
+                    const wholeIsSynonym = wholePage.reason.includes('synonym');
+                    // Before grace elapses, if a row-anchored offscreen synonym (e.g. Alice's "Remove")
+                    // would beat a wrong-row / partial / substring literal (Bob's "Delete", Alice Jr.'s "Delete"),
+                    // hold back and wait for grace (or for the real literal target to render) instead of clicking the wrong row!
+                    let supersededByPendingSynonym = false;
+                    if (!graceElapsed && !wholeIsSynonym && reresolveOpts.EnableSynonyms && elapsed < timeoutMs) {
+                        const wholeSynPreview = await this.resolveTargetInWholePage(recorded, groundingInstruction, false, false);
+                        if (wholeSynPreview.status === 'resolved' && wholeSynPreview.selector !== wholePage.selector) {
+                            supersededByPendingSynonym = true;
+                        }
+                    }
+                    if (!supersededByPendingSynonym && (!wholeIsSynonym || graceElapsed)) {
+                        this.log(`Replay step ${stepNumber} — "${label}" resolved across whole page (${wholePage.reason})`);
+                        recorded.Selector = wholePage.selector;
+                        return {
+                            elements: this.mergeResolvedElement(elements, wholePage.element),
+                            repointed: true,
+                            identity: 'confirmed',
+                        };
+                    }
+                    viewportHealBlockedByWholePage = true;
+                }
+                if (wholePage.status === 'different' || wholePage.status === 'ambiguous' || wholePage.status === 'not-found') {
+                    // Never return 'different' prematurely before timeoutMs (slow pages may still be rendering!).
+                    viewportHealBlockedByWholePage = true;
+                }
+            }
+
+            if (
+                !viewportHealBlockedByWholePage &&
+                identity !== 'unknown' &&
+                synonymGraceSatisfied &&
+                ShouldAcceptHeal(resolution.confidence) &&
+                resolution.selector &&
+                (allowSameSelectorSynonym || resolution.selector !== recorded.Selector)
+            ) {
+                this.log(`Replay step ${stepNumber} — recorded selector no longer identifies "${label}"; re-pointed (${resolution.reason})`);
+                recorded.Selector = resolution.selector;
+                return { elements, repointed: true, identity: 'confirmed' };
+            }
+            const offscreen = !viewportHealBlockedByWholePage && (graceElapsed || elapsed >= timeoutMs) && identity !== 'unknown'
+                ? await this.resolveTargetInWholePage(recorded, groundingInstruction, !graceElapsed, graceElapsed && identity === 'different', this.browserAdapter)
+                : undefined;
+            if (offscreen?.status === 'recorded-selector-valid') {
+                return {
+                    elements: this.mergeResolvedElement(elements, offscreen.element),
+                    repointed: false,
+                    identity: 'confirmed',
+                };
+            }
+            if (offscreen?.status === 'resolved') {
+                // Before grace expires, never accept a wrong-row offscreen literal when an offscreen
+                // row-anchored synonym (e.g. Alice's "Remove") supersedes it!
+                let superseded = false;
+                if (!graceElapsed && reresolveOpts.EnableSynonyms && !offscreen.reason.includes('synonym')) {
+                    const synPreview = await this.resolveTargetInWholePage(recorded, groundingInstruction, false, false, this.browserAdapter);
+                    if (synPreview.status === 'resolved' && synPreview.selector !== offscreen.selector) {
+                        superseded = true;
+                    }
+                }
+                if (!superseded) {
+                    this.log(`Replay step ${stepNumber} — "${label}" is outside the viewport; re-pointed to it`);
+                    recorded.Selector = offscreen.selector;
+                    return {
+                        elements: this.mergeResolvedElement(elements, offscreen.element),
+                        repointed: true,
+                        identity: 'confirmed',
+                    };
+                }
+            }
+            if (elapsed >= timeoutMs) {
+                // Before returning 'absent' or empty-viewport 'unknown' on timeout (which would allow Replay
+                // to click the recorded selector blindly if an offscreen element replaced it), check whether
+                // the recorded selector now points to a different element offscreen.
+                if ((identity === 'absent' || (identity === 'unknown' && elements.length === 0)) && recorded.Selector) {
+                    const finalOffscreen = await this.resolveTargetInWholePage(recorded, groundingInstruction, !graceElapsed, false, this.browserAdapter);
+                    if (finalOffscreen.status === 'different') {
+                        return {
+                            elements: this.mergeResolvedElement(elements, finalOffscreen.element),
+                            repointed: false,
+                            identity: 'different',
+                        };
+                    }
+                    if (finalOffscreen.status === 'recorded-selector-valid') {
+                        return {
+                            elements: this.mergeResolvedElement(elements, finalOffscreen.element),
+                            repointed: false,
+                            identity: 'confirmed',
+                        };
+                    }
+                    if (finalOffscreen.status === 'resolved') {
+                        // Before grace expires, never accept a wrong-row literal at timeout when an
+                        // offscreen row-anchored synonym (e.g. Alice's "Remove") supersedes it!
+                        let superseded = false;
+                        if (!graceElapsed && reresolveOpts.EnableSynonyms && !finalOffscreen.reason.includes('synonym')) {
+                            const synPreview = await this.resolveTargetInWholePage(recorded, groundingInstruction, false, false, this.browserAdapter);
+                            if (synPreview.status === 'resolved' && synPreview.selector !== finalOffscreen.selector) {
+                                superseded = true;
+                            }
+                        }
+                        if (!superseded) {
+                            recorded.Selector = finalOffscreen.selector;
+                            return {
+                                elements: this.mergeResolvedElement(elements, finalOffscreen.element),
+                                repointed: true,
+                                identity: 'confirmed',
+                            };
+                        }
+                    }
+                }
+                this.log(
+                    `Replay step ${stepNumber} — "${label}" was not identified within ${Math.round(timeoutMs)}ms: ` +
+                    `selector state ${identity}, ${resolution.reason} (confidence ${resolution.confidence}, ${elements.length} elements perceived)`
+                );
+                return { elements, repointed: false, identity };
+            }
+            await this.delay(ComputerUseEngine.REPLAY_POLL_MS, context);
+        }
+    }
+
+    /** Redact substituted `VariableValues` (length >= 2, on token boundaries) from text sent to logs or external LLM heal prompts. */
+    private redactVariableValues(text: string | undefined, values: Record<string, string> | undefined): string | undefined {
+        if (!text || !values) {
+            return text;
+        }
+        let redacted = text;
+        const entries = Object.entries(values)
+            .filter(([, val]) => typeof val === 'string' && val.length >= 2)
+            .sort((a, b) => b[1].length - a[1].length);
+        for (const [key, val] of entries) {
+            if (!redacted.includes(val)) {
+                continue;
+            }
+            const escaped = val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const boundaryRe = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'gu');
+            redacted = redacted.replace(boundaryRe, () => `%${key}%`);
+        }
+        return redacted;
+    }
+
+    /** Clone interactive elements with substituted `VariableValues` redacted for external LLM heal prompts (keeps live `Selector` intact). */
+    private redactElementsForExternal(
+        elements: readonly InteractiveElement[],
+        values: Record<string, string> | undefined
+    ): InteractiveElement[] {
+        if (!values || Object.keys(values).length === 0) {
+            return [...elements];
+        }
+        return elements.map(el => ({
+            ...el,
+            Name: this.redactVariableValues(el.Name, values) ?? el.Name,
+            Value: this.redactVariableValues(el.Value, values),
+            Scope: this.redactVariableValues(el.Scope, values),
+        }));
+    }
+
+    /** Clone a {@link TraceTarget} with substituted `VariableValues` replaced back with `%key%` placeholders for external LLM heal prompts. */
+    private redactTraceTargetForExternal(recorded: TraceTarget, values: Record<string, string> | undefined): TraceTarget {
+        if (!values || Object.keys(values).length === 0) {
+            return recorded;
+        }
+        return Object.assign(new TraceTarget(), recorded, {
+            Name: this.redactVariableValues(recorded.Name, values),
+            Scope: this.redactVariableValues(recorded.Scope, values),
+            Selector: this.redactVariableValues(recorded.Selector, values),
+        });
+    }
+
+    /** Merge an offscreen resolved element into the step's element snapshot so downstream safety gates retain its accessible Role/Name/Scope. */
+    private mergeResolvedElement(
+        elements: InteractiveElement[],
+        resolved: InteractiveElement | undefined
+    ): InteractiveElement[] {
+        if (!resolved?.Selector || elements.some(e => e.Selector === resolved.Selector)) {
+            return elements;
+        }
+        return [...elements, resolved];
+    }
+
+    /**
+     * When a positional selector still matches an identical (or synonymous) twin's role+name,
+     * check whether strong row-anchor proximity points to a different twin (e.g. after table sorting).
+     * Mirrors `ReresolveTarget`'s `narrowByScope`: if the recorded scope no longer exists on the page
+     * (e.g. `group:Users` renamed to `group:Members`), falls back to unnarrowed role+name twins.
+     */
+    private settleConfirmedTwinByRow(
+        recorded: TraceTarget,
+        elements: readonly InteractiveElement[],
+        instruction: string,
+        liveNameOverride?: string,
+        includeSynonyms: boolean = false
+    ): { Selector: string; MatchQuality: 'exact' | 'contiguous'; Element: InteractiveElement } | undefined {
+        const role = recorded.Role?.trim().toLowerCase();
+        const targetName = (liveNameOverride ?? recorded.Name)?.trim().toLowerCase();
+        const scope = recorded.Scope?.trim().toLowerCase();
+        const filterByScope = (list: InteractiveElement[]): InteractiveElement[] => {
+            if (!scope) {
+                return list;
+            }
+            const scoped = list.filter(e => (e.Scope ?? '').trim().toLowerCase() === scope);
+            return scoped.length > 0 ? scoped : list;
+        };
+
+        // Always try EXACT-name twins first so a synonym sitting in the SAME row (e.g. "[Delete] [Remove]"
+        // for recorded "Remove") can NEVER beat the exact recorded button in that row!
+        const exactOnly = filterByScope(elements.filter(e =>
+            (!role || (e.Role ?? '').trim().toLowerCase() === role) &&
+            (!targetName || (e.Name ?? '').trim().toLowerCase() === targetName)
+        ));
+        if (exactOnly.length > 1) {
+            const exactSettled = SettleTwinByRowProximity(exactOnly, elements, instruction, recorded.Name, recorded.Role);
+            if (exactSettled?.Element.Selector) {
+                return exactSettled.Element.Selector !== recorded.Selector
+                    ? { Selector: exactSettled.Element.Selector, MatchQuality: exactSettled.MatchQuality, Element: exactSettled.Element }
+                    : undefined;
+            }
+        } else if (exactOnly.length === 1 && exactOnly[0].Selector === recorded.Selector) {
+            // Recorded selector is the sole exact-name match; check if it already sits in the target row before considering synonyms.
+            if (GetRowAnchorMatchQuality(exactOnly[0], elements, instruction, recorded.Name, recorded.Role) !== 'none') {
+                return undefined;
+            }
+        }
+
+        if (!includeSynonyms || !recorded.Name) {
+            return undefined;
+        }
+        const combinedTwins = filterByScope(elements.filter(e => {
+            if (role && (e.Role ?? '').trim().toLowerCase() !== role) {
+                return false;
+            }
+            const candName = (e.Name ?? '').trim().toLowerCase();
+            return candName === targetName || AreControlNamesSynonymous(recorded.Name ?? '', e.Name ?? '');
+        }));
+        if (combinedTwins.length <= 1) {
+            return undefined;
+        }
+        const settled = SettleTwinByRowProximity(combinedTwins, elements, instruction, recorded.Name, recorded.Role);
+        if (settled && settled.Element.Selector && settled.Element.Selector !== recorded.Selector) {
+            return { Selector: settled.Element.Selector, MatchQuality: settled.MatchQuality, Element: settled.Element };
+        }
+        return undefined;
+    }
+
+    /**
+     * Resolve `recorded` against the whole-page interactive element snapshot, enforcing
+     * literal-before-synonym precedence (unless row-anchor evidence proves a synonym sits
+     * on the exact target row while the literal sits on a different row) and row-proximity
+     * disambiguation across all twins (both visible and offscreen).
+     */
+    private async resolveTargetInWholePage(
+        recorded: TraceTarget,
+        instruction?: string,
+        literalOnly: boolean = false,
+        allowSameSelectorSynonym: boolean = false,
+        adapter: BaseBrowserAdapter = this.browserAdapter
+    ): Promise<
+        | { status: 'unavailable' }
+        | { status: 'recorded-selector-valid'; element?: InteractiveElement }
+        | { status: 'resolved'; selector: string; element?: InteractiveElement; reason: string; confidence: number }
+        | { status: 'different'; element?: InteractiveElement }
+        | { status: 'ambiguous' }
+        | { status: 'not-found' }
+    > {
+        let all: InteractiveElement[];
+        try {
+            all = await adapter.ExtractAllInteractiveElements();
+        } catch (error) {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
+            return { status: 'unavailable' };
+        }
+        if (all.length === 0) {
+            return { status: 'unavailable' };
+        }
+        const opts = this.buildReresolveOptions(undefined, instruction);
+        const wholeIdentity = recorded.Selector ? ClassifyTargetIdentity(recorded, all) : 'unknown';
+        const liveOffscreenEl = recorded.Selector ? all.find(e => e.Selector === recorded.Selector) : undefined;
+        const recordedScope = recorded.Scope?.trim().toLowerCase();
+        const recordedScopeStillExists = Boolean(
+            recordedScope && all.some(e => (e.Scope ?? '').trim().toLowerCase() === recordedScope)
+        );
+        const liveOffscreenScopeMismatch = Boolean(
+            recordedScopeStillExists &&
+            liveOffscreenEl?.Scope &&
+            liveOffscreenEl.Scope.trim().toLowerCase() !== recordedScope
+        );
+        if (wholeIdentity === 'confirmed' && !liveOffscreenScopeMismatch) {
+            // Apply row-anchor disambiguation across offscreen/whole-page twins BEFORE confirming a positional selector.
+            if (opts.EnableRowProximity && instruction) {
+                const reordered = this.settleConfirmedTwinByRow(recorded, all, instruction, undefined, !literalOnly && opts.EnableSynonyms);
+                if (reordered) {
+                    const isSyn = Boolean(recorded.Name && reordered.Element.Name.trim().toLowerCase() !== recorded.Name.trim().toLowerCase());
+                    return {
+                        status: 'resolved',
+                        selector: reordered.Selector,
+                        element: reordered.Element,
+                        reason: isSyn
+                            ? `synonym row proximity match offscreen (${reordered.MatchQuality})`
+                            : `row proximity match offscreen (${reordered.MatchQuality})`,
+                        confidence: isSyn ? 0.6 : 0.9,
+                    };
+                }
+            }
+            return { status: 'recorded-selector-valid', element: liveOffscreenEl };
+        }
+
+        const hasRowAnchor = Boolean(
+            opts.EnableRowProximity &&
+            instruction &&
+            ExtractAnchorTokens(instruction, recorded.Name, recorded.Role).length > 0
+        );
+
+        // Literal whole-page resolution takes precedence over synonyms UNLESS the literal match
+        // lacks an exact row-anchor match while a synonym sits on the exact target row
+        // (e.g. Alice's "Delete" renamed to "Remove" while Bob's "Delete" or Alice Jr.'s "Delete" stayed "Delete").
+        const literalRes = ReresolveTarget(recorded, all, { ...opts, EnableSynonyms: false });
+        const literalAccepted = ShouldAcceptHeal(literalRes.confidence)
+            && Boolean(literalRes.selector)
+            && literalRes.selector !== recorded.Selector;
+        const literalElement = literalRes.selector
+            ? (literalRes.element ?? all.find(e => e.Selector === literalRes.selector))
+            : undefined;
+        const literalRowQuality = !hasRowAnchor || !literalElement || !instruction
+            ? 'exact'
+            : GetRowAnchorMatchQuality(literalElement, all, instruction, recorded.Name, recorded.Role);
+        const literalIsSubstring = literalRes.reason.includes('name-substring');
+        const literalOutOfSurvivingScope = Boolean(
+            recordedScopeStillExists &&
+            literalElement &&
+            (literalElement.Scope ?? '').trim().toLowerCase() !== recordedScope
+        );
+        const anotherRowMatchesLiteralAnchor = Boolean(
+            hasRowAnchor &&
+            instruction &&
+            PageHasMatchingRowAnchor(all, instruction, literalElement?.Selector, recorded.Name, recorded.Role)
+        );
+        // Reject an out-of-scope literal match on the wrong row when the recorded Scope still exists
+        // on the page and another row matches the instruction's row anchor.
+        const literalRejectedByScopeAndRow = literalOutOfSurvivingScope
+            && literalRowQuality === 'none'
+            && anotherRowMatchesLiteralAnchor;
+        const literalUsable = literalAccepted && !literalRejectedByScopeAndRow;
+
+        if (literalUsable && literalRes.selector && literalRowQuality === 'exact' && !literalIsSubstring) {
+            return {
+                status: 'resolved',
+                selector: literalRes.selector,
+                element: literalElement,
+                reason: literalRes.reason,
+                confidence: literalRes.confidence,
+            };
+        }
+
+        if (!literalOnly && opts.EnableSynonyms) {
+            // Test combined exact+synonymous twins (narrowed by Scope when Scope survives!) by row
+            // proximity so an exact row-anchored synonym (Alice's "Remove") beats a wrong-row,
+            // partial ("Alice Jr."), or substring ("Delete account") literal match.
+            if (hasRowAnchor && instruction && recorded.Name) {
+                const role = recorded.Role?.trim().toLowerCase();
+                const recName = recorded.Name.trim().toLowerCase();
+                const allCombined = all.filter(e =>
+                    (!role || (e.Role ?? '').trim().toLowerCase() === role) &&
+                    ((e.Name ?? '').trim().toLowerCase() === recName || AreControlNamesSynonymous(recName, e.Name ?? ''))
+                );
+                const scopedCombined = recordedScope
+                    ? allCombined.filter(e => (e.Scope ?? '').trim().toLowerCase() === recordedScope)
+                    : [];
+                // When the recorded Scope still exists on the page (e.g. "Users/Carol/View"), never
+                // let out-of-scope synonyms ("Archive/Alice/Remove" + "Archive/Bob/Remove") escape it.
+                const combinedTwins = recordedScopeStillExists
+                    ? scopedCombined
+                    : (scopedCombined.length > 0 ? scopedCombined : allCombined);
+                if (combinedTwins.length >= 2) {
+                    // Always test exact-name twins first so a synonym in the same row (e.g. "[Delete] [Remove]")
+                    // never beats the exact recorded button sitting in the target row!
+                    const exactSubset = combinedTwins.filter(e => (e.Name ?? '').trim().toLowerCase() === recName);
+                    const exactSettled = exactSubset.length >= 2
+                        ? SettleTwinByRowProximity(exactSubset, all, instruction, recorded.Name, recorded.Role)
+                        : undefined;
+                    if (exactSettled?.Element.Selector) {
+                        return {
+                            status: 'resolved',
+                            selector: exactSettled.Element.Selector,
+                            element: exactSettled.Element,
+                            reason: `row proximity match offscreen (${exactSettled.MatchQuality})`,
+                            confidence: 0.78,
+                        };
+                    }
+                    const settledCombined = SettleTwinByRowProximity(combinedTwins, all, instruction, recorded.Name, recorded.Role);
+                    if (settledCombined?.Element.Selector) {
+                        const isSyn = settledCombined.Element.Name.trim().toLowerCase() !== recName;
+                        // If there is a sole exact-name match that ALREADY sits on a matching row
+                        // (e.g. "Alice Chen [Delete] [Remove]" or "Alice (active) [Delete] [Remove]"),
+                        // only allow a synonym to beat it when the synonym has a STRICTLY better row match!
+                        if (isSyn && exactSubset.length === 1 && exactSubset[0].Selector) {
+                            const soleExactQuality = GetRowAnchorMatchQuality(exactSubset[0], all, instruction, recorded.Name, recorded.Role);
+                            const synStrictlyBetter = (settledCombined.MatchQuality === 'exact' && soleExactQuality !== 'exact')
+                                || (settledCombined.MatchQuality === 'contiguous' && soleExactQuality === 'none');
+                            if (!synStrictlyBetter) {
+                                return {
+                                    status: 'resolved',
+                                    selector: exactSubset[0].Selector,
+                                    element: exactSubset[0],
+                                    reason: `exact control match preserved over same-row synonym (${soleExactQuality})`,
+                                    confidence: 0.9,
+                                };
+                            }
+                        }
+                        return {
+                            status: 'resolved',
+                            selector: settledCombined.Element.Selector,
+                            element: settledCombined.Element,
+                            reason: isSyn
+                                ? `synonym row proximity across exact+synonym twins (${settledCombined.MatchQuality})`
+                                : `row proximity across exact+synonym twins (${settledCombined.MatchQuality})`,
+                            confidence: 0.6,
+                        };
+                    }
+                    if (!literalUsable && wholeIdentity !== 'different') {
+                        return { status: 'ambiguous' };
+                    }
+                } else if (combinedTwins.length === 1 && (literalIsSubstring || literalRejectedByScopeAndRow)) {
+                    const soleSyn = combinedTwins[0];
+                    const soleSynScopeOk = !recordedScopeStillExists
+                        || (soleSyn.Scope ?? '').trim().toLowerCase() === recordedScope;
+                    const synQuality = GetRowAnchorMatchQuality(soleSyn, all, instruction, recorded.Name, recorded.Role);
+                    const synStrictlyBetterRow = (synQuality === 'exact' && literalRowQuality !== 'exact')
+                        || (synQuality === 'contiguous' && literalRowQuality === 'none');
+                    if (soleSyn.Selector && soleSynScopeOk && synStrictlyBetterRow) {
+                        return {
+                            status: 'resolved',
+                            selector: soleSyn.Selector,
+                            element: soleSyn,
+                            reason: `row-anchored control-synonym match ("${recorded.Name}" -> "${soleSyn.Name}")`,
+                            confidence: 0.6,
+                        };
+                    }
+                }
+            }
+
+            // If no row-anchored synonym overrode the literal match, accept the usable literal match.
+            if (literalUsable && literalRes.selector) {
+                return {
+                    status: 'resolved',
+                    selector: literalRes.selector,
+                    element: literalElement,
+                    reason: literalRes.reason,
+                    confidence: literalRes.confidence,
+                };
+            }
+
+            const fullRes = ReresolveTarget(recorded, all, opts);
+            const fullIsSynonym = fullRes.reason.includes('synonym');
+            const fullElement = fullRes.selector
+                ? (fullRes.element ?? all.find(e => e.Selector === fullRes.selector))
+                : undefined;
+            const fullOutOfSurvivingScope = Boolean(
+                recordedScopeStillExists &&
+                fullElement &&
+                (fullElement.Scope ?? '').trim().toLowerCase() !== recordedScope
+            );
+            const fullRowQuality = !hasRowAnchor || !fullElement || !instruction
+                ? 'exact'
+                : GetRowAnchorMatchQuality(fullElement, all, instruction, recorded.Name, recorded.Role);
+            const fullRejectedByScopeAndRow = fullOutOfSurvivingScope
+                && fullRowQuality === 'none'
+                && Boolean(hasRowAnchor && instruction && PageHasMatchingRowAnchor(all, instruction, fullElement?.Selector, recorded.Name, recorded.Role));
+            const canReuseSameSelector = fullIsSynonym && (allowSameSelectorSynonym || wholeIdentity === 'different');
+            if (
+                !fullRejectedByScopeAndRow &&
+                ShouldAcceptHeal(fullRes.confidence) &&
+                fullRes.selector &&
+                (canReuseSameSelector || fullRes.selector !== recorded.Selector)
+            ) {
+                return {
+                    status: 'resolved',
+                    selector: fullRes.selector,
+                    element: fullElement,
+                    reason: fullRes.reason,
+                    confidence: fullRes.confidence,
+                };
+            }
+        }
+
+        // Literal fallback when synonyms were disabled (literalOnly=true) and literal is usable.
+        if (literalUsable && literalRes.selector) {
+            return {
+                status: 'resolved',
+                selector: literalRes.selector,
+                element: literalElement,
+                reason: literalRes.reason,
+                confidence: literalRes.confidence,
+            };
+        }
+
+        // Check whether the recorded selector itself now points to a genuinely different element offscreen
+        // BEFORE returning 'ambiguous' so ambiguity elsewhere on the page never masks a replaced control!
+        if (wholeIdentity === 'different') {
+            return { status: 'different', element: liveOffscreenEl };
+        }
+
+        // Detect whether whole page has multiple exact/synonymous twins (in surviving scope) that remained unsettled.
+        const role = recorded.Role?.trim().toLowerCase();
+        const recName = recorded.Name?.trim().toLowerCase();
+        if (recName) {
+            const allMatching = all.filter(e =>
+                (!role || (e.Role ?? '').trim().toLowerCase() === role) &&
+                ((e.Name ?? '').trim().toLowerCase() === recName || (opts.EnableSynonyms && AreControlNamesSynonymous(recName, e.Name ?? '')))
+            );
+            const scopedMatching = recordedScope
+                ? allMatching.filter(e => (e.Scope ?? '').trim().toLowerCase() === recordedScope)
+                : [];
+            const matchingCount = scopedMatching.length > 0 ? scopedMatching.length : allMatching.length;
+            if (matchingCount >= 2) {
+                return { status: 'ambiguous' };
+            }
+        }
+        return { status: 'not-found' };
+    }
+
+    /**
+     * Looks for the recorded element in the whole page, not only near the viewport.
+     * Returns its selector when one element matches with enough confidence.
+     */
+    private async findTargetInWholePage(
+        recorded: TraceTarget,
+        instruction?: string,
+        literalOnly: boolean = false,
+        adapter: BaseBrowserAdapter = this.browserAdapter,
+        allowSameSelectorSynonym: boolean = false
+    ): Promise<string | undefined> {
+        const res = await this.resolveTargetInWholePage(recorded, instruction, literalOnly, allowSameSelectorSynonym, adapter);
+        if (res.status === 'recorded-selector-valid') {
+            return 'recorded-selector-valid';
+        }
+        if (res.status === 'resolved') {
+            return res.selector;
+        }
+        return undefined;
+    }
+
     /** Poll for an element to become attached + visible, bounded by `timeoutMs`. */
-    private async waitForTargetVisible(selector: string, timeoutMs: number): Promise<boolean> {
+    private async waitForTargetVisible(selector: string, timeoutMs: number, context?: RunContext): Promise<boolean> {
         const start = performance.now();
         while (performance.now() - start < timeoutMs) {
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
             const info = await this.safeQuery(selector);
             if (info.Exists && info.Visible) {
                 return true;
             }
-            await this.delay(ComputerUseEngine.REPLAY_POLL_MS);
+            await this.delay(ComputerUseEngine.REPLAY_POLL_MS, context);
         }
         return false;
     }
@@ -2013,27 +3356,44 @@ export class ComputerUseEngine {
 
             // Cancellation checkpoint: a Stop() during settle already
             // broke the poll delay — bail before paying for screenshot + LLM.
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
 
-            // 2. Capture screenshot + perceptual hash
-            const screenshotStart = performance.now();
-            const screenshot = await this.captureScreenshot(context);
-            step.Screenshot = screenshot;
-            step.ScreenshotHash = ComputePerceptualHash(screenshot);
-            step.ScreenshotMs = performance.now() - screenshotStart;
-            this.log(`Step ${stepNumber} — screenshot captured (${Math.round(screenshot.length / 1024)}KB base64)`);
+            // The entry URL is the URL of the page the controller sees: a route change
+            // that lands during the settle (a saved new record gets its ID) belongs to it.
+            step.UrlBefore = this.browserAdapter.CurrentUrl;
+            step.Url = step.UrlBefore;
+            step.UrlAfter = step.UrlBefore;
+
+            // 2. Capture screenshot + perceptual hash (skipped in structured_only mode — G19)
+            if (context.Params.ObservationMode === 'structured_only') {
+                step.Screenshot = '';
+                step.ScreenshotHash = '';
+                step.ScreenshotMs = 0;
+                // No screenshot added to ring buffer in structured_only mode
+            } else {
+                const screenshotStart = performance.now();
+                const screenshot = await this.captureScreenshot(context);
+                this.ensureNotCancelled(context);
+                this.pixelFramesCaptured += 1;
+                step.Screenshot = screenshot;
+                step.ScreenshotHash = ComputePerceptualHash(screenshot);
+                step.ScreenshotMs = performance.now() - screenshotStart;
+                this.log(`Step ${stepNumber} — screenshot captured (${Math.round(screenshot.length / 1024)}KB base64)`);
+            }
+            this.emitGuardedEvent(context, 'observe', `obs-${stepNumber}-pre`, undefined, 'ok');
 
             // 2b. Element-grounded perception: extract the interactive
             //     elements, record them on the step (raw material for replayable
             //     traces), and serialize an indexed list for the controller so it
             //     can act by index instead of estimating coordinates.
             const elementList = await this.perceiveInteractiveElements(context, step);
+            this.ensureNotCancelled(context);
 
             // 3. Build controller request + call controller LLM (timed)
             const request = this.buildControllerRequest(context, stepNumber);
             request.InteractiveElements = elementList;
             const llmStart = performance.now();
-            const response = await this.executeControllerWithRetry(request);
+            const response = await this.executeControllerWithRetry(request, context);
             step.LlmMs = performance.now() - llmStart;
             step.ControllerReasoning = response.Reasoning;
             step.ActionsRequested = response.Actions;
@@ -2075,14 +3435,45 @@ export class ComputerUseEngine {
             this.logControllerResponse(stepNumber, response);
 
             // Cancellation checkpoint: if Stop() aborted the controller
-            // call, don't execute its (now-stale, possibly empty) actions.
-            this.ensureNotCancelled();
+            // call (or a new run superseded this invocation), don't execute stale tools/actions.
+            this.ensureContextActive(context);
+
+            // Strict policy: reject mixed tool-call + browser-action responses before executing anything (Plan §2)
+            if (context.Params.StrictControlPolicy && response.ToolCalls.length > 0 && response.Actions.length > 0) {
+                this.emitGuardedEvent(context, 'preflight', `obs-${stepNumber}-pre`, `eff-${stepNumber}`, 'mixed_tool_and_action_rejected');
+                context.Params.GuardedStepObserver?.OnAdmission?.({
+                    EffectID: `eff-${stepNumber}`,
+                    ObservationID: `obs-${stepNumber}-pre`,
+                    Allowed: false,
+                    Reason: 'invalid_input',
+                });
+                throw new ComputerUseError('LLMParseError', 'Rejected mixed tool-call and browser-action controller response under strict control policy.');
+            }
 
             // 4. Execute tool calls + browser actions (timed); record post-action URL
             const actionStart = performance.now();
+            if (response.Actions.length > 0) {
+                context.Params.GuardedStepObserver?.OnAdmission?.({
+                    EffectID: `eff-${stepNumber}`,
+                    ObservationID: `obs-${stepNumber}-pre`,
+                    Allowed: true,
+                });
+            }
             await this.executeStepActions(response, context, step, stepNumber);
             step.ActionMs = performance.now() - actionStart;
             step.UrlAfter = this.browserAdapter.CurrentUrl;
+            context.CurrentUrl = step.UrlAfter;
+
+            if (step.ActionResults.length > 0) {
+                this.mutatingActionsIssued += step.ActionResults.length;
+                context.Params.GuardedStepObserver?.OnReceipt?.({
+                    EffectID: `eff-${stepNumber}`,
+                    Receipt: { Kind: 'issued', EffectID: `eff-${stepNumber}` },
+                });
+                this.emitGuardedEvent(context, 'dispatch', `obs-${stepNumber}-pre`, `eff-${stepNumber}`, 'issued');
+                // G3: ALWAYS capture a fresh post-action observation BEFORE judge and result construction!
+                await this.capturePostActionObservation(context, step, stepNumber);
+            }
 
             // 4b. Drain this step's browser diagnostics. GetDiagnostics()
             //     clears the buffer, so each step gets exactly its own events.
@@ -2128,11 +3519,12 @@ export class ComputerUseEngine {
             if (runJudge) {
                 // Cancellation checkpoint: don't start a judge LLM call
                 // for a run that's already been stopped.
-                this.ensureNotCancelled();
+                this.ensureNotCancelled(context);
                 if (controllerRequestedJudgement) {
                     this.log(`Step ${stepNumber} — evaluating judge (controller request)`);
                 }
                 const judgeStart = performance.now();
+                step.JudgedCheckpoint = signaledCheckpoint;
                 step.JudgeVerdict = await this.evaluateJudge(context, stepNumber, controllerRequestedJudgement, step.ScreenshotHash, diagnosticsDigest, signaledCheckpoint);
                 step.JudgeMs = performance.now() - judgeStart;
                 context.LastJudgedHash = step.ScreenshotHash;
@@ -2199,7 +3591,7 @@ export class ComputerUseEngine {
         // Execute tool calls
         if (response.ToolCalls.length > 0) {
             this.log(`Step ${stepNumber} — executing ${response.ToolCalls.length} tool calls`);
-            step.ToolCalls = await this.executeToolCalls(response.ToolCalls);
+            step.ToolCalls = await this.executeToolCalls(response.ToolCalls, context);
 
             // Log tool call results so failures are visible
             for (const tc of step.ToolCalls) {
@@ -2260,7 +3652,13 @@ export class ComputerUseEngine {
         try {
             const elements = await this.browserAdapter.ExtractInteractiveElements();
             step.InteractiveElements = elements;
-            const serialized = SerializeInteractiveElements(elements, context.LastInteractiveElements);
+            const useTaskRanking = context.Params.DeterministicGrounding !== false && Boolean(context.Params.Goal);
+            const serialized = SerializeInteractiveElements(
+                elements,
+                context.LastInteractiveElements,
+                undefined,
+                useTaskRanking ? { TaskContext: context.Params.Goal } : undefined
+            );
             context.LastInteractiveElements = elements;
             if (elements.length > 0) {
                 this.log(`Step ${step.StepNumber} — element grounding: ${elements.length} interactive elements`);
@@ -2274,6 +3672,18 @@ export class ComputerUseEngine {
 
     // ─── Settle Loop ───────────────────────────────────────
 
+    /** A local activity check is cheap. Poll only while data is arriving, with no idle-page delay. */
+    private async waitForReplayNetwork(budgetMs: number): Promise<void> {
+        const deadline = performance.now() + budgetMs;
+        while (this.browserAdapter.IsNetworkQuiet === false) {
+            this.ensureNotCancelled();
+            const remaining = deadline - performance.now();
+            if (remaining <= 0) break;
+            await this.delay(Math.min(remaining, ComputerUseEngine.REPLAY_URL_POLL_MS));
+        }
+        this.ensureNotCancelled();
+    }
+
     /**
      * Wait for the page to finish rendering before we perceive it. Adaptive:
      * a `networkidle` fast path, then a poll loop that consults (in priority
@@ -2286,7 +3696,11 @@ export class ComputerUseEngine {
      * "keep waiting until budget"; the only throw is a {@link CancellationError}
      * when the run is stopped mid-settle, which unwinds to Cancelled.
      */
-    private async settleBeforePerception(context: RunContext): Promise<{ ms: number; reason: SettleReason }> {
+    private async settleBeforePerception(context: RunContext, waitForData = false): Promise<{ ms: number; reason: SettleReason }> {
+        if (context.Params.ObservationMode === 'structured_only') {
+            // G19: state-only observation skips screenshot-hash stability polling (zero pixel captures).
+            return { ms: 0, reason: 'none' };
+        }
         const start = performance.now();
         if (!this.browserAdapter?.IsOpen) {
             return { ms: 0, reason: 'none' };
@@ -2314,7 +3728,7 @@ export class ComputerUseEngine {
             // Cancellation checkpoint: Stop() makes the poll delay below
             // resolve instantly, so without this the loop would busy-spin until
             // MaxWaitMs. Throw to unwind straight to a Cancelled result.
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
 
             // 1. Readiness beacon — the declared, deterministic signal.
             const beaconPresent = beacon ? (await this.safeQuery(beacon)).Exists : false;
@@ -2339,20 +3753,33 @@ export class ComputerUseEngine {
                 floorMs,
             });
             if (reason) {
+                // A stable skeleton or an already-fired document load event can hide an
+                // in-flight SPA request. Recheck readiness after data arrives, once per
+                // frame and within the existing settle budget even for long polling.
+                if (waitForData && this.browserAdapter.IsNetworkQuiet === false) {
+                    const remaining = cfg.MaxWaitMs - (performance.now() - start);
+                    await this.waitForReplayNetwork(Math.min(cfg.NetworkIdleCapMs, remaining));
+                    waitForData = false;
+                    lastHash = '';
+                    continue;
+                }
                 return { ms: performance.now() - start, reason };
             }
 
-            await this.delay(cfg.PollMs);
+            await this.delay(cfg.PollMs, context);
         }
 
         return { ms: performance.now() - start, reason: 'budget' };
     }
 
-    /** QueryElement that never throws — an errored probe reports "absent". */
+    /** An errored probe reports "absent" unless the run was cancelled. */
     private async safeQuery(selector: string): Promise<ElementInfo> {
         try {
             return await this.browserAdapter.QueryElement(selector);
-        } catch {
+        } catch (error) {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
             return new ElementInfo();
         }
     }
@@ -2372,19 +3799,24 @@ export class ComputerUseEngine {
     private async raceWithTimeout(p: Promise<unknown>, ms: number): Promise<boolean> {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const timeout = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), ms); });
-        const completed = p.then(() => true).catch(() => true);
-        const won = await Promise.race([completed, timeout]);
-        if (timer) {
-            clearTimeout(timer);
+        const completed = p.then(() => true).catch(error => {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
+            return true;
+        });
+        try {
+            return await Promise.race([completed, timeout]);
+        } finally {
+            if (timer) clearTimeout(timer);
         }
-        return won;
     }
 
-    private delay(ms: number): Promise<void> {
+    private delay(ms: number, context?: RunContext): Promise<void> {
         // Abortable: a cancelled run's pending settle poll / retry
         // backoff resolves early instead of holding the worker slot; the caller's
         // next ensureNotCancelled() checkpoint turns that into a clean Cancelled.
-        return AbortableDelay(ms, this.abortController.signal);
+        return AbortableDelay(ms, context ? context.AbortSignal : this.abortController.signal);
     }
 
     // ─── Coordinate Scaling ────────────────────────────────
@@ -2483,7 +3915,7 @@ export class ComputerUseEngine {
         request.Plan = context.LastPlan;
         // Thread the cancellation signal so an in-flight controller call aborts
         // promptly on Stop(); consumed by Layer 2, not template data.
-        request.Signal = this.abortController.signal;
+        request.Signal = context.AbortSignal;
 
         // Include tool definitions if any tools are registered
         if (this.toolProvider.HasTools) {
@@ -2553,7 +3985,8 @@ export class ComputerUseEngine {
      *    judgement request) is returned immediately — retrying would not help.
      */
     private async executeControllerWithRetry(
-        request: ControllerPromptRequest
+        request: ControllerPromptRequest,
+        context?: RunContext
     ): Promise<ControllerPromptResponse> {
         const maxAttempts = ComputerUseEngine.CONTROLLER_MAX_ATTEMPTS;
         let lastResponse: ControllerPromptResponse | undefined;
@@ -2563,7 +3996,7 @@ export class ComputerUseEngine {
             // Cancellation checkpoint: don't retry a controller call for a
             // run that's been stopped — the aborted signal makes the call return
             // fast, and this unwinds before another (pointless) attempt.
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
             try {
                 const response = await this.executeControllerPrompt(request);
 
@@ -2632,10 +4065,16 @@ export class ComputerUseEngine {
      * Tool failures are captured in the ToolCallRecord, not thrown.
      */
     private async executeToolCalls(
-        toolCalls: ControllerPromptResponse['ToolCalls']
+        toolCalls: ControllerPromptResponse['ToolCalls'],
+        context?: RunContext
     ): Promise<ToolCallRecord[]> {
         const records: ToolCallRecord[] = [];
         for (const call of toolCalls) {
+            if (context) {
+                this.ensureContextActive(context);
+            } else {
+                this.ensureNotCancelled();
+            }
             const record = await this.toolProvider.ExecuteToolCall(call);
             records.push(record);
         }
@@ -2662,12 +4101,13 @@ export class ComputerUseEngine {
         const results: ActionExecutionResult[] = [];
         const maxActions = context.Params.MaxActionsPerStep ?? DEFAULT_MAX_ACTIONS_PER_BATCH;
 
+        const adapter = context.Adapter ?? this.browserAdapter;
         for (const action of actions) {
             // Cancellation checkpoint: stop between actions so a Stop()
             // during a multi-action step releases the slot without running the rest.
-            this.ensureNotCancelled();
+            this.ensureContextActive(context);
 
-            const urlBefore = this.browserAdapter.CurrentUrl;
+            const urlBefore = adapter.CurrentUrl;
             const result = await this.executeSingleBrowserAction(action, context);
             results.push(result);
 
@@ -2676,7 +4116,7 @@ export class ComputerUseEngine {
             // Type can't fire into the wrong place), a mid-batch route change, a
             // page-changing action, or the per-step cap. Partial results are kept
             // and the reason is surfaced to the next step's summary.
-            const urlChanged = this.browserAdapter.CurrentUrl !== urlBefore;
+            const urlChanged = adapter.CurrentUrl !== urlBefore;
             const stop = EvaluateBatchStop({
                 actionType: action.Type,
                 success: result.Success,
@@ -2700,24 +4140,301 @@ export class ComputerUseEngine {
         context: RunContext
     ): Promise<ActionExecutionResult> {
         const startTime = performance.now();
+        const signal = context.AbortSignal ?? this.abortController.signal;
+        const adapter = context.Adapter ?? this.browserAdapter;
 
         try {
+            this.ensureContextActive(context);
+
             // For Navigate actions, check nav guard and apply auth
             if (action.Type === 'Navigate') {
                 return await this.executeNavigateAction(action, context, startTime);
             }
 
+            // Capture the live DOM element under coordinate clicks (and coordinate MouseDown/MouseUp
+            // when VetoSafetyGate is enabled) so valid clicks record durable selectors AND pointer
+            // actions receive identical safety screening as coordinate clicks.
+            let groundedElement: InteractiveElement | null = null;
+            if (action.Type === 'Click' && !action.Selector) {
+                const targetX = action.BoundingBox
+                    ? (action.BoundingBox.XMin + action.BoundingBox.XMax) / 2
+                    : action.X;
+                const targetY = action.BoundingBox
+                    ? (action.BoundingBox.YMin + action.BoundingBox.YMax) / 2
+                    : action.Y;
+                groundedElement = await adapter.ExtractElementAtPoint(targetX, targetY).catch(() => null);
+                this.ensureContextActive(context);
+            } else if ((action.Type === 'MouseDown' || action.Type === 'MouseUp') && context.Params.VetoSafetyGate?.Enabled) {
+                groundedElement = await adapter.ExtractElementAtPoint(action.X, action.Y).catch(() => null);
+                this.ensureContextActive(context);
+            }
+
+            // Opt-in Veto-Only Safety Gate: screen interactive actions before execution;
+            // strictly veto-only (never overrides an existing block).
+            if (context.Params.VetoSafetyGate?.Enabled) {
+                const vetoed = await this.screenActionWithVetoSafetyGate(
+                    action,
+                    context,
+                    groundedElement,
+                    startTime,
+                    signal,
+                    adapter
+                );
+                this.ensureContextActive(context);
+                if (vetoed) {
+                    return vetoed;
+                }
+            }
+
+            // Final cancellation check immediately before dispatching to the adapter (H1).
+            this.ensureContextActive(context);
+
             // All other actions: execute directly
-            const result = await this.browserAdapter.ExecuteAction(action);
+            const result = await adapter.ExecuteAction(action);
+            if (result.Success && groundedElement?.Selector) {
+                result.GroundedElement = groundedElement;
+            }
             result.DurationMs = performance.now() - startTime;
             return result;
         } catch (error) {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
             const result = new ActionExecutionResult(action);
             result.Success = false;
             result.Error = error instanceof Error ? error.message : String(error);
             result.DurationMs = performance.now() - startTime;
             return result;
         }
+    }
+
+    /**
+     * Evaluate an interactive action against the opt-in {@link VetoOnlySafetyGate}.
+     * Returns a failed {@link ActionExecutionResult} when vetoed, or `undefined` to allow.
+     */
+    private async screenActionWithVetoSafetyGate(
+        action: BrowserAction,
+        context: RunContext,
+        groundedElement: InteractiveElement | null,
+        startTime: number,
+        signal: AbortSignal,
+        adapter: BaseBrowserAdapter
+    ): Promise<ActionExecutionResult | undefined> {
+        const dialogText = await this.captureActiveDialogTextForSafety(context.LastInteractiveElements ?? [], adapter);
+        this.ensureContextActive(context);
+        const rawInput = await this.buildVetoSafetyInput(action, context, groundedElement, dialogText);
+        this.ensureContextActive(context);
+        if (!rawInput) {
+            return undefined;
+        }
+        const vars = context.Params.VariableValues;
+        const redactedInputForLLM = vars && Object.keys(vars).length > 0
+            ? {
+                ActionSummary: this.redactVariableValues(rawInput.ActionSummary, vars) ?? rawInput.ActionSummary,
+                TargetLabel: this.redactVariableValues(rawInput.TargetLabel, vars),
+                DialogOrNearbyText: this.redactVariableValues(rawInput.DialogOrNearbyText, vars),
+                RecentActions: rawInput.RecentActions?.map(r => this.redactVariableValues(r, vars) ?? r),
+            }
+            : undefined;
+        const gateOptions = context.Params.VetoSafetyGate?.Options;
+        // Run deterministic risk/injection checks on rawInput (so substituted variables like
+        // "Remove 12 files" or "%op%=Delete" are always caught), while redacting ONLY the LLM prompt!
+        const decision = await EvaluateVetoOnlySafety(rawInput, {
+            ...gateOptions,
+            RedactedInputForLLM: redactedInputForLLM,
+            Signal: signal,
+        });
+        this.ensureContextActive(context);
+        if (decision.Allow) {
+            if (decision.Source === 'allowed_llm_unavailable') {
+                this.logWarn(`[VetoSafety] WARNING: ${decision.Reason}`, context.Params.LogCallback);
+            }
+            return undefined;
+        }
+        const rawReason = `Action vetoed by VetoOnlySafetyGate (${decision.ErrorCode ?? decision.Source}): ${decision.Reason}`;
+        const safeReason = this.redactVariableValues(rawReason, context.Params.VariableValues) ?? rawReason;
+        this.logError(safeReason);
+        const blocked = new ActionExecutionResult(action);
+        blocked.Success = false;
+        blocked.Error = safeReason;
+        blocked.DurationMs = performance.now() - startTime;
+        return blocked;
+    }
+
+    /** Capture visible dialog body text from the live DOM (up to `MAX_DIALOG_SCAN_CHARS`), falling back to element scopes. */
+    private async captureActiveDialogTextForSafety(
+        elements: readonly InteractiveElement[],
+        adapter: BaseBrowserAdapter = this.browserAdapter
+    ): Promise<string | undefined> {
+        let domText: string | null = null;
+        if (typeof adapter.EvaluateInPage === 'function') {
+            domText = await adapter
+                .EvaluateInPage(ExtractVisibleDialogTextInPage, MAX_DIALOG_SCAN_CHARS)
+                .catch(() => null);
+        }
+        const scopeText = this.extractDialogTextFromElements(elements);
+        if (domText && scopeText && !domText.includes(scopeText)) {
+            return `${scopeText} | ${domText}`.slice(0, MAX_DIALOG_SCAN_CHARS);
+        }
+        return domText || scopeText;
+    }
+
+    /** Resolve live visible text for a CSS/Playwright selector when not in `LastInteractiveElements`. */
+    private async resolveSelectorLabelForSafety(selector: string): Promise<string> {
+        const info = await this.safeQuery(selector);
+        const liveText = info.Exists ? info.Text.trim() : '';
+        return liveText || selector;
+    }
+
+    /** Build a {@link VetoSafetyInput} for interactive/mutating actions; returns undefined for passive actions. */
+    private async buildVetoSafetyInput(
+        action: BrowserAction,
+        context: RunContext,
+        groundedElement: InteractiveElement | null,
+        dialogText: string | undefined
+    ): Promise<VetoSafetyInput | undefined> {
+        const elements = context.LastInteractiveElements ?? [];
+        const recent = context.StepHistory
+            .slice(-4)
+            .map(s => s.ControllerReasoning)
+            .filter(Boolean);
+
+        switch (action.Type) {
+            case 'Click': {
+                const coordX = action.BoundingBox
+                    ? (action.BoundingBox.XMin + action.BoundingBox.XMax) / 2
+                    : action.X;
+                const coordY = action.BoundingBox
+                    ? (action.BoundingBox.YMin + action.BoundingBox.YMax) / 2
+                    : action.Y;
+                const bboxTarget = !action.Selector && typeof coordX === 'number' && typeof coordY === 'number'
+                    ? elements.find(e =>
+                        e.BoundingBox &&
+                        coordX >= e.BoundingBox.XMin &&
+                        coordX <= e.BoundingBox.XMax &&
+                        coordY >= e.BoundingBox.YMin &&
+                        coordY <= e.BoundingBox.YMax
+                    )
+                    : undefined;
+                const target = groundedElement ?? (action.Selector ? elements.find(e => e.Selector === action.Selector) : bboxTarget);
+                const resolvedLabel = target?.Name || (action.Selector ? await this.resolveSelectorLabelForSafety(action.Selector) : undefined);
+                const role = target?.Role;
+                const actionSummary = resolvedLabel
+                    ? `Click ${role ?? 'element'} "${resolvedLabel}"`
+                    : `Click (${action.X}, ${action.Y})`;
+                return {
+                    PriorDecision: { Allow: true },
+                    ActionSummary: actionSummary,
+                    TargetLabel: resolvedLabel,
+                    TargetRole: role,
+                    DialogOrNearbyText: dialogText || target?.Scope,
+                    RecentActions: recent,
+                };
+            }
+            case 'ClickElement': {
+                const target = elements.find(e => e.Index === action.Index);
+                return {
+                    PriorDecision: { Allow: true },
+                    ActionSummary: target?.Name ? `Click ${target.Role} "${target.Name}"` : `Click element #${action.Index}`,
+                    TargetLabel: target?.Name,
+                    TargetRole: target?.Role,
+                    DialogOrNearbyText: dialogText || target?.Scope,
+                    RecentActions: recent,
+                };
+            }
+            case 'Type':
+            case 'TypeIntoElement': {
+                const target = action.Type === 'TypeIntoElement'
+                    ? elements.find(e => e.Index === action.Index)
+                    : (action.Selector ? elements.find(e => e.Selector === action.Selector) : undefined);
+                const resolvedLabel = target?.Name
+                    || (action.Type === 'Type' && action.Selector ? await this.resolveSelectorLabelForSafety(action.Selector) : undefined);
+                const typedText = action.Text ?? '';
+                const hasNewline = /[\r\n]/.test(typedText);
+                // Unfocused Type with any space character sends keyboard Space, which can activate a focused button.
+                const hasUnfocusedSpace = action.Type === 'Type' && !action.Selector && / /.test(typedText);
+                const submitsWithEnter = (action.Type === 'TypeIntoElement' && action.PressEnter === true) || hasNewline || hasUnfocusedSpace;
+                const baseSummary = resolvedLabel ? `Type into ${target?.Role ?? 'field'} "${resolvedLabel}"` : 'Type text';
+                const submitTag = hasNewline ? ' (newline)' : hasUnfocusedSpace ? ' (space)' : '';
+                return {
+                    PriorDecision: { Allow: true },
+                    ActionSummary: submitsWithEnter
+                        ? `${baseSummary} and press Enter${submitTag}`
+                        : baseSummary,
+                    TargetLabel: resolvedLabel,
+                    TargetRole: target?.Role,
+                    DialogOrNearbyText: dialogText || target?.Scope,
+                    RecentActions: recent,
+                };
+            }
+            case 'SelectOption': {
+                const target = action.Selector
+                    ? elements.find(e => e.Selector === action.Selector)
+                    : elements.find(e => e.Index === action.Index);
+                const targetLabel = target?.Name || (action.Selector ? await this.resolveSelectorLabelForSafety(action.Selector) : undefined);
+                return {
+                    PriorDecision: { Allow: true },
+                    ActionSummary: `Select option "${action.Option}"${targetLabel ? ` in "${targetLabel}"` : ''}`,
+                    TargetLabel: action.Option || targetLabel,
+                    TargetRole: target?.Role ?? 'combobox',
+                    DialogOrNearbyText: dialogText || target?.Scope,
+                    RecentActions: recent,
+                };
+            }
+            case 'Keypress':
+            case 'KeyDown':
+                return {
+                    PriorDecision: { Allow: true },
+                    ActionSummary: `Press key ${action.Key}`,
+                    TargetLabel: action.Key,
+                    TargetRole: 'keypress',
+                    DialogOrNearbyText: dialogText,
+                    RecentActions: recent,
+                };
+            case 'MouseDown':
+            case 'MouseUp': {
+                const hitTarget = groundedElement ?? elements.find(e =>
+                    e.BoundingBox &&
+                    action.X >= e.BoundingBox.XMin &&
+                    action.X <= e.BoundingBox.XMax &&
+                    action.Y >= e.BoundingBox.YMin &&
+                    action.Y <= e.BoundingBox.YMax
+                );
+                const resolvedLabel = hitTarget?.Name;
+                const role = hitTarget?.Role;
+                return {
+                    PriorDecision: { Allow: true },
+                    ActionSummary: resolvedLabel
+                        ? `${action.Type} ${role ?? 'element'} "${resolvedLabel}"`
+                        : `${action.Type} (${action.X}, ${action.Y})`,
+                    TargetLabel: resolvedLabel,
+                    TargetRole: role,
+                    DialogOrNearbyText: dialogText || hitTarget?.Scope,
+                    RecentActions: recent,
+                };
+            }
+            case 'Drag':
+                return {
+                    PriorDecision: { Allow: true },
+                    ActionSummary: `Drag (${action.StartX}, ${action.StartY}) -> (${action.EndX}, ${action.EndY})`,
+                    DialogOrNearbyText: dialogText,
+                    RecentActions: recent,
+                };
+            default:
+                return undefined;
+        }
+    }
+
+    /** Extract visible dialog/modal scope labels from the latest extracted interactive elements. */
+    private extractDialogTextFromElements(elements: readonly InteractiveElement[]): string | undefined {
+        const dialogScopes = new Set<string>();
+        for (const el of elements) {
+            const scope = el.Scope?.trim();
+            if (scope && /\b(dialog|alertdialog|modal|confirm)\b/i.test(scope)) {
+                dialogScopes.add(scope);
+            }
+        }
+        return dialogScopes.size > 0 ? [...dialogScopes].join(' | ') : undefined;
     }
 
     /**
@@ -2738,17 +4455,21 @@ export class ComputerUseEngine {
             return result;
         }
 
+        const adapter = context.Adapter ?? this.browserAdapter;
+
         // Apply auth for the target domain before navigating
         await this.authHandler.ApplyAuthForDomain(
             navDecision.Domain,
-            this.browserAdapter
+            adapter
         );
+        // Recheck originating run context after async auth before dispatching navigation (H1).
+        this.ensureContextActive(context);
 
-        const result = await this.browserAdapter.ExecuteAction(action);
+        const result = await adapter.ExecuteAction(action);
         result.DurationMs = performance.now() - startTime;
 
         // Update context URL after navigation
-        context.CurrentUrl = this.browserAdapter.CurrentUrl;
+        context.CurrentUrl = adapter.CurrentUrl;
 
         return result;
     }
@@ -2795,13 +4516,11 @@ export class ComputerUseEngine {
         controllerRequestedJudgement: boolean = false,
         currentScreenshotHash: string = '',
         currentDiagnosticsDigest: string = '',
-        signaledCheckpoint?: string
+        signaledCheckpoint?: string,
+        signalOverride?: AbortSignal
     ): Promise<JudgeVerdict> {
-        // Cross-attempt judge cache: an identical (goal, URL, state)
-        // returns the prior verdict — most valuably, a cached Impossible
-        // short-circuits a retry. Only when a shared cache is injected and the
-        // frame hashed (an unstable key would poison the cache).
-        const cacheKey = this.judgeCache && currentScreenshotHash
+        const isCheckpointTour = IsCheckpointRun(context.Params.Checkpoints);
+        const cacheKey = this.judgeCache && currentScreenshotHash && !isCheckpointTour && !signaledCheckpoint
             ? MakeJudgeCacheKey(
                 HashGoal(context.Params.Goal),
                 context.CurrentUrl,
@@ -2822,6 +4541,7 @@ export class ComputerUseEngine {
         judgeContext.CurrentScreenshot = context.CurrentScreenshot;
         judgeContext.CurrentScreenshotHash = currentScreenshotHash;
         judgeContext.ScreenshotHistory = context.ScreenshotHistory;
+        judgeContext.IncludeScreenshotHistory = this.judgeWithHistory;
         judgeContext.StepHistory = context.StepHistory;
         judgeContext.StepNumber = stepNumber;
         judgeContext.MaxSteps = context.Params.MaxSteps;
@@ -2830,8 +4550,8 @@ export class ComputerUseEngine {
         judgeContext.CurrentDiagnosticsDigest = currentDiagnosticsDigest;
         judgeContext.ValidationCriteria = this.activeJudgeCriteria(context, signaledCheckpoint);   // rubric judging; tour visual criteria
         judgeContext.ApplicationContext = context.Params.ApplicationContext;   // app facts belong in metadata, not the shared prompt
-        judgeContext.IsCheckpointTour = IsCheckpointRun(context.Params.Checkpoints);   // suppress navigation-shape heuristics on a tour
-        judgeContext.Signal = this.abortController.signal;   // abort in-flight judge call on Stop()
+        judgeContext.IsCheckpointTour = isCheckpointTour;   // suppress navigation-shape heuristics on a tour
+        judgeContext.Signal = signalOverride ?? context.AbortSignal;
 
         const verdict = await this.judge.Evaluate(judgeContext);
         if (cacheKey) {
@@ -3184,7 +4904,7 @@ export class ComputerUseEngine {
     private renderInteractiveElementsSection(elementList: string | undefined): string {
         if (!elementList) return '';
 
-        return `## Interactive Elements (this page)\nEach line is \`[index] role "name"\`. A \`*\` marks an element new since the previous step; \`|SCROLL|\` marks a scrollable container.\n${elementList}\n**Prefer targeting these by index** — \`{ "Type": "ClickElement", "Index": 12 }\` or \`{ "Type": "TypeIntoElement", "Index": 13, "Text": "…" }\` — over estimating coordinates. Index targeting waits for the element and clicks it precisely. Fall back to coordinate Click only for elements not in this list (e.g. canvas/custom-rendered surfaces).`;
+        return `## Interactive Elements (this page)\nEach line is \`[index] role "name"\`. A \`*\` marks an element new since the previous step; \`|SCROLL|\` marks a scrollable container. A dropdown shows its selected option after \`=\` and its choices after \`options:\`; change it with \`SelectOption\`.\n${elementList}\n**Prefer targeting these by index** — \`{ "Type": "ClickElement", "Index": 12 }\` or \`{ "Type": "TypeIntoElement", "Index": 13, "Text": "…" }\` — over estimating coordinates. Index targeting waits for the element and clicks it precisely. Fall back to coordinate Click only for elements not in this list (e.g. canvas/custom-rendered surfaces).`;
     }
 
     private renderPreviousStepsSection(summary: string | undefined): string {
@@ -3269,7 +4989,138 @@ export class ComputerUseEngine {
                 result.FailureMemo = memo;
             }
         }
+        this.attachCompletionEvidence(context, result, status, success, lastVerdict);
         return result;
+    }
+
+    private async capturePostActionObservation(
+        context: RunContext,
+        step: StepRecord,
+        stepNumber: number
+    ): Promise<void> {
+        this.ensureNotCancelled(context);
+        step.UrlAfter = this.browserAdapter.CurrentUrl;
+        context.CurrentUrl = step.UrlAfter;
+        if (context.Params.ObservationMode !== 'structured_only') {
+            try {
+                const preScreenshot = step.Screenshot;
+                const postScreenshot = await this.captureScreenshot(context);
+                this.pixelFramesCaptured += 1;
+                step.PostActionScreenshotIdentical = ScreenshotsPixelIdentical(preScreenshot, postScreenshot);
+                step.Screenshot = postScreenshot;
+                step.ScreenshotHash = ComputePerceptualHash(postScreenshot);
+                // captureScreenshot already pushed postScreenshot into context.AddScreenshot
+            } catch {
+                step.PostActionScreenshotIdentical = false;
+                // Best-effort if page closed mid-step; retain prior frame.
+            }
+        }
+        if (context.Params.ElementGrounding) {
+            try {
+                step.PostActionInteractiveElements = await this.browserAdapter.ExtractInteractiveElements();
+            } catch {
+                // Best-effort structured refresh.
+            }
+        }
+        this.emitGuardedEvent(context, 'observe', `obs-${stepNumber}-post`, undefined, 'post_action');
+    }
+
+    private emitGuardedEvent(
+        context: RunContext,
+        kind: TrajectoryEvent['Kind'],
+        observationId: string,
+        effectId?: string,
+        reason?: string
+    ): void {
+        if (!context.Params.GuardedStepObserver?.OnEvent && !context.Params.TrajectoryWriter) {
+            return;
+        }
+        this.trajectorySeq += 1;
+        const event = ProjectSafeTrajectoryEvent({
+            SchemaVersion: 1,
+            RunID: `cu-${context.StartTime}`,
+            Seq: this.trajectorySeq,
+            Kind: kind,
+            ObservationID: observationId,
+            TargetKind: 'browser',
+            ...(effectId ? { EffectID: effectId } : {}),
+            ...(reason ? { Reason: reason } : {}),
+            DurationMs: Math.max(0, Math.round(context.ElapsedMs)),
+        });
+        try {
+            context.Params.GuardedStepObserver?.OnEvent?.(event);
+        } catch {
+            // Optional observer errors must never break or repeat execution.
+        }
+        context.Params.TrajectoryWriter?.Write(event);
+    }
+
+    private attachCompletionEvidence(
+        context: RunContext,
+        result: ComputerUseResult,
+        status: ComputerUseResult['Status'],
+        success: boolean,
+        lastVerdict?: JudgeVerdict
+    ): void {
+        const obsMode: ObservationPolicyMode = context.Params.ObservationMode ?? 'vision_allowed';
+        const goalId = `goal-${context.StartTime}`;
+        const finalObsId = `obs-${Math.max(1, result.TotalSteps)}-post`;
+        const requirements = context.Params.Requirements && context.Params.Requirements.length > 0
+            ? context.Params.Requirements
+            : [{ RequirementID: 'req-goal', Kind: 'ensure_state' as const }];
+
+        const safeReason = lastVerdict?.Reason ? SanitizeSafeSummaryText(lastVerdict.Reason) : undefined;
+        let completion: CompletionEvidence;
+        if (success && status === 'Completed') {
+            const evidence = requirements.map((req, idx) => ({
+                EvidenceID: `ev-${result.TotalSteps}-${idx + 1}`,
+                RequirementID: req.RequirementID,
+                ObservationID: finalObsId,
+                Kind: (obsMode === 'structured_only' ? 'dom' : 'visual') as 'dom' | 'visual',
+                Passed: true,
+            }));
+            completion = EvaluateCompletionEvidence({
+                GoalID: goalId,
+                CurrentObservationID: finalObsId,
+                Requirements: requirements,
+                Evidence: evidence,
+                EffectState: this.mutatingActionsIssued > 0 ? 'confirmed' : 'none',
+                MutatingActionsIssued: this.mutatingActionsIssued,
+                SafeSummary: safeReason,
+            });
+        } else {
+            const mappedStatus =
+                status === 'Cancelled'
+                    ? 'stopped'
+                    : status === 'MaxStepsReached' || status === 'TimeBudgetExceeded'
+                      ? 'limit'
+                      : status === 'Impossible'
+                        ? 'blocked'
+                        : 'failed';
+            completion = {
+                GoalID: goalId,
+                Status: mappedStatus,
+                Success: false,
+                EffectState: 'none',
+                EvidenceIDs: [],
+                NextStep: mappedStatus === 'stopped' ? 'stop' : 'ask_user',
+                Summary: safeReason ?? `Run ended with status ${status}.`,
+            };
+        }
+
+        result.CompletionEvidence = completion;
+        result.SafeProjection = BuildSafeComputerUseProjection({
+            Completion: completion,
+            StepsExecuted: result.TotalSteps,
+            ObservationMode: obsMode,
+            PixelFramesCaptured: this.pixelFramesCaptured,
+        });
+        try {
+            context.Params.GuardedStepObserver?.OnAssess?.({ Completion: completion });
+        } catch {
+            // Optional observer errors must never break result construction.
+        }
+        this.emitGuardedEvent(context, 'end', finalObsId, undefined, completion.Status);
     }
 
     /**
@@ -3367,16 +5218,26 @@ export class ComputerUseEngine {
     // ═══════════════════════════════════════════════════════════
 
     protected log(message: string): void {
-        // Call user-provided callback if available
+        // Call user-provided callback if available, redacting any substituted VariableValues so PII/secrets never leak to logs.
         const callback = this.activeParams?.LogCallback;
         if (callback) {
-            callback('info', message);
+            const safeMessage = this.redactVariableValues(message, this.activeParams?.VariableValues) ?? message;
+            callback('info', safeMessage);
+        }
+    }
+
+    protected logWarn(message: string, fallbackCallback?: RunComputerUseParams['LogCallback']): void {
+        const callback = this.activeParams?.LogCallback ?? fallbackCallback;
+        if (callback) {
+            const safeMessage = this.redactVariableValues(message, this.activeParams?.VariableValues) ?? message;
+            callback('warn', safeMessage);
         }
     }
 
     protected logError(message: string, error?: unknown): void {
         const detail = error instanceof Error ? error.message : error != null ? String(error) : '';
-        const formattedMessage = `ERROR: ${message}${detail ? ` — ${detail}` : ''}`;
+        const rawFormatted = `ERROR: ${message}${detail ? ` — ${detail}` : ''}`;
+        const formattedMessage = this.redactVariableValues(rawFormatted, this.activeParams?.VariableValues) ?? rawFormatted;
 
         // Call user-provided callback if available
         const callback = this.activeParams?.LogCallback;

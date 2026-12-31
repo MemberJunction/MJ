@@ -105,7 +105,7 @@ Each provider implements one or more capability interfaces from `@memberjunction
 |----------|-------------|:---:|:----------:|:---------:|:-----:|:-----:|:---------:|:--------:|
 | **OpenAI** | `@memberjunction/ai-openai` | x | x | x | x | | | |
 | **Anthropic** | `@memberjunction/ai-anthropic` | x | | | | | | |
-| **Google Gemini** | `@memberjunction/ai-gemini` | x | x | x | | | | |
+| **Google Gemini** | `@memberjunction/ai-gemini` | x | x | x | | | | x |
 | **Mistral** | `@memberjunction/ai-mistral` | x | x | | | | | |
 | **Groq** | `@memberjunction/ai-groq` | x | | | | | | |
 | **xAI (Grok)** | `@memberjunction/ai-xai` | x | | | | | | |
@@ -115,7 +115,8 @@ Each provider implements one or more capability interfaces from `@memberjunction
 | **Fireworks** | `@memberjunction/ai-fireworks` | x | | | | | | |
 | **OpenRouter** | `@memberjunction/ai-openrouter` | x | | | | | | x |
 | **Cloudflare Workers AI** | `@memberjunction/ai-cloudflare` | | | | | | | x |
-| **System One endpoint** | `@memberjunction/ai-systemone` | | | | | | | x |
+| **System One endpoint, Perplexity, SubQ** | `@memberjunction/ai-systemone` | | | | | | | x |
+| **Inception Labs (Mercury)** | `@memberjunction/ai-inception` | x | | | | | | x |
 | **Cerebras** | `@memberjunction/ai-cerebras` | x | | | | | | |
 | **MiniMax** | `@memberjunction/ai-minimax` | x | | | | | | |
 | **Zhipu (Z.AI)** | `@memberjunction/ai-zhipu` | x | | | | | | |
@@ -152,6 +153,7 @@ Each provider implements one or more capability interfaces from `@memberjunction
 | [Engine](./Engine/README.md) | `@memberjunction/aiengine` | | AI orchestration engine -- automatic execution of Entity AI Actions using configured models |
 | [Prompts](./Prompts/README.md) | `@memberjunction/ai-prompts` | | Prompt execution engine with hierarchical template composition, system placeholders, parallel runs, and output validation |
 | [Agents](./Agents/README.md) | `@memberjunction/ai-agents` | | Agent execution and management with metadata-driven agent types, sub-agent delegation, and [client tool invocation](./Agents/docs/CLIENT_TOOLS_GUIDE.md) for browser-side UI operations |
+| [Clustering](./Clustering/README.md) | `@memberjunction/clustering-engine` | | Pluggable `BaseClusterAlgorithm` clustering (`InProcessClusterDriver` and optional remote streaming `RemoteEMeansClusterDriver` / Faiss e-means service), UMAP/PCA dimensionality reduction, sampled silhouette metrics, and `MJ: Cluster Analysis` persistence |
 
 ### Agent Management
 
@@ -176,7 +178,7 @@ Each provider implements one or more capability interfaces from `@memberjunction
 | [Vectors/Database](./Vectors/Database/README.md) | `@memberjunction/ai-vectordb` | | Vector database abstraction layer (index management, query operations) |
 | [Vectors/Sync](./Vectors/Sync/README.md) | `@memberjunction/ai-vector-sync` | | Synchronization between MJ entities and vector databases |
 | [Vectors/Dupe](./Vectors/Dupe/README.md) | `@memberjunction/ai-vector-dupe` | | Duplicate record detection using vector similarity |
-| [Vectors/Memory](./Vectors/Memory/README.md) | `@memberjunction/ai-vectors-memory` | | In-memory vector utilities |
+| [Vectors/Memory](./Vectors/Memory/README.md) | `@memberjunction/ai-vectors-memory` | | In-memory vector similarity search, deterministic seeded clustering (`CreateSeededRandom`), and bounded sampled silhouette evaluation |
 
 ### Recommendations
 
@@ -320,7 +322,7 @@ AI_VENDOR_API_KEY__<DRIVER_CLASS>
 For example:
 - `AI_VENDOR_API_KEY__OPENAILLM` for OpenAI
 - `AI_VENDOR_API_KEY__ANTHROPICLLM` for Anthropic
-- `AI_VENDOR_API_KEY__GEMINILLM` for Google Gemini
+- `AI_VENDOR_API_KEY__GEMINILLM` for Google Gemini (`AI_VENDOR_API_KEY__GEMINIDECISION` for the Gemini Decisions API)
 
 You can also pass keys directly to provider constructors or supply runtime overrides via `GetAIAPIKey()`.
 

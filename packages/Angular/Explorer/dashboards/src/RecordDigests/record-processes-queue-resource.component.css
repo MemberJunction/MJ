@@ -1,0 +1,80 @@
+.rpq-toolbar-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+.rpq-control-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.rpq-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--mj-text-secondary);
+    white-space: nowrap;
+}
+
+.rpq-select {
+    min-width: 190px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--mj-border-default);
+    background: var(--mj-bg-surface);
+    color: var(--mj-text-primary);
+    font-size: 13px;
+}
+
+.rpq-select--process {
+    min-width: 280px;
+}
+
+.rpq-count-pill {
+    font-size: 12px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--mj-bg-surface-sunken);
+    color: var(--mj-text-secondary);
+    border: 1px solid var(--mj-border-subtle);
+}
+
+.rpq-banner {
+    padding: 10px 14px;
+    margin-bottom: 12px;
+    border-radius: 8px;
+    font-size: 13px;
+}
+
+.rpq-banner--error {
+    border: 1px solid var(--mj-status-error-border);
+    background: var(--mj-status-error-bg);
+    color: var(--mj-status-error-text);
+}
+
+.rpq-banner--info {
+    border: 1px solid var(--mj-status-info-border);
+    background: var(--mj-status-info-bg);
+    color: var(--mj-status-info-text);
+}
+
+.rpq-state-card {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 40px 24px;
+    border-radius: 10px;
+    background: var(--mj-bg-surface);
+    border: 1px solid var(--mj-border-default);
+    color: var(--mj-text-secondary);
+    font-size: 13.5px;
+}
+
+.rpq-state-card--error {
+    background: var(--mj-status-error-bg);
+    border-color: var(--mj-status-error-border);
+    color: var(--mj-status-error-text);
+}

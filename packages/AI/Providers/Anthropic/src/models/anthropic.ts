@@ -1,11 +1,11 @@
-import { Anthropic, APIUserAbortError } from "@anthropic-ai/sdk";
-import { ContentBlock, MessageCreateParams, MessageCreateParamsBase, MessageCreateParamsStreaming, MessageParam, Tool, ToolChoice } from "@anthropic-ai/sdk/resources/messages";
+import { Anthropic } from "@anthropic-ai/sdk";
+import { ContentBlock, MessageCreateParams, MessageParam, RedactedThinkingBlockParam, ThinkingBlockParam, Tool, ToolChoice } from "@anthropic-ai/sdk/resources/messages";
 import { BaseLLM, ChatMessage, ChatMessageRole, ChatMessageContent, ChatMessageContentBlock, ChatParams, ChatResult, ClassifyParams, ClassifyResult,
     GetSystemPromptFromChatParams, GetUserMessageFromChatParams, SummarizeParams,
     SummarizeResult, ModelUsage, ErrorAnalyzer, parseBase64DataUrl, FileCapabilities,
-    ChatToolCall, CHAT_FINISH_REASON_TOOL_CALLS } from "@memberjunction/ai";
+    ChatToolCall, ChatReasoningBlock, CHAT_FINISH_REASON_TOOL_CALLS, NormalizeFinishReason } from "@memberjunction/ai";
 import { RegisterClass, ToJSONSafe } from "@memberjunction/global";
-import { BuildAnthropicThinking } from "./thinking-config";
+import { BuildAnthropicThinking, ResolveSamplingParams, UsesAdaptiveThinking, type AnthropicThinkingRequest } from "./thinking-config";
 
 /**
  * Sentinel a prompt can embed to tell the Anthropic adapter WHERE the stable, cacheable prefix ends
@@ -24,36 +24,56 @@ import { BuildAnthropicThinking } from "./thinking-config";
  */
 export const ANTHROPIC_CACHE_BREAKPOINT = '<<<MJ_CACHE_BREAKPOINT>>>';
 
+/** The `provider` this driver stamps on the {@link ChatReasoningBlock}s it produces, and replays. */
+const ANTHROPIC_REASONING_PROVIDER = 'anthropic';
+
+/** Beta that lets budget-form thinking models think between tool calls, not only on the first turn. */
+export const ANTHROPIC_INTERLEAVED_THINKING_BETA = 'interleaved-thinking-2025-05-14';
+
 /** Anthropic allows at most 4 cache_control breakpoints per request. */
 const MAX_CACHE_BREAKPOINTS = 4;
-
-/** `max_tokens` sent when the caller sets no output ceiling. The API requires the field on every request. */
-const DEFAULT_MAX_OUTPUT_TOKENS = 32000;
-
-/** Manual thinking budget for a budget-form model whose caller asked for thinking but named no budget. */
-const DEFAULT_THINKING_BUDGET_TOKENS = 31000;
-
-/** The smallest `thinking.budget_tokens` the API accepts. */
-const MIN_THINKING_BUDGET_TOKENS = 1024;
-
-/** Headroom added above the thinking budget when `max_tokens` would not exceed it; budget-form thinking spends from `max_tokens`. */
-const THINKING_BUDGET_HEADROOM_TOKENS = 1000;
-
-/**
- * Environment variable naming the Anthropic workspace requests are billed to. Only keys that are not
- * scoped to a workspace need it: Anthropic rejects their requests with "This API key is not scoped to
- * a workspace, so this request must include the anthropic-workspace-id header".
- */
-export const ANTHROPIC_WORKSPACE_ID_ENV = 'ANTHROPIC_WORKSPACE_ID';
-
-/** The request header that names the workspace, for keys that are not scoped to one. */
-const WORKSPACE_ID_HEADER = 'anthropic-workspace-id';
 
 /** A minimal Anthropic text content block, optionally carrying an ephemeral cache breakpoint. */
 type AnthropicTextBlock = { type: 'text'; text: string; cache_control?: { type: 'ephemeral' } };
 
+/**
+ * Any request block that may carry a cache breakpoint — what {@link AnthropicLLM.countCacheBreakpoints} reads.
+ * `type` is on every block param, so a block without `cache_control` (a thinking block) still matches.
+ */
+type CacheableBlock = { type: string; cache_control?: { type: string } | null };
+
+/** A tool declaration with the optional breakpoint Anthropic accepts on tools. */
+type CacheableTool = Tool & { cache_control?: { type: 'ephemeral' } };
+
+/**
+ * Narrow extension of Anthropic's `Usage` shape carrying `output_tokens_details.thinking_tokens`
+ * (returned by the Messages API on non-streaming responses, `message_start.message.usage`, and
+ * `message_delta.usage`, though not yet declared in `@anthropic-ai/sdk` 0.73.0).
+ */
+interface AnthropicUsageWithDetails {
+    input_tokens?: number;
+    output_tokens?: number;
+    cache_read_input_tokens?: number | null;
+    cache_creation_input_tokens?: number | null;
+    output_tokens_details?: {
+        thinking_tokens?: number | null;
+    } | null;
+}
+
+/** Reads `usage.output_tokens_details.thinking_tokens` when present and finite numeric. */
+function readAnthropicThinkingTokens(usage: AnthropicUsageWithDetails | null | undefined): number | undefined {
+    const raw = usage?.output_tokens_details?.thinking_tokens;
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
+}
+
 @RegisterClass(BaseLLM, 'AnthropicLLM')
 export class AnthropicLLM extends BaseLLM {
+    /**
+     * Claude 5.x accepts a replayed thinking block only while the system prompt, tools and every
+     * earlier message are unchanged since the turn that produced it.
+     */
+    public static override readonly ReplayedReasoningRequiresStablePrefix: boolean = true;
+
     private _anthropic: Anthropic;
     
     // State tracking for streaming thinking extraction
@@ -69,12 +89,9 @@ export class AnthropicLLM extends BaseLLM {
         outputTokens: number;
         cacheReadTokens: number;
         cacheWriteTokens: number;
-        // Cancellation token for the in-flight streaming request. The Anthropic SDK's raw `Stream`
-        // exits *silently* when its underlying request is aborted (it swallows the AbortError rather
-        // than throwing), so the base-class chunk loop simply ends. We keep the signal here so
-        // finalizeStreamingResponse() can tell "the model finished" from "we cancelled it" and
-        // report a failed/cancelled result instead of a truncated success.
-        cancellationToken?: AbortSignal;
+        thinkingTokens: number | undefined;
+        /** The `stop_reason` from the stream's `message_delta` event, when one arrived. */
+        stopReason: string | null;
     } = {
         accumulatedThinking: '',
         inThinkingBlock: false,
@@ -84,35 +101,21 @@ export class AnthropicLLM extends BaseLLM {
         outputTokens: 0,
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
-        cancellationToken: undefined
+        thinkingTokens: undefined,
+        stopReason: null
     };
 
     constructor(apiKey: string) {
         super(apiKey);
-        this._anthropic = AnthropicLLM.createClient(apiKey, AnthropicLLM.workspaceIdFromEnvironment());
-    }
-
-    /**
-     * Accepts `workspaceId` (overriding {@link ANTHROPIC_WORKSPACE_ID_ENV}) and rebuilds the client so
-     * every request names that workspace.
-     */
-    public override SetAdditionalSettings(settings: Record<string, string | number | boolean | null | undefined>): void {
-        super.SetAdditionalSettings(settings);
-        const workspaceId = this.AdditionalSettings.workspaceId;
-        if (typeof workspaceId === 'string' && workspaceId.trim() !== '') {
-            this._anthropic = AnthropicLLM.createClient(this.apiKey, workspaceId);
-        }
-    }
-
-    /** The workspace ID set in the environment, if any. */
-    private static workspaceIdFromEnvironment(): string | undefined {
-        return typeof process !== 'undefined' ? process.env[ANTHROPIC_WORKSPACE_ID_ENV] : undefined;
-    }
-
-    /** An SDK client that sends `anthropic-workspace-id` on every request when a workspace is named. */
-    private static createClient(apiKey: string, workspaceId: string | undefined): Anthropic {
-        const id = workspaceId?.trim();
-        return id ? new Anthropic({ apiKey, defaultHeaders: { [WORKSPACE_ID_HEADER]: id } }) : new Anthropic({ apiKey });
+        const customFetch = this.CustomFetch;
+        const anthropicFetch: NonNullable<ConstructorParameters<typeof Anthropic>[0]['fetch']> | undefined =
+            customFetch
+                ? (url, init) => customFetch(url, init)
+                : undefined;
+        this._anthropic = new Anthropic({
+            apiKey,
+            ...(anthropicFetch ? { fetch: anthropicFetch } : {}),
+        });
     }
 
     /**
@@ -229,13 +232,16 @@ export class AnthropicLLM extends BaseLLM {
                     }
                 } else if (block.type === 'tool_result') {
                     // Anthropic carries tool results as `tool_result` blocks inside a USER turn,
-                    // paired to the originating call by `tool_use_id`. Never cache-marked: results
-                    // are the volatile tail of the conversation by definition.
+                    // paired to the originating call by `tool_use_id`. The last block of the last
+                    // message carries the breakpoint, as a text block would: in a tool loop that is
+                    // where the next turn's cached prefix has to end, or every turn re-reads the
+                    // whole history uncached.
                     formattedBlocks.push({
                         type: 'tool_result',
                         tool_use_id: block.toolCallId,
                         content: block.content,
-                        ...(block.isError ? { is_error: true } : {})
+                        ...(block.isError ? { is_error: true } : {}),
+                        ...(enableCaching && isLastBlock ? { cache_control: { type: 'ephemeral' } } : {})
                     });
                 }
                 // Note: video_url, audio_url not yet supported by Anthropic
@@ -416,15 +422,19 @@ export class AnthropicLLM extends BaseLLM {
      * @param enableCaching Whether to enable caching
      * @returns Formatted messages
      */
-    protected formatMessagesWithCaching(messages: ChatMessage[], enableCaching: boolean = true): any[] {
+    protected formatMessagesWithCaching(messages: ChatMessage[], enableCaching: boolean = true, replayReasoning: boolean = false): any[] {
         // When the request ends with a trailing runtime state fragment (optionally followed by an
         // assistant prefill), place the ephemeral cache breakpoint on the last real history message
         // instead, so the next iteration's prefix still ends at a cached boundary. Otherwise the
         // volatile fragment would sit inside the cached prefix and miss on every iteration.
         const split = enableCaching ? this.splitTrailingVolatileState(messages) : null;
         if (split) {
-            const head = this.formatMessagesWithCaching(split.head, true);
-            const tail = this.formatMessagesWithCaching(split.tail, false);
+            const head = this.formatMessagesWithCaching(split.head, true, replayReasoning);
+            const tail = this.formatMessagesWithCaching(split.tail, false, replayReasoning);
+            // State that follows tool results joins their turn, after the breakpoint on the last result.
+            if (tail[0]?.role === 'user' && AnthropicLLM.appendToToolResultTurn(head[head.length - 1], tail[0].content)) {
+                return [...head, ...tail.slice(1)];
+            }
             if (head[head.length - 1]?.role === 'user' && tail[0]?.role === 'user') {
                 head.push({
                     role: 'assistant',
@@ -445,22 +455,39 @@ export class AnthropicLLM extends BaseLLM {
         for (let i = 0; i < coalesced.length; i++) {
             const role = this.ConvertMJToAnthropicRole(coalesced[i].role);
 
-            // If we have two messages with the same role back-to-back, insert an assistant message
-            if (role === lastRole) {
+            // Apply caching only to the last message
+            const isLastMessage = i === (coalesced.length - 1);
+
+            // Format the content - now returns an array of content blocks. An assistant turn's own
+            // thinking goes first, ahead of its text and tool_use blocks, as Anthropic requires.
+            const contentBlocks = [
+                ...(replayReasoning && role === 'assistant' ? AnthropicLLM.reasoningBlocksForReplay(coalesced[i]) : []),
+                ...this.formatContentWithCaching(coalesced[i].content, enableCaching && isLastMessage)
+            ];
+
+            // A user message right after tool results joins their turn. An assistant "OK" between
+            // them would read as the model's own reply, and closes the tool loop: Anthropic only
+            // keeps the turn's thinking while the loop stays open.
+            if (role === 'user' && lastRole === 'user' && AnthropicLLM.appendToToolResultTurn(result[result.length - 1], contentBlocks)) {
+                continue;
+            }
+
+            // If we have two messages with the same role back-to-back, insert a message of the other
+            // role. An assistant turn that opens with replayed thinking after another assistant turn
+            // gets a user filler instead: an assistant one would merge into it and put text ahead of
+            // the thinking, which must come first.
+            const opensWithThinking = contentBlocks[0]?.type === 'thinking' || contentBlocks[0]?.type === 'redacted_thinking';
+            if (role === lastRole && role === 'assistant' && result.length > 0 && opensWithThinking) {
+                result.push({
+                    role: "user",
+                    content: [{ type: "text", text: "Continue." }]
+                });
+            } else if (role === lastRole) {
                 result.push({
                     role: "assistant",
                     content: [{ type: "text", text: "OK" }]
                 });
             }
-
-            // Apply caching only to the last message
-            const isLastMessage = i === (coalesced.length - 1);
-
-            // Format the content - now returns an array of content blocks
-            const contentBlocks = this.formatContentWithCaching(
-                coalesced[i].content,
-                enableCaching && isLastMessage
-            );
 
             // An assistant turn that called tools must replay those calls as `tool_use` blocks, or
             // Anthropic rejects the `tool_result` blocks that answer them as orphaned.
@@ -487,6 +514,19 @@ export class AnthropicLLM extends BaseLLM {
         }
 
         return result;
+    }
+
+    /**
+     * Adds content to a formatted user turn that carries tool results, after them — Anthropic
+     * wants a turn's `tool_result` blocks first. Returns false, changing nothing, when the turn
+     * carries no tool results.
+     */
+    private static appendToToolResultTurn(turn: { role?: string; content?: Array<{ type: string; text?: string }> } | undefined, blocks: Array<{ type: string; text?: string }>): boolean {
+        if (turn?.role !== 'user' || !Array.isArray(turn.content) || !turn.content.some((b) => b.type === 'tool_result')) {
+            return false;
+        }
+        turn.content.push(...blocks.filter((b) => b.type !== 'text' || (b.text ?? '').length > 0));
+        return true;
     }
 
     /**
@@ -596,7 +636,7 @@ export class AnthropicLLM extends BaseLLM {
      * @param params The chat params for this request
      * @returns The Anthropic tool declarations, or undefined when no tools were declared
      */
-    private buildAnthropicTools(params: ChatParams): Tool[] | undefined {
+    private buildAnthropicTools(params: ChatParams): CacheableTool[] | undefined {
         if (!params.tools || params.tools.length === 0) {
             return undefined;
         }
@@ -605,6 +645,17 @@ export class AnthropicLLM extends BaseLLM {
             description: tool.description,
             input_schema: tool.inputSchema as Tool.InputSchema
         }));
+    }
+
+    /**
+     * The `cache_control` breakpoints a request already carries on its system blocks and message content
+     * blocks, so a further one is only placed while the request still has one of its
+     * {@link MAX_CACHE_BREAKPOINTS} to spare.
+     */
+    private static countCacheBreakpoints(createParams: MessageCreateParams): number {
+        const systemBlocks: CacheableBlock[] = Array.isArray(createParams.system) ? createParams.system : [];
+        const messageBlocks: CacheableBlock[] = createParams.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : []));
+        return [...systemBlocks, ...messageBlocks].filter((block) => !!block.cache_control).length;
     }
 
     /**
@@ -650,6 +701,87 @@ export class AnthropicLLM extends BaseLLM {
     }
 
     /**
+     * The turn's thinking and redacted-thinking blocks, in order, as replayable reasoning.
+     *
+     * Anthropic asks for a tool-use turn's thinking to come back unchanged — each block with its
+     * signature, redacted blocks with their encrypted data — or the model continues the tool loop
+     * without the reasoning that led to its calls.
+     *
+     * @param content The response's content blocks
+     * @returns The blocks, or undefined when the turn had none
+     */
+    private extractReasoning(content: ContentBlock[]): ChatReasoningBlock[] | undefined {
+        const blocks: ChatReasoningBlock[] = [];
+        for (const block of content ?? []) {
+            if (block?.type === 'thinking') {
+                blocks.push({ provider: ANTHROPIC_REASONING_PROVIDER, kind: 'thinking', text: block.thinking, signature: block.signature });
+            } else if (block?.type === 'redacted_thinking') {
+                blocks.push({ provider: ANTHROPIC_REASONING_PROVIDER, kind: 'redacted_thinking', data: block.data });
+            }
+        }
+        return blocks.length > 0 ? blocks : undefined;
+    }
+
+    /**
+     * An assistant message's own Anthropic reasoning, back in wire form. Blocks another provider
+     * produced are skipped: their signatures would not validate here.
+     */
+    private static reasoningBlocksForReplay(message: ChatMessage): Array<ThinkingBlockParam | RedactedThinkingBlockParam> {
+        const out: Array<ThinkingBlockParam | RedactedThinkingBlockParam> = [];
+        for (const block of message.reasoning ?? []) {
+            if (block.provider !== ANTHROPIC_REASONING_PROVIDER) {
+                continue;
+            }
+            if (block.kind === 'thinking' && block.signature) {
+                out.push({ type: 'thinking', thinking: block.text ?? '', signature: block.signature });
+            } else if (block.kind === 'redacted_thinking' && block.data) {
+                out.push({ type: 'redacted_thinking', data: block.data });
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The thinking setting this history can be sent with.
+     *
+     * With budget-form thinking on, Anthropic requires the last tool-call turn of an open tool loop
+     * to start with its own thinking block. A turn made with thinking off, by another provider
+     * before a failover, or on a path that kept no signatures has none to replay, and the request is
+     * rejected. Thinking is turned off for that one request, with a warning; the effort setting
+     * stays. Adaptive models are left as they are: on the models where thinking is always on,
+     * omitting the parameter does not turn it off.
+     */
+    private static thinkingForHistory(thinking: AnthropicThinkingRequest, messages: ChatMessage[], model: string): AnthropicThinkingRequest {
+        if (!thinking.thinking || UsesAdaptiveThinking(model)) {
+            return thinking;
+        }
+        const lastAssistant = [...messages].reverse().find((m) => m.role === ChatMessageRole.assistant);
+        if (!lastAssistant?.toolCalls?.length || AnthropicLLM.reasoningBlocksForReplay(lastAssistant).length > 0) {
+            return thinking;
+        }
+        console.warn(`AnthropicLLM: thinking is off for this ${model} request — the open tool loop's last call turn carries no thinking to replay.`);
+        const { thinking: _omitted, ...rest } = thinking;
+        return rest;
+    }
+
+    /**
+     * Request options that let a budget-thinking model think between tool calls.
+     *
+     * Budget-form models (Claude 4.x before 4.6) think only on the first turn of a tool loop unless
+     * the request carries the interleaved-thinking beta. Adaptive models interleave natively and
+     * use the `adaptive` form, so the header is never sent to them.
+     *
+     * @param createParams The request being sent
+     * @returns The `headers` option, or an empty object when it does not apply
+     */
+    protected interleavedThinkingOptions(createParams: MessageCreateParams): { headers?: Record<string, string> } {
+        if (!createParams.tools?.length || createParams.thinking?.type !== 'enabled') {
+            return {};
+        }
+        return { headers: { 'anthropic-beta': ANTHROPIC_INTERLEAVED_THINKING_BETA } };
+    }
+
+    /**
      * Pulls the `tool_use` blocks out of an Anthropic response and normalizes them.
      *
      * @param content The response's content blocks
@@ -671,169 +803,33 @@ export class AnthropicLLM extends BaseLLM {
         return calls.length > 0 ? calls : undefined;
     }
 
-    /**
-     * Was this error produced by the caller aborting the request?
-     *
-     * The Anthropic SDK raises {@link APIUserAbortError} when the `signal` we hand it fires (and it
-     * does NOT retry an aborted request — `makeRequest` throws the abort before any retry decision).
-     * We also treat "the token is aborted" as cancellation, which covers the raw `Stream` path where
-     * the SDK swallows the abort instead of surfacing an error.
-     */
-    private isCancellation(error: unknown, token?: AbortSignal): boolean {
-        if (token?.aborted) {
-            return true;
-        }
-        if (error instanceof APIUserAbortError) {
-            return true;
-        }
-        return error instanceof Error && error.name === 'AbortError';
-    }
+    private static readonly DEFAULT_BUDGET_THINKING_TOKENS = 31000; // Default budget_tokens when effortLevel is set on budget-form Claude models without reasoningBudgetTokens
+    private static readonly BUDGET_MAX_TOKENS_BUFFER = 1000; // Buffer ensuring max_tokens strictly exceeds budget_tokens per Anthropic API contract
+    private static readonly MIN_BUDGET_THINKING_TOKENS = 1024; // Anthropic API minimum budget_tokens for extended thinking
 
     /**
-     * Build the failed ChatResult returned when a request is cancelled (caller abort or the
-     * timeout composed into `cancellationToken` by AIPromptRunner). Shaped like every other
-     * failure this driver reports, so callers keep using `success === false` + `errorMessage`.
+     * Resolves `budget_tokens` and a valid `max_tokens` for budget-form (pre-4.6) Claude models.
+     * Shared by non-streaming and streaming so both paths enable thinking consistently and satisfy
+     * Anthropic's `budget_tokens >= 1024` and `max_tokens > budget_tokens` constraints.
      */
-    private buildCancelledResult(startTime: Date, endTime: Date): ChatResult {
-        const message = 'Anthropic request was cancelled';
+    private static resolveBudgetThinking(params: ChatParams, baseMaxTokens: number): { budgetTokens: number | undefined; maxTokens: number } {
+        if (UsesAdaptiveThinking(params.model) || !params.effortLevel) {
+            return { budgetTokens: undefined, maxTokens: baseMaxTokens };
+        }
+        let budgetTokens: number | undefined;
+        if (params.reasoningBudgetTokens === undefined || params.reasoningBudgetTokens === null) {
+            budgetTokens = AnthropicLLM.DEFAULT_BUDGET_THINKING_TOKENS;
+        } else if (params.reasoningBudgetTokens >= AnthropicLLM.MIN_BUDGET_THINKING_TOKENS) {
+            budgetTokens = params.reasoningBudgetTokens;
+        }
+        if (budgetTokens === undefined) {
+            return { budgetTokens: undefined, maxTokens: baseMaxTokens };
+        }
+        const minMaxTokens = budgetTokens + AnthropicLLM.BUDGET_MAX_TOKENS_BUFFER;
         return {
-            data: {
-                choices: [],
-                usage: new ModelUsage(0, 0)
-            },
-            success: false,
-            statusText: 'cancelled',
-            startTime,
-            endTime,
-            timeElapsed: endTime.getTime() - startTime.getTime(),
-            errorMessage: message,
-            exception: new APIUserAbortError(),
-            errorInfo: ErrorAnalyzer.analyzeError(new Error(message), 'Anthropic')
+            budgetTokens,
+            maxTokens: baseMaxTokens <= budgetTokens ? minMaxTokens : baseMaxTokens,
         };
-    }
-
-    /**
-     * Builds the request fields BOTH chat paths send: model, `max_tokens`, sampling, system prompt,
-     * messages, thinking and response format.
-     *
-     * The streaming and non-streaming paths used to build these separately and drifted apart. The
-     * streaming copy sent no `max_tokens` (a field the API requires on every request), so every
-     * streamed call was rejected with "max_tokens: Field required". Explorer chat always streams and
-     * the CLI never does, so the CLI kept passing while every Claude chat in Explorer failed. It also
-     * sent only the first system message, skipped the default thinking budget, and kept a
-     * temperature that Claude Opus 4.5 rejects while thinking. One builder means one set of rules.
-     *
-     * Tools are added by the non-streaming path only: `BaseLLM.ChatCompletion` routes any request
-     * that declares tools there, so the streaming path never receives them.
-     */
-    private buildMessageRequest(params: ChatParams): MessageCreateParamsBase {
-        const enableCaching = params.enableCaching !== false;
-        const thinking = BuildAnthropicThinking({
-            model: params.model,
-            effortLevel: params.effortLevel,
-            budgetTokens: this.requestedThinkingBudget(params)
-        });
-        const thinkingBudget = thinking.thinking?.type === 'enabled' ? thinking.thinking.budget_tokens : undefined;
-        const nonSystemMsgs = params.messages.filter(m => m.role !== 'system');
-        const systemMsgs = params.messages.filter(m => m.role === 'system');
-
-        const request: MessageCreateParamsBase = {
-            model: params.model,
-            max_tokens: this.resolveMaxTokens(params, thinkingBudget),
-            messages: this.formatMessagesWithCaching(this.appendPrefillMessage(nonSystemMsgs, params.assistantPrefill), enableCaching)
-        };
-        if (systemMsgs.length > 0) {
-            request.system = this.formatSystemMessagesWithCaching(systemMsgs, enableCaching);
-        }
-        if (thinking.thinking) {
-            request.thinking = thinking.thinking;
-        }
-        if (thinking.output_config) {
-            request.output_config = thinking.output_config;
-        }
-        this.applySamplingParams(request, params, thinkingBudget);
-        this.warnOnUnsupportedParams(params);
-        this.applyResponseFormat(request, params);
-        return request;
-    }
-
-    /**
-     * The manual thinking budget to offer a budget-form model, before the model decides which form
-     * applies. A missing budget falls back to {@link DEFAULT_THINKING_BUDGET_TOKENS}; a budget below
-     * the API minimum is raised to {@link MIN_THINKING_BUDGET_TOKENS} rather than sent and rejected.
-     * An explicit budget below 1 (or not a number) switches the budget form off, as it always has.
-     */
-    private requestedThinkingBudget(params: ChatParams): number | undefined {
-        const requested = params.reasoningBudgetTokens;
-        if (requested == null) {
-            return DEFAULT_THINKING_BUDGET_TOKENS;
-        }
-        if (!(requested >= 1)) {
-            return undefined;
-        }
-        return Math.max(requested, MIN_THINKING_BUDGET_TOKENS);
-    }
-
-    /**
-     * The `max_tokens` to send: the caller's ceiling or {@link DEFAULT_MAX_OUTPUT_TOKENS}, raised
-     * above the thinking budget when budget-form thinking is on, because thinking spends from it.
-     */
-    private resolveMaxTokens(params: ChatParams, thinkingBudget: number | undefined): number {
-        const ceiling = params.maxOutputTokens || DEFAULT_MAX_OUTPUT_TOKENS;
-        if (thinkingBudget !== undefined && ceiling <= thinkingBudget) {
-            return thinkingBudget + THINKING_BUDGET_HEADROOM_TOKENS;
-        }
-        return ceiling;
-    }
-
-    /**
-     * Copies the sampling parameters Anthropic accepts onto the request. Claude Opus 4.5 requires
-     * the default temperature while thinking, so a caller's temperature is dropped there.
-     */
-    private applySamplingParams(request: MessageCreateParamsBase, params: ChatParams, thinkingBudget: number | undefined): void {
-        const opus45Thinking = params.model.toLowerCase().startsWith('claude-opus-4-5') && thinkingBudget !== undefined;
-        if (params.temperature != null && !opus45Thinking) {
-            request.temperature = params.temperature;
-        }
-        if (params.topP != null) {
-            request.top_p = params.topP;
-        }
-        if (params.topK != null) {
-            request.top_k = params.topK;
-        }
-        if (params.stopSequences != null && params.stopSequences.length > 0) {
-            request.stop_sequences = params.stopSequences;
-        }
-    }
-
-    /** Anthropic has no equivalent for these parameters; say so instead of dropping them silently. */
-    private warnOnUnsupportedParams(params: ChatParams): void {
-        if (params.frequencyPenalty != null) {
-            console.warn('Anthropic provider does not support frequencyPenalty parameter, ignoring');
-        }
-        if (params.presencePenalty != null) {
-            console.warn('Anthropic provider does not support presencePenalty parameter, ignoring');
-        }
-        if (params.minP != null) {
-            console.warn('Anthropic provider does not support minP parameter, ignoring');
-        }
-        if (params.seed != null) {
-            console.warn('Anthropic provider does not support seed parameter, ignoring');
-        }
-    }
-
-    /** Maps the neutral response format onto the request; only `ModelSpecific` changes the request. */
-    private applyResponseFormat(request: MessageCreateParamsBase, params: ChatParams): void {
-        switch (params.responseFormat) {
-            case 'JSON':
-                console.warn(`Anthropic provider: responseFormat='JSON' has no native equivalent. Use ResponseFormat='ModelSpecific' with a tool definition for structured output, or set assistantPrefill to '{' to coax JSON.`);
-                break;
-            case 'ModelSpecific':
-                if (params.modelSpecificResponseFormat) {
-                    Object.assign(request, params.modelSpecificResponseFormat);
-                }
-                break;
-        }
     }
 
     /**
@@ -842,24 +838,106 @@ export class AnthropicLLM extends BaseLLM {
     protected async nonStreamingChatCompletion(params: ChatParams): Promise<ChatResult> {
         const startTime = new Date();
         let result: any = null;
-        if (params.cancellationToken?.aborted) {
-            // Already cancelled before we opened a socket — don't bother the API.
-            return this.buildCancelledResult(startTime, new Date());
-        }
         try {
-            // Even for non-streaming, we send stream: true and use the SDK's stream helper, as
-            // Anthropic prefers it for any decent sized response.
-            const createParams: MessageCreateParams = { ...this.buildMessageRequest(params), stream: true };
+            // Find system message and non-system messages
+            const systemMsgs = params.messages.filter(m => m.role === "system");
+            const nonSystemMsgs = params.messages.filter(m => m.role !== "system");
+            
+            // Determine max_tokens and thinking budget
+            // When BUDGET-form thinking is enabled, max_tokens must be greater than budget_tokens.
+            // Adaptive-thinking models (Claude 4.6+, all of Claude 5) have no budget: they take
+            // `thinking.type = 'adaptive'` + `output_config.effort` and reject the budget form with
+            // HTTP 400 (observed on claude-sonnet-5) — see `UsesAdaptiveThinking`.
+            const { budgetTokens: thinkingBudget, maxTokens } = AnthropicLLM.resolveBudgetThinking(params, params.maxOutputTokens || 32000);
+
+            // Thinking, in whichever form the model accepts, if an effort level is set. Resolved before
+            // the messages are formatted: earlier turns' thinking blocks are replayed only when this
+            // request thinks too.
+            const thinking = AnthropicLLM.thinkingForHistory(
+                BuildAnthropicThinking({ model: params.model, effortLevel: params.effortLevel, budgetTokens: thinkingBudget }), nonSystemMsgs, params.model);
+
+            // Append assistant prefill message only when permitted.
+            // Anthropic rejects assistant message prefill ("This model does not support assistant message prefill")
+            // whenever thinking is enabled or on models that take adaptive thinking (Claude 4.6+, Claude 5).
+            // Docs: https://platform.claude.com/docs/en/build-with-claude/thinking#limits-and-feature-compatibility ("Response prefill and forced tool use")
+            const canPrefill = params.assistantPrefill && !thinking.thinking && !UsesAdaptiveThinking(params.model);
+            const messagesForApi = this.appendPrefillMessage(nonSystemMsgs, canPrefill ? params.assistantPrefill : undefined);
+
+            // Create the request parameters
+            const createParams: MessageCreateParams = {
+                model: params.model,
+                max_tokens: maxTokens,
+                stream: true, // even for non-streaming, we set stream to true as Anthropic prefers it for any decent sized response
+                messages: this.formatMessagesWithCaching(messagesForApi, params.enableCaching ?? true, thinking.thinking !== undefined)
+            };
+
+            // Sampling parameters only where Anthropic accepts them. Claude Opus 4.7/4.8, every Claude 5 and Mythos
+            // Preview reject a non-default temperature / top_p / top_k on every request, thinking or not — a different
+            // (and smaller) set than the adaptive-thinking models, since Claude 4.6 still accepts them while thinking is
+            // off. Older models reject temperature and top_k only while thinking is on. See `ResolveSamplingParams`.
+            // Docs: https://platform.claude.com/docs/en/build-with-claude/thinking#limits-and-feature-compatibility ("Sampling parameters")
+            Object.assign(createParams, ResolveSamplingParams(params.model, thinking.thinking !== undefined, params));
+
+            if (params.stopSequences != null && params.stopSequences.length > 0) {
+                createParams.stop_sequences = params.stopSequences;
+            }
+
+            // Anthropic doesn't support these parameters - warn if provided
+            if (params.frequencyPenalty != null) {
+                console.warn('Anthropic provider does not support frequencyPenalty parameter, ignoring');
+            }
+            if (params.presencePenalty != null) {
+                console.warn('Anthropic provider does not support presencePenalty parameter, ignoring');
+            }
+            if (params.minP != null) {
+                console.warn('Anthropic provider does not support minP parameter, ignoring');
+            }
+            if (params.seed != null) {
+                console.warn('Anthropic provider does not support seed parameter, ignoring');
+            }
+
+            // Add system message(s), if present
+            if (systemMsgs) {
+                createParams.system = this.formatSystemMessagesWithCaching(
+                    systemMsgs,
+                    params.enableCaching ?? true
+                );
+            }
+
+            if (thinking.thinking) {
+                createParams.thinking = thinking.thinking;
+            }
+            if (thinking.output_config) {
+                createParams.output_config = thinking.output_config;
+            }
 
             // Native tool calling (§5.1). Declarations and choice are ephemeral per-call params —
             // the prompt runner decides whether they are present; the driver just maps them.
             const anthropicTools = this.buildAnthropicTools(params);
             if (anthropicTools) {
                 createParams.tools = anthropicTools;
-                const toolChoice = this.buildAnthropicToolChoice(params, createParams.thinking?.type === 'enabled');
+                const toolChoice = this.buildAnthropicToolChoice(params, thinking.thinking?.type === 'enabled');
                 if (toolChoice) {
                     createParams.tool_choice = toolChoice;
                 }
+                // A breakpoint on the last tool. Tools open Anthropic's cache prefix (tools → system →
+                // messages), so with it a changed system prompt costs the system and message segments only,
+                // not the tool declarations too. Only while the request still has a breakpoint to spare
+                // after the system and message segments took theirs.
+                if ((params.enableCaching ?? true) && AnthropicLLM.countCacheBreakpoints(createParams) < MAX_CACHE_BREAKPOINTS) {
+                    anthropicTools[anthropicTools.length - 1].cache_control = { type: 'ephemeral' };
+                }
+            }
+
+            switch (params.responseFormat) {
+                case 'JSON':
+                    console.warn(`Anthropic provider: responseFormat='JSON' has no native equivalent. Use ResponseFormat='ModelSpecific' with a tool definition for structured output, or set assistantPrefill to '{' to coax JSON.`);
+                    break;
+                case 'ModelSpecific':
+                    if (params.modelSpecificResponseFormat) {
+                        Object.assign(createParams, params.modelSpecificResponseFormat);
+                    }
+                    break;
             }
 
             // Forward the caller's cancellation token as the SDK request option `signal`. MessageStream
@@ -867,7 +945,7 @@ export class AnthropicLLM extends BaseLLM {
             // leaving it streaming into an abandoned promise; `finalMessage()` then rejects with
             // APIUserAbortError.
             const stream = this.AnthropicClient.messages
-                .stream(createParams, { signal: params.cancellationToken })
+                .stream(createParams, { signal: params.cancellationToken, ...this.interleavedThinkingOptions(createParams) })
                 .on('text', (chunk: any) => {
                     // too noisy to log this -- console.log('stream chunk', chunk);
                 });
@@ -876,16 +954,19 @@ export class AnthropicLLM extends BaseLLM {
             
             // Extract thinking and text content from response
             let content: string = '';
-            let thinkingContent: string | undefined = undefined;
+            const thinkingTexts: string[] = [];
 
-            // Process content blocks - can contain both thinking and text blocks
+            // Process content blocks - can contain both thinking and text blocks. With interleaved
+            // thinking a turn carries several thinking blocks; keep them all.
             for (const block of result.content) {
                 if (block.type === 'thinking') {
-                    thinkingContent = block.thinking;
+                    thinkingTexts.push(block.thinking);
                 } else if (block.type === 'text') {
                     content += block.text;
                 }
             }
+            let thinkingContent: string | undefined = thinkingTexts.length > 0 ? thinkingTexts.join('\n\n') : undefined;
+            const reasoning = this.extractReasoning(result.content);
 
             // Fallback: check for old-style thinking tags in content (for backward compatibility)
             if (!thinkingContent && content.startsWith('<thinking>') && content.includes('</thinking>')) {
@@ -906,9 +987,15 @@ export class AnthropicLLM extends BaseLLM {
             // captured.)
             const cacheReadTokens = result.usage.cache_read_input_tokens ?? 0;
             const cacheWriteTokens = result.usage.cache_creation_input_tokens ?? 0;
-            const usage = new ModelUsage(result.usage.input_tokens, result.usage.output_tokens);
-            usage.cacheReadTokens = cacheReadTokens;
-            usage.cacheWriteTokens = cacheWriteTokens;
+            const thinkingOutputTokens = readAnthropicThinkingTokens(result.usage as AnthropicUsageWithDetails);
+            const usage = this.BuildNormalizedModelUsage({
+                rawPromptTokens: result.usage.input_tokens,
+                completionTokens: result.usage.output_tokens,
+                cacheReadTokens,
+                cacheWriteTokens,
+                thinkingTokens: thinkingOutputTokens,
+                promptTokensAlreadyExcludesCache: true,
+            });
 
             // Normalize any native tool calls the model made. A turn can carry BOTH text and tool
             // calls, so this never displaces `content`.
@@ -922,12 +1009,10 @@ export class AnthropicLLM extends BaseLLM {
                                 role: "assistant",
                                 content: content,
                                 thinking: thinkingContent,
-                                toolCalls: toolCalls
+                                toolCalls: toolCalls,
+                                ...(reasoning ? { reasoning } : {})
                             },
-                            // Only the tool-call case gets a normalized reason; everything else keeps
-                            // this driver's long-standing "completed" so existing consumers are
-                            // untouched.
-                            finish_reason: toolCalls ? CHAT_FINISH_REASON_TOOL_CALLS : "completed",
+                            finish_reason: toolCalls ? CHAT_FINISH_REASON_TOOL_CALLS : NormalizeFinishReason(result.stop_reason),
                             index: 0
                         }
                     ],
@@ -961,7 +1046,7 @@ export class AnthropicLLM extends BaseLLM {
                 usage: {
                     cache_read_input_tokens: cacheReadTokens,
                     cache_creation_input_tokens: cacheWriteTokens,
-                    thinking_tokens: result.thinking_usage?.output_tokens,
+                    ...(thinkingOutputTokens !== undefined ? { thinking_tokens: thinkingOutputTokens } : {}),
                     thinking_budget_tokens: result.thinking_usage?.budget_tokens
                 },
                 // Full native Anthropic response (circular-safe) for review/audit.
@@ -972,8 +1057,9 @@ export class AnthropicLLM extends BaseLLM {
         }
         catch (e) {
             const endTime = new Date();
-            if (this.isCancellation(e, params.cancellationToken)) {
-                return this.buildCancelledResult(startTime, endTime);
+            // The SDK raises APIUserAbortError when the signal fires, and never retries an abort.
+            if (this.IsCancellationError(e, params.cancellationToken)) {
+                return this.BuildCancelledChatResult(startTime, { error: e, signal: params.cancellationToken });
             }
             return {
                 data: {
@@ -1010,7 +1096,8 @@ export class AnthropicLLM extends BaseLLM {
             outputTokens: 0,
             cacheReadTokens: 0,
             cacheWriteTokens: 0,
-            cancellationToken: undefined
+            thinkingTokens: undefined,
+            stopReason: null
         };
     }
 
@@ -1020,10 +1107,89 @@ export class AnthropicLLM extends BaseLLM {
     protected async createStreamingRequest(params: ChatParams): Promise<any> {
         // Reset streaming state for new request
         this.resetStreamingState();
-        // Remember the caller's cancellation token so finalizeStreamingResponse() can distinguish
-        // a cancelled stream from a completed one (the SDK's Stream ends silently on abort).
-        this._streamingState.cancellationToken = params.cancellationToken;
-        const createParams: MessageCreateParamsStreaming = { ...this.buildMessageRequest(params), stream: true };
+        // Find system message and non-system messages
+        const systemMsg = params.messages.find(m => m.role === "system");
+        const nonSystemMsgs = params.messages.filter(m => m.role !== "system");
+        
+        // Resolve budget-form thinking and ensure max_tokens > budget_tokens (matching non-streaming)
+        const { budgetTokens: streamingBudget, maxTokens } = AnthropicLLM.resolveBudgetThinking(params, params.maxOutputTokens || 32000);
+
+        // Create the request parameters
+        const createParams: any = {
+            model: params.model,
+            max_tokens: maxTokens,
+            stream: true as const
+        };
+
+        // Sampling parameters (temperature / top_p / top_k) are added after thinking is resolved, below.
+        if (params.stopSequences != null && params.stopSequences.length > 0) {
+            createParams.stop_sequences = params.stopSequences;
+        }
+
+        // Log warnings for unsupported parameters (same as non-streaming)
+        if (params.frequencyPenalty != null) {
+            console.warn('Anthropic provider does not support frequencyPenalty parameter, ignoring');
+        }
+        if (params.presencePenalty != null) {
+            console.warn('Anthropic provider does not support presencePenalty parameter, ignoring');
+        }
+        if (params.minP != null) {
+            console.warn('Anthropic provider does not support minP parameter, ignoring');
+        }
+        if (params.seed != null) {
+            console.warn('Anthropic provider does not support seed parameter, ignoring');
+        }
+        
+        // Add system with caching if present
+        if (systemMsg) {
+            createParams.system = this.formatContentWithCaching(
+                systemMsg.content, 
+                params.enableCaching
+            );
+        }
+        
+        // Add thinking, in whichever form the model accepts, if an effort level is set. The budget
+        // form needs a caller-supplied budget of at least 1024 tokens (and below max_tokens); the
+        // adaptive form (Claude 4.6+, all of Claude 5) has no budget at all. Resolved before the
+        // messages are formatted: earlier turns' thinking is replayed only when this request thinks.
+        const streamingThinking = AnthropicLLM.thinkingForHistory(BuildAnthropicThinking({
+            model: params.model,
+            effortLevel: params.effortLevel,
+            budgetTokens: streamingBudget
+        }), nonSystemMsgs, params.model);
+
+        // Append assistant prefill message only when permitted.
+        // Anthropic rejects assistant message prefill ("This model does not support assistant message prefill")
+        // whenever thinking is enabled or on models that take adaptive thinking (Claude 4.6+, Claude 5).
+        // Docs: https://platform.claude.com/docs/en/build-with-claude/thinking#limits-and-feature-compatibility ("Response prefill and forced tool use")
+        const canPrefill = params.assistantPrefill && !streamingThinking.thinking && !UsesAdaptiveThinking(params.model);
+        const messagesForApi = this.appendPrefillMessage(nonSystemMsgs, canPrefill ? params.assistantPrefill : undefined);
+        createParams.messages = this.formatMessagesWithCaching(
+            messagesForApi,
+            params.enableCaching ?? true,
+            streamingThinking.thinking !== undefined
+        );
+        if (streamingThinking.thinking) {
+            createParams.thinking = streamingThinking.thinking;
+        }
+        // Sampling parameters only where Anthropic accepts them — the same rules as the non-streaming path, from
+        // the same helper, so the two paths cannot drift. See `ResolveSamplingParams` for the per-model rules.
+        // Docs: https://platform.claude.com/docs/en/build-with-claude/thinking#limits-and-feature-compatibility ("Sampling parameters")
+        Object.assign(createParams, ResolveSamplingParams(params.model, streamingThinking.thinking !== undefined, params));
+        if (streamingThinking.output_config) {
+            createParams.output_config = streamingThinking.output_config;
+        }
+
+        switch (params.responseFormat) {
+            case 'JSON':
+                console.warn(`Anthropic provider: responseFormat='JSON' has no native equivalent. Use ResponseFormat='ModelSpecific' with a tool definition for structured output, or set assistantPrefill to '{' to coax JSON.`);
+                break;
+            case 'ModelSpecific':
+                if (params.modelSpecificResponseFormat) {
+                    Object.assign(createParams, params.modelSpecificResponseFormat);
+                }
+                break;
+        }
 
         // Pass the cancellation token as the SDK request option `signal` so an abort cancels the
         // underlying HTTP request instead of letting it keep streaming into a dropped promise.
@@ -1047,21 +1213,35 @@ export class AnthropicLLM extends BaseLLM {
         // chunk was last. (cache_read/cache_creation are disjoint from input_tokens, matching the
         // non-streaming path and the ModelUsage normalization contract.)
         if (chunk && chunk.type === 'message_start' && chunk.message?.usage) {
-            const u = chunk.message.usage;
+            const u = chunk.message.usage as AnthropicUsageWithDetails;
             this._streamingState.inputTokens = u.input_tokens ?? 0;
             this._streamingState.outputTokens = u.output_tokens ?? 0;
             this._streamingState.cacheReadTokens = u.cache_read_input_tokens ?? 0;
             this._streamingState.cacheWriteTokens = u.cache_creation_input_tokens ?? 0;
+            const startThinkingTokens = readAnthropicThinkingTokens(u);
+            if (startThinkingTokens !== undefined) {
+                this._streamingState.thinkingTokens = Math.max(0, startThinkingTokens);
+            }
         }
-        if (chunk && chunk.type === 'message_delta' && chunk.usage?.output_tokens != null) {
-            this._streamingState.outputTokens = chunk.usage.output_tokens;
+        if (chunk && chunk.type === 'message_delta' && chunk.usage) {
+            const deltaUsage = chunk.usage as AnthropicUsageWithDetails;
+            if (deltaUsage.output_tokens != null) {
+                this._streamingState.outputTokens = deltaUsage.output_tokens;
+            }
+            const deltaThinkingTokens = readAnthropicThinkingTokens(deltaUsage);
+            if (deltaThinkingTokens !== undefined) {
+                // `message_delta.usage` is cumulative — overwrite when numeric.
+                this._streamingState.thinkingTokens = Math.max(0, deltaThinkingTokens);
+            }
+        }
+        if (chunk && chunk.type === 'message_delta' && typeof chunk.delta?.stop_reason === 'string') {
+            this._streamingState.stopReason = chunk.delta.stop_reason;
         }
 
-        // Thinking arrives as a `content_block_delta` whose delta is `{ type: 'thinking_delta',
-        // thinking }`. (An earlier check looked for a top-level `thinking_delta` event carrying
-        // `delta.text`, a shape the SDK never emits, so streamed thinking was silently dropped.)
-        if (chunk && chunk.type === 'content_block_delta' && chunk.delta?.type === 'thinking_delta') {
-            this._streamingState.accumulatedThinking += chunk.delta.thinking || '';
+        // Check for thinking_delta event: @anthropic-ai/sdk emits `content_block_delta` events
+        // whose `delta` is `{ type: 'thinking_delta', thinking: string }`.
+        if (chunk && chunk.type === 'content_block_delta' && chunk.delta?.type === 'thinking_delta' && typeof chunk.delta.thinking === 'string') {
+            this._streamingState.accumulatedThinking += chunk.delta.thinking;
             // Don't emit any content for thinking deltas
             return {
                 content: '',
@@ -1183,14 +1363,6 @@ export class AnthropicLLM extends BaseLLM {
         lastChunk: any | null | undefined,
         usage: any | null | undefined
     ): ChatResult {
-        // A cancelled stream ends silently (the SDK's Stream swallows the abort), so the base-class
-        // chunk loop would otherwise hand us a truncated response and we'd report it as a success.
-        // Detect it here and report the same cancelled failure the non-streaming path returns.
-        if (this._streamingState.cancellationToken?.aborted) {
-            const now = new Date();
-            return this.buildCancelledResult(now, now);
-        }
-
         // Handle possible null/undefined values. Token usage is read from streaming state, which
         // accumulated input/output/cache counts across the message_start + message_delta events
         // (the `usage` param from the base loop only reflects the last chunk that carried usage and
@@ -1200,6 +1372,7 @@ export class AnthropicLLM extends BaseLLM {
         const completionTokens = this._streamingState.outputTokens;
         const cacheReadTokens = this._streamingState.cacheReadTokens;
         const cacheWriteTokens = this._streamingState.cacheWriteTokens;
+        const thinkingTokens = this._streamingState.thinkingTokens;
 
         // Create dates (will be overridden by base class)
         const now = new Date();
@@ -1211,9 +1384,14 @@ export class AnthropicLLM extends BaseLLM {
         const thinkingContent = this._streamingState.accumulatedThinking.trim();
 
         // promptTokens stays "uncached input only"; cache buckets are disjoint (see ModelUsage).
-        const modelUsage = new ModelUsage(promptTokens, completionTokens);
-        modelUsage.cacheReadTokens = cacheReadTokens;
-        modelUsage.cacheWriteTokens = cacheWriteTokens;
+        const modelUsage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: promptTokens,
+            completionTokens,
+            cacheReadTokens,
+            cacheWriteTokens,
+            thinkingTokens,
+            promptTokensAlreadyExcludesCache: true,
+        });
 
         // Set all properties
         result.data = {
@@ -1223,7 +1401,7 @@ export class AnthropicLLM extends BaseLLM {
                     content: content,
                     thinking: thinkingContent || undefined
                 },
-                finish_reason: 'stop',
+                finish_reason: NormalizeFinishReason(this._streamingState.stopReason),
                 index: 0
             }],
             usage: modelUsage
@@ -1238,6 +1416,17 @@ export class AnthropicLLM extends BaseLLM {
             cacheHit: cacheReadTokens > 0,
             cachedTokenCount: cacheReadTokens
         };
+        if (thinkingTokens !== undefined) {
+            result.modelSpecificResponseDetails = {
+                provider: 'anthropic',
+                streaming: true,
+                usage: {
+                    cache_read_input_tokens: cacheReadTokens,
+                    cache_creation_input_tokens: cacheWriteTokens,
+                    thinking_tokens: thinkingTokens,
+                },
+            };
+        }
         
         return result;
     }

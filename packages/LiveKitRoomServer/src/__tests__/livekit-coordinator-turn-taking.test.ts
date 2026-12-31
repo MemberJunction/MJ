@@ -61,7 +61,8 @@ describe('LiveKitAgentRoomCoordinator — full-duplex turn-taking wiring', () =>
     vi.unstubAllEnvs();
   });
 
-  it('defaults the agent to auto addressing and hands its model the turn-taking tools at connect', async () => {
+  it('in moderator mode, defaults the agent to auto addressing and hands its model the turn-taking tools at connect', async () => {
+    vi.stubEnv('MJ_REALTIME_MODERATOR_MODE', 'on');
     const { ops, startCalls } = makeBridgeOps();
     coordinator.SetBridgeOps(ops);
 
@@ -71,7 +72,8 @@ describe('LiveKitAgentRoomCoordinator — full-duplex turn-taking wiring', () =>
     expect(factoryContexts[0].HostTools?.map(t => t.Name)).toEqual(['i_am_addressed', 'yield_turn']);
   });
 
-  it('withholds turn-taking tools when FullDuplex is true', async () => {
+  it('withholds turn-taking tools when FullDuplex is true, even in moderator mode', async () => {
+    vi.stubEnv('MJ_REALTIME_MODERATOR_MODE', 'on');
     const { ops } = makeBridgeOps();
     coordinator.SetBridgeOps(ops);
 
@@ -128,7 +130,8 @@ describe('LiveKitAgentRoomCoordinator — full-duplex turn-taking wiring', () =>
     expect(binder).not.toHaveBeenCalled();
   });
 
-  it('post-open full-duplex discovery re-registers tools without turn tools and binds a no-op turn handler', async () => {
+  it('in moderator mode, post-open full-duplex discovery re-registers tools without turn tools and binds a no-op turn handler', async () => {
+    vi.stubEnv('MJ_REALTIME_MODERATOR_MODE', 'on');
     const registerTools = vi.fn(async () => {});
     const discoveredFdSession: IRealtimeSession = {
       ...createStubSession(),
@@ -185,7 +188,8 @@ describe('LiveKitAgentRoomCoordinator — full-duplex turn-taking wiring', () =>
     expect(factoryContexts[1].MeetingMode).toBe(true);
   });
 
-  it('binds the engine\'s tool handler to the model session through the injected binder', async () => {
+  it('in moderator mode, binds the engine\'s tool handler to the model session through the injected binder', async () => {
+    vi.stubEnv('MJ_REALTIME_MODERATOR_MODE', 'on');
     const handler = { Handles: () => true, Execute: async () => '{}' };
     const { ops } = makeBridgeOps(handler);
     coordinator.SetBridgeOps(ops);
@@ -235,5 +239,130 @@ describe('LiveKitAgentRoomCoordinator — full-duplex turn-taking wiring', () =>
     await expect(coordinator.StartAgentRoomSession({ AgentSessionID: 'tt-8', RoomName: 'tt-room-8', AgentName: 'Sage' })).resolves.toMatchObject({
       RoomName: 'tt-room-8',
     });
+  });
+});
+
+describe('LiveKitAgentRoomCoordinator — model-native turn-taking (default, moderator mode off)', () => {
+  let coordinator: LiveKitAgentRoomCoordinator;
+  const factoryContexts: RealtimeSessionStartContext[] = [];
+  const session: IRealtimeSession = createStubSession();
+
+  beforeEach(() => {
+    factoryContexts.length = 0;
+    vi.stubEnv('MJ_REALTIME_MODERATOR_MODE', '');
+    coordinator = LiveKitAgentRoomCoordinator.Instance;
+    coordinator.SetTokenService(new LiveKitTokenService(CONFIG));
+    coordinator.SetSessionFactory(async (ctx) => {
+      factoryContexts.push(ctx);
+      return session;
+    });
+    coordinator.SetTurnToolBinder(undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  function mockAgents(agents: Array<{ ID: string; Description: string | null }>): void {
+    vi.spyOn(AIEngine.Instance, 'Agents', 'get').mockReturnValue(agents as unknown as ReturnType<() => typeof AIEngine.Instance.Agents>);
+  }
+
+  it('declares no i_am_addressed / yield_turn tools for an Auto (or omitted) addressing agent', async () => {
+    const { ops, startCalls } = makeBridgeOps();
+    coordinator.SetBridgeOps(ops);
+
+    await coordinator.StartAgentRoomSession({ AgentSessionID: 'mn-1', RoomName: 'mn-room-1', AgentName: 'Sage' });
+    await coordinator.StartAgentRoomSession({ AgentSessionID: 'mn-2', RoomName: 'mn-room-1', AgentName: 'Demo', TurnAddressing: 'Auto' });
+
+    expect(startCalls[0].TurnAddressing).toBe('Auto');
+    expect(factoryContexts[0].HostTools).toBeUndefined();
+    expect(factoryContexts[1].HostTools).toBeUndefined();
+    expect(factoryContexts[1].MeetingMode).toBeUndefined();
+    expect(ops.ReconfigureSessionToMeeting).not.toHaveBeenCalled();
+  });
+
+  it('never resolves turn tools through ResolveHostTools either, and keeps host tools', async () => {
+    const { ops } = makeBridgeOps();
+    coordinator.SetBridgeOps(ops);
+    const hostTool = { Name: 'end_call', Description: 'Hang up', Parameters: { type: 'object', properties: {} } };
+
+    await coordinator.StartAgentRoomSession({ AgentSessionID: 'mn-3', RoomName: 'mn-room-3', AgentName: 'Sage', Host: { HostTools: [hostTool] } });
+
+    expect(factoryContexts[0].HostTools?.map((t) => t.Name)).toEqual(['end_call']);
+    expect(factoryContexts[0].ResolveHostTools?.({})?.map((t) => t.Name)).toEqual(['end_call']);
+  });
+
+  it('does not bind turn tools even when the engine hands back a handler for a full-duplex model', async () => {
+    const { ops } = makeBridgeOps({ Handles: () => true, Execute: async () => '{}' });
+    coordinator.SetBridgeOps(ops);
+    const binder = vi.fn();
+    coordinator.SetTurnToolBinder(binder);
+
+    await coordinator.StartAgentRoomSession({ AgentSessionID: 'mn-4', RoomName: 'mn-room-4', AgentName: 'Sage', FullDuplex: true });
+
+    expect(binder).not.toHaveBeenCalled();
+  });
+
+  it('frames the agent with its name, role, the agents already in the room, and natural norms — no tool names', async () => {
+    mockAgents([
+      { ID: 'AAAAAAAA-0000-0000-0000-000000000001', Description: 'Research specialist' },
+      { ID: 'AAAAAAAA-0000-0000-0000-000000000002', Description: 'Product demos' },
+    ]);
+    const { ops, startCalls } = makeBridgeOps();
+    coordinator.SetBridgeOps(ops);
+
+    await coordinator.StartAgentRoomSession({
+      AgentSessionID: 'mn-5', RoomName: 'mn-room-5', AgentName: 'Sage', TargetAgentID: 'aaaaaaaa-0000-0000-0000-000000000001',
+    });
+    await coordinator.StartAgentRoomSession({
+      AgentSessionID: 'mn-6', RoomName: 'mn-room-5', AgentName: 'Demo', TargetAgentID: 'aaaaaaaa-0000-0000-0000-000000000002',
+      Host: { HostFraming: 'Host says hi.' },
+    });
+
+    const second = factoryContexts[1].HostFraming ?? '';
+    expect(second.startsWith('Host says hi.')).toBe(true);
+    expect(second).toContain('You are Demo. Your role / specialty: Product demos.');
+    expect(second).toContain('Other AI agents already in this room: Sage (Research specialist).');
+    expect(second).toContain('Never talk over another speaker');
+    expect(second).not.toContain('i_am_addressed');
+    expect(second).not.toContain('yield_turn');
+    expect(startCalls[1].AgentRole).toBe('Product demos');
+
+    const roster = coordinator.GetAgentsInRoom('mn-room-5');
+    expect(roster.map((e) => e.AgentRole)).toEqual(['Research specialist', 'Product demos']);
+    expect(roster[1].TargetAgentID).toBe('aaaaaaaa-0000-0000-0000-000000000002');
+  });
+
+  it('starts cleanly with no role when the AI engine is not loaded', async () => {
+    vi.spyOn(AIEngine.Instance, 'Agents', 'get').mockImplementation(() => {
+      throw new Error('not loaded');
+    });
+    const { ops, startCalls } = makeBridgeOps();
+    coordinator.SetBridgeOps(ops);
+
+    await coordinator.StartAgentRoomSession({ AgentSessionID: 'mn-7', RoomName: 'mn-room-7', AgentName: 'Sage', AgentID: 'x' });
+
+    expect(startCalls[0].AgentRole).toBeUndefined();
+    expect(factoryContexts[0].HostFraming).toContain('You are Sage.');
+  });
+
+  it('forwards the caller\'s preferred avatar to the session factory', async () => {
+    const { ops } = makeBridgeOps();
+    coordinator.SetBridgeOps(ops);
+
+    await coordinator.StartAgentRoomSession({ AgentSessionID: 'mn-8', RoomName: 'mn-room-8', AgentName: 'Sage', PreferredAvatarId: 'avatar-42' });
+
+    expect(factoryContexts[0].PreferredAvatarId).toBe('avatar-42');
+  });
+
+  it('leaves the host framing untouched in moderator mode', async () => {
+    vi.stubEnv('MJ_REALTIME_MODERATOR_MODE', 'on');
+    const { ops } = makeBridgeOps();
+    coordinator.SetBridgeOps(ops);
+
+    await coordinator.StartAgentRoomSession({ AgentSessionID: 'mn-9', RoomName: 'mn-room-9', AgentName: 'Sage', Host: { HostFraming: 'Phone framing.' } });
+
+    expect(factoryContexts[0].HostFraming).toBe('Phone framing.');
   });
 });

@@ -1,30 +1,45 @@
 import {
   ChangeDetectorRef, Component, ElementRef, EventEmitter, HostBinding, HostListener, Input,
-  OnDestroy, OnInit, Output, ViewChild, inject
+  OnDestroy, OnInit, Output, TemplateRef, ViewChild, inject
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Subscription } from 'rxjs';
 import {
   WhiteboardFontFamily, WhiteboardItemAddedEventArgs, WhiteboardItemAddingEventArgs,
   WhiteboardItemRemovedEventArgs, WhiteboardItemRemovingEventArgs,
-  WhiteboardItemUpdatedEventArgs, WhiteboardItemUpdatingEventArgs, WhiteboardState
+  WhiteboardItemUpdatedEventArgs, WhiteboardItemUpdatingEventArgs, WhiteboardState,
+  WhiteboardItem, WhiteboardWidgetStateChangedEventArgs
 } from './whiteboard-state';
+import {
+  CanUserApplyStateStep, NormalizeWhiteboardItemProtection, UserDeletableItems, WhiteboardItemProtection
+} from './whiteboard-item-protection';
 import { WhiteboardTool, WhiteboardToolRoster, ClampToolToRoster, IsToolAllowed, SameRoster } from './whiteboard-tool-roster';
 import {
   BuildWhiteboardExportHtml, BuildWhiteboardExportHtmlAllPages, BuildWhiteboardExportSvg,
   BuildWhiteboardExportSvgPages
 } from './whiteboard-export';
-import { ApplyWhiteboardAgentTool, WHITEBOARD_TOOL_NAMES, WhiteboardToolResult } from './whiteboard-tools';
+import {
+  ApplyWhiteboardAgentTool, BuildWhiteboardWidgetCommandArgs, FormatWhiteboardWidgetToolFailure,
+  FormatWhiteboardWidgetToolResult, IsWhiteboardWidgetToolAllowed, IsWhiteboardWidgetToolName,
+  NormalizeWhiteboardWidgetAccess, ParseWhiteboardWidgetToolArgs, WHITEBOARD_TOOL_NAMES,
+  WhiteboardToolResult, WhiteboardWidgetAccess, WhiteboardWidgetActionsChangedEventArgs,
+  WhiteboardWidgetToolArgs, WhiteboardWidgetToolName
+} from './whiteboard-tools';
 import {
   RealtimeWhiteboardBoardComponent, WhiteboardAgentPresence,
-  WhiteboardContentAppliedEventArgs, WhiteboardContentApplyingEventArgs
+  WhiteboardContentAppliedEventArgs, WhiteboardContentApplyingEventArgs,
+  type WhiteboardNativeWidgetIntentEvent,
+  type WhiteboardNativeWidgetSlotContext
 } from './whiteboard-board.component';
 import {
   WhiteboardWidgetInteractionEvent, WhiteboardWidgetSubmitEvent, WhiteboardWidgetSubmittingEventArgs
 } from './whiteboard-widget-bridge';
-import { RealtimeWhiteboardToolbarComponent, WHITEBOARD_PEN_COLORS } from './whiteboard-toolbar.component';
+import type { WhiteboardWidgetStep } from './whiteboard-widget-protocol';
+import { NormalizeWhiteboardPenPalette, RealtimeWhiteboardToolbarComponent, SameWhiteboardPenColor } from './whiteboard-toolbar.component';
+import { WHITEBOARD_PEN_COLORS } from './whiteboard-state';
 import { RealtimeWhiteboardZoomComponent } from './whiteboard-zoom.component';
 import { RealtimeWhiteboardAgentSeesPopoverComponent } from './whiteboard-agent-sees-popover.component';
+import { TrimChars } from '@memberjunction/global';
 
 /** Debounce window for the perception feed (the popover's "debounce 750 ms" stat). */
 const SCENE_DELTA_DEBOUNCE_MS = 750;
@@ -32,6 +47,8 @@ const SCENE_DELTA_DEBOUNCE_MS = 750;
 const TOAST_MS = 6000;
 /** How long the presence cursor lingers after the agent's last board action. */
 const PRESENCE_MS = 4200;
+/** The host CSS custom property holding the agent (violet) accent — the operate feedback ring color. */
+const AGENT_ACCENT_PROPERTY = '--sage';
 
 /**
  * LIVE WHITEBOARD host (`mj-realtime-whiteboard-host`): board header (title / saved chip /
@@ -47,7 +64,8 @@ const PRESENCE_MS = 4200;
  *    (`Whiteboard_AddNote` … see `WHITEBOARD_TOOL_DEFINITIONS`) with the violet pop-in,
  *    toast and presence-cursor garnish, returning the result JSON for the tool round-trip;
  *  - `AgentUndo` fires when the user clicks Undo on the agent-action toast;
- *  - `FocusModeChange` asks the shell to collapse/restore the call rail ("Focus board").
+ *  - `FocusModeChange` asks the host to move the board to the stage or back to its tab ("Move to stage").
+ *    A host with no stage hides the control with `[ShowFocusToggle]="false"`.
  *
  * Extensibility (before/after events): the host mirrors the engine's cancelable
  * BEFORE / AFTER mutation pairs as outputs (`ItemAdding`/`ItemAdded`,
@@ -78,6 +96,48 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
   @Input() BoardTitle = 'Whiteboard';
   /** Persistence chip text (e.g. "Saved to session · v14"). */
   @Input() SavedLabel = 'Saved to session';
+  /**
+   * Whether the header renders the Focus toggle ("Move to stage" / "Back to tab"). It only emits
+   * {@link FocusModeChange}; a host composing the board into its own chrome (a lesson's content
+   * seat, a full-surface room) has nothing to collapse and would otherwise ship a dead button.
+   * {@link SetOnStage} and {@link FocusMode} keep working with the toggle hidden.
+   */
+  @Input() ShowFocusToggle = true;
+
+  // ── Chrome. Each `Show*` defaults to `true` (today's rendering); `false` REMOVES the element
+  // from the DOM (an `@if`, not CSS), so a host composing the board into its own chrome stops
+  // hiding MJ's with selectors that pin MJ's internal class names. Plain inputs: the templates
+  // read them directly and nothing has to react to a change.
+
+  /**
+   * Render the board header: title, saved label, ownership legend, "What [Agent] sees",
+   * Export, the Focus toggle and More. Everything it offered stays reachable as API —
+   * {@link ExportDownloadHtml} / {@link ExportDownloadSvg} / {@link ExportPrint} and the
+   * all-pages variants, {@link SetOnStage}, {@link FocusMode} and the {@link SceneDelta} feed.
+   */
+  @Input() ShowHeader = true;
+  /** Render the status footer (element counts, sync sequence, persistence note). */
+  @Input() ShowStatusBar = true;
+  /** Render the board's page strip (threaded to the board — see its `ShowPageStrip`). */
+  @Input() ShowPageStrip = true;
+  /** Render the zoom cluster's Mini-map button and the mini-map panel. */
+  @Input() ShowMinimap = true;
+  /** Render the single-letter shortcut hint on each toolbar button (the shortcuts keep working). */
+  @Input() ShowShortcutHints = true;
+  /**
+   * Render the per-item authorship marks: the "You" / agent chip above sticky, shape, markdown
+   * and image items, and the agent feather before agent text. An HTML widget's header caption
+   * stays — it is part of the widget's title bar. See the board's `ShowAuthorship`.
+   */
+  @Input() ShowAuthorship = true;
+  /**
+   * Whether an agent is actually present on this board. When `false`, every agent-context affordance —
+   * the agent legend chip, the "What [Agent] sees" button, and the status footer's live-context
+   * indicator — is removed, so a people-only meeting never advertises an agent that is not there.
+   * Defaults to `true` (Notetaker Studio and the conversations realtime stack always seat an agent);
+   * the LiveKit room binds it to `AgentCount > 0`.
+   */
+  @Input() AgentActive = true;
   /**
    * Opt back in to DOCUMENT-WIDE keyboard shortcuts.
    *
@@ -156,12 +216,125 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
    * board you cannot change still means moving around it.
    */
   @Input() ReadOnly = false;
+  /** Optional host-supplied template rendered inside native Diagram/Workflow artifact cards (§5.7). */
+  @Input() NativeWidgetTemplate: TemplateRef<WhiteboardNativeWidgetSlotContext> | null = null;
+  /** Host intents emitted by mounted native Diagram/Workflow widget cards. */
+  @Output() NativeWidgetIntent = new EventEmitter<WhiteboardNativeWidgetIntentEvent>();
+
+  /**
+   * How far the agent may reach into live HTML widgets: `'full'` (default) inspects,
+   * operates and calls; `'inspect-only'` refuses operate / call; `'off'` refuses all three
+   * widget tools. Refusals come back as `errorCode: 'access_denied'`.
+   *
+   * A normalizing setter (anything unrecognized reads as `'full'`) rather than
+   * `ngOnChanges`: a realtime channel's `BindSurface` assigns it directly on a
+   * dynamically-created component, where no `ngOnChanges` fires.
+   */
+  @Input()
+  set AgentWidgetAccess(value: WhiteboardWidgetAccess) {
+    this._agentWidgetAccess = NormalizeWhiteboardWidgetAccess(value);
+  }
+  get AgentWidgetAccess(): WhiteboardWidgetAccess {
+    return this._agentWidgetAccess;
+  }
+  private _agentWidgetAccess: WhiteboardWidgetAccess = 'full';
+
+  /**
+   * Which EXISTING items the USER may not change through the board, matched by kind, author
+   * and role tag — the fourth axis beside {@link ToolRoster} (which tools), {@link ReadOnly}
+   * (whether anything changes) and {@link AgentWidgetAccess} (the agent inside widgets).
+   * `null` (default) protects nothing. Example: `[{ Kind: 'html', Author: 'agent' }]` keeps the
+   * agent's widgets from being edited, restyled, resized, duplicated or deleted by the user,
+   * while they can still move it, change its z-order and use it.
+   *
+   * Every user-gesture door reads the same predicate (`CanUserApply`): the board's
+   * (context menu, editors, widget header buttons, handles, drag, eraser, highlight dismissal,
+   * toolbar style picks, page deletion) plus the host's own — Delete / Backspace remove only the
+   * unprotected part of a selection, and Undo / Redo (keys, toolbar, the agent toast's Undo)
+   * refuse a step that would delete or change a protected item (the toolbar buttons disable and
+   * the toast's Undo is hidden while that is so). Deleting an item moves the connectors
+   * anchored to it, so every delete door also refuses when one of those is protected against
+   * `move` ({@link UserDeletableItems}) — a delete the user can make is one they can undo.
+   *
+   * The engine is NOT gated: {@link ApplyAgentTool} and any code calling {@link WhiteboardState}
+   * still update and remove protected items — a host saving a learner's answer into the agent's
+   * widget is exactly that.
+   *
+   * A normalizing setter (junk reads as `null`; a frozen copy is held), for the same reason as
+   * {@link ToolRoster}: a channel's `BindSurface` assigns inputs directly.
+   */
+  @Input()
+  set ItemProtection(value: WhiteboardItemProtection) {
+    this._itemProtection = NormalizeWhiteboardItemProtection(value);
+    this.refreshStepGates();
+  }
+  get ItemProtection(): WhiteboardItemProtection {
+    return this._itemProtection;
+  }
+  private _itemProtection: WhiteboardItemProtection = null;
+  /** Whether the next Undo / Redo would delete or change a protected item (recomputed per change). */
+  private undoRefused = false;
+  private redoRefused = false;
+
+  /**
+   * Whether {@link ItemProtection} refuses the next Undo (it would delete or change a protected
+   * item). Hides the agent toast's Undo. Always `false` with no policy set.
+   */
+  public get UndoRefused(): boolean {
+    return this.undoRefused;
+  }
+
+  /** Whether {@link ItemProtection} refuses the next Redo — see {@link UndoRefused}. */
+  public get RedoRefused(): boolean {
+    return this.redoRefused;
+  }
+
+  /** Whether the USER may undo now: there is a step, and protection does not refuse it. */
+  public get CanUserUndo(): boolean {
+    return !!this.State?.CanUndo && !this.undoRefused;
+  }
+
+  /** Whether the USER may redo now — see {@link CanUserUndo}. */
+  public get CanUserRedo(): boolean {
+    return !!this.State?.CanRedo && !this.redoRefused;
+  }
+
+  /** The user's Undo (keyboard, toolbar, toast): a no-op when protection refuses the step. */
+  public UserUndo(): boolean {
+    return this.CanUserUndo && this.State.Undo();
+  }
+
+  /** The user's Redo (keyboard, toolbar): a no-op when protection refuses the step. */
+  public UserRedo(): boolean {
+    return this.CanUserRedo && this.State.Redo();
+  }
+
+  /**
+   * Re-decide whether the next Undo / Redo would touch a protected item. Runs on every engine
+   * change and policy change, and only does work when a policy is set — so the toolbar and the
+   * toast read two booleans per change-detection pass rather than diffing the board.
+   *
+   * Known edge, in the safe direction: a batch whose every mutation was vetoed pushes an undo
+   * snapshot but records nothing, so no change fires and a stale "refused" can hold until the
+   * next change. That can only over-refuse (the new top snapshot equals the board), never let a
+   * protected item change.
+   */
+  private refreshStepGates(): void {
+    if (this._itemProtection === null || !this.State) {
+      this.undoRefused = false;
+      this.redoRefused = false;
+      return;
+    }
+    const current = this.State.AllItems;
+    this.undoRefused = !CanUserApplyStateStep(this._itemProtection, current, this.State.PeekUndoItems());
+    this.redoRefused = !CanUserApplyStateStep(this._itemProtection, current, this.State.PeekRedoItems());
+  }
 
   /** Debounced (750 ms), coalesced scene-delta JSON — the live perception feed. */
   @Output() SceneDelta = new EventEmitter<string>();
   /** The user clicked Undo on the agent-action toast (the undo itself already applied). */
   @Output() AgentUndo = new EventEmitter<void>();
-  /** Focus-board toggle — the session shell collapses/restores the call rail. */
+  /** "Move to stage" / "Back to tab": asks the host to put the board on the stage (`true`) or back on its tab. */
   @Output() FocusModeChange = new EventEmitter<boolean>();
   /** Emitted when the user picks "Save to artifacts" — the channel plugin persists via its host context. */
   @Output() SaveToArtifactsRequested = new EventEmitter<void>();
@@ -192,6 +365,16 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
   @Output() ContentApplying = new EventEmitter<WhiteboardContentApplyingEventArgs>();
   /** AFTER event (forwarded from the board): an editor commit applied. */
   @Output() ContentApplied = new EventEmitter<WhiteboardContentAppliedEventArgs>();
+  /**
+   * AFTER event (re-emitted from {@link WhiteboardState.WidgetStateChanged$}): a widget's
+   * saved runtime state changed. Integration layers persist it alongside the board.
+   */
+  @Output() WidgetStateChanged = new EventEmitter<WhiteboardWidgetStateChangedEventArgs>();
+  /**
+   * AFTER event (forwarded from the board): a widget reported the actions it offers, on
+   * ready and whenever they change. Integration layers tell their agent about them.
+   */
+  @Output() WidgetActionsChanged = new EventEmitter<WhiteboardWidgetActionsChangedEventArgs>();
 
   // Engine mutation mirrors — the same before/after events {@link WhiteboardState} raises,
   // re-emitted as component outputs so template-driven consumers can bind them without
@@ -213,6 +396,7 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
   @Output() ItemRemoved = new EventEmitter<WhiteboardItemRemovedEventArgs>();
 
   @ViewChild(RealtimeWhiteboardBoardComponent) public Board?: RealtimeWhiteboardBoardComponent;
+  @ViewChild(RealtimeWhiteboardToolbarComponent) public Toolbar?: RealtimeWhiteboardToolbarComponent;
 
   // tool state (host-owned; toolbar + keyboard drive it, board consumes it)
   /**
@@ -246,7 +430,46 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
       : ClampToolToRoster(this._tool, this._toolRoster);
   }
   private _tool: WhiteboardTool = 'select';
+
+  /**
+   * Handle an explicit tool activation request (from the board context menu's "Restyle…"
+   * action or a single-letter tool shortcut): apply the tool through the roster-checked
+   * {@link Tool} setter and reopen its flyout when the tool was already active with a
+   * dismissed flyout.
+   */
+  public OnToolChangeRequest(tool: WhiteboardTool): void {
+    this.Tool = tool;
+    if (this.Tool === tool) {
+      this.Toolbar?.OpenFlyout(tool);
+    }
+  }
   public PenColor: string = WHITEBOARD_PEN_COLORS[0];
+  /**
+   * The user pen palette (LXP P14.3), threaded to the toolbar's swatches. `null` (default) is
+   * {@link WHITEBOARD_PEN_COLORS}. An input rather than CSS custom properties on purpose: ink
+   * items persist the chosen hex, so a `var()` palette would make saved boards theme-dependent.
+   * When a palette arrives that excludes the current pen color, the pen moves to the palette's
+   * first entry, so the swatch that is "selected" is always one the user can see. Blank,
+   * non-string and non-hex entries are dropped ({@link NormalizeWhiteboardPenPalette}); a
+   * palette with nothing usable reads as no palette.
+   *
+   * A setter rather than `ngOnChanges`, for the same reason as {@link ToolRoster}: a channel's
+   * `BindSurface` assigns inputs directly on a dynamically-created component.
+   */
+  @Input()
+  set PenPalette(value: readonly string[] | null | undefined) {
+    const next = NormalizeWhiteboardPenPalette(value);
+    this._penPalette = next;
+    const palette = next ?? WHITEBOARD_PEN_COLORS;
+    // Hex is case-insensitive: a host's "#1D4ED8" must not reset a pen holding "#1d4ed8".
+    if (!palette.some((c) => SameWhiteboardPenColor(c, this.PenColor))) {
+      this.PenColor = palette[0];
+    }
+  }
+  get PenPalette(): readonly string[] | null {
+    return this._penPalette;
+  }
+  private _penPalette: readonly string[] | null = null;
   public PenWidth = 4;
   public ShapeKind: 'rect' | 'ellipse' | 'diamond' = 'rect';
   public TextSize = 12;
@@ -264,6 +487,13 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
   public ToastText: string | null = null;
   private toastPhrases: string[] = [];
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * The WIDGET toast ("Ava clicked “Submit” in Planet quiz"): what the agent did inside a
+   * widget. Separate from {@link ToastText} on purpose — it never merges with board-edit
+   * phrases and offers no Undo, because a widget action is not a board edit.
+   */
+  public WidgetToastText: string | null = null;
+  private widgetToastTimer: ReturnType<typeof setTimeout> | null = null;
   private presenceTimer: ReturnType<typeof setTimeout> | null = null;
 
   // perception feed state
@@ -276,8 +506,8 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
   public NowTick = Date.now();
   private ticker: ReturnType<typeof setInterval> | null = null;
 
-  private changedSub?: Subscription;
-  private mirrorSubs: Subscription[] = [];
+  private changedSub?: { unsubscribe(): void };
+  private mirrorSubs: Array<{ unsubscribe(): void }> = [];
   private cdr = inject(ChangeDetectorRef);
 
   ngOnInit(): void {
@@ -286,6 +516,7 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
       if (change.Author === 'user' || change.Op === 'replace') {
         this.scheduleSceneDelta();
       }
+      this.refreshStepGates();
       this.cdr.markForCheck();
     });
     // Mirror the engine's before/after mutation events as component outputs. The re-emit
@@ -297,8 +528,10 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
       this.State.ItemUpdating$.subscribe((e) => this.ItemUpdating.emit(e)),
       this.State.ItemUpdated$.subscribe((e) => this.ItemUpdated.emit(e)),
       this.State.ItemRemoving$.subscribe((e) => this.ItemRemoving.emit(e)),
-      this.State.ItemRemoved$.subscribe((e) => this.ItemRemoved.emit(e))
+      this.State.ItemRemoved$.subscribe((e) => this.ItemRemoved.emit(e)),
+      this.State.WidgetStateChanged$.subscribe((e) => this.WidgetStateChanged.emit(e))
     );
+    this.refreshStepGates();
     this.ticker = setInterval(() => {
       this.NowTick = Date.now();
       this.cdr.markForCheck();
@@ -317,6 +550,9 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
     if (this.toastTimer) {
       clearTimeout(this.toastTimer);
     }
+    if (this.widgetToastTimer) {
+      clearTimeout(this.widgetToastTimer);
+    }
     if (this.presenceTimer) {
       clearTimeout(this.presenceTimer);
     }
@@ -334,6 +570,10 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
    * integration layer feeds back to the realtime model as the `tool_response`.
    */
   public ApplyAgentTool(toolName: string, argsJson: string): string {
+    if (IsWhiteboardWidgetToolName(toolName)) {
+      return FormatWhiteboardWidgetToolFailure('async_required',
+        `${toolName} talks to a live widget and runs asynchronously; call ApplyAgentToolAsync.`);
+    }
     const resultJson = ApplyWhiteboardAgentTool(this.State, toolName, argsJson);
     let result: WhiteboardToolResult | null = null;
     try {
@@ -348,6 +588,63 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
     }
     this.cdr.markForCheck();
     return resultJson;
+  }
+
+  /**
+   * Execute any of the whiteboard tools, including the three WIDGET tools
+   * (`Whiteboard_InspectWidget` / `OperateWidget` / `CallWidget`), which talk to a live
+   * widget frame and therefore resolve asynchronously. Board tools take the same path as
+   * {@link ApplyAgentTool}. Always resolves with the result JSON; never rejects.
+   */
+  public async ApplyAgentToolAsync(toolName: string, argsJson: string): Promise<string> {
+    if (!IsWhiteboardWidgetToolName(toolName)) {
+      return this.ApplyAgentTool(toolName, argsJson);
+    }
+    try {
+      return await this.applyWidgetTool(toolName, argsJson);
+    }
+    catch (err) {
+      // The broker never rejects; this guards the garnish so a UI fault can't drop a tool result.
+      const message = err instanceof Error ? err.message : String(err);
+      return FormatWhiteboardWidgetToolFailure('action_failed', `The widget command failed: ${message}`);
+    }
+  }
+
+  private async applyWidgetTool(toolName: WhiteboardWidgetToolName, argsJson: string): Promise<string> {
+    if (!IsWhiteboardWidgetToolAllowed(this._agentWidgetAccess, toolName)) {
+      return FormatWhiteboardWidgetToolFailure('access_denied', this.widgetAccessDeniedMessage());
+    }
+    const parsed = ParseWhiteboardWidgetToolArgs(toolName, argsJson);
+    if (parsed.Ok === false) {
+      return FormatWhiteboardWidgetToolFailure('invalid_args', parsed.Error, parsed.ItemID);
+    }
+    const board = this.Board;
+    if (!board) {
+      return FormatWhiteboardWidgetToolFailure('surface_unavailable', 'The whiteboard is not rendered yet; try again in a moment.');
+    }
+    const args = parsed.Args;
+    const acting = args.Op !== 'inspect';
+    this.showWidgetPresence(args.ItemID, acting);
+    const outcome = await board.SendWidgetCommand({
+      ItemID: args.ItemID,
+      Op: args.Op,
+      Args: BuildWhiteboardWidgetCommandArgs(args, acting ? this.resolveAgentRingColor() : null),
+      Reveal: acting,
+      ByAgent: true
+    });
+    const resultJson = FormatWhiteboardWidgetToolResult(args, outcome, this.widgetTitle(args.ItemID));
+    if (acting && outcome.Ok) {
+      this.maybeShowWidgetToast(args, resultJson);
+    }
+    this.cdr.markForCheck();
+    return resultJson;
+  }
+
+  /** The `access_denied` message: what the current {@link AgentWidgetAccess} still allows. */
+  private widgetAccessDeniedMessage(): string {
+    return this._agentWidgetAccess === 'off'
+      ? 'Widget access is off for this session: you cannot inspect, operate or call widgets.'
+      : 'Widget access is inspect-only for this session: you can read widgets with Whiteboard_InspectWidget but not operate or call them.';
   }
 
   // ────────────────────────────────────────────── header actions
@@ -366,6 +663,14 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
   public ToggleFocus(): void {
     this.FocusMode = !this.FocusMode;
     this.FocusModeChange.emit(this.FocusMode);
+  }
+
+  /** The host reports whether the board is on the stage, however it got there, so the header offers the way back. */
+  public SetOnStage(onStage: boolean): void {
+    if (onStage !== this.FocusMode) {
+      this.FocusMode = onStage;
+      this.cdr.markForCheck();
+    }
   }
 
   // ────────────────────────────────────────────── export menu
@@ -474,7 +779,7 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
 
   /** Safe filename fragment from a page name (lowercased, non-alphanumerics collapse to '-'). */
   private static fileNameSlug(name: string): string {
-    return (name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    return TrimChars((name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-'), '-').slice(0, 40);
   }
 
   private downloadBlob(content: string, mimeType: string, fileName: string): void {
@@ -494,7 +799,11 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
 
   public OnToastUndo(event: Event): void {
     event.stopPropagation();
-    // The agent's tool call ran as ONE undo batch, so a single Undo reverts it whole.
+    // The agent's tool call ran as ONE undo batch, so a single Undo reverts it whole. The
+    // template hides this button when protection refuses the step; re-check anyway.
+    if (this.undoRefused) {
+      return;
+    }
     this.State.Undo();
     this.hideToast();
     this.AgentUndo.emit();
@@ -558,16 +867,16 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
       event.preventDefault();
       if (event.shiftKey) {
-        this.State.Redo();
+        this.UserRedo();
       }
       else {
-        this.State.Undo();
+        this.UserUndo();
       }
       return;
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'y') {
       event.preventDefault();
-      this.State.Redo();
+      this.UserRedo();
       return;
     }
     if (event.metaKey || event.ctrlKey || event.altKey) {
@@ -583,8 +892,7 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
       case 'Backspace':
         if (this.State.SelectedIDs.length > 0) {
           event.preventDefault();
-          // removes the WHOLE (single or multi) selection as one undo step
-          this.State.RemoveSelected('user');
+          this.removeSelectionByUser();
         }
         break;
       default: {
@@ -592,11 +900,37 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
         // No roster check here: the Tool setter ignores a disallowed write, so a key for a
         // hidden tool is a no-op by construction rather than by a remembered guard.
         if (tool) {
-          this.Tool = tool;
+          this.OnToolChangeRequest(tool);
         }
         break;
       }
     }
+  }
+
+  /**
+   * Delete / Backspace: remove the selection as ONE undo step, minus any member whose
+   * {@link ItemProtection} forbids `delete` or whose removal would move a protected connector
+   * that may not move (it stays, still selected — see {@link UserDeletableItems}). With no
+   * refused member — always, when no policy is set — this is exactly the engine's `RemoveSelected`.
+   */
+  private removeSelectionByUser(): void {
+    const selected = this.State.SelectedIDs
+      .map((id) => this.State.GetItem(id))
+      .filter((item): item is WhiteboardItem => !!item);
+    const pageItems = this._itemProtection == null ? [] : this.State.Items;
+    const removable = UserDeletableItems(this._itemProtection, selected, pageItems);
+    if (removable.length === selected.length) {
+      this.State.RemoveSelected('user');
+      return;
+    }
+    if (removable.length === 0) {
+      return;
+    }
+    this.State.RunBatch(() => {
+      for (const item of removable) {
+        this.State.RemoveItem(item.ID, 'user');
+      }
+    });
   }
 
   // ────────────────────────────────────────────── status footer / popover bindings
@@ -654,7 +988,111 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  private showAgentPresence(itemId: string | undefined): void {
+  /**
+   * Move the presence cursor to a widget the agent is reading ("… is looking at …") or
+   * driving ("… is using …"). Only for a widget on the active page; never moves the viewport.
+   */
+  private showWidgetPresence(itemId: string, acting: boolean): void {
+    const item = this.State.GetItem(itemId);
+    if (!item || (item.Kind !== 'html' && item.Kind !== 'artifact')) {
+      return;
+    }
+    const verb = acting ? 'is using' : 'is looking at';
+    this.showAgentPresence(itemId, `${this.AgentName} ${verb} ${this.widgetDisplayName(itemId)}`);
+    this.cdr.markForCheck();
+  }
+
+  /** The widget's header title, or `''` (for result summaries). */
+  private widgetTitle(itemId: string): string {
+    const item = this.State.GetItem(itemId);
+    return item && (item.Kind === 'html' || item.Kind === 'artifact') ? item.Title ?? '' : '';
+  }
+
+  /** How a widget is named in presence labels and toasts: its title, else its ID. */
+  private widgetDisplayName(itemId: string): string {
+    return this.widgetTitle(itemId) || itemId;
+  }
+
+  /**
+   * The operate feedback ring's color, resolved at RUNTIME from the host's agent accent
+   * token (so it follows the theme and no color literal lives in code). `null` when the
+   * token doesn't resolve to a concrete color here (the helper then uses its default).
+   */
+  private resolveAgentRingColor(): string | null {
+    try {
+      const value = getComputedStyle(this.host.nativeElement).getPropertyValue(AGENT_ACCENT_PROPERTY).trim();
+      return value && !value.includes('var(') ? value : null;
+    }
+    catch {
+      return null;
+    }
+  }
+
+  /** Show the widget toast for an operate / call that changed something. */
+  private maybeShowWidgetToast(args: WhiteboardWidgetToolArgs, resultJson: string): void {
+    let result: WhiteboardToolResult | null = null;
+    try {
+      result = JSON.parse(resultJson) as WhiteboardToolResult;
+    }
+    catch {
+      result = null;
+    }
+    const phrase = result ? RealtimeWhiteboardHostComponent.widgetPhrase(args, result) : null;
+    if (phrase) {
+      this.showWidgetToast(`${this.AgentName} ${phrase} in ${this.widgetDisplayName(args.ItemID)}`);
+    }
+  }
+
+  private showWidgetToast(text: string): void {
+    this.WidgetToastText = text;
+    if (this.widgetToastTimer) {
+      clearTimeout(this.widgetToastTimer);
+    }
+    this.widgetToastTimer = setTimeout(() => {
+      this.widgetToastTimer = null;
+      this.WidgetToastText = null;
+      this.cdr.markForCheck();
+    }, TOAST_MS);
+  }
+
+  /**
+   * What the agent did, for the widget toast: the last step that ran (`clicked "Submit"`),
+   * `ran N steps`, or `ran "next"` for a call. `null` when nothing ran.
+   */
+  private static widgetPhrase(args: WhiteboardWidgetToolArgs, result: WhiteboardToolResult): string | null {
+    if (args.Op === 'call') {
+      return result.success ? `ran "${args.Action}"` : null;
+    }
+    if (args.Op !== 'operate') {
+      return null;
+    }
+    const ran = (result.steps ?? []).filter((s) => s.ok).length;
+    if (ran === 0) {
+      return null;
+    }
+    // A misbehaving widget can report more outcomes than steps were sent; never index past them.
+    const step = args.Steps[Math.min(ran, args.Steps.length) - 1];
+    if (!step) {
+      return `ran ${ran} steps`;
+    }
+    const phrase = RealtimeWhiteboardHostComponent.stepPhrase(step);
+    return ran > 1 ? `${phrase} (${ran} steps)` : phrase;
+  }
+
+  /** One step as a toast fragment; a bare ref (`f7`) reads as "a control" rather than leaking an ID. */
+  private static stepPhrase(step: WhiteboardWidgetStep): string {
+    const name = /^[fa]\d+$/.test(step.Target) ? 'a control' : `"${step.Target}"`;
+    switch (step.Op) {
+      case 'click': return `clicked ${name}`;
+      case 'set': return `set ${name}`;
+      case 'select': return step.Value ? `picked "${step.Value}"` : `picked ${name}`;
+      case 'check': return `checked ${name}`;
+      case 'uncheck': return `unchecked ${name}`;
+      default: return `focused ${name}`;
+    }
+  }
+
+  private showAgentPresence(itemId: string | undefined, label?: string): void {
     let x = 480;
     let y = 220;
     const item = itemId ? this.State.GetItem(itemId) : undefined;
@@ -663,7 +1101,7 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
       x = b.X + b.W + 14;
       y = b.Y + b.H / 2 - 13;
     }
-    this.AgentPresence = { Active: true, X: x, Y: y, Label: `${this.AgentName} is drawing…` };
+    this.AgentPresence = { Active: true, X: x, Y: y, Label: label ?? `${this.AgentName} is drawing…` };
     if (this.presenceTimer) {
       clearTimeout(this.presenceTimer);
     }

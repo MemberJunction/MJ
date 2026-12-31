@@ -63,10 +63,10 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
         MJGlobal: {
             Instance: {
                 ClassFactory: {
-                    // The factory resolves through TryCreateInstance, not CreateInstance, precisely so an
+                    // The factory resolves through TryCreateInstanceAsync, not CreateInstance, precisely so an
                     // unresolvable key is an ERROR rather than a hollow anchor-base object that answers
                     // plausibly and wrongly. `Resolved: false` is what an unregistered key looks like.
-                    TryCreateInstance: (_base: unknown, driverClass: string) => {
+                    TryCreateInstanceAsync: async (_base: unknown, driverClass: string) => {
                         tryCreateInstanceCalls++;
                         createdDriverClass = driverClass;
                         return instanceToReturn
@@ -144,6 +144,18 @@ describe('CreateBridgeRealtimeSession', () => {
         expect(lastStartParams?.conversationMessages).toEqual([{ role: 'user', content: 'earlier' }]);
     });
 
+    it("threads the room delivery of the agent's avatar into the session start, and nothing when absent", async () => {
+        await CreateBridgeRealtimeSession({ AgentID: 'AAAA0000-0000-0000-0000-000000000001', AvatarDelivery: 'room' });
+        expect(lastStartParams?.data).toEqual({ realtimeAvatarDelivery: 'room' });
+    });
+
+    it('marks a phone call in the session start, so its prep asks for no avatar; nothing when it is not one', async () => {
+        await CreateBridgeRealtimeSession({ AgentID: 'AAAA0000-0000-0000-0000-000000000001', PhoneCall: true });
+        expect(lastStartParams?.data).toEqual({ realtimePhoneCall: true });
+        await CreateBridgeRealtimeSession({ AgentID: 'AAAA0000-0000-0000-0000-000000000001', PhoneCall: false });
+        expect(lastStartParams?.data).toBeUndefined();
+    });
+
     it('starts a fresh call with no history and omits unset realtime extras', async () => {
         await CreateBridgeRealtimeSession({ AgentID: 'AAAA0000-0000-0000-0000-000000000001' });
         expect(lastStartParams?.conversationMessages).toEqual([]);
@@ -187,6 +199,27 @@ describe('CreateBridgeRealtimeSession', () => {
         expect(lastStartParams?.contextUser).toBe(user);
         expect(lastStartParams?.provider).toBe(provider);
         expect(lastStartParams?.conversationMessages).toEqual([]);
+    });
+
+    it('threads ConversationMessages and ConversationArtifacts into StartBridgeRealtimeSession (F-4)', async () => {
+        const history = [
+            { role: 'user' as const, content: 'Summarize Q4 revenue' },
+            { role: 'assistant' as const, content: 'Q4 revenue grew 18%.' },
+        ];
+        const artifacts = [
+            { ArtifactID: 'art-9', Name: 'Q4 Deck', Type: 'Slides', LatestVersionID: 'ver-3', LatestVersionNumber: 3 },
+        ];
+        await CreateBridgeRealtimeSession({
+            AgentID: 'AAAA0000-0000-0000-0000-000000000001',
+            ConversationID: 'conv-42',
+            ConversationMessages: history,
+            ConversationArtifacts: artifacts,
+        });
+        expect(lastStartParams?.conversationMessages).toEqual(history);
+        expect(lastStartParams?.data).toMatchObject({
+            conversationId: 'conv-42',
+            conversationArtifacts: artifacts,
+        });
     });
 
     it('throws a clear error when the agent cannot be resolved', async () => {

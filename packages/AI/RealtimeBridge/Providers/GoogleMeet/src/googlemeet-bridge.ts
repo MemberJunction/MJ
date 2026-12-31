@@ -11,10 +11,11 @@
  * deployment, `Connect` throws an explicit "bind the real Google Meet Media API" error (the
  * {@link sdkFactory} default). See {@link GoogleMeetBridge.SetSdkFactory}.
  *
- * ## Google Meet capability coverage (per the §8 seed row)
- * On-demand + scheduled join (⚠️ verification), invite join, inbound routing (⚠️), audio in/out,
- * directional video/screen flags, and a diarized roster (`SpeakerDiarization`, ⚠️) with participant
- * mute (via the Meeting Controls channel, where the tenant grants it).
+ * ## Google Meet capability coverage (per the seed row)
+ * On-demand + scheduled join (⚠️ verification), invite join, inbound routing (⚠️), audio in/out, and a
+ * diarized roster (`SpeakerDiarization`, ⚠️) with participant mute (via the Meeting Controls channel, where
+ * the tenant grants it). No video or screen in either direction: the {@link IGoogleMeetSdk} seam carries
+ * audio only, so the seed row claims none of the video and screen flags.
  *
  * **No hand-raise (➖)** and **no in-meeting chat (⚠️ not exposed)**: the Meet Media API surfaces
  * neither, so — unlike `ZoomBridge` — there is no `onHandRaise` wiring and no `PostChatMessage` helper.
@@ -149,31 +150,45 @@ export class GoogleMeetBridge extends BaseRealtimeBridge {
      * @returns The bot participant + meeting (external connection) identifiers, persisted by the engine.
      */
     public async Connect(ctx: RealtimeBridgeContext): Promise<BridgeConnectResult> {
-        this.applyContext(ctx);
-        this.RequireFeature('AudioIn'); // a Meet bridge requires bidirectional audio at minimum
-        this.RequireFeature('AudioOut');
+        const generation = this.beginConnectAttempt();
+        try {
+            this.applyContext(ctx);
+            this.RequireFeature('AudioIn'); // a Meet bridge requires bidirectional audio at minimum
+            this.RequireFeature('AudioOut');
 
-        this.sdk = this.sdkFactory(ctx.Configuration);
-        this.wireInboundAudio(this.sdk);
-        this.sdk.onMeetingEnded(() => this.handleMeetingEnded());
+            const sdk = this.sdkFactory(ctx.Configuration);
+            this.sdk = sdk;
+            this.wireInboundAudio(sdk);
+            sdk.onMeetingEnded(() => this.handleMeetingEnded());
 
-        // Roster diarization is optional per provider; only stand up the Meeting Controls source when
-        // the platform advertises it (the engine also gates participant tracking on this flag).
-        if (this.features.SpeakerDiarization === true) {
-            this.meetingControls = new GoogleMeetMeetingControlsEventSource(this.sdk);
+            // Roster diarization is optional per provider; only stand up the Meeting Controls source when
+            // the platform advertises it (the engine also gates participant tracking on this flag).
+            if (this.features.SpeakerDiarization === true) {
+                this.meetingControls = new GoogleMeetMeetingControlsEventSource(sdk);
+            }
+            // The driver owns the single SDK subscription set and fans out to BOTH its own roster handler
+            // and the Meeting Controls source (the SDK seam is latest-handler-wins, so there is one owner).
+            // NOTE: no hand-raise subscription — the Meet Media API surfaces no hand-raise signal.
+            this.wireRoster(sdk);
+
+            const result = await sdk.join(this.buildJoinArgs(ctx));
+            if (this.sdk !== sdk || !this.isCurrentConnectAttempt(generation)) {
+                throw new Error('GoogleMeetBridge connection attempt was superseded by disconnect');
+            }
+            this.botParticipantId = result.BotParticipantId;
+
+            // Seed the initial roster now that the bot has joined.
+            await this.refreshRoster(sdk);
+            if (this.sdk !== sdk || !this.completeConnectAttempt(generation)) {
+                throw new Error('GoogleMeetBridge connection attempt was superseded by disconnect');
+            }
+
+            return { BotParticipantId: result.BotParticipantId, ExternalConnectionId: result.MeetingId };
+        } catch (err) {
+            const error = err instanceof Error ? err : new Error(String(err));
+            this.endConnectAttempt(error, generation);
+            throw err;
         }
-        // The driver owns the single SDK subscription set and fans out to BOTH its own roster handler
-        // and the Meeting Controls source (the SDK seam is latest-handler-wins, so there is one owner).
-        // NOTE: no hand-raise subscription — the Meet Media API surfaces no hand-raise signal.
-        this.wireRoster(this.sdk);
-
-        const result = await this.sdk.join(this.buildJoinArgs(ctx));
-        this.botParticipantId = result.BotParticipantId;
-
-        // Seed the initial roster now that the bot has joined.
-        await this.refreshRoster(this.sdk);
-
-        return { BotParticipantId: result.BotParticipantId, ExternalConnectionId: result.MeetingId };
     }
 
     /**
@@ -182,6 +197,9 @@ export class GoogleMeetBridge extends BaseRealtimeBridge {
      * @param _reason Why the disconnect happened (Meet teardown is uniform; the bot simply leaves).
      */
     public async Disconnect(_reason: BridgeDisconnectReason): Promise<void> {
+        this.endConnectAttempt(
+            this.IsReady ? 'GoogleMeetBridge disconnected' : 'GoogleMeetBridge disconnected before becoming ready',
+        );
         const sdk = this.sdk;
         this.sdk = null;
         this.botParticipantId = null;
@@ -199,8 +217,8 @@ export class GoogleMeetBridge extends BaseRealtimeBridge {
 
     /**
      * Sends an outbound media frame into the meeting. Audio is fed to the SDK's audio-contribution path;
-     * video/screen frames are gated by the directional capability flags (the transport carries them,
-     * and the SDK send is a deployment-time binding TODO — today the models emit audio).
+     * `video-out` and `screen-out` frames are dropped: the SDK seam has no video or screen send, so the
+     * provider row claims neither `VideoOut` nor `ScreenOut`.
      *
      * @param track The outbound track the frame targets.
      * @param frame The media frame to send.
@@ -219,8 +237,8 @@ export class GoogleMeetBridge extends BaseRealtimeBridge {
             }
             case 'video-out':
             case 'screen-out':
-                // Directional video/screen capability is declared; the SDK send binding lands with the
-                // first realtime model that emits these tracks (TODO at deployment). No-op for now.
+                // Dropped: the SDK seam has no video or screen send yet, and the provider row claims neither flag.
+                // Carrying one takes a seam method, its real binding, and the flag on the provider row.
                 break;
             default:
                 // An inbound track was passed to SendMedia — ignore (defensive).
@@ -324,8 +342,11 @@ export class GoogleMeetBridge extends BaseRealtimeBridge {
         }
     }
 
-    /** Handles the SDK's meeting-ended signal: surface an empty roster so the engine sees everyone gone. */
+    /** Handles the SDK's meeting-ended signal: update readiness and surface an empty roster so the engine sees everyone gone. */
     private handleMeetingEnded(): void {
+        this.endConnectAttempt(
+            this.IsReady ? 'GoogleMeetBridge disconnected: meeting ended' : 'GoogleMeetBridge meeting ended before becoming ready',
+        );
         this.participantHandler?.([]);
         this.meetingControls?.IngestRoster([]);
     }

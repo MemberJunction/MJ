@@ -15,8 +15,11 @@ import { AppContext, UserPayload } from '../types.js';
 import { LogError, LogStatus, UserInfo } from '@memberjunction/core';
 import { TestEngine } from '@memberjunction/testing-engine';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import { ProjectEntityObjectForCaller, ProjectableEntityObject } from '../generic/fieldSecurityTransport.js';
 import { StartLivenessPulse } from '../generic/FireAndForgetHeartbeat.js';
 import { TestRunVariables, TestLogMessage, TestRunResult as EngineTestRunResult } from '@memberjunction/testing-engine-base';
+import { RequireAdministrativeAccess } from '../auth/AdministrativeAccess.js';
+import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 
 // ===== GraphQL Types =====
 
@@ -94,6 +97,7 @@ export class TestExecutionStreamMessage {
 
 // ===== Resolver =====
 
+@RefuseScopeLimitedPrincipals()
 @Resolver()
 export class RunTestResolver extends ResolverBase {
 
@@ -112,10 +116,7 @@ export class RunTestResolver extends ResolverBase {
         @PubSub() pubSub?: PubSubEngine,
         @Ctx() { userPayload }: AppContext = {} as AppContext
     ): Promise<TestRunResult> {
-        const user = this.GetUserFromPayload(userPayload);
-        if (!user) {
-            return { success: false, errorMessage: 'User context required', result: JSON.stringify({}) };
-        }
+        const user = RequireAdministrativeAccess(userPayload);
 
         if (fireAndForget && pubSub) {
             // Fire-and-forget: start in background, return immediately
@@ -150,10 +151,7 @@ export class RunTestResolver extends ResolverBase {
         @PubSub() pubSub?: PubSubEngine,
         @Ctx() { userPayload }: AppContext = {} as AppContext
     ): Promise<TestSuiteRunResult> {
-        const user = this.GetUserFromPayload(userPayload);
-        if (!user) {
-            return { success: false, errorMessage: 'User context required', result: JSON.stringify({}) };
-        }
+        const user = RequireAdministrativeAccess(userPayload);
 
         if (fireAndForget && pubSub) {
             // Fire-and-forget: start in background, return immediately
@@ -183,6 +181,7 @@ export class RunTestResolver extends ResolverBase {
         @Arg('testId') testId: string,
         @Ctx() { userPayload }: AppContext = {} as AppContext
     ): Promise<boolean> {
+        RequireAdministrativeAccess(userPayload);
         // TODO: Implement running test tracking
         // For now, return false
         return false;
@@ -447,7 +446,8 @@ export class RunTestResolver extends ResolverBase {
                 testRunId: (testRun as { ID?: string })?.ID || testId,
                 type: 'progress',
                 testRun: testRun && typeof (testRun as { GetAll?: () => Record<string, unknown> }).GetAll === 'function'
-                    ? (testRun as { GetAll: () => Record<string, unknown> }).GetAll()
+                    // projected for the recipient: the run object comes from the test engine, not a load bound to them
+                    ? ProjectEntityObjectForCaller(testRun as unknown as ProjectableEntityObject, userPayload.userRecord)
                     : undefined,
                 progress: {
                     currentStep: progress.step,

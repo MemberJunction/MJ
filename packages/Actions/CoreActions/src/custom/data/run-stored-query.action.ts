@@ -2,17 +2,7 @@ import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-bas
 import { RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
 import { RunQuery, RunQueryParams, RunQueryResult } from "@memberjunction/core";
-
-/**
- * The output parameters this action declares in `metadata/actions/.run-stored-query.json`. A Flow
- * step's ActionOutputMapping copies only declared Output params into the payload, so the rows and
- * counts have to be here, not only in the Message and the returned object (the engine drops the
- * object's extra fields).
- */
-const OUTPUT_PARAM_NAMES = new Set(
-    ['Results', 'RowCount', 'TotalRowCount', 'WasTruncated', 'ExecutionTimeMs', 'QuerySQL']
-        .map(name => name.toLowerCase())
-);
+import { AgentDataPolicyGuard } from "../crud/agent-data-policy-guard";
 
 /**
  * Action that executes a stored query by ID or name using the full query pipeline.
@@ -29,17 +19,14 @@ const OUTPUT_PARAM_NAMES = new Set(
 export class RunStoredQueryAction extends BaseAction {
 
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
-        // Outputs are set only on success. Clearing first means a params array reused from an
-        // earlier run can never hand a failed run's caller that run's rows.
-        this.clearOutputs(params);
-
         try {
             const queryId = this.getStringParam(params, "queryid");
             const queryName = this.getStringParam(params, "queryname");
             const parametersRaw = this.getStringParam(params, "parameters");
             const maxRows = this.getNumericParam(params, "maxrows", 1000);
-            const dataFormat = this.getStringParam(params, "dataformat") || 'csv';
-            const columnMaxLength = this.getNumericParam(params, "columnmaxlength", 50);
+            // A rendered copy of the rows is produced only when the caller asked for one (see Run Ad-hoc Query).
+            const dataFormat = this.getStringParam(params, "dataformat");
+            const columnMaxLength = this.getNumericParam(params, "columnmaxlength", 200);
 
             if (!queryId && !queryName) {
                 return {
@@ -49,8 +36,18 @@ export class RunStoredQueryAction extends BaseAction {
                 } as ActionResultSimple;
             }
 
-            // Parse parameters JSON if provided
+            // Parse parameters JSON if provided before policy evaluation so template SQL renders accurately
             const queryParameters = this.parseParameters(parametersRaw);
+
+            const policyGuard = await AgentDataPolicyGuard.EvaluateStoredQuery(
+                params,
+                queryId,
+                queryName,
+                queryParameters
+            );
+            if ('Blocked' in policyGuard) {
+                return policyGuard.Blocked;
+            }
 
             // Build RunQueryParams
             const runParams: RunQueryParams = {
@@ -88,12 +85,20 @@ export class RunStoredQueryAction extends BaseAction {
                 } as ActionResultSimple;
             }
 
-            const results = result.Results || [];
+            const rawResults = (result.Results || []) as Record<string, unknown>[];
+            const results = AgentDataPolicyGuard.MaskRows(rawResults, policyGuard.Allowed.DeniedFieldPatterns);
             const executionTimeMs = result.ExecutionTime || 0;
 
             // Format output
-            const formattedData = this.formatResults(results, dataFormat, columnMaxLength);
-            const message = this.buildMessage(results, executionTimeMs, maxRows, formattedData, result);
+            const formattedData = dataFormat ? this.formatResults(results, dataFormat, columnMaxLength) : undefined;
+            const message = this.buildMessage(results, executionTimeMs, maxRows, formattedData, result, columnMaxLength);
+
+            this.setOutputParam(params, "Results", results);
+            if (formattedData !== undefined) {
+                this.setOutputParam(params, "FormattedResults", formattedData);
+            }
+            this.setOutputParam(params, "RowCount", results.length);
+            this.setOutputParam(params, "ExecutionTimeMs", executionTimeMs);
 
             const resultData: ActionResultSimple & Record<string, unknown> = {
                 Success: true,
@@ -104,8 +109,6 @@ export class RunStoredQueryAction extends BaseAction {
                 Results: formattedData
             };
 
-            this.setSuccessOutputs(params, results, executionTimeMs, result);
-
             return resultData;
 
         } catch (error) {
@@ -115,49 +118,6 @@ export class RunStoredQueryAction extends BaseAction {
                 ResultCode: "QUERY_EXECUTION_FAILED",
                 Message: `Run Stored Query failed: ${errorMessage}`
             } as ActionResultSimple;
-        }
-    }
-
-    /**
-     * Removes any of this action's output params already on the array, in place: the engine and its
-     * callers may hold a reference to `params.Params`.
-     */
-    private clearOutputs(params: RunActionParams): void {
-        for (let i = params.Params.length - 1; i >= 0; i--) {
-            const param = params.Params[i];
-            if (param.Type === 'Output' && OUTPUT_PARAM_NAMES.has(param.Name.trim().toLowerCase())) {
-                params.Params.splice(i, 1);
-            }
-        }
-    }
-
-    /**
-     * Publishes a successful run as output parameters. `Results` carries the full, untrimmed rows:
-     * DataFormat and ColumnMaxLength shape the copy in the Message for a model to read, not data a
-     * Flow passes on.
-     *
-     * With MaxRows set, RunQuery counts the whole result alongside the capped page, so
-     * `TotalRowCount` is the real total and `WasTruncated` is exact. A total below the rows actually
-     * returned cannot be right, so it falls back to the row count rather than report a negative gap.
-     */
-    private setSuccessOutputs(
-        params: RunActionParams,
-        rows: Record<string, unknown>[],
-        executionTimeMs: number,
-        queryResult: RunQueryResult
-    ): void {
-        const reportedTotal = queryResult.TotalRowCount;
-        const totalRowCount = Number.isFinite(reportedTotal) && reportedTotal >= rows.length ? reportedTotal : rows.length;
-        const set = (name: string, value: unknown): void => {
-            params.Params.push({ Name: name, Type: 'Output', Value: value });
-        };
-        set('Results', [...rows]);
-        set('RowCount', rows.length);
-        set('TotalRowCount', totalRowCount);
-        set('WasTruncated', totalRowCount > rows.length);
-        set('ExecutionTimeMs', executionTimeMs);
-        if (queryResult.RenderedSQL) {
-            set('QuerySQL', queryResult.RenderedSQL);
         }
     }
 
@@ -210,7 +170,7 @@ export class RunStoredQueryAction extends BaseAction {
                 if (columnMaxLength > 0 && value != null) {
                     const str = String(value);
                     if (str.length > columnMaxLength) {
-                        value = str.substring(0, columnMaxLength) + '...';
+                        value = str.substring(0, columnMaxLength) + '[...truncated]';
                     }
                 }
                 return this.escapeCSV(value);
@@ -238,7 +198,7 @@ export class RunStoredQueryAction extends BaseAction {
             const trimmed: Record<string, unknown> = {};
             for (const [key, value] of Object.entries(row)) {
                 if (value != null && typeof value === 'string' && value.length > maxLength) {
-                    trimmed[key] = value.substring(0, maxLength) + '...';
+                    trimmed[key] = value.substring(0, maxLength) + '[...truncated]';
                 } else {
                     trimmed[key] = value;
                 }
@@ -254,8 +214,9 @@ export class RunStoredQueryAction extends BaseAction {
         results: Record<string, unknown>[],
         executionTimeMs: number,
         maxRows: number,
-        formattedData: string,
-        queryResult: RunQueryResult
+        formattedData: string | undefined,
+        queryResult: RunQueryResult,
+        columnMaxLength: number = 0
     ): string {
         const lines: string[] = [];
         lines.push('# Stored Query Results');
@@ -268,6 +229,9 @@ export class RunStoredQueryAction extends BaseAction {
         if (results.length >= maxRows) {
             lines.push(`**Note:** Results may have been truncated at ${maxRows} rows`);
         }
+        if (columnMaxLength > 0 && formattedData?.includes('[...truncated]')) {
+            lines.push(`**Note:** Column values longer than ${columnMaxLength} characters were truncated with \`[...truncated]\`. Pass \`ColumnMaxLength: 0\` for full values.`);
+        }
 
         if (queryResult.CacheHit) {
             lines.push(`**Cache Hit:** Yes (TTL remaining: ${queryResult.CacheTTLRemaining}ms)`);
@@ -275,17 +239,14 @@ export class RunStoredQueryAction extends BaseAction {
 
         lines.push('\n---\n');
 
+        // The rows go out in the Results and FormattedResults output parameters, which an agent reads
+        // alongside this message; a copy here put every result set into the context a third time.
         if (results.length > 0) {
-            lines.push(`## Data (${results.length} row${results.length !== 1 ? 's' : ''})\n`);
-            lines.push('```');
-            lines.push(formattedData);
-            lines.push('```');
+            const alsoFormatted = formattedData !== undefined ? ' (also rendered in the `FormattedResults` output parameter)' : '';
+            lines.push(`## Data\n${results.length.toLocaleString()} row${results.length !== 1 ? 's' : ''} in the \`Results\` output parameter${alsoFormatted}.`);
         } else {
             lines.push('## Data\n*No rows returned*');
         }
-
-        lines.push('\n---');
-        lines.push('\n**The full result set is available in the Results output parameter.**');
 
         return lines.join('\n');
     }
@@ -308,5 +269,16 @@ export class RunStoredQueryAction extends BaseAction {
             return isNaN(num) ? defaultValue : num;
         }
         return defaultValue;
+    }
+
+    private setOutputParam(params: RunActionParams, name: string, value: unknown): void {
+        const existing = params.Params.find(
+            p => p.Name.toLowerCase() === name.toLowerCase() && (p.Type === 'Output' || p.Type === 'Both')
+        );
+        if (existing) {
+            existing.Value = value;
+        } else {
+            params.Params.push({ Name: name, Type: 'Output', Value: value });
+        }
     }
 }

@@ -1,16 +1,67 @@
 import { Resolver, Mutation, Query, Arg, Ctx, ObjectType, Field, Int } from 'type-graphql';
 import { AppContext, UserPayload } from '../types.js';
-import { DatabaseProviderBase, LogError, LogStatus, Metadata } from '@memberjunction/core';
+import { DatabaseProviderBase, IsClientSafeRefusal, ResolvePublicOperationError, LimitsConfigResolver, LogError, LogStatus, Metadata, type UserInfo } from '@memberjunction/core';
 import { MJAIPromptEntityExtended, MJAIModelEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AIPromptParams } from '@memberjunction/ai-core-plus';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { RequireSystemUser } from '../directives/RequireSystemUser.js';
+import type { ServerPromptRequest } from '../services/UsageReservations.js';
+import { PromptUsagePolicy as SharedPromptUsagePolicy, type PromptUsageReservation } from '@memberjunction/ai-agents';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import type { ModelUsage } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
-import { ChatParams, ChatMessage, ChatMessageRole, GetAIAPIKey, BaseLLM } from '@memberjunction/ai';
+import { GetTextFromContent, ChatParams, ChatMessage, ChatMessageRole, GetAIAPIKey, BaseLLM } from '@memberjunction/ai';
 import { MJGlobal } from '@memberjunction/global';
 import { MJAIModelVendorEntity } from '@memberjunction/core-entities';
 import { GetReadWriteProvider } from '../util.js';
+import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { AssertNotImpersonationSession } from '../auth/impersonationGuard.js';
+
+// Keep the shared policy dispatcher so every resolver uses the same installed budget.
+const PromptUsagePolicy: { Reserve(request: ServerPromptRequest): Promise<PromptUsageReservation> } = SharedPromptUsagePolicy;
+
+type PromptContext = Pick<AppContext, 'userPayload' | 'providers'>;
+
+/** Track only completed work, including successful entries before an interrupted embedding batch. */
+class DirectUsage {
+    private readonly start = Date.now();
+    private tokens = 0;
+    private cost = 0;
+    private unpriced = 0;
+    private completed = false;
+
+    public constructor(private readonly reservation: PromptUsageReservation | undefined, private readonly modelID: string,
+        private readonly vendorID?: string) {}
+
+    public Record(usage?: ModelUsage): void {
+        this.completed = true;
+        this.tokens += (usage?.promptTokens ?? 0) + (usage?.completionTokens ?? 0);
+        const price = usage?.cost != null && usage.costCurrency?.toUpperCase() === 'USD'
+            ? usage.cost : this.catalogCost(usage);
+        if (price != null && Number.isFinite(price) && price >= 0) this.cost += price;
+        else this.unpriced++;
+    }
+
+    private catalogCost(usage?: ModelUsage): number | undefined {
+        if (!usage || !this.vendorID) return;
+        try {
+            const price = AIEngineBase.Instance.CalculateModelCost(this.modelID, this.vendorID, usage);
+            return price?.currency?.toUpperCase() === 'USD' ? price.cost : undefined;
+        } catch {
+            // Retain the reserved estimate if pricing metadata cannot be read after a paid call.
+            return;
+        }
+    }
+
+    public async Finish(): Promise<void> {
+        if (!this.reservation) return;
+        if (!this.completed) return this.reservation.Release();
+        await this.reservation.Complete({
+            CostUsd: this.cost, TokensUsed: this.tokens, UnpricedUnits: this.unpriced, DurationMs: Date.now() - this.start,
+        });
+    }
+}
 
 @ObjectType()
 export class AIPromptRunResult {
@@ -43,6 +94,9 @@ export class AIPromptRunResult {
 
     @Field({ nullable: true })
     chatResult?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
+
+    @Field({ nullable: true })
+    modelName?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 @ObjectType()
@@ -95,6 +149,7 @@ export class EmbedTextResult {
  * the process and make the next request's answer depend on this one's.
  */
 interface SimplePromptModelChoice {
+    VendorID: string;
     /** The selected model row. */
     Model: MJAIModelEntityExtended;
     /** The vendor's driver class — what resolves the API key and instantiates the LLM. */
@@ -103,6 +158,8 @@ interface SimplePromptModelChoice {
     APIName: string;
 }
 
+@RefuseScopeLimitedPrincipals()
+@RefuseImpersonationSessions()
 @Resolver()
 export class RunAIPromptResolver extends ResolverBase {
     /**
@@ -133,7 +190,9 @@ export class RunAIPromptResolver extends ResolverBase {
         topLogProbs?: number,
         messages?: string,
         rerunFromPromptRunID?: string,
-        systemPromptOverride?: string
+        systemPromptOverride?: string,
+        effortLevel?: string,
+        omitResultAndMessagesInRunLog?: boolean
     ): Promise<AIPromptRunResult> {
         const startTime = Date.now();
         
@@ -212,6 +271,14 @@ export class RunAIPromptResolver extends ResolverBase {
             promptParams.skipValidation = skipValidation || false;
             promptParams.rerunFromPromptRunID = rerunFromPromptRunID;
             promptParams.systemPromptOverride = systemPromptOverride;
+            if (effortLevel != null && effortLevel.trim().length > 0) {
+                promptParams.effortLevel = effortLevel.trim();
+            }
+            const isPrivateVisionPrompt =
+                promptEntity.Name?.trim().toLowerCase() === 'desktop control - vision planner';
+            if (omitResultAndMessagesInRunLog === true || isPrivateVisionPrompt) {
+                promptParams.OmitResultAndMessagesInRunLog = true;
+            }
             
             // Set override if model or vendor ID provided
             if (overrideModelId || overrideVendorId) {
@@ -238,11 +305,11 @@ export class RunAIPromptResolver extends ResolverBase {
             if (responseFormat) {
                 // We'll need to override the prompt's response format setting
                 // This will be handled in the AIPromptRunner when it builds the ChatParams
-                promptEntity.ResponseFormat = responseFormat as any;
+                promptEntity.ResponseFormat = responseFormat as MJAIPromptEntityExtended['ResponseFormat'];
             }
 
             // Build additional parameters for chat-specific settings
-            const additionalParams: Record<string, any> = {};
+            const additionalParams: Record<string, number | boolean | string[]> = {};
             if (temperature != null) additionalParams.temperature = temperature;
             if (topP != null) additionalParams.topP = topP;
             if (topK != null) additionalParams.topK = topK;
@@ -259,8 +326,13 @@ export class RunAIPromptResolver extends ResolverBase {
                 promptParams.additionalParameters = additionalParams;
             }
 
-            // Execute the prompt
-            const result = await promptRunner.ExecutePrompt(promptParams);
+            const reservation = userPayload.isSystemUser === true ? undefined : await PromptUsagePolicy.Reserve({
+                Kind: 'StoredPrompt', User: currentUser, Provider: p, ModelID: overrideModelId,
+                InputBytes: [data, templateData, messages, systemPromptOverride].reduce(
+                    (sum, value) => sum + Buffer.byteLength(value ?? ''), 0),
+                MaxTokens: promptParams.additionalParameters?.maxOutputTokens,
+            });
+            const result = await this.runStoredPrompt(promptRunner, promptParams, reservation);
 
             const executionTime = Date.now() - startTime;
 
@@ -276,28 +348,55 @@ export class RunAIPromptResolver extends ResolverBase {
                     tokensUsed: result.tokensUsed,
                     promptRunId: result.promptRun?.ID,
                     validationResult: result.validationResult ? JSON.stringify(result.validationResult) : undefined,
-                    chatResult: result.chatResult ? JSON.stringify(result.chatResult) : undefined
+                    chatResult: result.chatResult ? JSON.stringify(result.chatResult) : undefined,
+                    modelName: result.modelInfo?.modelName ?? result.promptRun?.Model ?? undefined
                 };
             } else {
-                LogError(`AI Prompt run failed for ${promptEntity.Name}: ${result.errorMessage}`);
+                LogError('AI prompt execution failed:', undefined, result.errorMessage || result.promptRun?.ErrorMessage);
                 return {
                     success: false,
-                    error: result.errorMessage,
+                    error: 'AI prompt execution failed.',
                     executionTimeMs: executionTime,
                     promptRunId: result.promptRun?.ID,
-                    chatResult: result.chatResult ? JSON.stringify(result.chatResult) : undefined
+                    modelName: result.modelInfo?.modelName ?? result.promptRun?.Model ?? undefined
                 };
             }
 
         } catch (error) {
             const executionTime = Date.now() - startTime;
-            LogError(`AI Prompt run failed:`, undefined, error);
+            LogError('AI prompt execution failed:', undefined, error);
             return {
                 success: false,
-                error: (error as Error).message || 'Unknown error occurred',
+                error: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message,
                 executionTimeMs: executionTime
             };
         }
+    }
+
+    private async runStoredPrompt(runner: AIPromptRunner, params: AIPromptParams, reservation?: PromptUsageReservation) {
+        const started = Date.now();
+        let result: Awaited<ReturnType<AIPromptRunner['ExecutePrompt']>>;
+        try {
+            result = await runner.ExecutePrompt(params);
+        } catch (error) {
+            await reservation?.Complete({ CostUsd: 0, TokensUsed: 0, DurationMs: Date.now() - started, UnpricedUnits: 1 });
+            throw error;
+        }
+        if (!reservation) return result;
+        const run = result.promptRun;
+        if (!run) {
+            await reservation.Release();
+            return result;
+        }
+        const cost = run.TotalCost ?? run.Cost;
+        const currency = run.CostCurrency?.trim().toUpperCase() || 'USD';
+        const priced = currency === 'USD' && cost != null && Number.isFinite(cost) && cost >= 0;
+        await reservation.Complete({
+            PromptRunID: run.ID, DurationMs: Date.now() - started,
+            TokensUsed: run.TokensUsedRollup ?? run.TokensUsed ?? result.tokensUsed ?? 0,
+            CostUsd: priced ? cost : 0, UnpricedUnits: priced ? 0 : 1,
+        });
+        return result;
     }
 
     /**
@@ -326,8 +425,11 @@ export class RunAIPromptResolver extends ResolverBase {
         @Arg('topLogProbs', () => Int, { nullable: true }) topLogProbs?: number,
         @Arg('messages', { nullable: true }) messages?: string,
         @Arg('rerunFromPromptRunID', { nullable: true }) rerunFromPromptRunID?: string,
-        @Arg('systemPromptOverride', { nullable: true }) systemPromptOverride?: string
+        @Arg('systemPromptOverride', { nullable: true }) systemPromptOverride?: string,
+        @Arg('effortLevel', { nullable: true }) effortLevel?: string,
+        @Arg('omitResultAndMessagesInRunLog', { nullable: true }) omitResultAndMessagesInRunLog?: boolean
     ): Promise<AIPromptRunResult> {
+        AssertNotImpersonationSession(userPayload, 'RunAIPrompt');
         // Check API key scope authorization for prompt execution
         await this.CheckAPIKeyScopeAuthorization('prompt:execute', promptId, userPayload);
 
@@ -355,7 +457,9 @@ export class RunAIPromptResolver extends ResolverBase {
             topLogProbs,
             messages,
             rerunFromPromptRunID,
-            systemPromptOverride
+            systemPromptOverride,
+            effortLevel,
+            omitResultAndMessagesInRunLog
         );
     }
 
@@ -387,7 +491,8 @@ export class RunAIPromptResolver extends ResolverBase {
         @Arg('topLogProbs', () => Int, { nullable: true }) topLogProbs?: number,
         @Arg('messages', { nullable: true }) messages?: string,
         @Arg('rerunFromPromptRunID', { nullable: true }) rerunFromPromptRunID?: string,
-        @Arg('systemPromptOverride', { nullable: true }) systemPromptOverride?: string
+        @Arg('systemPromptOverride', { nullable: true }) systemPromptOverride?: string,
+        @Arg('effortLevel', { nullable: true }) effortLevel?: string
     ): Promise<AIPromptRunResult> {
         const p = GetReadWriteProvider(providers);
         return this.executeAIPrompt(
@@ -413,7 +518,8 @@ export class RunAIPromptResolver extends ResolverBase {
             topLogProbs,
             messages,
             rerunFromPromptRunID,
-            systemPromptOverride
+            systemPromptOverride,
+            effortLevel
         );
     }
 
@@ -455,10 +561,11 @@ export class RunAIPromptResolver extends ResolverBase {
     private async selectModelForSimplePrompt(
         preferredModels: string[] | undefined,
         modelPower: string,
-        contextUser: any
+        contextUser: UserInfo,
+        provider: DatabaseProviderBase
     ): Promise<SimplePromptModelChoice> {
         // Ensure AI Engine is configured
-        await AIEngine.Instance.Config(false, contextUser);
+        await AIEngine.Instance.Config(false, contextUser, provider);
 
         const llmModels = AIEngine.Instance.Models.filter(m => m.IsActive === true && this.isLLMModel(m));
         if (llmModels.length === 0) {
@@ -480,6 +587,7 @@ export class RunAIPromptResolver extends ResolverBase {
             if (runnable) {
                 candidates.push({
                     Model: model,
+                    VendorID: runnable.VendorID,
                     DriverClass: runnable.DriverClass,
                     APIName: runnable.APIName?.trim() || model.APINameOrName
                 });
@@ -555,7 +663,8 @@ export class RunAIPromptResolver extends ResolverBase {
     }
 
     /**
-     * This model's Active INFERENCE-PROVIDER vendors, highest `Priority` first — the rows that can
+     * This model's Active INFERENCE-PROVIDER vendors, lowest numeric `Priority` first (so direct
+     * vendors like priority `1` precede aggregators like priority `50`) — the rows that can
      * actually serve it.
      *
      * Uses `AIEngine.IsInferenceProvider`, the same memoized predicate `AIPromptRunner` selects with,
@@ -567,29 +676,22 @@ export class RunAIPromptResolver extends ResolverBase {
         const vendors = AIEngine.Instance.ModelVendorsByModelID.get(model.ID) ?? model.ModelVendors ?? [];
         return vendors
             .filter(v => v.Status === 'Active' && AIEngine.Instance.IsInferenceProvider(v) && !!v.DriverClass)
-            .sort((a, b) => (b.Priority || 0) - (a.Priority || 0));
+            .sort((a, b) => (a.Priority ?? Number.MAX_SAFE_INTEGER) - (b.Priority ?? Number.MAX_SAFE_INTEGER));
     }
     
     /**
-     * Helper method to select an embedding model by size
+     * Selects a local embedding model by size: `'small'` is the lowest-PowerRank active local model;
+     * `'medium'` and anything else is the platform default (`AIEngine.DefaultLocalEmbeddingModel`).
+     * Picking by position in the list would shift whenever a model is added.
      * @private
      */
     private selectEmbeddingModelBySize(modelSize: string): MJAIModelEntityExtended {
-        const localModels = AIEngine.Instance.LocalEmbeddingModels;
-        
-        if (!localModels || localModels.length === 0) {
+        const engine = AIEngine.Instance;
+        const model = modelSize === 'small' ? engine.LowestPowerLocalEmbeddingModel : engine.DefaultLocalEmbeddingModel;
+        if (!model) {
             throw new Error('No local embedding models available');
         }
-        
-        // Models are already sorted by PowerRank (highest first)
-        switch (modelSize) {
-            case 'small':
-                return localModels[localModels.length - 1]; // Lowest power
-            case 'medium':
-            default:
-                const midIndex = Math.floor(localModels.length / 2);
-                return localModels[midIndex] || localModels[0];
-        }
+        return model;
     }
     
     /**
@@ -638,7 +740,7 @@ export class RunAIPromptResolver extends ResolverBase {
                         content: messagesJson
                     });
                 }
-                LogError('Failed to parse messages JSON', undefined, e);
+                LogError('Failed to parse messages JSON.');
             }
         }
         
@@ -649,20 +751,20 @@ export class RunAIPromptResolver extends ResolverBase {
      * Helper method to format simple prompt result
      * @private
      */
-    private formatSimpleResult(chatResult: any, model: MJAIModelEntityExtended, executionTime: number): SimplePromptResult {
+    private formatSimpleResult(chatResult: Awaited<ReturnType<BaseLLM['ChatCompletion']>>, model: MJAIModelEntityExtended, executionTime: number): SimplePromptResult {
         if (!chatResult || !chatResult.success) {
             return {
                 success: false,
-                error: chatResult?.errorMessage || 'Unknown error occurred',
+                error: 'Simple prompt execution failed.',
                 modelName: model.Name,
                 executionTimeMs: executionTime
             };
         }
         
-        const resultContent = chatResult.data?.choices?.[0]?.message?.content || '';
+        const resultContent = GetTextFromContent(chatResult.data?.choices?.[0]?.message?.content ?? '');
         
         // Try to extract JSON from the result
-        let resultObject: any = null;
+        let resultObject: object | string | number | boolean | null = null;
         try {
             // First try to parse the entire result as JSON
             resultObject = JSON.parse(resultContent);
@@ -694,12 +796,14 @@ export class RunAIPromptResolver extends ResolverBase {
     @Mutation(() => SimplePromptResult)
     async ExecuteSimplePrompt(
         @Arg('systemPrompt') systemPrompt: string,
-        @Ctx() { userPayload }: { userPayload: UserPayload },
+        @Ctx() { userPayload, providers }: PromptContext,
         @Arg('messages', { nullable: true }) messages?: string,
         @Arg('preferredModels', () => [String], { nullable: true }) preferredModels?: string[],
         @Arg('modelPower', { nullable: true }) modelPower?: string,
-        @Arg('responseFormat', { nullable: true }) responseFormat?: string
+        @Arg('responseFormat', { nullable: true }) responseFormat?: string,
+        @Arg('effortLevel', { nullable: true }) effortLevel?: string
     ): Promise<SimplePromptResult> {
+        AssertNotImpersonationSession(userPayload, 'ExecuteSimplePrompt');
         // Check API key scope authorization for simple prompt execution
         await this.CheckAPIKeyScopeAuthorization('prompt:execute', '*', userPayload);
 
@@ -710,7 +814,8 @@ export class RunAIPromptResolver extends ResolverBase {
             
             // Get current user
             const currentUser = this.GetUserFromPayload(userPayload);
-            if (!currentUser) {
+            const provider = GetReadWriteProvider(providers);
+            if (!currentUser?.ID?.trim() || !provider) {
                 return {
                     success: false,
                     error: 'Unable to determine current user',
@@ -723,7 +828,7 @@ export class RunAIPromptResolver extends ResolverBase {
             const choice = await this.selectModelForSimplePrompt(
                 preferredModels,
                 modelPower || 'medium',
-                currentUser
+                currentUser, provider
             );
             const model = choice.Model;
             
@@ -778,9 +883,24 @@ export class RunAIPromptResolver extends ResolverBase {
                 // Cast to valid response format type
                 chatParams.responseFormat = responseFormat as 'Any' | 'Text' | 'Markdown' | 'JSON' | 'ModelSpecific';
             }
+
+            if (effortLevel?.trim()) {
+                chatParams.effortLevel = effortLevel.trim();
+            }
             
             // Execute the chat completion
-            const result = await llm.ChatCompletion(chatParams);
+            const reservation = userPayload.isSystemUser === true ? undefined : await PromptUsagePolicy.Reserve({
+                Kind: 'SimplePrompt', User: currentUser, Provider: provider, ModelID: model.ID, VendorID: choice.VendorID,
+                InputBytes: Buffer.byteLength(JSON.stringify(chatMessages)), MaxTokens: chatParams.maxOutputTokens,
+            });
+            const usage = new DirectUsage(reservation, model.ID, choice.VendorID);
+            let result: Awaited<ReturnType<BaseLLM['ChatCompletion']>>;
+            try {
+                result = await llm.ChatCompletion(chatParams);
+                if (result.success || result.data?.usage) usage.Record(result.data?.usage);
+            } finally {
+                await usage.Finish();
+            }
             
             const executionTime = Date.now() - startTime;
             LogStatus(`=== SIMPLE PROMPT COMPLETED (${executionTime}ms) ===`);
@@ -790,10 +910,11 @@ export class RunAIPromptResolver extends ResolverBase {
             
         } catch (error) {
             const executionTime = Date.now() - startTime;
+            const safeMessage = IsClientSafeRefusal(error) && error instanceof Error ? error.message : 'Simple prompt execution failed.';
             LogError('Simple prompt execution failed:', undefined, error);
             return {
                 success: false,
-                error: (error as Error).message || 'Unknown error occurred',
+                error: safeMessage,
                 modelName: 'Unknown',
                 executionTimeMs: executionTime
             };
@@ -807,14 +928,15 @@ export class RunAIPromptResolver extends ResolverBase {
     @Query(() => SimplePromptResult)
     async ExecuteSimplePromptSystemUser(
         @Arg('systemPrompt') systemPrompt: string,
-        @Ctx() { userPayload }: { userPayload: UserPayload },
+        @Ctx() { userPayload, providers }: PromptContext,
         @Arg('messages', { nullable: true }) messages?: string,
         @Arg('preferredModels', () => [String], { nullable: true }) preferredModels?: string[],
         @Arg('modelPower', { nullable: true }) modelPower?: string,
-        @Arg('responseFormat', { nullable: true }) responseFormat?: string
+        @Arg('responseFormat', { nullable: true }) responseFormat?: string,
+        @Arg('effortLevel', { nullable: true }) effortLevel?: string
     ): Promise<SimplePromptResult> {
         // Reuse the same logic as the regular mutation
-        return this.ExecuteSimplePrompt(systemPrompt, { userPayload }, messages, preferredModels, modelPower, responseFormat);
+        return this.ExecuteSimplePrompt(systemPrompt, { userPayload, providers }, messages, preferredModels, modelPower, responseFormat, effortLevel);
     }
     
     /**
@@ -825,8 +947,10 @@ export class RunAIPromptResolver extends ResolverBase {
     async EmbedText(
         @Arg('textToEmbed', () => [String]) textToEmbed: string[],
         @Arg('modelSize') modelSize: string,
-        @Ctx() { userPayload }: { userPayload: UserPayload }
+        @Ctx() { userPayload, providers }: PromptContext,
+        @Arg('inputType', { nullable: true, description: "'query' for search text, 'document' (default) for text that is stored and compared" }) inputType?: string
     ): Promise<EmbedTextResult> {
+        AssertNotImpersonationSession(userPayload, 'EmbedText');
         // Check API key scope authorization for embedding generation
         await this.CheckAPIKeyScopeAuthorization('embedding:generate', '*', userPayload);
 
@@ -835,7 +959,8 @@ export class RunAIPromptResolver extends ResolverBase {
             
             // Get current user
             const currentUser = this.GetUserFromPayload(userPayload);
-            if (!currentUser) {
+            const provider = GetReadWriteProvider(providers);
+            if (!currentUser?.ID?.trim() || !provider) {
                 return {
                     embeddings: [],
                     modelName: 'Unknown',
@@ -844,35 +969,24 @@ export class RunAIPromptResolver extends ResolverBase {
                 };
             }
             
+            if (textToEmbed.length > LimitsConfigResolver.Resolve().Limits.ResourceGuards.MaxVectorBatchSize) {
+                return { embeddings: [], modelName: 'Unknown', vectorDimensions: 0, error: 'Embedding batch limit exceeded.' };
+            }
             // Ensure AI Engine is configured
-            await AIEngine.Instance.Config(false, currentUser);
+            await AIEngine.Instance.Config(false, currentUser, provider);
             
+            const role = inputType === 'query' || inputType === 'document' ? inputType : undefined;
+            if (inputType != null && !role) {
+                return { embeddings: [], modelName: 'Unknown', vectorDimensions: 0, error: `inputType must be 'query' or 'document'` };
+            }
+
             // Select embedding model by size
             const model = this.selectEmbeddingModelBySize(modelSize);
             
             LogStatus(`Using embedding model: ${model.Name}`);
             
-            // Process embeddings
-            const embeddings: number[][] = [];
-            
-            for (const text of textToEmbed) {
-                if (!text || text.trim().length === 0) {
-                    // Return zero vector for empty text
-                    embeddings.push([]);
-                    continue;
-                }
-                
-                // Use AIEngine's EmbedText method
-                const result = await AIEngine.Instance.EmbedText(model, text);
-                
-                if (result && result.vector && result.vector.length > 0) {
-                    embeddings.push(result.vector);
-                } else {
-                    LogError(`Failed to generate embedding for text: ${text.substring(0, 50)}...`);
-                    embeddings.push([]); // Add empty array for failed embeddings
-                }
-            }
-            
+            const embeddings = await this.embedBatch(textToEmbed, model, role, currentUser, provider, userPayload.isSystemUser === true);
+
             // Get vector dimensions from first successful embedding
             const vectorDimensions = embeddings.find(e => e.length > 0)?.length || 0;
             
@@ -886,16 +1000,40 @@ export class RunAIPromptResolver extends ResolverBase {
             };
             
         } catch (error) {
+            const safeMessage = IsClientSafeRefusal(error) && error instanceof Error ? error.message : 'Embedding generation failed.';
             LogError('Embedding generation failed:', undefined, error);
             return {
                 embeddings: [],
                 modelName: 'Unknown',
                 vectorDimensions: 0,
-                error: (error as Error).message || 'Unknown error occurred'
+                error: safeMessage
             };
         }
     }
     
+    private async embedBatch(texts: string[], model: MJAIModelEntityExtended, inputType: 'query' | 'document' | undefined,
+        user: UserInfo, provider: DatabaseProviderBase, skipUsageReservation = false): Promise<number[][]> {
+        const units = texts.filter(text => text?.trim()).length;
+        if (!units) return texts.map(() => []);
+        const vendors = (model.ModelVendors ?? []).filter(v => v.DriverClass === model.DriverClass && v.APIName === model.APIName);
+        const vendor = vendors.find(v => AIEngine.Instance.IsInferenceProvider(v)) ?? vendors[0];
+        const reservation = skipUsageReservation ? undefined : await PromptUsagePolicy.Reserve({
+            Kind: 'Embedding', User: user, Provider: provider, ModelID: model.ID, VendorID: vendor?.VendorID, Units: units,
+        });
+        const usage = new DirectUsage(reservation, model.ID, vendor?.VendorID);
+        const embeddings: number[][] = [];
+        try {
+            for (const text of texts) {
+                const result = text?.trim() ? await AIEngine.Instance.EmbedText(model, text, undefined, { inputType }) : null;
+                if (result?.vector?.length || result?.ModelUsage) usage.Record(result.ModelUsage);
+                embeddings.push(result?.vector ?? []);
+            }
+            return embeddings;
+        } finally {
+            await usage.Finish();
+        }
+    }
+
     /**
      * System user query for generating embeddings with elevated privileges
      */
@@ -904,9 +1042,10 @@ export class RunAIPromptResolver extends ResolverBase {
     async EmbedTextSystemUser(
         @Arg('textToEmbed', () => [String]) textToEmbed: string[],
         @Arg('modelSize') modelSize: string,
-        @Ctx() { userPayload }: { userPayload: UserPayload }
+        @Ctx() { userPayload, providers }: PromptContext,
+        @Arg('inputType', { nullable: true, description: "'query' for search text, 'document' (default) for text that is stored and compared" }) inputType?: string
     ): Promise<EmbedTextResult> {
         // Reuse the same logic as the regular mutation
-        return this.EmbedText(textToEmbed, modelSize, { userPayload });
+        return this.EmbedText(textToEmbed, modelSize, { userPayload, providers }, inputType);
     }
 }

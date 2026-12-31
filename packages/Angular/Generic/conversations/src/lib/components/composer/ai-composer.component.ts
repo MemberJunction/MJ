@@ -6,8 +6,7 @@ import { MentionSuggestion,
   MentionEditorComponent,
   MessageInputBoxComponent,
   PendingAttachment,
-  BeforeSkillsOpenedEventArgs
-} from '@memberjunction/ng-composer';
+  BeforeSkillsOpenedEventArgs, SendSlotMode } from '@memberjunction/ng-composer';
 import { AgentMentionProvider } from '../../composer-plugins/agent-mention.provider';
 import { RecordMentionProvider } from '../../composer-plugins/record-mention.provider';
 import { SkillCommandProvider } from '../../composer-plugins/skill-command.provider';
@@ -54,6 +53,12 @@ import { SkillCommandProvider } from '../../composer-plugins/skill-command.provi
       [EnablePlanMode]="enablePlanMode"
       [EnableSkills]="EnableSkillCommands"
       [PlanModeActive]="planModeActive"
+      [SendSlotMode]="SendSlotMode"
+      [StopCount]="StopCount"
+      [StopLabel]="StopLabel"
+      [StatusText]="StatusText"
+      [StatusElapsed]="StatusElapsed"
+      (StopClicked)="StopClicked.emit()"
       (TextSubmitted)="textSubmitted.emit($event)"
       (Blurred)="blurred.emit()"
       (ValueChange)="onInnerValueChange($event)"
@@ -65,6 +70,7 @@ import { SkillCommandProvider } from '../../composer-plugins/skill-command.provi
       (PlanModeToggle)="planModeToggle.emit()"
       (BeforeSkillsOpened)="beforeSkillsOpened.emit($event)"
       (AfterSkillsOpened)="afterSkillsOpened.emit()">
+      <ng-content select="[mjComposerLeft]" ngProjectAs="[mjComposerLeft]"></ng-content>
     </mj-message-input-box>
   `
 })
@@ -101,6 +107,7 @@ export class AiComposerComponent {
   @Input()
   set TargetAgentId(value: string | null) {
     this.skillCommandProvider.TargetAgentId = value ?? null;
+    this.InputBox?.RefreshTriggerScope('/');
   }
   get TargetAgentId(): string | null {
     return this.skillCommandProvider.TargetAgentId;
@@ -108,6 +115,8 @@ export class AiComposerComponent {
 
   private _allowedAgentIDs: readonly string[] | null = null;
   private _mentionPeople: readonly MentionPerson[] | null = null;
+  private _defaultChatAgentID: string | null = null;
+  private _inThreadAgentIDs: readonly string[] | null = null;
 
   /**
    * The agents the '@' list may offer. Null (the default) offers every agent the user can run;
@@ -135,15 +144,54 @@ export class AiComposerComponent {
     return this._mentionPeople;
   }
 
+  /**
+   * Current user's preferred Default Chat Agent ID, passed into Smart `@Mention` ranking
+   * to boost & badge the default responder.
+   */
+  @Input()
+  set DefaultChatAgentID(value: string | null) {
+    this._defaultChatAgentID = value ?? null;
+    this.applyMentionScope();
+  }
+  get DefaultChatAgentID(): string | null {
+    return this._defaultChatAgentID;
+  }
+
+  /**
+   * Agent IDs participating in the active conversation thread, passed into Smart `@Mention`
+   * ranking to boost & badge active thread responders.
+   */
+  @Input()
+  set InThreadAgentIDs(value: readonly string[] | null) {
+    this._inThreadAgentIDs = value ?? null;
+    this.applyMentionScope();
+  }
+  get InThreadAgentIDs(): readonly string[] | null {
+    return this._inThreadAgentIDs;
+  }
+
   constructor() {
     this.rebuildTriggerProviders();
   }
 
   /** Hands this composer's '@' scope to its own agent-mention provider (never the shared engine). */
   private applyMentionScope(): void {
-    this.agentMentionProvider.Scope = this._allowedAgentIDs == null && this._mentionPeople == null
-      ? null
-      : { AllowedAgentIDs: this._allowedAgentIDs, People: this._mentionPeople };
+    const hasAny =
+      this._allowedAgentIDs != null ||
+      this._mentionPeople != null ||
+      this._defaultChatAgentID != null ||
+      (this._inThreadAgentIDs != null && this._inThreadAgentIDs.length > 0);
+    this.agentMentionProvider.Scope = hasAny
+      ? {
+          AllowedAgentIDs: this._allowedAgentIDs,
+          People: this._mentionPeople,
+          DefaultChatAgentID: this._defaultChatAgentID,
+          ...(this._inThreadAgentIDs && this._inThreadAgentIDs.length > 0
+            ? { InThreadAgentIDs: this._inThreadAgentIDs }
+            : {}),
+        }
+      : null;
+    this.InputBox?.RefreshTriggerScope('@');
   }
 
   /** Enables the '@' trigger (agent + user mentions). */
@@ -197,6 +245,18 @@ export class AiComposerComponent {
 
   // ── Proxied inputs (identical names/defaults to MessageInputBoxComponent) ────────
   @Input() Placeholder: string = 'Type your message to start a new conversation...';
+
+  // ── The send slot as a stop control (pass-through; see MessageInputBoxComponent) ──────
+  /** What the send slot is doing; the host decides. */
+  @Input() SendSlotMode: SendSlotMode = 'send';
+  /** How many things a stop would stop; above 1 the slot reads "Stop all". */
+  @Input() StopCount: number = 0;
+  /** Tooltip and accessible name of the slot in `stop` mode. */
+  @Input() StopLabel: string = 'Stop';
+  /** Status line shown bottom-left inside the box while non-null. */
+  @Input() StatusText: string | null = null;
+  /** Elapsed time after the status text, kept out of the live region and dropped on narrow screens. */
+  @Input() StatusElapsed: string | null = null;
 
   /** @deprecated Use {@link Placeholder}. */
   @Input() set placeholder(value: string) {
@@ -362,6 +422,8 @@ export class AiComposerComponent {
 
   // ── Proxied outputs ───────────────────────────────────────────────────────────────
   @Output() TextSubmitted = new EventEmitter<string>();
+  /** The send slot was clicked in `stop` mode. */
+  @Output() StopClicked = new EventEmitter<void>();
 
   /**
    * @deprecated Use {@link TextSubmitted}.

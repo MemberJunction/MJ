@@ -1,7 +1,39 @@
 import { configInfo } from '../config.js';
 import { AuthProviderConfig, LogError, LogStatus, LogStatusEx, UserInfo, type IMetadataProvider } from '@memberjunction/core';
-import { AuthProviderFactory } from '@memberjunction/auth-providers';
+import { AuthProviderFactory, LocalDevProvider } from '@memberjunction/auth-providers';
 import { AuthProviderEngine } from './AuthProviderEngine.js';
+import { RecordRequireVerifiedEmailSetting } from './tokenEmailScreen.js';
+
+/**
+ * Returns true when local development auth is enabled via `MJ_DEV_AUTH_ENABLED=true`
+ * or `configInfo.devAuth?.enabled === true`.
+ */
+export function IsLocalDevAuthEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const rawEnv = env.MJ_DEV_AUTH_ENABLED?.trim().toLowerCase();
+  if (rawEnv === 'true' || rawEnv === '1') {
+    return true;
+  }
+  if (rawEnv === 'false' || rawEnv === '0') {
+    return false;
+  }
+  return configInfo?.devAuth?.enabled === true;
+}
+
+/**
+ * Enforces the production safety invariant: throws a fatal error if local dev auth
+ * is enabled while `NODE_ENV === 'production'`.
+ */
+export function AssertLocalDevAuthAllowed(env: NodeJS.ProcessEnv = process.env): void {
+  if (IsLocalDevAuthEnabled(env) && env.NODE_ENV?.trim().toLowerCase() === 'production') {
+    throw new Error(
+      '[SECURITY] Local dev auth (MJ_DEV_AUTH_ENABLED) is strictly forbidden when NODE_ENV=production. Refusing to start.'
+    );
+  }
+}
+
+function configuredProviderNames(): string[] {
+  return (configInfo.authProviders ?? []).map(provider => provider.name);
+}
 
 /**
  * Initialize authentication providers from configuration.
@@ -15,6 +47,9 @@ import { AuthProviderEngine } from './AuthProviderEngine.js';
  * connection and a system user exist.
  */
 export function InitializeAuthProviders(): void {
+  AssertLocalDevAuthAllowed();
+
+  AuthProviderEngine.Instance.SetConfiguredProviderNames(configuredProviderNames);
   const factory = AuthProviderFactory.Instance;
 
   // Clear any existing providers
@@ -40,11 +75,25 @@ export function InitializeAuthProviders(): void {
     }
   }
 
+  if (IsLocalDevAuthEnabled()) {
+    configInfo.authProviders = configInfo.authProviders ?? [];
+    if (!configInfo.authProviders.some((p) => p.type === 'local' || p.name === 'local')) {
+      const localConfig = LocalDevProvider.ConfigFromEnvironment({
+        ...process.env,
+        MJ_DEV_AUTH_ENABLED: 'true',
+      });
+      if (localConfig) {
+        configInfo.authProviders.push(localConfig);
+      }
+    }
+  }
+
   // Initialize providers from authProviders config
   if (configInfo.authProviders && configInfo.authProviders.length > 0) {
     for (const providerConfig of configInfo.authProviders) {
       try {
         const provider = AuthProviderFactory.createProvider(providerConfig as AuthProviderConfig);
+        RecordRequireVerifiedEmailSetting(provider, providerConfig as AuthProviderConfig);
         // register() emits the verbose-only "Registered auth provider: … with issuer: …" line
         // (gated by the global verbose flag). Provider NAMES are surfaced compactly in the
         // startup summary `Auth` line at `standard`.
@@ -70,8 +119,7 @@ export function initializeAuthProviders(): void {
  *
  * Called after the data provider and system user are available. Metadata rows are registered in
  * addition to — not instead of — the config-declared ones: a deployment mid-migration may
- * legitimately have both, and a name collision resolves to the metadata row because it registers
- * last and `AuthProviderFactory.register` keys by provider name.
+ * legitimately have both, and names reserved by configuration are excluded from metadata registration.
  *
  * Never throws. An unreachable or empty catalog leaves the config-declared providers exactly as
  * they were, which is what makes adopting this feature a no-op for existing deployments and keeps
@@ -81,6 +129,7 @@ export function initializeAuthProviders(): void {
  */
 export async function InitializeAuthProvidersFromMetadata(contextUser?: UserInfo, provider?: IMetadataProvider): Promise<number> {
   try {
+    AuthProviderEngine.Instance.SetConfiguredProviderNames(configuredProviderNames);
     await AuthProviderEngine.Instance.Config(false, contextUser, provider);
     const count = await AuthProviderEngine.Instance.RegisterAll(contextUser);
     if (count > 0) {

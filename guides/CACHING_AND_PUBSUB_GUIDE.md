@@ -247,6 +247,7 @@ Key rules:
 - Empty values are represented as `_` for readability
 - The aggregate hash uses a djb2 hash function when aggregate expressions are present (otherwise `_`)
 - Connection prefix is appended only when provided — enables multi-connection cache isolation
+- When `RunViewParams.AlternateBaseView` is active (or resolved from a saved User View's `DisplayState.alternateBaseView`), an isolated narrowing segment `|abv:<lowercased-name>` is appended to the fingerprint so cached results for an [Alternate Base View](ALTERNATE_BASE_VIEWS_GUIDE.md) never collide with `BaseView` or another alternate view (and views with `CachePolicy = 'Bypass'` skip caching entirely)
 - Pipe-delimited for easy parsing and debugging
 
 ### Aggregate Hashing
@@ -2026,7 +2027,7 @@ const status = LocalCacheManager.Instance.GetRunViewCacheStatus(fingerprint);
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `ServerAutoCacheMaxRows` | 250 | Max row count for auto-caching unfiltered RunView results (0 = disabled) |
-| `DedupLingerMs` | 5,000 ms | How long resolved RunViews results stay available for instant replay. Entries are **write-invalidated**: a BaseEntity save/delete/remote-invalidate for any entity a batch's params touch drops its lingered AND in-flight entries, so an identical call after a write always re-executes instead of replaying pre-write rows. Params addressed only by ViewID/ViewName (no EntityName) are not tracked. |
+| `DedupLingerMs` | 5,000 ms | How long resolved RunViews results stay available for instant replay. Entries are **write-invalidated**: a BaseEntity save/delete/remote-invalidate for any entity a batch's params touch drops its lingered AND in-flight entries, so an identical call after a write always re-executes instead of replaying pre-write rows. Params addressed only by ViewID/ViewName (no EntityName) are not tracked. **Server-side writes** raise no event in the client process, so `ProviderBase.RouteOperation` (every Remote Operation) and the GraphQL client's transport (every mutation — Actions, agent runs, saves) call `InvalidateRunViewDedupCache()` when they finish, success or failure. Entity `Save()`/`Delete()` and transaction groups pass their own entities (`ExecuteGQL(..., { AffectedEntityNames })`), so a routine save drops only the entries touching what it wrote; a mutation whose writes are unknown drops them all. Call `provider.InvalidateRunViewDedupCache(entityNames?)` yourself after any other path that writes without a local BaseEntity event; with names it drops only entries touching those entities, without names it drops them all. |
 
 ### ProviderBase Client-Side Fast-Start
 
@@ -2048,6 +2049,7 @@ REDIS_URL=redis://user:password@redis-host:6379
 |---------|---------|-------------|
 | `REDIS_KEY_PREFIX` (env) | `mj` | Prefix for every key. Processes that must share a cache use the same prefix. |
 | `REDIS_TTL_SECONDS` (env) / `cacheSettings.sharedCacheTTLSeconds` | 3600 | Expiry of shared cache entries. The environment variable wins. `0` stores entries without expiry. |
+| `REDIS_READ_TIMEOUT_MS` (env) / `cacheSettings.redisReadTimeoutMs` | 2000 | Longest a shared-cache read waits before it is answered as a miss and the server reads the database. Writes and invalidations have no limit. The environment variable wins. `0` waits without a limit. |
 
 Event-driven invalidation is still what keeps shared entries fresh; the expiry bounds how long an entry
 written by something that never publishes (direct SQL, another application) can be served, and lets a
@@ -2256,6 +2258,24 @@ outage. A cache outage should cost latency, not liveness.
 queue — at that point a brief wait is the difference between a warm cache and a cold one, and nothing
 can be stale because nothing is cached yet.
 
+**A connected but saturated Redis does not hang reads.** A lost connection is caught by the rule
+above, but a Redis that stays connected and answers slowly is not. Reads (`GetItem`, `GetItems`,
+`GetIndexGroupKeys`, `GetCategoryKeys`) are raced against `readTimeoutMs` (default 2000 ms) and
+answered as a cache miss when they lose, logged at most once per ten seconds. Writes, removals and
+invalidations are not timed out; that is also why this is not ioredis's client-wide `commandTimeout`.
+`GetIndexGroupKeys` is asked by saves to find the slots peer servers wrote, so when it times out the
+command is left running and the slots it returns are removed once Redis answers: a stall delays that
+invalidation rather than dropping it. When a mutation or index-group lookup fails while disconnected
+or due to a transient Redis error, the provider tracks bounded dirty keys, index groups, and
+categories (default caps: 1,000 keys, 256 groups, 64 categories — escalating to a category clear or
+cache-category flush on overflow) and replays those deletions to Redis before allowing affected reads
+to hit again; other keys keep answering. A notification that fails to publish is replayed the same
+way. Connected transient failures retry with exponential backoff and issue surgical
+invalidations without dropping the full local cache. After a disconnect, a replay that Redis refuses
+flushes the local cache once, however often it is retried, and the replay that succeeds flushes it
+again, because entries cached in between may have missed peer events. That replay also advances the
+shared epoch and broadcasts peer invalidations.
+
 **Reconnection never gives up.** The ceiling is on the delay between attempts
 (`maxRetryDelayMs`, default 30s), not on the number of attempts. Setting `maxRetries` reinstates a
 hard surrender and should only be done by a short-lived script that genuinely ought to fail rather
@@ -2272,10 +2292,10 @@ provider.OnConnectionRestored(() => health.markCacheUp());
 provider.OnReconciliationRequired(() => myEngine.flushEverythingItHolds());
 ```
 
-These are the primary signal **because logging cannot carry it in production**: `LogStatus` and
-`LogStatusEx` are both suppressed when `GetProductionStatus()` is true, so the lifecycle messages
-never reach a deployed log pipeline. Loss and recovery are therefore also logged on the error
-channel, which does survive.
+These are the primary signal because `LogStatus` and default `LogStatusEx` calls are suppressed
+when `GetProductionStatus()` is true (unless `includeInProduction: true` is passed explicitly), so
+ordinary status messages do not reach a deployed log pipeline. Loss and recovery are therefore also
+logged on the error channel, which does survive.
 
 ### Immediately after a reconnect
 
@@ -2290,9 +2310,16 @@ shared-cache mutation, carried on every `CacheChangedEvent` as `Epoch`, and comp
 | On reconnect | What happens |
 |---|---|
 | Epoch unchanged | **The local cache is KEPT.** Nothing was invalidated anywhere while this process was away, so what it holds is still valid. |
-| Epoch advanced | **Everything local is dropped** and re-warmed — this process cannot know *what* it missed. |
+| Epoch unchanged, but a refused replay already flushed during this outage | **Flush again.** Entries cached between that flush and the reconnect are not trusted. |
+| Epoch moved only by this process's own writes | **The local cache is KEPT.** |
+| Epoch advanced otherwise | **Everything local is dropped** and re-warmed — this process cannot know *what* it missed. |
 | This process mutated while disconnected | The epoch is bumped so **siblings** flush too, and this process flushes as well. |
 | The epoch cannot be read | **Flush.** If correctness cannot be established, the safe answer is the expensive one. |
+
+A process compares Redis against the epoch it is **caught up to**, not the highest one it has seen. An
+event received on a live subscription moves that point; its own write moves it only when the write is
+the very next epoch. Otherwise a write made while just the subscription was down would hide a sibling's
+change that never arrived.
 
 The first row is the reason the counter exists. A blind flush-on-every-reconnect is also correct, but
 it throws away a valid cache every time a connection blips.
@@ -2328,10 +2355,13 @@ about twenty packages. It therefore has its own wiring into this architecture.
 
 | Trigger | What happens |
 |---|---|
-| A `MJ: Users` or `MJ: User Roles` row is saved or deleted **in this process** | The cache hears the `BaseEntity` event, reloads (bursts are collected into one read), and writes `__MJ_UserCache_Stamp__` to the shared store |
-| Another process wrote that stamp | Each server hears the notice, waits a short random delay, and reloads |
-| A tool cleared the **RunView** category of the shared cache (`mj sync push`, `mj codegen`, `mj migrate`, and `mj cache clear` without `--category`) | That clear reaches the same subscription, so servers reload. A clear scoped to another category alone (`--category DatasetCache`) does **not** — nothing about users lives there |
-| Anything else — raw SQL, another application, a restore | `RefreshIfChangedInDatabase()` compares two row counts and the newest `__mj_UpdatedAt` with the database and reloads only when they differ. MJAPI runs it on `cacheSettings.userCacheCheckIntervalSeconds` (default 300; 0 disables) |
+| A `MJ: Users` or `MJ: User Roles` row is saved or deleted **in this process** | The cache hears the `BaseEntity` event and, after collecting a burst, reloads **only the users it names** (`RefreshUsers`, one `ID IN (…)` read). It sends their IDs to the other servers on the Redis channel `mj-user-cache-users-changed` (`{"Source": <process>, "UserIDs": [...]}`). A change that cannot be named (a role moved between users, no usable ID) or more than 200 users reloads everyone instead |
+| Another server sent user IDs on `mj-user-cache-users-changed` | Each server waits a short random delay and reloads those users. It never re-announces another server's change |
+| Another process wrote `__MJ_UserCache_Stamp__` | Each server runs the delta check below, which reloads only the users whose rows changed. Servers on an earlier release write only the stamp, so this is how their changes arrive |
+| A tool cleared the **RunView** category of the shared cache (`mj sync push`, `mj codegen`, `mj migrate`, and `mj cache clear` without `--category`) | That clear reaches the same subscription, so servers reload. A clear scoped to another category alone (`--category DatasetCache`) does **not**, because nothing about users lives there |
+| Anything else: raw SQL, another application, a restore | `RefreshIfChangedInDatabase()` compares two row counts and the newest `__mj_UpdatedAt` with the database. When they differ, it reloads the users whose user or role rows changed since its last check (looking back an extra 15 s for transactions that committed late). It reloads everyone when the changed rows name no user, or when the counts still disagree afterwards (a deleted row). MJAPI runs it on `cacheSettings.userCacheCheckIntervalSeconds` (default 300; 0 disables) |
+
+**Delivery and rolling upgrades.** MJAPI gives the cache the two-tier store (`TwoTierCacheStorageProvider`), which passes the channel calls straight to the Redis provider. A per-user message counts as delivered only when a server other than the sender received it. While Redis is unreachable it reaches nobody, so the cache writes the stamp instead. `cacheSettings.userCacheLegacyStampNotice` (default `true`) also writes the stamp after every delivered message, so servers on an earlier release, which listen only to the stamp, still reload during a rolling upgrade. Set it to `false` once every server runs a release that has the per-user channel.
 
 The stamp lives in the `default` category, which MJAPI publishes as a key-only notice, so a user
 change costs one small message per server rather than a payload.
@@ -2617,10 +2647,12 @@ mechanisms available (`BaseEngine` property configs, a `LocalCacheManager` chang
 periodic staleness check). A cache with none of those is stale from the first write on any other
 server, and no amount of testing in one process will show it.
 
-## Further Reading
-
+## Related Guides & Package References
 - [`packages/MJCore/README.md`](../packages/MJCore/readme.md) — Core framework overview
 - [`packages/RedisProvider/README.md`](../packages/RedisProvider/README.md) — Redis provider setup
 - [`packages/GraphQLDataProvider/README.md`](../packages/GraphQLDataProvider/README.md) — Client-side data provider
 - [`packages/MJServer/README.md`](../packages/MJServer/README.md) — Server configuration
 - [`guides/DASHBOARD_BEST_PRACTICES.md`](DASHBOARD_BEST_PRACTICES.md) — Dashboard patterns including engine caching
+- [Server Scaling & Pluggable Broadcast Architecture](SERVER_SCALING_AND_BROADCAST_ARCHITECTURE.md) — Multi-replica cache invalidation and broadcast adapters
+- [Serverless Database Auto-Pause Guide](SERVERLESS_DATABASE_AUTO_PAUSE_GUIDE.md) — Keeping engines warm and avoiding idle DB wake-ups
+- [Transport-Layer Architecture Guide](TRANSPORT_LAYER_ARCHITECTURE_GUIDE.md) — How invalidation events travel between server and client

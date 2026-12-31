@@ -18,7 +18,7 @@
  */
 import { AIEngine } from '@memberjunction/aiengine';
 import { AgentRunner } from '@memberjunction/ai-agents';
-import { Assert, settle } from '@memberjunction/testing-integration';
+import { Assert, settle, SkipCheck } from '@memberjunction/testing-integration';
 import { verifyAgentRun } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
@@ -41,7 +41,10 @@ interface AgentSpec {
 // One basic run per named agent, plus heavier exercise of Demo Loop Agent and Research Agent across
 // several different prompts so the run/step/persistence machinery is hit on varied paths.
 const AGENTS: AgentSpec[] = [
-    { Name: 'Sage', Message: process.env.SAGE_MESSAGE ?? 'What is 2 + 2? Reply with just the number.' },
+    // No "reply with just the number": Sage is a loop agent whose every turn must be a JSON response
+    // object, and a model that obeys that instruction answers a bare `4`, which fails validation on
+    // every retry until the safety net ends the run.
+    { Name: 'Sage', Message: process.env.SAGE_MESSAGE ?? 'What is 2 + 2?' },
     { Name: 'Query Builder', Message: process.env.QUERY_BUILDER_MESSAGE ?? 'How many users are in the system?' },
     // Flow agent (deterministic graph traversal, no LLM prompts). Its action steps hit external APIs
     // that may not be keyed here, so we assert the flow EXECUTED + persisted, not external success.
@@ -68,8 +71,7 @@ export const AgentRunnerChecks: NamedCheck[] = [
                 ? AGENTS.filter((s) => `${s.Label ?? ''} ${s.Name}`.toLowerCase().includes(filter))
                 : AGENTS;
             if (selected.length === 0) {
-                console.log(`      → no agent spec matched AGENT_FILTER='${filter}' — nothing to run (pass).`);
-                return;
+                SkipCheck(`no agent spec matched AGENT_FILTER='${filter}' — nothing to run; unset AGENT_FILTER or match a spec name/label`);
             }
 
             for (const spec of selected) {

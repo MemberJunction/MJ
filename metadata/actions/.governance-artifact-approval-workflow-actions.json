@@ -1,0 +1,899 @@
+[
+  {
+    "fields": {
+      "Name": "Governance: Run Artifact Approval Workflow",
+      "Description": "Resolves the org-configured query and action approval Flow workflow (via MJ: Application Settings 'Governance.ArtifactApprovalWorkflow', falling back to 'Governance: Query and Action Code Approval Workflow') and executes it for the specified pending Query or Action.",
+      "DriverClass": "Governance: Run Artifact Approval Workflow",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-file-shield",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Security"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ArtifactType",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "Target artifact type: 'Query' or 'Action'."
+          },
+          "primaryKey": {
+            "ID": "3ADB2966-2D35-4858-B87E-41AAAC3E40C7"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.830Z",
+            "checksum": "81833a5f87bbbdfdeb862b60856df8d34d38edbec2c2e722d922598a18ee59db"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "UUID of the pending MJ: Queries or MJ: Actions record."
+          },
+          "primaryKey": {
+            "ID": "3FEC53D8-53A9-47B2-A686-169FB2E7720F"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.840Z",
+            "checksum": "bc5e304dd9bcd0d3f3e1b08c718f41a67badb3aadaeaed15652f6ca01d39c7e9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ApproverUserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional designated non-author reviewer UserID."
+          },
+          "primaryKey": {
+            "ID": "486F61E8-3AF4-406F-BEE3-11420FCB925C"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.852Z",
+            "checksum": "5e575e8eb9196bb4d4e6a30c9fa78971acc08db32e6dbe4769d7cf20bb5743df"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "When true, suppresses approval task dispatch and notifications."
+          },
+          "primaryKey": {
+            "ID": "DAC87D3E-EC08-434A-BF53-9B7178981F9D"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.862Z",
+            "checksum": "75a7758a0d8a1ffa1b09d59827f5edc81268cd252b35702d8f679433ba3cb315"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RiskLevel",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Pre-review risk level (Low, Medium, High)."
+          },
+          "primaryKey": {
+            "ID": "B516AC55-28B5-4426-8A1A-AC1705C4CAB9"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.874Z",
+            "checksum": "d9588b0ec01aa5466738eb0ba39aafd7894b90dc997e56689744394622e8b28d"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FindingCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Number of pre-review security/performance findings."
+          },
+          "primaryKey": {
+            "ID": "08595430-C178-4D5E-AFBE-8FC044A1369A"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.884Z",
+            "checksum": "0ddcbe2f78af2e147344eab28e5f634d830eb6a3e08968532de03c3d33424255"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ApprovalRouted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether the artifact was routed to a non-author approver."
+          },
+          "primaryKey": {
+            "ID": "DB979068-8F32-4502-82A8-D92BC5623732"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.894Z",
+            "checksum": "2293afde7b441c7b03861adc12b89c75bb6b7c1ac05a6f344a9edcdcbdcce1f4"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Governance artifact approval workflow completed."
+          },
+          "primaryKey": {
+            "ID": "140740DE-A7F5-45EC-8067-BD22C24D9C1A"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.900Z",
+            "checksum": "d130abcc660620ef85097f7e49b6260691fc52385df44141414353df3c8e152a"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "DISABLED_BY_SETTING",
+            "IsSuccess": true,
+            "Description": "Workflow explicitly disabled via Governance.ArtifactApprovalWorkflow."
+          },
+          "primaryKey": {
+            "ID": "3E6021BC-101D-4A6B-8C22-325C6B1C687E"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.905Z",
+            "checksum": "d4699f584c57f0da1f9a23d454954181859fb72bf96074d52a04d3e81593844f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISCONFIGURED_WORKFLOW",
+            "IsSuccess": false,
+            "Description": "Configured workflow is missing, inactive, or not a Flow agent."
+          },
+          "primaryKey": {
+            "ID": "A2765219-12AE-4426-8D17-A268E69CA99F"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.911Z",
+            "checksum": "f27157360ed4c2fbb546109f1ede8fffef1a4e75a65ffe2a1e826f7d24e10af4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "WORKFLOW_BLOCKED",
+            "IsSuccess": false,
+            "Description": "Workflow halted on a blocked stage (e.g., not Pending, unresolvable author, or self-approval)."
+          },
+          "primaryKey": {
+            "ID": "6F42F51E-5868-4F68-9717-7D5301549CEC"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.918Z",
+            "checksum": "8474fe691b9824d8780d48debf2f917da8d883b170b58f4b967d072b82d9c366"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "WORKFLOW_INCOMPLETE",
+            "IsSuccess": false,
+            "Description": "Canonical workflow ended without finalizing."
+          },
+          "primaryKey": {
+            "ID": "87643D44-D2F1-4EB0-940A-99A3260610F8"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.923Z",
+            "checksum": "9dfee085473befa0245eab2514e64f877b9c241e35950a4894e5a54f05898316"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "D67C9437-32D7-4289-AA00-7E5596DFA69D"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:37:12.761Z",
+      "checksum": "41331dba89161ee3b78c998a7baff08b6c190cd20517a053659e0e4513540f6f"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Governance: Load Pending Artifact for Review",
+      "Description": "Step 1 of Governance: Query and Action Code Approval Workflow. Verifies Pending state and resolves AuthorUserID from MJ: Record Changes.",
+      "DriverClass": "Governance: Load Pending Artifact for Review",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-magnifying-glass",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Security"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ArtifactType",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "'Query' or 'Action'."
+          },
+          "primaryKey": {
+            "ID": "B8F4C6B1-A6A1-4FE3-B9A1-3079CA032C7E"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.931Z",
+            "checksum": "fa88b6be46c24ec58a15645b47101bf8900f42abe332f69a52cb3a5b4cd2d1f5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "Record UUID."
+          },
+          "primaryKey": {
+            "ID": "F5F0A451-363C-4718-B81D-EE86133B957F"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.938Z",
+            "checksum": "07f7af7e11d5bf6bf99c065c5bbbf43e3a9ecda13b317468c669380c0c08206f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ArtifactLoaded",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when Pending artifact and AuthorUserID loaded."
+          },
+          "primaryKey": {
+            "ID": "E87C3037-7BAA-4694-A484-612D94775421"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.947Z",
+            "checksum": "3ed0e06ba569ce340d0c1f4f61de91e45ae4573216ae6a5b1951df770002d24f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LoadBlocked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when load halted on a hard block."
+          },
+          "primaryKey": {
+            "ID": "C965E330-7770-4AD3-BB3F-1F3B7F588D03"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.957Z",
+            "checksum": "5443af8ac6b1b3a012831c3ea07d5c71a9ce6397ce745c03d24fb356373fe72f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AuthorUserID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Authoritative last-author UserID excluded from self-approval."
+          },
+          "primaryKey": {
+            "ID": "4CE848DF-FA2B-4A99-B194-B48B4B907CA1"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.970Z",
+            "checksum": "9fa563b39384d3e18eee4fb707b49e67566446860635c86a6824e5cfa635d9fd"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IsCodeBearing",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when artifact carries executable SQL or code."
+          },
+          "primaryKey": {
+            "ID": "9015CECC-8899-401E-B146-092911C84BC3"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.980Z",
+            "checksum": "2f1bf6d5d5c7eef6b1d08709bf163604a6fb3423a9a6891907bc19be85ba8c1c"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "2FEA6B51-280C-4734-810C-58331CBA361E"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:37:12.777Z",
+      "checksum": "aea3e64ade8dc7c5a7f53b10534339672939c66cb33234a846aaacc0821d6ae5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Governance: Run Artifact Pre-Review",
+      "Description": "Step 2 of Governance: Query and Action Code Approval Workflow. Runs security and performance pre-review in memory and outputs risk scalars only.",
+      "DriverClass": "Governance: Run Artifact Pre-Review",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-shield-halved",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Security"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ArtifactType",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "'Query' or 'Action'."
+          },
+          "primaryKey": {
+            "ID": "5987ADA1-0411-4FDB-8468-3AF0149CA1FC"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.988Z",
+            "checksum": "fa88b6be46c24ec58a15645b47101bf8900f42abe332f69a52cb3a5b4cd2d1f5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "Record UUID."
+          },
+          "primaryKey": {
+            "ID": "0097D49C-DFAA-4B36-A064-A0C266B213D9"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:12.997Z",
+            "checksum": "07f7af7e11d5bf6bf99c065c5bbbf43e3a9ecda13b317468c669380c0c08206f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PreReviewCompleted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when pre-review succeeded."
+          },
+          "primaryKey": {
+            "ID": "6776F38D-416A-4740-BE2F-E0BC0B14CDA4"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.006Z",
+            "checksum": "32b4a8163838389f9753fef527dd297323918fe652e0122d072fc7d4192ce1a3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PreReviewBlocked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when pre-review halted on a hard block."
+          },
+          "primaryKey": {
+            "ID": "F3CB0D92-075C-4194-B53D-D08A009E4497"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.016Z",
+            "checksum": "6c92b27bc6af7d04e16db4bcfa2ec95c7357baadea889802ac07a010c56debb5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RiskLevel",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Risk tier (Low, Medium, High)."
+          },
+          "primaryKey": {
+            "ID": "D905B756-5F36-4D2F-AD24-C5629B663C73"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.026Z",
+            "checksum": "29a743ae24832cd7051e20da5e05eedf393860fa4e21976361984b968c17a48e"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FindingCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Finding count."
+          },
+          "primaryKey": {
+            "ID": "62B8AB16-5FA0-4EA8-89D4-4423CAC485DF"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.034Z",
+            "checksum": "5edb53cb159936a12a24d6700df5007b53e838878ca4cbed5052eb184f6cadf0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RequiresElevatedReview",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when High-severity findings require elevated approval."
+          },
+          "primaryKey": {
+            "ID": "8BFC5399-A47C-4CB6-9992-8485851B8F4E"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.045Z",
+            "checksum": "f99839e6511a5b40f3b71480cded484a4928d1c3e947cba8b1ce92a4211ddefe"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "1C90F666-0B69-412E-BDA4-C8BFB666F062"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:37:12.791Z",
+      "checksum": "0afc73a9854946f6e7bcbaa335f5c8534670f459e2cf0cb2adc6fb1a190a95b9"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Governance: Route Non-Author Approval Gate",
+      "Description": "Step 3 of Governance: Query and Action Code Approval Workflow. Enforces non-author exclusion and dispatches admin approval review.",
+      "DriverClass": "Governance: Route Non-Author Approval Gate",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-user-check",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Security"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ArtifactType",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "'Query' or 'Action'."
+          },
+          "primaryKey": {
+            "ID": "3BDDA2F1-003E-4559-8EAB-4F657173940C"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.054Z",
+            "checksum": "fa88b6be46c24ec58a15645b47101bf8900f42abe332f69a52cb3a5b4cd2d1f5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "Record UUID."
+          },
+          "primaryKey": {
+            "ID": "65B8E897-4419-454E-BE53-C1866130D8F4"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.064Z",
+            "checksum": "07f7af7e11d5bf6bf99c065c5bbbf43e3a9ecda13b317468c669380c0c08206f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AuthorUserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "Excluded author UserID."
+          },
+          "primaryKey": {
+            "ID": "44BF9AB2-1EF4-4F4F-9C29-8C0976EA8659"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.074Z",
+            "checksum": "a6135b48584d25e7541302122d3c1ff03e393c35b72fadf7cf71748a33ba80b8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ApproverUserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional designated reviewer UserID (must differ from AuthorUserID)."
+          },
+          "primaryKey": {
+            "ID": "255E877A-6BA5-4114-9F6F-2F36E310265B"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.085Z",
+            "checksum": "85a991c7dc42716c447792616133f197d2e8deeef401255226bc84260b193470"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RiskLevel",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "Low",
+            "Description": "Pre-review risk level."
+          },
+          "primaryKey": {
+            "ID": "AD6BF26F-EA67-49E2-9256-FE8E7B687FD6"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.094Z",
+            "checksum": "b9d1b2faa24b0e4ab447053fc2e61471cf111068dd8d5b43f59398b40106bbc6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FindingCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Finding count."
+          },
+          "primaryKey": {
+            "ID": "1BF21CF4-E89B-4631-BF22-E706DAB4342F"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.102Z",
+            "checksum": "7221c248e027f87a5f2e194baf08341923b9590ae5d95e28ee42f44cb9fea748"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RequiresElevatedReview",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "Elevated review flag."
+          },
+          "primaryKey": {
+            "ID": "532B4C6A-7C95-4D7A-BA71-E674808C4397"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.111Z",
+            "checksum": "3b12857bb58d534f8d27a9f47ad7e079e41106ee839173619a241e53771be8f4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "Suppresses task dispatch when true."
+          },
+          "primaryKey": {
+            "ID": "B6557395-E8FF-466F-9D9E-27CDE14F0278"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.119Z",
+            "checksum": "d84dc4545179878fc39ba4d39635c331a1b5009d8b3fe360461041301c5d22d8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ApprovalRouted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether approval review was dispatched."
+          },
+          "primaryKey": {
+            "ID": "E2417FE9-F9F9-4D6C-86EB-AD81F4032CE9"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.127Z",
+            "checksum": "e06b136f9a7b9abbe1d88c31492f6374efa2d6f0358abf9d2cd08b06c7aa2edd"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ApprovalRoutingBlocked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when routing halted on a hard block (e.g., self-approval)."
+          },
+          "primaryKey": {
+            "ID": "C2013E44-5C46-49BA-9E7E-C9CEAD67FA0A"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.139Z",
+            "checksum": "92a7bae29df3868ff94d13422aef268a56d9f5e54c120f70e695dc4934540665"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ApprovalRoutingPartialFailure",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True on non-blocking dispatch errors."
+          },
+          "primaryKey": {
+            "ID": "620AFE01-787D-4EA7-BD8B-8AFD14311CB0"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.150Z",
+            "checksum": "f3ea9cf0f395031eeb0990affd324bad5de2af2030b5c1b025ec7f12c0dfab75"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "60DCF26D-C207-4A9C-999E-2AA4DBF9302F"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:37:12.806Z",
+      "checksum": "fcba3e944be53e18012e1f8f7f3da3f9eb34878dba7e00ce023dffeb9393fdc2"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Governance: Finalize Artifact Approval Workflow",
+      "Description": "Step 4 of Governance: Query and Action Code Approval Workflow. Invokes requester notification hook and finalizes workflow run.",
+      "DriverClass": "Governance: Finalize Artifact Approval Workflow",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-flag-checkered",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Security"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ArtifactType",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "'Query' or 'Action'."
+          },
+          "primaryKey": {
+            "ID": "A52B3F6D-D87F-4B95-A978-49A5E8CEDF81"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.159Z",
+            "checksum": "fa88b6be46c24ec58a15645b47101bf8900f42abe332f69a52cb3a5b4cd2d1f5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "Record UUID."
+          },
+          "primaryKey": {
+            "ID": "2245D846-A0B3-4A8D-AD09-975306056D5E"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.166Z",
+            "checksum": "07f7af7e11d5bf6bf99c065c5bbbf43e3a9ecda13b317468c669380c0c08206f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AuthorUserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Author UserID."
+          },
+          "primaryKey": {
+            "ID": "BC2674B2-6F9F-4465-BC0E-3FFDA4DEC926"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.174Z",
+            "checksum": "0c199808668cdf415823501a1324fb00a9934bc969f77594679dd2a2c66b88d9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RiskLevel",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "Low",
+            "Description": "Risk level."
+          },
+          "primaryKey": {
+            "ID": "73ACB8F4-2A82-477C-A6ED-F8EF4B859352"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.182Z",
+            "checksum": "1b9eb88beaa25a373cdec4fb2f32e940313cef9af2a29ff647c4fd9b2eb19a52"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ApprovalRouted",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "Whether approval was routed."
+          },
+          "primaryKey": {
+            "ID": "C97EF31F-CEDB-438A-AC36-CD2131BC49BD"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.192Z",
+            "checksum": "6596423cacf459e5241bec7f774dbaa48ac63894039d847f712ca6870d896e8c"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ApprovalRoutingPartialFailure",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "Partial failure indicator."
+          },
+          "primaryKey": {
+            "ID": "062300C1-ADF4-4C1B-AD58-3428556F8FDA"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.201Z",
+            "checksum": "8e3a4dd042733707f3414bfab83c1ac6d85f09b6c5e0764dcc62c1a4466a22df"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ApprovalWorkflowFinalized",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when workflow finalized."
+          },
+          "primaryKey": {
+            "ID": "FFC8674E-823D-4D32-950D-A22A0CB4AC78"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.222Z",
+            "checksum": "aac9f12a7275c795dcaee2084917eee247de3d6540edf05094599115ba73b2d9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OverallSuccess",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when no partial failures occurred."
+          },
+          "primaryKey": {
+            "ID": "4D806B2F-C394-4CF4-8051-BA215C33F6B1"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:37:13.244Z",
+            "checksum": "b649ca03611be0a34e0a7439faded20bb7a94e6e5bc3470bad84dabd944fe692"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "546F06C5-31BB-4501-A4A8-9F02753F6D64"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:37:12.819Z",
+      "checksum": "b43284e36a2fa37fadb885d17b51f81428df0aac6855d5a2cf44e9e0659915b9"
+    }
+  }
+]

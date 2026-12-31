@@ -87,6 +87,7 @@
             [environmentId]="environmentId"
             [currentUser]="currentUser"
             [baseFilter]="tasksFilter"
+            [BaseFilterResolver]="TasksFilterResolver"
             [activeTaskId]="activeTaskId"
             (openEntityRecord)="onOpenEntityRecordFromTasks($event)">
           </mj-tasks-full-view>
@@ -101,7 +102,6 @@
             [currentUser]="currentUser"
             [conversationId]="selectedConversationId"
             [conversation]="selectedConversation"
-            [threadId]="selectedThreadId"
             [isNewConversation]="isNewUnsavedConversation"
             [pendingMessage]="pendingMessageToSend"
             [pendingAttachments]="pendingAttachmentsToSend"
@@ -111,13 +111,12 @@
             [pendingArtifactVersionNumber]="pendingArtifactVersionNumber"
             (conversationRenamed)="onConversationRenamed($event)"
             (openEntityRecord)="onOpenEntityRecord($event)"
+            (ConfigureAgentBindings)="OnConfigureAgentBindings($event)"
             (navigationRequest)="onNavigationRequest($event)"
             (taskClicked)="onTaskClicked($event)"
             (artifactLinkClicked)="onArtifactLinkNavigation($event)"
             (conversationCreated)="onConversationCreated($event)"
             (realtimeConversationReady)="onRealtimeConversationReady($event)"
-            (threadOpened)="onThreadOpened($event)"
-            (threadClosed)="onThreadClosed()"
             (pendingArtifactConsumed)="pendingArtifactId = null; pendingArtifactConversationId = null; pendingArtifactVersionNumber = null"
             (pendingMessageConsumed)="pendingMessageToSend = null; pendingAttachmentsToSend = null; pendingMessageConversationId = null"
             (pendingMessageRequested)="onPendingMessageRequested($event)">
@@ -140,6 +139,7 @@
             [versionNumber]="activeVersionNumber ?? undefined"
             [showSaveToCollection]="activeTab !== 'collections'"
             [viewContext]="activeTab === 'collections' ? 'collection' : 'conversation'"
+            [Scope]="activeTab === 'collections' ? null : ArtifactViewerScope"
             [contextCollectionId]="collectionState.activeCollectionId ?? undefined"
             [canShare]="canShareActiveArtifact"
             [canEdit]="canEditActiveArtifact"
@@ -172,6 +172,7 @@
     [isOpen]="isArtifactShareModalOpen"
     [artifact]="artifactToShare"
     [currentUser]="currentUser"
+    [Provider]="ProviderToUse"
     (saved)="onArtifactShared()"
     (cancelled)="onArtifactShareModalClose()">
   </mj-artifact-share-modal>

@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT265 - Record Digests and Record Processes (Security Allowlists Hashing Queue)",
+    "Description": "Exercises live 7-step Record Digest builds on SQL Server and PostgreSQL, SourceHash unchanged skipping, low-confidence namesake disambiguation holds, fail-closed epoch and role revocation, ArtifactGraphIndexer no-index exclusion, explicit FK edge allowlists, claim entailment validation, and QueueProcessRunDispatcher cost caps and evenly-spread scheduling.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "Atomic System Only MJ Doc and verbatim citations persist; SourceHash unchanged skips incur $0 cost; namesakes < 0.85 are held out of prose; epoch revocation and unauthorized users fail-closed clearing both body and citations; unlisted FK edges and unsupported claims are rejected; queue cost cap and spread scheduling hold."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "record-digests"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "4a9d6f21-8c14-4b73-a52e-7e1b9c3d8f42"
+  }
+}

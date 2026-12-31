@@ -1,0 +1,22 @@
+[
+  {
+    "fields": {
+      "Name": "ai.experiment.score",
+      "Description": "Async per-(ObservationID, SplitTestGoalID) scoring work items published when ServerAIExperimentInterceptor completes a live AI canary observation. Idempotent under redelivery.",
+      "TransportID": "@lookup:MJ: Work Queue Transports.Name=Database",
+      "IsFifo": false,
+      "AllowExternalPublish": false,
+      "MaxPayloadBytes": 65536,
+      "DefaultDeduplicationTTLSeconds": 86400,
+      "RetentionDays": 14,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "2B6D02F1-5DB3-4226-9910-38FF9C82DDA8"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:28.948Z",
+      "checksum": "e4110fd426421bbe4dc914196d7cb8dccbdd74b8047d56c6f04d135807d1e957"
+    }
+  }
+]

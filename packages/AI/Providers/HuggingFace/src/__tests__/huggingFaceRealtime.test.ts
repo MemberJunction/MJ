@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { RealtimeProxyRegistry, type JSONObject, type RealtimeSessionParams, type RealtimeTranscript, type RealtimeToolCall } from '@memberjunction/ai';
 import type { IOpenAIRealtimeConnection } from '@memberjunction/ai-openai';
 import type { OpenAIRealtimeError } from 'openai/realtime/index';
@@ -212,6 +212,21 @@ describe('HuggingFaceRealtime', () => {
             expect(pact['sampleRate']).toBe(HUGGINGFACE_DEFAULT_PCM_SAMPLE_RATE);
         });
 
+        it('carries the host cap as MaxSessionSeconds, and leaves it unset when the host sets none (no provider cap is known)', async () => {
+            const driver = new TestHuggingFaceRealtime('secret-key');
+            process.env['MJAPI_PUBLIC_URL'] = 'https://mjapi.example.com';
+            expect((await driver.CreateClientSession(makeParams({ MaxSessionSeconds: 900 }))).MaxSessionSeconds).toBe(900);
+            const unset = await driver.CreateClientSession(makeParams());
+            expect(unset.MaxSessionSeconds).toBeUndefined();
+        });
+
+        it('takes the proxy origin from Config.proxyBaseUrl before MJAPI_PUBLIC_URL', async () => {
+            const driver = new TestHuggingFaceRealtime('secret-key');
+            process.env['MJAPI_PUBLIC_URL'] = 'https://mjapi.example.com';
+            const config = await driver.CreateClientSession(makeParams({ Config: { proxyBaseUrl: 'https://edge.example.com/some/path' } }));
+            expect(config.EphemeralToken.startsWith('wss://edge.example.com/realtime-proxy?ticket=')).toBe(true);
+        });
+
         it('registers the ticket so the proxy can consume the internal endpoint + auth once', async () => {
             const driver = new TestHuggingFaceRealtime('secret-key');
             process.env['MJAPI_PUBLIC_URL'] = 'http://localhost:4000';
@@ -406,6 +421,30 @@ describe('HuggingFaceRealtime', () => {
             expect(frames[1].type).toBe('response.create');
         });
 
+        it('drops a video frame instead of appending it as audio, reports it once, and still appends audio (#5091)', async () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            try {
+                const driver = new TestHuggingFaceRealtime('');
+                const session = await startSession(driver, makeParams());
+                const beforeCount = driver.Fake.Sent.length;
+                const jpeg = new Uint8Array([0xff, 0xd8, 0xff]);
+                session.SendInput({ Data: jpeg.buffer, Kind: 'video', MimeType: 'image/jpeg' });
+                session.SendInput({ Data: jpeg.buffer, Kind: 'video', MimeType: 'image/jpeg' });
+
+                expect(driver.Fake.Sent.length).toBe(beforeCount);
+                const drops = warn.mock.calls.filter((call) => String(call[0]).startsWith('[huggingfaceRealtime] Dropped video input of type image/jpeg'));
+                expect(drops).toHaveLength(1);
+
+                const audio = new Uint8Array([1, 2, 3, 4]);
+                session.SendInput({ Data: audio.buffer, Kind: 'audio' });
+                expect(driver.Fake.Sent.slice(beforeCount)).toEqual([
+                    { type: 'input_audio_buffer.append', audio: Buffer.from(audio).toString('base64') },
+                ]);
+            } finally {
+                warn.mockRestore();
+            }
+        });
+
         it('skips RequestSpokenUpdate while a response is active', async () => {
             const driver = new TestHuggingFaceRealtime('');
             const session = await startSession(driver, makeParams());
@@ -566,13 +605,31 @@ describe('QA hardening regressions (plan A-items, HF-specific)', () => {
         await expect(session.WaitForConfigApplied()).resolves.toBeUndefined();
     });
 
-    it('A2: HF reports CanReconfigureTurnMode false and Reconfigure sends nothing', async () => {
+    it('A2: HF reports CanReconfigureTurnMode false, SupportsTextOnlyOutput false, and Reconfigure sends nothing', async () => {
         const driver = new TestHuggingFaceRealtime('');
         const session = await startSession(driver, makeParams());
-        expect(session.Capabilities).toEqual({ CanReconfigureTurnMode: false });
+        // Upstream huggingface/speech-to-speech ignores session-level `output_modalities`, so HF
+        // declares `SupportsTextOnlyOutput: false` and relies on `SupportsSilentAudioMode: true`.
+        expect(session.Capabilities).toEqual({
+            CanReconfigureTurnMode: false,
+            SupportsTextOnlyOutput: false,
+            SupportsSilentAudioMode: true,
+        });
         const before = driver.Fake.Sent.length;
         session.Reconfigure({ DisableAutoResponse: true });
         expect(driver.Fake.Sent.length).toBe(before);
+    });
+
+    it('A2b: HF listen-only session omits session-level output_modalities and strips audio.output', async () => {
+        const driver = new TestHuggingFaceRealtime('');
+        await startSession(driver, makeParams({ OutputMode: 'listen-only', Voice: 'af_heart' }));
+        const first = driver.Fake.Sent[0];
+        if (first.type === 'session.update' && first.session.type === 'realtime') {
+            expect(first.session.output_modalities).toBeUndefined();
+            expect(first.session.audio?.output).toBeUndefined();
+        } else {
+            throw new Error('expected realtime session.update');
+        }
     });
 
     it('A3: a Config bag `type` key cannot break the strict-endpoint session.update', async () => {
@@ -597,3 +654,33 @@ describe('QA hardening regressions (plan A-items, HF-specific)', () => {
         expect(seen).toHaveLength(0);
     });
 });
+
+describe('HuggingFaceRealtime DriverFacts', () => {
+    it('declares its own DriverFacts, with the provider ceiling unknown', () => {
+        expect(Object.prototype.hasOwnProperty.call(HuggingFaceRealtime, 'DriverFacts')).toBe(true);
+        expect(HuggingFaceRealtime.DriverFacts.ProviderMaxSessionSeconds).toBeUndefined();
+    });
+
+    it('declares no SupportedTurnSettings: its profile maps no normalized turn field', () => {
+        expect(HuggingFaceRealtime.DriverFacts.SupportedTurnSettings).toBeUndefined();
+    });
+
+    it('reconnects in place by delegating to OpenAIRealtimeSession.Reconnect with a fresh raw connection (#21)', async () => {
+        const driver = new TestHuggingFaceRealtime('secret');
+        const session = await startSession(driver, makeParams({ SystemPrompt: 'HF base prompt.' }));
+        const conn1 = driver.Fake;
+        driver.Emit({ type: 'conversation.item.input_audio_transcription.completed', transcript: 'HF user turn' });
+
+        const conn2 = new FakeConnection();
+        driver.Fake = conn2;
+        const reconnectPromise = session.TriggerReconnect('duration-expiry');
+        await new Promise((r) => setTimeout(r, 0));
+        conn2.Fire({ type: 'session.created' } as unknown as RealtimeServerEvent);
+        expect(await reconnectPromise).toBe(true);
+
+        expect(conn1.Closed).toBe(true);
+        const update = conn2.Sent.find((e) => e.type === 'session.update');
+        expect(update).toBeDefined();
+    });
+});
+

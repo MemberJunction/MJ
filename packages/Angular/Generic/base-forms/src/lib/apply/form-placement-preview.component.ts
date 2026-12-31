@@ -208,7 +208,7 @@ export class MjFormPlacementPreviewComponent extends BaseAngularComponent implem
     private async sampleRecord(entity: EntityInfo): Promise<{ Key: CompositeKey; Label: string } | null> {
         const provider = this.ProviderToUse;
         if (!provider) return null;
-        const nameField = entity.NameField?.Name;
+        const nameField = entity.ReadableNameField(provider.CurrentUser)?.Name;
         const keyFields = entity.PrimaryKeys.map((pk) => pk.Name);
         try {
             const result = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>({
@@ -216,6 +216,7 @@ export class MjFormPlacementPreviewComponent extends BaseAngularComponent implem
                 Fields: nameField && !keyFields.includes(nameField) ? [...keyFields, nameField] : keyFields,
                 OrderBy: nameField ? `${nameField} ASC` : '__mj_CreatedAt DESC',
                 MaxRows: 1,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
             }, provider.CurrentUser);
             const row = result.Success ? result.Results?.[0] : undefined;

@@ -1,0 +1,100 @@
+@if (Visible) {
+  <mj-dialog
+    Title="Select Brand Kit"
+    [Visible]="true"
+    [Width]="640"
+    [MinWidth]="360"
+    (Close)="OnCancel()"
+  >
+    <div class="mbk-modal" data-testid="media-brand-kit-picker-modal">
+      @if (PromptReason) {
+        <mj-alert Variant="info" data-testid="brand-kit-prompt-reason">
+          {{ PromptReason }}
+        </mj-alert>
+      }
+
+      @if (OptionCards.length === 0) {
+        <mj-alert Variant="warning" data-testid="brand-kit-fallback-notice">
+          {{ FallbackNotice }}
+        </mj-alert>
+        <div class="mbk-fallback-card">
+          <div class="mbk-card__header">
+            <span class="mbk-card__title">{{ FallbackTheme.Name }}</span>
+            <span class="mbk-wcag-pill">WCAG AA Verified</span>
+          </div>
+          <p class="mbk-card__fonts">
+            Heading: {{ FallbackTheme.HeadingFont }} · Body: {{ FallbackTheme.BodyFont }}
+          </p>
+        </div>
+      } @else {
+        <div class="mbk-grid" role="radiogroup" aria-label="Active Brand Kits">
+          @for (card of OptionCards; track card.Candidate.BrandKit.ID) {
+            <button
+              type="button"
+              role="radio"
+              class="mbk-card"
+              [class.mbk-card--selected]="IsSelected(card.Candidate.BrandKit.ID)"
+              [attr.aria-checked]="IsSelected(card.Candidate.BrandKit.ID)"
+              [attr.data-testid]="'brand-kit-option-' + card.Candidate.BrandKit.ID"
+              (click)="SelectCard(card.Candidate.BrandKit.ID)"
+            >
+              <div class="mbk-card__header">
+                <span class="mbk-card__title">{{ card.Candidate.BrandKit.Name }}</span>
+                @if (card.WcagPassed) {
+                  <span class="mbk-wcag-pill">
+                    <i class="fa-solid fa-check" aria-hidden="true"></i>
+                    WCAG AA
+                  </span>
+                }
+              </div>
+
+              @if (card.Candidate.EditorialVoice?.Tone) {
+                <p class="mbk-card__desc">{{ card.Candidate.EditorialVoice?.Tone }}</p>
+              }
+
+              <div class="mbk-swatches" aria-label="Brand color palette">
+                @for (swatch of card.Swatches; track swatch) {
+                  <span
+                    class="mbk-swatch"
+                    [style.background-color]="swatch"
+                    [title]="swatch"
+                  ></span>
+                }
+              </div>
+
+              <div class="mbk-card__fonts">
+                <i class="fa-solid fa-font" aria-hidden="true"></i>
+                <span>{{ card.Theme.HeadingFont }}</span>
+              </div>
+            </button>
+          }
+        </div>
+      }
+    </div>
+
+    <mj-dialog-actions>
+      @if (OptionCards.length > 0) {
+        <button
+          type="button"
+          mjButton
+          variant="primary"
+          [disabled]="!DraftSelectedId"
+          data-testid="brand-kit-picker-confirm"
+          (click)="OnConfirm()"
+        >
+          <i class="fa-solid fa-palette" aria-hidden="true"></i>
+          Apply Brand Kit
+        </button>
+      }
+      <button
+        type="button"
+        mjButton
+        variant="secondary"
+        data-testid="brand-kit-picker-cancel"
+        (click)="OnCancel()"
+      >
+        Cancel
+      </button>
+    </mj-dialog-actions>
+  </mj-dialog>
+}

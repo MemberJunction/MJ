@@ -94,5 +94,29 @@
       "lastModified": "2026-10-06T20:21:55.149Z",
       "checksum": "036054c77fd716d567c3532f631636339ed905225cf550198e5fb54b7517eaa9"
     }
+  },
+  {
+    "fields": {
+      "Status": "Published"
+    },
+    "primaryKey": {
+      "ID": "9A680DA9-23A5-4CC6-9913-828C31E95C04"
+    },
+    "sync": {
+      "lastModified": "2026-11-01T22:54:14.640Z",
+      "checksum": "036054c77fd716d567c3532f631636339ed905225cf550198e5fb54b7517eaa9"
+    }
+  },
+  {
+    "fields": {
+      "Status": "Published"
+    },
+    "primaryKey": {
+      "ID": "F9A3A642-E4C1-4FE6-94C8-264D5890053D"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:11.659Z",
+      "checksum": "036054c77fd716d567c3532f631636339ed905225cf550198e5fb54b7517eaa9"
+    }
   }
 ]

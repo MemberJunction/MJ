@@ -1,7 +1,8 @@
 import { Component, Input, Output, EventEmitter, OnChanges, SimpleChanges, ChangeDetectorRef } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UserInfo, Metadata, RunView } from '@memberjunction/core';
-import { MJArtifactEntity, MJArtifactTypeEntity, MJArtifactVersionEntity, MJCollectionEntity } from '@memberjunction/core-entities';
+import { MJArtifactEntity, MJArtifactTypeEntity, MJArtifactVersionEntity, MJCollectionArtifactEntity, MJCollectionEntity } from '@memberjunction/core-entities';
+import { NormalizeDiagramDocument, ParseDiagramJson, SerializeDiagramJson } from '@memberjunction/diagram-core';
 import { ToastService } from '../../services/toast.service';
 import { CollectionPermissionService } from '../../services/collection-permission.service';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -27,7 +28,7 @@ import { UUIDsEqual } from '@memberjunction/global';
             </label>
             <input
               type="text"
-              class="k-textbox form-control"
+              class="form-control"
               [(ngModel)]="formData.name"
               placeholder="Artifact name"
               #nameInput>
@@ -50,7 +51,7 @@ import { UUIDsEqual } from '@memberjunction/global';
           <div class="form-group">
             <label class="form-label">Description</label>
             <textarea
-              class="k-textarea form-control"
+              class="form-control"
               [(ngModel)]="formData.description"
               placeholder="Optional description"
               rows="2">
@@ -61,7 +62,7 @@ import { UUIDsEqual } from '@memberjunction/global';
               Content <span class="required">*</span>
             </label>
             <textarea
-              class="k-textarea form-control content-area"
+              class="form-control content-area"
               [(ngModel)]="formData.content"
               placeholder="Paste your content here..."
               rows="12">
@@ -346,6 +347,30 @@ export class ArtifactCreateModalComponent extends BaseAngularComponent implement
         }
       }
 
+      // Validate Diagram / Workflow leaf constraints before persistence (§2.1, §5.1)
+      let normalizedContent = this.FormData.content.trim();
+      const selectedTypeLower = this.FormData.selectedType!.Name.trim().toLowerCase();
+      if (
+        selectedTypeLower === 'workflow' ||
+        this.FormData.selectedType!.DriverClass === 'WorkflowArtifactViewerPlugin'
+      ) {
+        this.errorMessage = 'Workflow drafts must be created via Workflow Studio rather than raw text creation.';
+        this.toastService.error(this.errorMessage);
+        return;
+      }
+      if (
+        selectedTypeLower === 'diagram' ||
+        this.FormData.selectedType!.DriverClass === 'DiagramArtifactViewerPlugin'
+      ) {
+        try {
+          normalizedContent = SerializeDiagramJson(NormalizeDiagramDocument(ParseDiagramJson(normalizedContent)), true);
+        } catch (parseErr) {
+          this.errorMessage = parseErr instanceof Error ? parseErr.message : 'Invalid Diagram JSON content.';
+          this.toastService.error(this.errorMessage);
+          return;
+        }
+      }
+
       // Step 1: Create the artifact
       const artifact = await md.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', this.CurrentUser);
       artifact.Name = this.FormData.name.trim();
@@ -365,7 +390,7 @@ export class ArtifactCreateModalComponent extends BaseAngularComponent implement
       const version = await md.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', this.CurrentUser);
       version.ArtifactID = artifact.ID;
       version.VersionNumber = 1;
-      version.Content = this.FormData.content.trim();
+      version.Content = normalizedContent;
       version.UserID = this.CurrentUser.ID;
       version.Name = this.FormData.name.trim(); // Version inherits name
       version.Description = this.FormData.description.trim() || null;
@@ -380,9 +405,9 @@ export class ArtifactCreateModalComponent extends BaseAngularComponent implement
       }
 
       // Step 3: Add to collection
-      const collectionArtifact = await md.GetEntityObject('MJ: Collection Artifacts', this.CurrentUser);
-      (collectionArtifact as any).CollectionID = this.collectionId;
-      (collectionArtifact as any).ArtifactVersionID = version.ID;
+      const collectionArtifact = await md.GetEntityObject<MJCollectionArtifactEntity>('MJ: Collection Artifacts', this.CurrentUser);
+      collectionArtifact.CollectionID = this.collectionId;
+      collectionArtifact.ArtifactVersionID = version.ID;
 
       const collectionLinkSaved = await collectionArtifact.Save();
       if (!collectionLinkSaved) {

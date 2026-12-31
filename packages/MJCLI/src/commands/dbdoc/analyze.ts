@@ -15,10 +15,19 @@ export default class DbDocAnalyze extends Command {
       description: 'Resume from an existing state file',
       required: false
     }),
+    incremental: Flags.string({
+      char: 'i',
+      description: 'Run incremental analysis from a prior completed state.json after schema changes',
+      required: false
+    }),
     config: Flags.string({
       char: 'c',
       description: 'Path to config file',
       default: './config.json'
+    }),
+    'skip-sampling': Flags.boolean({
+      description: 'Skip table data sampling pass (useful for large databases or when schema/dictionary is already provided)',
+      default: false
     })
   };
 
@@ -33,8 +42,14 @@ export default class DbDocAnalyze extends Command {
     if (flags.resume) {
       args.push('--resume', flags.resume);
     }
+    if (flags.incremental) {
+      args.push('--incremental', flags.incremental);
+    }
     if (flags.config) {
       args.push('--config', flags.config);
+    }
+    if (flags['skip-sampling']) {
+      args.push('--skip-sampling');
     }
 
     // Execute the DBAutoDoc analyze command

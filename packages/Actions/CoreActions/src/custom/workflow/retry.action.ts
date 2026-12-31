@@ -1,7 +1,8 @@
+import { ChildActionRequest, RunChildAction } from './ChildActionRequest';
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
-import { ActionEngineServer } from "@memberjunction/actions";
+import { RefuseWorkflowInAgentRun } from "./workflow-run-scope";
 
 /**
  * Action that retries failed actions with exponential backoff
@@ -67,6 +68,10 @@ export class RetryAction extends BaseAction {
      * @returns Result of the successful action or final failure
      */
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+        const agentRunRefusal = RefuseWorkflowInAgentRun(params, "Retry");
+        if (agentRunRefusal) {
+            return agentRunRefusal;
+        }
         try {
             const action = this.getParamValue(params, 'action');
             const maxRetries = this.getNumericParam(params, 'maxretries', 3);
@@ -119,14 +124,8 @@ export class RetryAction extends BaseAction {
                 };
             }
 
-            // Prepare action configuration
-            const preparedAction = {
-                ...action,
-                Params: action.Params || []
-            };
+            const preparedAction = await ChildActionRequest(params, action);
 
-            // Create action engine
-            const engine = ActionEngineServer.Instance;
 
             // Track attempts
             const attempts: any[] = [];
@@ -141,16 +140,9 @@ export class RetryAction extends BaseAction {
 
                 try {
                     // Execute the action
-                    const result = await engine.RunAction(preparedAction);
+                    const simpleResult = await RunChildAction({ ...preparedAction, Params: preparedAction.Params.map(p => ({ ...p })) });
+                    if (simpleResult.PreDispatchAborted) return simpleResult;
                     const attemptDuration = Date.now() - attemptStart;
-
-                    // Convert ActionResult to ActionResultSimple
-                    const simpleResult: ActionResultSimple = {
-                        Success: result.Success,
-                        ResultCode: result.Result?.ResultCode || (result.Success ? "SUCCESS" : "FAILED"),
-                        Message: result.Message,
-                        Params: result.Params
-                    };
 
                     // Record attempt
                     attempts.push({

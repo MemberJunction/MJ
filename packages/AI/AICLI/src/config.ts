@@ -1,25 +1,38 @@
 import { cosmiconfig } from 'cosmiconfig';
 import dotenv from 'dotenv';
+import path from 'node:path';
+import { ParseBooleanEnv } from '@memberjunction/config';
+import { resolveDbPlatformFromEnv } from '@memberjunction/generic-database-provider';
 
 // Load environment variables
 dotenv.config({ quiet: true });
 
+/** Standard TCP port for Microsoft SQL Server when no port is configured. */
+const DEFAULT_SQLSERVER_PORT = 1433;
+/** Standard TCP port for PostgreSQL when no port is configured. */
+const DEFAULT_POSTGRESQL_PORT = 5432;
+
 export interface AICliConfig {
-  // Database settings. Each one comes from mj.config.cjs when the file sets it, and from its
-  // environment variable otherwise — see BuildAIConfigDefaults for the variable names.
+  // Database settings from mj.config.cjs
+  dbPlatform?: 'sqlserver' | 'postgresql';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   dbHost?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   dbDatabase?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   dbPort?: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   dbUsername?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   dbPassword?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
-  /** Trust the SQL Server's TLS certificate without validating it. `true`/`false`, or `'Y'`/`'N'` as MJAPI's config spells it. */
-  dbTrustServerCertificate?: boolean | string;  // case-violation-ok-legacy-back-compat: mj.config.cjs key name — the config file, not this type, defines it
-  /** Named SQL Server instance, when the server is not reached by host and port alone. */
-  dbInstanceName?: string;  // case-violation-ok-legacy-back-compat: mj.config.cjs key name — the config file, not this type, defines it
+  codeGenLogin?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  codeGenPassword?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  dbEncrypt?: boolean | string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  dbTrustServerCertificate?: boolean | string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   coreSchema?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
-  /** MJAPI's name for the core schema. Read as an alias of `coreSchema`, which wins when both are set. */
-  mjCoreSchema?: string;  // case-violation-ok-legacy-back-compat: mj.config.cjs key name — the config file, not this type, defines it
-
+  startup?: { mode?: string };  // case-violation-ok-legacy-back-compat: mirrors the startup.mode key in mj.config.cjs
+  settings?: {
+    host?: string;
+    port?: number;
+    database?: string;
+    mjCoreSchema?: string;
+  };
+  
   // AI CLI specific settings
   aiSettings?: {  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     defaultTimeout?: number;
@@ -30,145 +43,82 @@ export interface AICliConfig {
   };
 }
 
-/**
- * mj.config.cjs as it may actually be written. It is plain JavaScript, so a setting such as
- * `dbUsername: process.env.DB_USERNAME` arrives as undefined (or null) when its variable is unset,
- * and `dbPort: process.env.DB_PORT` arrives as a string. {@link MergeAIConfig} accepts all of these.
- */
-export type AICliFileConfig = Omit<AICliConfig, 'dbHost' | 'dbDatabase' | 'dbPort' | 'dbUsername' | 'dbPassword'> & {
-  dbHost?: string | null;  // case-violation-ok-legacy-back-compat: mj.config.cjs key name — the config file, not this type, defines it
-  dbDatabase?: string | null;  // case-violation-ok-legacy-back-compat: mj.config.cjs key name — the config file, not this type, defines it
-  dbPort?: number | string | null;  // case-violation-ok-legacy-back-compat: mj.config.cjs key name — the config file, not this type, defines it
-  dbUsername?: string | null;  // case-violation-ok-legacy-back-compat: mj.config.cjs key name — the config file, not this type, defines it
-  dbPassword?: string | null;  // case-violation-ok-legacy-back-compat: mj.config.cjs key name — the config file, not this type, defines it
-};
-
-/** The values `ParseBooleanEnv` in @memberjunction/config reads as true. */
-const TRUTHY_SETTING_VALUES = ['true', '1', 'yes', 'y', 'on', 't'];
-
-/**
- * Reads a yes/no setting the way MJAPI and the rest of `mj` read one.
- *
- * Strings follow `ParseBooleanEnv` from @memberjunction/config — `true`, `1`, `yes`, `y`, `on` and
- * `t`, in any case, are true and anything else is false — which also covers MJAPI's `'Y'`/`'N'`.
- * It is restated here rather than imported because this package does not depend on
- * @memberjunction/config. Unset is false.
- */
-export function ParseBooleanSetting(value: boolean | string | null | undefined): boolean {
-  if (typeof value === 'boolean') {
-    return value;
+function resolvePlatform(rawPlatform?: string): 'sqlserver' | 'postgresql' {
+  if (rawPlatform) {
+    const normalized = rawPlatform.trim().toLowerCase();
+    if (normalized === 'sqlserver' || normalized === 'postgresql') {
+      return normalized;
+    }
+    throw new Error(
+      `Invalid dbPlatform value '${rawPlatform}'. Must be 'sqlserver' or 'postgresql' (case-insensitive).`
+    );
   }
-  if (!value) {
-    return false;
-  }
-  return TRUTHY_SETTING_VALUES.includes(value.trim().toLowerCase());
+  return resolveDbPlatformFromEnv() ?? 'sqlserver';
 }
 
 /**
- * Reads a TCP port setting, or `undefined` when it is not set.
- *
- * A config file may hold the port as a number or as a string, and `parseInt` over a bad
- * environment value produces `NaN`, so both shapes are accepted and anything that is not a whole
- * number fails here, naming where the value came from, instead of surfacing later as a driver error.
- *
- * @param source - Where the value was read, for the error message (e.g. `DB_PORT`).
+ * Picks one complete login source: the runtime login when any part of it is set, else the CodeGen
+ * login. The two are never mixed, so a half-set runtime login comes back with its other half empty.
  */
-export function ParsePortSetting(value: number | string | null | undefined, source: string): number | undefined {
-  if (value === null || value === undefined || value === '') {
+function resolveCredentials(raw: AICliConfig): Required<Pick<AICliConfig, 'dbUsername' | 'dbPassword'>> {
+  const runtimeUser = raw.dbUsername?.trim() || process.env.DB_USERNAME?.trim() || process.env.DB_USER?.trim() || '';
+  const runtimePassword = raw.dbPassword || process.env.DB_PASSWORD || '';
+  if (runtimeUser || runtimePassword) {
+    return { dbUsername: runtimeUser, dbPassword: runtimePassword };
+  }
+  return {
+    dbUsername: raw.codeGenLogin || process.env.CODEGEN_DB_USERNAME || '',
+    dbPassword: raw.codeGenPassword || process.env.CODEGEN_DB_PASSWORD || '',
+  };
+}
+
+/** Reads a yes/no setting from the config value, else the environment. Undefined when neither is set. */
+function resolveBoolean(configValue: boolean | string | undefined, envValue: string | undefined): boolean | undefined {
+  const value = configValue ?? envValue;
+  if (value === undefined || value === '') {
     return undefined;
   }
-  const port = typeof value === 'number' ? value : /^\s*\d+\s*$/.test(value) ? Number.parseInt(value, 10) : Number.NaN;
-  if (!Number.isInteger(port) || port <= 0) {
-    throw new Error(`❌ Invalid database port
-
-Problem: ${source} is "${value}", which is not a port number
-
-Next steps:
-1. Set ${source} to a whole number, such as 1433 (the SQL Server default)
-2. Or remove it to use 1433`);
-  }
-  return port;
+  return typeof value === 'boolean' ? value : ParseBooleanEnv(value);
 }
 
-/** An environment variable's value, treating an empty string (`DB_HOST=` in a .env file) as unset. */
-function readEnvSetting(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const value = env[name];
-  return value === undefined || value === '' ? undefined : value;
-}
-
-/**
- * The database settings the environment supplies when mj.config.cjs does not set them.
- *
- * The variables and their defaults are the ones MJAPI (`DEFAULT_SERVER_CONFIG`) and the `mj` CLI
- * use, so a workspace whose `.env` lets MJAPI connect lets this CLI connect too. An installed
- * workspace ships mj.config.cjs with its `db*` lines commented out and the real values in `.env`,
- * which is exactly the case this exists for.
- *
- * | setting                    | variable                      | default     |
- * |----------------------------|-------------------------------|-------------|
- * | `dbHost`                   | `DB_HOST`                     | `localhost` |
- * | `dbPort`                   | `DB_PORT`                     | `1433`      |
- * | `dbDatabase`               | `DB_DATABASE`                 | —           |
- * | `dbUsername`               | `DB_USERNAME`                 | —           |
- * | `dbPassword`               | `DB_PASSWORD`                 | —           |
- * | `dbTrustServerCertificate` | `DB_TRUST_SERVER_CERTIFICATE` | `false`     |
- * | `dbInstanceName`           | `DB_INSTANCE_NAME`            | —           |
- * | `coreSchema`               | `MJ_CORE_SCHEMA`              | `__mj`      |
- *
- * @param env - The environment to read. Defaults to `process.env`.
- */
-export function BuildAIConfigDefaults(env: NodeJS.ProcessEnv = process.env): AICliConfig {
-  return {
-    dbHost: readEnvSetting(env, 'DB_HOST') ?? 'localhost',
-    dbPort: ParsePortSetting(readEnvSetting(env, 'DB_PORT'), 'DB_PORT') ?? 1433,
-    dbDatabase: readEnvSetting(env, 'DB_DATABASE'),
-    dbUsername: readEnvSetting(env, 'DB_USERNAME'),
-    dbPassword: readEnvSetting(env, 'DB_PASSWORD'),
-    dbTrustServerCertificate: ParseBooleanSetting(readEnvSetting(env, 'DB_TRUST_SERVER_CERTIFICATE')),
-    dbInstanceName: readEnvSetting(env, 'DB_INSTANCE_NAME'),
-    coreSchema: readEnvSetting(env, 'MJ_CORE_SCHEMA') ?? '__mj',
-  };
-}
-
-/**
- * Lays the settings from mj.config.cjs over the environment defaults.
- *
- * A value the file sets wins; a value it leaves out — or sets to `null`/`undefined`, which is
- * what `dbPassword: process.env.DB_PASSWORD` yields when the variable is unset — falls back to the
- * default. That is the rule `MergeConfigs` in @memberjunction/config applies for MJAPI and the
- * `mj` CLI. Every other key in the file is passed through unchanged.
- *
- * @param defaults - Usually {@link BuildAIConfigDefaults}.
- * @param fileConfig - The object mj.config.cjs exports, or nothing when there is no file.
- */
-export function MergeAIConfig(defaults: AICliConfig, fileConfig?: AICliFileConfig | null): AICliConfig {
-  const file: AICliFileConfig = fileConfig ?? {};
-  return {
-    ...file,
-    dbHost: file.dbHost ?? defaults.dbHost,
-    dbPort: ParsePortSetting(file.dbPort, 'dbPort in mj.config.cjs') ?? defaults.dbPort,
-    dbDatabase: file.dbDatabase ?? defaults.dbDatabase,
-    dbUsername: file.dbUsername ?? defaults.dbUsername,
-    dbPassword: file.dbPassword ?? defaults.dbPassword,
-    dbTrustServerCertificate: ParseBooleanSetting(file.dbTrustServerCertificate ?? defaults.dbTrustServerCertificate),
-    dbInstanceName: file.dbInstanceName ?? defaults.dbInstanceName,
-    coreSchema: file.coreSchema ?? file.mjCoreSchema ?? defaults.coreSchema,
-  };
-}
-
-/**
- * Loads this CLI's configuration: mj.config.cjs from the current directory, laid over the
- * database settings the environment (and the `.env` file loaded above) supplies.
- *
- * A missing config file is not an error by itself. The settings can all come from the
- * environment, as they do for MJAPI; when a required one is missing from both places,
- * `InitializeMJProvider` says which one and where to set it.
- */
 export async function LoadAIConfig(): Promise<AICliConfig> {
   const explorer = cosmiconfig('mj');
   const result = await explorer.search();
-  const fileConfig: AICliFileConfig | undefined = result?.config;
-  return MergeAIConfig(BuildAIConfigDefaults(process.env), fileConfig);
+  
+  if (!result) {
+    throw new Error(`❌ No mj.config.cjs configuration found
+
+Problem: MJ configuration file is missing
+Likely cause: You may not be in a MemberJunction workspace directory
+
+Next steps:
+1. Ensure you're running from the MJ repository root
+2. Verify mj.config.cjs exists in the current directory
+3. Check that the config file exports database connection settings
+
+For help configuring MJ, see: https://docs.memberjunction.org`);
+  }
+
+  if (result.filepath) {
+    dotenv.config({ path: path.join(path.dirname(result.filepath), '.env'), quiet: true });
+  }
+
+  const raw: AICliConfig = result.config ?? {};
+  const dbPlatform = resolvePlatform(raw.dbPlatform);
+  const defaultPort = dbPlatform === 'postgresql' ? DEFAULT_POSTGRESQL_PORT : DEFAULT_SQLSERVER_PORT;
+  const envPort = process.env.DB_PORT ? parseInt(process.env.DB_PORT, 10) : undefined;
+
+  return {
+    ...raw,
+    dbPlatform,
+    dbHost: raw.dbHost || raw.settings?.host || process.env.DB_HOST || 'localhost',
+    dbDatabase: raw.dbDatabase || raw.settings?.database || process.env.DB_DATABASE || '',
+    dbPort: raw.dbPort || raw.settings?.port || (Number.isFinite(envPort) ? envPort : defaultPort),
+    ...resolveCredentials(raw),
+    dbEncrypt: resolveBoolean(raw.dbEncrypt, process.env.DB_ENCRYPT),
+    dbTrustServerCertificate: resolveBoolean(raw.dbTrustServerCertificate, process.env.DB_TRUST_SERVER_CERTIFICATE),
+    coreSchema: raw.coreSchema || raw.settings?.mjCoreSchema || process.env.MJ_CORE_SCHEMA || '__mj',
+  };
 }
 
 /** @deprecated Use {@link LoadAIConfig}. */

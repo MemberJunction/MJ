@@ -9,11 +9,17 @@
  * `RecordID: data.ID` handed Common.LogActivity the text "data.ID", which it refused as not a UUID.
  */
 import { describe, it, expect, vi } from 'vitest';
+
+// Action authorization has its own tests; here every action is runnable.
+vi.mock('@memberjunction/actions-base', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@memberjunction/actions-base')>()),
+    CheckActionRunAuthorization: async () => null,
+}));
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJTaskEntity } from '@memberjunction/core-entities';
 import { TaskGraphDispatcher } from '../TaskGraphDispatcher';
 import { BuildTaskGraphParentInputPayload } from '../TaskGraphService';
-import type { TaskActionRunner, TaskUserResolver } from '../types';
+import type { TaskActionRunner } from '../types';
 
 function mappedActionTask(inputMapping: Record<string, string>): MJTaskEntity {
     return {
@@ -43,21 +49,11 @@ type FakeDispatcher = {
     runTaskBody(task: MJTaskEntity, provider: IMetadataProvider, inputPayload: unknown, dependencyOutputs: Map<string, unknown>): Promise<{ Success: boolean }>;
 };
 
-/**
- * Same minimal `this` as input-payload-shape.test.ts: only what the action path reads — plus what
- * resolving the step's user reads, since the graph records `user-1` as its submitter.
- */
+/** Same minimal `this` as input-payload-shape.test.ts: only what the action path reads. */
 function dispatcherWith(actionRunner: TaskActionRunner): FakeDispatcher {
-    const instance = Object.create(TaskGraphDispatcher.prototype) as unknown as {
-        actionRunner: TaskActionRunner;
-        contextUser: UserInfo;
-        stepUserIDByGraph: Map<string, string | null>;
-        userResolver: TaskUserResolver;
-    };
+    const instance = Object.create(TaskGraphDispatcher.prototype) as unknown as { actionRunner: TaskActionRunner; contextUser: UserInfo };
     instance.actionRunner = actionRunner;
     instance.contextUser = {} as UserInfo;
-    instance.stepUserIDByGraph = new Map();
-    instance.userResolver = { FindUserByID: async (id: string) => ({ ID: id, Name: 'Submitter', IsActive: true }) as UserInfo };
     return instance as unknown as FakeDispatcher;
 }
 

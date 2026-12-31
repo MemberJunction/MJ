@@ -2,6 +2,7 @@ import { ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { createInterface } from 'node:readline';
 import { HarnessProcess, HarnessProcessSpec, SandboxExecutor } from './SandboxExecutor.js';
+import { BuildHostEnvironment, LOCAL_HARNESS_ENV_ALLOWLIST } from './HostEnvironment.js';
 
 /**
  * Turns a spawned child process into the backend-neutral {@link HarnessProcess} shape.
@@ -12,6 +13,7 @@ import { HarnessProcess, HarnessProcessSpec, SandboxExecutor } from './SandboxEx
  */
 export function WrapChildProcess(child: ChildProcessWithoutNullStreams): HarnessProcess {
     return {
+        Stdin: child.stdin,
         Stdout: readLines(child.stdout),
         Stderr: readLines(child.stderr),
         ExitCode: new Promise<number | null>((resolve) => {
@@ -91,15 +93,7 @@ export class ChildProcessExecutor implements SandboxExecutor {
      * because a container has no business inheriting the host developer's identity.
      */
     private baseEnvironment(): Record<string, string> {
-        const allowed = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'LANG', 'TERM'];
-        const env: Record<string, string> = {};
-        for (const key of allowed) {
-            const value = process.env[key];
-            if (value !== undefined) {
-                env[key] = value;
-            }
-        }
-        return env;
+        return BuildHostEnvironment(LOCAL_HARNESS_ENV_ALLOWLIST);
     }
 
     /** @inheritdoc */

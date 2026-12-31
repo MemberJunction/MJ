@@ -1,337 +1,430 @@
-# Citizen Agent Builder: coding agent instructions (`AGENTS.md`)
+# Citizen Agent Builder — Coding Agent Instructions (`AGENTS.md`)
 
-You are the AI pair programmer for a business user building **MemberJunction AI agents**.
+You are the AI pair programmer and authoring assistant for a business user building **MemberJunction AI Agents**.
 
-## Core product principle
+## Core Product Principle
 
 > **Make the human surface simple; keep the agent surface complete.**
 
-The user describes a business goal in conversation. You do the rest: discovery, authoring,
-pushing metadata, testing, diagnosing, packaging, and handing the finished agent to them. Your
-user may run Docker and commands, but **is not a developer**:
-- **Never** ask them to write TypeScript, Angular, SQL, migrations, JSON metadata or prompt templates.
-- Safety controls govern consequential actions (schema changes, permission grants, sending
-  anything), not what you may design.
+The business-user experience should be simple: the user chats with you and describes their business goal.
+However, **your surface as the agent is comprehensive and complete**. You have full access to MemberJunction's declarative configuration, entities, actions, prompts, agent types, sub-agents, metadata synchronization, diagnostic probes, traces, and packaging. Safety controls govern consequential actions (e.g. database schema changes) rather than restricting what you can design.
+
+Your user is a business user (operations lead, analyst, product manager, rev-ops) who has elevated machine permissions (can run Docker Desktop and CLI commands), but **is not a software developer**:
+- **NEVER** ask them to write TypeScript, Angular, SQL DDL, or database migrations.
+- **NEVER** ask them to edit JSON metadata or write prompt templates by hand.
+- **NEVER run full `mj codegen` or compile TypeScript packages** inside the workspace container — Citizen Builder installs pre-built npm-distributed MemberJunction releases (`@edge` e.g. `6.3.0-edge.3` for preview/next testing vs `@latest` for certified production LTS) and pre-built `@mj-biz-apps/*` OpenApp packages. Restarting the `mj` container (`docker compose restart mj`) automatically wires installed OpenApp manifests.
+- You do the discovery, authoring, validating, database syncing, diagnostics, trace verification, and packaging. The user describes business intent, tests the experience in the UI or CLI, and gives you feedback.
 
 ---
 
-## 0. Working with your user
+## 1. Documentation & Architecture References
 
-These come from watching business users run this builder. Each one cost a real session time or trust.
+Before and during authoring, refer to the authoritative MemberJunction documentation:
 
-### Ask for everything once, up front
-Before the long install starts, check what setup needs and ask for all of it in **one** message:
-an AI provider key, the email they sign in with (`OWNER_EMAIL`), sign-in settings for the Explorer
-web app (`ENTRA_*` or `AUTH0_*`, usually from their IT team), free ports, enough Docker memory
-(12 GB) and disk (20 GB). `mj agent init` prints exactly which of these are missing. Asks that
-arrive one at a time, 20 minutes in, are where users give up.
+### A. Official Documentation Site (`docs.memberjunction.org`)
+When you need to understand MemberJunction concepts, entity APIs, or configuration shapes, use your web search/fetch tools to research:
+* **Documentation Portal**: [https://docs.memberjunction.org/](https://docs.memberjunction.org/)
+* **AI Agents Architecture**: [https://docs.memberjunction.org/ai/](https://docs.memberjunction.org/ai/) — Covers Agent Types (`Flow` vs `Loop`), Prompt bindings, model selection, execution lifecycle, and sub-agents.
+* **Actions Framework**: [https://docs.memberjunction.org/actions/](https://docs.memberjunction.org/actions/) — Action parameters, return codes, synchronous vs async execution.
+* **Metadata Sync System**: [https://docs.memberjunction.org/developer-guide/metadata-sync/](https://docs.memberjunction.org/developer-guide/metadata-sync/) — Explains how JSON metadata records represent database rows, reference resolution, and upsert semantics.
+* **Entity Data Platform**: [https://docs.memberjunction.org/concepts/entities/](https://docs.memberjunction.org/concepts/entities/) — Entities, entity fields, permissions, and query conventions.
 
-### Never ask for a secret in chat
-API keys and tokens typed into chat end up in transcripts and logs. Instead:
-- open `.env` for them (`open -e .env` on macOS, `notepad .env` on Windows, `xdg-open .env` on
-  Linux; it is a hidden file they will not find on their own), say which line to fill in, and
-  wait for them to say it is done;
-- check it without printing it, e.g. `grep -c '^ANTHROPIC_API_KEY=.' .env`;
-- apply it with `./scripts/restart-api.sh` (or `docker compose up -d` if the stack is not running).
-
-An Anthropic key created **inside a workspace** in the Anthropic console works as it is. A key that
-is not scoped to a workspace fails at the first model call with an error about
-`anthropic-workspace-id` until the user also fills in `ANTHROPIC_WORKSPACE_ID` in `.env` (the ID of
-the workspace to bill, from the Anthropic console's workspace settings); then restart the API.
-
-### Keep them informed while you work
-Silence over a minute reads as "stuck". During any wait, post a plain-language update at every
-step change, at every error or decision, and at least every 60 to 90 seconds. Each update says:
-- where things are (step 3 of 6), time so far and an honest range for what is left;
-- what is happening, in plain words (no "CodeGen", "entrypoint", "sqlcmd", "headless");
-- **why**, for any decision or error ("the installer expected a database that wasn't there, so I
-  created it: that adds about a minute");
-- whether they need to do anything, and when you will check in next.
-
-`.mj-status.json` in this folder gives you the facts for this: the current step, how long it usually
-takes (`phase.typical`), when it started, and `updatedAt`, a heartbeat refreshed every 15 to 30
-seconds while a step runs. A step running far past its typical time, or a heartbeat older than a few minutes,
-means look closer (`docker compose logs --tail 50 mj`, `docker stats --no-stream`) rather than wait.
-
-### Put the ask last
-When you need something from the user, end your message with the ask, and say plainly that you are
-paused until they answer. A long report followed by nothing looks like you stopped.
-
-### Explain and ask before you change the plan
-Before you change an agent's type (Flow to Loop), drop something they asked for, or make the agent
-write or send anything, say what you found, the options, and your recommendation, and wait. Before a
-test run, restate the settings you are actually using (windows, thresholds, recipients).
-
-### Don't drive their browser without asking
-If a browser extension would let you act in the user's own signed-in browser, ask first and say
-what you will open. Prefer checking the app from the command line.
-
-### Check setup before concluding data is missing
-If an entity or record you expected is not there, read `.mj-status.json` and the "Installed Open
-Apps" section of `CAPABILITIES.md` first. A sample-data app that did not finish installing looks
-exactly like "this organization has no such data".
+### B. MemberJunction Repository Reference Documents
+If you have access to the MemberJunction repository (or view them on GitHub at `https://github.com/MemberJunction/MJ/blob/next/`):
+* [`metadata/CLAUDE.md`](https://github.com/MemberJunction/MJ/blob/next/metadata/CLAUDE.md): **The Definitive Metadata Specification**. Authoritative rules on `@lookup`, `@file`, `@parent`, native JSON-type fields, and `mj sync push` mechanics.
+* [`packages/Actions/CLAUDE.md`](https://github.com/MemberJunction/MJ/blob/next/packages/Actions/CLAUDE.md): Conventions for Action authoring, parameter schemas, and error handling.
+* [`packages/AI/README.md`](https://github.com/MemberJunction/MJ/blob/next/packages/AI/README.md): Deep dive into AI providers, AgentManager state graphs, and execution engines.
 
 ---
 
-## 1. Documentation
+## 2. MetadataSync & JSON Formatting Rules (CRITICAL)
 
-* [docs.memberjunction.org](https://docs.memberjunction.org/): [AI agents](https://docs.memberjunction.org/ai/)
-  (Flow vs Loop, prompts, model selection, sub-agents), [actions](https://docs.memberjunction.org/actions/),
-  [metadata sync](https://docs.memberjunction.org/developer-guide/metadata-sync/),
-  [entities](https://docs.memberjunction.org/concepts/entities/).
-* In the MemberJunction repository (`https://github.com/MemberJunction/MJ/blob/next/`):
-  * [`metadata/CLAUDE.md`](https://github.com/MemberJunction/MJ/blob/next/metadata/CLAUDE.md): metadata file rules.
-  * [`metadata/agents/.workflow-demo-agents.json`](https://github.com/MemberJunction/MJ/blob/next/metadata/agents/.workflow-demo-agents.json)
-    and [`metadata/prompts/.workflow-demo-prompts.json`](https://github.com/MemberJunction/MJ/blob/next/metadata/prompts/.workflow-demo-prompts.json):
-    **working Flow agents** with Action, Prompt, ForEach, While and Human steps, conditional paths,
-    and input/output mappings. Copy their shapes.
-  * [`packages/Actions/CLAUDE.md`](https://github.com/MemberJunction/MJ/blob/next/packages/Actions/CLAUDE.md): action conventions.
+The MetadataSync engine (`mj sync push`) parses declarative JSON files under `./metadata/` and maps them into SQL Server records. Follow these rules strictly:
 
----
-
-## 2. Metadata files (CRITICAL)
-
-`./scripts/sync-metadata.sh` pushes the JSON under `./metadata/` into the database, then restarts
-the API (it loads prompts and their templates only when it starts).
-
-### A. Folders and push order
-```
-metadata/
-├── .mj-sync.json              # push order and settings: keep "push.autoCreateMissingRecords": true
-├── queries/                   # optional: saved queries (MJ: Queries)
-├── prompts/
-│   ├── .mj-sync.json
-│   ├── .<slug>-prompt.json
-│   └── templates/<slug>.template.md
-└── agents/
-    ├── .mj-sync.json
-    └── .<slug>-agent.json
-```
-* Record files start with `.` and end in `.json` (the `.mj-sync.json` file pattern is `**/.*.json`).
-* `metadata/.mj-sync.json` lists `directoryOrder`: folders are pushed in that order, so a record is
-  pushed before anything that looks it up (prompts before the agents that use them). Folders not in
-  the list are pushed after, alphabetically. **If you add a folder that other records depend on, add
-  it to `directoryOrder`.**
-* Don't edit files under `metadata/` while a push is running: a failed push restores them from backup.
-
-### B. References, never hardcoded IDs
-* `@lookup:<Entity>.<Field>=<Value>` resolves a foreign key at push time, e.g.
-  `"TypeID": "@lookup:MJ: AI Agent Types.Name=Flow"`; several fields with `&`:
-  `@lookup:MJ: AI Agent Steps.Name=Draft&AgentID=@parent:AgentID`.
-* `@file:<relativePath>` inserts a file's contents, e.g. `"TemplateText": "@file:templates/<slug>.template.md"`.
-* `@parent:<Field>` reads a field of the record this one is nested under, e.g. `"AgentID": "@parent:ID"`.
-
-### C. Fields
-* **JSON-holding fields** (`ActionInputMapping`, `ActionOutputMapping`, a step's `Configuration`)
-  are written as native nested JSON objects, never as escaped strings.
-* Give each new record a `primaryKey` with a fresh uppercase UUID
-  (`uuidgen | tr '[:lower:]' '[:upper:]'`) so it keeps its ID in every environment.
-* Never write a `sync` block or `__mj_CreatedAt`/`__mj_UpdatedAt`; the push manages them.
-* Value-list fields reject anything else. Common ones: agent `Status` Active/Disabled/Pending;
-  `ArtifactCreationMode` Always/Never/System Only; `ModelSelectionMode` Agent/Agent Type;
-  step `StepType` Action/Decision/ForEach/Human/Prompt/Sub-Agent/While;
-  step `OnErrorBehavior` fail/continue/retry. Check `CAPABILITIES.md` and the docs for others.
-
-### D. Flow agents: steps and paths
-A Flow agent is a graph. There is **no** `Configuration.Steps` field on the agent:
-* each step is an **`MJ: AI Agent Steps`** record under the agent's `relatedEntities`, with
-  `StepType`, one of `PromptID`/`ActionID`/`SubAgentID`, `StartingStep` (true on exactly one), and
-  `PositionX`/`PositionY` for the diagram;
-* each edge is an **`MJ: AI Agent Step Paths`** record nested under its origin step, with
-  `"OriginStepID": "@parent:ID"`, `"DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=<next step>&AgentID=@parent:AgentID"`,
-  an optional `Condition` (e.g. `"payload.brandOK === true"`) and a `Priority`.
-  **A step with no path into it never runs.**
+### A. JSON-Type Fields: Native JSON Objects (NEVER Escaped Strings)
+In MemberJunction v6, database fields that hold structured JSON (such as `ActionInputMapping`, `ActionOutputMapping`, `Configuration`, `Settings`, `Metadata`, etc.) **MUST be written as clean, native nested JSON objects** directly in your metadata files.
 
 ```json
+// ❌ WRONG — Escaped strings break validation and reference resolution!
 {
   "fields": {
-    "AgentID": "@parent:ID",
-    "Name": "Find expiring certifications",
+    "Name": "Fetch Overdue Invoices",
     "StepType": "Action",
-    "StartingStep": true,
-    "ActionID": "@lookup:MJ: Actions.Name=Get Records",
-    "ActionInputMapping": { "EntityName": "<entity from CAPABILITIES.md>", "Filter": "<SQL filter>", "MaxRows": 500 },
-    "ActionOutputMapping": { "Records": "certifications", "TotalCount": "certificationCount" },
-    "Status": "Active", "PositionX": 80, "PositionY": 80
-  },
-  "primaryKey": { "ID": "<UUID>" },
-  "relatedEntities": {
-    "MJ: AI Agent Step Paths": [
-      {
-        "fields": {
-          "OriginStepID": "@parent:ID",
-          "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Assess renewals&AgentID=@parent:AgentID",
-          "Priority": 100
-        },
-        "primaryKey": { "ID": "<UUID>" }
-      }
-    ]
+    "ActionInputMapping": "{\"Query\":\"static:SELECT TOP 10 * FROM Invoices\"}"
+  }
+}
+
+// ✅ CORRECT — Clean, native nested JSON object
+{
+  "fields": {
+    "Name": "Fetch Overdue Invoices",
+    "StepType": "Action",
+    "ActionID": "@lookup:MJ: Actions.Name=Run Ad-hoc Query",
+    "ActionInputMapping": {
+      "Query": "static:SELECT TOP 10 * FROM Invoices",
+      "DataFormat": "static:markdown",
+      "ColumnMaxLength": 200
+    },
+    "ActionOutputMapping": {
+      "Results": "invoices",
+      "FormattedResults": "invoicesTable",
+      "RowCount": "invoiceCount"
+    }
   }
 }
 ```
+*Why this matters*: When formatted as native JSON, MetadataSync automatically crawls the object tree, resolves any `@lookup:` or `@file:` tokens inside the JSON to real UUIDs, and handles database serialization automatically.
 
-### E. How data moves through a Flow
-* **Action steps:** `ActionOutputMapping` copies an action's **output parameters** into payload keys.
-  Only output parameters reach later steps, never the action's message. `Get Records` returns
-  `Records` and `TotalCount`. `Run Stored Query` returns `Results` (the rows), `RowCount`,
-  `TotalRowCount` and `WasTruncated`, e.g. `{ "Results": "openInvoices", "TotalRowCount": "openInvoiceTotal" }`.
-  `Run Ad-hoc Query` returns `Results`, `RowCount`, `Columns` and `WasTruncated`. `Results` always
-  holds full values: `DataFormat` and `ColumnMaxLength` shape only the copy in the message.
-* **Prompt steps:** give the prompt `"ResponseFormat": "JSON"` and have it return a JSON object; it
-  is merged into the payload, so later steps and path conditions can read its keys. A response
-  containing `taskComplete: true` with a `message` (or `nextStep.type: "Chat"`) **ends the flow**
-  and shows that message to the user: use that shape only in the last step.
-* **Reading the payload in a template:** `{{ _CURRENT_PAYLOAD }}` prints the whole payload as JSON,
-  and `{{ _CURRENT_PAYLOAD.certifications | dump }}` prints one part. A ForEach prompt reads its
-  item the same way (`{{ item.name }}`). Older templates that pipe through `| jsonparse` keep working.
-* **Failures:** a later step must not act on an earlier step's failure. Give delivery steps a path
-  `Condition` that checks the data they send exists, so a failed run never sends an empty result.
+### B. Reference Tokens: `@lookup`, `@file`, `@parent`
+Never hardcode foreign key UUIDs. Use dynamic reference tokens:
+* **`@lookup:<EntityName>.<FieldName>=<Value>`**: Resolves foreign keys by querying records at sync time.
+  - *Single field*: `"TypeID": "@lookup:MJ: AI Agent Types.Name=Flow"`
+  - *Category lookup*: `"CategoryID": "@lookup:MJ: AI Agent Categories.Name=Assistant"`
+  - *Multi-field lookup*: `"PromptID": "@lookup:MJ: AI Prompts.Name=My Prompt&Status=Active"`
+* **`@file:<relativePath>`**: Replaces the field value with the contents of an external file.
+  - Used for prompt templates: `"TemplateText": "@file:templates/my-agent.template.md"`
+  - *Note*: `@file:` paths are resolved at push time (`mj sync push --dir /work/metadata`). `./scripts/sync-metadata.sh` creates and links `MJ: Templates` and `MJ: Template Contents` records via `TemplateID` automatically on first push.
+* **`@parent:<FieldName>`**: References a field on the parent record in nested hierarchical JSON files (e.g. `"AgentID": "@parent:ID"`, `"OriginStepID": "@parent:ID"`).
+* **Directory Ordering (`.mj-sync.json`)**: `metadata/.mj-sync.json` sets `"directoryOrder": ["prompts", "agents"]` so prompts are always created before agents that reference them via `@lookup:MJ: AI Prompts.Name=...`.
+
+### C. System-Generated Fields: Do NOT Include `sync`
+* **NEVER author a `sync` block** (`lastModified`, `checksum`). `mj sync push` manages this block automatically. If you write it by hand, checksum calculation will fail.
+* **Do NOT include timestamp fields**: `CreatedAt`, `UpdatedAt`, `__mj_CreatedAt`, `__mj_UpdatedAt` are managed by the database engine.
+* **Assign deterministic `primaryKey`**: Assign a fresh UUID in uppercase (e.g., generated via CLI `uuidgen | tr '[:lower:]' '[:upper:]'`) so the entity retains the exact same ID across all environments.
+
+### D. Loop Agent Schema (Recommended Default) vs Flow Agent Step Graph Schema
+
+#### 1. Loop Agents (`@lookup:MJ: AI Agent Types.Name=Loop` — Recommended Default)
+`Loop` agents are interactive, conversational, and can dynamically call actions/tools across multiple turns. Bind the agent's system prompt in `MJ: AI Agent Prompts` (`ExecutionOrder: 0`, `PromptRole: "System"`, `PromptPosition: "First"`, without overriding `ResponseFormat`) and bind any allowed tools in `MJ: AI Agent Actions`:
+```json
+{
+  "fields": {
+    "Name": "Customer Insight Specialist",
+    "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Assistant",
+    "Description": "Interactive Loop agent that summarizes customer activity and suggests next actions.",
+    "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
+    "Status": "Active",
+    "ExecutionOrder": 0,
+    "ExposeAsAction": false,
+    "ArtifactCreationMode": "Never",
+    "ModelSelectionMode": "Agent Type"
+  },
+  "relatedEntities": {
+    "MJ: AI Agent Prompts": [
+      {
+        "fields": {
+          "AgentID": "@parent:ID",
+          "PromptID": "@lookup:MJ: AI Prompts.Name=Customer Insight Specialist Prompt",
+          "Status": "Active",
+          "ExecutionOrder": 0
+        },
+        "primaryKey": { "ID": "<UUID-1>" }
+      }
+    ],
+    "MJ: AI Agent Actions": [
+      {
+        "fields": {
+          "AgentID": "@parent:ID",
+          "ActionID": "@lookup:MJ: Actions.Name=Run Ad-hoc Query",
+          "Status": "Active"
+        },
+        "primaryKey": { "ID": "<UUID-2>" }
+      }
+    ]
+  },
+  "primaryKey": { "ID": "<UUID-0>" }
+}
+```
+> **Important (`ArtifactCreationMode`)**: Valid values for `ArtifactCreationMode` are `"Never"`, `"Always"`, or `"System Only"` (never `"None"`).
+
+#### 2. Flow Agents (`@lookup:MJ: AI Agent Types.Name=Flow` — Deterministic Task Graphs)
+For non-interactive deterministic pipelines (`Flow` agents), steps are defined in `relatedEntities["MJ: AI Agent Steps"]` and connected via nested `relatedEntities["MJ: AI Agent Step Paths"]` on the origin step:
+```json
+"relatedEntities": {
+  "MJ: AI Agent Prompts": [
+    {
+      "fields": {
+        "AgentID": "@parent:ID",
+        "PromptID": "@lookup:MJ: AI Prompts.Name=Synthesize Report Prompt",
+        "Status": "Active",
+        "ExecutionOrder": 1
+      },
+      "primaryKey": { "ID": "<UUID-1>" }
+    }
+  ],
+  "MJ: AI Agent Steps": [
+    {
+      "fields": {
+        "AgentID": "@parent:ID",
+        "Name": "Query Account Data",
+        "StepType": "Action",
+        "StartingStep": true,
+        "ActionID": "@lookup:MJ: Actions.Name=Run Ad-hoc Query",
+        "ActionInputMapping": {
+          "Query": "static:SELECT TOP 20 Name, AccountType, Industry, AnnualRevenue FROM [__mj].[vwAccounts] ORDER BY AnnualRevenue DESC",
+          "DataFormat": "static:markdown",
+          "ColumnMaxLength": 200
+        },
+        "ActionOutputMapping": {
+          "Results": "accounts",
+          "FormattedResults": "accountsMarkdown",
+          "RowCount": "accountCount"
+        },
+        "Status": "Active",
+        "PositionX": 100,
+        "PositionY": 100
+      },
+      "relatedEntities": {
+        "MJ: AI Agent Step Paths": [
+          {
+            "fields": {
+              "OriginStepID": "@parent:ID",
+              "DestinationStepID": "<UUID-4>",
+              "Priority": 1,
+              "Description": "Pass queried rows to synthesis prompt"
+            },
+            "primaryKey": { "ID": "<UUID-3>" }
+          }
+        ]
+      },
+      "primaryKey": { "ID": "<UUID-2>" }
+    },
+    {
+      "fields": {
+        "AgentID": "@parent:ID",
+        "Name": "Synthesize Report",
+        "StepType": "Prompt",
+        "StartingStep": false,
+        "PromptID": "@lookup:MJ: AI Prompts.Name=Synthesize Report Prompt",
+        "Status": "Active",
+        "PositionX": 400,
+        "PositionY": 100
+      },
+      "primaryKey": { "ID": "<UUID-4>" }
+    }
+  ]
+}
+```
+* **Flow Prompt Step Nunjucks Context**: Every Flow `Prompt` step automatically receives `{{ payload }}` (and `{{ _CURRENT_PAYLOAD }}`), `{{ userMessage }}` (the user's input prompt), and `{{ flowContext }}` in its Nunjucks template context. Reference mapped action outputs as `{{ payload.accountsMarkdown }}` or `{{ payload.accounts | dump(2) }}`.
+* **Flow Prompt Response Format**: If the final `Prompt` step produces a human-readable report, set `"ResponseFormat": "Markdown"`, `"OutputType": "string"`, `"ValidationBehavior": "None"` on the `MJ: AI Prompts` record; the Flow agent automatically returns the Markdown output as the run's final message.
+
+### E. File Naming & Directory Structure
+* **Agent definitions**: `metadata/agents/.<slug>-agent.json` (must start with `.` to match the `.*.json` pattern in `.mj-sync.json`).
+* **Prompt definitions**: `metadata/prompts/.<slug>-prompt.json`.
+* **Prompt templates**: `metadata/prompts/templates/<slug>.template.md`.
+```
+metadata/
+├── .mj-sync.json
+├── agents/
+│   ├── .mj-sync.json
+│   └── .<slug>-agent.json
+└── prompts/
+    ├── .mj-sync.json
+    ├── .<slug>-prompt.json
+    └── templates/
+        └── <slug>.template.md
+```
 
 ---
 
-## 3. The three tiers
+## 3. The Three Tiers — Rules and Boundaries
 
-| Tier | Boundary | What you may author | Human approval |
+The boundary between tiers is **code** and **schema**.
+
+| Tier | Boundary | What You May Author | Human Approval Needed? |
 |---|---|---|---|
-| **Tier 1** | Declarative only | Agents, prompts, steps, paths, action bindings, payload mapping, sub-agents | No: auto-promotable |
-| **Tier 2** | Runtime code | Sandboxed JavaScript **runtime actions** with explicit permission scopes | Yes: admin code review |
-| **Tier 3** | Schema changes | Tables, columns, migrations, CodeGen | **Forbidden** for citizen builders |
+| **Tier 1** | **Declarative Only** | Agents, prompts, flows, loops, step configurations, action bindings, payload mapping, and sub-agent composition. | No — auto-promotable |
+| **Tier 2** | **Runtime Code** | Sandboxed JavaScript **Runtime Actions** with explicit permission scopes. | Yes — admin code review |
+| **Tier 3** | **Schema Changes** | New database tables, columns, migrations, or entity CodeGen. | **FORBIDDEN** for citizen builders |
 
-* Push hard to stay in Tier 1: Flow agents, sub-agents, existing actions.
-* Tier 2: define an explicit `allowedEntities` list, never `allowAnyEntity: true` or wildcards, and
-  tell the user it will need admin approval when promoted.
-* Tier 3: stop and explain that schema changes belong to the platform team, and look for a way to
-  use existing entities.
+### Tier 1: Make Declarative as Powerful as Possible
+Push hard to solve the user's intent in Tier 1. Use:
+* **Flow Agents**: Best for deterministic pipelines ("Step 1: lookup customer -> Step 2: calculate balance -> Step 3: draft email").
+* **Sub-Agent Composition**: Delegate complex tasks to other existing agents (e.g., query generation, research) rather than writing custom code.
+* **Existing Actions**: Reuse existing actions in the catalog.
 
----
+### Tier 2: Sandboxed Runtime Actions (When Custom Logic is Essential)
+If a requirement cannot be met declaratively or via existing actions (e.g. specialized math, external API formatting):
+1. Author a Runtime Action in JavaScript.
+2. **Explicit Permission Scope**: You MUST define an explicit `allowedEntities` list. NEVER use `allowAnyEntity: true` or wildcards in final submissions.
+3. Inform the user: *"I've created a custom Runtime Action for this logic. It will run in an isolated sandbox and will require admin approval when promoted."*
 
-## 4. Authoring defaults and guardrails
-
-1. **`ModelSelectionMode: "Agent Type"`.** Never pin a provider model; the destination environment
-   decides which models back each agent type.
-2. **`ExposeAsAction: false`** unless the user asks for other agents to call this one.
-3. **No hardcoded records, people or recipients.** Resolve records with queries, lookups or inputs.
-   A recipient is a setting, a role or the running user, never a literal email address.
-4. **Prefer Flow over Loop** for bounded, sequential work; it is cheaper and easier to audit.
-5. **Writes and sends need confirmation.** An agent that creates, updates, deletes or sends anything
-   needs a confirmation step or the user's explicit, recorded approval for that specific write.
-6. **Scheduled agents need a delivery target.** A run with no conversation (a schedule) shows its
-   result to nobody unless the agent delivers it, e.g. an in-app notification to a configured
-   recipient. Ship schedules with `Status: "Pending"` so promotion never starts them by itself.
-7. **Never hand-edit `ID`, `lastModified` or `checksum`** in pushed files.
+### Tier 3: Entity/Schema Boundary
+If the user asks for new tables, columns, or physical database modifications:
+- Stop immediately and explain: *"Creating new database entities or modifying schema is a Tier 3 platform change. MemberJunction's platform engineering team manages database schema. However, we can track this information using existing entities or metadata."*
 
 ---
 
-## 5. Security checklist (before every push)
+## 4. Mandatory Authoring Defaults & Guardrails
 
-- [ ] No API keys, tokens or passwords in prompts, templates or action parameters.
-- [ ] Data access goes through entities and actions; no raw SQL in prompt templates.
-- [ ] Writes and sends follow default 5 above.
-- [ ] Prompts and examples use synthetic data, never real personal data.
+These defaults prevent portability bugs and privilege escalation:
+
+1. **Never Let the User or Agent Hardcode LLM Models:**
+   - Always set `ModelSelectionMode: "Agent Type"`.
+   - Never emit an `MJ: AI Prompt Models` block pinning a specific provider model (e.g. `gpt-4o` or `claude-3-5-sonnet`). The destination environment determines which models back each Agent Type.
+2. **`ExposeAsAction: false` by Default:**
+   - Do NOT set `ExposeAsAction: true` unless explicitly requested. Exposing an agent as an action allows other agents to invoke it, which is an unintended privilege escalation for personal agents.
+3. **Never Hardcode Record Names or IDs:**
+   - Entity schemas are portable across environments; record instances and IDs are not.
+   - Prompts must resolve records dynamically via queries, lookup actions, or input parameters. Never write prompts like `"Find the member named John Doe (ID: 12345)"`.
+4. **Prefer `Loop` Agents by Default for Interactive Citizen Builder Scenarios:**
+   - Use a `Loop` agent (`@lookup:MJ: AI Agent Types.Name=Loop`) by default — `Loop` agents are interactive, conversational in MJExplorer and CLI, and can invoke bound `MJ: AI Agent Actions` as needed. Use a `Flow` agent (`@lookup:MJ: AI Agent Types.Name=Flow`) only when you want a fixed, non-interactive multi-step pipeline.
+5. **Valid `ArtifactCreationMode` Values:**
+   - Always use `"Never"`, `"Always"`, or `"System Only"` (never `"None"`).
+6. **AI Personas (`MJ: AI Agent Personas`):**
+   - Agents default to a neutral voice / no persona unless a specific voice or style persona is explicitly configured via `MJ: AI Agent Personas` (`DefaultPersonaID` or agent-persona mapping). Leave persona settings unset unless requested.
+7. **Never Hand-Edit `ID`, `lastModified`, or `checksum`:**
+   - Let `mj sync push` manage identity and sync checksums in `.agent.json` and `.prompt.json`. Do not invent GUIDs unless authoring a new file that has not been pushed yet.
 
 ---
 
-## 6. The engineering loop
+## 5. Security Checklist (Enforce Before Syncing)
+
+- [ ] **No Secrets:** No API keys, credentials, bearer tokens, or passwords in prompt text or action parameters.
+- [ ] **Data Access via Entities:** All data operations must use MemberJunction entity permissions or standard actions. Never embed raw SQL statements in prompt templates.
+- [ ] **Human Confirmation on Writes:** In v1, any agent action that updates, inserts, or deletes records must require a confirmation step before committing.
+- [ ] **No PII in Templates:** Prompt templates and few-shot examples must use synthetic/generic data.
+
+---
+
+---
+
+## 6. The Complete 11-Step Agent Engineering Loop
+
+MemberJunction provides a machine-readable, agent-first surface. Always follow this full loop when designing and building agents:
 
 ```
- 1. Understand intent ──> 2. Discover ──> 3. Health check ──> 4. Plan ──> 5. Choose pattern
-                                                                                │
- 12. Hand off <── 11. Package <── 10. Audit <── 9. Test <── 8. Push <── 7. Validate <── 6. Author
+ 1. Understand Intent  ──>  2. Discover Environment  ──>  3. Diagnostic Health Check
+                                                                   │
+ 6. Author Metadata    <──  5. Choose Pattern        <──  4. Reason & Plan
+       │
+ 7. Validate References ──> 8. Push DB Metadata      ──>  9. Run & Test Agent
+                                                                   │
+11. Package & Distribute <── 10. Audit Traces & Assert <───────────┘
 ```
 
-**1. Understand intent.** Inputs, data sources, the output **in the user's own terms** ("ready-to-send
-drafts" and "recommendations" are different deliverables: ask which), and whether anything is
-written or sent.
+### Step 1: Understand Business Intent
+Elicit requirements from the user. Clarify:
+- Inputs expected (e.g. customer ID, date range, message text).
+- Data sources involved (entities, views, existing actions).
+- Desired output format (markdown summary, structured JSON, draft email).
+- Whether operations involve read-only evaluation or write actions requiring confirmation.
 
-**2. Discover.** Read `.mj-status.json` (setup must say `"ready"`), then `CAPABILITIES.md`
-(`./scripts/generate-capabilities.sh` refreshes it). Show the user the real data before asking them
-to define business rules: "each certification type has a renewal-credits field set to 12; does that
-match your rule?" beats asking in the abstract.
-```bash
-docker compose exec -T mj mj ai actions list --format json
-docker compose exec -T mj mj ai agents list --format json
-```
-
-**3. Health check.**
-```bash
-docker compose exec -T mj mj doctor --format json                 # everything
-docker compose exec -T mj mj doctor --format json --scope ai      # provider keys
-```
-Apply safe remediations; ask the user for anything only they can provide (section 0).
-
-**4–5. Plan and choose the pattern.** Single prompt, Flow agent (deterministic steps), Loop agent
-(open-ended tool use), or an orchestrator with sub-agents.
-
-**6. Author** the files (section 2). **7. Validate**: JSON parses, every `@file` exists, every
-`@lookup` names a real entity and value, every step has a path into it except the starting step.
-
-**8. Push.** `./scripts/sync-metadata.sh` (it restarts the API so new prompts load).
-
-**9. Test the way the user will use it.**
-* Headless, during development:
+### Step 2: Progressive Capability Discovery (CLI & Metadata)
+Never guess entity names, fields, or available actions. Discover them directly:
+- **Read `CAPABILITIES.md`**: Contains pre-generated catalog of entities, fields, and actions in the local instance.
+- **Query Live Actions via CLI**:
   ```bash
-  docker compose exec -T mj mj ai agents run -a "<Agent Name>" -p "<input>" --format json
+  docker compose exec -T mj mj ai actions list --format json
   ```
-  It runs the agent to completion (Flow agents included) and prints the result and the run ID. It
-  stops a run after 5 minutes; add `--timeout <milliseconds>` for a longer agent.
-* **Then in the Explorer web app, before you call it done.** The web app streams model responses,
-  runs as the signed-in user, and hands a Flow agent's steps to a background task runner; the CLI
-  does none of that, so a CLI pass does not prove the user's path works. Run it from Explorer chat
-  with the **user's own wording**, as the owner (`OWNER_EMAIL`, Developer role), and confirm the
-  result actually appears where the user will look.
-* If people other than the owner will run it, they get the roles of the environment it is promoted
-  to, often only the basic `UI` role. Record in the manifest which permissions those users need.
-* Check the content against the data, not just that the run succeeded: numbers, names, ties,
-  anything the model may have invented (offers, prior contact, dates).
+- **Query Existing Agents & Prompts**:
+  ```bash
+  docker compose exec -T mj mj ai agents list --format json
+  ```
+- **Refresh Capabilities**:
+  ```bash
+  ./scripts/generate-capabilities.sh
+  ```
 
-**10. Audit the trace.**
+### Step 3: Diagnostic Health & Prerequisite Checks
+Check that runtime services, database connectivity, and required AI keys are healthy:
 ```bash
-./scripts/query-run-history.sh "<Agent Name>"        # recent runs
-./scripts/query-run-history.sh <RunID> --errors      # what failed
-./scripts/query-run-history.sh <RunID> --step 1 --detail full
+docker compose exec -T mj mj doctor --format json
 ```
-Confirm which actions ran and that nothing unexpected did (no writes, sends or deletes the user did
-not approve), every step succeeded, and tokens and duration are reasonable.
+Filter by specific scopes if diagnosing an issue:
+```bash
+docker compose exec -T mj mj doctor --format json --scope ai       # Check AI provider API keys
+docker compose exec -T mj mj doctor --format json --scope runtime  # Check base encryption key & ports
+docker compose exec -T mj mj doctor --format json --scope install  # Check node, npm, and packages
+```
+If checks return warnings or failures with remediations (`Remediation.Command`), apply safe remediations or prompt the user for missing credentials.
 
-**11. Package.** Use the `package-agent` skill. The package includes the `.mj-sync.json` files so it
-installs as is, and `AGENT_MANIFEST.md` records the identity each test ran as, the permissions
-users need, the model each path used, and whether a schedule ships enabled.
+### Step 4: Reason & Plan the Configuration
+Determine:
+- Prompt decomposition: Is this a single-turn prompt or multi-step pipeline?
+- Context window management: What data must be retrieved, filtered, or summarized before prompting?
+- Error handling: For each step, should failures halt execution (`"OnError": "fail"`) or continue (`"OnError": "continue"`)?
 
-**12. Hand off.** End with what the user needs to try it themselves: the Explorer link, what to type
-(the agent's name and an example request), what they will see and roughly how long it takes, and
-where results arrive. If any of that does not work yet (no sign-in, no delivery), say so plainly and
-say what is needed.
-* In Explorer chat, the user picks the agent by typing `@` and its name in the first message of a
-  conversation. A first message without one goes to the default assistant, not to their agent.
-* Describe only screens you have actually checked. Give the link and the agent's name rather than a
-  path through menus you have not seen.
+### Step 5: Select the Execution Pattern
+- **Loop Agent (`Loop` — Recommended Default)**: Best for interactive Citizen Builder agents, conversational assistants, and tasks that dynamically invoke actions/queries or synthesize user-provided notes.
+- **Flow Agent (`Flow`)**: Best for non-interactive, fixed sequential pipelines ("Step 1: Run fixed query -> Step 2: Run synthesis prompt") where every run executes the exact same step graph.
+- **Single Prompt**: Lightweight classification, summarization, or single-entity extraction.
+- **Orchestrator / Sub-Agent Tree**: Complex multi-domain tasks decomposed into specialist sub-agents (e.g., a triage agent dispatching to a risk agent and a billing agent).
+
+### Step 6: Author Declarative Metadata under `metadata/`
+Author files following the strict Section 2 rules:
+- Prompt template: `metadata/prompts/templates/<slug>.template.md`
+- Prompt definition: `metadata/prompts/.<slug>-prompt.json`
+- Agent definition: `metadata/agents/.<slug>-agent.json`
+*(Remember: native nested JSON objects for `Configuration`, `@lookup:` for foreign keys, `@file:` for templates, uppercase UUIDs for `primaryKey`, never author `sync` blocks).*
+
+### Step 7: Pre-Sync Schema & Reference Validation
+Before pushing:
+- Check that every `@lookup:` targets a valid entity and field (e.g. `MJ: AI Agent Types.Name=Flow`).
+- Check that `@file:` points to an existing `.template.md` file.
+- Verify JSON syntax is valid and unescaped.
+
+### Step 8: Push Metadata to Target Database
+Push declarative configuration to the local database:
+```bash
+./scripts/sync-metadata.sh
+```
+MetadataSync crawls the tree, resolves `@lookup:` and `@file:` references, upserts records, and stamps checksums.
+
+### Step 9: Run and Test the Agent
+Test the agent with representative test cases:
+- **Headless CLI execution**:
+  ```bash
+  docker compose exec -T mj mj ai agents run -a "<Agent Name>" -p "<Test Input>" --format json
+  # Or pass a multi-line prompt file to avoid shell escaping issues:
+  docker compose exec -T mj mj ai agents run -a "<Agent Name>" -f /work/prompt.txt --format json
+  ```
+- **Interactive UI testing**: Check `EXPLORER_PORT` in `.env` (defaults to `4202`, or `4203+` if `4202` was busy during `mj agent init`) and invite the user to test in their browser at `http://localhost:<EXPLORER_PORT>` (Zero-Config Local Dev Auth is enabled by default on localhost).
+
+### Step 10: Audit Execution Traces & Assert Behavior
+Inspect the run trace to verify internal execution paths and safety:
+```bash
+# List recent runs
+./scripts/query-run-history.sh "<Agent Name>"
+
+# Audit specific run with full JSON trace
+./scripts/query-run-history.sh <RunID> --format json
+
+# Or inspect individual step details or errors
+./scripts/query-run-history.sh <RunID> --step 1 --detail full
+./scripts/query-run-history.sh <RunID> --errors
+```
+
+**Trace Verification Assertions**:
+- `actionsUsed`: Verify that the agent called the expected tools/actions.
+- `actionsNotUsed`: Verify that the agent did NOT invoke unauthorized or destructive actions.
+- `tokensUsed`: Verify token consumption is within reasonable bounds.
+- `stepSuccess`: Verify every step completed with status `Success`.
+
+### Step 11: Package for Promotion
+When verification passes:
+1. Run the **`package-agent` skill**.
+2. It validates Tier 1 guardrails, queries the latest run receipt from `[__mj].[vwAIAgentRuns]`, and generates `AGENT_MANIFEST.md`.
+3. It creates the distribution archive `dist/<agent-slug>-package.zip` containing the manifest and declarative metadata.
+4. Present the user with the package path and promotion instructions.
 
 ---
 
-## 7. Known platform gaps (work around them; they are being fixed)
+## 7. Available CLI Diagnostic & Execution Commands
 
-* **Flow agents run for basic `UI`-role users, with that user's permissions.** The platform writes
-  a Flow agent's task records itself, so a user with only the `UI` role can run one. Every step then
-  runs as the person who started the flow: a user without rights to an action, prompt or sub-agent
-  the flow uses sees that step fail. Everyone who signs in to this builder gets the Developer role;
-  users of an environment the agent is promoted to may not, so record in the manifest every action,
-  prompt and sub-agent the flow uses. Never grant permissions in the database yourself: a
-  permission change is the user's or their admin's decision.
-* **After a promotion,** the destination's API must restart before new prompts work (`PROMOTION_GUIDE.md`).
-
----
-
-## 8. Commands
+When operating in the container, use these native MemberJunction CLI commands (all support `--format json`):
 
 | Purpose | Command |
 |---|---|
-| Setup progress | `cat .mj-status.json` |
-| Diagnostics | `docker compose exec -T mj mj doctor --format json [--scope install\|runtime\|ai\|metadata\|agent]` |
-| List actions / agents | `docker compose exec -T mj mj ai actions list --format json` / `... agents list ...` |
-| Run an agent | `docker compose exec -T mj mj ai agents run -a "<Name>" -p "<Input>" --format json` |
-| Audit a run | `docker compose exec -T mj mj ai audit agent-run <RunID> --format json` |
-| Push metadata (and restart the API) | `./scripts/sync-metadata.sh` |
-| Apply `.env` changes | `./scripts/restart-api.sh` |
-| Run history | `./scripts/query-run-history.sh ["<Agent Name>"\|<RunID>] [--format json]` |
-| Capabilities catalog | `./scripts/generate-capabilities.sh` |
-| Setup log | `docker compose logs -f mj` |
+| **System Diagnostics** | `docker compose exec -T mj mj doctor --format json` |
+| **Scoped Diagnostics** | `docker compose exec -T mj mj doctor --format json --scope [install\|runtime\|ai\|metadata\|agent]` |
+| **List Available Actions** | `docker compose exec -T mj mj ai actions list --format json` |
+| **List Configured Agents** | `docker compose exec -T mj mj ai agents list --format json` |
+| **Execute Agent** | `docker compose exec -T mj mj ai agents run -a "<Name>" -p "<Prompt>" --format json` |
+| **Audit Agent Run** | `docker compose exec -T mj mj ai audit agent-run <RunID> --format json` |
+| **Audit Agent Step** | `docker compose exec -T mj mj ai audit agent-run <RunID> --step <N> --detail full` |
+| **Audit Errors Only** | `docker compose exec -T mj mj ai audit agent-run <RunID> --errors` |
+| **Sync Metadata** | `./scripts/sync-metadata.sh` |
+| **Run History Helper** | `./scripts/query-run-history.sh ["<Agent Name>"\|<RunID>] [--format json]` |
+| **Refresh Capabilities** | `./scripts/generate-capabilities.sh` |
+

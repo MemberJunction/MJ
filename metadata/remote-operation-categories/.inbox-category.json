@@ -1,0 +1,16 @@
+[
+  {
+    "fields": {
+      "Name": "Inbox",
+      "Description": "Unified Inbox v3 core primitive remote operations for channels, threads, search, compose, reply, undo outbox, entity hovercards, promotions, rules, governance, and agent slots.",
+      "ParentID": null
+    },
+    "primaryKey": {
+      "ID": "BF9A7C89-29D6-4CF7-BD03-458BAE5A647A"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:44.088Z",
+      "checksum": "3ec7122525999780d0837e6ccc4538a1d4ff2c6f12c12e71a03ce0a3b06ac09d"
+    }
+  }
+]

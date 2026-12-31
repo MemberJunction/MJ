@@ -1,6 +1,7 @@
-import { Component, Input, Output, EventEmitter, OnInit, OnChanges, SimpleChanges, ChangeDetectorRef } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnInit, OnChanges, SimpleChanges, ChangeDetectorRef, HostListener } from '@angular/core';
 import { EntityInfo, EntityFieldInfo } from '@memberjunction/core';
 import { MJUserViewEntity_IGridAggregate as ViewGridAggregate } from '@memberjunction/core-entities';
+import { ParseSimpleAggregateExpression } from './aggregate-expression';
 
 type AggregateDisplayType = 'column' | 'card';
 
@@ -61,6 +62,9 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
    */
   @Input() Entity: EntityInfo | null = null;
 
+  /** Lowercased names of the fields hidden from the user, which are not offered. */
+  @Input() DeniedFields: ReadonlySet<string> = new Set<string>();
+
   /**
    * Existing aggregate to edit (null for new)
    */
@@ -70,6 +74,11 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
    * Whether the dialog is open
    */
   @Input() IsOpen: boolean = false;
+
+  /**
+   * Whether the parent View Studio is in Advanced Mode
+   */
+  @Input() IsAdvancedMode: boolean = false;
 
   /**
    * Emitted when the dialog is closed
@@ -87,6 +96,8 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
   // Simple mode state
   SelectedColumn: string = '';
   SelectedFunction: AggregateFunctionType = 'SUM';
+  IsColumnDropdownOpen: boolean = false;
+  ColumnSearchText: string = '';
 
   // Advanced mode state
   Expression: string = '';
@@ -193,14 +204,46 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
     this.Mode = 'simple';
     this.SelectedColumn = '';
     this._previousColumn = ''; // Reset previous column tracking
-    this.SelectedFunction = 'SUM';
+    this.IsColumnDropdownOpen = false;
+    this.ColumnSearchText = '';
+    const hasNumeric = this.NumericFields.length > 0;
+    this.SelectedFunction = hasNumeric ? 'SUM' : 'COUNT';
     this.Expression = '';
     this.SmartPrompt = '';
     this.GeneratedExpression = '';
-    this.Label = '';
+    this.Label = hasNumeric ? '' : 'Record Count';
     this.DisplayType = 'card';
     this.Icon = '';
     this.Description = '';
+  }
+
+  /**
+   * Close dropdown or slide-in drawer on Escape key
+   */
+  @HostListener('document:keydown.escape')
+  HandleEscape(): void {
+    if (!this.IsOpen) return;
+    if (this.IsColumnDropdownOpen) {
+      this.IsColumnDropdownOpen = false;
+      this.ColumnSearchText = '';
+      this.cdr.detectChanges();
+    } else {
+      this.OnClose();
+    }
+  }
+
+  /**
+   * Close custom column dropdown when clicking outside
+   */
+  @HostListener('document:click', ['$event'])
+  HandleDocumentClick(event: MouseEvent): void {
+    if (!this.IsColumnDropdownOpen) return;
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest('.agg-column-custom-select')) {
+      this.IsColumnDropdownOpen = false;
+      this.ColumnSearchText = '';
+      this.cdr.detectChanges();
+    }
   }
 
   /**
@@ -208,8 +251,7 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
    * Also matches COUNT(*) for row counting
    */
   private isSimpleExpression(expression: string): boolean {
-    const pattern = /^(SUM|AVG|COUNT|MIN|MAX|COUNT_DISTINCT)\s*\(\s*(\*|\[?[\w\s]+\]?)\s*\)$/i;
-    return pattern.test(expression.trim());
+    return ParseSimpleAggregateExpression(expression) !== null;
   }
 
   /**
@@ -217,14 +259,12 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
    * Returns empty string for column if COUNT(*)
    */
   private parseSimpleExpression(expression: string): { func: AggregateFunctionType; column: string } | null {
-    const match = expression.trim().match(/^(SUM|AVG|COUNT|MIN|MAX|COUNT_DISTINCT)\s*\(\s*(\*|\[?([\w\s]+)\]?)\s*\)$/i);
-    if (!match) return null;
+    const parsed = ParseSimpleAggregateExpression(expression);
+    return parsed ? { func: parsed.Func, column: parsed.Column } : null;
+  }
 
-    const funcName = match[1].toUpperCase().replace(' ', '_') as AggregateFunctionType;
-    // If it's COUNT(*), column will be empty string
-    const column = match[2] === '*' ? '' : (match[3] || match[2]).trim();
-
-    return { func: funcName, column };
+  private get readableFields(): EntityFieldInfo[] {
+    return (this.Entity?.Fields ?? []).filter(f => !this.DeniedFields.has(f.Name.trim().toLowerCase()));
   }
 
   /**
@@ -232,7 +272,7 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
    */
   get NumericFields(): EntityFieldInfo[] {
     if (!this.Entity) return [];
-    return this.Entity.Fields.filter(f => {
+    return this.readableFields.filter(f => {
       const sqlType = f.Type.toLowerCase();
       return sqlType.includes('int') ||
              sqlType.includes('decimal') ||
@@ -248,7 +288,7 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
    */
   get DateFields(): EntityFieldInfo[] {
     if (!this.Entity) return [];
-    return this.Entity.Fields.filter(f => {
+    return this.readableFields.filter(f => {
       const sqlType = f.Type.toLowerCase();
       return sqlType.includes('date') || sqlType.includes('time');
     });
@@ -259,7 +299,7 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
    */
   get StringFields(): EntityFieldInfo[] {
     if (!this.Entity) return [];
-    return this.Entity.Fields.filter(f => {
+    return this.readableFields.filter(f => {
       const sqlType = f.Type.toLowerCase();
       return (sqlType.includes('char') || sqlType.includes('text')) && !f.IsBinaryFieldType;
     });
@@ -270,7 +310,7 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
    */
   get AllFields(): EntityFieldInfo[] {
     if (!this.Entity) return [];
-    return this.Entity.Fields.filter(f => !f.IsBinaryFieldType);
+    return this.readableFields.filter(f => !f.IsBinaryFieldType);
   }
 
   /**
@@ -302,6 +342,138 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
   }
 
   /**
+   * Available fields filtered by search query and Standard/Advanced Mode
+   */
+  get FilteredAvailableFields(): EntityFieldInfo[] {
+    const base = this.AvailableFields.filter(f =>
+      this.IsAdvancedMode || !f.Name.startsWith('__mj_') || f.Name === this.SelectedColumn
+    );
+    const query = this.ColumnSearchText.trim().toLowerCase();
+    if (!query) {
+      return base;
+    }
+    return base.filter(f =>
+      f.DisplayNameOrName.toLowerCase().includes(query) ||
+      f.Name.toLowerCase().includes(query) ||
+      (f.Description && f.Description.toLowerCase().includes(query)) ||
+      (f.Type && f.Type.toLowerCase().includes(query))
+    );
+  }
+
+  /**
+   * Currently selected EntityFieldInfo for the column dropdown
+   */
+  get SelectedFieldInfo(): EntityFieldInfo | undefined {
+    if (!this.SelectedColumn || !this.Entity) return undefined;
+    return this.Entity.Fields.find(f => f.Name === this.SelectedColumn);
+  }
+
+  /**
+   * Friendly display label for the custom column dropdown trigger
+   */
+  get SelectedColumnDisplayLabel(): string {
+    if (!this.SelectedColumn) {
+      return this.SelectedFunction === 'COUNT'
+        ? 'All Records — COUNT(*)'
+        : 'Select a column to calculate...';
+    }
+    const info = this.SelectedFieldInfo;
+    return info ? info.DisplayNameOrName : this.SelectedColumn;
+  }
+
+  /**
+   * Toggle custom searchable column dropdown
+   */
+  ToggleColumnDropdown(event?: MouseEvent): void {
+    event?.stopPropagation();
+    this.IsColumnDropdownOpen = !this.IsColumnDropdownOpen;
+    if (!this.IsColumnDropdownOpen) {
+      this.ColumnSearchText = '';
+    } else {
+      this.ColumnHighlightIndex = 0;
+    }
+    this.cdr.detectChanges();
+  }
+
+  public ColumnHighlightIndex: number = 0;
+
+  /**
+   * Select a column from the custom searchable dropdown
+   */
+  SelectColumnFromDropdown(fieldName: string, event?: MouseEvent): void {
+    event?.stopPropagation();
+    this.SelectedColumn = fieldName;
+    this.IsColumnDropdownOpen = false;
+    this.ColumnSearchText = '';
+    this.OnColumnSelected(fieldName);
+  }
+
+  /**
+   * Handle keyboard navigation (ArrowDown / ArrowUp / Enter / Escape) inside column search input
+   */
+  OnColumnSearchKeydown(event: KeyboardEvent): void {
+    event.stopPropagation();
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.IsColumnDropdownOpen = false;
+      this.ColumnSearchText = '';
+      this.cdr.detectChanges();
+      return;
+    }
+    const options: string[] = [
+      ...(this.SelectedFunction === 'COUNT' ? [''] : []),
+      ...this.FilteredAvailableFields.map(f => f.Name)
+    ];
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (options.length > 0) {
+        this.ColumnHighlightIndex = Math.min(this.ColumnHighlightIndex + 1, options.length - 1);
+        this.cdr.detectChanges();
+      }
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (options.length > 0) {
+        this.ColumnHighlightIndex = Math.max(0, this.ColumnHighlightIndex - 1);
+        this.cdr.detectChanges();
+      }
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      const idx = Math.min(this.ColumnHighlightIndex, Math.max(0, options.length - 1));
+      if (idx < options.length) {
+        this.SelectColumnFromDropdown(options[idx]);
+      }
+    }
+  }
+
+  /**
+   * Handle keyboard navigation on the aggregate target field trigger button
+   */
+  OnColumnTriggerKeydown(event: KeyboardEvent): void {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!this.IsColumnDropdownOpen) {
+        this.ToggleColumnDropdown();
+      } else {
+        this.OnColumnSearchKeydown(event);
+      }
+    } else if (event.key === 'Escape' && this.IsColumnDropdownOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.IsColumnDropdownOpen = false;
+      this.ColumnSearchText = '';
+      this.cdr.detectChanges();
+    }
+  }
+
+  /**
+   * Handle changes from <mj-code-editor> in Advanced SQL mode
+   */
+  OnSqlExpressionChange(value: string): void {
+    this.Expression = value;
+    this.cdr.detectChanges();
+  }
+
+  /**
    * Set the setup mode
    */
   SetMode(mode: AggregateSetupMode): void {
@@ -310,6 +482,18 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
     // If switching from smart mode with generated expression, populate advanced mode
     if (mode === 'advanced' && this.GeneratedExpression) {
       this.Expression = this.GeneratedExpression;
+    } else if (mode === 'advanced' && !this.Expression.trim()) {
+      // Seed from simple expression if present
+      const simpleExpr = this.SelectedFunction && (this.SelectedColumn || this.SelectedFunction === 'COUNT')
+        ? (!this.SelectedColumn && this.SelectedFunction === 'COUNT'
+            ? 'COUNT(*)'
+            : this.SelectedFunction === 'COUNT_DISTINCT'
+              ? `COUNT(DISTINCT ${this.SelectedColumn.includes(' ') ? '[' + this.SelectedColumn + ']' : this.SelectedColumn})`
+              : `${this.SelectedFunction}(${this.SelectedColumn.includes(' ') ? '[' + this.SelectedColumn + ']' : this.SelectedColumn})`)
+        : '';
+      if (simpleExpr) {
+        this.Expression = simpleExpr;
+      }
     }
 
     this.cdr.detectChanges();

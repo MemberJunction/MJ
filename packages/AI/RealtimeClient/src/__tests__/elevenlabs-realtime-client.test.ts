@@ -9,7 +9,8 @@ import {
     ElevenLabsServerEvent,
     IElevenLabsClientSocket,
 } from '../drivers/elevenLabsRealtimeClient';
-import { collect, FakeMediaStream, FakeTrack } from './helpers/realtime-fakes';
+import { collect, FakeMediaStream, FakeMicCapture, FakeTrack } from './helpers/realtime-fakes';
+import { DescribePcmMicrophoneReplacement } from './helpers/microphone-replacement';
 
 // ── Fakes (no network, no Web Audio) ───────────────────────────────────────────
 
@@ -84,14 +85,6 @@ class FakePlayback implements IRealtimePcmPlayback {
     public Close(): void {
         this.Closed = true;
         this.IsPlaying = false;
-    }
-}
-
-/** Fake mic capture handle. */
-class FakeMicCapture implements IPcmMicCapture {
-    public Stopped = false;
-    public Stop(): void {
-        this.Stopped = true;
     }
 }
 
@@ -269,6 +262,50 @@ describe('ElevenLabsRealtimeClient', () => {
             await connect(client);
             expect(() => client.Fake.EmitRaw('not json')).not.toThrow();
         });
+
+        it('rejects Connect instead of hanging when Disconnect runs while awaiting socket open', async () => {
+            const promise = client.Connect(makeConfig(), new FakeMediaStream([new FakeTrack()]));
+            await client.Disconnect();
+            await expect(promise).rejects.toThrow('disconnected during connect');
+        });
+
+        it('rejects Connect instead of hanging when Disconnect runs while awaiting initiation metadata', async () => {
+            const promise = client.Connect(makeConfig(), new FakeMediaStream([new FakeTrack()]));
+            client.Fake.Open();
+            await flushAsync();
+            await client.Disconnect();
+            await expect(promise).rejects.toThrow('disconnected during connect');
+        });
+
+        it('stops mic capture and does not resurrect closed client when Disconnect runs during createMicCapture', async () => {
+            let resolveMic!: (capture: IPcmMicCapture) => void;
+            const deferredMic = new Promise<IPcmMicCapture>((resolve) => {
+                resolveMic = resolve;
+            });
+            const lateCapture = new FakeMicCapture();
+            class DeferredMicElevenLabsClient extends TestElevenLabsClient {
+                protected override createMicCapture(): Promise<IPcmMicCapture> {
+                    return deferredMic;
+                }
+            }
+            const deferredClient = new DeferredMicElevenLabsClient();
+            const { states } = collect(deferredClient);
+
+            const connectPromise = deferredClient.Connect(makeConfig(), new FakeMediaStream([new FakeTrack()]));
+            deferredClient.Fake.Open();
+            deferredClient.Fake.EmitServer(metadataEvent());
+            await flushAsync();
+
+            await deferredClient.Disconnect();
+            expect(states.at(-1)).toBe('closed');
+
+            resolveMic(lateCapture);
+            await connectPromise;
+
+            expect(lateCapture.Stopped).toBe(true);
+            expect(states.at(-1)).toBe('closed');
+            expect(states).not.toContain('listening');
+        });
     });
 
     describe('transcript translation (FINAL-only on this provider)', () => {
@@ -337,6 +374,15 @@ describe('ElevenLabsRealtimeClient', () => {
             expect(states).toEqual([]); // narration waits for the first model output
         });
 
+        it('RequestSpokenTurn sends the same user_message but keeps the reply a NORMAL turn (MJ#4591)', () => {
+            const { transcripts } = collect(client);
+            client.RequestSpokenTurn('Greet the participant.');
+            expect(client.Fake.SentFrames().at(-1)).toEqual({ type: 'user_message', text: 'Greet the participant.' });
+            expect(client.IsBusy).toBe(true);
+            client.Emit({ type: 'agent_response', agent_response_event: { agent_response: 'Hello, welcome.' } });
+            expect(transcripts).toEqual([{ Role: 'Assistant', Text: 'Hello, welcome.', IsFinal: true, Kind: 'normal' }]);
+        });
+
         it("should tag the NEXT agent_response as narration, then reset to normal (stamp-at-send)", () => {
             const { transcripts } = collect(client);
             client.RequestSpokenUpdate('progress update');
@@ -349,6 +395,21 @@ describe('ElevenLabsRealtimeClient', () => {
             expect(transcripts).toEqual([
                 { Role: 'Assistant', Text: "I'm on it", IsFinal: true, Kind: 'narration' },
                 { Role: 'Assistant', Text: 'Here is the answer', IsFinal: true, Kind: 'normal' },
+            ]);
+        });
+
+        it("ends the narration response when the user speaks, so the agent's next turn is normal even without agent_response_complete (MJ#6025)", () => {
+            const { transcripts } = collect(client);
+            client.RequestSpokenUpdate('greet the participant');
+            client.Emit({ type: 'agent_response', agent_response_event: { agent_response: 'Hello, welcome.' } });
+            // No agent_response_complete arrives; the user answers instead.
+            client.Emit({ type: 'user_transcript', user_transcription_event: { user_transcript: 'Hi, thanks.' } });
+            client.Emit({ type: 'agent_response', agent_response_event: { agent_response: 'Tell me about your work.' } });
+
+            expect(transcripts).toEqual([
+                { Role: 'Assistant', Text: 'Hello, welcome.', IsFinal: true, Kind: 'narration' },
+                { Role: 'User', Text: 'Hi, thanks.', IsFinal: true, Kind: 'normal' },
+                { Role: 'Assistant', Text: 'Tell me about your work.', IsFinal: true, Kind: 'normal' },
             ]);
         });
 
@@ -369,6 +430,20 @@ describe('ElevenLabsRealtimeClient', () => {
     describe('tool calls and tool-result delivery', () => {
         beforeEach(async () => {
             await connect(client);
+        });
+
+        it('sends the tool output as the JSON STRING it was given: ElevenLabs closes the socket on an object result (MJ#4806)', () => {
+            client.Emit({
+                type: 'client_tool_call',
+                client_tool_call: { tool_name: 'Whiteboard_AddNote', tool_call_id: 'call-wb', parameters: { text: 'hello' } },
+            });
+            client.SendToolResult('call-wb', '{"success":true,"noteId":"n1"}');
+            expect(client.Fake.SentFrames().at(-1)).toEqual({
+                type: 'client_tool_result',
+                tool_call_id: 'call-wb',
+                result: '{"success":true,"noteId":"n1"}',
+                is_error: false,
+            });
         });
 
         it('should surface client_tool_call with JSON-string args and release the busy lock', () => {
@@ -400,7 +475,7 @@ describe('ElevenLabsRealtimeClient', () => {
             expect(client.Fake.SentFrames().at(-1)).toEqual({
                 type: 'client_tool_result',
                 tool_call_id: 'call-1',
-                result: { tempF: 72 },
+                result: '{"tempF":72}',
                 is_error: false,
             });
             expect(states).toEqual(['speaking']);
@@ -454,7 +529,7 @@ describe('ElevenLabsRealtimeClient', () => {
             expect(client.Fake.SentFrames().at(-1)).toEqual({
                 type: 'client_tool_result',
                 tool_call_id: 'call-9',
-                result: { success: true, output: '42' },
+                result: '{"success":true,"output":"42"}',
                 is_error: false,
             });
             expect(client.IsBusy).toBe(true);
@@ -797,4 +872,101 @@ describe('tool-result nudge — result lands after the turn closed', () => {
         vi.advanceTimersByTime(2000);
         expect(userMessages()).toHaveLength(0);
     });
+
+    it('does NOT nudge after CancelActiveResponse', () => {
+        client.SendToolResult('tc1', '{"success":true}');
+        client.CancelActiveResponse();
+        vi.advanceTimersByTime(2000);
+        expect(userMessages()).toHaveLength(0);
+    });
+
+    it('does NOT nudge after SendText', () => {
+        client.SendToolResult('tc1', '{"success":true}');
+        client.SendText('never mind');
+        vi.advanceTimersByTime(2000);
+        expect(userMessages()).toHaveLength(1);
+        expect((userMessages()[0] as { text: string }).text).toBe('never mind');
+    });
+
+    it('still nudges when the turn ends without any model output', () => {
+        client.SendToolResult('tc1', '{"success":true}');
+        client.Emit({ type: 'agent_response_complete' });
+        vi.advanceTimersByTime(2000);
+        expect(userMessages()).toHaveLength(1);
+    });
+
+    it('does NOT nudge after a further client_tool_call', () => {
+        client.Emit({
+            type: 'client_tool_call',
+            client_tool_call: { tool_name: 'invoke-target-agent', tool_call_id: 'tc2', parameters: {} },
+        });
+        client.SendToolResult('tc2', '{"success":true}');
+        client.Emit({
+            type: 'client_tool_call',
+            client_tool_call: { tool_name: 'invoke-target-agent', tool_call_id: 'tc3', parameters: {} },
+        });
+        vi.advanceTimersByTime(2000);
+        expect(userMessages()).toHaveLength(0);
+    });
+
+    it('does NOT nudge on a closed or errored socket', () => {
+        client.SendToolResult('tc1', '{"success":true}');
+        client.Fake.onclose?.();
+        vi.advanceTimersByTime(2000);
+        expect(userMessages()).toHaveLength(0);
+        expect(client.IsBusy).toBe(false);
+    });
+
+    it('does NOT fire a stale nudge across Reconnect', async () => {
+        const nextSocket = new FakeElevenSocket();
+        class ReconnectTestElevenLabsClient extends TestElevenLabsClient {
+            public SocketsCreated = 0;
+            protected override createSocket(signedUrl: string): IElevenLabsClientSocket {
+                this.SocketsCreated++;
+                this.LastSignedUrl = signedUrl;
+                return this.SocketsCreated === 1 ? this.Fake : nextSocket;
+            }
+            public async TriggerManualReconnect(): Promise<void> {
+                const controller = new AbortController();
+                const promise = this.Reconnect({
+                    Reason: 'duration-limit',
+                    Credential: {
+                        EphemeralToken: 'wss://api.elevenlabs.io/v1/convai/conversation?token=fresh',
+                        ExpiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+                    },
+                    ResumptionHandle: null,
+                    ConversationSeed: null,
+                    Seed: { Entries: [], EstimatedTokens: 0 },
+                    Signal: controller.signal,
+                    Abandoned: false,
+                });
+                nextSocket.Open();
+                await Promise.resolve();
+                nextSocket.EmitServer(metadataEvent());
+                await promise;
+            }
+        }
+
+        const reconnectClient = new ReconnectTestElevenLabsClient();
+        await connect(reconnectClient);
+        reconnectClient.Emit({
+            type: 'client_tool_call',
+            client_tool_call: { tool_name: 'invoke-target-agent', tool_call_id: 'tc_r', parameters: {} },
+        });
+        reconnectClient.SendToolResult('tc_r', '{"success":true}');
+        await reconnectClient.TriggerManualReconnect();
+
+        vi.advanceTimersByTime(2000);
+        const nextUserMessages = nextSocket.SentFrames().filter((f) => f.type === 'user_message');
+        expect(nextUserMessages).toHaveLength(0);
+    });
 });
+
+DescribePcmMicrophoneReplacement(
+    async () => {
+        const client = new TestElevenLabsClient();
+        const track = await connect(client);
+        return { Client: client, Track: track, Capture: client.Capture };
+    },
+    () => new TestElevenLabsClient()
+);

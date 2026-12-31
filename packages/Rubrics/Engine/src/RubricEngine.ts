@@ -1,3 +1,5 @@
+import { ConversationEngine, type ConversationScope } from '@memberjunction/core-entities';
+import { GetGlobalObjectStore } from '@memberjunction/global';
 import { SnapshotFromRows, type RubricAnswer, type RubricNodeSnapshot, type RubricScoreResult, type RubricVersionSnapshot } from '@memberjunction/rubrics-base';
 import type { EvaluationAgentRunner } from './AgentRubricEvaluator.js';
 import { ShapeContent, type RubricSubjectContent } from './content.js';
@@ -13,6 +15,21 @@ export interface RubricEvaluationRecord {
     id: string;
     status: 'Draft' | 'Submitted' | 'Failed';
     errorMessage?: string | null;
+}
+
+/**
+ * Thrown by a {@link RubricEvaluationStore.submit} implementation when the
+ * evaluation already committed `Status = 'Submitted'` before a follow-up step
+ * failed. {@link RubricEngine.Evaluate} preserves the original error message
+ * without calling `fail()` on the immutable submitted evaluation.
+ */
+export class RubricPostCommitError extends Error {
+    public readonly Committed = true;
+
+    public constructor(message: string, options?: { cause?: unknown }) {
+        super(message, options);
+        this.name = 'RubricPostCommitError';
+    }
 }
 
 /**
@@ -36,6 +53,8 @@ export interface RubricEvaluationStore {
         aiPromptRunId?: string | null;
         evaluatorName?: string | null;
         metadata?: unknown;
+        /** Optional prior Submitted evaluation ID that this automated evaluation supersedes. */
+        supersedesEvaluationId?: string | null;
     }): Promise<RubricEvaluationRecord>;
     submit(evaluationId: string, answers: RubricAnswer[]): Promise<RubricScoreResult>;
     fail(evaluationId: string, errorMessage: string): Promise<RubricEvaluationRecord>;
@@ -45,6 +64,11 @@ export interface RubricEvaluationStore {
 export interface RubricRecords {
     rows(entityName: string, filter: string, orderBy?: string): Promise<Record<string, unknown>[]>;
     createDraft(input: { rubricId?: string; rubricName?: string; nodes: RubricNodeSnapshot[] }): Promise<{ id: string; status: string }>;
+    /**
+     * The conversation's Main scope. A conversation subject's details are read only within it, so
+     * records without this method cannot read a conversation subject.
+     */
+    conversationScope?(conversationId: string): Promise<ConversationScope>;
 }
 
 export interface EvaluateParams {
@@ -64,6 +88,8 @@ export interface EvaluateParams {
     settings?: RubricEvaluatorSettings;
     /** Replaces the engine's services for this call, one by one. */
     services?: RubricEvaluatorServices;
+    /** Optional prior Submitted evaluation ID that this automated evaluation supersedes. */
+    supersedesEvaluationId?: string | null;
 }
 
 export interface EvaluateRecordInput {
@@ -94,15 +120,21 @@ export interface EvaluateRecordInput {
      * stored row. Self-check uses this because FinalPayload is written later.
      */
     content?: RubricSubjectContent;
+    /** Optional prior Submitted evaluation ID that this automated evaluation supersedes. */
+    supersedesEvaluationId?: string | null;
 }
 
 export interface EvaluateRecordResult {
     evaluationId: string;
+    /** Human-readable name of the rubric when known without an extra lookup. */
+    rubricName?: string;
     score: number | null;
     outcome: RubricScoreResult['outcome'] | null;
     criteria: { key: string; normalizedScore: number | null; rationale?: string }[];
     /** Score mapped onto the version's display range. Null when the normalized score is null. */
     displayScore: number | null;
+    /** Total judge prompt cost in USD when reported by the evaluator (G-I). */
+    costUSD?: number | null;
 }
 
 /**
@@ -123,12 +155,21 @@ const unsetEvaluations: RubricEvaluationStore = {
 };
 
 export class RubricEngine {
-    private static singleton: RubricEngine | undefined;
+    private static readonly _globalStoreKey = '___SINGLETON__RubricEngine';
 
-    /** The process-wide engine. Constructing another engine does not rebind this one. */
+    /**
+     * The process-wide engine, backed by the Global Object Store so bundler duplication
+     * across execution paths cannot split it. Constructing another engine does not rebind this one.
+     */
     public static get Instance(): RubricEngine {
-        if (!RubricEngine.singleton) RubricEngine.singleton = new RubricEngine();
-        return RubricEngine.singleton;
+        const g = GetGlobalObjectStore();
+        if (g) {
+            if (!g[RubricEngine._globalStoreKey]) {
+                g[RubricEngine._globalStoreKey] = new RubricEngine();
+            }
+            return g[RubricEngine._globalStoreKey] as RubricEngine;
+        }
+        return new RubricEngine();
     }
 
     /**
@@ -166,10 +207,27 @@ export class RubricEngine {
             return { evaluation: { ...draft, status: 'Submitted' }, output: { ...output, result } };
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            const failed = draft
-                ? await this.evaluations.fail(draft.id, message)
-                : await this.evaluations.createDraft(this.draftInput(params, evaluator)).then(created => this.evaluations.fail(created.id, message));
-            return { evaluation: { ...failed, status: 'Failed', errorMessage: message } };
+            if (isPostCommitError(error)) {
+                const committed: RubricEvaluationRecord = draft
+                    ? { ...draft, status: 'Submitted', errorMessage: message }
+                    : { id: '', status: 'Submitted', errorMessage: message };
+                return { evaluation: committed };
+            }
+            let record: RubricEvaluationRecord;
+            try {
+                record = draft
+                    ? await this.evaluations.fail(draft.id, message)
+                    : await this.evaluations.createDraft(this.draftInput(params, evaluator)).then(created => this.evaluations.fail(created.id, message));
+            } catch (failError) {
+                if (draft && isSubmittedImmutableError(failError)) {
+                    return { evaluation: { ...draft, status: 'Submitted', errorMessage: message } };
+                }
+                throw error;
+            }
+            if (record.status === 'Submitted') {
+                return { evaluation: { ...record, status: 'Submitted', errorMessage: message } };
+            }
+            return { evaluation: { ...record, status: 'Failed', errorMessage: message } };
         }
     }
 
@@ -222,9 +280,15 @@ export class RubricEngine {
             ...(input.promptMode ? { Mode: input.promptMode } : {}),
             ...(input.settings ?? {}),
         };
-        const version = input.versionId
-            ? await this.GetRubric({ versionId: input.versionId })
-            : await this.latestPublished(input);
+        let version: RubricVersionSnapshot | null;
+        let rubricName = input.rubricName?.trim() || undefined;
+        if (input.versionId) {
+            version = await this.GetRubric({ versionId: input.versionId });
+        } else {
+            const published = await this.latestPublishedWithName(input);
+            version = published.version;
+            rubricName = rubricName ?? published.rubricName;
+        }
         if (!version) throw new Error(input.versionId ? 'That rubric version was not found.' : 'No published version of that rubric.');
         const scored = input.passThreshold === undefined || input.passThreshold === null
             ? version
@@ -242,6 +306,7 @@ export class RubricEngine {
             settings,
             services: input.agent ? { Agent: input.agent } : undefined,
             content: input.content,
+            supersedesEvaluationId: input.supersedesEvaluationId ?? null,
             loadRecord: input.content ? undefined : async (entityName, recordId) => {
                 const rows = await this.records.rows(entityName, `ID=${sqlLiteral(recordId)}`);
                 if (!rows[0]) throw new Error('subject not found or not readable');
@@ -251,10 +316,17 @@ export class RubricEngine {
         if (done.evaluation.status === 'Failed') {
             throw new Error(done.evaluation.errorMessage || 'The evaluation failed.');
         }
+        if (done.evaluation.status === 'Submitted' && !done.output && done.evaluation.errorMessage) {
+            const evalRef = done.evaluation.id ? `Evaluation ${done.evaluation.id}` : 'Evaluation';
+            throw new Error(`${evalRef} committed as Submitted, but post-commit processing failed: ${done.evaluation.errorMessage}`);
+        }
         const result = done.output?.result;
         const answers = done.output?.answers ?? [];
+        const runCost = done.output?.metadata?.CostUSD;
+        const costUSD = typeof runCost === 'number' && Number.isFinite(runCost) && runCost > 0 ? runCost : undefined;
         return {
             evaluationId: done.evaluation.id,
+            ...(rubricName ? { rubricName } : {}),
             score: result?.normalizedScore ?? null,
             outcome: result?.outcome ?? null,
             criteria: (result?.nodes ?? []).map(node => {
@@ -264,6 +336,7 @@ export class RubricEngine {
                     : { key: node.key, normalizedScore: node.normalizedScore };
             }),
             displayScore: result?.normalizedScore == null ? null : version.scoreDisplayMin + result.normalizedScore * (version.scoreDisplayMax - version.scoreDisplayMin),
+            ...(costUSD !== undefined ? { costUSD } : {}),
         };
     }
 
@@ -367,15 +440,21 @@ export class RubricEngine {
             aiPromptRunId: run?.aiPromptRunId ?? null,
             evaluatorName: evaluator.EvaluatorName,
             metadata: { Evaluator: evaluatorMetadata },
+            ...(params.supersedesEvaluationId ? { supersedesEvaluationId: params.supersedesEvaluationId } : {}),
         };
     }
 
     /** Highest Major.Minor.Patch among Published versions. Not a call to Get Rubric. */
     private async latestPublished(input: { rubricId?: string; rubricName?: string }): Promise<RubricVersionSnapshot | null> {
+        return (await this.latestPublishedWithName(input)).version;
+    }
+
+    private async latestPublishedWithName(input: { rubricId?: string; rubricName?: string }): Promise<{ version: RubricVersionSnapshot | null; rubricName?: string }> {
         const rubric = await this.rubricRow(input);
+        const rubricName = text(rubric.Name).trim() || undefined;
         const versions = await this.records.rows('MJ: Rubric Versions', `RubricID=${sqlLiteral(text(rubric.ID))} AND Status='Published'`);
         const latest = [...versions].sort((a, b) => versionRank(b) - versionRank(a))[0];
-        return latest ? this.snapshot(latest) : null;
+        return { version: latest ? await this.snapshot(latest) : null, rubricName };
     }
 
     private async rubricRow(input: { rubricId?: string; rubricName?: string }): Promise<Record<string, unknown>> {
@@ -403,7 +482,8 @@ export class RubricEngine {
         const levels = scaleIds.length === 0 ? [] : await this.records.rows('MJ: Rubric Scale Levels', `ScaleID IN (${scaleIds.map(sqlLiteral).join(', ')})`);
         const criterionIds = criteria.map(row => text(row.ID)).filter(id => id.length > 0);
         const anchors = criterionIds.length === 0 ? [] : await this.records.rows('MJ: Rubric Criterion Levels', `CriterionID IN (${criterionIds.map(sqlLiteral).join(', ')})`);
-        return SnapshotFromRows({ version, rubricId: text(version.RubricID), criteria, anchors, bands, scales, levels });
+        const examples = criterionIds.length === 0 ? [] : await this.records.rows('MJ: Rubric Criterion Examples', `RubricCriterionID IN (${criterionIds.map(sqlLiteral).join(', ')})`, 'Sequence');
+        return SnapshotFromRows({ version, rubricId: text(version.RubricID), criteria, anchors, examples, bands, scales, levels });
     }
 
     /**
@@ -418,9 +498,22 @@ export class RubricEngine {
             record.Steps = await this.records.rows('MJ: AI Agent Run Steps', `AgentRunID=${sqlLiteral(input.subjectRecordId)}`, 'StepNumber');
         }
         if (input.subjectEntityName === 'MJ: Conversations') {
-            record.Details = await this.records.rows('MJ: Conversation Details', `ConversationID=${sqlLiteral(input.subjectRecordId)}`, '__mj_CreatedAt');
+            const scope = await this.loadConversationScope(input.subjectRecordId);
+            record.Details = await this.records.rows('MJ: Conversation Details', ConversationEngine.LiveRowsFilter(ConversationEngine.ScopeFilter(scope)), 'Sequence');
         }
         return ShapeContent(input.subjectEntityName, record);
+    }
+
+    /** The conversation's Main scope. Throws when the records cannot read it. */
+    private async loadConversationScope(conversationId: string): Promise<ConversationScope> {
+        if (!this.records.conversationScope) {
+            throw new Error('subject conversation not readable');
+        }
+        try {
+            return await this.records.conversationScope(conversationId);
+        } catch (error) {
+            throw new Error('subject conversation not readable', { cause: error });
+        }
     }
 
     }
@@ -476,6 +569,16 @@ function numberOrNull(value: unknown): number | null {
 
 function bit(value: unknown): boolean {
     return value === true || value === 1 || value === '1';
+}
+
+function isPostCommitError(error: unknown): boolean {
+    if (error instanceof RubricPostCommitError) return true;
+    return typeof error === 'object' && error !== null && (error as { Committed?: unknown }).Committed === true;
+}
+
+function isSubmittedImmutableError(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error);
+    return /submitted.*immutable/i.test(message);
 }
 
 export { RubricEvaluator };

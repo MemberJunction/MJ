@@ -172,11 +172,26 @@ for `Magic Link Baseline` is just these **9** grants:
 
 | Entity | Grant | Why |
 |---|---|---|
-| `MJ: Workspaces`, `MJ: Workspace Items` | **CRUD** | Explorer creates + persists a per-user default workspace on first load. `CanCreate` is required — a read-only grant still hangs. |
+| `MJ: Workspaces`, `MJ: Workspace Items` | **CRUD** | Explorer creates and saves a default workspace for a **named** magic-link user on first load. `CanCreate` is required — a read-only grant still hangs. |
 | `MJ: User Settings`, `MJ: User Favorites`, `MJ: User Record Logs`, `MJ: User Notification Preferences` | **CRUD** | `UserInfoEngine` bootstraps these per-user stores; preferences are written back. |
 | `MJ: User Roles` | **Read** | Server-side `CurrentUserAndRoles` resolves the user's own roles through a permission-checked field — needed to establish `CurrentUser`. |
 | `MJ: User Applications` | **Read** | App access check (`CheckUserApplicationAccess`). Without it the invited app reads as "not installed." |
 | `MJ: Application Roles` | **Read** | App authorization (the role's `CanAccess` to the invited app). |
+
+Every grant is limited to the guest's own rows by a row-level filter: `Magic Link: Own Rows by UserID`
+(User Roles), `Magic Link: Own Application Roles` (Application Roles), `Magic Link: Own Workspace Items`
+(Workspace Items, through the parent workspace), and `Magic Link: Own Non-Anonymous Rows by UserID` for
+the rest.
+
+**Anonymous visitors get no saved rows.** Every anonymous magic-link visitor signs in as one shared
+`Anonymous` user (`SHARED_ANONYMOUS_USER_ID`), so "own rows" would be one set of rows shared by all of
+them: one visitor would see another's open tabs, settings and recently viewed records. The
+non-anonymous filters give that user no rows, and Explorer keeps an anonymous session's state in the
+browser instead: the workspace in a `sessionStorage` journal keyed by the tab's magic-link session
+(a new invite or another visitor in the same tab starts clean), settings in memory for the visit, and
+no recently-viewed log. Client code recognises the shared user with `IsSharedAnonymousUserID` from
+`@memberjunction/core`; the server-only `UserInfo.IsMagicLinkAnonymous` flag is not sent to the
+browser. Named magic-link users keep all of their saved rows.
 
 This baseline is **framework-level** (every magic-link Explorer user needs it) and
 is distinct from the **scenario data perms** in Step 2 (your `Candidates`-style
@@ -184,11 +199,9 @@ grants, per-deployment). If you define a scenario-specific role instead of reusi
 `Magic Link Baseline`, **copy this baseline onto that role too**, or the shell won't
 boot. It grants no business data — only the shell plumbing and the app-scope tables.
 
-> The three `Read` grants (`User Roles`, `User Applications`, `Application Roles`)
-> are *entity-wide* reads under MJ's permission model, so a guest could in principle
-> query all rows, not just their own. They're the minimum needed to boot + resolve
-> app scope. Narrowing these to the current user's own rows is a tracked follow-up
-> (server-side: `CurrentUserAndRoles` shouldn't require a blanket entity read).
+> The three `Read` grants (`User Roles`, `User Applications`, `Application Roles`) are the
+> minimum needed to boot and resolve app scope. Like the rest of the baseline, each is filtered to
+> the guest's own rows (above).
 
 <a id="engine-degradation"></a>
 **Engine degradation (why the baseline is small).** `BaseEngine.HandleSingleViewResult`
@@ -271,6 +284,23 @@ Response:
 When `communicationProvider` is configured, the link is emailed and `rawToken` is
 omitted. Otherwise you get the raw link back to deliver out of band.
 
+### In-process callers: anonymous and resource-scoped invites
+
+Server-side code (a server extension or an Open App's server package) can call
+`MagicLinkService.CreateInvite` directly. Beyond the HTTP fields it accepts:
+
+| Field | Values | Rule |
+|---|---|---|
+| `IdentityMode` | `'email'` (default), `'anonymous'` | An anonymous invite may carry an `email` as a delivery address only: it is stored on the invite and used to send the link, but never binds identity. Every redemption resolves to the shared Anonymous principal. |
+| `Kind` | `'app-session'` (default), `'resource-share'` | `resource-share` requires both `ResourceTypeID` and `ResourceID`; other kinds refuse them. `anonymous-embed` is not minted by the service. |
+| `ResourceTypeID`, `ResourceID` | IDs | Written to the invite; the session carries the resource ID as its scope. |
+
+The issuer check (`Owner` or `magicLink.inviteIssuerRoleNames`), the grantable-role
+allow-list and the redirect check apply unchanged. An anonymous invite is emailed
+only when it carries a delivery `email` and `SendEmail` is not `false`; otherwise the
+caller gets `rawToken` and `redemptionUrl` and delivers the link. The
+`POST /magic-link/create` route does not take these fields.
+
 ---
 
 ## 6. Redeeming
@@ -314,6 +344,11 @@ On redemption (`MagicLinkService`):
   request authenticates.
 - **Existing email** → the role + app assignment are added idempotently; no
   duplicate user.
+- **Application access** → if the invite's application has **no** `Application
+  Roles` rows it is open to every user, and redemption leaves it that way: it never
+  writes the application's first row (doing so would make the app an allowlist of the
+  invited role and remove it from everyone else). If the application already has rows,
+  the invited role's row is added once.
 
 ---
 
@@ -360,6 +395,23 @@ No new mechanism — it's reads over existing data:
   for Owner callers — broadening it is an explicit, per-deployment opt-in.
 - **The restricted role is the real boundary** — entity permissions are enforced
   server-side. UI confinement is cosmetic.
+- **Execution entry points refuse scope-limited sessions** — an anonymous guest or a
+  resource-scoped session is confined by RLS tokens, which exist only on paths that go
+  through entity permissions. Entry points that run server work instead — actions,
+  AI prompts and agents, templates, stored and ad-hoc queries, MCP tools, integrations,
+  entity communications, API-key creation, duplicate checks, knowledge search, remote browser
+  control, meetings and most component-registry calls — refuse these sessions, mostly through
+  `@RefuseScopeLimitedPrincipals()` in `MJServer/src/auth/scopeLimitedAccess.ts`
+  (`RunAction`, `ExecuteAdhocQuery` and `RunDecision` refuse inline with
+  `IsScopeLimitedPrincipal`). Two
+  paths serve guests on purpose: the public web widget's agent dispatch (the agent is
+  pinned by the widget instance and runs under a server principal) and Remote Operations
+  that set `AllowScopeLimitedPrincipals` and check the scope in `Authorize`
+  ([Remote Operations Guide](REMOTE_OPERATIONS_GUIDE.md#serving-magic-link-guests)).
+  `GetRegistryComponent` also stays open: rendering a shared interactive artifact fetches
+  external-registry component specs through it, and a spec is public component code.
+  A custom resolver that does server work on a guest's request should carry the same
+  decorator.
 - **Revocation** — set an invite's `Status` to `Revoked` to kill an unredeemed
   link. To cut off already-issued sessions, rotate the RS256 key (invalidates all
   outstanding magic-link sessions; internal SSO is unaffected).
@@ -405,3 +457,13 @@ No new mechanism — it's reads over existing data:
   - `MagicLinkRouter.ts` — Express routes + provider registration
 - `migrations/v5/V202605291600__v5.39.x__Magic_Link_Invites.sql` — `MagicLinkInvite` table (+ appended CodeGen objects)
 - `metadata/roles/` — baseline `Magic Link Baseline` role
+
+---
+
+## Related Guides & Package References
+
+- [User and Role Administration Guide](USER_AND_ROLE_ADMINISTRATION_GUIDE.md) — Core user and role lifecycle
+- [User Impersonation Guide](USER_IMPERSONATION_GUIDE.md) — Why impersonation refuses magic-link sessions
+- [Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md) — Scoping what external users can access
+- [`packages/MJServer/README.md`](../packages/MJServer/README.md) — Auth endpoints and token configuration
+- [`packages/APIKeys/README.md`](../packages/APIKeys/README.md) — Related API key authentication primitives

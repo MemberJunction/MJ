@@ -22,6 +22,7 @@
  */
 
 import type { Page } from 'playwright';
+import { PlaywrightSelector } from './selector-resolution.js';
 import { AccessibilityNode, ElementInfo, BoundingBox } from '../types/browser.js';
 
 /**
@@ -77,6 +78,30 @@ export async function GetTitle(page: Page | null): Promise<string> {
 /** @deprecated Use {@link GetTitle}. */
 export async function getTitle(page: Page | null): Promise<string> {
     return GetTitle(page);
+}
+
+/**
+ * Runs a self-contained function in the page and returns its result, or `null` when no page is open
+ * or the call outlives `timeoutMs`. `page.evaluate()` ignores `setDefaultTimeout()`, so the bound is
+ * what keeps a frozen renderer from parking the caller forever.
+ */
+export async function EvaluateInPage<R, A>(page: Page | null, fn: (arg: A) => R, arg: A, timeoutMs: number): Promise<R | null> {
+    if (!page) {
+        return null;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        const expiry = new Promise<null>(resolve => {
+            timer = setTimeout(() => resolve(null), timeoutMs);
+        });
+        // Playwright types the argument as `Unboxed<A>`, which a generic `A` cannot satisfy; for the plain
+        // serializable arguments this takes, the two are the same type.
+        const evaluate = page.evaluate.bind(page) as (pageFunction: (arg: A) => R, arg: A) => Promise<R>;
+        // A page error is the same 'no answer' as a timeout, and the losing call must not reject unhandled.
+        return await Promise.race([evaluate(fn, arg).catch(() => null), expiry]);
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 /** Wait until the page reaches the given load state. No-op when no page is open. */
@@ -151,7 +176,7 @@ export async function QueryElement(
     }
 
     try {
-        const locator = page.locator(selector);
+        const locator = page.locator(PlaywrightSelector(selector));
         const count = await locator.count();
         if (count === 0) {
             return info; // Exists:false, Visible:false, Text:''

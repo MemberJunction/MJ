@@ -106,8 +106,9 @@
                           Message="This ran inline as a single step — a workflow of one needs no scheduling. You can still save it.">
                 </mj-alert>
               }
-              <button mjButton variant="primary" size="sm" (click)="RequestSaveAsWorkflow()">
-                <i class="fa-solid fa-floppy-disk"></i> Save as Workflow
+              <button mjButton variant="primary" size="sm" [disabled]="SavingWorkflow" (click)="RequestSaveAsWorkflow()">
+                <i class="fa-solid" [ngClass]="SavingWorkflow ? 'fa-spinner fa-spin' : 'fa-floppy-disk'"></i>
+                {{ SavingWorkflow ? 'Saving Workflow…' : 'Save as Workflow' }}
               </button>
             </div>
             @if (stepTaskGraphParentTaskID; as parentTaskID) {
@@ -137,46 +138,72 @@
         }
         @if (detailPaneTab === 'skills' && showSkillsTab) {
           <div class="skills-content">
-            @for (inv of stepSkillInvocations; track inv.SkillID) {
+            @for (inv of stepSkillInvocations; track inv.SkillID || $index) {
               <div class="skill-invocation-card" [attr.data-activation]="inv.ActivationType">
                 <div class="skill-invocation-header">
-                  <span class="skill-invocation-name">
-                    <i class="fa-solid fa-wand-magic-sparkles"></i>
-                    {{ inv.SkillName }}
-                  </span>
-                  <span class="skill-invocation-type" [attr.data-activation]="inv.ActivationType">
-                    {{ GetActivationTypeLabel(inv) }}
-                  </span>
+                  <button
+                    type="button"
+                    class="skill-invocation-name-btn"
+                    [attr.aria-label]="'Open AI Skill ' + inv.SkillName"
+                    mjRecordLink
+                    [EntityName]="'MJ: AI Skills'"
+                    [RecordID]="inv.SkillID"
+                    [DisplayName]="inv.SkillName"
+                    [Provider]="Provider"
+                    [HandleClick]="false"
+                    (click)="OnNavigateToSkill(inv.SkillID)"
+                    (Navigate)="OnSkillPopoverNavigate($event, inv)">
+                    <i class="fa-solid fa-wand-magic-sparkles skill-invocation-icon" aria-hidden="true"></i>
+                    <span class="skill-invocation-title">{{ inv.SkillName }}</span>
+                    <i class="fa-solid fa-arrow-up-right-from-square skill-invocation-open-icon" aria-hidden="true"></i>
+                  </button>
+                  <div class="skill-invocation-header-actions">
+                    <span class="skill-invocation-type" [attr.data-activation]="inv.ActivationType">
+                      {{ GetActivationTypeLabel(inv) }}
+                    </span>
+                    @if (inv.SkillID) {
+                      <button
+                        type="button"
+                        class="skill-open-link"
+                        [attr.aria-label]="'Open skill record ' + inv.SkillName"
+                        (click)="OnNavigateToSkill(inv.SkillID)">
+                        Open Skill
+                        <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                      </button>
+                    }
+                  </div>
                 </div>
                 @if (inv.Reason) {
                   <div class="skill-invocation-reason">
-                    <i class="fa-solid fa-quote-left"></i>
-                    {{ inv.Reason }}
+                    <i class="fa-solid fa-quote-left" aria-hidden="true"></i>
+                    <span>{{ inv.Reason }}</span>
                   </div>
                 }
-                <div class="skill-invocation-provenance">
-                  <div class="provenance-title">Provenance of Authority</div>
-                  <div class="provenance-row">
-                    <span class="provenance-label">Requested By</span>
-                    <span class="provenance-value">{{ inv.Provenance.RequestedBy === 'user-request' ? 'User (/skill mention)' : 'Agent decision' }}</span>
+                @if (inv.Provenance) {
+                  <div class="skill-invocation-provenance">
+                    <div class="provenance-title">Provenance of Authority</div>
+                    <div class="provenance-row">
+                      <span class="provenance-label">Requested By</span>
+                      <span class="provenance-value">{{ inv.Provenance.RequestedBy === 'user-request' ? 'User (/skill mention)' : 'Agent decision' }}</span>
+                    </div>
+                    <div class="provenance-row">
+                      <span class="provenance-label">Agent AcceptsSkills</span>
+                      <span class="provenance-value">{{ inv.Provenance.AgentAcceptsSkills }}</span>
+                    </div>
+                    <div class="provenance-row">
+                      <span class="provenance-label">Skill ActivationMode</span>
+                      <span class="provenance-value">{{ inv.Provenance.SkillActivationMode }}</span>
+                    </div>
+                    <div class="provenance-row">
+                      <span class="provenance-label">Agent SkillActivationMode</span>
+                      <span class="provenance-value">{{ inv.Provenance.AgentSkillActivationMode }}</span>
+                    </div>
+                    <div class="provenance-row">
+                      <span class="provenance-label">Skill ID</span>
+                      <span class="provenance-value provenance-id" [title]="inv.SkillID">{{ inv.SkillID }}</span>
+                    </div>
                   </div>
-                  <div class="provenance-row">
-                    <span class="provenance-label">Agent AcceptsSkills</span>
-                    <span class="provenance-value">{{ inv.Provenance.AgentAcceptsSkills }}</span>
-                  </div>
-                  <div class="provenance-row">
-                    <span class="provenance-label">Skill ActivationMode</span>
-                    <span class="provenance-value">{{ inv.Provenance.SkillActivationMode }}</span>
-                  </div>
-                  <div class="provenance-row">
-                    <span class="provenance-label">Agent SkillActivationMode</span>
-                    <span class="provenance-value">{{ inv.Provenance.AgentSkillActivationMode }}</span>
-                  </div>
-                  <div class="provenance-row">
-                    <span class="provenance-label">Skill ID</span>
-                    <span class="provenance-value provenance-id">{{ inv.SkillID }}</span>
-                  </div>
-                </div>
+                }
               </div>
             }
           </div>
@@ -280,7 +307,7 @@
           </div>
         }
         <!-- Full JSON Tab -->
-        @if (detailPaneTab === 'json' || (!showStepPayloadDiff && !showScratchpadTab)) {
+        @if (detailPaneTab === 'json' || (!showStepPayloadDiff && !showScratchpadTab && !showSkillsTab && !showGraphTab)) {
           <div class="json-viewer">
             <div class="json-toolbar">
               <button class="btn-icon" title="Copy JSON" (click)="onCopyToClipboard()">

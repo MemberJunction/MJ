@@ -1,4 +1,12 @@
-import { BaseEngine, BaseEnginePropertyConfig, IMetadataProvider, IRunViewProvider, LogStatus, RunView, UserInfo } from "@memberjunction/core";
+import { BaseEngine, BaseEnginePropertyConfig, IMetadataProvider, IRunViewProvider, LogStatus, ProviderType, RunView, UserInfo } from "@memberjunction/core";
+import { EscapeSQLString, IndexByUUID, UUIDMap } from "@memberjunction/global";
+import {
+    ResolveArtifactCapabilityPolicy,
+    ResolveArtifactTypeChain,
+    type ArtifactCapabilityDescriptor,
+    type ArtifactTypeCapabilityNode,
+    type ResolvedArtifactTypeChain,
+} from "@memberjunction/artifacts-core";
 import {
     MJArtifactTypeEntity,
     MJArtifactEntity,
@@ -77,11 +85,18 @@ export class ArtifactMetadataEngine extends BaseEngine<ArtifactMetadataEngine> {
         return this.GetConfigData<MJArtifactTypeEntity>('_artifactTypes');
     }
 
+    private canUseSessionMemoCache(provider?: IMetadataProvider): boolean {
+        const resolved = provider ?? this.ProviderToUse;
+        return resolved?.ProviderType === ProviderType.Network;
+    }
+
     /**
      * Artifacts fetched on demand this session (via {@link LoadVersionsForArtifact}).
      * NOT the full system corpus — artifacts are no longer bulk-loaded at boot.
+     * Server (`Database`) providers do not populate or read this process-global map.
      */
     public get CachedArtifacts(): MJArtifactEntity[] {
+        if (!this.canUseSessionMemoCache()) return [];
         return Array.from(this._artifactCache.values());
     }
 
@@ -89,8 +104,10 @@ export class ArtifactMetadataEngine extends BaseEngine<ArtifactMetadataEngine> {
      * Artifact versions fetched on demand this session (via
      * {@link LoadVersionsForArtifact} / {@link GetVersionContent}). NOT the full
      * system corpus — versions are no longer bulk-loaded at boot.
+     * Server (`Database`) providers do not populate or read this process-global map.
      */
     public get CachedArtifactVersions(): MJArtifactVersionEntity[] {
+        if (!this.canUseSessionMemoCache()) return [];
         return Array.from(this._versionCache.values());
     }
 
@@ -109,8 +126,8 @@ export class ArtifactMetadataEngine extends BaseEngine<ArtifactMetadataEngine> {
      * Returns undefined on a cache miss — call {@link LoadVersionsForArtifact}
      * first, or fall back to a direct entity load.
      */
-    public FindCachedArtifactByID(id: string): MJArtifactEntity | undefined {
-        if (!id) return undefined;
+    public FindCachedArtifactByID(id: string, provider?: IMetadataProvider): MJArtifactEntity | undefined {
+        if (!id || !this.canUseSessionMemoCache(provider)) return undefined;
         return this._artifactCache.get(id.trim().toLowerCase());
     }
 
@@ -119,8 +136,8 @@ export class ArtifactMetadataEngine extends BaseEngine<ArtifactMetadataEngine> {
      * session. Returns undefined on a cache miss — call {@link GetVersionContent}
      * or {@link LoadVersionsForArtifact} first, or fall back to a direct load.
      */
-    public FindCachedArtifactVersionByID(id: string): MJArtifactVersionEntity | undefined {
-        if (!id) return undefined;
+    public FindCachedArtifactVersionByID(id: string, provider?: IMetadataProvider): MJArtifactVersionEntity | undefined {
+        if (!id || !this.canUseSessionMemoCache(provider)) return undefined;
         return this._versionCache.get(id.trim().toLowerCase());
     }
 
@@ -130,17 +147,17 @@ export class ArtifactMetadataEngine extends BaseEngine<ArtifactMetadataEngine> {
      * {@link LoadVersionsForArtifact} has not been called for this artifact —
      * this is a synchronous cache read, not a loader.
      */
-    public GetCachedVersionsForArtifact(artifactId: string): MJArtifactVersionEntity[] {
-        if (!artifactId) return [];
+    public GetCachedVersionsForArtifact(artifactId: string, provider?: IMetadataProvider): MJArtifactVersionEntity[] {
+        if (!artifactId || !this.canUseSessionMemoCache(provider)) return [];
         const cached = this._versionsByArtifact.get(artifactId.trim().toLowerCase());
         return cached ? [...cached] : [];
     }
 
     /**
      * Loads all versions (including the `Content` column) for a single artifact
-     * from the database and memoizes them. This is the on-demand replacement
-     * for the former boot-time bulk load: the payload is bounded to one
-     * artifact's versions rather than the entire corpus.
+     * from the database and memoizes them on single-user client (`Network`) providers.
+     * Server (`Database`) providers query directly for `contextUser` on every call so
+     * process-global singleton maps never share `MJ: Artifact Versions` rows across users.
      *
      * @param artifactId - the artifact whose versions to load
      * @param contextUser - required server-side for correct user scoping
@@ -155,36 +172,41 @@ export class ArtifactMetadataEngine extends BaseEngine<ArtifactMetadataEngine> {
         forceRefresh?: boolean
     ): Promise<MJArtifactVersionEntity[]> {
         if (!artifactId) return [];
+        const canMemoize = this.canUseSessionMemoCache(provider);
         const key = artifactId.trim().toLowerCase();
-        if (!forceRefresh && this._versionsByArtifact.has(key)) {
-            return this.GetCachedVersionsForArtifact(artifactId);
+        if (canMemoize && !forceRefresh && this._versionsByArtifact.has(key)) {
+            return [...(this._versionsByArtifact.get(key) ?? [])];
         }
 
         const rvProvider = (provider as unknown as IRunViewProvider) ?? this.RunViewProviderToUse;
         const rv = new RunView(rvProvider);
+        // conversation-scope: artifact-wide lookup; server providers never memoize across callers
         const result = await rv.RunView<MJArtifactVersionEntity>({
             EntityName: 'MJ: Artifact Versions',
-            ExtraFilter: `ArtifactID='${artifactId.replace(/'/g, "''")}'`,
+            ExtraFilter: `ArtifactID='${EscapeSQLString(artifactId)}'`,
             OrderBy: 'VersionNumber DESC',
             ResultType: 'entity_object'
         }, contextUser);
 
         if (!result.Success) {
             LogStatus(`WARN ArtifactMetadataEngine.LoadVersionsForArtifact: failed to load versions for artifact ${artifactId}: ${result.ErrorMessage}`);
-            return this.GetCachedVersionsForArtifact(artifactId);
+            return canMemoize ? [...(this._versionsByArtifact.get(key) ?? [])] : [];
         }
 
         const versions = result.Results || [];
-        this._versionsByArtifact.set(key, versions);
-        for (const v of versions) {
-            this._versionCache.set(v.ID.trim().toLowerCase(), v);
+        if (canMemoize) {
+            this._versionsByArtifact.set(key, versions);
+            for (const v of versions) {
+                this._versionCache.set(v.ID.trim().toLowerCase(), v);
+            }
         }
         return [...versions];
     }
 
     /**
      * Loads a single artifact version (including `Content`) by ID on demand and
-     * memoizes it. Returns undefined if the version can't be loaded.
+     * memoizes it on single-user client (`Network`) providers. Server (`Database`)
+     * providers always load directly for `contextUser` without process-global memoization.
      *
      * @param versionId - the artifact version to load
      * @param contextUser - required server-side for correct user scoping
@@ -198,8 +220,9 @@ export class ArtifactMetadataEngine extends BaseEngine<ArtifactMetadataEngine> {
         forceRefresh?: boolean
     ): Promise<MJArtifactVersionEntity | undefined> {
         if (!versionId) return undefined;
+        const canMemoize = this.canUseSessionMemoCache(provider);
         const key = versionId.trim().toLowerCase();
-        if (!forceRefresh) {
+        if (canMemoize && !forceRefresh) {
             const existing = this._versionCache.get(key);
             if (existing) return existing;
         }
@@ -211,15 +234,50 @@ export class ArtifactMetadataEngine extends BaseEngine<ArtifactMetadataEngine> {
             LogStatus(`WARN ArtifactMetadataEngine.GetVersionContent: failed to load version ${versionId}`);
             return undefined;
         }
-        this._versionCache.set(key, version);
+        if (canMemoize) {
+            this._versionCache.set(key, version);
+        }
         return version;
     }
 
-    /** Find an artifact type by its ID */
+    /** Find an artifact type by its ID using normalized UUID comparison */
     public FindArtifactTypeByID(id: string): MJArtifactTypeEntity | undefined {
-        if (!id) return undefined;
-        const lower = id.trim().toLowerCase();
-        return this._artifactTypes.find(t => t.ID.trim().toLowerCase() === lower);
+        if (!id || !this._artifactTypes?.length) return undefined;
+        const byId: UUIDMap<MJArtifactTypeEntity> = IndexByUUID(this._artifactTypes);
+        return byId.Get(id);
+    }
+
+    /**
+     * Resolves the leaf-to-root `ParentID` hierarchy chain for an artifact type ID,
+     * detecting missing parents and cycles with normalized UUID matching (§2.2).
+     */
+    public ResolveArtifactTypeChain(typeId: string | null | undefined): ResolvedArtifactTypeChain {
+        return ResolveArtifactTypeChain(typeId, this.toCapabilityNodes());
+    }
+
+    /**
+     * Resolves the explicit capability policy (family, edit mode, room kind, review mode,
+     * guest share exclusion, messaging mode, structural thumbnail policy) for a trusted leaf ID (§2.2).
+     */
+    public ResolveArtifactCapabilityPolicy(
+        typeId: string | null | undefined,
+        registeredDriverClasses?: ReadonlySet<string>,
+    ): ArtifactCapabilityDescriptor {
+        return ResolveArtifactCapabilityPolicy(typeId, this.toCapabilityNodes(), {
+            RegisteredDriverClasses: registeredDriverClasses,
+        });
+    }
+
+    private toCapabilityNodes(): ArtifactTypeCapabilityNode[] {
+        return (this._artifactTypes ?? []).map(t => ({
+            ID: t.ID,
+            Name: t.Name,
+            ParentID: t.ParentID,
+            DriverClass: t.DriverClass,
+            ToolLibraryClass: t.ToolLibraryClass,
+            ContentType: t.ContentType,
+            IsEnabled: t.IsEnabled,
+        }));
     }
 
     /**

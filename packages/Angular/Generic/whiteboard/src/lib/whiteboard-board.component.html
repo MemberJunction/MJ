@@ -10,12 +10,13 @@
      (wheel)="OnWheel($event)"
      (paste)="OnPaste($event)">
 
-  <div class="board-viewport" [style.transform]="ViewportTransform">
+  <div class="board-viewport" [class.board-viewport--stepping]="ViewportStepping" [style.transform]="ViewportTransform">
 
     <!-- ink + connectors -->
     <svg class="ink-layer">
       @for (ink of InkItems; track ink.ID) {
         <path [attr.d]="InkPath(ink.Points)"
+              [class]="TagClass(ink)"
               [class.ink-sage]="ink.Author === 'agent'"
               [class.wb-erasable]="Tool === 'eraser' || Tool === 'select'"
               [class.wb-ink-selected]="IsSelected(ink)"
@@ -26,7 +27,7 @@
               (contextmenu)="OnItemContextMenu($event, ink)"/>
       }
       @for (conn of ConnectorItems; track conn.ID) {
-        <g [class.conn-sage]="conn.Author === 'agent'" [class.conn-user]="conn.Author === 'user'">
+        <g [class]="TagClass(conn)" [class.conn-sage]="conn.Author === 'agent'" [class.conn-user]="conn.Author === 'user'">
           <path [attr.d]="ConnectorPath(conn)"
                 [class.draw-in]="PopInIDs.has(conn.ID)"
                 [class.wb-erasable]="Tool === 'eraser' || Tool === 'select'"
@@ -43,6 +44,18 @@
       }
       @if (PendingConnector) {
         <path class="wb-pending-conn" [attr.d]="PendingConnectorPath" stroke-width="2" fill="none" stroke-linecap="round"/>
+      }
+      <!-- shared magnetic alignment snap guides during card drag -->
+      @for (guide of ActiveSnapGuides; track $index) {
+        @if (guide.Axis === 'vertical') {
+          <line class="wb-snap-guide"
+                [attr.x1]="guide.Coordinate" [attr.y1]="guide.Start"
+                [attr.x2]="guide.Coordinate" [attr.y2]="guide.End"/>
+        } @else {
+          <line class="wb-snap-guide"
+                [attr.x1]="guide.Start" [attr.y1]="guide.Coordinate"
+                [attr.x2]="guide.End" [attr.y2]="guide.Coordinate"/>
+        }
       }
     </svg>
 
@@ -85,7 +98,7 @@
       @switch (item.Kind) {
 
         @case ('sticky') {
-          <div [class]="'bi sticky ' + StickyTintClass(item)"
+          <div [class]="'bi sticky ' + StickyTintClass(item) + ' ' + TagClass(item)"
                [class.selected]="IsSelected(item)"
                [class.dragging]="IsDragging(item)"
                [class.pop-in]="PopInIDs.has(item.ID)"
@@ -98,10 +111,12 @@
                (pointerdown)="OnItemPointerDown($event, item)"
                (dblclick)="BeginItemEdit($event, item)"
                (contextmenu)="OnItemContextMenu($event, item)">
-            @if (item.Author === 'agent') {
-              <span class="author-chip author-chip--sage"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
-            } @else {
-              <span class="author-chip author-chip--you"><i class="fa-solid fa-user"></i> You</span>
+            @if (ShowAuthorship) {
+              @if (item.Author === 'agent') {
+                <span class="author-chip author-chip--sage"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
+              } @else {
+                <span class="author-chip author-chip--you"><i class="fa-solid fa-user"></i> You</span>
+              }
             }
             @if (EditingID === item.ID) {
               <textarea class="wb-edit" rows="3"
@@ -121,7 +136,7 @@
         }
 
         @case ('shape') {
-          <div class="bi shape-box"
+          <div [class]="'bi shape-box ' + TagClass(item)"
                [class.shape-box--ellipse]="item.Shape === 'ellipse'"
                [class.shape-box--diamond]="item.Shape === 'diamond'"
                [class.shape-box--sage]="item.Author === 'agent'"
@@ -133,10 +148,12 @@
                (pointerdown)="OnItemPointerDown($event, item)"
                (dblclick)="BeginItemEdit($event, item)"
                (contextmenu)="OnItemContextMenu($event, item)">
-            @if (item.Author === 'agent') {
-              <span class="author-chip author-chip--sage"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
-            } @else {
-              <span class="author-chip author-chip--you"><i class="fa-solid fa-user"></i> You</span>
+            @if (ShowAuthorship) {
+              @if (item.Author === 'agent') {
+                <span class="author-chip author-chip--sage"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
+              } @else {
+                <span class="author-chip author-chip--you"><i class="fa-solid fa-user"></i> You</span>
+              }
             }
             @if (EditingID === item.ID) {
               <textarea class="wb-edit wb-edit--shape" rows="1"
@@ -156,7 +173,7 @@
         }
 
         @case ('text') {
-          <div class="bi tlabel"
+          <div [class]="'bi tlabel ' + TagClass(item)"
                [class.tlabel--user]="item.Author === 'user'"
                [class.selected]="IsSelected(item)"
                [class.dragging]="IsDragging(item)"
@@ -171,7 +188,7 @@
                (pointerdown)="OnItemPointerDown($event, item)"
                (dblclick)="BeginItemEdit($event, item)"
                (contextmenu)="OnItemContextMenu($event, item)">
-            @if (item.Author === 'agent') {
+            @if (ShowAuthorship && item.Author === 'agent') {
               <i class="fa-solid fa-feather"></i>
             }
             @if (EditingID === item.ID) {
@@ -192,7 +209,7 @@
         }
 
         @case ('markdown') {
-          <div class="bi md-card"
+          <div [class]="'bi md-card ' + TagClass(item)"
                [class.md-card--sage]="item.Author === 'agent'"
                [class.selected]="IsSelected(item)"
                [class.dragging]="IsDragging(item)"
@@ -202,10 +219,12 @@
                (pointerdown)="OnItemPointerDown($event, item)"
                (dblclick)="BeginRichEdit($event, item)"
                (contextmenu)="OnItemContextMenu($event, item)">
-            @if (item.Author === 'agent') {
-              <span class="author-chip author-chip--sage"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
-            } @else {
-              <span class="author-chip author-chip--you"><i class="fa-brands fa-markdown"></i> You</span>
+            @if (ShowAuthorship) {
+              @if (item.Author === 'agent') {
+                <span class="author-chip author-chip--sage"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
+              } @else {
+                <span class="author-chip author-chip--you"><i class="fa-brands fa-markdown"></i> You</span>
+              }
             }
             <!-- the BODY clips (overflow + max height) so the out-jutting selection
                  handles and author chip on the card root are never clipped away -->
@@ -226,7 +245,7 @@
         }
 
         @case ('html') {
-          <div class="bi html-card"
+          <div [class]="'bi html-card ' + TagClass(item)"
                [class.html-card--sage]="item.Author === 'agent'"
                [class.selected]="IsSelected(item)"
                [class.dragging]="IsDragging(item)"
@@ -248,17 +267,20 @@
               } @else {
                 <span class="author-chip author-chip--you author-chip--inline"><i class="fa-solid fa-user"></i> You</span>
               }
-              @if (!ReadOnly) {
-                <button type="button" class="html-card__btn" title="Edit HTML"
+              <!-- each button is absent (not inert) when ReadOnly or ItemProtection forbids it -->
+              @if (CanUser(item, 'edit')) {
+                <button type="button" class="html-card__btn" title="Edit HTML" aria-label="Edit HTML"
                         (pointerdown)="$event.stopPropagation()"
-                        (click)="BeginRichEdit($event, item)"><i class="fa-solid fa-pen"></i></button>
-                <button type="button" class="html-card__btn" title="Remove widget"
+                        (click)="BeginRichEdit($event, item)"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>
+              }
+              @if (CanUser(item, 'delete')) {
+                <button type="button" class="html-card__btn" title="Remove widget" aria-label="Remove widget"
                         (pointerdown)="$event.stopPropagation()"
-                        (click)="RemoveItemClick($event, item)"><i class="fa-solid fa-trash-can"></i></button>
+                        (click)="RemoveItemClick($event, item)"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
               }
             </div>
             <div class="html-card__body">
-              @if (IsNearViewport(item)) {
+              @if (ShouldMountWidget(item)) {
                 <!-- SANDBOXED: allow-scripts ONLY (no allow-same-origin) — opaque origin,
                      no access to the app DOM, session, cookies or storage. The srcdoc is
                      built by the view-scoped wbWidgetSrcdoc pipe: rebuilt per MOUNT (page
@@ -284,8 +306,65 @@
           </div>
         }
 
+        @case ('artifact') {
+          <div [class]="'bi artifact-card ' + TagClass(item)"
+               [class.artifact-card--sage]="item.Author === 'agent'"
+               [class.artifact-card--workflow]="item.ArtifactType === 'Workflow'"
+               [class.selected]="IsSelected(item)"
+               [class.dragging]="IsDragging(item)"
+               [class.pop-in]="PopInIDs.has(item.ID)"
+               [style.left.px]="ItemX(item)" [style.top.px]="ItemY(item)"
+               [style.width.px]="ItemW(item)" [style.height.px]="ItemH(item)"
+               [attr.data-item-id]="item.ID"
+               [attr.data-artifact-type]="item.ArtifactType"
+               [attr.data-artifact-mode]="item.Mode"
+               role="group"
+               tabindex="0"
+               [attr.aria-label]="ArtifactAriaLabel(item)"
+               (pointerdown)="OnItemPointerDown($event, item)"
+               (keydown)="OnArtifactCardKeydown($event, item)"
+               (contextmenu)="OnItemContextMenu($event, item)">
+            <div class="artifact-card__head">
+              <i [class]="item.ArtifactType === 'Workflow' ? 'fa-solid fa-diagram-project artifact-card__glyph' : 'fa-solid fa-shapes artifact-card__glyph'"
+                 aria-hidden="true"></i>
+              <span class="artifact-card__title">{{ ArtifactTitle(item) }}</span>
+              <span class="artifact-card__badge">{{ item.ArtifactType }}</span>
+              <span class="artifact-card__mode">{{ item.Mode }}</span>
+              @if (ShowAuthorship) {
+                @if (item.Author === 'agent') {
+                  <span class="author-chip author-chip--sage author-chip--inline"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
+                } @else {
+                  <span class="author-chip author-chip--you author-chip--inline"><i class="fa-solid fa-user"></i> You</span>
+                }
+              }
+              @if (CanUser(item, 'delete')) {
+                <button type="button" class="artifact-card__btn" title="Remove card" aria-label="Remove card"
+                        (pointerdown)="$event.stopPropagation()"
+                        (click)="RemoveItemClick($event, item)"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+              }
+            </div>
+            <div class="artifact-card__body" (pointerdown)="$event.stopPropagation()">
+              @if (ShouldMountWidget(item) && NativeWidgetTemplate) {
+                <ng-container [ngTemplateOutlet]="NativeWidgetTemplate"
+                              [ngTemplateOutletContext]="NativeWidgetSlotContextFor(item)" />
+              } @else {
+                <div class="artifact-card__placeholder">
+                  <i [class]="item.ArtifactType === 'Workflow' ? 'fa-solid fa-diagram-project' : 'fa-solid fa-shapes'" aria-hidden="true"></i>
+                  <span class="artifact-card__placeholder-title">{{ ArtifactTitle(item) }}</span>
+                  <span class="artifact-card__placeholder-note">{{ RestrictedCardLabel }}</span>
+                </div>
+              }
+            </div>
+            @if (ShowHandles(item) && !IsDragging(item)) {
+              @for (h of Handles; track h) {
+                <span [class]="'sel-h ' + h" (pointerdown)="OnHandlePointerDown($event, item, h)"></span>
+              }
+            }
+          </div>
+        }
+
         @case ('image') {
-          <div class="bi img-card"
+          <div [class]="'bi img-card ' + TagClass(item)"
                [class.selected]="IsSelected(item)"
                [class.dragging]="IsDragging(item)"
                [class.pop-in]="PopInIDs.has(item.ID)"
@@ -293,10 +372,12 @@
                [style.width.px]="ItemW(item)"
                (pointerdown)="OnItemPointerDown($event, item)"
                (contextmenu)="OnItemContextMenu($event, item)">
-            @if (item.Author === 'agent') {
-              <span class="author-chip author-chip--sage"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
-            } @else {
-              <span class="author-chip author-chip--you"><i class="fa-solid fa-paste"></i> You · pasted</span>
+            @if (ShowAuthorship) {
+              @if (item.Author === 'agent') {
+                <span class="author-chip author-chip--sage"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
+              } @else {
+                <span class="author-chip author-chip--you"><i class="fa-solid fa-paste"></i> You · pasted</span>
+              }
             }
             <div class="img-card__body">
               @if (item.Url) {
@@ -398,11 +479,13 @@
   }
 
   <!-- page strip (OneNote-style tabs; switching works in ReadOnly, mutations don't) -->
-  <mj-realtime-whiteboard-pages [State]="State" [ReadOnly]="ReadOnly"
-                                (ChipContextMenu)="OnPageChipContextMenu($event)"/>
+  @if (ShowPageStrip) {
+    <mj-realtime-whiteboard-pages [State]="State" [ReadOnly]="ReadOnly" [ItemProtection]="ItemProtection"
+                                  (ChipContextMenu)="OnPageChipContextMenu($event)"/>
+  }
 
   <!-- minimap -->
-  @if (MinimapOpen) {
+  @if (ShowMinimap && MinimapOpen) {
     <div class="minimap">
       <svg [attr.viewBox]="MinimapViewBox" preserveAspectRatio="xMidYMid meet">
         @for (mi of MinimapItems; track $index) {

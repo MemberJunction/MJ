@@ -18,7 +18,7 @@
 import { Component, ChangeDetectorRef, OnDestroy, AfterViewInit, inject, ViewChild } from '@angular/core';
 import { Subject } from 'rxjs';
 import { CompositeKey, RunView } from '@memberjunction/core';
-import { ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
+import { MJEnvironmentEntityExtended, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
 import { TagCloudScope } from '@memberjunction/tag-engine-base';
@@ -35,7 +35,7 @@ import {
 import { ValidateEnumParam, ValidateStringParam } from '../../../shared/agent-tool-validation';
 
 /** Visualization modes hosted by this surface. */
-export type VisualizationMode = 'clusters' | 'tagcloud';
+export type VisualizationMode = 'clusters' | 'tagcloud' | 'graph';
 
 interface ModeOption {
     ID: VisualizationMode;
@@ -70,6 +70,25 @@ export class VisualizeResourceComponent extends BaseResourceComponent implements
     // Resource overrides
     // ================================================================
 
+    public get EnvironmentId(): string {
+        const cfgEnv = this.Data?.Configuration?.['environmentId'];
+        if (typeof cfgEnv === 'string' && cfgEnv.trim().length > 0) {
+            return cfgEnv.trim();
+        }
+        return MJEnvironmentEntityExtended.DefaultEnvironmentID;
+    }
+
+    public get CollectionId(): string | null {
+        const queryCollection = this.GetQueryParams()['collectionId'];
+        if (typeof queryCollection === 'string' && queryCollection.trim().length > 0) {
+            return queryCollection.trim();
+        }
+        const cfgCollection = this.Data?.Configuration?.['collectionId'];
+        return typeof cfgCollection === 'string' && cfgCollection.trim().length > 0
+            ? cfgCollection.trim()
+            : null;
+    }
+
     async GetResourceDisplayName(_data: ResourceData): Promise<string> {
         return 'Visualize';
     }
@@ -85,6 +104,7 @@ export class VisualizeResourceComponent extends BaseResourceComponent implements
     public Modes: ModeOption[] = [
         { ID: 'clusters', Label: 'Clusters', Icon: 'fa-solid fa-circle-nodes' },
         { ID: 'tagcloud', Label: 'Tag Cloud', Icon: 'fa-solid fa-cloud' },
+        { ID: 'graph', Label: 'Graphs & Canon', Icon: 'fa-solid fa-diagram-project' },
     ];
 
     public ActiveMode: VisualizationMode = 'clusters';
@@ -116,6 +136,10 @@ export class VisualizeResourceComponent extends BaseResourceComponent implements
     async ngAfterViewInit(): Promise<void> {
         await UserInfoEngine.Instance.Config(false);
         this.loadModePreference();
+        const initialMode = this.GetQueryParams()['mode'];
+        if (initialMode === 'clusters' || initialMode === 'tagcloud' || initialMode === 'graph') {
+            this.ActiveMode = initialMode;
+        }
         this.emitAgentContext();
         this.registerAgentTools();
         // loadModePreference() may flip ActiveMode AFTER the view's first CD pass
@@ -124,6 +148,13 @@ export class VisualizeResourceComponent extends BaseResourceComponent implements
         // NG0100. Flush once here so the mode is settled before the next checked render.
         this.cdr.detectChanges();
         this.NotifyLoadComplete();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const mode = params['mode'];
+        if ((mode === 'clusters' || mode === 'tagcloud' || mode === 'graph') && mode !== this.ActiveMode) {
+            this.SelectMode(mode);
+        }
     }
 
     ngOnDestroy(): void {
@@ -143,6 +174,7 @@ export class VisualizeResourceComponent extends BaseResourceComponent implements
         this.ActiveMode = mode;
         this.CloseDrilldown();
         this.persistModePreference();
+        this.UpdateQueryParams({ mode: mode !== 'clusters' ? mode : null });
         this.emitAgentContext();
         this.cdr.detectChanges();
     }
@@ -429,7 +461,7 @@ export class VisualizeResourceComponent extends BaseResourceComponent implements
         // Prefer the new key; fall back to the legacy "Clusters" tab key.
         const raw = UserInfoEngine.Instance.GetSetting(VisualizeResourceComponent.PREFS_KEY)
             ?? UserInfoEngine.Instance.GetSetting(VisualizeResourceComponent.LEGACY_PREFS_KEY);
-        if (raw === 'clusters' || raw === 'tagcloud') {
+        if (raw === 'clusters' || raw === 'tagcloud' || raw === 'graph') {
             this.ActiveMode = raw;
         }
     }

@@ -1,0 +1,44 @@
+{
+  "name": "@memberjunction/record-digests-engine",
+  "version": "6.3.0-edge.8",
+  "description": "MemberJunction Core server runtime for Record Digests \u2014 7-step generation pipeline, explicit allowlist source providers, fail-closed FLS/RLS/Epoch security, ArtifactPermissionDelegate, Remote Operations, and Build Record Digest Action.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "type": "module",
+  "mjUILayer": "runtime",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc && tsc-alias -f",
+    "watch": "tsc --watch",
+    "clean": "rimraf dist",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@memberjunction/actions-base": "6.3.0-edge.8",
+    "@memberjunction/core": "6.3.0-edge.8",
+    "@memberjunction/core-entities": "6.3.0-edge.8",
+    "@memberjunction/global": "6.3.0-edge.8",
+    "@memberjunction/record-digests-base": "6.3.0-edge.8",
+    "@memberjunction/record-graph": "6.3.0-edge.8",
+    "@memberjunction/record-set-processor-base": "6.3.0-edge.8",
+    "@memberjunction/actions": "6.3.0-edge.8"
+  },
+  "devDependencies": {
+    "rimraf": "^5.0.10",
+    "tsc-alias": "^1.8.16",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  },
+  "author": "MemberJunction",
+  "license": "BUSL-1.1",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  }
+}

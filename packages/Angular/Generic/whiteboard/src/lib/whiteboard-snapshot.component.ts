@@ -1,5 +1,9 @@
-import { Component, Input } from '@angular/core';
-import { RealtimeWhiteboardBoardComponent } from './whiteboard-board.component';
+import { Component, EventEmitter, Input, Output, TemplateRef } from '@angular/core';
+import {
+  RealtimeWhiteboardBoardComponent,
+  type WhiteboardNativeWidgetIntentEvent,
+  type WhiteboardNativeWidgetSlotContext
+} from './whiteboard-board.component';
 import { WhiteboardState } from './whiteboard-state';
 import { MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 
@@ -35,7 +39,10 @@ export function ParseBoardStateJson(json: string | null | undefined): Whiteboard
   template: `
     @if (State) {
       <div class="wb-snapshot-board">
-        <mj-realtime-whiteboard [State]="State" [AgentName]="AgentName" [ReadOnly]="true" [Tool]="'pan'" />
+        <mj-realtime-whiteboard [State]="State" [AgentName]="AgentName" [ReadOnly]="true" [Tool]="'pan'"
+                                [ShowPageStrip]="ShowPageStrip" [ShowAuthorship]="ShowAuthorship"
+                                [NativeWidgetTemplate]="NativeWidgetTemplate"
+                                (NativeWidgetIntent)="NativeWidgetIntent.emit($event)" />
       </div>
     } @else {
       <mj-empty-state class="wb-snapshot-empty" Size="compact"
@@ -95,4 +102,19 @@ export class WhiteboardSnapshotComponent {
 
   /** Display name of the session's agent — ownership chips on the rendered board. */
   @Input() AgentName = 'Agent';
+
+  /** Render the page strip (switching pages on a saved board). Same as the board's input. */
+  @Input() ShowPageStrip = true;
+
+  /**
+   * Render the per-item authorship marks (chips, the agent text feather). Same scope as the
+   * board's input: an HTML widget's header caption stays.
+   */
+  @Input() ShowAuthorship = true;
+
+  /** Optional host-supplied native widget slot template for embedded Diagram/Workflow cards (§5.7). */
+  @Input() NativeWidgetTemplate: TemplateRef<WhiteboardNativeWidgetSlotContext> | null = null;
+
+  /** Host intents emitted by native widget cards inside the read-only board snapshot. */
+  @Output() NativeWidgetIntent = new EventEmitter<WhiteboardNativeWidgetIntentEvent>();
 }

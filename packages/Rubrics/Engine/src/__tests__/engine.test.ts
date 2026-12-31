@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { GetGlobalObjectStore } from '@memberjunction/global';
+import { ConversationEngine } from '@memberjunction/core-entities';
 import type { RubricVersionSnapshot } from '@memberjunction/rubrics-base';
 import { FallbackContent, ShapeContent, TestRunContent } from '../content.js';
 import { DeterministicRubricEvaluator } from '../DeterministicRubricEvaluator.js';
-import { RubricEngine, type RubricEvaluationStore } from '../RubricEngine.js';
+import { RubricEngine, RubricPostCommitError, type RubricEvaluationStore, type RubricRecords } from '../RubricEngine.js';
 import { GetAgreement, GetConsensus, GetDiagnostics, KrippendorffAlpha, QuadraticKappa } from '../statistics.js';
 import { FakePromptService } from './fakePromptService.js';
 
@@ -75,6 +77,17 @@ describe('content providers', () => {
 });
 
 describe('RubricEngine', () => {
+    it('stores RubricEngine.Instance in GlobalObjectStore while keeping direct construction independent', () => {
+        const singleton = RubricEngine.Instance;
+        const globalStore = GetGlobalObjectStore();
+        expect(globalStore?.['___SINGLETON__RubricEngine']).toBe(singleton);
+        expect(RubricEngine.Instance).toBe(singleton);
+
+        const custom = new RubricEngine();
+        expect(custom).not.toBe(singleton);
+        expect(RubricEngine.Instance).toBe(singleton);
+    });
+
     it('saves a draft and submits the deterministic result', async () => {
         const calls: string[] = [];
         const store: RubricEvaluationStore = {
@@ -133,6 +146,112 @@ describe('RubricEngine', () => {
         expect(done.evaluation.status).toBe('Failed');
         expect(done.evaluation.errorMessage).toMatch(/agent/);
         expect(failed[0]).toMatch(/eval-2:An Agent evaluation requires an agent runner/);
+    });
+
+    it('does not call fail() or mask the original error when submit() throws RubricPostCommitError', async () => {
+        let failCalled = false;
+        const store: RubricEvaluationStore = {
+            async createDraft() { return { id: 'eval-committed', status: 'Draft' }; },
+            async submit() {
+                throw new RubricPostCommitError('The ambient transaction ended before this query ran.');
+            },
+            async fail() {
+                failCalled = true;
+                throw new Error('A submitted rubric evaluation is immutable. To correct it, create a new evaluation that supersedes it.');
+            },
+        };
+        const engine = new RubricEngine(store);
+        const done = await engine.Evaluate({
+            version: version(),
+            subject: { entityName: 'MJ: Test Runs', recordId: '1', entityId: 'entity' },
+            content: { data: { score: 1 } },
+            evaluator: 'Deterministic',
+        });
+        expect(failCalled).toBe(false);
+        expect(done.evaluation.status).toBe('Submitted');
+        expect(done.evaluation.errorMessage).toBe('The ambient transaction ended before this query ran.');
+    });
+
+    it('preserves the original error message if fail() hits an immutable submitted evaluation', async () => {
+        const store: RubricEvaluationStore = {
+            async createDraft() { return { id: 'eval-committed-2', status: 'Draft' }; },
+            async submit() {
+                throw new Error('The ambient transaction ended before this query ran.');
+            },
+            async fail() {
+                throw new Error('A submitted rubric evaluation is immutable. To correct it, create a new evaluation that supersedes it.');
+            },
+        };
+        const engine = new RubricEngine(store);
+        const done = await engine.Evaluate({
+            version: version(),
+            subject: { entityName: 'MJ: Test Runs', recordId: '1', entityId: 'entity' },
+            content: { data: { score: 1 } },
+            evaluator: 'Deterministic',
+        });
+        expect(done.evaluation.status).toBe('Submitted');
+        expect(done.evaluation.errorMessage).toBe('The ambient transaction ended before this query ran.');
+        expect(done.evaluation.errorMessage).not.toMatch(/immutable/i);
+    });
+
+    it('includes evaluationId in EvaluateRecord error when a Submitted evaluation fails post-commit', async () => {
+        const store: RubricEvaluationStore = {
+            async createDraft() { return { id: 'eval-corr-123', status: 'Draft' }; },
+            async submit() {
+                throw new RubricPostCommitError('post-commit read failed');
+            },
+            async fail() { throw new Error('should not fail'); },
+        };
+        const records: RubricRecords = {
+            async rows(entityName) {
+                if (entityName === 'MJ: Rubrics') return [{ ID: 'rubric', Name: 'Test Rubric' }];
+                if (entityName === 'MJ: Rubric Versions') return [{ ID: 'ver-1', RubricID: 'rubric', Status: 'Published', MajorVersion: 1, MinorVersion: 0, PatchVersion: 0, ScoreDisplayMin: 0, ScoreDisplayMax: 1 }];
+                if (entityName === 'MJ: Entities') return [{ ID: 'ent-1', Name: 'MJ: Test Runs' }];
+                return [];
+            },
+            async createDraft() { return { id: 'd', status: 'Draft' }; },
+        };
+        await expect(
+            new RubricEngine(store, records).EvaluateRecord({
+                rubricId: 'rubric',
+                subjectEntityName: 'MJ: Test Runs',
+                subjectRecordId: 'run-1',
+                evaluator: 'Deterministic',
+                content: { data: { score: 1 } },
+            })
+        ).rejects.toThrow(/eval-corr-123.*Submitted.*post-commit read failed/);
+    });
+
+    it('returns rubricName on EvaluateRecord when resolved from the latest published rubric row', async () => {
+        const store: RubricEvaluationStore = {
+            async createDraft() { return { id: 'eval-named', status: 'Draft' }; },
+            async submit() {
+                return {
+                    normalizedScore: 0.75, completeness: 1, outcome: 'Passed', passed: true,
+                    gateFailed: false, passThresholdApplied: 0.5, bandId: null, confidence: null,
+                    scoredCriteriaCount: 1, applicableCriteriaCount: 1, totalCriteriaCount: 1,
+                    nodes: [], scoringEngineVersion: '1.0',
+                };
+            },
+            async fail() { throw new Error('should not fail'); },
+        };
+        const records: RubricRecords = {
+            async rows(entityName) {
+                if (entityName === 'MJ: Rubrics') return [{ ID: 'rubric', Name: 'CoS Executive Brief' }];
+                if (entityName === 'MJ: Rubric Versions') return [{ ID: 'ver-1', RubricID: 'rubric', Status: 'Published', MajorVersion: 1, MinorVersion: 0, PatchVersion: 0, ScoreDisplayMin: 0, ScoreDisplayMax: 1 }];
+                if (entityName === 'MJ: Entities') return [{ ID: 'ent-1', Name: 'MJ: Test Runs' }];
+                return [];
+            },
+            async createDraft() { return { id: 'd', status: 'Draft' }; },
+        };
+        const res = await new RubricEngine(store, records).EvaluateRecord({
+            rubricId: 'rubric',
+            subjectEntityName: 'MJ: Test Runs',
+            subjectRecordId: 'run-1',
+            evaluator: 'Deterministic',
+            content: { data: { score: 1 } },
+        });
+        expect(res.rubricName).toBe('CoS Executive Brief');
     });
 
     it('runs LLM SinglePass once, submits, and returns the scored draft', async () => {
@@ -360,5 +479,44 @@ describe('agreement and consensus', () => {
         ]);
         expect(flags.filter(flag => flag.Flag === 'NoDiscrimination').map(flag => flag.CriterionKey)).toEqual(['noise']);
         expect(flags.filter(flag => flag.Flag === 'HighCorrelation').map(flag => `${flag.CriterionKey}:${flag.OtherKey}`).sort()).toEqual(['a:b', 'b:a']);
+    });
+});
+
+describe('conversation subject scope', () => {
+    function records(conversationScope?: RubricRecords['conversationScope']): RubricRecords & { reads: string[]; filters: Map<string, string> } {
+        const reads: string[] = [];
+        const filters = new Map<string, string>();
+        return {
+            reads,
+            filters,
+            async rows(entityName: string, filter: string) {
+                reads.push(entityName);
+                filters.set(entityName, filter);
+                return entityName === 'MJ: Conversations' ? [{ ID: 'conv-1', Name: 'Standup' }] : [];
+            },
+            async createDraft() { return { id: 'draft', status: 'Draft' }; },
+            conversationScope,
+        };
+    }
+
+    it('throws when the records cannot read the conversation scope', async () => {
+        const failing = records(async () => { throw new Error('Conversation conv-1 not found'); });
+        await expect(new RubricEngine(undefined, failing).SubjectContent({ subjectEntityName: 'MJ: Conversations', subjectRecordId: 'conv-1' }))
+            .rejects.toThrow('subject conversation not readable');
+        expect(failing.reads).not.toContain('MJ: Conversation Details');
+    });
+
+    it('throws when the records have no conversation scope reader', async () => {
+        const without = records();
+        await expect(new RubricEngine(undefined, without).SubjectContent({ subjectEntityName: 'MJ: Conversations', subjectRecordId: 'conv-1' }))
+            .rejects.toThrow('subject conversation not readable');
+        expect(without.reads).not.toContain('MJ: Conversation Details');
+    });
+
+    it('reads only the details of Main that no rerun replaced', async () => {
+        const main = records(async (conversationId) => ConversationEngine.TrunkScope(conversationId));
+        await new RubricEngine(undefined, main).SubjectContent({ subjectEntityName: 'MJ: Conversations', subjectRecordId: 'conv-1' });
+        expect(main.filters.get('MJ: Conversation Details'))
+            .toBe(`[ConversationID]='conv-1' AND [BranchID] IS NULL AND [ReplacedAt] IS NULL`);
     });
 });

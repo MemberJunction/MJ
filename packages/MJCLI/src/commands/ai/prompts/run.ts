@@ -2,7 +2,6 @@ import { Command, Flags } from '@oclif/core';
 import ora from 'ora-classic';
 import chalk from 'chalk';
 import { AI_FORMAT_MAP, CANONICAL_FORMAT_FLAG, ResolveLegacyFormat } from '../../../lib/format-compat.js';
-import { CloseAIProvider, EndAICommand, RouteConsoleToStderr } from '../../../lib/ai-command-lifecycle.js';
 
 export default class PromptsRun extends Command {
   static description = 'Execute a direct prompt with an AI model';
@@ -59,29 +58,28 @@ export default class PromptsRun extends Command {
   };
 
   async run(): Promise<void> {
-    // stdout is this command's result; framework logging goes to stderr so --format json parses.
-    RouteConsoleToStderr();
-    const { PromptService, OutputFormatter, CloseMJProvider } = await import('@memberjunction/ai-cli');
+    const { PromptService, OutputFormatter, CloseMJProvider, FlushStdout } = await import('@memberjunction/ai-cli');
 
     const { flags, metadata } = await this.parse(PromptsRun);
     const service = new PromptService();
-    const formatter = new OutputFormatter(ResolveLegacyFormat({
-        Format: flags.format,
-        Legacy: flags.output as 'compact' | 'json' | 'table',
-        LegacyDefault: 'compact' as const,
-        LegacyWasExplicit: metadata.flags.output?.setFromDefault === false,
-        Map: AI_FORMAT_MAP,
-      }));
+    const format = ResolveLegacyFormat({
+      Format: flags.format,
+      Legacy: flags.output as 'compact' | 'json' | 'table',
+      LegacyDefault: 'compact' as const,
+      LegacyWasExplicit: metadata.flags.output?.setFromDefault === false,
+      Map: AI_FORMAT_MAP,
+    });
+    const formatter = new OutputFormatter(format);
 
     let exitCode = 0;
+    const spinner = format !== 'json' ? ora() : null;
+
     try {
-      const spinner = ora();
-      
       // Show what model will be used
       if (flags.model) {
-        spinner.start(`Executing prompt with model: ${flags.model}`);
+        spinner?.start(`Executing prompt with model: ${flags.model}`);
       } else {
-        spinner.start('Executing prompt with default model');
+        spinner?.start('Executing prompt with default model');
       }
 
       // Parse temperature if provided
@@ -89,7 +87,7 @@ export default class PromptsRun extends Command {
       if (flags.temperature) {
         temperature = parseFloat(flags.temperature);
         if (isNaN(temperature) || temperature < 0 || temperature > 2) {
-          spinner.fail();
+          spinner?.fail();
           this.error('Temperature must be a number between 0.0 and 2.0');
         }
       }
@@ -104,15 +102,23 @@ export default class PromptsRun extends Command {
         configurationId: flags.configuration,
       });
 
-      spinner.stop();
+      spinner?.stop();
       this.log(formatter.formatPromptResult(result));
-      exitCode = result.success ? 0 : 1;
+
+      if (!result.success) {
+        exitCode = 1;
+      }
     } catch (error) {
-      await CloseAIProvider(CloseMJProvider);
+      spinner?.fail('Prompt execution failed');
       this.error(error as Error);
+    } finally {
+      await CloseMJProvider().catch(() => {});
     }
 
-    // Close the database pool so the process can exit; it used to hang here after printing.
-    await EndAICommand(CloseMJProvider, exitCode);
+    await FlushStdout();
+    if (exitCode !== 0) {
+      this.exit(exitCode);
+    }
+    setImmediate(() => process.exit(0));
   }
 }

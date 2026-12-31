@@ -1,0 +1,28 @@
+[
+  {
+    "fields": {
+      "Name": "Media",
+      "Description": "Unified parent artifact type for collaborative media productions (Image Production, Video Production, and Audio Production) backed by MJ Storage and MJ: Artifact Renditions.",
+      "ParentID": "@lookup:MJ: Artifact Types.Name=JSON",
+      "ContentType": "application/vnd.mj.media+json",
+      "ContentCategory": "Text",
+      "DriverClass": "MediaStudioViewerPlugin",
+      "ToolLibraryClass": "MediaToolLibrary",
+      "IsEnabled": true,
+      "Icon": "fa-solid fa-photo-film",
+      "Configuration": {
+        "Thumbnail": {
+          "Enabled": false,
+          "Mode": "Icon"
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "4B6940BB-2506-4A0D-BEB1-104D5F782C31"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:36:58.546Z",
+      "checksum": "ab954c57eaee727542d85a1338f8eff19418eb81e64c799a5e00976299966e79"
+    }
+  }
+]

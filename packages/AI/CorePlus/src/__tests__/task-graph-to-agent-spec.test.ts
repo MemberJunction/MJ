@@ -11,6 +11,7 @@
  * would only find out by running it.
  */
 import { describe, it, expect } from 'vitest';
+import type { AgentStep } from '../agent-spec';
 import { ConfigOf } from '../task-graph/task-graph-spec';
 import {
     ConvertTaskGraphToAgentSpec,
@@ -18,6 +19,11 @@ import {
     type SaveAsWorkflowOptions,
 } from '../task-graph/task-graph-to-agent-spec';
 import type { TaskGraphSpec } from '../task-graph/task-graph-spec';
+
+function configurationOf(step: AgentStep) {
+    const configuration = step.Configuration;
+    return typeof configuration === 'string' ? JSON.parse(configuration) : configuration;
+}
 
 function optionsOf(over: Partial<SaveAsWorkflowOptions> = {}): SaveAsWorkflowOptions {
     let n = 0;
@@ -65,6 +71,17 @@ describe('ConvertTaskGraphToAgentSpec', () => {
         expect(steps.get(path.DestinationStepID)).toBe('Summarize');
     });
 
+    it('breaks priority ties in author order and keeps explicit routing sequences', () => {
+        const g = graph();
+        const next = g.tasks[1];
+        g.tasks.push({ ...next, name: 'ICF review', tempId: 'c' },
+            { ...next, name: 'ICF publish', tempId: 'd', dependsOn: [{ tempId: 'a', sequence: 9 }] });
+        const result = ConvertTaskGraphToAgentSpec(g, optionsOf());
+        const spec = result.Spec!;
+        const config = JSON.parse(spec.TypeConfiguration!);
+        expect(spec.Paths!.map(path => config.paths[path.ID].sequence)).toEqual([0, 1, 9]);
+    });
+
     it('carries an edge condition across unchanged', () => {
         // The point of the shared condition grammar: no rewriting at the boundary.
         const g = graph({
@@ -107,17 +124,36 @@ describe('ConvertTaskGraphToAgentSpec', () => {
 });
 
 describe('ConvertTaskGraphToAgentSpec — losses are reported, never silent', () => {
-    it('reports a human task rather than emitting an unattended step', () => {
+    it('saves a Human step as a Human step, keeping its instructions, deadline and provider', () => {
         const g = graph({
             tasks: [
                 { tempId: 'a', name: 'Draft', description: 'draft', kind: 'Agent' as const, configuration: { agentName: 'Sage' }, dependsOn: [] },
-                { tempId: 'b', name: 'Approve', description: 'approve', kind: 'Human' as const, configuration: {}, dependsOn: ['a'] },
+                {
+                    tempId: 'b', name: 'Approve', description: 'approve', kind: 'Human' as const,
+                    configuration: { instructions: 'Approve the draft', expiresInHours: 24, provider: 'BizAppsTasks', providerConfiguration: { taskTypeCode: 'APPROVAL' } },
+                    dependsOn: ['a'],
+                },
             ],
         });
         const result = ConvertTaskGraphToAgentSpec(g, optionsOf());
-        expect(result.Success).toBe(true);
-        expect(result.Spec!.Steps).toHaveLength(1);
-        expect(result.Losses.find((l) => l.Kind === 'HumanTask')).toMatchObject({ TempId: 'b' });
+        expect(result.Losses).toEqual([]);
+        const human = result.Spec!.Steps!.find((s) => s.Name === 'Approve')!;
+        expect(human.StepType).toBe('Human');
+        expect(human.Description).toBe('Approve the draft');
+        expect(configurationOf(human)).toEqual({ expiresInHours: 24, provider: 'BizAppsTasks', providerConfiguration: { taskTypeCode: 'APPROVAL' } });
+    });
+
+    it('saves External and Wait steps with their configuration', () => {
+        const g = graph({
+            tasks: [
+                { tempId: 'a', name: 'Await payment', description: 'p', kind: 'External' as const, configuration: { domain: 'stripe', correlationKey: 'payload.invoiceId' }, dependsOn: [] },
+                { tempId: 'b', name: 'Cool off', description: 'c', kind: 'Wait' as const, configuration: { durationSeconds: 86400 }, dependsOn: ['a'] },
+            ],
+        });
+        const steps = ConvertTaskGraphToAgentSpec(g, optionsOf()).Spec!.Steps!;
+        expect(steps.map((s) => s.StepType)).toEqual(['External', 'Wait']);
+        expect(configurationOf(steps[0])).toEqual({ domain: 'stripe', correlationKey: 'payload.invoiceId' });
+        expect(configurationOf(steps[1])).toEqual({ durationSeconds: 86400 });
     });
 
     it('drops edges that pointed at a dropped node, rather than dangling them', () => {
@@ -125,7 +161,7 @@ describe('ConvertTaskGraphToAgentSpec — losses are reported, never silent', ()
         const g = graph({
             tasks: [
                 { tempId: 'a', name: 'Draft', description: 'draft', kind: 'Agent' as const, configuration: { agentName: 'Sage' }, dependsOn: [] },
-                { tempId: 'b', name: 'Approve', description: 'approve', kind: 'Human' as const, configuration: {}, dependsOn: ['a'] },
+                { tempId: 'b', name: 'Approve', description: 'approve', kind: 'Agent' as const, configuration: { agentName: 'Missing Agent' }, dependsOn: ['a'] },
                 { tempId: 'c', name: 'Publish', description: 'publish', kind: 'Agent' as const, configuration: { agentName: 'Sage' }, dependsOn: ['b'] },
             ],
         });
@@ -181,6 +217,11 @@ describe('ConvertTaskGraphToAgentSpec — losses are reported, never silent', ()
         expect(ConvertTaskGraphToAgentSpec(graph({ continuation: 'message' }), optionsOf()).Losses).toEqual([]);
     });
 
+    it('creates a disabled blank ICF workflow only when explicitly drafting', () => {
+        const result = ConvertTaskGraphToAgentSpec(graph({ tasks: [] }), { ...optionsOf(), AllowEmptyDraft: true });
+        expect(result).toMatchObject({ Success: true, Losses: [], Spec: { Status: 'Disabled', Steps: [], Paths: [] } });
+    });
+
     it('refuses an empty graph', () => {
         const result = ConvertTaskGraphToAgentSpec(graph({ tasks: [] }), optionsOf());
         expect(result.Success).toBe(false);
@@ -190,7 +231,7 @@ describe('ConvertTaskGraphToAgentSpec — losses are reported, never silent', ()
     it('refuses rather than saving an empty workflow when every node is unrepresentable', () => {
         // Returning a stepless "success" would hand the user a workflow that does nothing.
         const g = graph({
-            tasks: [{ tempId: 'a', name: 'Approve', description: 'approve', kind: 'Human' as const, configuration: {}, dependsOn: [] }],
+            tasks: [{ tempId: 'a', name: 'Approve', description: 'approve', kind: 'Agent' as const, configuration: { agentName: 'Missing Agent' }, dependsOn: [] }],
         });
         const result = ConvertTaskGraphToAgentSpec(g, optionsOf());
         expect(result.Success).toBe(false);
@@ -203,11 +244,11 @@ describe('FormatSaveAsWorkflowLosses', () => {
         const g = graph({
             tasks: [
                 { tempId: 'a', name: 'Draft', description: 'd', kind: 'Agent' as const, configuration: { agentName: 'Sage' }, dependsOn: [], inputPayload: { x: 1 } },
-                { tempId: 'b', name: 'Approve', description: 'a', kind: 'Human' as const, configuration: {}, dependsOn: ['a'] },
+                { tempId: 'b', name: 'Approve', description: 'a', kind: 'Agent' as const, configuration: { agentName: 'Missing Agent' }, dependsOn: ['a'] },
             ],
         });
         const text = FormatSaveAsWorkflowLosses(ConvertTaskGraphToAgentSpec(g, optionsOf()).Losses);
-        expect(text).toContain('[HumanTask]');
+        expect(text).toContain('[UnknownAgent]');
         expect(text).toContain('[InputPayload]');
         expect(text.split('\n')).toHaveLength(2);
     });

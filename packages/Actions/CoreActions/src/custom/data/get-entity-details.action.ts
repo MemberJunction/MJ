@@ -1,9 +1,11 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
-import { RegisterClass, UUIDsEqual } from "@memberjunction/global";
+import { RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
 import { MJGlobal } from "@memberjunction/global";
-import { IMetadataProvider, LogError, Metadata, RunView, UserInfo } from "@memberjunction/core";
+import { EntityInfo, IMetadataProvider, LogError, Metadata, RunView, RunViewParams, UserInfo } from "@memberjunction/core";
 import type { IRunViewProvider } from "@memberjunction/core";
+import { CanonGraphEngine, type CanonEntityExplanation } from "@memberjunction/core-entities";
+import { GetGraphActionParam, ParseGraphActionStringList } from "./graph-action-params";
 
 /**
  * Action that returns field details and sample data for a specific entity.
@@ -78,6 +80,7 @@ export class GetEntityDetailsAction extends BaseAction {
             const sampleRowCount = Math.min(Math.max(0, requestedSampleRows), GetEntityDetailsAction.MAX_SAMPLE_ROWS);
             const includeRelatedEntityInfo = this.getBooleanParam(params, "includerelatedentityinfo", true);
             const useSemanticSearch = this.getBooleanParam(params, "usesemanticsearch", false);
+            const alternateBaseView = this.getStringParam(params, "alternatebaseview");
 
             // Get entity metadata
             const md = params.Provider ?? new Metadata();
@@ -112,15 +115,17 @@ export class GetEntityDetailsAction extends BaseAction {
             }));
 
             // Get sample data and total count using RunView
-            let sampleData: any[] = [];
+            let sampleData: Record<string, unknown>[] = [];
             let totalRowCount = undefined;
             if (sampleRowCount && sampleRowCount > 0) {
-                const rv = new RunView();
-                const result = await rv.RunView({
+                const rv = params.Provider ? RunView.FromMetadataProvider(params.Provider) : new RunView();
+                const rvParams: RunViewParams = {
                     EntityName: entity.Name,
                     MaxRows: sampleRowCount,
-                    ResultType: 'simple'
-                }, params.ContextUser);
+                    ResultType: 'simple',
+                    ...(alternateBaseView ? { AlternateBaseView: alternateBaseView } : {}),
+                };
+                const result = await rv.RunView<Record<string, unknown>>(rvParams, params.ContextUser);
 
                 if (!result.Success) {
                     return {
@@ -141,7 +146,7 @@ export class GetEntityDetailsAction extends BaseAction {
             const primaryKeyFields = fields.filter(f => f.IsPrimaryKey).map(f => f.Name);
 
             // Build related entity info (if requested)
-            let relatedEntities: any[] = [];
+            let relatedEntities: Array<{ ID: string | null; Name: string; FieldsReferencingThis: string[] }> = [];
             if (includeRelatedEntityInfo) {
                 const relatedEntityNames = new Set(
                     fields
@@ -162,6 +167,43 @@ export class GetEntityDetailsAction extends BaseAction {
                 }));
             }
 
+            const alternateBaseViews = (entity.AlternateBaseViews ?? [])
+                .filter(abv => (abv.IsUsable ?? abv.Status !== 'Disabled') && !(abv.IsDeprecated ?? abv.Status === 'Deprecated'))
+                .map(abv => ({
+                    ID: abv.ID,
+                    Name: abv.Name,
+                    DisplayName: abv.EffectiveDisplayName,
+                    ViewName: abv.ViewName,
+                    SchemaName: abv.EffectiveSchemaName,
+                    Description: abv.Description || '',
+                    ParentID: abv.ParentID,
+                    CachePolicy: abv.CachePolicy,
+                    Status: abv.Status
+                }));
+
+            // The graph engine loads lazily, so ask it rather than checking whether it has graphs yet; with no
+            // active canon graph the explanation is simply empty. Thread explicit GraphName/GraphNames when supplied.
+            let canonExplanation: CanonEntityExplanation | undefined;
+            if (params.ContextUser) {
+                try {
+                    const rawGraphName = GetGraphActionParam(params, "GraphName");
+                    const graphName = rawGraphName != null ? String(rawGraphName).trim() : undefined;
+                    const rawGraphNames = GetGraphActionParam(params, "GraphNames");
+                    const graphNames = ParseGraphActionStringList(rawGraphNames);
+                    canonExplanation =
+                        graphName !== undefined || rawGraphNames != null
+                            ? await CanonGraphEngine.Instance.ExplainEntity(entity.Name, params.ContextUser, {
+                                  ...(graphName !== undefined ? { GraphName: graphName } : {}),
+                                  ...(rawGraphNames != null ? { GraphNames: graphNames ?? [] } : {}),
+                                  Provider: params.Provider,
+                              })
+                            : await CanonGraphEngine.Instance.ExplainEntity(entity.Name, params.ContextUser, params.Provider);
+                } catch (err: unknown) {
+                    LogError(`Get Entity Details: canon section skipped for "${entity.Name}": ${err instanceof Error ? err.message : String(err)}`);
+                    canonExplanation = undefined;
+                }
+            }
+
             const executionTimeMs = Date.now() - startTime;
 
             // Build detailed message
@@ -171,7 +213,9 @@ export class GetEntityDetailsAction extends BaseAction {
                 sampleData,
                 totalRowCount,
                 primaryKeyFields,
-                relatedEntities
+                relatedEntities,
+                alternateBaseViews,
+                canonExplanation
             );
 
             return {
@@ -187,6 +231,8 @@ export class GetEntityDetailsAction extends BaseAction {
                 SchemaName: entity.SchemaName,
                 Description: entity.Description,
                 BaseView: entity.BaseView,
+                AlternateBaseViews: alternateBaseViews,
+                ...(canonExplanation ? { Canon: canonExplanation } : {}),
                 IsVirtual: entity.VirtualEntity,
                 Fields: fields,
                 PrimaryKeyFields: primaryKeyFields,
@@ -294,7 +340,7 @@ export class GetEntityDetailsAction extends BaseAction {
                 }
             });
             return results
-                .map(r => md.Entities.find(e => UUIDsEqual(e.ID, r.recordId)))
+                .map(r => md.EntityByID(r.recordId))
                 .filter(e => e != null)
                 .map(e => `'${e.Name}'`);
         } catch (error) {
@@ -307,12 +353,39 @@ export class GetEntityDetailsAction extends BaseAction {
      * Build detailed message with entity information for agent consumption
      */
     private buildDetailedMessage(
-        entity: any,
-        fields: any[],
-        sampleData: any[],
-        totalRowCount: number,
+        entity: EntityInfo,
+        fields: Array<{
+            Name: string;
+            DisplayName: string | null;
+            Type: string;
+            SQLFullType: string;
+            Description: string;
+            IsPrimaryKey: boolean;
+            IsNameField: boolean;
+            AllowsNull: boolean;
+            DefaultValue: string | null;
+            RelatedEntity: string | null;
+            RelatedEntityFieldName: string | null;
+            ValueListType: string;
+            HasValueList: boolean;
+            ValueListValues: string | null;
+        }>,
+        sampleData: Record<string, unknown>[],
+        totalRowCount: number | undefined,
         primaryKeyFields: string[],
-        relatedEntities: any[]
+        relatedEntities: Array<{ ID: string | null; Name: string; FieldsReferencingThis: string[] }>,
+        alternateBaseViews: Array<{
+            ID: string;
+            Name: string;
+            DisplayName: string;
+            ViewName: string;
+            SchemaName: string;
+            Description: string;
+            ParentID: string | null;
+            CachePolicy: string;
+            Status: string;
+        }> = [],
+        canonExplanation?: CanonEntityExplanation
     ): string {
         const lines: string[] = [];
 
@@ -325,8 +398,44 @@ export class GetEntityDetailsAction extends BaseAction {
             lines.push(`**Description:** ${entity.Description}`);
         }
         lines.push(`**Virtual Entity:** ${entity.VirtualEntity ? 'Yes' : 'No'}`);
-        lines.push(`**Total Rows:** ${totalRowCount.toLocaleString()}`);
+        lines.push(`**Total Rows:** ${(totalRowCount ?? 0).toLocaleString()}`);
         lines.push(`\n---\n`);
+
+        // Canon Context (when Canon graph is active and has governed artifacts for this entity)
+        if (
+            canonExplanation &&
+            (canonExplanation.DescribedConcepts.length > 0 ||
+                canonExplanation.ReadingQueries.length > 0 ||
+                canonExplanation.MeasuringQueries.length > 0)
+        ) {
+            lines.push(`## Canon Context`);
+            if (canonExplanation.DescribedConcepts.length > 0) {
+                lines.push(
+                    `- **Described Concepts:** ${canonExplanation.DescribedConcepts.map((c) => c.Label).join(', ')}`
+                );
+            }
+            if (canonExplanation.ReadingQueries.length > 0) {
+                lines.push(
+                    `- **Reading Queries:** ${canonExplanation.ReadingQueries.map((q) => q.Label).join(', ')}`
+                );
+            }
+            if (canonExplanation.MeasuringQueries.length > 0) {
+                lines.push(
+                    `- **Measuring Queries:** ${canonExplanation.MeasuringQueries.map((q) => q.Label).join(', ')}`
+                );
+            }
+            lines.push('');
+        }
+
+        // Alternate Base Views
+        if (alternateBaseViews.length > 0) {
+            lines.push(`## Alternate Base Views (${alternateBaseViews.length})`);
+            for (const abv of alternateBaseViews) {
+                const descSuffix = abv.Description ? ` — ${abv.Description}` : '';
+                lines.push(`- **${abv.Name}** (${abv.DisplayName}) → \`[${abv.SchemaName}].[${abv.ViewName}]\`${descSuffix}`);
+            }
+            lines.push('');
+        }
 
         // Primary Keys
         if (primaryKeyFields.length > 0) {

@@ -1,0 +1,54 @@
+[
+  {
+    "fields": {
+      "Name": "Inbox: Categorize & Prioritize Message",
+      "Description": "Swappable Tier 3 Smart General LLM prompt that classifies an Inbox thread into an active MJ: Inbox Categories row, assigns TriagePriority, produces a concise summary, and suggests tags. Invoked on Tier 2 Decision escalation (low confidence, VIP/urgent, ambiguity, user steering, manual re-triage, or Decision failover) and bypassed ($0) when EnableAITriage is false.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/inbox/inbox-categorize-prioritize.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "SelectionStrategy": "ByPower",
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 3,
+      "RetryDelayMS": 2000,
+      "RetryStrategy": "Exponential",
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=Inbox"
+    },
+    "primaryKey": {
+      "ID": "B351907E-CB77-4884-B50B-9E26714CAFC6"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:37:49.595Z",
+      "checksum": "64aca05093385c8a24e2795cc0fa76a588c23b3a07020eb4517c8c2a6a0cbf50"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Draft Reply",
+      "Description": "Swappable AI prompt invoked on user request (or Draft Inbox Reply action) to produce an editable draft reply for human review when AllowAgentDrafting is enabled.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/inbox/inbox-draft-reply.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "SelectionStrategy": "Specific",
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 3,
+      "RetryDelayMS": 2000,
+      "RetryStrategy": "Exponential",
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=Inbox"
+    },
+    "primaryKey": {
+      "ID": "D084E9CF-87FE-4124-BF18-6E064A191340"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:37:51.315Z",
+      "checksum": "5841aaf46eca2c247558cfaa6820fdb67de3d31e049c035001db6808f5a54e20"
+    }
+  }
+]

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 /**
  * Engine-side logging behaviour for the Entity Action workflow extensions.
@@ -93,7 +93,11 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/global')>();
     return {
         ...actual,
-        MJGlobal: { Instance: { ClassFactory: mockClassFactory } }
+        // The real MJGlobal behind a mocked ClassFactory: constructing a real BaseEntity (the
+        // field-security tests below) reads the global object store.
+        MJGlobal: {
+            Instance: Object.create(actual.MJGlobal.Instance, { ClassFactory: { value: mockClassFactory } })
+        }
     };
 });
 
@@ -127,9 +131,10 @@ vi.mock('@memberjunction/actions-base', async (importOriginal) => {
 
 import { ActionEngineServer } from '../generic/ActionEngine';
 import { BaseAction } from '../generic/BaseAction';
-import { BaseEntitySaveQueue, UserInfo, WellKnownUserSource, type IMetadataProvider } from '@memberjunction/core';
 import type { ActionParam, RunActionParams } from '@memberjunction/actions-base';
 import type { MJActionParamEntity, MJEntityActionParamEntity } from '@memberjunction/core-entities';
+import type { UserInfo } from '@memberjunction/core';
+import { BuildUser, EmployeeEntityInfo, FullEmployeeRow, HR_ROLE_ID, INTERN_ROLE_ID, LoadEmployeeFor, SALARY } from './fieldSecurityFixture';
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -143,7 +148,7 @@ const PARAM_DEF_ID = 'PA710000-0000-0000-0000-000000000006';
 interface EngineInternals {
     ActionParams: MJActionParamEntity[];
     ActionResultCodes: unknown[];
-    _logQueue: { Insert: (e: unknown) => void; Update: (e: unknown, mutate: () => void) => void };
+    _logQueue: { Insert: (e: unknown) => void; Update: (e: unknown, mutate: () => void) => void; Settled: (e: unknown) => Promise<void> };
 }
 
 /**
@@ -153,6 +158,9 @@ interface EngineInternals {
  */
 function engine(paramDefinitions: MJActionParamEntity[] = []): ActionEngineServer {
     const e = new ActionEngineServer();
+    e.SetExecutionPolicy({ Check: async () => null });
+    // These tests supply the trusted action fixture directly and exercise the subsequent gates.
+    Object.defineProperty(e, 'resolveExecutionAction', { configurable: true, value: async (action: object) => action });
     const internals = e as unknown as EngineInternals;
     // The engine reads param definitions off the shared ActionEngineBase cache via a getter, so the
     // value has to be planted on the instance rather than assigned through it.
@@ -161,7 +169,9 @@ function engine(paramDefinitions: MJActionParamEntity[] = []): ActionEngineServe
     const inserted: unknown[] = [];
     internals._logQueue = {
         Insert: (row: unknown) => { inserted.push(row); },
-        Update: (_row: unknown, mutate: () => void) => { mutate(); }
+        Update: (_row: unknown, mutate: () => void) => { mutate(); },
+        // Writes apply synchronously above, so every row has already "landed".
+        Settled: () => Promise.resolve()
     };
     (e as unknown as { _inserted: unknown[] })._inserted = inserted;
     return e;
@@ -173,7 +183,8 @@ function insertedRows(e: ActionEngineServer): unknown[] {
 
 function runParams(overrides: Partial<RunActionParams> = {}): RunActionParams {
     return {
-        Action: { ID: ACTION_ID, Name: 'Test Action', DriverClass: 'TestLoggingAction', Type: 'Custom' },
+        Action: { ID: ACTION_ID, Name: 'Test Action', DriverClass: 'TestLoggingAction', Type: 'Custom', Status: 'Active' },
+        Provider: { GetEntityObject: async () => newLogRow() },
         ContextUser: { ID: 'test-user-id', Name: 'Test User' },
         Filters: [],
         Params: [],
@@ -255,6 +266,45 @@ describe('ActionExecutionLog.Params — the as-called inputs', () => {
         expect(logRows[0].Params).not.toContain('a-secret-value');
         expect(logRows[0].ResultParams).not.toContain('a-secret-value');
         expect(JSON.parse(logRows[0].Params)[0].Reason).toBe('ParamLogValueFalse');
+    });
+
+    it('Astra R9-H3: honors provider-specific parameter redaction on a secondary provider and fails closed when definitions cannot be loaded', async () => {
+        const e = engine();
+        const p = runParams({
+            Params: [{ Name: 'Mode', Value: 'private-B', Type: 'Input' }] as ActionParam[],
+        });
+        Object.assign(p, {
+            Provider: {
+                InstanceConnectionString: 'secondary-B',
+                Entities: [],
+                GetEntityObject: async () => newLogRow(),
+                RunView: async () => ({
+                    Success: true,
+                    Results: [paramDefinition('Mode', false)],
+                }),
+            },
+        });
+        await e.RunAction(p);
+        expect(logRows[0].Params).not.toContain('private-B');
+        expect(logRows[0].ResultParams).not.toContain('private-B');
+        expect(JSON.parse(logRows[0].Params)[0].Reason).toBe('ParamLogValueFalse');
+
+        // Fail-closed redaction when secondary provider fails to load MJ: Action Params
+        const pFail = runParams({
+            Params: [{ Name: 'Mode', Value: 'sensitive-unresolved-B', Type: 'Input' }] as ActionParam[],
+        });
+        Object.assign(pFail, {
+            Provider: {
+                InstanceConnectionString: 'secondary-B-err',
+                Entities: [],
+                GetEntityObject: async () => newLogRow(),
+                RunView: async () => ({ Success: false, Results: [], ErrorMessage: 'simulated timeout' }),
+            },
+        });
+        await e.RunAction(pFail);
+        expect(logRows[1].Params).not.toContain('sensitive-unresolved-B');
+        expect(logRows[1].ResultParams).not.toContain('sensitive-unresolved-B');
+        expect(JSON.parse(logRows[1].Params)[0].Reason).toBe('ParamLogValueFalse');
     });
 
     it('redacts a whole-record binding value, using the binding from Provenance', async () => {
@@ -391,7 +441,8 @@ describe('LoggingMode', () => {
 
         expect(result.Success).toBe(false);
         expect(logRows[0].EndedAt).toBeInstanceOf(Date);
-        expect(logRows[0].ResultCode ?? null).toBeNull();
+        // The action's own code is logged even though it matches none of the metadata result codes.
+        expect(logRows[0].ResultCode).toBe('FAILED');
         expect(logRows[0].Message).toBe('nope');
     });
 
@@ -423,76 +474,136 @@ describe('LoggingMode', () => {
 
         expect(logRows).toHaveLength(0);
     });
-});
 
-// ── Who the row is written as ────────────────────────────────────────────────────────────────────
-
-describe('the identity a log row is written as', () => {
-    const SYSTEM_USER = Object.assign(new UserInfo(), { ID: 'SYSTEM-1', Name: 'System' });
-    const RUN_USER = Object.assign(new UserInfo(), { ID: 'REQUESTER-1', Name: 'Ursula UI-Role' });
-
-    /** A well-known-user source answering with a fixed system user (or none). */
-    class FixedSystemUserSource extends WellKnownUserSource {
-        constructor(private readonly systemUser: UserInfo | null) { super(); }
-        public override async GetSystemUser(): Promise<UserInfo | null> { return this.systemUser; }
-    }
-
-    /** A provider whose log rows record the user they were requested — and so saved — as. */
-    function recordingProvider(saveSucceeds: boolean = true) {
-        const writtenAs: Array<UserInfo | undefined> = [];
-        const provider = {
-            GetEntityObject: async (_entityName: string, user?: UserInfo) => {
-                writtenAs.push(user);
-                const row = newLogRow();
-                row.Save = vi.fn().mockResolvedValue(saveSucceeds);
-                row.LatestResult = { CompleteMessage: 'User Ursula UI-Role does not have permission to Create MJ: Action Execution Logs records' };
-                return row;
-            }
-        };
-        return { Provider: provider as unknown as IMetadataProvider, WrittenAs: writtenAs };
-    }
-
-    afterEach(() => {
-        vi.restoreAllMocks();
-    });
-
-    it('writes the row as the system user while UserID names the user the action ran for', async () => {
-        vi.spyOn(WellKnownUserSource, 'Instance', 'get').mockReturnValue(new FixedSystemUserSource(SYSTEM_USER));
-        const { Provider, WrittenAs } = recordingProvider();
-
-        await engine().RunAction(runParams({ ContextUser: RUN_USER, Provider }));
-
-        expect(WrittenAs).toEqual([SYSTEM_USER]);
-        // The run's own user — not the engine singleton's ('test-user-id'), which is whoever last
-        // configured it and can belong to a concurrent run.
-        expect(logRows[0].UserID).toBe(RUN_USER.ID);
-    });
-
-    it('writes the row as the run\'s user when this process has no system user', async () => {
-        vi.spyOn(WellKnownUserSource, 'Instance', 'get').mockReturnValue(new FixedSystemUserSource(null));
-        const { Provider, WrittenAs } = recordingProvider();
-
-        await engine().RunAction(runParams({ ContextUser: RUN_USER, Provider }));
-
-        expect(WrittenAs).toEqual([RUN_USER]);
-        expect(logRows[0].UserID).toBe(RUN_USER.ID);
-    });
-
-    it('never lets a refused log write stop the action — and reports it rather than swallowing it', async () => {
-        // The pre-fix shape for a UI-role user: the row is refused. The action still runs and its
-        // result is returned; the refusal surfaces in the log queue's diagnostics.
-        vi.spyOn(WellKnownUserSource, 'Instance', 'get').mockReturnValue(new FixedSystemUserSource(null));
-        const { Provider } = recordingProvider(false);
+    it('skips param redaction and JSON serialization inside SnapshotInputParams when SkipActionLog is true or LoggingMode is None (MJ-AI-13)', async () => {
         const e = engine();
-        // The real fire-and-forget queue, not the synchronous recorder `engine()` installs.
-        const queue = new BaseEntitySaveQueue();
-        (e as unknown as { _logQueue: BaseEntitySaveQueue })._logQueue = queue;
+        const paramDefsSpy = vi.spyOn(
+            e as unknown as { ParamDefinitionsFor: (p: RunActionParams) => MJActionParamEntity[] },
+            'ParamDefinitionsFor'
+        );
 
-        const result = await e.RunAction(runParams({ ContextUser: RUN_USER, Provider }));
-        const flush = await queue.Flush();
+        await e.RunAction(
+            runParams({
+                Params: [{ Name: 'Large', Value: { big: 'payload' }, Type: 'Input' }] as ActionParam[],
+                SkipActionLog: true
+            } as Partial<RunActionParams>)
+        );
+        await e.RunAction(
+            runParams({
+                Params: [{ Name: 'Large', Value: { big: 'payload' }, Type: 'Input' }] as ActionParam[],
+                Provenance: { LoggingMode: 'None' }
+            } as Partial<RunActionParams>)
+        );
+
+        expect(paramDefsSpy).not.toHaveBeenCalled();
+    });
+
+    it('instantiates BaseAction only once per RunAction even when Audience is evaluated (MJ-AI-14)', async () => {
+        class AudienceSupportingAction extends OutputWritingAction {
+            public override get SupportsAudience(): boolean {
+                return true;
+            }
+        }
+        mockClassFactory.CreateInstance.mockImplementation(() => new AudienceSupportingAction());
+        const e = engine();
+        const result = await e.RunAction(
+            runParams({
+                Audience: { Readers: [{ ID: 'reader-2' }] } as RunActionParams['Audience']
+            })
+        );
 
         expect(result.Success).toBe(true);
-        expect(bodyRunCount).toBe(1);
-        expect(flush.failures).toBeGreaterThan(0);
+        expect(mockClassFactory.CreateInstance).toHaveBeenCalledTimes(1);
+    });
+});
+
+// ── Field security on the persisted parameters ──────────────────────────────────────────────────
+
+describe('ActionExecutionLog parameters are projected for the user the action ran for', () => {
+    const employees = EmployeeEntityInfo();
+
+    /** A request provider: the entity list the projection reads, and the log row factory. */
+    const provider = { Entities: [employees], EntityByID: () => undefined, GetEntityObject: vi.fn(async () => newLogRow()) };
+
+    /** An action that returns an engine-cached (system-loaded) employee and a plain full-width row. */
+    class SystemRowAction extends BaseAction {
+        protected async InternalRunAction(params: RunActionParams): Promise<{ Success: boolean; ResultCode: string; Message: string }> {
+            params.Params.push({ Name: 'Employee', Value: await LoadEmployeeFor(employees, null), Type: 'Output' } as ActionParam);
+            params.Params.push({ Name: 'Rows', Value: [FullEmployeeRow()], Type: 'Output' } as ActionParam);
+            return { Success: true, ResultCode: 'SUCCESS', Message: 'ok' };
+        }
+    }
+
+    async function loggedResultParams(contextUser: UserInfo, inputs: ActionParam[] = []): Promise<ActionParam[]> {
+        mockClassFactory.CreateInstance.mockImplementation(() => new SystemRowAction());
+        await engine().RunAction(runParams({ ContextUser: contextUser, Params: inputs, Provider: provider } as Partial<RunActionParams>));
+        return JSON.parse(logRows[0].ResultParams) as ActionParam[];
+    }
+
+    it('REGRESSION: ResultParams never carries a field the context user is denied', async () => {
+        const logged = await loggedResultParams(BuildUser([INTERN_ROLE_ID], 'intern-log'));
+
+        expect(JSON.stringify(logged)).not.toContain(String(SALARY));
+        expect(logged.find(p => p.Name === 'Employee')?.Value).toEqual({ ID: FullEmployeeRow().ID, Name: 'Ada', Notes: 'n' });
+        expect(logged.find(p => p.Name === 'Rows')?.Value).toEqual([{ ID: FullEmployeeRow().ID, Name: 'Ada', Notes: 'n' }]);
+    });
+
+    it('REGRESSION: Params (the as-called inputs) is projected the same way', async () => {
+        await loggedResultParams(BuildUser([INTERN_ROLE_ID], 'intern-log'), [{ Name: 'Seed', Value: FullEmployeeRow(), Type: 'Input' }] as ActionParam[]);
+        expect(logRows[0].Params).not.toContain(String(SALARY));
+    });
+
+    it('REGRESSION: an entity object of an entity the context user cannot read is logged as null', async () => {
+        const unreadable = EmployeeEntityInfo();
+        unreadable.Permissions.splice(0, unreadable.Permissions.length, ...unreadable.Permissions.filter(p => p.RoleID !== INTERN_ROLE_ID));
+        class UnreadableRowAction extends BaseAction {
+            protected async InternalRunAction(params: RunActionParams): Promise<{ Success: boolean; ResultCode: string; Message: string }> {
+                params.Params.push({ Name: 'Employee', Value: await LoadEmployeeFor(unreadable, null), Type: 'Output' } as ActionParam);
+                return { Success: true, ResultCode: 'SUCCESS', Message: 'ok' };
+            }
+        }
+        mockClassFactory.CreateInstance.mockImplementation(() => new UnreadableRowAction());
+        const unreadableProvider = { ...provider, Entities: [unreadable] };
+        await engine().RunAction(runParams({ ContextUser: BuildUser([INTERN_ROLE_ID], 'intern-log'), Provider: unreadableProvider } as Partial<RunActionParams>));
+
+        expect(logRows[0].ResultParams).not.toContain('Ada');
+        expect((JSON.parse(logRows[0].ResultParams) as ActionParam[])[0].Value).toBeNull();
+    });
+
+    it('keeps the field for a context user allowed to read it', async () => {
+        const logged = await loggedResultParams(BuildUser([HR_ROLE_ID], 'hr-log'));
+        expect(logged.find(p => p.Name === 'Employee')?.Value).toMatchObject({ Salary: SALARY });
+        expect(logged.find(p => p.Name === 'Rows')?.Value).toEqual([FullEmployeeRow()]);
+    });
+});
+
+describe('engine-made outcomes record a ResultCode on the log row (#4690)', () => {
+    it('input validation failure logs INPUT_VALIDATION_FAILED', async () => {
+        const e = engine();
+        vi.spyOn(e as never, 'ValidateInputs' as never).mockResolvedValue(false as never);
+        await e.RunAction(runParams());
+        expect(logRows[0].ResultCode).toBe('INPUT_VALIDATION_FAILED');
+        expect(bodyRunCount).toBe(0);
+    });
+
+    it('a filter refusal logs PREVENTED_BY_FILTER', async () => {
+        const e = engine();
+        vi.spyOn(e as never, 'RunFilters' as never).mockResolvedValue(false as never);
+        await e.RunAction(runParams());
+        expect(logRows[0].ResultCode).toBe('PREVENTED_BY_FILTER');
+        expect(bodyRunCount).toBe(0);
+    });
+
+    it('a timeout logs TIMEOUT', async () => {
+        class SlowAction extends BaseAction {
+            protected async InternalRunAction(): Promise<{ Success: boolean; ResultCode: string; Message: string }> {
+                await new Promise((r) => setTimeout(r, 300));
+                return { Success: true, ResultCode: 'SUCCESS', Message: 'late' };
+            }
+        }
+        mockClassFactory.CreateInstance.mockImplementation(() => new SlowAction());
+        const e = engine();
+        await e.RunAction(runParams({ Action: { ID: ACTION_ID, Name: 'Slow', DriverClass: 'Slow', Type: 'Custom', Status: 'Active', MaxExecutionTimeMS: 30 } } as unknown as Partial<RunActionParams>));
+        expect(logRows[logRows.length - 1].ResultCode).toBe('TIMEOUT');
     });
 });

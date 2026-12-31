@@ -1,9 +1,18 @@
 import { Injectable } from '@angular/core';
 import { MJAIAgentStepEntity, MJAIAgentStepPathEntity } from '@memberjunction/core-entities';
+import {
+  ApplyWorkflowNodeGeometry,
+  CreateWorkflowDraft,
+  NormalizeWorkflowVisualKey,
+  ResolveWorkflowVisualKey,
+  type WorkflowDiagramOverlay,
+} from '@memberjunction/workflow-studio-core';
 import { FlowNode, FlowConnection, FlowConnectionStyle, FlowNodeTypeConfig, FlowNodePort } from '../interfaces/flow-types';
 import { UUIDsEqual } from '@memberjunction/global';
 import { ReadFlowDecisionStepConfiguration } from '@memberjunction/ai-core-plus';
 import { PathRunProblems, StepRunProblems, type FlowRunProblem } from './flow-run-check';
+import { WaitingStepSubtitle } from './waiting-step-config';
+import { FlowStepDomainPresetRegistry, ReadStepPresetKey, type FlowStepDomainPreset } from '../presets/flow-step-domain-preset';
 
 /** Picker item shape for Actions with optional icon */
 export interface ActionPickerItem { ID: string; Name: string; IconClass?: string | null; }
@@ -58,6 +67,39 @@ export const AGENT_STEP_TYPE_CONFIGS: FlowNodeTypeConfig[] = [
     ]
   },
   {
+    Type: 'Human',
+    Label: 'Person',
+    Icon: 'fa-user-check',
+    Color: '#7B1FA2',
+    Category: 'Waiting',
+    DefaultPorts: [
+      { ID: 'input', Direction: 'input', Side: 'top', Multiple: true },
+      { ID: 'output', Direction: 'output', Side: 'bottom', Multiple: true }
+    ]
+  },
+  {
+    Type: 'External',
+    Label: 'External Signal',
+    Icon: 'fa-arrow-up-right-from-square',
+    Color: '#0891B2',
+    Category: 'Waiting',
+    DefaultPorts: [
+      { ID: 'input', Direction: 'input', Side: 'top', Multiple: true },
+      { ID: 'output', Direction: 'output', Side: 'bottom', Multiple: true }
+    ]
+  },
+  {
+    Type: 'Wait',
+    Label: 'Wait',
+    Icon: 'fa-hourglass-half',
+    Color: '#64748B',
+    Category: 'Waiting',
+    DefaultPorts: [
+      { ID: 'input', Direction: 'input', Side: 'top', Multiple: true },
+      { ID: 'output', Direction: 'output', Side: 'bottom', Multiple: true }
+    ]
+  },
+  {
     Type: 'ForEach',
     Label: 'For Each',
     Icon: 'fa-arrows-repeat',
@@ -104,14 +146,29 @@ type PathVisual = {
 @Injectable()
 export class AgentFlowTransformerService {
 
-  /** Convert MJ step entities to generic FlowNodes, each warning about its share of `problems` */
+  /**
+   * The palette's node types: every built-in step type, then every registered domain step preset
+   * (grouped under its domain). Read on each call so a preset registered after the editor loaded —
+   * an Open App bootstrapping late — still appears the next time the palette is built.
+   */
+  GetNodeTypeConfigs(): FlowNodeTypeConfig[] {
+    return [...AGENT_STEP_TYPE_CONFIGS, ...FlowStepDomainPresetRegistry.Instance.ToNodeTypeConfigs()];
+  }
+
+  /** The registered domain preset a step was created from, or `null` (none, or no longer registered). */
+  GetStepPreset(step: Pick<MJAIAgentStepEntity, 'Configuration'>): FlowStepDomainPreset | null {
+    return FlowStepDomainPresetRegistry.Instance.GetPreset(ReadStepPresetKey(step.Configuration));
+  }
+
+  /** Convert MJ step entities to generic FlowNodes, reading authored overlay first and legacy columns second (§2.5.2). */
   StepsToNodes(
     steps: MJAIAgentStepEntity[],
     actions?: ActionPickerItem[],
     agents?: AgentPickerItem[],
-    problems: readonly FlowRunProblem[] = []
+    problems: readonly FlowRunProblem[] = [],
+    overlay?: WorkflowDiagramOverlay | null
   ): FlowNode[] {
-    return steps.map(step => this.StepToNode(step, actions, agents, problems));
+    return steps.map(step => this.StepToNode(step, actions, agents, problems, overlay));
   }
 
   /** Convert MJ path entities to generic FlowConnections, each flagging its share of `problems` */
@@ -152,18 +209,41 @@ export class AgentFlowTransformerService {
         }
         return 'Unconfigured';
       }
+      case 'Human':
+      case 'External':
+      case 'Wait':
+        return WaitingStepSubtitle(step.StepType, step.Configuration);
       default:
         return step.StepType;
     }
   }
 
-  /** Apply FlowNode position changes back to a step entity */
+  /**
+   * Apply FlowNode position/size changes back to a step entity by delegating geometry
+   * normalization and rounding to the single `ApplyWorkflowNodeGeometry` writer (§2.5.2).
+   */
   ApplyNodePosition(step: MJAIAgentStepEntity, node: FlowNode): void {
-    step.PositionX = Math.round(node.Position.X);
-    step.PositionY = Math.round(node.Position.Y);
-    if (node.Size) {
-      step.Width = Math.round(node.Size.Width);
-      step.Height = Math.round(node.Size.Height);
+    const key = NormalizeWorkflowVisualKey(step.ID || 'step');
+    const shim = CreateWorkflowDraft({ Name: 'step-geometry-shim' });
+    shim.StepsByID[key] = {
+      Name: step.Name || key,
+      StepType: step.StepType || 'Action',
+      StartingStep: step.StartingStep === true,
+      ...(step.PositionX != null ? { PositionX: step.PositionX } : {}),
+      ...(step.PositionY != null ? { PositionY: step.PositionY } : {}),
+      ...(step.Width != null ? { Width: step.Width } : {}),
+      ...(step.Height != null ? { Height: step.Height } : {}),
+    };
+    const updated = ApplyWorkflowNodeGeometry(shim, key, {
+      Position: { X: node.Position.X, Y: node.Position.Y },
+      ...(node.Size ? { Size: { Width: node.Size.Width, Height: node.Size.Height } } : {}),
+    });
+    const normalized = updated.StepsByID[key];
+    if (normalized) {
+      if (normalized.PositionX !== undefined) step.PositionX = normalized.PositionX;
+      if (normalized.PositionY !== undefined) step.PositionY = normalized.PositionY;
+      if (normalized.Width !== undefined) step.Width = normalized.Width;
+      if (normalized.Height !== undefined) step.Height = normalized.Height;
     }
   }
 
@@ -306,12 +386,13 @@ export class AgentFlowTransformerService {
 
   // ── Public Conversion Methods ───────────────────────────────
 
-  /** Convert a single MJ step entity to a FlowNode (public for direct use when adding nodes) */
+  /** Convert a single MJ step entity to a FlowNode, reading authored overlay first and legacy columns second (§2.5.2). */
   StepToNode(
     step: MJAIAgentStepEntity,
     actions?: ActionPickerItem[],
     agents?: AgentPickerItem[],
-    problems: readonly FlowRunProblem[] = []
+    problems: readonly FlowRunProblem[] = [],
+    overlay?: WorkflowDiagramOverlay | null
   ): FlowNode {
     const stepId = step.ID;
     const ports: FlowNodePort[] = [
@@ -348,22 +429,34 @@ export class AgentFlowTransformerService {
       data['LogoURL'] = resolved.LogoURL;
     }
 
+    // A step made from a domain preset keeps the preset's identity on the canvas: its icon and accent
+    // colour, and its domain ahead of the usual subtitle. The step itself is still its base type.
+    const preset = this.GetStepPreset(step);
+    if (preset) {
+      data['PresetKey'] = preset.Key;
+    }
+    const subtitle = this.BuildStepSubtitle(step);
+
+    const overlayKey = overlay ? ResolveWorkflowVisualKey(overlay.NodesByStepID, stepId) : undefined;
+    const overlayRow = overlayKey ? overlay?.NodesByStepID[overlayKey] : undefined;
+
     return {
       ID: stepId,
       Type: step.StepType,
       Label: step.Name,
-      Subtitle: this.BuildStepSubtitle(step),
-      Icon: resolved.Icon,
+      Subtitle: preset ? `${preset.Domain} · ${subtitle}` : subtitle,
+      Icon: preset ? preset.Icon : resolved.Icon,
+      ...(preset ? { IconColor: preset.Color } : {}),
       Status: effectiveStatus,
       StatusMessage: warningMessage ?? undefined,
       IsStartNode: step.StartingStep === true,
       Position: {
-        X: step.PositionX ?? 0,
-        Y: step.PositionY ?? 0
+        X: overlayRow?.Position?.X ?? step.PositionX ?? 0,
+        Y: overlayRow?.Position?.Y ?? step.PositionY ?? 0
       },
       Size: {
-        Width: step.Width ?? 220,
-        Height: step.Height ?? 100
+        Width: overlayRow?.Size?.Width ?? step.Width ?? 220,
+        Height: overlayRow?.Size?.Height ?? step.Height ?? 100
       },
       Ports: ports,
       Data: data

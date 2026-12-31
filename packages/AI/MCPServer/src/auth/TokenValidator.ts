@@ -158,26 +158,76 @@ type VerifyUserRecordFn = (
   dataSource?: unknown,
   attemptCacheUpdateIfNeeded?: boolean
 ) => Promise<UserInfo | undefined>;
+type ScreenTokenEmailClaimsFn = (
+  payload: JwtPayload,
+  claims: { email?: string; preferredUsername?: string },
+  requireVerifiedEmail: boolean
+) => { Claims: { email?: string; preferredUsername?: string } | null; Reason?: string };
+
+/** True for a missing, `null` or blank claim, which MJServer's claim normalizer also treats as omitted. */
+function isOmittedClaim(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === 'string' && value.trim().length === 0);
+}
+
+// The shared global check has already admitted this provider. Its missing-claim
+// exception still requires the actual email claim, never a username fallback.
+export function ScreenAdmittedEmail(screen: ScreenTokenEmailClaimsFn, payload: JwtPayload,
+    claims: Parameters<ScreenTokenEmailClaimsFn>[1], globalRequired: boolean, providerRequired: boolean) {
+  if (globalRequired && !providerRequired && isOmittedClaim(payload['email_verified']) && isOmittedClaim(payload['xms_edov'])) {
+    if (!claims.email || typeof payload.email !== 'string' || claims.email.toLowerCase() !== payload.email.toLowerCase()) {
+      return { Claims: null, Reason: 'Missing email claim' };
+    }
+    return screen(payload, { email: claims.email }, false);
+  }
+  return screen(payload, claims, globalRequired || providerRequired);
+}
+
+type IssuerRequiresVerifiedEmailFn = (issuer: string | undefined) => boolean;
+type EvaluateServerExternalEmailVerificationFn = (params: {
+  Payload: JwtPayload | Record<string, unknown>;
+  ProviderName?: string;
+  Issuer?: string;
+}) => { readonly Allowed: true } | { readonly Allowed: false; readonly Reason: string };
 
 // Dynamic imports to avoid initialization order issues with dotenv
 let getSigningKeys: GetSigningKeysFn;
 let extractUserInfoFromPayload: ExtractUserInfoFn;
 let verifyUserRecord: VerifyUserRecordFn;
+let screenTokenEmailClaims: ScreenTokenEmailClaimsFn;
+let issuerRequiresVerifiedEmail: IssuerRequiresVerifiedEmailFn;
+let evaluateServerExternalEmailVerification: EvaluateServerExternalEmailVerificationFn;
 
 let mjServerImported = false;
 
+type MJServerModule = typeof import('@memberjunction/server');
+let mjServerModule: Promise<MJServerModule> | undefined;
+
+/**
+ * Loads `@memberjunction/server` once and returns the same module on every call.
+ *
+ * The import is dynamic for load order: `@memberjunction/server` reads `process.env` when the
+ * module loads, so it must load after dotenv has run (see config.ts). The package is a declared
+ * dependency.
+ */
+export function LoadMJServerModule(): Promise<MJServerModule> {
+  mjServerModule ??= import('@memberjunction/server');
+  return mjServerModule;
+}
+
 /**
  * Ensures MJServer auth functions are imported.
- * Uses dynamic import to ensure proper initialization order (dotenv must run before
- * @memberjunction/server evaluates its module-level process.env reads).
  */
 async function ensureMJServerImported(): Promise<void> {
   if (mjServerImported) return;
 
-  const authModule = await import('@memberjunction/server');
+  const authModule = await LoadMJServerModule();
   getSigningKeys = authModule.getSigningKeys as GetSigningKeysFn;
   extractUserInfoFromPayload = authModule.extractUserInfoFromPayload as ExtractUserInfoFn;
   verifyUserRecord = authModule.verifyUserRecord as VerifyUserRecordFn;
+  screenTokenEmailClaims = authModule.ScreenTokenEmailClaims as ScreenTokenEmailClaimsFn;
+  issuerRequiresVerifiedEmail = authModule.IssuerRequiresVerifiedEmail as IssuerRequiresVerifiedEmailFn;
+  evaluateServerExternalEmailVerification =
+    authModule.EvaluateServerExternalEmailVerification as EvaluateServerExternalEmailVerificationFn;
   mjServerImported = true;
 }
 
@@ -364,7 +414,7 @@ export async function ValidateBearerToken(token: string): Promise<OAuthValidatio
   // use a different format than what the provider is configured with
   const factory = AuthProviderFactory.Instance;
   const issuerVariants = getAzureAdIssuerVariants(issuer);
-  let allProviders: Array<{ issuer: string; audience: string }> = [];
+  let allProviders: Array<{ name?: string; issuer: string; audience: string }> = [];
 
   for (const variant of issuerVariants) {
     allProviders = factory.getAllByIssuer(variant);
@@ -426,13 +476,31 @@ export async function ValidateBearerToken(token: string): Promise<OAuthValidatio
     return createError('invalid_token', error instanceof Error ? error.message : 'Token validation failed');
   }
 
-  // 5. Extract user info from claims
+  // 5. Enforce global verified-email / invite-only policy before user lookup
+  const globalEmailVerification = evaluateServerExternalEmailVerification({
+    Payload: verifiedPayload,
+    ProviderName: provider.name,
+    Issuer: typeof verifiedPayload.iss === 'string' ? verifiedPayload.iss : provider.issuer,
+  });
+  if (globalEmailVerification.Allowed === false) {
+    console.warn(`[TokenValidator] Token refused: ${globalEmailVerification.Reason}`);
+    return createError('invalid_token', 'Email address not verified');
+  }
+
+  // 6. Extract user info from claims, keeping only an email address the provider accepts as verified
   const userInfo = extractUserInfoFromPayload(verifiedPayload);
+  const { IsVerifiedEmailRequired, configInfo } = await LoadMJServerModule();
+  const screened = ScreenAdmittedEmail(screenTokenEmailClaims, verifiedPayload, userInfo,
+    IsVerifiedEmailRequired(configInfo.userHandling), issuerRequiresVerifiedEmail(provider.issuer));
+  if (!screened.Claims) {
+    console.warn(`[TokenValidator] Token refused: ${screened.Reason}`);
+    return createError('invalid_token', 'Email address not verified');
+  }
 
   return {
     valid: true,
     payload: verifiedPayload,
-    userInfo,
+    userInfo: { ...userInfo, email: screened.Claims.email },
   };
 }
 
@@ -510,6 +578,11 @@ async function verifyTokenSignatureWithKeys(
     const verifyOptions: jwt.VerifyOptions = {
       clockTolerance: 30, // Allow 30 seconds of clock skew
       // Don't validate issuer - we've already matched it
+      // SECURITY: pin the accepted signature algorithms to the asymmetric family, mirroring
+      // verifyTokenSignature above. The signing key is resolved from Azure AD's v1 JWKS (an
+      // RSA/EC public key); an explicit allow-list prevents `alg=none` and RS256->HS256
+      // confusion attacks should the key format or library behavior change.
+      algorithms: ['RS256', 'RS384', 'RS512', 'ES256', 'ES384', 'ES512', 'PS256'],
     };
 
     if (Array.isArray(audience)) {

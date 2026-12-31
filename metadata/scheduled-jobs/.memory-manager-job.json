@@ -7,6 +7,7 @@
       "CronExpression": "0 */15 * * * *",
       "Timezone": "UTC",
       "Status": "Active",
+      "ConcurrencyMode": "Skip",
       "Configuration": {
         "AgentID": "@lookup:MJ: AI Agents.Name=Memory Manager",
         "InitialMessage": "Analyze recent conversations and extract notes/examples"
@@ -16,8 +17,8 @@
       "ID": "DDFB765D-9266-4C25-B6B1-49BD42185FB2"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:09:25.513Z",
-      "checksum": "ff91366d7685f5f139126170352b3083c61fef52603cde645ed392867d09fa1a"
+      "lastModified": "2026-12-29T23:38:21.528Z",
+      "checksum": "d48d509211246bc84709ae63ca84c095285697155b285fd7a1753bb54d6b25c5"
     }
   }
 ]

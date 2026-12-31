@@ -1,0 +1,33 @@
+[
+  {
+    "_comments": [
+      "Sets JSONType metadata on CompanyIntegrationRun.AnalyticsJSON so CodeGen emits a",
+      "typed AnalyticsJSONObject accessor with IConnectorRunAnalytics.",
+      "The column is added by migration V202612150525__v6.3.x__CompanyIntegrationRun_AnalyticsJSON.sql."
+    ],
+    "fields": {
+      "Name": "MJ: Company Integration Runs"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "IConnectorRunAnalytics",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IConnectorRunAnalytics.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Company Integration Runs&Name=AnalyticsJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.464Z",
+            "checksum": "b2b1c432d849224aa639c67efb4120905c952f8f4825b5267c8d5adb0ebfd1b4"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Company Integration Runs"
+    }
+  }
+]

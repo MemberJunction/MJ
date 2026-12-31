@@ -15,6 +15,7 @@ import { LLMDecision, CreateLLMDecision } from '../decision/LLMDecision';
 
 // Mock package boundaries before imports
 const mockPromptsArray: Array<{ ID: string; Name: string }> = [];
+const mockModelsArray: Array<{ ID: string; Name: string }> = [];
 vi.mock('@memberjunction/aiengine', async (importOriginal) => {
     const actual = await importOriginal<Record<string, unknown>>();
     return {
@@ -23,6 +24,9 @@ vi.mock('@memberjunction/aiengine', async (importOriginal) => {
             Instance: {
                 get Prompts() {
                     return mockPromptsArray;
+                },
+                get Models() {
+                    return mockModelsArray;
                 },
             },
         },
@@ -862,6 +866,51 @@ describe('LLMDecision', () => {
             expect(result.ResolvedModel).toBe('claude-3-5-sonnet-20241022');
         });
 
+        it('reports the chat model that answered after a failover, not the one first selected', async () => {
+            mockModelsArray.splice(0, mockModelsArray.length, { ID: 'GPT-55-INSTANT-ID', Name: 'GPT 5.5 Instant' });
+            const decision = new LLMDecision('', PROMPT_ID, mockUser);
+            executePromptSpy.mockResolvedValueOnce(
+                makeSuccessRunResult(
+                    { q1: 0.5 },
+                    {
+                        modelInfo: { modelId: 'gpt-oss-120b-id', modelName: 'GPT-OSS-120B' },
+                        promptRun: asPromptRun({ Cost: 0.001, DescendantCost: null, TotalCost: 0.001, CostCurrency: 'USD', ModelID: 'gpt-55-instant-id' }),
+                    }
+                )
+            );
+
+            const result = await decision.Decide({
+                Model: 'LLM',
+                State: 'test',
+                Questions: { q1: { Kind: 'Likelihood', Instructions: 'Check' } },
+            });
+
+            expect(result.success).toBe(true);
+            expect(result.ResolvedModel).toBe('GPT 5.5 Instant');
+            mockModelsArray.splice(0, mockModelsArray.length);
+        });
+
+        it('falls back to the selected model when the run has no model in the AI engine cache', async () => {
+            const decision = new LLMDecision('', PROMPT_ID, mockUser);
+            executePromptSpy.mockResolvedValueOnce(
+                makeSuccessRunResult(
+                    { q1: 0.5 },
+                    {
+                        modelInfo: { modelId: 'gpt-oss-120b-id', modelName: 'GPT-OSS-120B' },
+                        promptRun: asPromptRun({ Cost: 0.001, DescendantCost: null, TotalCost: 0.001, CostCurrency: 'USD', ModelID: 'unknown-model-id' }),
+                    }
+                )
+            );
+
+            const result = await decision.Decide({
+                Model: 'LLM',
+                State: 'test',
+                Questions: { q1: { Kind: 'Likelihood', Instructions: 'Check' } },
+            });
+
+            expect(result.ResolvedModel).toBe('GPT-OSS-120B');
+        });
+
         it('populates Usage and ResolvedModel on mapping failure', async () => {
             const decision = new LLMDecision('', PROMPT_ID, mockUser);
             // Invalid likelihood string causes mapping failure
@@ -1211,13 +1260,181 @@ describe('LLMDecision', () => {
             expect(result.Usage?.cost).toBe(0.0007);
         });
     });
+
+    describe('thinkingTokens telemetry preservation', () => {
+        const thinkingQuestions: Record<string, DecisionQuestion> = {
+            q1: { Kind: 'Likelihood', Instructions: 'Check' },
+        };
+
+        it('preserves TokensThinkingRollup over TokensThinking (including explicit 0)', async () => {
+            const decision = new LLMDecision('', PROMPT_ID, mockUser);
+            executePromptSpy.mockResolvedValueOnce(
+                makeSuccessRunResult(
+                    { q1: 0.6 },
+                    {
+                        promptRun: asPromptRun({
+                            Cost: null,
+                            DescendantCost: null,
+                            TotalCost: null,
+                            CostCurrency: null,
+                            TokensThinkingRollup: 42,
+                            TokensThinking: 10,
+                        }),
+                    }
+                )
+            );
+            const positive = await decision.Decide({ Model: 'LLM', State: 'test', Questions: thinkingQuestions });
+            expect(positive.Usage?.thinkingTokens).toBe(42);
+
+            executePromptSpy.mockResolvedValueOnce(
+                makeSuccessRunResult(
+                    { q1: 0.6 },
+                    {
+                        promptRun: asPromptRun({
+                            Cost: null,
+                            DescendantCost: null,
+                            TotalCost: null,
+                            CostCurrency: null,
+                            TokensThinkingRollup: 0,
+                            TokensThinking: 15,
+                        }),
+                    }
+                )
+            );
+            const explicitZero = await decision.Decide({ Model: 'LLM', State: 'test', Questions: thinkingQuestions });
+            expect(explicitZero.Usage?.thinkingTokens).toBe(0);
+        });
+
+        it('falls back to TokensThinking when TokensThinkingRollup is null and leaves undefined when both are unset', async () => {
+            const decision = new LLMDecision('', PROMPT_ID, mockUser);
+            executePromptSpy.mockResolvedValueOnce(
+                makeSuccessRunResult(
+                    { q1: 0.7 },
+                    {
+                        promptRun: asPromptRun({
+                            Cost: null,
+                            DescendantCost: null,
+                            TotalCost: null,
+                            CostCurrency: null,
+                            TokensThinkingRollup: null,
+                            TokensThinking: 25,
+                        }),
+                    }
+                )
+            );
+            const fallback = await decision.Decide({ Model: 'LLM', State: 'test', Questions: thinkingQuestions });
+            expect(fallback.Usage?.thinkingTokens).toBe(25);
+
+            executePromptSpy.mockResolvedValueOnce(
+                makeSuccessRunResult(
+                    { q1: 0.7 },
+                    {
+                        promptRun: asPromptRun({
+                            Cost: null,
+                            DescendantCost: null,
+                            TotalCost: null,
+                            CostCurrency: null,
+                            TokensThinkingRollup: null,
+                            TokensThinking: null,
+                        }),
+                    }
+                )
+            );
+            const unreported = await decision.Decide({ Model: 'LLM', State: 'test', Questions: thinkingQuestions });
+            expect(unreported.Usage?.thinkingTokens).toBeUndefined();
+        });
+    });
+
+    describe('reasoning tags, code fences, and cancellation error propagation', () => {
+        it('parses JSON wrapped in <think> reasoning tags and markdown code fences', async () => {
+            const decision = new LLMDecision('', PROMPT_ID, mockUser);
+            executePromptSpy.mockResolvedValueOnce(
+                makeSuccessRunResult('<think>Evaluating state carefully.</think>\n```json\n{"q1": 0.82}\n```')
+            );
+
+            const result = await decision.Decide({
+                Model: 'LLM',
+                State: 'Checking convergence',
+                Questions: {
+                    q1: { Kind: 'Likelihood', Instructions: 'Is it converging?' },
+                },
+            });
+
+            expect(result.success).toBe(true);
+            expect(result.Answers.q1).toEqual({ Kind: 'Likelihood', Probability: 0.82 });
+        });
+
+        it('handles thousands of unclosed <think> repetitions in linear time without backtracking', async () => {
+            const decision = new LLMDecision('', PROMPT_ID, mockUser);
+            const adversarial = '<think>'.repeat(5000) + 'not valid json';
+            executePromptSpy.mockResolvedValueOnce(makeSuccessRunResult(adversarial));
+
+            const startMs = Date.now();
+            const result = await decision.Decide({
+                Model: 'LLM',
+                State: 'Adversarial input check',
+                Questions: {
+                    q1: { Kind: 'Likelihood', Instructions: 'Is it converging?' },
+                },
+            });
+            const elapsedMs = Date.now() - startMs;
+
+            expect(result.success).toBe(false);
+            expect(elapsedMs).toBeLessThan(200);
+        });
+
+        it('propagates Cancelled errorInfo when the underlying chat prompt is cancelled', async () => {
+            const decision = new LLMDecision('', PROMPT_ID, mockUser);
+            const controller = new AbortController();
+            controller.abort('FastConvergenceJudge exceeded 200ms budget');
+
+            executePromptSpy.mockResolvedValueOnce({
+                success: false,
+                cancelled: true,
+                errorMessage: 'Chat completion was cancelled',
+                chatResult: {
+                    success: false,
+                    errorMessage: 'Chat completion was cancelled',
+                    errorInfo: { errorType: 'Cancelled', severity: 'Fatal', canFailover: false },
+                },
+            } as unknown as AIPromptRunResult);
+
+            const result = await decision.Decide({
+                Model: 'LLM',
+                State: 'Checking convergence',
+                Questions: {
+                    q1: { Kind: 'Likelihood', Instructions: 'Is it converging?' },
+                },
+                CancellationToken: controller.signal,
+            });
+
+            expect(result.success).toBe(false);
+            expect(result.errorMessage).toBe('Chat completion was cancelled');
+            expect(result.errorInfo).toMatchObject({ errorType: 'Cancelled', canFailover: false });
+        });
+
+        it('declares RequiresAPIKey = false so constructing LLMDecision with an empty key emits no BaseModel warning', () => {
+            expect(LLMDecision.RequiresAPIKey).toBe(false);
+            const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            try {
+                new LLMDecision('', PROMPT_ID, mockUser);
+                const apiKeyWarnings = warnSpy.mock.calls.filter(call =>
+                    String(call[0] ?? '').includes('API key is empty')
+                );
+                expect(apiKeyWarnings).toHaveLength(0);
+            } finally {
+                warnSpy.mockRestore();
+            }
+        });
+    });
 });
 
 /** The prompt-run entity an `AIPromptRunResult` carries. */
 type ChatPromptRun = NonNullable<AIPromptRunResult['promptRun']>;
 
 /** The chat run's cost columns, and whether it was saved: what LLMDecision reads for its cost. */
-type ChatRunCost = Pick<ChatPromptRun, 'Cost' | 'DescendantCost' | 'TotalCost' | 'CostCurrency'> & Partial<Pick<ChatPromptRun, 'IsSaved'>>;
+type ChatRunCost = Pick<ChatPromptRun, 'Cost' | 'DescendantCost' | 'TotalCost' | 'CostCurrency'> &
+    Partial<Pick<ChatPromptRun, 'IsSaved' | 'ModelID' | 'TokensThinking' | 'TokensThinkingRollup'>>;
 
 /** The seam onto the full prompt-run entity that `AIPromptRunResult.promptRun` is declared as. */
 function asPromptRun(run: ChatRunCost): ChatPromptRun {

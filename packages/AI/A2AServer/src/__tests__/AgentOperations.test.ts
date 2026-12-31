@@ -36,11 +36,12 @@ const { mockAgents, mockAgentRun, mockRunAgent } = vi.hoisted(() => {
   return { mockAgents, mockAgentRun, mockRunAgent };
 });
 
-vi.mock('@memberjunction/core', () => {
+vi.mock('@memberjunction/core', async (importOriginal) => {
   class MockMetadata {
     async GetEntityObject() { return mockAgentRun; }
   }
   return {
+    ...await importOriginal<typeof import('@memberjunction/core')>(),
     Metadata: MockMetadata,
     UserInfo: class {},
     IMetadataProvider: class {},
@@ -162,6 +163,16 @@ describe('AgentOperations', () => {
       expect(mockRunAgent).toHaveBeenCalledWith(
         expect.objectContaining({
           conversationMessages: messages,
+        })
+      );
+    });
+
+    it('should forward cancellationToken (AbortSignal) to AgentRunner.RunAgent when provided', async () => {
+      const controller = new AbortController();
+      await ops.processOperation('executeAgent', { agentId: 'agent-1' }, controller.signal);
+      expect(mockRunAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cancellationToken: controller.signal,
         })
       );
     });

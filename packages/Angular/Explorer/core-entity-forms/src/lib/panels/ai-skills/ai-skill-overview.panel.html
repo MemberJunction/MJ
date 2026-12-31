@@ -1,0 +1,331 @@
+<mj-collapsible-panel
+    [SectionKey]="SectionKeys.Overview"
+    [Order]="DisplayOrder"
+    SectionName="Overview"
+    Icon="fa-solid fa-gauge-high"
+    [Form]="FormComponent"
+    [FormContext]="FormContext"
+    [DefaultExpanded]="true">
+
+    @if (Record) {
+        <div class="sk-cockpit">
+            <!-- 1. Identity Hero Card -->
+            <header class="sk-hero">
+                <div class="sk-hero-identity">
+                    <div class="sk-avatar">
+                        <i [class]="SkillIcon" aria-hidden="true"></i>
+                    </div>
+                    <div class="sk-hero-main">
+                        <div class="sk-hero-title-row">
+                            @if (EditMode) {
+                                <input
+                                    type="text"
+                                    class="mj-input sk-name-input"
+                                    [(ngModel)]="Record.Name"
+                                    name="aiSkillOverviewName"
+                                    placeholder="Skill name..."
+                                    aria-label="Skill Name" />
+                                <select
+                                    class="mj-input sk-select"
+                                    [(ngModel)]="Record.Status"
+                                    name="aiSkillOverviewStatus"
+                                    aria-label="Skill Status">
+                                    @for (opt of StatusOptions; track opt) {
+                                        <option [value]="opt">{{ opt }}</option>
+                                    }
+                                </select>
+                                <select
+                                    class="mj-input sk-select"
+                                    [(ngModel)]="Record.ActivationMode"
+                                    name="aiSkillOverviewActivationMode"
+                                    aria-label="Activation Mode">
+                                    @for (mode of ActivationModeOptions; track mode) {
+                                        <option [value]="mode">{{ mode }}</option>
+                                    }
+                                </select>
+                            } @else {
+                                <h1 class="sk-title">{{ Record.Name || 'Untitled AI Skill' }}</h1>
+                                @if (Record.Status) {
+                                    <span class="sk-pill"
+                                        [class.sk-pill--success]="Record.Status === 'Active'"
+                                        [class.sk-pill--warning]="Record.Status === 'Pending'"
+                                        [class.sk-pill--error]="Record.Status === 'Deprecated'">
+                                        <i class="fa-solid fa-circle sk-dot" aria-hidden="true"></i>
+                                        {{ Record.Status }}
+                                    </span>
+                                }
+                                <span class="sk-pill"
+                                    [class.sk-pill--warning]="Record.ActivationMode === 'Auto'"
+                                    [class.sk-pill--info]="Record.ActivationMode !== 'Auto'">
+                                    <i class="fa-solid" [ngClass]="Record.ActivationMode === 'Auto' ? 'fa-bolt' : 'fa-slash'" aria-hidden="true"></i>
+                                    {{ ActivationModeLabel }}
+                                </span>
+                            }
+                            @if (Record.Category) {
+                                <span class="sk-pill sk-pill--neutral">
+                                    <i class="fa-solid fa-folder-tree" aria-hidden="true"></i>
+                                    {{ Record.Category }}
+                                </span>
+                            }
+                            @if (Record.IsCanonical) {
+                                <span class="sk-pill sk-pill--violet">
+                                    <i class="fa-solid fa-shield-check" aria-hidden="true"></i>
+                                    Canonical
+                                </span>
+                            }
+                        </div>
+
+                        @if (EditMode) {
+                            <textarea
+                                class="mj-input sk-desc-input"
+                                [(ngModel)]="Record.Description"
+                                name="aiSkillOverviewDescription"
+                                rows="3"
+                                placeholder="Describe when and why an agent should activate this skill..."
+                                aria-label="Skill Description"></textarea>
+                        } @else if (Record.Description) {
+                            <p class="sk-desc">{{ Record.Description }}</p>
+                        } @else {
+                            <p class="sk-desc sk-desc--empty">No catalog description provided yet.</p>
+                        }
+
+                        <div class="sk-hero-meta">
+                            <span class="sk-meta-item">
+                                <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+                                Scope: <strong>{{ ActivationScopeLabel }}</strong>
+                            </span>
+                            <span class="sk-meta-item">
+                                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                                Search Access: <strong>{{ SearchScopeAccessLabel }}</strong>
+                            </span>
+                            @if (Record.CreatedByUserID) {
+                                <button
+                                    type="button"
+                                    class="sk-meta-link"
+                                    [mjRecordLink]="Record"
+                                    FieldName="CreatedByUserID"
+                                    [Provider]="FormComponent.ProviderToUse"
+                                    [HandleClick]="false"
+                                    (click)="OpenRelatedRecord('MJ: Users', Record.CreatedByUserID)"
+                                    (Navigate)="OnLinkNavigate($event)">
+                                    <i class="fa-solid fa-user" aria-hidden="true"></i>
+                                    Owner: {{ Record.CreatedByUser || 'View User' }}
+                                </button>
+                            }
+                            <button type="button" class="sk-meta-link" (click)="NavigateToSection(DetailsSectionKey)">
+                                <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                                Provenance &amp; Settings
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </header>
+
+            <!-- 2. KPI Stat Chips -->
+            <section class="sk-kpi-grid" aria-label="AI Skill summary metrics">
+                <button type="button" class="sk-kpi-card" (click)="NavigateToSection(SectionKeys.Actions)">
+                    <div class="sk-kpi-label">
+                        <span>Linked Actions</span>
+                        <i class="fa-solid fa-bolt sk-kpi-icon sk-kpi-icon--warning" aria-hidden="true"></i>
+                    </div>
+                    @if (IsLoading) {
+                        <div class="sk-skeleton"></div>
+                    } @else {
+                        <div class="sk-kpi-value">{{ LinkedActions.length }}</div>
+                    }
+                    <div class="sk-kpi-sub">Tools granted on activation</div>
+                </button>
+
+                <button type="button" class="sk-kpi-card" (click)="NavigateToSection(SectionKeys.Agents)">
+                    <div class="sk-kpi-label">
+                        <span>Bound Agents</span>
+                        <i class="fa-solid fa-robot sk-kpi-icon" aria-hidden="true"></i>
+                    </div>
+                    @if (IsLoading) {
+                        <div class="sk-skeleton"></div>
+                    } @else {
+                        <div class="sk-kpi-value">{{ BoundAgents.length }}</div>
+                    }
+                    <div class="sk-kpi-sub">Agents assigned this skill</div>
+                </button>
+
+                <button type="button" class="sk-kpi-card" (click)="NavigateToSection('mJAISkillSubAgents')">
+                    <div class="sk-kpi-label">
+                        <span>Sub-Agents &amp; Scopes</span>
+                        <i class="fa-solid fa-network-wired sk-kpi-icon sk-kpi-icon--violet" aria-hidden="true"></i>
+                    </div>
+                    @if (IsLoading) {
+                        <div class="sk-skeleton"></div>
+                    } @else {
+                        <div class="sk-kpi-value">{{ SubAgentsAndScopesTotal }}</div>
+                    }
+                    <div class="sk-kpi-sub">{{ SubAgents.length }} sub-agents · {{ SearchScopeCount }} scopes</div>
+                </button>
+
+                <button type="button" class="sk-kpi-card" (click)="NavigateToSection(SectionKeys.Instructions)">
+                    <div class="sk-kpi-label">
+                        <span>Instructions</span>
+                        <i class="fa-solid fa-file-lines sk-kpi-icon sk-kpi-icon--success" aria-hidden="true"></i>
+                    </div>
+                    <div class="sk-kpi-value">{{ InstructionMetrics.WordCount }}</div>
+                    <div class="sk-kpi-sub">words · ~{{ InstructionMetrics.ApproxTokens }} tokens</div>
+                </button>
+            </section>
+
+            <!-- 3. Quick-Jump Bento: Linked Actions & Agents Using Skill -->
+            <section class="sk-bento-grid" aria-label="Skill bindings quick jump">
+                <div class="sk-bento-card">
+                    <div class="sk-bento-head">
+                        <span class="sk-bento-title">
+                            <i class="fa-solid fa-bolt" aria-hidden="true"></i>
+                            Linked Actions
+                        </span>
+                        <span class="sk-pill sk-pill--neutral">{{ LinkedActions.length }}</span>
+                    </div>
+                    <div class="sk-bento-body">
+                        @if (PreviewActions.length > 0) {
+                            <div class="sk-quick-list">
+                                @for (action of PreviewActions; track action.LinkID) {
+                                    <button
+                                        type="button"
+                                        class="sk-quick-row"
+                                        mjRecordLink
+                                        [EntityName]="'MJ: Actions'"
+                                        [RecordID]="action.ActionID"
+                                        [DisplayName]="action.Name"
+                                        [Provider]="FormComponent.ProviderToUse"
+                                        [HandleClick]="false"
+                                        (click)="OpenRelatedRecord('MJ: Actions', action.ActionID)"
+                                        (Navigate)="OnLinkNavigate($event)">
+                                        <span class="sk-quick-icon">
+                                            <i [class]="action.IconClass" aria-hidden="true"></i>
+                                        </span>
+                                        <span class="sk-quick-main">
+                                            <span class="sk-quick-name">{{ action.Name }}</span>
+                                            @if (action.Category) {
+                                                <span class="sk-quick-sub">{{ action.Category }}</span>
+                                            }
+                                        </span>
+                                        @if (action.Status) {
+                                            <span class="sk-pill sk-pill--compact"
+                                                [class.sk-pill--success]="action.Status === 'Active'"
+                                                [class.sk-pill--neutral]="action.Status !== 'Active'">
+                                                {{ action.Status }}
+                                            </span>
+                                        }
+                                        <i class="fa-solid fa-arrow-up-right-from-square sk-quick-arrow" aria-hidden="true"></i>
+                                    </button>
+                                }
+                            </div>
+                        } @else if (IsLoading) {
+                            <div class="sk-bento-empty">Loading linked actions…</div>
+                        } @else {
+                            <div class="sk-bento-empty">No actions granted by this skill yet.</div>
+                        }
+                    </div>
+                    <div class="sk-bento-foot">
+                        <button type="button" class="sk-foot-link" (click)="NavigateToSection(SectionKeys.Actions)">
+                            <span>
+                                @if (LinkedActions.length > PreviewActions.length) {
+                                    View all {{ LinkedActions.length }} linked actions
+                                } @else {
+                                    Manage linked actions
+                                }
+                            </span>
+                            <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="sk-bento-card">
+                    <div class="sk-bento-head">
+                        <span class="sk-bento-title">
+                            <i class="fa-solid fa-robot" aria-hidden="true"></i>
+                            Agents Using Skill
+                        </span>
+                        <span class="sk-pill sk-pill--neutral">{{ BoundAgents.length }}</span>
+                    </div>
+                    <div class="sk-bento-body">
+                        @if (PreviewAgents.length > 0) {
+                            <div class="sk-quick-list">
+                                @for (agent of PreviewAgents; track agent.LinkID) {
+                                    <button
+                                        type="button"
+                                        class="sk-quick-row"
+                                        mjRecordLink
+                                        [EntityName]="'MJ: AI Agents'"
+                                        [RecordID]="agent.AgentID"
+                                        [DisplayName]="agent.Name"
+                                        [Provider]="FormComponent.ProviderToUse"
+                                        [HandleClick]="false"
+                                        (click)="OpenRelatedRecord('MJ: AI Agents', agent.AgentID)"
+                                        (Navigate)="OnLinkNavigate($event)">
+                                        <span class="sk-quick-icon sk-quick-icon--agent">
+                                            @if (agent.LogoURL) {
+                                                <img [src]="agent.LogoURL" [alt]="agent.Name" class="sk-quick-logo" />
+                                            } @else {
+                                                <i [class]="agent.IconClass" aria-hidden="true"></i>
+                                            }
+                                        </span>
+                                        <span class="sk-quick-main">
+                                            <span class="sk-quick-name">{{ agent.Name }}</span>
+                                            @if (agent.AcceptsSkills) {
+                                                <span class="sk-quick-sub">Accepts: {{ agent.AcceptsSkills }} · {{ agent.SkillActivationMode || 'Default' }}</span>
+                                            }
+                                        </span>
+                                        @if (agent.Status) {
+                                            <span class="sk-pill sk-pill--compact"
+                                                [class.sk-pill--success]="agent.Status === 'Active'"
+                                                [class.sk-pill--neutral]="agent.Status !== 'Active'">
+                                                {{ agent.Status }}
+                                            </span>
+                                        }
+                                        <i class="fa-solid fa-arrow-up-right-from-square sk-quick-arrow" aria-hidden="true"></i>
+                                    </button>
+                                }
+                            </div>
+                        } @else if (IsLoading) {
+                            <div class="sk-bento-empty">Loading bound agents…</div>
+                        } @else {
+                            <div class="sk-bento-empty">No agents explicitly bound to this skill yet.</div>
+                        }
+                    </div>
+                    <div class="sk-bento-foot">
+                        <button type="button" class="sk-foot-link" (click)="NavigateToSection(SectionKeys.Agents)">
+                            <span>
+                                @if (BoundAgents.length > PreviewAgents.length) {
+                                    View all {{ BoundAgents.length }} bound agents
+                                } @else {
+                                    Manage bound agents
+                                }
+                            </span>
+                            <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 4. Instructions Preview Card -->
+            <section class="sk-instructions-preview" aria-label="Skill instructions preview">
+                <div class="sk-preview-head">
+                    <div class="sk-preview-title-wrap">
+                        <i class="fa-solid fa-wand-magic-sparkles sk-preview-icon" aria-hidden="true"></i>
+                        <h2 class="sk-preview-title">System Instructions Snapshot</h2>
+                        <span class="sk-pill sk-pill--neutral">{{ InstructionMetrics.LineCount }} lines</span>
+                    </div>
+                    <button mjButton variant="outline" size="sm" type="button" (click)="NavigateToSection(SectionKeys.Instructions)">
+                        <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+                        {{ EditMode ? 'Edit Instructions' : 'View Full Instructions' }}
+                    </button>
+                </div>
+                <div class="sk-preview-body">
+                    @if (InstructionPreview) {
+                        <p class="sk-preview-text">{{ InstructionPreview }}</p>
+                    } @else {
+                        <p class="sk-preview-empty">No instructions authored yet. Open Instructions &amp; Triggers to write guidance injected into accepting agents.</p>
+                    }
+                </div>
+            </section>
+        </div>
+    }
+</mj-collapsible-panel>

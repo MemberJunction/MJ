@@ -20,6 +20,8 @@ import { Component, Input } from '@angular/core';
       align-items: center;
       gap: 4px;
       font-weight: 500;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
     }
 
     .cost-icon {
@@ -78,7 +80,7 @@ export class CostDisplayComponent {
   get cost(): number {
     return this.Cost;
   }
-  @Input() ShowIcon = true;
+  @Input() ShowIcon = false;
 
   /** @deprecated Use {@link ShowIcon}. */
   @Input() set showIcon(value: CostDisplayComponent['ShowIcon']) {
@@ -120,7 +122,7 @@ export class CostDisplayComponent {
   } // Default thresholds in USD
 
   FormatCost(cost: number): string {
-    if (cost == null) return '$0.00';
+    if (cost == null || cost === 0) return '$0.00';
 
     // Format based on magnitude
     if (cost >= 1000) {

@@ -28,10 +28,11 @@ import {
   OnDestroy,
   DoCheck,
   ChangeDetectorRef,
-  HostListener
+  HostListener,
+  ViewChild
 } from '@angular/core';
 import { UUIDsEqual } from '@memberjunction/global';
-import { MJConversationEntity, MJArtifactEntity, MJTaskEntity, ArtifactMetadataEngine, MJUserSettingEntity, UserInfoEngine, ConversationEngine } from '@memberjunction/core-entities';
+import { MJConversationEntity, MJArtifactEntity, MJTaskEntity, ArtifactMetadataEngine, MJUserSettingEntity, UserInfoEngine, ConversationEngine, type ConversationScope } from '@memberjunction/core-entities';
 import { UserInfo, CompositeKey, KeyValuePair, Metadata } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { ArtifactStateService } from '../../services/artifact-state.service';
@@ -44,6 +45,13 @@ import { UICommandHandlerService } from '../../services/ui-command-handler.servi
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { NavigationTab, WorkspaceLayout } from '../../models/conversation-state.model';
 import { SearchResult } from '../../services/search.service';
+import {
+  BuildConversationTasksFilter,
+  InvalidateAgentActivityScopeCache,
+  OwnTasksFilter,
+} from '../../services/conversation-tasks-filter';
+import { ConversationChatAreaComponent } from '../conversation/conversation-chat-area.component';
+import type { AgentPreviewActionEvent } from '../agent/agent-preview-popover.model';
 import { Subject, takeUntil } from 'rxjs';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { ActionableCommand, AutomaticCommand } from '@memberjunction/ai-core-plus';
@@ -231,6 +239,10 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
   @Output() NavigationChanged = new EventEmitter<{
     tab: 'conversations' | 'collections' | 'tasks';
     conversationId?: string;
+    /** The branch of an opened message search hit; null is the trunk. */
+    branchId?: string | null;
+    /** The sequence of an opened message search hit. */
+    sequence?: number;
     collectionId?: string;
     versionId?: string;
     taskId?: string;
@@ -275,6 +287,11 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
    */
   @Output() automaticCommandExecuted = this.AutomaticCommandExecuted;
   @Output() NavigationRequested = new EventEmitter<NavigationRequest>();
+  /** Emitted when the user clicks "Configure Bindings" in an `@Agent` hover preview card. */
+  @Output() ConfigureAgentBindings = new EventEmitter<AgentPreviewActionEvent>();
+
+  /** @deprecated Use {@link ConfigureAgentBindings}. */
+  @Output() configureAgentBindings = this.ConfigureAgentBindings;
 
   /**
    * @deprecated Use {@link NavigationRequested}.
@@ -528,7 +545,7 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
   private saveSettingsTimeout: ReturnType<typeof setTimeout> | null = null;
   private isLoadingSettings: boolean = false;
 
-  // Task filter for conversation-specific filtering
+  /** The user's own top-level tasks; the Tasks tab's fallback filter (see {@link TasksFilterResolver}). */
   public TasksFilter: string = '1=1';
 
   /** @deprecated Use {@link TasksFilter}. */
@@ -561,16 +578,6 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
   /** @deprecated Use {@link SelectedConversation}. */
   public set selectedConversation(value: MJConversationEntity | null) {
     this.SelectedConversation = value;
-  }
-  public SelectedThreadId: string | null = null;
-
-  /** @deprecated Use {@link SelectedThreadId}. */
-  public get selectedThreadId(): string | null {
-    return this.SelectedThreadId;
-  }
-  /** @deprecated Use {@link SelectedThreadId}. */
-  public set selectedThreadId(value: string | null) {
-    this.SelectedThreadId = value;
   }
   public IsNewUnsavedConversation: boolean = false;
 
@@ -647,6 +654,23 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
   }
 
   private engine = ConversationEngine.Instance;
+  /** The chat area this workspace shows; absent while the collections or tasks tab is shown. */
+  @ViewChild(ConversationChatAreaComponent) private chatArea?: ConversationChatAreaComponent;
+
+  /**
+   * The scope the artifact viewer reads: the chat area's (the view the person has open) for the
+   * selected conversation; Main when no chat area is rendered or it shows another conversation;
+   * null with no selected conversation.
+   */
+  public get ArtifactViewerScope(): ConversationScope | null {
+    const conversationId = this.SelectedConversationId;
+    if (!conversationId) {
+      return null;
+    }
+    const scope = this.chatArea?.ArtifactViewerScope ?? null;
+    return scope && UUIDsEqual(scope.ConversationID, conversationId) ? scope : ConversationEngine.TrunkScope(conversationId);
+  }
+
   // Shared AI mention/suggestion engine (BaseSingleton — same instance the composer plugins use)
   private mentionAutocompleteService = MentionAutocompleteService.Instance;
 
@@ -742,31 +766,6 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
   }
 
   /**
-   * Opens a thread panel for a specific message
-   * @param messageId The parent message ID
-   */
-  OpenThread(messageId: string): void {
-    this.SelectedThreadId = messageId;
-  }
-
-  /** @deprecated Use {@link OpenThread}. */
-  openThread(messageId: string): void {
-    return this.OpenThread(messageId);
-  }
-
-  /**
-   * Closes the currently open thread panel
-   */
-  CloseThread(): void {
-    this.SelectedThreadId = null;
-  }
-
-  /** @deprecated Use {@link CloseThread}. */
-  closeThread(): void {
-    return this.CloseThread();
-  }
-
-  /**
    * Handler for conversation selection from sidebar/list
    */
   OnConversationSelected(conversationId: string): void {
@@ -796,6 +795,7 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
    */
   async OnRealtimeConversationReady(event: { conversationId: string; select: boolean }): Promise<void> {
     try {
+      InvalidateAgentActivityScopeCache(this.CurrentUser?.ID);
       await ConversationEngine.Instance.LoadConversations(this.EnvironmentId, this.CurrentUser, true);
       if (event.select && this.IsSidebarVisible) {
         const conversation = ConversationEngine.Instance.Conversations.find(
@@ -833,6 +833,7 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
       this.SelectedConversationId = event.conversation.ID;
       this.SelectedConversation = event.conversation;
       this.IsNewUnsavedConversation = false;
+      InvalidateAgentActivityScopeCache(this.CurrentUser?.ID);
       // The conversation is already added to ConversationEngine by the chat area
     } catch (error) {
       console.error('onConversationCreated ERROR:', error);
@@ -856,30 +857,7 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
     this.PendingMessageToSend = event.text;
     this.PendingAttachmentsToSend = event.attachments;
     this.PendingMessageConversationId = this.SelectedConversationId;
-  }
-
-  /**
-   * Handler for thread opened from chat area
-   */
-  OnThreadOpened(threadId: string): void {
-    this.SelectedThreadId = threadId;
-  }
-
-  /** @deprecated Use {@link OnThreadOpened}. */
-  onThreadOpened(threadId: string): void {
-    return this.OnThreadOpened(threadId);
-  }
-
-  /**
-   * Handler for thread closed from chat area
-   */
-  OnThreadClosed(): void {
-    this.SelectedThreadId = null;
-  }
-
-  /** @deprecated Use {@link OnThreadClosed}. */
-  onThreadClosed(): void {
-    return this.OnThreadClosed();
+    InvalidateAgentActivityScopeCache(this.CurrentUser?.ID);
   }
 
   async ngOnInit() {
@@ -893,6 +871,12 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
     // This establishes the single PubSub connection for all conversations
     this.streamingService.initialize();
     console.log('✅ Global streaming service initialized');
+
+    this.streamingService.CompletionEvents$
+      ?.pipe(takeUntil(this.destroy$))
+      .subscribe(() => {
+        InvalidateAgentActivityScopeCache(this.CurrentUser?.ID);
+      });
 
     // Subscribe to command events from UI Command Handler service
     // These will be bubbled up to the host application
@@ -949,7 +933,7 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
         ArtifactMetadataEngine.Instance.Config(false)
       ]);
 
-      console.log('✅ AI Engine initialized with', AIEngineBase.Instance.Agents?.length || 0, 'agents');
+      console.log('✅ AI Engine initialized with', AIEngineBase.Instance.ReadableAgents.length, 'agents');
       console.log('✅ Artifact Metadata Engine initialized with',
         ArtifactMetadataEngine.Instance.ArtifactTypes?.length || 0, 'artifact types');
 
@@ -1012,30 +996,24 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
   }
 
   /**
-   * Builds the SQL filter for tasks in conversations the user has access to
+   * Sets {@link TasksFilter} to the user's own tasks. The Tasks tab builds its full filter with
+   * {@link TasksFilterResolver} each time it loads.
    */
   private buildTasksFilter(): void {
-    // Filter tasks by conversations the user owns or is a participant in, or tasks owned
-    // by the user
-    const md = this.ProviderToUse;
-    const cd = md.EntityByName('MJ: Conversation Details');
-    const c = md.EntityByName('MJ: Conversations');
-    if (!cd || !c) {
-      console.warn('⚠️ Missing metadata for Conversations or Conversation Details');
-      this.TasksFilter = `ParentID IS NULL AND UserID = '${this.CurrentUser.ID}'`; // Fallback to user-owned tasks only
-      return;
-    }
-
-    this.TasksFilter = `ParentID IS NULL AND (UserID = '${this.CurrentUser.ID}' OR ConversationDetailID IN (
-      SELECT ID FROM [${cd.SchemaName}].[${cd.BaseView}] 
-      WHERE 
-      UserID ='${this.CurrentUser.ID}' OR 
-      ConversationID IN (
-        SELECT ID FROM [${c.SchemaName}].[${c.BaseView}] WHERE UserID='${this.CurrentUser.ID}'
-      )
-    ))`;
-    console.log('📝 Conversations domain tasks filter built:', this.TasksFilter);
+    this.TasksFilter = OwnTasksFilter(this.CurrentUser);
   }
+
+  /**
+   * Builds the Tasks tab filter (see {@link BuildConversationTasksFilter}). The tasks view calls it
+   * on every load and refresh, so a task linked to a message created after the workspace opened
+   * appears on the next refresh. The same function is returned every time, so the input binding
+   * does not change.
+   */
+  public get TasksFilterResolver(): () => Promise<string> {
+    this.tasksFilterResolver ??= () => BuildConversationTasksFilter(this.ProviderToUse, this.CurrentUser);
+    return this.tasksFilterResolver;
+  }
+  private tasksFilterResolver: (() => Promise<string>) | null = null;
 
   ngDoCheck() {
     // Detect new unsaved conversation state changes
@@ -1095,6 +1073,7 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
   ngOnDestroy() {
     this.destroy$.next();
     this.destroy$.complete();
+    InvalidateAgentActivityScopeCache(this.CurrentUser?.ID);
 
     // Clear any pending save timeout
     if (this.saveSettingsTimeout) {
@@ -1334,6 +1313,9 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
         }
       }
     } else if (tab === 'tasks') {
+      if (wasOnDifferentTab) {
+        InvalidateAgentActivityScopeCache(this.CurrentUser?.ID);
+      }
       navEvent.taskId = this.ActiveTaskId || undefined;
     }
 
@@ -1404,7 +1386,7 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
       // Refresh the mention autocomplete service to pick up new agents
       await this.mentionAutocompleteService.refresh(this.CurrentUser);
 
-      const agentCount = AIEngineBase.Instance.Agents?.length || 0;
+      const agentCount = AIEngineBase.Instance.ReadableAgents.length;
       this.notificationService.CreateSimpleNotification(`Agent cache refreshed (${agentCount} agents)`, 'success', 3000);
       this.cdr.detectChanges();
     } catch (error) {
@@ -1433,15 +1415,20 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
         break;
 
       case 'message':
-        // Switch to conversations tab, open conversation, and scroll to message (future enhancement)
+        // Switch to conversations tab, open the conversation, then open the message on its branch
         this.ActiveTab = 'conversations';
         if (result.conversationId) {
           this.SetActiveConversation(result.conversationId);
           this.NavigationChanged.emit({
             tab: 'conversations',
-            conversationId: result.conversationId
-            // TODO: Add messageId for scroll-to support in future
+            conversationId: result.conversationId,
+            branchId: result.branchId ?? null,
+            sequence: result.sequence
           });
+          if (result.sequence != null) {
+            this.openMessageInChatArea(result.conversationId, result.branchId ?? null, result.sequence)
+              .catch((error: unknown) => console.error('Failed to open the message from search:', error));
+          }
         }
         break;
 
@@ -1490,6 +1477,15 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
   /** @deprecated Use {@link HandleSearchResult}. */
   handleSearchResult(result: SearchResult): void {
     return this.HandleSearchResult(result);
+  }
+
+  /**
+   * Renders the active conversation into the chat area, then has the chat area switch to the
+   * message's branch and scroll to it.
+   */
+  private async openMessageInChatArea(conversationId: string, branchId: string | null, sequence: number): Promise<void> {
+    this.cdr.detectChanges();
+    await this.chatArea?.OpenMessage(conversationId, branchId, sequence);
   }
 
   /**
@@ -1666,10 +1662,12 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
     console.log('✨ Workspace received rename event:', event);
     // Trigger animation in sidebar by setting the ID
     this.RenamedConversationId = event.conversationId;
+    this.cdr.detectChanges();
 
     // Clear after animation completes (1500ms)
     setTimeout(() => {
       this.RenamedConversationId = null;
+      this.cdr.detectChanges();
     }, 1500);
   }
 
@@ -1705,6 +1703,10 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
     this.NavigationRequested.emit(event);
   }
 
+  public OnConfigureAgentBindings(event: AgentPreviewActionEvent): void {
+    this.ConfigureAgentBindings.emit(event);
+  }
+
   /** @deprecated Use {@link OnNavigationRequest}. */
   onNavigationRequest(event: NavigationRequest): void {
     return this.OnNavigationRequest(event);
@@ -1729,6 +1731,7 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
   }
 
   OnTaskClicked(task: MJTaskEntity): void {
+    InvalidateAgentActivityScopeCache(this.CurrentUser?.ID);
     // Switch to Tasks tab and set active task ID
     this.ActiveTab = 'tasks';
     this._activeTaskId = task.ID;

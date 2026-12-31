@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { By } from '@angular/platform-browser';
-import type { EntityInfo } from '@memberjunction/core';
+import type { EntityFieldInfo, EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { renderComponentFixture, capture } from '@memberjunction/ng-test-utils';
+import type { ERDNode } from '../interfaces/erd-types';
 import { MJEntityERDComponent } from './mj-entity-erd.component';
 
 /**
@@ -20,14 +21,15 @@ class DiagramStub {
   @Input() focusNodeId: string | null = null;
   @Input() focusDepth = 1;
   @Input() config: unknown; @Input() showHeader = true; @Input() headerTitle = '';
-  @Input() isRefreshing = false; @Input() readOnly = false;
+  @Input() isRefreshing = false; @Input() readOnly = false; @Input() ShowSaveAsEditableDiagram = false;
+  @Input() DeniedFieldsByEntityId?: ReadonlyMap<string, ReadonlySet<string>>;
   @Output() nodeClick = new EventEmitter<unknown>();
   @Output() nodeDoubleClick = new EventEmitter<unknown>();
   @Output() nodeSelected = new EventEmitter<unknown>();
   @Output() nodeDeselected = new EventEmitter<void>();
   @Output() zoomChange = new EventEmitter<unknown>();
   @Output() stateChange = new EventEmitter<unknown>();
-  @Output() refreshRequested = new EventEmitter<void>();
+  @Output() refreshRequested = new EventEmitter<void>(); @Output() SaveAsEditableDiagramClick = new EventEmitter<void>();
 }
 
 const entity = (id: string, name: string): EntityInfo =>
@@ -75,5 +77,42 @@ describe('MJEntityERDComponent (DOM)', () => {
     const out = capture(f.componentInstance.refreshRequested);
     diagram(f).refreshRequested.emit();
     expect(out.length).toBe(1);
+  });
+
+  it('derives denied read fields automatically from EntityInfo.GetDeniedReadFields(ProviderToUse.CurrentUser) (F-3)', () => {
+    const restrictedUser = { ID: 'user-claire-restricted', Name: 'Claire Dubois (Guest)' } as unknown as UserInfo;
+    const entityId = 'A1B2C3D4-E5F6-47A8-9B0C-1D2E3F4A5B6C';
+    const fields: EntityFieldInfo[] = [
+      { ID: 'f1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowsNull: false } as unknown as EntityFieldInfo,
+      { ID: 'f2', Name: 'CredentialLevel', Type: 'nvarchar(80)', IsPrimaryKey: false, AllowsNull: false } as unknown as EntityFieldInfo,
+      { ID: 'f3', Name: 'RestrictedDuesRate', Type: 'decimal(18,2)', IsPrimaryKey: false, AllowsNull: true } as unknown as EntityFieldInfo,
+    ];
+    const securedEntity = {
+      ID: entityId,
+      Name: 'ICF Members',
+      DisplayName: 'ICF Members',
+      BaseTable: 'ICFMembers',
+      Description: '',
+      SchemaName: 'icf',
+      Status: 'Active',
+      Fields: fields,
+      RelatedEntities: [],
+      FieldLevelSecurityApplies: true,
+      EffectiveReadFieldSecurityApplies: true,
+      GetDeniedReadFields: (u: UserInfo) => (u === restrictedUser ? new Set(['restrictedduesrate']) : new Set<string>()),
+      GetEffectiveDeniedReadFields: (u: UserInfo) => (u === restrictedUser ? new Set(['restrictedduesrate']) : new Set<string>()),
+    } as unknown as EntityInfo;
+
+    const restrictedProvider = {
+      CurrentUser: restrictedUser,
+      Entities: [securedEntity],
+    } as unknown as IMetadataProvider;
+
+    const f = render({ entities: [securedEntity], allEntities: [securedEntity], Provider: restrictedProvider });
+    const g = diagram(f);
+    const renderedNodes = g.nodes as ERDNode[];
+    expect(renderedNodes).toHaveLength(1);
+    expect(renderedNodes[0]!.fields.map((fld) => fld.name)).toEqual(['ID', 'CredentialLevel']);
+    expect(g.DeniedFieldsByEntityId?.get(entityId.toLowerCase())?.has('restrictedduesrate')).toBe(true);
   });
 });

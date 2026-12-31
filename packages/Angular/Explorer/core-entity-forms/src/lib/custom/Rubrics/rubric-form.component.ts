@@ -1,13 +1,13 @@
-import { Component } from '@angular/core';
+import { ChangeDetectorRef, Component, inject } from '@angular/core';
 import { ActionParam } from '@memberjunction/actions-base';
 import { CompositeKey, RunView } from '@memberjunction/core';
 import { GraphQLActionClient, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
-import { EscapeSQLString, RegisterClass, RegisterClassEx, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, NormalizeUUID, RegisterClass, RegisterClassEx, UUIDsEqual } from '@memberjunction/global';
 import { BaseFormComponent, BaseFormPolicy, type FormChromeContext, type FormChromeSpec } from '@memberjunction/ng-base-forms';
 import { SharedService } from '@memberjunction/ng-shared';
 import { BandFromRow, NodeFields, NodeFromRow, PlanNodeSave, PlanBandSave, QueueNodeSave, PublishPreview, ScaleFromRow, VersionShownWithoutDraft, type RubricVersionCard } from '@memberjunction/ng-rubrics';
 import type { RubricBandSnapshot, RubricNodeSnapshot, RubricScaleSnapshot, RubricVersionSnapshot } from '@memberjunction/rubrics-base';
-import { MJRubricBandEntity, MJRubricCriterionEntity, MJRubricCriterionLevelEntity, MJRubricEntity, MJRubricVersionEntity } from '@memberjunction/core-entities';
+import { MJRubricBandEntity, MJRubricCriterionEntity, MJRubricCriterionExampleEntity, MJRubricCriterionLevelEntity, MJRubricEntity, MJRubricVersionEntity } from '@memberjunction/core-entities';
 import { MJRubricFormComponent } from '../../generated/Entities/MJRubric/mjrubric.form.component';
 
 /**
@@ -38,6 +38,7 @@ export class MJRubricFormComponentExtended extends MJRubricFormComponent {
     private nodeSaveTimer: ReturnType<typeof setTimeout> | null = null;
     private nodeSaveChain: Promise<void> = Promise.resolve();
     private disposed = false;
+    private readonly rubricCdr = inject(ChangeDetectorRef);
 
     public get PublishedLabel(): string {
         const row = this.Versions.find(item => item.Status === 'Published');
@@ -95,6 +96,7 @@ export class MJRubricFormComponentExtended extends MJRubricFormComponent {
             this.VersionCards = await this.buildVersionCards(rows);
         } finally {
             this.Loading = false;
+            this.rubricCdr.markForCheck();
         }
     }
 
@@ -152,17 +154,35 @@ export class MJRubricFormComponentExtended extends MJRubricFormComponent {
         if (this.disposed || this.DraftId !== draftId || this.Viewing === 'published') return;
         try {
             const saved = await this.rows('MJ: Rubric Criteria', `RubricVersionID='${draftId}'`);
-            const anchorRows = saved.length === 0 ? [] : await this.rows('MJ: Rubric Criterion Levels', `CriterionID IN (${saved.map(row => `'${String(row.ID)}'`).join(', ')})`);
+            const savedIdsFilter = saved.map(row => `'${EscapeSQLString(String(row.ID))}'`).join(', ');
+            const anchorRows = saved.length === 0 ? [] : await this.rows('MJ: Rubric Criterion Levels', `CriterionID IN (${savedIdsFilter})`);
+            const exampleRows = saved.length === 0 ? [] : await this.rows('MJ: Rubric Criterion Examples', `RubricCriterionID IN (${savedIdsFilter})`);
+            const anchorsByCriterion = groupRowsByUuid(anchorRows, 'CriterionID');
+            const examplesByCriterion = groupRowsByUuid(exampleRows, 'RubricCriterionID');
             const plan = PlanNodeSave(saved.map(row => {
-                const node = NodeFromRow(row, anchorRows.filter(anchor => String(anchor.CriterionID) === String(row.ID)).map(anchor => ({
-                    scaleLevelId: anchor.ScaleLevelID == null ? null : String(anchor.ScaleLevelID),
-                    anchorValue: anchor.AnchorValue == null ? null : Number(anchor.AnchorValue),
-                    descriptor: String(anchor.Descriptor ?? ''),
-                })));
-                return { id: node.id, parentId: node.parentId ?? null, fields: NodeFields(node), anchors: node.anchors ?? [] };
+                const rowKey = NormalizeUUID(String(row.ID ?? ''));
+                const node = NodeFromRow(
+                    row,
+                    (anchorsByCriterion.get(rowKey) ?? []).map(anchor => ({
+                        scaleLevelId: anchor.ScaleLevelID == null ? null : String(anchor.ScaleLevelID),
+                        anchorValue: anchor.AnchorValue == null ? null : Number(anchor.AnchorValue),
+                        descriptor: String(anchor.Descriptor ?? ''),
+                    })),
+                    (examplesByCriterion.get(rowKey) ?? []).map(ex => ({
+                        id: ex.ID == null ? undefined : String(ex.ID),
+                        scaleLevelId: ex.ScaleLevelID == null ? null : String(ex.ScaleLevelID),
+                        numericValue: ex.NumericValue == null || ex.NumericValue === '' ? null : Number(ex.NumericValue),
+                        sampleAnswer: String(ex.SampleAnswer ?? ''),
+                        rationale: String(ex.Rationale ?? ''),
+                        sequence: Number(ex.Sequence ?? 0),
+                    })),
+                );
+                return { id: node.id, parentId: node.parentId ?? null, fields: NodeFields(node), anchors: node.anchors ?? [], examples: node.examples ?? [] };
             }), nodes);
             for (const removedId of plan.removedIds) {
-                const anchors = await this.rows('MJ: Rubric Criterion Levels', `CriterionID='${removedId}'`);
+                const examples = await this.rows('MJ: Rubric Criterion Examples', `RubricCriterionID='${EscapeSQLString(removedId)}'`);
+                for (const ex of examples) await this.remove('MJ: Rubric Criterion Examples', String(ex.ID));
+                const anchors = await this.rows('MJ: Rubric Criterion Levels', `CriterionID='${EscapeSQLString(removedId)}'`);
                 for (const anchor of anchors) await this.remove('MJ: Rubric Criterion Levels', String(anchor.ID));
                 await this.remove('MJ: Rubric Criteria', removedId);
             }
@@ -170,6 +190,7 @@ export class MJRubricFormComponentExtended extends MJRubricFormComponent {
                 await this.write('MJ: Rubric Criteria', item.id, item.isNew, { ...item.fields, RubricVersionID: draftId });
                 const source = nodes.find(node => UUIDsEqual(node.id, item.id));
                 await this.saveAnchors(item.id, source?.anchors ?? []);
+                await this.saveExamples(item.id, source?.examples ?? []);
             }
         } catch (error) {
             this.Message = error instanceof Error ? error.message : 'Could not save the draft.';
@@ -225,13 +246,31 @@ export class MJRubricFormComponentExtended extends MJRubricFormComponent {
     }
 
     private async loadNodes(versionId: string): Promise<RubricNodeSnapshot[]> {
-        const criteria = await this.rows('MJ: Rubric Criteria', `RubricVersionID='${versionId}'`);
-        const anchors = criteria.length === 0 ? [] : await this.rows('MJ: Rubric Criterion Levels', `CriterionID IN (${criteria.map(row => `'${row.ID}'`).join(', ')})`);
-        return criteria.map(row => NodeFromRow(row, anchors.filter(anchor => String(anchor.CriterionID) === String(row.ID)).map(anchor => ({
-            scaleLevelId: anchor.ScaleLevelID == null ? null : String(anchor.ScaleLevelID),
-            anchorValue: anchor.AnchorValue == null ? null : Number(anchor.AnchorValue),
-            descriptor: String(anchor.Descriptor ?? ''),
-        }))));
+        const criteria = await this.rows('MJ: Rubric Criteria', `RubricVersionID='${EscapeSQLString(versionId)}'`);
+        const idsFilter = criteria.map(row => `'${EscapeSQLString(String(row.ID))}'`).join(', ');
+        const anchors = criteria.length === 0 ? [] : await this.rows('MJ: Rubric Criterion Levels', `CriterionID IN (${idsFilter})`);
+        const examples = criteria.length === 0 ? [] : await this.rows('MJ: Rubric Criterion Examples', `RubricCriterionID IN (${idsFilter})`);
+        const anchorsByCriterion = groupRowsByUuid(anchors, 'CriterionID');
+        const examplesByCriterion = groupRowsByUuid(examples, 'RubricCriterionID');
+        return criteria.map(row => {
+            const rowKey = NormalizeUUID(String(row.ID ?? ''));
+            return NodeFromRow(
+                row,
+                (anchorsByCriterion.get(rowKey) ?? []).map(anchor => ({
+                    scaleLevelId: anchor.ScaleLevelID == null ? null : String(anchor.ScaleLevelID),
+                    anchorValue: anchor.AnchorValue == null ? null : Number(anchor.AnchorValue),
+                    descriptor: String(anchor.Descriptor ?? ''),
+                })),
+                (examplesByCriterion.get(rowKey) ?? []).map(ex => ({
+                    id: ex.ID == null ? undefined : String(ex.ID),
+                    scaleLevelId: ex.ScaleLevelID == null ? null : String(ex.ScaleLevelID),
+                    numericValue: ex.NumericValue == null || ex.NumericValue === '' ? null : Number(ex.NumericValue),
+                    sampleAnswer: String(ex.SampleAnswer ?? ''),
+                    rationale: String(ex.Rationale ?? ''),
+                    sequence: Number(ex.Sequence ?? 0),
+                })),
+            );
+        });
     }
 
     private async loadScales(): Promise<RubricScaleSnapshot[]> {
@@ -262,10 +301,45 @@ export class MJRubricFormComponentExtended extends MJRubricFormComponent {
         }
     }
 
+    private async saveExamples(criterionId: string, examples: NonNullable<RubricNodeSnapshot['examples']>): Promise<void> {
+        const saved = await this.rows('MJ: Rubric Criterion Examples', `RubricCriterionID='${EscapeSQLString(criterionId)}'`);
+        const savedById = new Map<string, Record<string, unknown>>();
+        for (const row of saved) {
+            const key = NormalizeUUID(String(row.ID ?? ''));
+            if (key) savedById.set(key, row);
+        }
+        const used = new Set<string>();
+        for (let idx = 0; idx < examples.length; idx++) {
+            const ex = examples[idx];
+            const lookupKey = ex.id ? NormalizeUUID(ex.id) : '';
+            const match = lookupKey && !used.has(lookupKey) ? savedById.get(lookupKey) : undefined;
+            const fields = {
+                RubricCriterionID: criterionId,
+                ScaleLevelID: ex.scaleLevelId ?? null,
+                NumericValue: ex.numericValue ?? null,
+                SampleAnswer: ex.sampleAnswer,
+                Rationale: ex.rationale,
+                Sequence: ex.sequence ?? idx + 1,
+            };
+            if (match) {
+                used.add(lookupKey);
+                await this.write('MJ: Rubric Criterion Examples', String(match.ID), false, fields);
+            } else {
+                const id = ex.id || crypto.randomUUID();
+                await this.write('MJ: Rubric Criterion Examples', id, true, { ID: id, ...fields });
+            }
+        }
+        for (const row of saved) {
+            const key = NormalizeUUID(String(row.ID ?? ''));
+            if (!used.has(key)) await this.remove('MJ: Rubric Criterion Examples', String(row.ID));
+        }
+    }
+
     private async write(entityName: string, id: string, isNew: boolean, fields: Record<string, unknown>): Promise<void> {
         if (entityName === 'MJ: Rubric Criteria') return this.saveCriterion(id, isNew, fields);
         if (entityName === 'MJ: Rubric Bands') return this.saveBand(id, isNew, fields);
         if (entityName === 'MJ: Rubric Criterion Levels') return this.saveLevel(id, isNew, fields);
+        if (entityName === 'MJ: Rubric Criterion Examples') return this.saveExample(id, isNew, fields);
         throw new Error(`Cannot save ${entityName}.`);
     }
 
@@ -319,6 +393,20 @@ export class MJRubricFormComponentExtended extends MJRubricFormComponent {
         await this.requireSave(row, 'anchor');
     }
 
+    private async saveExample(id: string, isNew: boolean, fields: Record<string, unknown>): Promise<void> {
+        const row = await this.ProviderToUse.GetEntityObject<MJRubricCriterionExampleEntity>('MJ: Rubric Criterion Examples', this.ProviderToUse.CurrentUser);
+        if (!(await this.openRow(row, id, isNew, 'graded example'))) return;
+        if (isNew) row.ID = id;
+        const criterionId = textOrNull(fields.RubricCriterionID);
+        if (criterionId) row.RubricCriterionID = criterionId;
+        row.ScaleLevelID = textOrNull(fields.ScaleLevelID);
+        row.NumericValue = numberOrNull(fields.NumericValue);
+        row.SampleAnswer = text(fields.SampleAnswer);
+        row.Rationale = text(fields.Rationale);
+        row.Sequence = numberOrZero(fields.Sequence);
+        await this.requireSave(row, 'graded example');
+    }
+
     private async openRow(row: { NewRecord: () => void; InnerLoad: (key: CompositeKey) => Promise<boolean> }, id: string, isNew: boolean, label: string): Promise<boolean> {
         if (isNew) {
             row.NewRecord();
@@ -338,7 +426,9 @@ export class MJRubricFormComponentExtended extends MJRubricFormComponent {
             ? await this.ProviderToUse.GetEntityObject<MJRubricCriterionEntity>(entityName, this.ProviderToUse.CurrentUser)
             : entityName === 'MJ: Rubric Bands'
                 ? await this.ProviderToUse.GetEntityObject<MJRubricBandEntity>(entityName, this.ProviderToUse.CurrentUser)
-                : await this.ProviderToUse.GetEntityObject<MJRubricCriterionLevelEntity>('MJ: Rubric Criterion Levels', this.ProviderToUse.CurrentUser);
+                : entityName === 'MJ: Rubric Criterion Examples'
+                    ? await this.ProviderToUse.GetEntityObject<MJRubricCriterionExampleEntity>(entityName, this.ProviderToUse.CurrentUser)
+                    : await this.ProviderToUse.GetEntityObject<MJRubricCriterionLevelEntity>('MJ: Rubric Criterion Levels', this.ProviderToUse.CurrentUser);
         const loaded = await row.InnerLoad(CompositeKey.FromID(id));
         if (!loaded) throw new Error(`The ${entityName} row was not found.`);
         if (!await row.Delete()) throw new Error(row.LatestResult?.Message || `Could not delete the ${entityName} row.`);
@@ -368,6 +458,18 @@ export class MJRubricFormComponentExtended extends MJRubricFormComponent {
         if (!result.Success) throw new Error(result.ErrorMessage || `Could not read ${entityName}.`);
         return (result.Results ?? []) as Record<string, unknown>[];
     }
+}
+
+function groupRowsByUuid(rows: Record<string, unknown>[], keyField: string): Map<string, Record<string, unknown>[]> {
+    const map = new Map<string, Record<string, unknown>[]>();
+    for (const row of rows) {
+        const key = NormalizeUUID(String(row[keyField] ?? ''));
+        if (!key) continue;
+        const list = map.get(key) ?? [];
+        list.push(row);
+        map.set(key, list);
+    }
+    return map;
 }
 
 function text(value: unknown): string {

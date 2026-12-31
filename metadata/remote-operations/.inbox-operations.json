@@ -1,0 +1,678 @@
+[
+  {
+    "fields": {
+      "Name": "Inbox: List Channels",
+      "OperationKey": "Inbox.ListChannels",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Lists available Inbox channel types, the user's connected Inbox accounts, and onboarding status from MJ: User Connected Accounts.",
+      "InputTypeName": "InboxListChannelsInput",
+      "InputTypeDefinition": "@file:types/inbox-list-channels.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxListChannelsOutput",
+      "OutputTypeDefinition": "@file:types/inbox-list-channels.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "4E9DDB60-0AB1-4692-A92B-19125F38DCE0"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.112Z",
+      "checksum": "ed55a775fc7c7a727996fa795c295b85bba7764d34dc754b3535afa6bb5088bb"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Sync Account",
+      "OperationKey": "Inbox.SyncAccount",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Triggers an incremental sync for an Inbox account via its registered BaseInboxChannelProvider.",
+      "InputTypeName": "InboxSyncAccountInput",
+      "InputTypeDefinition": "@file:types/inbox-sync-account.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSyncAccountOutput",
+      "OutputTypeDefinition": "@file:types/inbox-sync-account.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "696A7F5D-5FCC-41E8-9EF1-09E15E753E3E"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.137Z",
+      "checksum": "f7db671f45ee6e3eb8b2912efb3473b27b33afc9f5662725ab1d13ff3d937161"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: List Threads",
+      "OperationKey": "Inbox.ListThreads",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Lists principal-scoped Inbox threads with optional status, account, category, priority, tag, and unread filters.",
+      "InputTypeName": "InboxListThreadsInput",
+      "InputTypeDefinition": "@file:types/inbox-list-threads.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxListThreadsOutput",
+      "OutputTypeDefinition": "@file:types/inbox-list-threads.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "E660986E-648A-4DCA-97B0-205D71B0B5BB"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T21:11:16.947Z",
+      "checksum": "24b3c20db035dd2b810c5b4c700935faed80efa00ad5a25440b9939ca956f1dc"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Get Thread",
+      "OperationKey": "Inbox.GetThread",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Hydrates a full principal-scoped Inbox thread including ordered messages, live RLS/FLS-verified entity links, and native tags.",
+      "InputTypeName": "InboxGetThreadInput",
+      "InputTypeDefinition": "@file:types/inbox-get-thread.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxGetThreadOutput",
+      "OutputTypeDefinition": "@file:types/inbox-get-thread.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "4D7F4C17-4FBC-4EC5-85B7-330337144C4A"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:38:25.110Z",
+      "checksum": "fd79f6e65d03c9a39f1fff5db618ab896f79ad82d8afd0833211eb8a2fd099d6"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Search",
+      "OperationKey": "Inbox.Search",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Searches principal-scoped Inbox threads and messages.",
+      "InputTypeName": "InboxSearchInput",
+      "InputTypeDefinition": "@file:types/inbox-search.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxListThreadsOutput",
+      "OutputTypeDefinition": "@file:types/inbox-list-threads.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "5760EF65-6A02-4A9D-8533-4090F3764F2A"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T21:11:16.961Z",
+      "checksum": "9571e070e1e216f3744d81cb72c300a477146ecba0fc51a95d1646791ebc59ba"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Send Message",
+      "OperationKey": "Inbox.SendMessage",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Composes and queues a new outbound Inbox message through the 10s Server Undo Outbox with External-Audience AudienceHash TOCTOU verification.",
+      "InputTypeName": "InboxSendMessageInput",
+      "InputTypeDefinition": "@file:types/inbox-send-message.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSendMessageOutput",
+      "OutputTypeDefinition": "@file:types/inbox-send-message.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "EF7CC6E0-9BD3-4600-BFE2-0BE3198D71A7"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T21:11:16.968Z",
+      "checksum": "86d961308de9fa36d06a9e29cf37878f7e41c07abb1744b81aa8feb398ab570f"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Reply To Thread",
+      "OperationKey": "Inbox.ReplyToThread",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Creates a Reply, Reply All, or Forward on an existing thread with External-Audience AudienceHash TOCTOU verification and 10s Server Undo Outbox queueing.",
+      "InputTypeName": "InboxReplyToThreadInput",
+      "InputTypeDefinition": "@file:types/inbox-reply-to-thread.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSendMessageOutput",
+      "OutputTypeDefinition": "@file:types/inbox-send-message.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "06DD6C0E-8A26-45FB-A501-970715647052"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T21:11:16.981Z",
+      "checksum": "3cb958841d909af73227a765eb575f2989fd6599d99a1af1786422034cec1d97"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Cancel Undo Outbox",
+      "OperationKey": "Inbox.CancelUndoOutbox",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Cancels a queued outbound Inbox message before its Server Undo Outbox grace window elapses.",
+      "InputTypeName": "InboxCancelUndoOutboxInput",
+      "InputTypeDefinition": "@file:types/inbox-cancel-undo-outbox.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSimpleActionOutput",
+      "OutputTypeDefinition": "@file:types/inbox-simple-action.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "BDA1B400-FE0B-4017-B950-1C271B94CF4E"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.272Z",
+      "checksum": "6c48e06280ae5e37db360decc77b777b4157f807eaefa1f664c196eb3b5a76e0"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Mark Read",
+      "OperationKey": "Inbox.MarkRead",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Marks an Inbox thread read or unread.",
+      "InputTypeName": "InboxMarkReadInput",
+      "InputTypeDefinition": "@file:types/inbox-mark-read.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSimpleActionOutput",
+      "OutputTypeDefinition": "@file:types/inbox-simple-action.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "04A89FE3-E7ED-4CE5-AB6B-9495A8531891"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.295Z",
+      "checksum": "af4231f01323bec5b6fb756140ab652d6f09881c46618b7ed9c437542c16f21b"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Archive Or Snooze",
+      "OperationKey": "Inbox.ArchiveOrSnooze",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Archives, reopens, or snoozes an Inbox thread.",
+      "InputTypeName": "InboxArchiveOrSnoozeInput",
+      "InputTypeDefinition": "@file:types/inbox-archive-or-snooze.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSimpleActionOutput",
+      "OutputTypeDefinition": "@file:types/inbox-simple-action.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "CAEE20EE-403E-4F61-95A1-412965A5B740"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.312Z",
+      "checksum": "7bf7db13ad54187d793b49630483c809fd7fcb5c2a1587b6cca0d7ea8234b19e"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Resolve Entity Hovercard",
+      "OperationKey": "Inbox.ResolveEntityHovercard",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Resolves a live RLS/FLS-checked hovercard preview for a linked MJ record.",
+      "InputTypeName": "InboxResolveEntityHovercardInput",
+      "InputTypeDefinition": "@file:types/inbox-resolve-entity-hovercard.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxResolveEntityHovercardOutput",
+      "OutputTypeDefinition": "@file:types/inbox-resolve-entity-hovercard.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "C7B5CB14-AE2F-4609-AF14-91C9DF08DA6E"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.333Z",
+      "checksum": "be0802a69a8fb4304f574c3ce1d57503e24085103a7e1fd0550b2df36818a09a"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Submit Link Feedback",
+      "OperationKey": "Inbox.SubmitLinkFeedback",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Records owner-scoped Confirm, Dismiss, or Correct feedback on an Inbox entity link.",
+      "InputTypeName": "InboxSubmitLinkFeedbackInput",
+      "InputTypeDefinition": "@file:types/inbox-submit-link-feedback.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSimpleActionOutput",
+      "OutputTypeDefinition": "@file:types/inbox-simple-action.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "9EC1C5E3-5B57-454A-809A-3FA9F8FB89B7"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.350Z",
+      "checksum": "044976bcd0cab6e357423291791279ffeb9d0696b0aef133d49829b5d75e1107"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Preview Promotion",
+      "OperationKey": "Inbox.PreviewPromotion",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Runs pre-flight governance scanning and returns a click-to-redact preview for promoting an Inbox thread/message to a Shared Snapshot.",
+      "InputTypeName": "InboxPreviewPromotionInput",
+      "InputTypeDefinition": "@file:types/inbox-preview-promotion.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxPreviewPromotionOutput",
+      "OutputTypeDefinition": "@file:types/inbox-preview-promotion.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "26559142-9065-4AC3-BEC1-4A916CE804C5"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T02:05:18.673Z",
+      "checksum": "ebc76cdf155f80a3ada4ab6e369a71ac5de657d92ee66338082cd4fd5a3a77aa"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Attach To Record",
+      "OperationKey": "Inbox.AttachToRecord",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Attaches an Inbox thread/message to an MJ record as a Private Link or redacted immutable Shared Snapshot via the selected BaseInboxPromotionSink.",
+      "InputTypeName": "InboxAttachToRecordInput",
+      "InputTypeDefinition": "@file:types/inbox-attach-to-record.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxAttachToRecordOutput",
+      "OutputTypeDefinition": "@file:types/inbox-attach-to-record.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "28AA0F11-B87C-436A-BCDE-15B17D65331A"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T02:05:18.684Z",
+      "checksum": "fddeca09c25030c0313bf21a11e39375279db8d16f926a0239f7ce49690886df"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Draft Reply",
+      "OperationKey": "Inbox.DraftReply",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Invokes the swappable Inbox: Draft Reply AI prompt when AllowAgentDrafting is permitted by effective governance policy, returning an editable draft for human review.",
+      "InputTypeName": "InboxDraftReplyInput",
+      "InputTypeDefinition": "@file:types/inbox-draft-reply.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxDraftReplyOutput",
+      "OutputTypeDefinition": "@file:types/inbox-draft-reply.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "4115336B-4EC4-4F3C-BD86-C1C2E1809382"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.393Z",
+      "checksum": "c54ab11d05ebaae9c540d02fe2ee14b0f0c1dc44c5ac0921a9708c0a5cf6dc5c"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: List Rules",
+      "OperationKey": "Inbox.ListRules",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Lists deterministic Inbox rules visible to the calling user ordered by scope and priority.",
+      "InputTypeName": "InboxListRulesInput",
+      "InputTypeDefinition": "@file:types/inbox-list-rules.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxListRulesOutput",
+      "OutputTypeDefinition": "@file:types/inbox-list-rules.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "3DE7410E-54E3-42B8-AD02-7512905405FA"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.407Z",
+      "checksum": "110576b417553c5ffaa2c15d1d1e15340954291686d9bbf4212bac12c030be5b"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Save Rule",
+      "OperationKey": "Inbox.SaveRule",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Creates or updates a deterministic Inbox rule (non-admin users may only edit personal User-scope rules).",
+      "InputTypeName": "InboxSaveRuleInput",
+      "InputTypeDefinition": "@file:types/inbox-save-rule.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSaveRuleOutput",
+      "OutputTypeDefinition": "@file:types/inbox-save-rule.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "817EAFE4-6DED-49CE-B20E-7F8D94DBAF81"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.421Z",
+      "checksum": "57239b339096052bfa39cc7e72117b4e6411171ab6a9e66c48f5dafee00ab098"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Get Effective Governance Policy",
+      "OperationKey": "Inbox.GetEffectiveGovernancePolicy",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Resolves the calling user's 3-tier monotonic effective Inbox governance policy together with per-field LockedByTier metadata.",
+      "InputTypeName": "InboxGetEffectiveGovernancePolicyInput",
+      "InputTypeDefinition": "@file:types/inbox-get-effective-governance-policy.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxGetEffectiveGovernancePolicyOutput",
+      "OutputTypeDefinition": "@file:types/inbox-get-effective-governance-policy.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "DC498AB1-5763-4C00-B981-20351AEB3DA4"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.437Z",
+      "checksum": "6f77e46112028b0fd0fcb569c9246042c4f18b4fa0c0f52adbf087836c8d628c"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Save Governance Policy",
+      "OperationKey": "Inbox.SaveGovernancePolicy",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Saves a governance policy row (non-admin callers may save only their own User-scope override, bounded monotonically by upper tiers).",
+      "InputTypeName": "InboxSaveGovernancePolicyInput",
+      "InputTypeDefinition": "@file:types/inbox-save-governance-policy.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSaveGovernancePolicyOutput",
+      "OutputTypeDefinition": "@file:types/inbox-save-governance-policy.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "C484C44F-C324-414A-B0E9-791207BB669D"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:44.632Z",
+      "checksum": "06a7f928e6865c80ab63d8a9ce36b3cd616acf7c932f73ec7f423df7dcf6617d"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Get Agent Slot Contributions",
+      "OperationKey": "Inbox.GetAgentSlotContributions",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Returns declarative UI contribution payloads from enabled MJ: Inbox Agent Extensions (returns {} with 0 calls when 0 extensions are enabled).",
+      "InputTypeName": "InboxGetAgentSlotContributionsInput",
+      "InputTypeDefinition": "@file:types/inbox-get-agent-slot-contributions.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxGetAgentSlotContributionsOutput",
+      "OutputTypeDefinition": "@file:types/inbox-get-agent-slot-contributions.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "5E6C0CB4-54E4-453F-BFC9-A800798F819F"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.467Z",
+      "checksum": "2e5f7ba1fa58aeb63663a7f2425462b8f06c8dd59cbd67d0fbc3fb5106c0a3ef"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Send Draft",
+      "OperationKey": "Inbox.SendDraft",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Sends a previously persisted Inbox draft through 3-tier monotonic governance, AudienceHash TOCTOU verification, and the Server Undo Outbox.",
+      "InputTypeName": "InboxSendDraftInput",
+      "InputTypeDefinition": "@file:types/inbox-send-draft.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSendMessageOutput",
+      "OutputTypeDefinition": "@file:types/inbox-send-message.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "0193FCB0-C66D-4178-8EDF-DC48AEF837CE"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:44.664Z",
+      "checksum": "be922bc679b0bd66e05ce3268d765d17371260b2191c34051cd5a89483b9725a"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: List Snapshots For Record",
+      "OperationKey": "Inbox.ListSnapshotsForRecord",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Lists redacted team-visible Shared Snapshot links attached to a target record after verifying live caller RLS/FLS read access on that record.",
+      "InputTypeName": "InboxListSnapshotsForRecordInput",
+      "InputTypeDefinition": "@file:types/inbox-list-snapshots-for-record.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxListSnapshotsForRecordOutput",
+      "OutputTypeDefinition": "@file:types/inbox-list-snapshots-for-record.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "D995B758-F34C-47C2-B41E-3BFAE5B335D4"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:38:25.220Z",
+      "checksum": "5ae8c4263cac848c403e07f28f3a7aeea7593894ed909785b80b9983833f0338"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Update Draft",
+      "OperationKey": "Inbox.UpdateDraft",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Edits subject, body, or recipients on an owner-only Inbox draft (including drafts on Org Shared accounts after live grant verification).",
+      "InputTypeName": "InboxUpdateDraftInput",
+      "InputTypeDefinition": "@file:types/inbox-update-draft.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxUpdateDraftOutput",
+      "OutputTypeDefinition": "@file:types/inbox-update-draft.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "514B5B9B-B2A0-4089-83A8-9703C4227C8E"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.510Z",
+      "checksum": "9d12ebdef0bf2a85692f45a9c7b74373c0119dc60b9050916942e1a0a16f3243"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Discard Draft",
+      "OperationKey": "Inbox.DiscardDraft",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Deletes an owner-only Inbox draft or cancelled message (including drafts on Org Shared accounts after live grant verification).",
+      "InputTypeName": "InboxDiscardDraftInput",
+      "InputTypeDefinition": "@file:types/inbox-discard-draft.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSimpleActionOutput",
+      "OutputTypeDefinition": "@file:types/inbox-simple-action.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "EBB257FA-86D2-49F9-8B06-6422BBA4D9EF"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.525Z",
+      "checksum": "1caf2dbffc7626078036a2b45c88bd1560d3d1bcd96524b3e3a6b82563d855b5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Preview Audience",
+      "OperationKey": "Inbox.PreviewAudience",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Resolves server-authoritative recipient classification and keyed HMAC-SHA-256 AudienceHash for Compose, Reply, Reply All, or Forward before sending.",
+      "InputTypeName": "InboxPreviewAudienceInput",
+      "InputTypeDefinition": "@file:types/inbox-preview-audience.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxPreviewAudienceOutput",
+      "OutputTypeDefinition": "@file:types/inbox-preview-audience.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "A88826ED-85BC-4C46-9425-E5683D8C0DFB"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T21:11:17.031Z",
+      "checksum": "f052c5454061c7951fb69ee44af94922e542767f2f8b3493d8d23fa9da7f0bc0"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Set Starred",
+      "OperationKey": "Inbox.SetStarred",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Stars or unstars an accessible Inbox thread and propagates the state to the channel provider.",
+      "InputTypeName": "InboxSetStarredInput",
+      "InputTypeDefinition": "@file:types/inbox-set-starred.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSimpleActionOutput",
+      "OutputTypeDefinition": "@file:types/inbox-simple-action.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "1F125854-F065-43A5-A6BC-62E6C7842577"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T21:11:17.051Z",
+      "checksum": "b6b6994f20c74736114e35b1b4cb982b9010ad90e35e2c1dda5dc2f89b719b2b"
+    }
+  }
+]

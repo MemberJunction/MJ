@@ -24,8 +24,9 @@ import { FileStorageModule } from '@memberjunction/ng-file-storage';
 import { MJReactModule } from '@memberjunction/ng-react';
 import { MarkdownModule } from '@memberjunction/ng-markdown';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
+import { HtmlEditorComponent } from '@memberjunction/ng-html-editor';
 import { MJSafeRichHtmlPipe, SharedGenericModule } from '@memberjunction/ng-shared-generic';
-import { MJEmptyStateComponent, MJAlertComponent, MJButtonDirective, MjIconPickerComponent } from '@memberjunction/ng-ui-components';
+import { MJEmptyStateComponent, MJAlertComponent, MJButtonDirective, MJViewToggleComponent, MjIconPickerComponent, MJBottomSheetComponent, MJConfirmDialogComponent } from '@memberjunction/ng-ui-components';
 import { InteractiveFormComponent } from './lib/interactive-form/interactive-form.component';
 import { InteractiveFormPanelComponent } from './lib/interactive-form/interactive-form-panel.component';
 import { MjEntityFormHostComponent } from './lib/host/entity-form-host.component';
@@ -33,6 +34,24 @@ import { MjFormPlacementDialogComponent } from './lib/apply/form-placement-dialo
 import { MjFormPlacementPreviewComponent } from './lib/apply/form-placement-preview.component';
 import { PlacementPreviewPanelComponent } from './lib/panel-slot/placement-preview-panel.component';
 import { RecordCloneSlideInComponent } from '@memberjunction/ng-record-clone';
+import { MjRecordLinksComponent } from './lib/links/record-links.component';
+import { MjRecordLinksDrawerComponent } from './lib/links/record-links-drawer.component';
+import { MjRecordLinkDirective } from './lib/links/record-link.directive';
+import { MjRecordLinkComponent } from './lib/links/record-link.component';
+import { MjRecordPreviewPopoverComponent } from './lib/preview-popover/record-preview-popover.component';
+import { MjRecordCommentsComponent } from './lib/comments/record-comments.component';
+import { MjCommentCardDriverHostComponent } from './lib/comments/comment-card-driver-host.component';
+import { FieldSuggestionCardComponent } from './lib/comments/field-suggestion-card.component';
+import { CommentComposerComponent } from './lib/comments/unified-comment-composer/comment-composer.component';
+import { CommentMentionTextComponent } from './lib/comments/unified-comment-composer/comment-mention-text.component';
+import { MjFoldedSubtypeSectionComponent } from './lib/subtype-ui-driver/folded-subtype-section.component';
+import { MjFieldOverrideBadgeComponent } from './lib/metadata-overrides/field-override-badge.component';
+import {
+  RichRecordInspectorDrawerComponent,
+  LoadRichRecordInspectorDrawer,
+} from './lib/record-inspector-drawer/rich-record-inspector-drawer.component';
+
+LoadRichRecordInspectorDrawer();
 
 /**
  * BaseFormsModule - Form components and base classes for rendering and editing MemberJunction entity records.
@@ -74,13 +93,26 @@ import { RecordCloneSlideInComponent } from '@memberjunction/ng-record-clone';
     MjEntityFormHostComponent,
     MjFormPlacementDialogComponent,
     MjFormPlacementPreviewComponent,
-    PlacementPreviewPanelComponent
+    PlacementPreviewPanelComponent,
+    MjRecordLinksComponent,
+    MjRecordLinksDrawerComponent,
+    MjRecordLinkDirective,
+    MjRecordLinkComponent,
+    MjRecordPreviewPopoverComponent,
+    MjRecordCommentsComponent,
+    MjCommentCardDriverHostComponent,
+    FieldSuggestionCardComponent,
+    MjFoldedSubtypeSectionComponent,
+    MjFieldOverrideBadgeComponent,
+    RichRecordInspectorDrawerComponent
   ],
   imports: [
     CommonModule,
     FormsModule,
     MJEmptyStateComponent,
     MJAlertComponent,
+    MJButtonDirective,
+    MJViewToggleComponent,
     RecordChangesModule,
     ListManagementModule,
     EntityViewerModule,
@@ -89,11 +121,16 @@ import { RecordCloneSlideInComponent } from '@memberjunction/ng-record-clone';
     MJReactModule,
     MarkdownModule,
     CodeEditorModule,
+    HtmlEditorComponent,
     MJSafeRichHtmlPipe,
     SharedGenericModule,
     MJButtonDirective,
     MjIconPickerComponent,
-    RecordCloneSlideInComponent
+    MJBottomSheetComponent,
+    MJConfirmDialogComponent,
+    RecordCloneSlideInComponent,
+    CommentComposerComponent,
+    CommentMentionTextComponent
   ],
   exports: [
     MjFormToolbarComponent,
@@ -115,7 +152,20 @@ import { RecordCloneSlideInComponent } from '@memberjunction/ng-record-clone';
     MjEntityFormHostComponent,
     MjFormPlacementDialogComponent,
     MjFormPlacementPreviewComponent,
-    PlacementPreviewPanelComponent
+    PlacementPreviewPanelComponent,
+    MjRecordLinksComponent,
+    MjRecordLinksDrawerComponent,
+    MjRecordLinkDirective,
+    MjRecordLinkComponent,
+    MjRecordPreviewPopoverComponent,
+    MjRecordCommentsComponent,
+    MjCommentCardDriverHostComponent,
+    FieldSuggestionCardComponent,
+    MjFoldedSubtypeSectionComponent,
+    MjFieldOverrideBadgeComponent,
+    RichRecordInspectorDrawerComponent,
+    CommentComposerComponent,
+    CommentMentionTextComponent
   ]
 })
 export class BaseFormsModule { }

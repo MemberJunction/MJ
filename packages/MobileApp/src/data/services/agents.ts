@@ -8,8 +8,16 @@
  */
 
 import { Metadata, RunView, type UserInfo } from '@memberjunction/core';
-import { ConversationsRuntime, MentionAutocomplete } from '@memberjunction/conversations-runtime';
-import type { MJAIAgentEntity, MJConversationDetailEntity, MJConversationEntity } from '@memberjunction/core-entities';
+import { ConversationsRuntime, DefaultAgentResolver, MentionAutocomplete } from '@memberjunction/conversations-runtime';
+import {
+    BUILT_IN_CONVERSATION_TYPE_IDS,
+    CONVERSATION_TYPE_CODES,
+    ConversationEngine,
+    type MJAIAgentEntity,
+    type MJConversationDetailEntity,
+    type MJConversationEntity,
+} from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 
 /** Default Environment ID — matches the EnvironmentID column default on MJ: Conversations. */
 const DEFAULT_ENVIRONMENT_ID = 'F51358F3-9447-4176-B313-BF8025FD8D09';
@@ -44,25 +52,16 @@ export async function LoadAgents(contextUser?: UserInfo): Promise<AgentOption[]>
 }
 
 /**
- * The agent MJ falls back to when nothing more specific applies.
+ * Resolve the agent to address using `@memberjunction/conversations-runtime`:
  *
- * Matches `ConversationAgentRunner`'s own code-const fallback, so a mobile turn with no explicit
- * choice reaches the same agent a web turn would.
- */
-const FALLBACK_AGENT_NAME = 'sage';
-
-/**
- * Resolve the agent to address, most specific signal first:
- *
- *   1. an `@name` in the message — the user naming someone outranks every default;
- *   2. `preferredAgentId` — the caller's explicit choice, which for a person means the agent they
- *      picked in Profile or on the voice screen;
- *   3. an agent named like "Sage", MJ's own fallback;
- *   4. the first agent, so a deployment with neither still works.
- *
- * Step 2 is the one that was missing. Without it the chain fell from an unmatched mention straight
- * to an alphabetical accident — on a stock deployment, "Actionsmith" — so voice mode ignored the
- * user's chosen default entirely and always talked to the wrong agent.
+ *   1. An `@mention` parsed by `ConversationsRuntime.Instance.Mentions.parseMentions`
+ *      against the user's permission-filtered agent roster (supports both structured
+ *      `@{"type":"agent",...}` wire tokens and hand-typed `@Name` mentions).
+ *   2. {@link DefaultAgentResolver} (`ConversationsRuntime.Instance.DefaultAgent.Resolve`),
+ *      walking the full MJ resolution chain: explicit `preferredAgentId` -> `UserInfoEngine`
+ *      (`Conversations.DefaultAgentID`) -> user's primary instance -> app/org default ->
+ *      runtime fallback.
+ *   3. First runnable agent in the roster only if every tier in `DefaultAgentResolver` misses.
  *
  * @param messageText Text to scan for an `@mention`. Pass `''` when there is no message yet.
  * @param preferredAgentId The caller's explicit choice, when it has one.
@@ -73,25 +72,51 @@ export async function ResolveTargetAgent(
     preferredAgentId?: string,
     contextUser?: UserInfo,
 ): Promise<AgentOption | null> {
-    const agents = await LoadAgents(contextUser);
+    const md = new Metadata();  // global-provider-ok: single-provider mobile client
+    const user = contextUser ?? md.CurrentUser;
+    if (!user) return null;
+
+    await MentionAutocomplete.Instance.initialize(user);
+    const availableAgents = MentionAutocomplete.Instance.getAvailableAgents();
+    const agents: AgentOption[] = availableAgents.map((a) => ({
+        id: a.ID,
+        name: a.Name ?? '(unnamed agent)',
+        description: a.Description,
+    }));
     if (agents.length === 0) return null;
 
-    const mentionMatch = messageText.match(/@([\w-]+)/);
-    if (mentionMatch) {
-        const mention = mentionMatch[1].toLowerCase();
-        const byMention = agents.find((a) => a.name.toLowerCase().replace(/\s+/g, '').includes(mention));
-        if (byMention) return byMention;
+    const runtime = ConversationsRuntime.Instance;
+    if (messageText.trim().length > 0) {
+        const parsed = runtime.Mentions.parseMentions(messageText, availableAgents, undefined);
+        const mentionedId = parsed.agentMention?.id;
+        if (mentionedId) {
+            const matched = agents.find((a) => UUIDsEqual(a.id, mentionedId));
+            if (matched) return matched;
+        }
     }
 
-    if (preferredAgentId) {
-        const preferred = agents.find((a) => a.id.toLowerCase() === preferredAgentId.toLowerCase());
-        // A stale preference — an agent since deleted or revoked — falls through rather than
-        // failing the turn.
-        if (preferred) return preferred;
+    const resolver = runtime.DefaultAgent ?? new DefaultAgentResolver();
+    try {
+        const resolved = await resolver.Resolve({
+            explicitAgentId: preferredAgentId ?? null,
+            contextUser: user,
+        });
+        const fromRoster = agents.find((a) => UUIDsEqual(a.id, resolved.ID));
+        if (fromRoster) return fromRoster;
+        return {
+            id: resolved.ID,
+            name: resolved.Name ?? '(unnamed agent)',
+            description: resolved.Description ?? null,
+        };
+    } catch {
+        // If DefaultAgentResolver cannot resolve (e.g., custom deployment with no configured
+        // default), honor an explicit preferredAgentId in the roster before falling back.
+        if (preferredAgentId) {
+            const preferred = agents.find((a) => UUIDsEqual(a.id, preferredAgentId));
+            if (preferred) return preferred;
+        }
+        return agents[0];
     }
-
-    const fallback = agents.find((a) => a.name.toLowerCase().includes(FALLBACK_AGENT_NAME));
-    return fallback ?? agents[0];
 }
 
 /** Progress update emitted while an agent run is in flight (via the push channel). */
@@ -101,13 +126,13 @@ export type SendProgress = {
     message: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
 };
 
-/** Outcome of {@link SendMessage}: the saved user message id, the placeholder AI reply id, and whether completion must be polled. */
+/** Outcome of {@link SendMessage}: the saved user message id, the AI reply id the server created, and whether completion must be polled. */
 export type SendResult = {
     success: boolean;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     errorMessage?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
     /** The user message we created (already saved). */
     UserMessageId: string;
-    /** The in-progress AI response detail we created (server fills it). */
+    /** The agent's reply row, which the server created for the user's message and fills in. */
     AiMessageId?: string;
 };
 
@@ -117,13 +142,11 @@ export type SendResult = {
  * The orchestration itself — agent resolution, permission-filtered routing roster, client-tool
  * advertisement, plan mode, requested skills — belongs to
  * {@link ConversationsRuntime.AgentRunner}, the same pure-TypeScript engine MJ Explorer runs. This
- * function supplies only what the runtime cannot know: the two `Conversation Detail` rows that
- * frame a turn.
+ * function supplies only what the runtime cannot know: the user's `Conversation Detail` row.
  *
- * Those two rows are not incidental. `RunAIAgentFromConversationDetail` writes the agent's answer
- * **into the detail whose id it is given**, so the AI placeholder must exist first; passing the
- * user's row instead lands the response on it with `Role='User'` and renders the reply as plain
- * text in a user bubble.
+ * The agent's reply row is the server's: `RunAIAgentFromConversationDetail` takes the user's
+ * message, creates the reply row (`Role='AI'`, In-Progress) and names it in its acknowledgement.
+ * Only the server writes agent replies, so the app never creates one.
  *
  * @param args.conversationId The conversation to post into.
  * @param args.text The user's message body.
@@ -140,19 +163,15 @@ export async function SendMessage(args: {
     text: string;
     agentId?: string;
     onProgress?: (p: SendProgress) => void;
+    onReplyAccepted?: (aiMessageId: string) => void;
     onUserMessageSaved?: (userMessageId: string) => Promise<void>;
     contextUser?: UserInfo;
 }): Promise<SendResult> {
-    const { conversationId, text, agentId, onProgress, onUserMessageSaved, contextUser } = args;
+    const { conversationId, text, agentId, onProgress, onReplyAccepted, onUserMessageSaved, contextUser } = args;
     const md = new Metadata();  // global-provider-ok: single-provider mobile client (one MJAPI connection via useMJ()); no per-provider threading
     const currentUser = contextUser ?? md.CurrentUser;
 
-    const userDetail = await createTurnDetail(md, currentUser, {
-        conversationId,
-        message: text,
-        role: 'User',
-        status: 'Complete',
-    });
+    const userDetail = await createUserMessage(md, currentUser, conversationId, text);
     if (!userDetail) {
         return { success: false, errorMessage: 'Failed to save message.', UserMessageId: '' };
     }
@@ -173,21 +192,8 @@ export async function SendMessage(args: {
         }
     }
 
-    const aiDetail = await createTurnDetail(md, currentUser, {
-        conversationId,
-        message: '',
-        role: 'AI',
-        status: 'In-Progress',
-        parentId: userDetail.ID,
-        agentId,
-    });
-    if (!aiDetail) {
-        return {
-            success: false,
-            errorMessage: 'Failed to prepare the agent response.',
-            UserMessageId: userDetail.ID,
-        };
-    }
+    // The server names the reply row it created when it accepts the run.
+    let aiMessageId: string | undefined;
 
     try {
         const runtime = ConversationsRuntime.Instance;
@@ -210,7 +216,10 @@ export async function SendMessage(args: {
         const result = await runtime.AgentRunner.processMessage({
             conversationId,
             message: userDetail,
-            conversationDetailId: aiDetail.ID,
+            onReplyAccepted: (reply) => {
+                aiMessageId = reply.ConversationDetailId;
+                onReplyAccepted?.(reply.ConversationDetailId);
+            },
             // An @mention outranks the caller's choice — naming someone is the most specific signal
             // a user can give, and it is the rule the web follows too.
             explicitAgentId: mentions.agentMention?.id ?? agentId ?? null,
@@ -230,66 +239,101 @@ export async function SendMessage(args: {
                 success: false,
                 errorMessage: 'No agent was available to respond.',
                 UserMessageId: userDetail.ID,
-                AiMessageId: aiDetail.ID,
+                AiMessageId: aiMessageId,
             };
         }
         return {
             success: result.success !== false,
             errorMessage: result.success === false ? result.errorMessage ?? 'The agent run failed.' : undefined,
             UserMessageId: userDetail.ID,
-            AiMessageId: aiDetail.ID,
+            // A headless (synchronous) run has no acknowledgement; its run names the row instead.
+            AiMessageId: aiMessageId ?? result.agentRun?.ConversationDetailID ?? undefined,
         };
     } catch (error) {
         return {
             success: false,
             errorMessage: error instanceof Error ? error.message : String(error),
             UserMessageId: userDetail.ID,
-            AiMessageId: aiDetail.ID,
+            AiMessageId: aiMessageId,
         };
     }
 }
 
-/**
- * Creates and saves one `Conversation Detail` row for a turn.
- *
- * Both halves of a turn are the same shape with different values, so they share one helper rather
- * than two near-identical blocks that can drift apart.
- *
- * @returns The saved entity, or `null` when the save failed.
- */
-async function createTurnDetail(
-    md: Metadata,
-    currentUser: UserInfo | undefined,
-    spec: {
-        conversationId: string;
-        message: string;
-        role: 'User' | 'AI';
-        status: 'Complete' | 'In-Progress';
-        parentId?: string;
-        agentId?: string;
-    },
-): Promise<MJConversationDetailEntity | null> {
-    const detail = await md.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', currentUser);
-    detail.NewRecord();
-    detail.ConversationID = spec.conversationId;
-    detail.Message = spec.message;
-    detail.Role = spec.role;
-    detail.Status = spec.status;
-    detail.HiddenToUser = false;
-    if (spec.parentId) detail.ParentID = spec.parentId;
-    if (spec.agentId) detail.AgentID = spec.agentId;
-    if (spec.role === 'User' && currentUser?.ID) detail.UserID = currentUser.ID;
+/** Outcome of {@link SaveConversationNote}: persist-only write with no agent execution. */
+export type SaveConversationNoteResult = {
+    Success: boolean;
+    UserMessageId: string;
+    ErrorMessage?: string;
+};
 
-    if (!(await detail.Save())) {
-        console.warn('[agents] detail save failed:', detail.LatestResult?.CompleteMessage ?? 'unknown error');
-        return null;
+/**
+ * Persists a user-authored note row in `MJ: Conversation Details` without invoking an AI agent,
+ * routing `@mention` tokens, or processing `/skill` commands.
+ */
+export async function SaveConversationNote(args: {
+    ConversationId: string;
+    Text: string;
+    ContextUser?: UserInfo;
+}): Promise<SaveConversationNoteResult> {
+    const md = new Metadata();  // global-provider-ok: single-provider mobile client (one MJAPI connection via useMJ()); no per-provider threading
+    const currentUser = args.ContextUser ?? md.CurrentUser;
+    const saved = await persistUserDetail(md, currentUser, args.ConversationId, args.Text);
+    if (!saved.Entity) {
+        return {
+            Success: false,
+            UserMessageId: '',
+            ErrorMessage: saved.ErrorMessage ?? 'Failed to save notes to conversation.',
+        };
     }
-    return detail;
+    return {
+        Success: true,
+        UserMessageId: saved.Entity.ID,
+    };
 }
 
 /**
- * Lightweight status check for a conversation detail — used to poll for an
- * agent reply finalizing when the push WebSocket isn't delivering completion.
+ * Creates and saves the user's `Conversation Detail` row for a turn. (The agent's reply row is the
+ * server's to write.)
+ *
+ * @returns The saved entity, or `null` when the save failed.
+ */
+async function createUserMessage(
+    md: Metadata,
+    currentUser: UserInfo | undefined,
+    conversationId: string,
+    message: string,
+): Promise<MJConversationDetailEntity | null> {
+    const saved = await persistUserDetail(md, currentUser, conversationId, message);
+    return saved.Entity;
+}
+
+async function persistUserDetail(
+    md: Metadata,
+    currentUser: UserInfo | undefined,
+    conversationId: string,
+    message: string,
+): Promise<{ Entity: MJConversationDetailEntity | null; ErrorMessage?: string }> {
+    const detail = await md.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', currentUser);
+    detail.NewRecord();
+    detail.ConversationID = conversationId;
+    detail.Message = message;
+    detail.Role = 'User';
+    detail.Status = 'Complete';
+    detail.HiddenToUser = false;
+    if (currentUser?.ID) detail.UserID = currentUser.ID;
+
+    if (!(await detail.Save())) {
+        const errorMessage = detail.LatestResult?.CompleteMessage ?? 'unknown error';
+        console.warn('[agents] detail save failed:', errorMessage);
+        return { Entity: null, ErrorMessage: errorMessage };
+    }
+    return { Entity: detail };
+}
+
+/**
+ * @deprecated Use `ConversationsRuntime.Instance.Streaming`, `ConversationTail`, and
+ * `ConversationLiveness` (via `UseConversationStreaming`) instead of polling status rows.
+ * Retained temporarily for legacy integration tests.
  */
 export async function GetConversationDetailStatus(detailId: string, contextUser?: UserInfo): Promise<string | null> {
     const rv = new RunView();
@@ -299,6 +343,7 @@ export async function GetConversationDetailStatus(detailId: string, contextUser?
             ExtraFilter: `ID='${detailId}'`,
             Fields: ['ID', 'Status'],
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
         },
         contextUser,
@@ -321,7 +366,9 @@ export async function CreateConversation(
     conv.NewRecord();
     conv.Name = name || 'New conversation';
     if (currentUser?.ID) conv.UserID = currentUser.ID;
-    conv.Type = 'Chat';
+    conv.TypeID =
+        ConversationEngine.Instance.ResolveConversationTypeID(CONVERSATION_TYPE_CODES.CHAT) ??
+        BUILT_IN_CONVERSATION_TYPE_IDS.CHAT;
     conv.IsArchived = false;
     conv.Status = 'Available';
     // Default Environment (matches the EnvironmentID column default in the schema).

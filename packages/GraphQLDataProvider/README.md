@@ -28,7 +28,7 @@ npm install @memberjunction/graphql-dataprovider
 - **Field Mapping**: Automatic mapping between client and server field names
 - **Session Management**: Persistent session IDs with automatic storage
 - **System User Client**: Specialized client for server-to-server communication
-- **Duplicate Detection**: Built-in support for finding and merging duplicate records
+- **Duplicate Detection & Merge**: Start duplicate detection runs, run the entry-time duplicate check, and merge records
 - **AI Operations**: Execute AI prompts and generate embeddings through GraphQL
 - **Simple Prompts**: Run ad-hoc AI prompts without stored configurations
 
@@ -164,6 +164,17 @@ async function deleteUser(userId: number) {
   return result;
 }
 ```
+
+#### Delta-Only `Save()` Wire Protocol on `Update` Mutations
+
+When saving an existing entity (`entity.IsSaved === true`) over `GraphQLDataProvider.Save()`, the provider transmits **only** the record's primary key(s) and dirty writable fields (`f.Dirty === true`, including dirty parent-chain fields in an IS-A hierarchy):
+
+- **`vars.input`**: Contains only primary keys and dirty writable fields. Clean fields, read-only fields (`__mj_CreatedAt`, `__mj_UpdatedAt`), virtual fields, and `NotLoaded` fields are omitted from the mutation input.
+- **`vars.input.OldValues___`**: Contains `Key`/`Value` pairs **only** for primary keys and dirty writable fields (recording their pre-mutation `OldValue` for server-side concurrency conflict detection).
+- **Server-Side Partial-Delta Handling (`ResolverBase`)**: When `ResolverBase.UpdateRecord` receives a partial-delta `OldValues___`, `MustLoadTruthFromDatabase` loads the authoritative row from the database (`InnerLoad`) before `TestAndSetClientOldValuesToDBValues` compares the dirty fields' old values against the database and applies `entityObject.SetMany(clientNewValues)` — preserving all untouched columns in the database.
+- **Full Response Selection**: The GraphQL mutation response selection set still requests all readable fields so `BaseEntity.finalizeSave()` refreshes server-generated timestamps and computed/virtual columns without marking clean fields `NotLoaded`.
+- **Forcing a Full Save (`IgnoreDirtyState: true`)**: Passing `options.IgnoreDirtyState = true` in `EntitySaveOptions` bypasses the dirty-only filter and sends all loaded writable fields in both `vars.input` and `vars.input.OldValues___`.
+- **`Create` Mutations Unchanged**: Creating a new record (`!entity.IsSaved`, or an IS-A promotion create) continues to send all loaded writable fields so client-initialized `NewRecord()` defaults and required `Create*Input` fields are transmitted.
 
 ### Executing Views and Reports
 
@@ -681,6 +692,61 @@ console.log(prompt.PromptRole); // From AIPrompt
 For comprehensive information about IS-A relationships in MemberJunction:
 - [IS-A Relationships Architecture](../MJCore/docs/isa-relationships.md) - Server-side implementation details, entity structure, and transaction management
 
+## Realtime session client (`GraphQLRealtimeSessionClient`)
+
+Typed transport for the realtime **session** surface of MJServer: mid-session **identity verification** and the
+**session event** subscription. It is what the browser realtime runtime and the embeddable widget call; it holds no
+logic (see `guides/TRANSPORT_LAYER_ARCHITECTURE_GUIDE.md`). The server side is documented in
+`packages/MJServer/src/realtimeSessions/README.md`; the event types live in `@memberjunction/ai-core-plus`.
+
+```typescript
+import { GraphQLDataProvider, GraphQLRealtimeSessionClient } from '@memberjunction/graphql-dataprovider';
+
+const client = new GraphQLRealtimeSessionClient(provider as GraphQLDataProvider);
+
+// 1. Listen first, so an event fired right after the request cannot be missed.
+const sub = client.SubscribeToSessionEventsOfType(agentSessionId, 'identity.verified').subscribe((event) => {
+    show(`Verified as ${event.Payload.VerifiedEmail}`); // typed payload
+});
+
+// 2. Ask for an emailed link + code.
+const sent = await client.RequestVerification({ AgentSessionID: agentSessionId, Name: 'Pat', Email: 'pat@acme.com' });
+if (!sent.Success) show(sent.Message);            // sent.ErrorCode is e.g. 'consumer_domain' | 'rate_limited'
+
+// 3. The person types the code (or opens the link on any device).
+const done = await client.SubmitVerificationCode({ AgentSessionID: agentSessionId, Code: typed });
+
+// 4. After a reconnect, events are NOT replayed: read the durable state.
+const status = await client.GetVerificationStatus(agentSessionId);
+```
+
+| Method | GraphQL | Notes |
+|---|---|---|
+| `RequestVerification({AgentSessionID, Name, Email})` | mutation `RequestRealtimeSessionVerification` | Policy and limits are enforced server-side. |
+| `SubmitVerificationCode({AgentSessionID, Code})` | mutation `SubmitRealtimeSessionVerificationCode` | Single use; wrong codes are counted. |
+| `GetVerificationStatus(agentSessionId)` | query `RealtimeSessionVerificationStatus` | The recovery path for a missed event. |
+| `SubscribeToSessionEvents(agentSessionId)` | subscription `RealtimeSessionEvents` | Reuses `GraphQLDataProvider.Subscribe` (the same WebSocket client as the other subscriptions). |
+| `SubscribeToSessionEventsOfType(agentSessionId, type)` | same | Narrowed to one event type with a typed payload. |
+
+Contracts worth knowing:
+
+- **The three request/response methods never throw.** A transport fault comes back as `Success: false` with
+  `ErrorCode: 'transport_error'` (a client-only code). Use `IsKnownRealtimeSessionVerificationErrorCode` to narrow
+  `ErrorCode`; the server may add codes, so the field is typed `string`.
+- **The email address and the typed code are never logged.**
+- **Events are validated.** `PayloadJson` is parsed with `ParseRealtimeSessionEvent`; malformed events are dropped and
+  logged, and a type this client does not know arrives as an `UnknownRealtimeSessionEvent` (ignore it) instead of
+  breaking an older client.
+- **Authorization is the session's own principal.** A subscription for someone else's session fails as an error on the
+  observable ("Realtime session not found."); the socket and other subscriptions are unaffected.
+- **Reconnects.** When the provider recycles an expired-token socket the observable *completes*. Re-subscribe, then call
+  `GetVerificationStatus` once.
+- **Multi-provider.** Construct it with the provider you mean (in Angular, `this.ProviderToUse`), never a hidden global.
+
+## Human handoff client (`GraphQLHandoffClient`)
+
+Typed GraphQL transport for MJServer's `HumanHandoffResolver` (`MyHandoffOffers`, `AcceptHandoffOffer`, `DeclineHandoffOffer`, and `HandoffOfferChanges` subscription). `HandoffOfferInfo` preserves top-level `Summary` and `InteractionID` alongside optional `Context?: HandoffContext` (`EscalationTrigger?`, `Verified?`, `PersonID?`, `OrganizationID?`, `ConversationID?`). When the server omits `Context` or returns GraphQL `null` values, `GraphQLHandoffClient` normalizes the response backward-compatibly so callers omitting `Context` are unaffected.
+
 ## Key Classes and Types
 
 | Class/Type | Description |
@@ -689,9 +755,12 @@ For comprehensive information about IS-A relationships in MemberJunction:
 | `GraphQLProviderConfigData` | Configuration class for setting up the GraphQL provider with authentication and connection details |
 | `GraphQLActionClient` | Client for executing actions and entity actions through GraphQL |
 | `GraphQLAIClient` | Client for AI operations including prompts, agents, and embeddings |
+| `GraphQLHandoffClient` | Typed client for human handoff offers (`GetMyOffers`, `AcceptOffer`, `DeclineOffer`, `ObserveOfferChanges`) and `HandoffContext` |
+| `GraphQLRealtimeSessionClient` | Typed client for realtime session identity verification and the `RealtimeSessionEvents` subscription |
 | `GraphQLSystemUserClient` | Specialized client for server-to-server communication using API keys |
 | `GraphQLTransactionGroup` | Manages complex multi-entity transactions with variable support |
 | `FieldMapper` | Handles automatic field name mapping between client and server |
+| `SmartFilterPreviewParams` / `SmartFilterPreviewResult` | Input and result types for ephemeral AI Smart Filter `WHERE` clause previews via `PreviewSmartFilter()` |
 | `setupGraphQLClient` | Helper function to quickly setup and configure the GraphQL client |
 
 ## API Documentation
@@ -709,14 +778,29 @@ For comprehensive information about IS-A relationships in MemberJunction:
 - `RunViews(params: RunViewParams[])` - Execute multiple views in parallel
 - `RunReport(params: RunReportParams)` - Execute a report
 - `RunQuery(params: RunQueryParams)` - Execute a custom query
+- `PreviewSmartFilter(params: SmartFilterPreviewParams): Promise<SmartFilterPreviewResult>` - Generate an ephemeral, field-level-security-screened SQL `WHERE` clause and user-facing explanation from a natural-language prompt via the `PreviewSmartFilter` GraphQL query without saving or mutating an `MJ: User Views` record. Validates `EntityName` and `Prompt` client-side, forwards optional `AlternateBaseView`, and returns `{ Success, WhereClause, UserExplanation, ErrorMessage? }`.
+
+```typescript
+const preview = await dataProvider.PreviewSmartFilter({
+  EntityName: 'Contacts',
+  Prompt: 'active contacts created this quarter',
+  AlternateBaseView: 'Active Directory Scope', // optional
+});
+if (preview.Success) {
+  console.log(preview.WhereClause, preview.UserExplanation);
+}
+```
 
 #### Transaction Operations
 - `CreateTransactionGroup()` - Create a new transaction group
 - `ExecuteTransaction(transaction: TransactionGroupBase)` - Execute a transaction group
 
-#### Duplicate Detection
-- `GetRecordDuplicates(request: PotentialDuplicateRequest)` - Find potential duplicate records
-- `MergeRecords(request: RecordMergeRequest, contextUser?: UserInfo, options?: EntityMergeOptions)` - Merge duplicate records with optional transaction scope support
+#### Duplicate Detection & Merge
+- `GetRecordDuplicates(request: PotentialDuplicateRequest)` - Start a list-based duplicate detection run on the server. The server creates a `MJ: Duplicate Runs` record and detection runs asynchronously, so the call returns `Status: 'Inprogress'` with no results; read the run's `MJ: Duplicate Run Details` / `MJ: Duplicate Run Detail Matches` rows for the outcome. Only `EntityID`, `ListID`, `EntityDocumentID`, `RecordIDs` and `ProbabilityScore` are part of the GraphQL input.
+- `MergeRecords(request: RecordMergeRequest, contextUser?: UserInfo, options?: EntityMergeOptions)` - Merge records into a surviving record in one server-side transaction: apply the optional `FieldMap`, re-point every dependent record, delete the merged records, and log the merge. The entity must have `AllowRecordMerge = true` (checked client-side before the call, and again on the server). `FieldMap` values are sent as strings. `EntityMergeOptions` is reserved and currently has no members.
+- `GraphQLAIClient.CheckDuplicateEntry({ EntityName, Values })` - Entry-time check: flags existing records that may duplicate the values a person is typing for a new record. Never throws; returns `Checked`, `NotConfigured`, `NotAuthorized` or `Failed`.
+
+See the [Duplicate Management Guide](../../guides/DUPLICATE_MANAGEMENT_GUIDE.md) for the full feature.
 
 #### Metadata Operations
 - `GetEntityRecordName(entityName: string, compositeKey: CompositeKey)` - Get display name for a record
@@ -766,6 +850,14 @@ For the warm-load smart-cache-check flow this matters a lot — the client reads
 
 For the full architecture — differential updates, Redis cross-server sync, session-based deduplication, and deployment topologies — see the [**Caching & Pub/Sub Guide**](../../guides/CACHING_AND_PUBSUB_GUIDE.md).
 
+### Sequenced Cache Invalidation & Delta Catch-Up
+
+`GraphQLDataProvider` tracks the server's monotonically increasing cache invalidation sequence number (`LastCacheInvalidationSequence` and `LastCacheServerProcessId`) delivered via both:
+- `X-MJ-Cache-Seq` and `X-MJ-Server-ID` HTTP response headers on GraphQL requests (`ProcessServerCacheSequenceHeader`), and
+- the `Sequence` field on `CacheInvalidation` WebSocket subscription events.
+
+When the client detects a sequence gap on the same server process (e.g., after a momentary WebSocket disconnect or background tab wake-up), it automatically calls `CatchUpCacheInvalidations(sinceSequence)` against the server's `GetCacheInvalidationsSince` query to replay missed invalidations in order without requiring a full cache flush. See the [**Server Scaling and Broadcast Architecture Guide**](../../guides/SERVER_SCALING_AND_BROADCAST_ARCHITECTURE.md).
+
 ## Dependencies
 
 - `@memberjunction/core` - Core MemberJunction functionality
@@ -785,6 +877,12 @@ For the full architecture — differential updates, Redis cross-server sync, ses
 - Modern browser with WebSocket support (for subscriptions)
 - MemberJunction GraphQL API endpoint
 - Valid JWT token or MJ API key for authentication
+
+## Meeting Collaboration Client (`GraphQLMeetingClient`)
+
+`GraphQLMeetingClient` (accepting either a full `GraphQLDataProvider` or a lightweight `GraphQLMeetingExecutor` for standalone unauthenticated guest flows) exposes typed queries and mutations for meeting scheduling, instant meetings (`CreateInstantMeeting`), ordered post-meeting recording segments (`MeetingRecordingSegments`), chat archives (`MeetingChatMessages`), persistent public/DM/reply/`MJ: Files` chat (`SendMeetingChatMessage`), message reactions (`ToggleMeetingChatReaction`), host `ChatPolicy` updates (`UpdateMeetingChatPolicy`), server-driven captions + WebVTT sidecar finalization (`StartMeetingCaptions`, `StopMeetingCaptions`), host/co-host moderation (`PromoteToCoHost`, `HostMuteParticipant`, `HostMuteAll`, `RequestParticipantUnmute`, `StopParticipantVideo`, `RemoveAndBanParticipant`, `LockMeeting`, `ReclaimHost`), and external guest / Waiting Room workflows (`ResolveGuestMeetingPreview`, `StartGuestMeetingSession`, `RequestWaitingRoomAdmission`, `PollGuestAdmissionStatus`, `PostWaitingRoomLobbyMessage`, `ListWaitingRoomEntries`, `AdmitWaitingRoomEntry`, `AdmitAllWaitingRoom`, `DenyWaitingRoomEntry`, `CreateMeetingGuestInvite`).
+
+`GraphQLLiveKitClient` additionally provides `StartRecording` (with `RecordingMode` `'Composite' | 'AudioOnly'` and `E2EEEnabled`), `PauseRecording`, `ResumeRecording`, `StopRecording`, and `GetRecordingStorageStatus` for live multi-segment cloud recording.
 
 ## License
 

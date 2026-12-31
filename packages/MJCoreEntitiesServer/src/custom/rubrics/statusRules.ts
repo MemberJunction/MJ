@@ -3,6 +3,7 @@ import { ValidationErrorInfo, ValidationErrorType, type ValidationResult } from 
 const VERSION_IMMUTABLE = 'A published rubric version is immutable. Create a new draft version to change it; only its Status may move between Published and Retired.';
 const CRITERION_FROZEN = 'Criteria of a published rubric version cannot be added, changed or removed. Create a new draft version.';
 const LEVEL_FROZEN = 'Level descriptors of a published rubric version cannot be added, changed or removed. Create a new draft version.';
+const EXAMPLE_FROZEN = 'Graded examples of a published rubric version cannot be added, changed or removed. Create a new draft version.';
 const BAND_FROZEN = 'Bands of a published rubric version cannot be added, changed or removed. Create a new draft version.';
 const EVALUATION_IMMUTABLE = 'A submitted rubric evaluation is immutable. To correct it, create a new evaluation that supersedes it.';
 
@@ -38,9 +39,10 @@ export function EvaluationStatusError(isNew: boolean, previous: string | null, n
     return EVALUATION_IMMUTABLE;
 }
 
-export function DraftChildError(kind: 'criterion' | 'level' | 'band', versionStatus: string | null | undefined): string | null {
+export function DraftChildError(kind: 'criterion' | 'level' | 'example' | 'band', versionStatus: string | null | undefined): string | null {
     if (!versionStatus || versionStatus === 'Draft') return null;
     if (kind === 'level') return LEVEL_FROZEN;
+    if (kind === 'example') return EXAMPLE_FROZEN;
     if (kind === 'band') return BAND_FROZEN;
     return CRITERION_FROZEN;
 }

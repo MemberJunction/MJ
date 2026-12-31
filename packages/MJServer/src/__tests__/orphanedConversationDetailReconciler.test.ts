@@ -20,8 +20,10 @@ const { mockGetEntityObject, writableStore } = vi.hoisted(() => ({
     writableStore: { last: null as Record<string, unknown> | null },
 }));
 
-vi.mock('@memberjunction/global', () => ({
-    UUIDsEqual: (a: string, b: string) => String(a).toLowerCase() === String(b).toLowerCase(),
+// The real UUID helpers: the reconciler indexes users with IndexByUUID, so a stub that only
+// provides UUIDsEqual would make the owner lookup throw (and the pass silently do nothing).
+vi.mock('@memberjunction/global', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@memberjunction/global')>()),
 }));
 
 vi.mock('@memberjunction/sqlserver-dataprovider', () => ({
@@ -72,6 +74,7 @@ function writable(saveResult = true, loadedStatus = 'In-Progress') {
         ID: DETAIL_ID,
         Status: loadedStatus,
         Message: '',
+        MarkServerAuthoredReply: vi.fn(),
         Load: vi.fn(async () => true),
         Save: vi.fn(async () => saveResult),
         LatestResult: { CompleteMessage: 'denied' },
@@ -230,6 +233,28 @@ describe('ReconcileOrphanedConversationDetails', () => {
         );
     });
 
+    it('resolves the owner when the conversation spells the user ID in a different case', async () => {
+        // The cached user is 'OWNER-1'; SQL Server and PostgreSQL disagree on UUID case, so the
+        // conversation row may carry it lower-cased. The owner lookup must still find the user.
+        script([detail()], [{ ConversationDetailID: DETAIL_ID, Status: 'Failed', CompletedAt: longAgo() }], 'owner-1');
+
+        await ReconcileOrphanedConversationDetails(PROVIDER, USER);
+
+        expect(mockGetEntityObject).toHaveBeenCalledWith(
+            'MJ: Conversation Details',
+            expect.objectContaining({ ID: 'OWNER-1' })
+        );
+    });
+
+    it("marks the close as the server's write: the reply gate refuses an unmarked change to a reply's status", async () => {
+        script([detail()], [{ ConversationDetailID: DETAIL_ID, Status: 'Failed', CompletedAt: longAgo() }]);
+
+        await ReconcileOrphanedConversationDetails(PROVIDER, USER);
+
+        expect(writableStore.last?.MarkServerAuthoredReply).toHaveBeenCalledOnce();
+        expect(writableStore.last?.Save).toHaveBeenCalled();
+    });
+
     it('leaves the detail alone when no owner can be resolved', async () => {
         script([detail()], [{ ConversationDetailID: DETAIL_ID, Status: 'Failed', CompletedAt: longAgo() }], null);
 
@@ -255,7 +280,7 @@ describe('ReconcileOrphanedConversationDetails', () => {
         );
         expect((detailCall?.[0] as RunViewParams).ExtraFilter).toBe(
             "Status = 'In-Progress' AND Role = 'AI' AND ID IN (SELECT [ConversationDetailID] FROM [__mj].[vwAIAgentRuns] " +
-            "WHERE [Status] IN ('Completed','AwaitingFeedback','Failed','Cancelled'))"
+            "WHERE [Status] IN ('Completed','AwaitingFeedback','Failed','Cancelled') AND [ParentRunID] IS NULL)"
         );
     });
 
@@ -279,5 +304,104 @@ describe('ReconcileOrphanedConversationDetails', () => {
     it('does nothing when no message is in progress', async () => {
         script([], []);
         expect(await ReconcileOrphanedConversationDetails(PROVIDER, USER)).toBe(0);
+    });
+
+    it('ignores completed child sub-agent runs so a live root turn stays open', async () => {
+        const d = detail();
+        mockRunView.mockImplementation(async (...args: unknown[]) => {
+            const params = args[0] as RunViewParams;
+            if (params.EntityName === 'MJ: Conversation Details') {
+                return { Success: true, Results: [d] };
+            }
+            if (params.EntityName === 'MJ: AI Agent Runs') {
+                const filtersRootOnly = /ParentRunID\s+IS\s+NULL/i.test(params.ExtraFilter ?? '');
+                const runs = filtersRootOnly
+                    ? [{ ConversationDetailID: DETAIL_ID, Status: 'Running', CompletedAt: null, ParentRunID: null }]
+                    : [
+                          { ConversationDetailID: DETAIL_ID, Status: 'Completed', CompletedAt: longAgo(), ParentRunID: 'ROOT-RUN-1' },
+                          { ConversationDetailID: DETAIL_ID, Status: 'Running', CompletedAt: null, ParentRunID: null },
+                      ];
+                return { Success: true, Results: runs };
+            }
+            if (params.EntityName === 'MJ: Conversations') {
+                return { Success: true, Results: [{ ID: CONVERSATION_ID, UserID: 'OWNER-1' }] };
+            }
+            throw new Error(`unexpected entity ${params.EntityName}`);
+        });
+        mockGetEntityObject.mockImplementation(async () => writable());
+
+        const closed = await ReconcileOrphanedConversationDetails(PROVIDER, USER);
+
+        const detailCall = mockRunView.mock.calls.find(
+            c => (c[0] as RunViewParams).EntityName === 'MJ: Conversation Details'
+        );
+        const runCall = mockRunView.mock.calls.find(
+            c => (c[0] as RunViewParams).EntityName === 'MJ: AI Agent Runs'
+        );
+        expect((detailCall?.[0] as RunViewParams).ExtraFilter).toContain('AND [ParentRunID] IS NULL');
+        expect((runCall?.[0] as RunViewParams).ExtraFilter).toMatch(/ParentRunID\s+IS\s+NULL/i);
+        expect(closed).toBe(0);
+        expect(mockGetEntityObject).not.toHaveBeenCalled();
+    });
+
+    it('passes BypassCache: true on every RunView query', async () => {
+        script([detail()], [{ ConversationDetailID: DETAIL_ID, Status: 'Failed', CompletedAt: longAgo() }]);
+
+        await ReconcileOrphanedConversationDetails(PROVIDER, USER);
+
+        expect(mockRunView.mock.calls).toHaveLength(3);
+        for (const [params] of mockRunView.mock.calls) {
+            expect((params as RunViewParams).BypassCache, `${(params as RunViewParams).EntityName} must bypass cache`).toBe(true);
+        }
+    });
+
+    it('matches ConversationDetailID and ConversationID case-insensitively across UUID casings', async () => {
+        mockRunView.mockImplementation(async (...args: unknown[]) => {
+            const params = args[0] as RunViewParams;
+            if (params.EntityName === 'MJ: Conversation Details') {
+                return { Success: true, Results: [detail({ ID: 'D1-UPPER', ConversationID: 'C1-UPPER' })] };
+            }
+            if (params.EntityName === 'MJ: AI Agent Runs') {
+                return { Success: true, Results: [{ ConversationDetailID: 'd1-upper', Status: 'Completed', CompletedAt: longAgo() }] };
+            }
+            if (params.EntityName === 'MJ: Conversations') {
+                return { Success: true, Results: [{ ID: 'c1-upper', UserID: 'OWNER-1' }] };
+            }
+            throw new Error(`unexpected entity ${params.EntityName}`);
+        });
+        mockGetEntityObject.mockImplementation(async () => writable());
+
+        const closed = await ReconcileOrphanedConversationDetails(PROVIDER, USER);
+
+        expect(closed).toBe(1);
+    });
+
+    it('skips an overlapping pass while another pass is already in flight for the same provider', async () => {
+        let releaseFirst!: () => void;
+        const gate = new Promise<void>(resolve => { releaseFirst = resolve; });
+        mockRunView.mockImplementation(async (...args: unknown[]) => {
+            const params = args[0] as RunViewParams;
+            if (params.EntityName === 'MJ: Conversation Details') {
+                await gate;
+                return { Success: true, Results: [] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const first = ReconcileOrphanedConversationDetails(PROVIDER, USER);
+        const second = ReconcileOrphanedConversationDetails(PROVIDER, USER);
+
+        let secondResolved = false;
+        void second.then(() => { secondResolved = true; });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        releaseFirst();
+        const [firstResult, secondResult] = await Promise.all([first, second]);
+
+        expect(secondResolved).toBe(true);
+        expect(firstResult).toBe(0);
+        expect(secondResult).toBe(0);
+        expect(mockRunView).toHaveBeenCalledTimes(1);
     });
 });

@@ -1,0 +1,17 @@
+[
+  {
+    "fields": {
+      "ApplicationID": null,
+      "Name": "Auth.ConnectedAccountHealthWorkflow",
+      "Value": "@lookup:MJ: AI Agents.Name=Auth: Connected Account Expiry and Remediation Workflow",
+      "Comments": "Global default MJ Flow workflow monitoring MJ: User Connected Accounts for upcoming OAuth token expiry, errors, and revocations. Accepts an MJ: AI Agents UUID or Agent Name (case-insensitive) resolving to an Active Flow agent. Set to 'disabled', 'none', or 'off' to opt out cleanly. Compiled OAuth PKCE, token encryption, and SSRF-guarded refresh token exchange remain strictly server-side with zero tokens exposed in Flow payloads or logs."
+    },
+    "primaryKey": {
+      "ID": "F92946FC-42B2-423E-A91F-DA3F577E2BBD"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:25.250Z",
+      "checksum": "47ca63550d7713c8d423a49cb34ea9b8dfcc6b15c3534be79e712aceda969bfa"
+    }
+  }
+]

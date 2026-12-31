@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { UserInfo, IMetadataProvider } from '@memberjunction/core';
+import { WellKnownUserSource, type UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { RoomAuthorizationService, SIP_CALL_ROOM_PREFIX } from '../room-authorization.js';
 
 const mockRunView = vi.fn();
@@ -65,7 +65,7 @@ describe('RoomAuthorizationService', () => {
       expect(batchParams.length).toBe(4);
       expect(batchParams[0].EntityName).toBe('MJ: Meetings');
       expect(batchParams[0].ResultType).toBe('simple');
-      expect(batchParams[0].Fields).toEqual(['ID', 'Status', 'HostUserID']);
+      expect(batchParams[0].Fields).toEqual(['ID', 'Status', 'HostUserID', 'AccessPolicy', 'WaitingRoomEnabled', 'LockState']);
       expect(batchParams[1].EntityName).toBe('MJ: Interactions');
       expect(batchParams[1].ResultType).toBe('simple');
       expect(batchParams[1].Fields).toEqual(['ID', 'Status', 'AgentSessionID']);
@@ -135,7 +135,33 @@ describe('RoomAuthorizationService', () => {
 
       const result = await service.AuthorizeRoomAccess('mtg-room', user, provider);
       expect(result.Authorized).toBe(true);
+      expect(result.IsMeetingHost).toBe(true);
       expect(mockRunView).not.toHaveBeenCalled();
+    });
+
+    it('A-P0-1: refuses IsMagicLinkAnonymous callers in the meeting branch even for Open meetings', async () => {
+      const anonUser: UserInfo = {
+        ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
+        Name: 'Anonymous',
+        Email: 'anonymous@mj.local',
+        IsMagicLinkAnonymous: true,
+      } as unknown as UserInfo;
+      const mockMeeting = {
+        ID: 'meeting-1',
+        Status: 'Live',
+        HostUserID: 'host-user-id',
+        AccessPolicy: 'Open',
+        WaitingRoomEnabled: false,
+      };
+      mockRunViews.mockResolvedValueOnce([
+        { Success: true, Results: [mockMeeting] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+      ]);
+      const result = await service.AuthorizeRoomAccess('mtg-room', anonUser, provider);
+      expect(result.Authorized).toBe(false);
+      expect(result.Reason).toMatch(/guest/i);
     });
 
     it('grants access when user is an accepted participant', async () => {
@@ -238,6 +264,99 @@ describe('RoomAuthorizationService', () => {
       const result = await service.AuthorizeRoomAccess('mtg-room', user, provider);
       expect(result.Authorized).toBe(false);
       expect(result.Reason).toMatch(/not a host or participant/i);
+    });
+
+    it('refuses access when participant is banned (BannedAt set)', async () => {
+      const mockMeeting = {
+        ID: 'meeting-1',
+        Status: 'Live',
+        HostUserID: 'other-host',
+      };
+      const mockParticipant = {
+        ID: 'part-1',
+        MeetingID: 'meeting-1',
+        UserID: user.ID,
+        InviteStatus: 'Accepted',
+        Role: 'Attendee',
+        BannedAt: '2026-12-13T04:00:00Z',
+      };
+
+      mockRunViews.mockResolvedValueOnce([
+        { Success: true, Results: [mockMeeting] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+      ]);
+      mockRunView.mockResolvedValueOnce({ Success: true, Results: [mockParticipant] });
+
+      const result = await service.AuthorizeRoomAccess('mtg-room', user, provider);
+      expect(result.Authorized).toBe(false);
+      expect(result.Reason).toMatch(/banned/i);
+    });
+
+    it('refuses non-host/non-cohost participant when LockState is Locked while allowing CoHost', async () => {
+      const mockMeeting = {
+        ID: 'meeting-1',
+        Status: 'Live',
+        HostUserID: 'other-host',
+        LockState: 'Locked',
+      };
+
+      mockRunViews.mockResolvedValueOnce([
+        { Success: true, Results: [mockMeeting] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+      ]);
+      mockRunView.mockResolvedValueOnce({
+        Success: true,
+        Results: [{ ID: 'part-att', MeetingID: 'meeting-1', UserID: user.ID, InviteStatus: 'Accepted', Role: 'Attendee', BannedAt: null }],
+      });
+
+      const attendeeRes = await service.AuthorizeRoomAccess('mtg-room', user, provider);
+      expect(attendeeRes.Authorized).toBe(false);
+      expect(attendeeRes.Reason).toMatch(/locked/i);
+
+      mockRunViews.mockResolvedValueOnce([
+        { Success: true, Results: [mockMeeting] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+      ]);
+      mockRunView.mockResolvedValueOnce({
+        Success: true,
+        Results: [{ ID: 'part-ch', MeetingID: 'meeting-1', UserID: user.ID, InviteStatus: 'Accepted', Role: 'CoHost', BannedAt: null }],
+      });
+
+      const coHostRes = await service.AuthorizeRoomAccess('mtg-room', user, provider);
+      expect(coHostRes.Authorized).toBe(true);
+    });
+
+    it('uses WellKnownUserSource system user for room & participant lookups so RLS cannot hide a meeting into ad-hoc access', async () => {
+      const systemUser = { ID: 'system-user-id', Name: 'System', Email: 'system@example.com' } as unknown as UserInfo;
+      const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValueOnce(systemUser);
+      try {
+        const mockMeeting = {
+          ID: 'meeting-rls-1',
+          Status: 'Scheduled',
+          HostUserID: 'host-user-id',
+        };
+        mockRunViews.mockResolvedValueOnce([
+          { Success: true, Results: [mockMeeting] },
+          { Success: true, Results: [] },
+          { Success: true, Results: [] },
+          { Success: true, Results: [] },
+        ]);
+        mockRunView.mockResolvedValueOnce({ Success: true, Results: [] });
+
+        const result = await service.AuthorizeRoomAccess('mtg-rls-room', user, provider);
+        expect(result.Authorized).toBe(false);
+        expect(result.Reason).toMatch(/not a host or participant/i);
+        expect(mockRunViews).toHaveBeenCalledWith(expect.any(Array), systemUser);
+        expect(mockRunView).toHaveBeenCalledWith(expect.any(Object), systemUser);
+      } finally {
+        sysSpy.mockRestore();
+      }
     });
   });
 
@@ -400,6 +519,69 @@ describe('RoomAuthorizationService', () => {
       const result = await service.AuthorizeRoomAccess('web-agent-room', user, provider);
       expect(result.Authorized).toBe(true);
       expect(mockRunView).not.toHaveBeenCalled();
+    });
+
+    describe('anonymous visitors (MJ#6044): every one is the ONE shared Anonymous user, so ownership is the scope check', () => {
+      const anonymous = { ID: 'anon-user', Name: 'Anonymous', IsMagicLinkAnonymous: true, AnonymousVisitorID: 'sid-b' } as unknown as UserInfo;
+      const agentRoomBatch = () => [
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [{ ID: 'bridge-1', AgentSessionID: 'session-web-1' }] },
+      ];
+
+      beforeEach(() => service.SetAnonymousSessionOwnerCheck(undefined));
+
+      it("refuses another visitor: the shared UserID matches, but the room's session is not in that visitor's scope", async () => {
+        mockRunViews.mockResolvedValueOnce(agentRoomBatch());
+        mockRunView.mockResolvedValueOnce({ Success: true, Results: [{ ID: 'session-web-1', UserID: 'anon-user' }] });
+        const check = vi.fn(async () => false);
+        service.SetAnonymousSessionOwnerCheck(check);
+
+        const result = await service.AuthorizeRoomAccess('web-agent-room', anonymous, provider);
+        expect(result.Authorized).toBe(false);
+        expect(result.Reason).toMatch(/anonymous/i);
+        expect(check).toHaveBeenCalledWith(['session-web-1'], anonymous, provider);
+      });
+
+      it("lets the visitor who owns the room's agent session in, decided by the registered scope check", async () => {
+        mockRunViews.mockResolvedValueOnce(agentRoomBatch());
+        service.SetAnonymousSessionOwnerCheck(async (ids, who) => ids.includes('session-web-1') && who === anonymous);
+
+        const result = await service.AuthorizeRoomAccess('web-agent-room', anonymous, provider);
+        expect(result.Authorized).toBe(true);
+      });
+
+      it('refuses every anonymous visitor when no scope check is registered (fails closed)', async () => {
+        mockRunViews.mockResolvedValueOnce(agentRoomBatch());
+        mockRunView.mockResolvedValueOnce({ Success: true, Results: [{ ID: 'session-web-1', UserID: 'anon-user' }] });
+
+        const result = await service.AuthorizeRoomAccess('web-agent-room', anonymous, provider);
+        expect(result.Authorized).toBe(false);
+      });
+
+      it('refuses, and logs, when the scope check throws', async () => {
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        mockRunViews.mockResolvedValueOnce(agentRoomBatch());
+        service.SetAnonymousSessionOwnerCheck(async () => { throw new Error('session read failed'); });
+
+        const result = await service.AuthorizeRoomAccess('web-agent-room', anonymous, provider);
+        expect(result.Authorized).toBe(false);
+        expect(logged.mock.calls.flat().join(' ')).toMatch(/web-agent-room.*session read failed|session read failed.*web-agent-room/);
+      });
+
+      it('refuses an anonymous caller in a call room that has no agent session to own (an accepted offer names the shared user)', async () => {
+        mockRunViews.mockResolvedValueOnce([
+          { Success: true, Results: [] },
+          { Success: true, Results: [{ ID: 'int-1', Status: 'Active', AgentSessionID: null }] },
+          { Success: true, Results: [{ ID: 'offer-1', Status: 'Accepted', TargetUserID: 'anon-user' }] },
+          { Success: true, Results: [] },
+        ]);
+        service.SetAnonymousSessionOwnerCheck(async () => true);
+
+        const result = await service.AuthorizeRoomAccess('phone-room', anonymous, provider);
+        expect(result.Authorized).toBe(false);
+      });
     });
 
     it('refuses access when user is a stranger (not owner and has no accepted offer)', async () => {

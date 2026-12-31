@@ -506,21 +506,21 @@ describe('GeminiRealtimeClient (extended)', () => {
             // Model remains busy in non-blocking mode
             expect(client.IsBusy).toBe(true);
 
-            // Send tool result
+            // Send tool result (no explicit 'interrupt' hint on DeepThinking / !supportsScheduling)
+            // -> queued behind active speech so it cannot cut off the model mid-sentence.
             client.SendToolResult('call-1', '{"found":true}');
-            expect(client.Fake.ToolResponses).toHaveLength(1);
+            expect(client.Fake.ToolResponses).toHaveLength(0);
 
             // Critical invariant (Punch List item 9 / Hazard 4.1):
             // No bare turnComplete: true was sent to interrupt active generation!
             expect(client.Fake.ClientContents).toHaveLength(1);
 
-            // When IDLE eventually arrives, the deferred openClientTurn is safely committed
+            // When IDLE eventually arrives, the queued tool response drains safely without interrupting speech
             client.Emit({
                 interactionStatus: 'IDLE',
             } as unknown as LiveServerMessage);
 
-            expect(client.Fake.ClientContents).toHaveLength(2);
-            expect(client.Fake.ClientContents[1]).toEqual({ turnComplete: true });
+            expect(client.Fake.ToolResponses).toHaveLength(1);
             expect(client.IsBusy).toBe(false);
         });
 
@@ -648,6 +648,24 @@ describe('GeminiRealtimeClient (extended)', () => {
             expect(noSchedClient.Fake.ToolResponses[0].functionResponses[0].scheduling).toBeUndefined();
         });
 
+        it('says why a scheduling hint was dropped without naming one model as the only one that schedules', async () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            try {
+                const c = new GeminiTestClient();
+                await c.Connect(
+                    makeGeminiConfig({ model: 'gemini-4-live', config: {}, idleSignal: 'interactionStatus', supportsScheduling: false, supportsBlocking: false }),
+                    new FakeMediaStream([new FakeTrack()])
+                );
+                c.Emit({ toolCall: { functionCalls: [{ id: 'c3', name: 'calc', args: {} }] } } as LiveServerMessage);
+                c.SendToolResult('c3', JSON.stringify({ ans: 42, scheduling: 'SILENT' }));
+                const message = warn.mock.calls.map((call) => String(call[0])).find((m) => m.includes('Dropping scheduling hint'));
+                expect(message).toContain('not supported by this session');
+                expect(message).not.toContain('only supported on gemini-3.8-live');
+            } finally {
+                warn.mockRestore();
+            }
+        });
+
         it('supports __mj_scheduling, accepts INTERRUPTED, strips scheduling keys from payload, and warns on unrecognized (Items 16, 17, 18)', async () => {
             const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
             try {
@@ -729,6 +747,105 @@ describe('GeminiRealtimeClient (extended)', () => {
             } as LiveServerMessage);
 
             expect(client.Fake.ClientContents).toHaveLength(1);
+        });
+
+        it('defaults omitted scheduling to WHEN_IDLE on non-blocking sessions that support scheduling', async () => {
+            const client = new GeminiTestClient();
+            await client.Connect(
+                makeGeminiConfig({
+                    model: 'gemini-live-1',
+                    config: {},
+                    idleSignal: 'turnComplete',
+                    supportsScheduling: true,
+                    supportsBlocking: false,
+                }),
+                new FakeMediaStream([new FakeTrack()])
+            );
+
+            client.Emit({
+                toolCall: { functionCalls: [{ id: 'c-default', name: 'ScreenShare', args: {} }] },
+            } as LiveServerMessage);
+            client.SendToolResult('c-default', JSON.stringify({ opened: true }));
+            expect(client.Fake.ToolResponses[0].functionResponses[0].scheduling).toBe('WHEN_IDLE');
+
+            client.Emit({
+                toolCall: { functionCalls: [{ id: 'c-interrupt', name: 'StopTool', args: {} }] },
+            } as LiveServerMessage);
+            client.SendToolResult('c-interrupt', JSON.stringify({ ok: true, __mj_scheduling: 'interrupt' }));
+            expect(client.Fake.ToolResponses[1].functionResponses[0].scheduling).toBe('INTERRUPT');
+        });
+
+        it('queues non-blocking tool results behind active speech when scheduling is unsupported unless interrupt is explicit', async () => {
+            const client = new GeminiTestClient();
+            await client.Connect(
+                makeGeminiConfig({
+                    model: 'gemini-3.8-live-extended-thinking',
+                    config: {},
+                    idleSignal: 'interactionStatus',
+                    supportsScheduling: false,
+                    supportsBlocking: false,
+                }),
+                new FakeMediaStream([new FakeTrack()])
+            );
+
+            client.Emit({
+                serverContent: { outputTranscription: { text: 'Still speaking' } },
+            } as LiveServerMessage);
+            client.Emit({
+                toolCall: { functionCalls: [{ id: 'c-quiet', name: 'ScreenShare', args: {} }] },
+            } as LiveServerMessage);
+            client.SendToolResult('c-quiet', JSON.stringify({ opened: true }));
+            expect(client.Fake.ToolResponses).toHaveLength(0);
+
+            client.Emit({
+                toolCall: { functionCalls: [{ id: 'c-urgent', name: 'Cancel', args: {} }] },
+            } as LiveServerMessage);
+            client.SendToolResult('c-urgent', JSON.stringify({ cancelled: true, __mj_scheduling: 'interrupt' }));
+            expect(client.Fake.ToolResponses).toHaveLength(1);
+            expect(client.Fake.ToolResponses[0].functionResponses[0].id).toBe('c-urgent');
+
+            client.Emit({
+                interactionStatus: 'IDLE',
+            } as unknown as LiveServerMessage);
+            expect(client.Fake.ToolResponses).toHaveLength(2);
+            expect(client.Fake.ToolResponses[1].functionResponses[0].id).toBe('c-quiet');
+        });
+
+        it('holds SendContextNote while buffered audio is still playing and flushes once playback finishes', async () => {
+            vi.useFakeTimers();
+            try {
+                const client = new GeminiTestClient();
+                await client.Connect(
+                    makeGeminiConfig({
+                        model: 'gemini-live-1',
+                        config: {},
+                        idleSignal: 'turnComplete',
+                        supportsScheduling: true,
+                        supportsBlocking: false,
+                    }),
+                    new FakeMediaStream([new FakeTrack()])
+                );
+
+                // Audio is actively playing out even though generationComplete cleared responseActive
+                client.Playback.IsPlaying = true;
+                client.Emit({
+                    serverContent: { generationComplete: true },
+                } as LiveServerMessage);
+
+                client.SendContextNote('Desktop control note');
+                expect(client.Fake.ClientContents).toHaveLength(0);
+
+                // Still playing after one poll tick — must remain queued
+                await vi.advanceTimersByTimeAsync(60);
+                expect(client.Fake.ClientContents).toHaveLength(0);
+
+                // Playback finishes — next drain check flushes the queued note cleanly
+                client.Playback.IsPlaying = false;
+                await vi.advanceTimersByTimeAsync(60);
+                expect(client.Fake.ClientContents).toHaveLength(1);
+            } finally {
+                vi.useRealTimers();
+            }
         });
     });
 
@@ -861,4 +978,114 @@ describe('GeminiRealtimeClient (extended)', () => {
             ]);
         });
     });
+
+    // ── Extended Thinking: one frame that completes the turn AND reports IDLE ────────────────────
+    describe('Extended Thinking: a frame carrying turnComplete and interactionStatus IDLE together', () => {
+        const extended = () =>
+            makeGeminiConfig({
+                model: 'gemini-3.8-live-extended-thinking',
+                config: {},
+                idleSignal: 'interactionStatus',
+                supportsScheduling: false,
+                supportsBlocking: false,
+            });
+        const turnCompleteAndIdle = () =>
+            ({ serverContent: { turnComplete: true }, interactionStatus: 'IDLE' }) as unknown as LiveServerMessage;
+
+        it('keeps a narration reply tagged narration, so the runtime never captions or saves it', async () => {
+            await connect(client, extended());
+            const { transcripts } = collect(client);
+            client.RequestSpokenUpdate('Tell the visitor you are still looking.');
+            beginModelTurn(client, 'Still looking, one moment.');
+            client.Emit(turnCompleteAndIdle());
+
+            const finals = transcripts.filter((t) => t.IsFinal && t.Role === 'Assistant');
+            expect(finals).toEqual([{ Role: 'Assistant', Text: 'Still looking, one moment.', IsFinal: true, Kind: 'narration' }]);
+        });
+
+        it('does not commit a context note the finished generation already consumed, so the model does not speak again', async () => {
+            await connect(client, extended());
+            client.SendContextNote('The visitor can see a whiteboard.');
+            client.RequestSpokenTurn('Greet the visitor.');
+            beginModelTurn(client, 'Hello, welcome.');
+            client.Emit(turnCompleteAndIdle());
+
+            // Only the note itself: no bare { turnComplete: true }, which would start a second, unsolicited reply.
+            expect(client.Fake.ClientContents).toEqual([
+                { turns: [{ role: 'user', parts: [{ text: 'The visitor can see a whiteboard.' }] }], turnComplete: false },
+            ]);
+        });
+
+        it('does not commit it when IDLE arrives in its own frame after the turn completed either', async () => {
+            await connect(client, extended());
+            client.SendContextNote('The visitor can see a whiteboard.');
+            client.RequestSpokenTurn('Greet the visitor.');
+            beginModelTurn(client, 'Hello, welcome.');
+            completeTurn(client);
+            client.Emit({ interactionStatus: 'IDLE' } as unknown as LiveServerMessage);
+
+            expect(client.Fake.ClientContents).toHaveLength(1);
+            expect(client.IsBusy).toBe(false);
+        });
+    });
+
+    // ── gemini-live-1 wire pact: supportsBlocking=true + toolsNonBlocking=true ───────────────────
+    describe('gemini-live-1 toolsNonBlocking pact override', () => {
+        const geminiLive1Config = () =>
+            makeGeminiConfig({
+                model: 'gemini-live-1',
+                config: {},
+                idleSignal: 'turnComplete',
+                supportsScheduling: true,
+                supportsBlocking: true,
+                toolsNonBlocking: true,
+            });
+
+        it('defaults omitted scheduling to WHEN_IDLE, sends fast tool results without waiting on IsAudioPlaying, and does not arm the 10s blocking backstop', async () => {
+            vi.useFakeTimers();
+            try {
+                await connect(client, geminiLive1Config());
+                // Simulate active audio playout when tool call arrives
+                client.Playback.IsPlaying = true;
+                beginModelTurn(client, 'On it.');
+                client.Emit({
+                    toolCall: { functionCalls: [{ id: 'call-fast', name: 'ControlDesktop', args: { operation: 'run_goal' } }] },
+                } as LiveServerMessage);
+
+                // Tool returns immediately while audio is still playing -> must NOT stall behind playback drain
+                client.SendToolResult('call-fast', JSON.stringify({ Success: true, Started: true }));
+                expect(client.Fake.ToolResponses).toHaveLength(1);
+                expect(client.Fake.ToolResponses[0].functionResponses[0].scheduling).toBe('WHEN_IDLE');
+
+                // Model finishes speaking its pre-tool turn; no 10s blocking backstop should latch busy
+                completeTurn(client);
+                expect(client.IsBusy).toBe(false);
+                await vi.advanceTimersByTimeAsync(GeminiRealtimeClient.BLOCKING_TOOL_REPLY_BACKSTOP_MS + 100);
+                expect(client.IsBusy).toBe(false);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('commits openClientTurn immediately when a non-blocking tool result arrives while idle, but defers during active generation', async () => {
+            await connect(client, geminiLive1Config());
+            client.SendContextNote('initial desktop note');
+            expect(client.Fake.ClientContents).toHaveLength(1);
+
+            // Model calls a tool silently without starting audio generation (responseActive=false)
+            client.Emit({
+                toolCall: { functionCalls: [{ id: 'call-silent', name: 'ControlDesktop', args: { operation: 'status' } }] },
+            } as LiveServerMessage);
+            client.SendToolResult('call-silent', JSON.stringify({ Success: true }));
+
+            expect(client.Fake.ToolResponses).toHaveLength(1);
+            expect(client.Fake.ToolResponses[0].functionResponses[0].scheduling).toBe('WHEN_IDLE');
+            // Safe commit when idle unblocks Gemini without cutting off speech
+            expect(client.Fake.ClientContents).toEqual([
+                { turns: [{ role: 'user', parts: [{ text: 'initial desktop note' }] }], turnComplete: false },
+                { turnComplete: true },
+            ]);
+        });
+    });
 });
+

@@ -1,0 +1,17 @@
+[
+  {
+    "fields": {
+      "ApplicationID": null,
+      "Name": "KnowledgeHub.IngestionWorkflow",
+      "Value": "@lookup:MJ: AI Agents.Name=Knowledge Hub: Ingestion and Canon Promotion Workflow",
+      "Comments": "Global default MJ Flow workflow executed by 'Knowledge Hub: Run Ingestion and Canon Workflow' (on demand or via scheduled job) to orchestrate Content Autotagging -> Entity and Canon Vector Sync -> Canon Contradiction Sweep -> Conditional Knowledge Steward Review -> Cycle Finalization. Accepts an MJ: AI Agents UUID or Agent Name (case-insensitive) resolving to an Active Flow agent. Set to 'disabled', 'none', or 'off' to opt out cleanly. Deployments wanting custom steward routing, Slack/Teams alerts, or domain-specific ingestion gates can clone or author a Flow workflow in Workflow Studio and update this setting globally (ApplicationID = null) or scoped to the Knowledge Hub application."
+    },
+    "primaryKey": {
+      "ID": "43FFBB31-7ADF-4FFF-A048-3A975BEBBB11"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:25.337Z",
+      "checksum": "5082c970ea495bbca1d58151a4e6df75826a54aa11caf1911bf8b5f89bbf567b"
+    }
+  }
+]

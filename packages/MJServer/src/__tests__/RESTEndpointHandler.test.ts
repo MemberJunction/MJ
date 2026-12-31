@@ -22,8 +22,9 @@ import type express from 'express';
 const {
     mockCrudCreate, mockCrudGet, mockCrudUpdate, mockCrudDelete,
     mockOpsRunView, mockOpsRunViews, mockOpsListEntities,
-    mockLogError, mockEntityList,
+    mockLogError, mockEntityList, mockCheckScope,
 } = vi.hoisted(() => ({
+    mockCheckScope: vi.fn(),
     mockCrudCreate: vi.fn(),
     mockCrudGet: vi.fn(),
     mockCrudUpdate: vi.fn(),
@@ -55,6 +56,10 @@ vi.mock('../rest/ViewOperationsHandler.js', () => ({
         runViews: mockOpsRunViews,
         listEntities: mockOpsListEntities,
     },
+}));
+
+vi.mock('../auth/APIKeyRequestScope.js', () => ({
+    AssertAPIKeyScopeForRequest: mockCheckScope,
 }));
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
@@ -96,6 +101,27 @@ function makeHandler(options: RESTEndpointHandlerOptions = {}): HandlerInternals
     return new RESTEndpointHandler(options) as unknown as HandlerInternals;
 }
 
+/**
+ * Sends one request through the handler's real router, so a test sees the middleware chain a
+ * route is registered with, and resolves once a response is written or the chain runs out.
+ */
+function dispatch(method: string, url: string, apiKeyHash?: string): Promise<{ status: number; body: unknown }> {
+    const router = new RESTEndpointHandler().GetRouter();
+    return new Promise((resolve) => {
+        let status = 200;
+        const res = {
+            status(code: number) { status = code; return res; },
+            json(body: unknown) { resolve({ status, body }); return res; },
+            send(body?: unknown) { resolve({ status, body }); return res; },
+        };
+        const req = {
+            method, url, originalUrl: `/api/v1${url}`, headers: { 'user-agent': 'vitest' }, ip: '127.0.0.1',
+            query: {}, body: {}, mjUser: MJ_USER, userPayload: { apiKeyHash },
+        };
+        router(req as unknown as express.Request, res as unknown as express.Response, () => resolve({ status: 404, body: undefined }));
+    });
+}
+
 const MJ_USER = {
     ID: 'user-1',
     Name: 'Testy',
@@ -110,6 +136,7 @@ interface ReqShape {
     query?: Record<string, string>;
     body?: unknown;
     mjUser?: UserInfo;
+    timeZone?: string;
 }
 
 function makeReq(shape: ReqShape = {}): express.Request {
@@ -118,6 +145,7 @@ function makeReq(shape: ReqShape = {}): express.Request {
         query: shape.query ?? {},
         body: shape.body ?? {},
         mjUser: shape.mjUser ?? MJ_USER,
+        userPayload: { TimeZone: shape.timeZone },
     } as unknown as express.Request;
 }
 
@@ -212,13 +240,15 @@ describe('RESTEndpointHandler.isEntityAllowed', () => {
         expect(wildcard.isEntityAllowed('Users')).toBe(true);
     });
 
-    it('SECURITY GAP: a mixed-case exact exclusion silently fails to exclude', () => {
-        // isEntityAllowed lowercases the entity name but compares it with === against
-        // the RAW configured pattern (only the wildcard branch lowercases patterns).
-        // An operator writing excludeEntities: ['Secrets'] — the natural casing —
-        // gets NO exclusion. Pinned so a normalization fix flips this test.
+    it('a mixed-case exact exclusion excludes (lists are normalized to lowercase)', () => {
         const handler = makeHandler({ ExcludeEntities: ['Secrets'] });
-        expect(handler.isEntityAllowed('Secrets')).toBe(true); // exclusion ineffective!
+        expect(handler.isEntityAllowed('Secrets')).toBe(false);
+        expect(handler.isEntityAllowed('Users')).toBe(true);
+    });
+
+    it('mixed-case schema lists match whatever casing the caller passes', () => {
+        expect(makeHandler({ ExcludeSchemas: ['VAULT'] }).isEntityAllowed('Secrets')).toBe(false);
+        expect(makeHandler({ IncludeSchemas: ['CRM'] }).isEntityAllowed('Users')).toBe(true);
     });
 
     it('exclusions override inclusions for the same entity', () => {
@@ -234,9 +264,10 @@ describe('RESTEndpointHandler.isEntityAllowed', () => {
         expect(handler.isEntityAllowed('Secrets')).toBe(false);
     });
 
-    it('SECURITY GAP: a mixed-case exact inclusion fails to include (same raw-pattern comparison)', () => {
+    it('a mixed-case exact inclusion includes (lists are normalized to lowercase)', () => {
         const handler = makeHandler({ IncludeEntities: ['Users'] });
-        expect(handler.isEntityAllowed('Users')).toBe(false); // include list active, but never matches
+        expect(handler.isEntityAllowed('Users')).toBe(true);
+        expect(handler.isEntityAllowed('Secrets')).toBe(false);
     });
 });
 
@@ -318,18 +349,18 @@ describe('RESTEndpointHandler middleware', () => {
             expect(mockLogError).toHaveBeenCalledWith(err);
         });
 
-        it('maps any other error to 500 with its message (or a generic fallback)', () => {
+        it('maps unmarked errors to a generic 500', () => {
             const handler = makeHandler();
             const { res, statusCode, jsonBody } = makeRes();
 
             handler.errorHandler(new Error('kaboom'), makeReq(), res, vi.fn());
             expect(statusCode()).toBe(500);
-            expect(jsonBody()).toEqual({ error: 'kaboom' });
+            expect(jsonBody()).toEqual({ error: 'The operation failed.' });
 
             const bare = makeRes();
             handler.errorHandler(new Error(''), makeReq(), bare.res, vi.fn());
             expect(bare.statusCode()).toBe(500);
-            expect(bare.jsonBody()).toEqual({ error: 'Internal server error' });
+            expect(bare.jsonBody()).toEqual({ error: 'The operation failed.' });
         });
     });
 });
@@ -363,7 +394,7 @@ describe('RESTEndpointHandler entity routes', () => {
             const denied = makeRes();
             await handler.getEntity(makeReq({ params: { entityName: 'Users', id: '9' } }), denied.res);
             expect(denied.statusCode()).toBe(400);
-            expect(denied.jsonBody()).toEqual({ error: 'User Testy does not have permission to read Users records' });
+            expect(denied.jsonBody()).toEqual({ error: 'The operation failed.' });
         });
 
         it('returns 500 when the CRUD layer throws', async () => {
@@ -374,7 +405,7 @@ describe('RESTEndpointHandler entity routes', () => {
             await handler.getEntity(makeReq({ params: { entityName: 'Users', id: '1' } }), res);
 
             expect(statusCode()).toBe(500);
-            expect(jsonBody()).toEqual({ error: 'infrastructure down' });
+            expect(jsonBody()).toEqual({ error: 'The operation failed.' });
             expect(mockLogError).toHaveBeenCalled();
         });
     });
@@ -392,7 +423,7 @@ describe('RESTEndpointHandler entity routes', () => {
             expect(mockCrudCreate).toHaveBeenCalledWith('Users', { Name: 'N' }, MJ_USER);
         });
 
-        it('returns 400 with error + details on failure (including permission denials)', async () => {
+        it('omits untrusted details from failed writes', async () => {
             mockCrudCreate.mockResolvedValue({
                 success: false,
                 error: 'User Testy does not have permission to create Users records',
@@ -404,10 +435,7 @@ describe('RESTEndpointHandler entity routes', () => {
             await handler.createEntity(makeReq({ params: { entityName: 'Users' }, body: {} }), res);
 
             expect(statusCode()).toBe(400);
-            expect(jsonBody()).toEqual({
-                error: 'User Testy does not have permission to create Users records',
-                details: { code: 'PERM' },
-            });
+            expect(jsonBody()).toEqual({ error: 'The operation failed.' });
         });
     });
 
@@ -516,7 +544,7 @@ describe('RESTEndpointHandler entity routes', () => {
             await handler.getEntityList(makeReq({ params: { entityName: 'Users' } }), res);
 
             expect(statusCode()).toBe(500);
-            expect(jsonBody()).toEqual({ error: 'does not have permission to read Users records' });
+            expect(jsonBody()).toEqual({ error: 'The operation failed.' });
         });
     });
 });
@@ -540,6 +568,17 @@ describe('RESTEndpointHandler view routes', () => {
             expect(jsonBody()).toEqual({ Success: true, Results: [{ ID: '1' }] });
         });
 
+        it('drops fields only server code may set, takes the time zone from the header, and keeps the route\'s entity over the body\'s', async () => {
+            mockOpsRunView.mockResolvedValue({ success: true, result: { Success: true, Results: [] } });
+            const handler = makeHandler();
+            const req = makeReq({ params: { entityName: 'Users' }, body: { EntityName: 'Secrets', TimeZone: 'Asia/Tokyo', MaxRows: 5 }, timeZone: 'Europe/Paris' });
+            const { res } = makeRes();
+
+            await handler.runView(req, res);
+
+            expect(mockOpsRunView).toHaveBeenCalledWith({ EntityName: 'Users', MaxRows: 5, TimeZone: 'Europe/Paris' }, MJ_USER);
+        });
+
         it('maps view-layer failures to 400', async () => {
             mockOpsRunView.mockResolvedValue({ success: false, error: 'does not have permission' });
             const handler = makeHandler();
@@ -548,7 +587,7 @@ describe('RESTEndpointHandler view routes', () => {
             await handler.runView(makeReq({ params: { entityName: 'Users' }, body: {} }), res);
 
             expect(statusCode()).toBe(400);
-            expect(jsonBody()).toEqual({ error: 'does not have permission' });
+            expect(jsonBody()).toEqual({ error: 'The view query failed. Details are in the server log.' });
         });
     });
 
@@ -589,6 +628,18 @@ describe('RESTEndpointHandler view routes', () => {
             expect(filtered).toEqual([{ EntityName: 'Users' }]);
             expect(user).toBe(MJ_USER);
             expect(jsonBody()).toEqual([{ Success: true, Results: [] }]);
+        });
+
+        it('drops fields only server code may set from every batched view', async () => {
+            mockOpsRunViews.mockResolvedValue({ success: true, results: [{ Success: true, Results: [] }] });
+            const handler = makeHandler();
+            const req = makeReq({ body: { params: [{ EntityName: 'Users', TimeZone: 'Asia/Tokyo' }] }, timeZone: 'Europe/Paris' });
+            const { res } = makeRes();
+
+            await handler.runViews(req, res);
+
+            const [sent] = mockOpsRunViews.mock.calls[0] as [RunViewParams[], UserInfo];
+            expect(sent).toEqual([{ EntityName: 'Users', TimeZone: 'Europe/Paris' }]);
         });
 
         it('maps view-layer batch failures to 400', async () => {
@@ -668,5 +719,63 @@ describe('RESTEndpointHandler user and metadata routes', () => {
                 TSType: 'string',
             }]);
         });
+    });
+});
+
+// ─── API-key scope tier ─────────────────────────────────────────────────────
+
+describe('RESTEndpointHandler API-key scopes', () => {
+    beforeEach(() => {
+        mockCheckScope.mockResolvedValue(undefined);
+        mockCrudCreate.mockResolvedValue({ success: true, entity: { ID: '1' } });
+        mockCrudUpdate.mockResolvedValue({ success: true, entity: { ID: '1' } });
+        mockCrudDelete.mockResolvedValue({ success: true });
+        mockOpsRunView.mockResolvedValue({ success: true, result: { Results: [] } });
+        mockOpsListEntities.mockResolvedValue({ Results: [] });
+    });
+
+    it.each([
+        ['POST', '/entities/Users', 'entity:create', 'Users'],
+        ['PUT', '/entities/Users/1', 'entity:update', 'Users'],
+        ['DELETE', '/entities/Users/1', 'entity:delete', 'Users'],
+        ['GET', '/entities/Users', 'view:run', 'Users'],
+        ['POST', '/views/Users', 'view:run', 'Users'],
+        ['PUT', '/users/user-1/favorites/Users/1', 'entity:update', 'User Favorites'],
+        ['DELETE', '/users/user-1/favorites/Users/1', 'entity:delete', 'User Favorites'],
+    ])('%s %s requires %s on %s', async (method, url, scope, resource) => {
+        await dispatch(method, url, 'hash-1');
+
+        expect(mockCheckScope).toHaveBeenCalledTimes(1);
+        expect(mockCheckScope).toHaveBeenCalledWith(
+            'hash-1',
+            scope,
+            resource,
+            MJ_USER,
+            { endpoint: `/api/v1${url}`, method, ipAddress: '127.0.0.1', userAgent: 'vitest' }
+        );
+    });
+
+    it('answers 403 and never reaches the handler when the key lacks the scope', async () => {
+        mockCheckScope.mockRejectedValue(new Error("API key lacks scope 'entity:create' for 'Users'"));
+
+        const response = await dispatch('POST', '/entities/Users', 'hash-1');
+
+        expect(response.status).toBe(403);
+        expect(response.body).toEqual({ error: 'Access denied.' });
+        expect(mockCrudCreate).not.toHaveBeenCalled();
+    });
+
+    it('runs the handler when the scope check passes', async () => {
+        const response = await dispatch('POST', '/entities/Users', 'hash-1');
+
+        expect(response.status).toBe(201);
+        expect(mockCrudCreate).toHaveBeenCalledTimes(1);
+    });
+
+    it('passes an undefined key hash for a JWT session, which the scope check treats as not applicable', async () => {
+        await dispatch('DELETE', '/entities/Users/1');
+
+        expect(mockCheckScope.mock.calls[0][0]).toBeUndefined();
+        expect(mockCrudDelete).toHaveBeenCalledTimes(1);
     });
 });

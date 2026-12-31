@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { BaseEmbeddings, GetAIAPIKey } from '@memberjunction/ai';
-import { AIEmbeddingRunner, EmbeddingRunResult } from '@memberjunction/ai-prompts';
+import { AIEmbeddingRunner, EmbeddingCarrierPrompts, EmbeddingRunResult } from '@memberjunction/ai-prompts';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { BaseResponse, VectorDBBase, VectorRecord } from '@memberjunction/ai-vectordb';
+import { BaseResponse, IndexDescription, IndexList, VectorDBBase, VectorRecord } from '@memberjunction/ai-vectordb';
 import { PageRecordsParams, VectorBase } from '@memberjunction/ai-vectors';
-import { BaseEntity, CompositeKey, EntityField, EntityFieldInfo, EntityInfo, IMetadataProvider, LogError, LogStatus, LogStatusEx, Metadata, RunView, RunViewResult, UserInfo } from '@memberjunction/core';
+import { BaseEntity, CompositeKey, EntityField, EntityFieldInfo, EntityInfo, GetIndexRestrictedFieldNames, IMetadataProvider, LogError, LogStatus, LogStatusEx, Metadata, RunView, RunViewResult, TypeScriptTypeFromSQLType, UserInfo } from '@memberjunction/core';
 import { MJAIModelEntity, MJEntityDocumentEntity, MJEntityDocumentTypeEntity, MJEntityRecordDocumentEntity, MJTemplateContentEntity,
   MJTemplateContentTypeEntity, MJTemplateEntity, MJTemplateEntityExtended, MJTemplateParamEntity, MJVectorDatabaseEntity, MJVectorIndexEntity } from '@memberjunction/core-entities';
 import { Float32VectorToBase64, IsValidUUID, MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
@@ -15,12 +15,25 @@ import { CombineExtraFilters, GetEntityDocumentRecordFilter, ParseEntityDocument
 import { EntityDocumentCache } from '@memberjunction/entity-documents';
 import { PagedRecords } from './PagedRecords';
 import { EntityDocumentTemplateDataBuilder } from './EntityDocumentTemplateData';
+import { NormalizeTemporalValue } from '../generic/temporalValues';
 import { AsyncBatchTransform } from './AsyncBatchTransform';
 import { Transform, TransformCallback, Writable } from 'node:stream';
 import { AIEngine } from '@memberjunction/aiengine';
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { TemplateRenderResult } from '@memberjunction/templates-base-types';
 import { KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
+
+/**
+ * Per-invocation mutable state for a single {@link EntityVectorSyncer.VectorizeEntity} run.
+ * Keeps errors and the effective user isolated when multiple documents run concurrently
+ * on the same syncer instance.
+ */
+interface VectorizeRunContext {
+  contextUser: UserInfo;
+  renderErrors: { RecordID: string; Message: string }[];
+  embedErrors: { RecordID: string; Message: string }[];
+  upsertErrors: { RecordID: string; Message: string }[];
+}
 
 /**
  * Class that specializes in vectorizing entities using embedding models and upserting them into Vector Databases 
@@ -46,11 +59,11 @@ export class EntityVectorSyncer extends VectorBase {
   set _endTime(value: Date) {
     this.EndTime = value;
   }
-  /** Accumulates render errors across batches so they can be reported through the progress callback */
+  /** Accumulates render errors for legacy direct helper calls without a per-run context */
   private _renderErrors: { RecordID: string; Message: string }[] = [];
-  /** Accumulates embedding generation errors across batches */
+  /** Accumulates embedding generation errors for legacy direct helper calls without a per-run context */
   private _embedErrors: { RecordID: string; Message: string }[] = [];
-  /** Accumulates vector-DB upsert errors across batches so a failed upsert is reflected in the run's success flag */
+  /** Accumulates vector-DB upsert errors for legacy direct helper calls without a per-run context */
   private _upsertErrors: { RecordID: string; Message: string }[] = [];
 
   /**
@@ -104,20 +117,26 @@ export class EntityVectorSyncer extends VectorBase {
     }
 
     const startTime: number = new Date().getTime();
-    super.CurrentUser = contextUser;
-    this._renderErrors = []; // reset for each vectorization run
-    this._embedErrors = []; // reset for each vectorization run
-    this._upsertErrors = []; // reset for each vectorization run
+    const runContext: VectorizeRunContext = {
+      contextUser,
+      renderErrors: [],
+      embedErrors: [],
+      upsertErrors: [],
+    };
     await TemplateEngineServer.Instance.Config(false, contextUser);
 
-    const entityDocument: MJEntityDocumentEntity = await this.GetEntityDocument(params.entityDocumentID);
+    const entityDocument: MJEntityDocumentEntity = await this.GetEntityDocument(params.entityDocumentID, contextUser);
     const vectorIndexEntity: MJVectorIndexEntity = this.getVectorIndexForEntityDocument(entityDocument);
-    const obj: VectorEmeddingData = await this.GetVectorDatabaseAndEmbeddingClassByEntityDocumentID(params.entityDocumentID);
+    const obj: VectorEmeddingData = await this.GetVectorDatabaseAndEmbeddingClassByEntityDocumentID(params.entityDocumentID, false, vectorIndexEntity, contextUser);
+
+    // The index decides the vector width, so the index decides the model. Refuses an index with
+    // no declared width, backfilling from the provider first where the provider can tell us.
+    const indexDimensions: number | null = await this.ResolveIndexDimensions(vectorIndexEntity, obj.vectorDB, contextUser);
 
     // Parse configuration for pipeline tuning
     const docConfig = this.parseDocumentConfig(entityDocument);
     const pipelineConfig = docConfig.pipeline;
-    const delayTimeMS: number = pipelineConfig?.delayBetweenCallsMs ?? 250;
+    const delayTimeMS: number = pipelineConfig?.delayBetweenCallsMs ?? 0;
 
     const md = this.ProviderToUse;
     const entity: EntityInfo | undefined = md.Entities.find((e) => UUIDsEqual(e.ID, params.entityID));
@@ -140,6 +159,20 @@ export class EntityVectorSyncer extends VectorBase {
       throw new Error('Templates used by Entity Documents should only have one associated Template Content record.');
     }
 
+    if (EntityVectorSyncer.INBOX_ZERO_PROSE_ENTITIES.has(entity.Name.trim().toLowerCase())) {
+      const refusal = `Refusing generic EntityVectorSyncer embedding for "${entity.Name}": private Inbox records MUST route through InboxSemanticSearchService with mandatory non-'Off' PII redaction, zero-prose vector metadata, and native owner/account pre-filtering (R1-H15).`;
+      LogError(refusal);
+      return {
+        success: false,
+        status: 'Failed',
+        errorMessage: refusal,
+        totalRecords: 0,
+        processedRecords: 0,
+        errorCount: 1,
+        elapsedMs: new Date().getTime() - startTime,
+      };
+    }
+
     this.ValidateTemplateContextParamAlignment(template);
 
     // Pipeline tuning: explicit params override config, config overrides defaults
@@ -151,7 +184,9 @@ export class EntityVectorSyncer extends VectorBase {
       template, templateContent, obj.embeddingRunner, obj.aiModelID, obj.embeddingModelAPIName, delayTimeMS,
       params.VectorizeBatchCount || pipelineConfig?.vectorizeBatchSize,
       pipelineConfig?.maxConcurrentEmbeddings,
-      vectorIndexEntity.Dimensions ?? undefined
+      indexDimensions,
+      vectorIndexEntity.Name,
+      runContext
     );
 
     // Parse the VectorIndex's ProviderConfig (opaque JSON blob) so Pinecone and
@@ -161,7 +196,8 @@ export class EntityVectorSyncer extends VectorBase {
     const vectorUpserter = this.createVectorUpserter(
       entityDocument, templateContent, obj.vectorDB, AIEngine.Instance.GetProviderIndexName(vectorIndexEntity), delayTimeMS,
       params.UpsertBatchCount || pipelineConfig?.upsertBatchSize,
-      vectorIndexProviderConfig
+      vectorIndexProviderConfig,
+      runContext
     );
 
     const erdUpserter = new AsyncBatchTransform<EmbeddingData, undefined, EmbeddingData>({
@@ -172,7 +208,7 @@ export class EntityVectorSyncer extends VectorBase {
         // record (the previous Promise.all(map(...)) issued an N+1 read storm —
         // ~1 RunView per source record — which tripped the sequential/duplicate
         // RunView telemetry). Saves remain per-record (BaseEntity contract).
-        await this.UpsertEntityRecordDocumentBatch(batch, super.CurrentUser);
+        await this.UpsertEntityRecordDocumentBatch(batch, runContext.contextUser);
         return batch;
       },
     });
@@ -193,9 +229,7 @@ export class EntityVectorSyncer extends VectorBase {
     // Throttled to emit only when the percentage changes to avoid flooding PubSub.
     let lastEmittedPct = -1;
     let dataStreamEnded = false;
-    const renderErrors = this._renderErrors; // capture reference for use in Transform closure
-    const embedErrors = this._embedErrors; // capture reference for use in Transform closure
-    const upsertErrors = this._upsertErrors; // capture reference for use in Transform closure
+    const { renderErrors, embedErrors, upsertErrors } = runContext; // capture per-run arrays for use in Transform closure
     const progressTracker = new Transform({
       objectMode: true,
       transform(chunk: EmbeddingData, _encoding: BufferEncoding, callback: TransformCallback) {
@@ -241,7 +275,7 @@ export class EntityVectorSyncer extends VectorBase {
       originalEndStream();
     };
 
-    this.startDataPaging(dataStream, params, md, entity, template, vectorIndexEntity, entityDocument, pageSize);
+    this.startDataPaging(dataStream, params, md, entity, template, vectorIndexEntity, entityDocument, pageSize, runContext);
 
     this.vlog(entityDocument.Name, 'pipeline started');
     // Terminal sink: a Writable that discards each chunk after the
@@ -269,8 +303,8 @@ export class EntityVectorSyncer extends VectorBase {
 
     // Emit final 100% completion with any accumulated render + embed + upsert errors.
     // This post-pipeline emission is authoritative: by the time pipeline() resolves, every
-    // upsert batch has settled, so _upsertErrors is fully populated.
-    const allErrors = [...this._renderErrors, ...this._embedErrors, ...this._upsertErrors];
+    // upsert batch has settled, so upsertErrors is fully populated.
+    const allErrors = [...runContext.renderErrors, ...runContext.embedErrors, ...runContext.upsertErrors];
     if (onProgress) {
       onProgress({
         TotalRecords: totalRecordsFed,
@@ -286,7 +320,7 @@ export class EntityVectorSyncer extends VectorBase {
     // or vector upsert must NOT report success. Callers that inspect `success` (KnowledgePipeline,
     // KnowledgeAgent) already handle the false branch.
     const success = allErrors.length === 0 && (totalRecordsFed === 0 || processedRecords === totalRecordsFed);
-    const errorMessage = this.buildVectorizeErrorSummary(totalRecordsFed, processedRecords);
+    const errorMessage = this.buildVectorizeErrorSummary(totalRecordsFed, processedRecords, runContext);
     const status = success ? 'Complete' : 'CompletedWithErrors';
     return {
       success, status, errorMessage,
@@ -301,16 +335,19 @@ export class EntityVectorSyncer extends VectorBase {
    * Build a human-readable summary of render + embed + upsert failures accumulated during the run,
    * or an empty string when there were none.
    */
-  private buildVectorizeErrorSummary(totalFed?: number, processed?: number): string {
+  private buildVectorizeErrorSummary(totalFed?: number, processed?: number, runContext?: VectorizeRunContext): string {
+    const renderErrors = runContext?.renderErrors ?? this._renderErrors;
+    const embedErrors = runContext?.embedErrors ?? this._embedErrors;
+    const upsertErrors = runContext?.upsertErrors ?? this._upsertErrors;
     const parts: string[] = [];
-    if (this._renderErrors.length > 0) {
-      parts.push(`${this._renderErrors.length} record(s) failed template rendering`);
+    if (renderErrors.length > 0) {
+      parts.push(`${renderErrors.length} record(s) failed template rendering`);
     }
-    if (this._embedErrors.length > 0) {
-      parts.push(`${this._embedErrors.length} record(s) failed embedding generation`);
+    if (embedErrors.length > 0) {
+      parts.push(`${embedErrors.length} record(s) failed embedding generation`);
     }
-    if (this._upsertErrors.length > 0) {
-      parts.push(`${this._upsertErrors.length} record(s) failed vector upsert`);
+    if (upsertErrors.length > 0) {
+      parts.push(`${upsertErrors.length} record(s) failed vector upsert`);
     }
     if (parts.length === 0 && totalFed !== undefined && processed !== undefined && processed < totalFed) {
       parts.push(`${totalFed - processed} record(s) failed to complete the vectorization pipeline`);
@@ -332,13 +369,15 @@ export class EntityVectorSyncer extends VectorBase {
     delayTimeMS: number,
     batchSize?: number,
     concurrencyLimit?: number,
-    embeddingDimensions?: number
+    indexDimensions?: number | null,
+    indexName?: string,
+    runContext?: VectorizeRunContext
   ): AsyncBatchTransform<Record<string, unknown>, undefined, EmbeddingData> {
     return new AsyncBatchTransform<Record<string, unknown>, undefined, EmbeddingData>({
       BatchSize: batchSize || 50,
       ConcurrencyLimit: concurrencyLimit ?? 2,
       ProcessBatch: (batch: Record<string, unknown>[]): Promise<EmbeddingData[]> =>
-        this.renderAndEmbedBatch(batch, template, templateContent, embeddingRunner, aiModelID, embeddingModelAPIName, delayTimeMS, embeddingDimensions),
+        this.renderAndEmbedBatch(batch, template, templateContent, embeddingRunner, aiModelID, embeddingModelAPIName, delayTimeMS, indexDimensions ?? undefined, indexName, runContext),
     });
   }
 
@@ -354,13 +393,14 @@ export class EntityVectorSyncer extends VectorBase {
     indexName: string,
     delayTimeMS: number,
     batchSize?: number,
-    providerConfig?: Record<string, unknown>
+    providerConfig?: Record<string, unknown>,
+    runContext?: VectorizeRunContext
   ): AsyncBatchTransform<EmbeddingData, undefined, EmbeddingData> {
     return new AsyncBatchTransform<EmbeddingData, undefined, EmbeddingData>({
       BatchSize: batchSize || 50,
       ConcurrencyLimit: 2,
       ProcessBatch: (batch: EmbeddingData[]): Promise<EmbeddingData[]> =>
-        this.upsertBatchToVectorDB(batch, entityDocument, templateContent, vectorDB, indexName, delayTimeMS, providerConfig),
+        this.upsertBatchToVectorDB(batch, entityDocument, templateContent, vectorDB, indexName, delayTimeMS, providerConfig, runContext),
     });
   }
 
@@ -377,23 +417,41 @@ export class EntityVectorSyncer extends VectorBase {
     aiModelID: string,
     embeddingModelAPIName: string,
     delayTimeMS: number,
-    embeddingDimensions?: number
+    embeddingDimensions?: number,
+    indexName?: string,
+    runContext?: VectorizeRunContext
   ): Promise<EmbeddingData[]> {
+    const contextUser = runContext?.contextUser ?? this.CurrentUser;
+    const renderErrors = runContext?.renderErrors ?? this._renderErrors;
+    const embedErrors = runContext?.embedErrors ?? this._embedErrors;
     TemplateEngineServer.Instance.SetupNunjucks();
     const validEntries: { text: string; record: Record<string, unknown> }[] = [];
 
+    let blankOutputCount = 0;
     for (const entityData of batch) {
       // No pre-validation — entity records commonly have null fields (e.g. Bio, State)
       // and the Nunjucks templates handle missing data gracefully via {% if Field %} conditionals.
       // Pass SuppressWarnings=true since entity doc vectorization doesn't need warnings for missing fields.
-      const result: TemplateRenderResult = await TemplateEngineServer.Instance.RenderTemplate(template, templateContent, entityData, true, true);
+      const result: TemplateRenderResult = await TemplateEngineServer.Instance.RenderTemplate(
+        template, templateContent, entityData, true, true, { ContextUser: contextUser }
+      );
       if (result.Success) {
-        validEntries.push({ text: result.Output, record: entityData });
+        if (result.Output && result.Output.trim().length > 0) {
+          validEntries.push({ text: result.Output, record: entityData });
+        } else {
+          blankOutputCount++;
+        }
       } else {
         const recordID = String(entityData.__mj_recordID ?? entityData.ID ?? 'unknown');
         LogError(`Error rendering template for record ${recordID}`, undefined, result.Message);
-        this._renderErrors.push({ RecordID: recordID, Message: result.Message });
+        renderErrors.push({ RecordID: recordID, Message: result.Message });
       }
+    }
+
+    if (blankOutputCount > 0) {
+      LogStatus(
+        `EntityVectorSyncer: skipped ${blankOutputCount} record(s) whose rendered template "${template.Name}" produced empty text.`
+      );
     }
 
     if (validEntries.length === 0) {
@@ -403,26 +461,28 @@ export class EntityVectorSyncer extends VectorBase {
     let embeddings: EmbeddingRunResult;
     try {
       embeddings = await this.EmbedRenderedTexts(
-        validEntries.map(e => e.text), embeddingRunner, aiModelID, embeddingDimensions, template.Name
+        validEntries.map(e => e.text), embeddingRunner, aiModelID, embeddingDimensions, template.Name, contextUser
       );
     } catch (err) {
       const msg = `Embedding model "${embeddingModelAPIName}" threw an error: ${err instanceof Error ? err.message : String(err)}`;
       LogError(msg);
       for (const entry of validEntries) {
         const recordID = String(entry.record.__mj_recordID ?? entry.record.ID ?? 'unknown');
-        this._embedErrors.push({ RecordID: recordID, Message: msg });
+        embedErrors.push({ RecordID: recordID, Message: msg });
       }
       return [];
     }
 
-    await new Promise<void>((resolve) => setTimeout(resolve, delayTimeMS));
+    if (delayTimeMS > 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, delayTimeMS));
+    }
 
     if (!embeddings || !embeddings.Success || !embeddings.Vectors || embeddings.Vectors.length === 0) {
       const msg = `Embedding model "${embeddingModelAPIName}" failed: ${embeddings?.ErrorMessage ?? 'Returned 0 vectors'}. Check credentials and check model availability.`;
       LogError(msg);
       for (const entry of validEntries) {
         const recordID = String(entry.record.__mj_recordID ?? entry.record.ID ?? 'unknown');
-        this._embedErrors.push({ RecordID: recordID, Message: msg });
+        embedErrors.push({ RecordID: recordID, Message: msg });
       }
       return [];
     }
@@ -432,10 +492,12 @@ export class EntityVectorSyncer extends VectorBase {
       LogError(msg);
       for (const entry of validEntries) {
         const recordID = String(entry.record.__mj_recordID ?? entry.record.ID ?? 'unknown');
-        this._embedErrors.push({ RecordID: recordID, Message: msg });
+        embedErrors.push({ RecordID: recordID, Message: msg });
       }
       return [];
     }
+
+    this.AssertVectorWidth(embeddings, embeddingDimensions, embeddingModelAPIName, indexName);
 
     return embeddings.Vectors.map((vector: number[], index: number) => ({
       ID: index,
@@ -454,6 +516,144 @@ export class EntityVectorSyncer extends VectorBase {
   }
 
   /**
+   * Refuse a batch whose vectors are not the width the index accepts, before a single record is
+   * upserted.
+   *
+   * The `Dimensions` argument threaded into `RunEmbedding` is a **request hint, not a contract**:
+   * only some providers honour it (OpenAI's `text-embedding-3-*` family does), a local ONNX model
+   * is free to ignore it entirely, and nothing downstream ever compared what came back against
+   * what the index accepts. The consequences split by provider and both are bad:
+   *
+   *   - A provider that enforces width rejects the upsert. Pinecone's own driver already knows
+   *     this failure by name — see the comment on its `CreateRecords` catch block quoting
+   *     *"Vector dimension 1536 does not match the dimension of the index 512"* — but it only
+   *     learns it after the API round trip, per batch, for the whole run.
+   *   - A provider that does not enforce width accepts them, and the index silently ends up
+   *     holding vectors of two widths, which makes similarity search quietly meaningless.
+   *
+   * Throwing is deliberate and not per-record: every vector in the run comes from the same model,
+   * so a first-batch mismatch is a run-level misconfiguration. Continuing would spend the
+   * embedding budget on vectors that cannot be stored.
+   *
+   * Skipped when the index declares no width — see {@link ResolveIndexDimensions} for when that
+   * is legitimate.
+   */
+  protected AssertVectorWidth(
+    embeddings: EmbeddingRunResult,
+    expectedDimensions: number | undefined,
+    embeddingModelAPIName: string,
+    indexName?: string
+  ): void {
+    if (!expectedDimensions || expectedDimensions <= 0) {
+      return;
+    }
+    const offending = embeddings.Vectors.find(v => Array.isArray(v) && v.length !== expectedDimensions);
+    if (!offending) {
+      return;
+    }
+    const modelLabel = embeddings.ModelName || embeddingModelAPIName || 'the configured embedding model';
+    throw new Error(
+      `Embedding width mismatch: model "${modelLabel}" returned ${offending.length}-dimension vectors, ` +
+      `but vector index "${indexName ?? 'unknown'}" accepts ${expectedDimensions} dimensions. ` +
+      `Nothing was upserted. Either point the index at a model that produces ${expectedDimensions} dimensions, ` +
+      `or create an index of ${offending.length} dimensions for this model.`
+    );
+  }
+
+  /**
+   * The width this index accepts, or `null` when the index legitimately has none.
+   *
+   * Order of preference:
+   *
+   *   1. `VectorIndex.Dimensions` when it is set. This is the operator's declaration, or the width
+   *      `MJVectorIndexEntityServer` learned by probing the embedding model at create time and
+   *      wrote back once the provider accepted the index. It is what the embedding request honours.
+   *   2. Fallback only: the provider's own answer, via `ListIndexes()`, written back onto the row.
+   *      This covers rows whose `Dimensions` is still null: indexes created before the create-time
+   *      probe existed (the Knowledge Hub create-index form never set it, and the old write-back
+   *      never ran when the provider call failed), and a row read before its detached provisioning
+   *      has finished writing back. Refusing those rows outright would strand them, so the
+   *      provider is asked first and the row is repaired.
+   *   3. Refuse. An index whose width nobody can state cannot have embeddings checked against
+   *      it, and that is the exact state the check exists to prevent.
+   *
+   * `null` is returned only for a driver that owns no index object
+   * ({@link VectorDBBase.ManagesIndexes} `=== false`): for `SimpleVectorServiceProvider` the
+   * "index" is a logical pairing and the vectors live in `MJ: Entity Record Documents.VectorJSON`,
+   * a JSON column with no fixed width. There is nothing to check against and nothing to refuse.
+   */
+  protected async ResolveIndexDimensions(vectorIndex: MJVectorIndexEntity, vectorDB: VectorDBBase, contextUser?: UserInfo): Promise<number | null> {
+    if (!vectorDB.ManagesIndexes) {
+      return null;
+    }
+
+    if (vectorIndex.Dimensions && vectorIndex.Dimensions > 0) {
+      return vectorIndex.Dimensions;
+    }
+
+    const described = await this.describeIndexInProvider(vectorIndex, vectorDB);
+    if (described) {
+      LogStatus(`Vector index "${vectorIndex.Name}" had no Dimensions recorded; the provider reports ${described.dimension}. Writing it back to the record.`);
+      vectorIndex.Dimensions = described.dimension;
+      if (!vectorIndex.Metric && described.metric) {
+        vectorIndex.Metric = described.metric;
+      }
+      if (!vectorIndex.ExternalID) {
+        vectorIndex.ExternalID = described.name;
+      }
+      const saved = contextUser
+        ? await this.saveEntityWithUser(vectorIndex, contextUser)
+        : await this.SaveEntity(vectorIndex);
+      if (!saved) {
+        // The width is still usable for this run even if we could not persist it; say so rather
+        // than silently re-querying the provider on every future run.
+        LogError(`Could not write the provider-reported Dimensions back to vector index "${vectorIndex.Name}": ${vectorIndex.LatestResult?.CompleteMessage ?? 'save returned false'}`);
+      }
+      return described.dimension;
+    }
+
+    throw new Error(
+      `Vector index "${vectorIndex.Name}" (ID: ${vectorIndex.ID}) has no Dimensions recorded, and the vector ` +
+      `database provider could not tell us the width of the index it holds. Without a width, the embeddings ` +
+      `this run produces cannot be checked against the index and could be silently unusable. ` +
+      `Set Dimensions on the Vector Index record to the width of its embedding model (for example 1536 for ` +
+      `text-embedding-3-small, 768 for all-mpnet-base-v2), or recreate the index so the provider reports it.`
+    );
+  }
+
+  /**
+   * Ask the provider to describe this index, matching on `ExternalID` first and then `Name`.
+   *
+   * Both are tried because `ExternalID` — the provider's own identifier, which is the sanitized
+   * form of the name — is null on every row whose write-back never completed, which is precisely
+   * the population this lookup exists to repair.
+   *
+   * A provider that reports `dimension: 0` is reporting "I do not know" (Qdrant's list endpoint
+   * does exactly this), not a zero-width index, so it is treated as no answer.
+   */
+  private async describeIndexInProvider(vectorIndex: MJVectorIndexEntity, vectorDB: VectorDBBase): Promise<IndexDescription | null> {
+    const wanted = [vectorIndex.ExternalID, vectorIndex.Name]
+      .filter((n): n is string => !!n && n.trim().length > 0)
+      .map(n => n.trim().toLowerCase());
+    if (wanted.length === 0) {
+      return null;
+    }
+
+    try {
+      const list: IndexList = await vectorDB.ListIndexes();
+      const match = (list.indexes ?? []).find(i => wanted.includes((i.name ?? '').trim().toLowerCase()));
+      if (!match || !(match.dimension > 0)) {
+        return null;
+      }
+      return match;
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      LogError(`Could not list indexes on the vector database provider while resolving the width of "${vectorIndex.Name}": ${msg}`);
+      return null;
+    }
+  }
+
+  /**
    * Embeds one batch of rendered texts on the entity document's model. The `ModelID` pin keeps the
    * vector index single-model: unpinned, the runner may answer from any Embeddings model.
    * `embeddingDimensions` is the index's `MJ: Vector Indexes.Dimensions` (undefined for the model's
@@ -464,13 +664,15 @@ export class EntityVectorSyncer extends VectorBase {
     embeddingRunner: AIEmbeddingRunner,
     aiModelID: string,
     embeddingDimensions: number | undefined,
-    templateName: string
+    templateName: string,
+    contextUser?: UserInfo
   ): Promise<EmbeddingRunResult> {
     return embeddingRunner.RunEmbedding({
       Texts: texts,
+      PromptName: EmbeddingCarrierPrompts.VectorSync,
       ModelID: aiModelID,
       Dimensions: embeddingDimensions,
-      ContextUser: this.CurrentUser,
+      ContextUser: contextUser ?? this.CurrentUser,
       Description: `Vector sync batch (${templateName})`,
     });
   }
@@ -510,6 +712,27 @@ export class EntityVectorSyncer extends VectorBase {
   private static readonly UNSTORABLE_TYPES = new Set(['varbinary', 'image', 'binary', 'timestamp', 'rowversion']);
 
   /**
+   * Multi-user Inbox entities whose shared vector index metadata is restricted strictly to
+   * non-sensitive routing keys (zero Subject, BodyPlainText, Snippet, or Sender prose).
+   */
+  private static readonly INBOX_ZERO_PROSE_ENTITIES = new Set([
+    'mj: inbox messages',
+    'mj: inbox threads',
+  ]);
+  private static readonly INBOX_ALLOWED_ROUTING_METADATA_FIELDS = new Set([
+    'id',
+    'threadid',
+    'accountid',
+    'owneruserid',
+    'receivedat',
+    'sentat',
+    'lastmessageat',
+    'direction',
+    'sourcechannelkind',
+    'deletionstate',
+  ]);
+
+  /**
    * Get fields to include in vector metadata for display in search results.
    * Respects EntityDocumentConfiguration.metadata.fieldStrategy and per-field overrides.
    *
@@ -522,8 +745,38 @@ export class EntityVectorSyncer extends VectorBase {
    *   __mj_* fields can be included by name. Only genuinely unstorable binary types are
    *   refused (with a logged warning, never a silent drop).
    * "exclude" strategy: all eligible fields except those listed with included=false.
+   *
+   * Whatever the strategy, a field that field-level security restricts for any role is never
+   * stored: vector metadata is shared by every reader of the index. Naming one explicitly is
+   * refused with a logged warning.
    */
   private getDisplayFields(entityInfo: EntityInfo | undefined, metadataConfig?: EntityDocumentMetadataConfig): EntityFieldInfo[] {
+    let configured = this.getConfiguredDisplayFields(entityInfo, metadataConfig);
+    const entityLower = entityInfo?.Name?.trim().toLowerCase() ?? '';
+    if (EntityVectorSyncer.INBOX_ZERO_PROSE_ENTITIES.has(entityLower)) {
+      configured = configured.filter(f => {
+        if (EntityVectorSyncer.INBOX_ALLOWED_ROUTING_METADATA_FIELDS.has(f.Name.toLowerCase())) {
+          return true;
+        }
+        if (metadataConfig?.fields?.[f.Name]?.included === true) {
+          LogError(`Field "${f.Name}" of "${entityInfo?.Name}" contains private Inbox content and cannot be stored in shared vector metadata — ignoring its explicit inclusion`);
+        }
+        return false;
+      });
+    }
+    const restricted = GetIndexRestrictedFieldNames(entityInfo);
+    if (restricted.size === 0) return configured;
+    return configured.filter(f => {
+      if (!restricted.has(f.Name.toLowerCase())) return true;
+      if (metadataConfig?.fields?.[f.Name]?.included === true) {
+        LogError(`Field "${f.Name}" of "${entityInfo?.Name}" is restricted by field-level security for at least one role and cannot be stored in vector metadata — ignoring its explicit inclusion`);
+      }
+      return false;
+    });
+  }
+
+  /** The display fields the entity document's metadata configuration selects, before field-level security is applied. */
+  private getConfiguredDisplayFields(entityInfo: EntityInfo | undefined, metadataConfig?: EntityDocumentMetadataConfig): EntityFieldInfo[] {
     if (!entityInfo) return [];
 
     const strategy = metadataConfig?.fieldStrategy ?? 'all';
@@ -656,8 +909,11 @@ export class EntityVectorSyncer extends VectorBase {
   }
 
   /**
-   * Adds the system-injected RecordID / Entity / TemplateID keys — omitted entirely
-   * under the 'explicit' strategy, where metadata contains only configured fields.
+   * Adds the system-injected RecordID / Entity / EntityDocumentID / TemplateID keys — omitted
+   * entirely under the 'explicit' strategy, where metadata contains only configured fields.
+   *
+   * EntityDocumentID is what scopes a query to one document when several documents share an
+   * index (`SharedIndexFilterOptions.EntityDocumentIDs`) — duplicate detection filters on it.
    */
   protected addSystemMetadata(
     metadata: Record<string, string | number | boolean>,
@@ -669,6 +925,7 @@ export class EntityVectorSyncer extends VectorBase {
     if (explicit) return;
     metadata['RecordID'] = String(embeddingItem.__mj_compositeKey ?? '');
     metadata['Entity'] = entityDocument.Entity;
+    metadata['EntityDocumentID'] = entityDocument.ID;
     metadata['TemplateID'] = templateContent.ID;
   }
 
@@ -694,7 +951,7 @@ export class EntityVectorSyncer extends VectorBase {
   ): void {
     const includeUpdatedAt = explicit ? metadataConfig?.includeUpdatedAt === true : metadataConfig?.includeUpdatedAt !== false;
     if (record['__mj_UpdatedAt'] && includeUpdatedAt) {
-      metadata['__mj_UpdatedAt'] = String(record['__mj_UpdatedAt']);
+      metadata['__mj_UpdatedAt'] = String(NormalizeTemporalValue(null, record['__mj_UpdatedAt']));
     }
   }
 
@@ -703,6 +960,18 @@ export class EntityVectorSyncer extends VectorBase {
    * numeric, date fields can convert to epoch seconds/milliseconds via `storeAs`,
    * uniqueidentifier values are lowercase-normalized, and long strings are truncated.
    */
+  /**
+   * A display field's value as a number. A temporal field arrives as normalized text (`YYYY-MM-DD`
+   * or ISO 8601, see {@link NormalizeTemporalValue}), which `Number()` turns into NaN, so it is read
+   * back as epoch milliseconds, the documented meaning of `storeAs: 'number'` for a date.
+   */
+  private metadataNumber(field: EntityFieldInfo, val: unknown): number {
+    if (TypeScriptTypeFromSQLType(field.Type ?? '') === 'Date') {
+      return val instanceof Date ? val.getTime() : Date.parse(String(val));
+    }
+    return Number(val);
+  }
+
   protected addDisplayFieldsMetadata(
     metadata: Record<string, string | number | boolean>,
     record: Record<string, unknown>,
@@ -710,7 +979,7 @@ export class EntityVectorSyncer extends VectorBase {
     metadataConfig?: EntityDocumentMetadataConfig
   ): void {
     for (const field of displayFields) {
-      const val = record[field.Name];
+      const val = NormalizeTemporalValue(field.Type, record[field.Name]);
       if (val == null) continue;
 
       const fieldCfg = metadataConfig?.fields?.[field.Name];
@@ -724,7 +993,7 @@ export class EntityVectorSyncer extends VectorBase {
           metadata[field.Name] = storeAs === 'epochSeconds' ? Math.floor(ms / 1000) : ms;
         }
       } else if (storeAs === 'number' || (storeAs == null && isNumericType)) {
-        const n = Number(val);
+        const n = this.metadataNumber(field, val);
         if (!Number.isNaN(n)) metadata[field.Name] = n;
       } else if (storeAs === 'boolean') {
         metadata[field.Name] = Boolean(val);
@@ -747,8 +1016,10 @@ export class EntityVectorSyncer extends VectorBase {
     vectorDB: VectorDBBase,
     indexName: string,
     delayTimeMS: number,
-    providerConfig?: Record<string, unknown>
+    providerConfig?: Record<string, unknown>,
+    runContext?: VectorizeRunContext
   ): Promise<EmbeddingData[]> {
+    const upsertErrors = runContext?.upsertErrors ?? this._upsertErrors;
     // Parse entity document configuration for ID strategy + metadata enrichment settings
     const docConfig = this.parseDocumentConfig(entityDocument);
     const metadataConfig = docConfig.metadata;
@@ -792,11 +1063,13 @@ export class EntityVectorSyncer extends VectorBase {
       // Record one error per record in the failed batch so the run's success flag and the
       // progress callback reflect the failure instead of silently reporting success.
       for (const item of batch) {
-        this._upsertErrors.push({ RecordID: String(item.__mj_recordID ?? ''), Message: `Vector upsert failed: ${message}` });
+        upsertErrors.push({ RecordID: String(item.__mj_recordID ?? ''), Message: `Vector upsert failed: ${message}` });
       }
     }
 
-    await new Promise<void>((resolve) => setTimeout(resolve, delayTimeMS));
+    if (delayTimeMS > 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, delayTimeMS));
+    }
     return batch;
   }
 
@@ -807,7 +1080,71 @@ export class EntityVectorSyncer extends VectorBase {
    */
   protected BuildRecordPageFilter(entity: EntityInfo, params: VectorizeEntityParams, entityDocument: MJEntityDocumentEntity, md: IMetadataProvider): string | undefined {
     const listFilter = params.listID ? this.BuildListFilter(entity, md.ConfigData.MJCoreSchemaName, params.listID) : undefined;
-    return CombineExtraFilters(listFilter, GetEntityDocumentRecordFilter(entityDocument));
+    const combinedInputFilter = CombineExtraFilters(listFilter, params.extraFilter);
+    return CombineExtraFilters(combinedInputFilter, GetEntityDocumentRecordFilter(entityDocument));
+  }
+
+  /**
+   * Vectorizes a specific subset of records identified by their `CompositeKey` primary keys
+   * without scanning the entire entity table (spec §11.6 / §19.8).
+   */
+  public async VectorizeRecords(
+    entityID: string,
+    recordIDs: CompositeKey[],
+    contextUser: UserInfo,
+    entityDocumentID?: string,
+  ): Promise<VectorizeEntityResponse> {
+    if (recordIDs.length === 0) {
+      return {
+        success: true,
+        status: 'Complete',
+        errorMessage: '',
+        totalRecords: 0,
+        processedRecords: 0,
+        errorCount: 0,
+        elapsedMs: 0,
+      };
+    }
+    const extraFilter = recordIDs.map((k) => `(${k.ToWhereClause()})`).join(' OR ');
+    return await this.VectorizeEntity(
+      {
+        entityID,
+        entityDocumentID,
+        extraFilter,
+        CurrentUser: contextUser,
+      },
+      contextUser,
+    );
+  }
+
+  private async saveEntityWithUser(entity: BaseEntity, contextUser: UserInfo): Promise<boolean> {
+    entity.ContextCurrentUser = contextUser;
+    return await entity.Save();
+  }
+
+  /**
+   * Fetches one page of entity records using the run's explicit `contextUser` so concurrent runs
+   * sharing this syncer instance never read pages as another run's user.
+   */
+  private async pageRecordsForRun<T>(params: PageRecordsParams, entity: EntityInfo, contextUser: UserInfo): Promise<T[]> {
+    const useKeyset = !!params.AfterKey;
+    const rvResult: RunViewResult<T> = await this.RunView.RunView<T>({
+      EntityName: entity.Name,
+      ResultType: params.ResultType,
+      MaxRows: params.PageSize,
+      SkipTotalRowCount: params.ResultType !== 'count_only',
+      BypassCache: true,
+      ...(useKeyset
+        ? { AfterKey: params.AfterKey, OrderBy: entity.FirstPrimaryKey!.Name } // first-pk-ok: keyset AfterKey/OrderBy is single-column by design; callers gate on CanUseKeysetPagination (PrimaryKeys.length === 1)
+        : { StartRow: Math.max(0, (params.PageNumber - 1) * params.PageSize) }),
+      ExtraFilter: params.Filter,
+    }, contextUser);
+
+    if (!rvResult.Success) {
+      throw new Error(rvResult.ErrorMessage);
+    }
+
+    return rvResult.Results;
   }
 
   /**
@@ -821,7 +1158,8 @@ export class EntityVectorSyncer extends VectorBase {
     template: MJTemplateEntityExtended,
     vectorIndexEntity: MJVectorIndexEntity,
     entityDocument: MJEntityDocumentEntity,
-    pageSize: number
+    pageSize: number,
+    runContext?: VectorizeRunContext
   ): void {
     const getData = async (): Promise<void> => {
       // Prefer keyset (seek) pagination for entities with a single-column orderable PK.
@@ -861,15 +1199,17 @@ export class EntityVectorSyncer extends VectorBase {
 
         pageRecordRequest.Filter = pageFilter;
 
-        const recordsPage: unknown[] = await super.PageRecordsByEntityID<unknown>(pageRecordRequest);
-        const relatedData: TemplateParamData[] = await this.GetRelatedTemplateDataForBatch(entity, recordsPage, template);
+        const recordsPage: unknown[] = runContext
+          ? await this.pageRecordsForRun<unknown>(pageRecordRequest, entity, runContext.contextUser)
+          : await super.PageRecordsByEntityID<unknown>(pageRecordRequest);
+        const relatedData: TemplateParamData[] = await this.GetRelatedTemplateDataForBatch(entity, recordsPage, template, runContext?.contextUser);
         const items: Record<string, unknown>[] = [];
 
         this.vlog(entityDocument.Name, `fetched page ${pageIndex + 1} (${recordsPage.length} records)`);
 
         for (const record of recordsPage) {
           const typedRecord = record as Record<string, unknown>;
-          const templateData: Record<string, unknown> = await this.GetTemplateData(entity, typedRecord, template, relatedData);
+          const templateData: Record<string, unknown> = await this.GetTemplateData(entity, typedRecord, template, relatedData, runContext?.contextUser);
           templateData.__mj_recordID = this.BuildRecordID(entity, typedRecord);
           templateData.__mj_compositeKey = entity.PrimaryKeys.map((key) => `${key.Name}|${typedRecord[key.Name]}`).join('||');
           templateData.VectorIndexID = vectorIndexEntity.ID;
@@ -928,9 +1268,11 @@ export class EntityVectorSyncer extends VectorBase {
   public async CreateDefaultEntityDocument(
     EntityID: string,
     VectorDatabase: MJVectorDatabaseEntity,
-    AIModel: MJAIModelEntity
+    AIModel: MJAIModelEntity,
+    ContextUser?: UserInfo
   ): Promise<MJEntityDocumentEntity> {
     const md = this.ProviderToUse;
+    const effectiveUser = ContextUser ?? super.CurrentUser;
     const entity = md.Entities.find((e) => UUIDsEqual(e.ID, EntityID));
     if (!entity) throw new Error(`Entity with ID ${EntityID} not found.`);
 
@@ -942,7 +1284,7 @@ export class EntityVectorSyncer extends VectorBase {
     const rvResult: RunViewResult<MJEntityDocumentTypeEntity> = await rv.RunView<MJEntityDocumentTypeEntity>({
       EntityName: 'MJ: Entity Document Types',
       ExtraFilter: `Name = 'Record Duplicate'`,
-    }, super.CurrentUser);
+    }, effectiveUser);
 
     if (!rvResult.Success) {
       throw new Error(`Unable to fetch Entity Document Type: ${rvResult.ErrorMessage}`);
@@ -963,7 +1305,9 @@ export class EntityVectorSyncer extends VectorBase {
     entityDocument.TemplateID = EDTemplate;
     entityDocument.VectorDatabaseID = VectorDatabase.ID;
     entityDocument.AIModelID = AIModel.ID;
-    let saveResult = await this.SaveEntity(entityDocument);
+    let saveResult = ContextUser
+      ? await this.saveEntityWithUser(entityDocument, effectiveUser)
+      : await this.SaveEntity(entityDocument);
     if (saveResult) {
       return entityDocument;
     } else {
@@ -971,14 +1315,26 @@ export class EntityVectorSyncer extends VectorBase {
     }
   }
 
-  protected async GetVectorDatabaseAndEmbeddingClassByEntityDocumentID( entityDocumentID: string, createDocumentIfNotFound?: boolean ): Promise<VectorEmeddingData> {
+  /**
+   * Resolve the embedding driver and vector-DB driver for an Entity Document.
+   *
+   * @param vectorIndex When supplied, the embedding model is taken from the **index**
+   * (`VectorIndex.EmbeddingModelID`, a NOT NULL column) rather than from
+   * `EntityDocument.AIModelID`. The index's accepted width is fixed when the index is created and
+   * the width of an embedding is a property of the model, so the index is the only party whose
+   * opinion about the model can be right. `EntityDocument.AIModelID` is nullable, and when it is
+   * null this used to fall through to `GetAIModel()` with no argument — an arbitrary pick out of
+   * an unordered list, which is how an index ends up holding vectors of a width it never agreed to.
+   * A document that names a different model is reported rather than quietly honoured.
+   */
+  protected async GetVectorDatabaseAndEmbeddingClassByEntityDocumentID( entityDocumentID: string, createDocumentIfNotFound?: boolean, vectorIndex?: MJVectorIndexEntity, contextUser?: UserInfo ): Promise<VectorEmeddingData> {
     let entityDocument: MJEntityDocumentEntity | null = EntityDocumentCache.Instance.GetDocument(entityDocumentID);
     if (!entityDocument) {
       if (createDocumentIfNotFound) {
           LogStatus(`No active Entity Document found for entity ${entityDocumentID}, creating one`);
           const defaultVectorDB: MJVectorDatabaseEntity = this.GetVectorDatabase();
           const defaultAIModel: MJAIModelEntity = this.GetAIModel();
-          entityDocument = await this.CreateDefaultEntityDocument(entityDocumentID, defaultVectorDB, defaultAIModel);
+          entityDocument = await this.CreateDefaultEntityDocument(entityDocumentID, defaultVectorDB, defaultAIModel, contextUser);
       } 
       else {
         throw new Error(`No Entity Document found for ID=${entityDocumentID}`);
@@ -988,12 +1344,14 @@ export class EntityVectorSyncer extends VectorBase {
     if (!entityDocument.VectorDatabaseID) {
       throw new Error(`Entity Document '${entityDocument.Name}' (${entityDocument.ID}) cannot be vectorized: VectorDatabaseID is required but is null.`);
     }
-    if (!entityDocument.AIModelID) {
-      throw new Error(`Entity Document '${entityDocument.Name}' (${entityDocument.ID}) cannot be vectorized: AIModelID is required but is null.`);
+    // The index's EmbeddingModelID, when set, decides the model (see ResolveEmbeddingModel), so a
+    // document with no AIModelID is refused only when there is no index model to fall back on.
+    if (!entityDocument.AIModelID && !vectorIndex?.EmbeddingModelID) {
+      throw new Error(`Entity Document '${entityDocument.Name}' (${entityDocument.ID}) cannot be vectorized: AIModelID is required but is null, and its vector index names no EmbeddingModelID.`);
     }
 
     const vectorDBEntity: MJVectorDatabaseEntity = this.GetVectorDatabase(entityDocument.VectorDatabaseID);
-    const aiModelEntity: MJAIModelEntity = this.GetAIModel(entityDocument.AIModelID);
+    const aiModelEntity: MJAIModelEntity = this.ResolveEmbeddingModel(entityDocument, vectorIndex);
 
     // Embedding credentials are not resolved here. AIEmbeddingRunner resolves them on every call
     // (credential bindings first, then AI_VENDOR_API_KEY__<DRIVER>) and runs a driver that needs no
@@ -1003,7 +1361,7 @@ export class EntityVectorSyncer extends VectorBase {
     const embeddingAPIKey: string = GetAIAPIKey(aiModelEntity.DriverClass) || '';
     // An empty vector-DB key is legitimate for in-process and colocated providers; whether the
     // database really needs one is decided after instantiation, below.
-    const vectorDBAPIKey: string = (await this.ResolveVectorDBAPIKey(vectorDBEntity)) || '';
+    const vectorDBAPIKey: string = (await this.ResolveVectorDBAPIKey(vectorDBEntity, contextUser)) || '';
 
     const embeddingRunner = new AIEmbeddingRunner();
     // Pass a sentinel when there's no key so the base ctor's non-empty requirement is satisfied
@@ -1043,6 +1401,31 @@ export class EntityVectorSyncer extends VectorBase {
   }
 
   /**
+   * Pick the embedding model: the index's when we have an index, the document's otherwise.
+   *
+   * When both are set and they disagree, the index wins and the disagreement is logged. The
+   * disagreement is a genuine misconfiguration — one of the two is going to produce vectors the
+   * index cannot hold — but it is the operator's to fix, and failing the run would strand every
+   * tenant whose document and index drifted apart while still embedding correctly.
+   */
+  protected ResolveEmbeddingModel(entityDocument: MJEntityDocumentEntity, vectorIndex?: MJVectorIndexEntity): MJAIModelEntity {
+    if (!vectorIndex?.EmbeddingModelID) {
+      return this.GetAIModel(entityDocument.AIModelID);
+    }
+
+    if (entityDocument.AIModelID && !UUIDsEqual(entityDocument.AIModelID, vectorIndex.EmbeddingModelID)) {
+      LogError(
+        `Entity Document "${entityDocument.Name}" names embedding model ${entityDocument.AIModelID}, but vector index ` +
+        `"${vectorIndex.Name}" was built for ${vectorIndex.EmbeddingModelID}. Using the index's model — the index's ` +
+        `vector width is fixed and the document cannot change it. Point the document at the index's model, or at a ` +
+        `different index, to clear this.`
+      );
+    }
+
+    return this.GetAIModel(vectorIndex.EmbeddingModelID);
+  }
+
+  /**
    * Backs the deprecated `VectorEmeddingData.embedding`: builds the driver the way this class did
    * before AIEmbeddingRunner, on first read only. Nothing in MJ reads it, so normally nothing is built.
    */
@@ -1059,15 +1442,16 @@ export class EntityVectorSyncer extends VectorBase {
    * first (if VectorDatabase.CredentialID is set), then falls back to the legacy
    * environment variable AI_VENDOR_API_KEY__<ClassKey>.
    */
-  protected async ResolveVectorDBAPIKey(vectorDBEntity: MJVectorDatabaseEntity): Promise<string> {
+  protected async ResolveVectorDBAPIKey(vectorDBEntity: MJVectorDatabaseEntity, contextUser?: UserInfo): Promise<string> {
+    const effectiveUser = contextUser ?? super.CurrentUser;
     if (vectorDBEntity.CredentialID) {
       try {
-        await CredentialEngine.Instance.Config(false, super.CurrentUser);
+        await CredentialEngine.Instance.Config(false, effectiveUser);
         const credentialEntity = CredentialEngine.Instance.getCredentialById(vectorDBEntity.CredentialID);
         if (credentialEntity) {
           const resolved = await CredentialEngine.Instance.getCredential(credentialEntity.Name, {
             credentialId: vectorDBEntity.CredentialID,
-            contextUser: super.CurrentUser,
+            contextUser: effectiveUser,
             subsystem: 'VectorSync',
           });
           // The credential Values JSON may store the key as "apiKey" or as a raw string
@@ -1089,20 +1473,17 @@ export class EntityVectorSyncer extends VectorBase {
     return GetAIAPIKey(vectorDBEntity.ClassKey);
   }
 
-  public async GetEntityDocument(EntityDocumentID: string): Promise<MJEntityDocumentEntity | null> {
-    const cache = EntityDocumentCache.Instance;
-    if (!cache.IsLoaded) {
-      await cache.Refresh(false, super.CurrentUser);
-    }
-    return cache.GetDocument(EntityDocumentID);
+  public async GetEntityDocument(EntityDocumentID: string, ContextUser?: UserInfo): Promise<MJEntityDocumentEntity | null> {
+    // Unconditional: `Refresh` owns the decision (see EntityDocumentCache.StaleAfterMs). Gating
+    // on `IsLoaded` here is what made an out-of-band Entity Document edit invisible until the
+    // process restarted — once loaded, this branch never asked again.
+    await EntityDocumentCache.Instance.Refresh(false, ContextUser ?? super.CurrentUser);
+    return EntityDocumentCache.Instance.GetDocument(EntityDocumentID);
   }
 
   public async GetEntityDocumentByName(EntityDocumentName: string, ContextUser?: UserInfo): Promise<MJEntityDocumentEntity | null> {
-    const cache = EntityDocumentCache.Instance;
-    if (!cache.IsLoaded) {
-      await cache.Refresh(false, ContextUser);
-    }
-    return cache.GetDocumentByName(EntityDocumentName);
+    await EntityDocumentCache.Instance.Refresh(false, ContextUser);
+    return EntityDocumentCache.Instance.GetDocumentByName(EntityDocumentName);
   }
 
   /**
@@ -1112,10 +1493,11 @@ export class EntityVectorSyncer extends VectorBase {
    * type (e.g. `'Search'` for the search-tier vector pool that backs
    * `Provider.SearchEntity`).
    *
-   * When multiple active EntityDocuments exist for the same entity (e.g. for
-   * different content variants), only the first row encountered is kept — the
-   * one-doc-per-entity restriction matches what existing vectorize callers
-   * already expect.
+   * Every Active document of the type is returned, so an entity with two of them gets both
+   * vectorized; the default `hash` vector ID includes the document ID, so their vectors do not
+   * collide. Keeping only one per entity would leave the other's vectors stale with nothing in the
+   * log to say so (#7923). A document whose vectors another subsystem writes belongs in that
+   * subsystem's own Entity Document Type, not in one this is called for.
    *
    * **Cache source.** Reads from `KnowledgeHubMetadataEngine`'s cached
    * EntityDocuments array (already loaded by `Config()` above) — no fresh
@@ -1132,7 +1514,7 @@ export class EntityVectorSyncer extends VectorBase {
    *
    * @param entityNames If provided, only Entity Documents for the specified entities will be returned.
    * @param entityDocumentType Name of the EntityDocumentType to filter by. Defaults to 'Record Duplicate'. Pass 'Search' for the search-tier pool.
-   * @returns Active, de-duped-per-entity Entity Documents of the given type; `[]` when none match.
+   * @returns Every Active Entity Document of the given type; `[]` when none match.
    */
   public async GetActiveEntityDocuments(entityNames?: string[], entityDocumentType: string = 'Record Duplicate'): Promise<MJEntityDocumentEntity[]> {
     // Ensure the engine is loaded (idempotent — Config() above already ran it,
@@ -1168,18 +1550,8 @@ export class EntityVectorSyncer extends VectorBase {
       if (!typeExists) {
         LogStatus(`GetActiveEntityDocuments: no EntityDocuments reference type "${entityDocumentType}" (the type name may be misspelled, or no documents of this type exist yet). Returning empty set.`);
       }
-      return [];
     }
-
-    // Dedupe per EntityID — preserve the existing "one doc per entity" contract.
-    const seen = new Set<string>();
-    const out: MJEntityDocumentEntity[] = [];
-    for (const doc of filtered) {
-      if (seen.has(doc.EntityID)) continue;
-      seen.add(doc.EntityID);
-      out.push(doc);
-    }
-    return out;
+    return filtered;
   }
 
   /**
@@ -1303,8 +1675,8 @@ export class EntityVectorSyncer extends VectorBase {
    * The data one record's template renders. Built by {@link EntityDocumentTemplateDataBuilder}, which
    * duplicate detection renders with too, so the text it queries with matches the text stored here.
    */
-  protected async GetTemplateData(entity: EntityInfo, record: Record<string, unknown>, template: MJTemplateEntityExtended, relatedData: TemplateParamData[]): Promise<Record<string, unknown>> {
-    return this.templateDataBuilder().BuildTemplateData(entity, record, template, relatedData);
+  protected async GetTemplateData(entity: EntityInfo, record: Record<string, unknown>, template: MJTemplateEntityExtended, relatedData: TemplateParamData[], contextUser?: UserInfo): Promise<Record<string, unknown>> {
+    return this.templateDataBuilder(contextUser).BuildTemplateData(entity, record, template, relatedData);
   }
 
   /**
@@ -1320,12 +1692,12 @@ export class EntityVectorSyncer extends VectorBase {
   }
 
   /** The related-entity rows a page of records' templates render; see {@link EntityDocumentTemplateDataBuilder.LoadRelatedData}. */
-  protected async GetRelatedTemplateDataForBatch(entity: EntityInfo, records: unknown[], template: MJTemplateEntityExtended): Promise<TemplateParamData[]> {
-    return this.templateDataBuilder().LoadRelatedData(entity, records as Record<string, unknown>[], template);
+  protected async GetRelatedTemplateDataForBatch(entity: EntityInfo, records: unknown[], template: MJTemplateEntityExtended, contextUser?: UserInfo): Promise<TemplateParamData[]> {
+    return this.templateDataBuilder(contextUser).LoadRelatedData(entity, records as Record<string, unknown>[], template);
   }
 
-  private templateDataBuilder(): EntityDocumentTemplateDataBuilder {
-    return new EntityDocumentTemplateDataBuilder(super.RunView, super.CurrentUser);
+  private templateDataBuilder(contextUser?: UserInfo): EntityDocumentTemplateDataBuilder {
+    return new EntityDocumentTemplateDataBuilder(super.RunView, contextUser ?? super.CurrentUser, super.Provider);
   }
 
   /**
@@ -1408,8 +1780,14 @@ export class EntityVectorSyncer extends VectorBase {
         LogError('Error getting existing Entity Record Documents', undefined, result?.ErrorMessage);
       }
 
-      for (const item of items) {
-        await this.saveEntityRecordDocument(item, existingByRecordID.get(String(item.__mj_recordID)), md, contextUser);
+      const saveConcurrency = 10;
+      for (let i = 0; i < items.length; i += saveConcurrency) {
+        const chunk = items.slice(i, i + saveConcurrency);
+        await Promise.all(
+          chunk.map((item) =>
+            this.saveEntityRecordDocument(item, existingByRecordID.get(String(item.__mj_recordID)), md, contextUser)
+          )
+        );
       }
     }
   }
@@ -1456,7 +1834,7 @@ export class EntityVectorSyncer extends VectorBase {
     erdEntity.EntityDocumentID = entityDocumentID;
     erdEntity.ContextCurrentUser = contextUser;
 
-    const erdEntitySaveResult: boolean = await erdEntity.Save();
+    const erdEntitySaveResult: boolean = await erdEntity.Save({ SaveReturnMode: 'datestamps_only' });
     if (!erdEntitySaveResult) {
       LogError('Error saving Entity Record Document Entity', undefined, erdEntity.LatestResult);
     }

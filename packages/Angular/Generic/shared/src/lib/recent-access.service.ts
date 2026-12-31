@@ -1,9 +1,9 @@
 import { Injectable } from '@angular/core';
-import { IMetadataProvider, Metadata, RunView, CompositeKey, LogError, EntityRecordNameInput } from '@memberjunction/core';
+import { IMetadataProvider, Metadata, RunView, CompositeKey, LogError, EntityRecordNameInput, IsSharedAnonymousUserID } from '@memberjunction/core';
 import { GetGlobalObjectStore } from '@memberjunction/global';
 import { MJUserRecordLogEntity, UserInfoEngine } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
 import { BehaviorSubject, Observable } from 'rxjs';
+import { ResourceTypeForEntity } from './recent-resource-type';
 
 /**
  * Represents a recently accessed resource
@@ -93,9 +93,21 @@ export class RecentAccessService {
   ): Promise<void> {
     try {
       const md = this.Provider;
+      // Every anonymous magic-link visitor signs in as one shared user, whose log rows would be
+      // read back by every other visitor; such a session keeps no access log.
+      if (IsSharedAnonymousUserID(md.CurrentUser?.ID)) {
+        return;
+      }
       const entityInfo = md.Entities.find(e => e.Name === entityName);
       if (!entityInfo) {
         console.warn(`RecentAccessService: Entity "${entityName}" not found in metadata`);
+        return;
+      }
+
+      // Skip logging when the current user's roles do not grant Create/Update on MJ: User Record Logs
+      const logEntityInfo = md.Entities.find(e => e.Name === 'MJ: User Record Logs');
+      const logPerms = logEntityInfo?.GetUserPermisions(md.CurrentUser);
+      if (logPerms && !logPerms.CanCreate && !logPerms.CanUpdate) {
         return;
       }
 
@@ -113,7 +125,8 @@ export class RecentAccessService {
         EntityName: 'MJ: User Record Logs',
         ExtraFilter: `UserID='${md.CurrentUser.ID}' AND EntityID='${entityInfo.ID}' AND RecordID='${recordIdString}'`,
         ResultType: 'entity_object',
-        MaxRows: 1
+        MaxRows: 1,
+        SkipTotalRowCount: true
       });
 
       if (!existingResult.Success) {
@@ -122,6 +135,9 @@ export class RecentAccessService {
       }
 
       if (existingResult.Results && existingResult.Results.length > 0) {
+        if (logPerms && !logPerms.CanUpdate) {
+          return;
+        }
         // Update existing entry
         const existing = existingResult.Results[0];
         existing.LatestAt = new Date();
@@ -129,9 +145,12 @@ export class RecentAccessService {
 
         const saveResult = await existing.Save();
         if (!saveResult) {
-          console.error('RecentAccessService: Failed to update log entry');
+          console.error('RecentAccessService: Failed to update log entry', existing.LatestResult?.CompleteMessage || '');
         }
       } else {
+        if (logPerms && !logPerms.CanCreate) {
+          return;
+        }
         // Create new entry
         const newLog = await md.GetEntityObject<MJUserRecordLogEntity>('MJ: User Record Logs', md.CurrentUser);
         newLog.UserID = md.CurrentUser.ID;
@@ -143,7 +162,7 @@ export class RecentAccessService {
 
         const saveResult = await newLog.Save();
         if (!saveResult) {
-          console.error('RecentAccessService: Failed to create log entry');
+          console.error('RecentAccessService: Failed to create log entry', newLog.LatestResult?.CompleteMessage || '');
         }
       }
 
@@ -184,7 +203,7 @@ export class RecentAccessService {
       const items: RecentAccessItem[] = [];
 
       for (const log of userRecordLogs) {
-        const entityInfo = md.Entities.find(e => UUIDsEqual(e.ID, log.EntityID));
+        const entityInfo = md.EntityByID(log.EntityID);
         if (!entityInfo) continue;
 
         // Determine resource type based on entity name
@@ -300,22 +319,7 @@ export class RecentAccessService {
    * Determines the resource type based on entity name
    */
   private determineResourceType(entityName: string): 'record' | 'view' | 'dashboard' | 'artifact' | 'report' {
-    const normalizedName = entityName.toLowerCase();
-
-    if (normalizedName === 'user views') {
-      return 'view';
-    }
-    if (normalizedName === 'dashboards') {
-      return 'dashboard';
-    }
-    if (normalizedName === 'mj: conversation artifacts' || normalizedName === 'conversation artifacts') {
-      return 'artifact';
-    }
-    if (normalizedName === 'reports') {
-      return 'report';
-    }
-
-    return 'record';
+    return ResourceTypeForEntity(entityName);
   }
 
   /**

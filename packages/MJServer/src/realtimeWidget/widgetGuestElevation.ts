@@ -41,11 +41,13 @@ export interface WidgetGuestRunContext {
  * Returns elevation context when the request is a public web-widget guest, else `null` (the common
  * case — every non-widget request). A widget guest is identified by the synthesized principal's
  * `IsMagicLinkAnonymous` flag plus a `WidgetGuestContext.WidgetID` (sourced from the signed
- * `mj_widget_id` claim by `buildMagicLinkSessionUser`). The widget instance is loaded under the
+ * `mj_widget_id` claim by `BuildMagicLinkSessionUser`). The widget instance is loaded under the
  * SYSTEM principal so resolving the pinned agent does not depend on the guest's narrow grants.
  *
- * Never throws: a resolution failure (no system user, widget not found, read error) returns `null`,
- * so the caller falls back to the normal (guest-principal) path rather than failing the request.
+ * Never throws: a resolution failure (no system user, widget not found, read error) returns `null`.
+ * The caller then treats the request as an ordinary one — and since a guest is a scope-limited
+ * principal, `RunAIAgentFromConversationDetail` refuses it rather than dispatching a client-chosen
+ * agent under the guest principal.
  */
 export async function ResolveWidgetGuestRunContext(
   userPayload: UserPayload,
@@ -93,8 +95,10 @@ export async function resolveWidgetGuestRunContext(
  * A scoped anonymous session (`IsMagicLinkAnonymous` + `MagicLinkScope.ResourceID`) holds only the
  * narrow relay grants its invite's role carries — deliberately NOT the AI run entities, whose rows
  * leak the rendered system prompt. Unlike {@link resolveWidgetGuestRunContext} no widget instance is
- * required: on the realtime path the agent authority is already server-side (the session config's
- * `targetAgentID`, `CanRun`-gated at session start), so there is no client-supplied agent id to pin.
+ * required: the realtime target is the session config's `targetAgentID`, which the owner can edit, so
+ * the relay re-checks `CanRun` on it for the CALLER before this elevation. Direct actions are refused
+ * for these callers before elevation, so only the delegated agent run and the run-entity writes
+ * execute as the system user.
  *
  * PUBLIC WEB-WIDGET guests are deliberately EXCLUDED (returned unchanged): their seeded role writes
  * run rows under the guest principal, which the `Widget Guest: Own Agent Runs` RLS read filter
@@ -167,6 +171,7 @@ export function ElevateUserPayload(userPayload: UserPayload, elevatedUser: UserI
     email: elevatedUser.Email,
     userRecord: elevatedUser,
     isSystemUser: true,
+    ElevatedFrom: userPayload.userRecord,
   };
 }
 
@@ -187,6 +192,7 @@ async function loadWidgetById(
       EntityName: WIDGET_ENTITY,
       ExtraFilter: `ID = '${widgetId.replace(/'/g, "''")}'`,
       MaxRows: 1,
+      SkipTotalRowCount: true,
       ResultType: 'entity_object',
     },
     elevatedUser,

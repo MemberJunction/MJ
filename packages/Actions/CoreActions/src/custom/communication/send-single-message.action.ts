@@ -1,8 +1,19 @@
+import { EvaluateRecipientPolicy, GetMessageSendPolicy, type MessageSendReservation } from './MessageSendPolicy';
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { BaseAction } from "@memberjunction/actions";
+import { UNTRUSTED_SENDER_ACTION_BLOCKED } from "@memberjunction/ai-core-plus";
+import { LogWarning, Metadata } from "@memberjunction/core";
 import { RegisterClass } from "@memberjunction/global";
 import { CommunicationEngine } from "@memberjunction/communication-engine";
 import { Message } from "@memberjunction/communication-types";
+
+function isUntrustedExternalSenderContext(context: unknown): boolean {
+    if (!context || typeof context !== 'object') {
+        return false;
+    }
+    const rec = context as Record<string, unknown>;
+    return rec['UntrustedExternalSender'] === true || rec['SenderTrustLevel'] === 'untrusted_external';
+}
 
 /**
  * This class provides a simple wrapper of the most basic feature in the MJ Communication Framework, sending a single message. 
@@ -11,6 +22,7 @@ import { Message } from "@memberjunction/communication-types";
  * Params:
  *  * Subject: The subject of the message.
  *  * Body: The body of the message.
+ *  * HTMLBody: Optional HTML body of the message.
  *  * To: The recipient of the message.
  *  * From: The sender of the message.
  *  * Provider: The name of the Communication Provider to use to send the message.
@@ -19,9 +31,20 @@ import { Message } from "@memberjunction/communication-types";
 @RegisterClass(BaseAction, "__SendSingleMessage")
 export class SendSingleMessageAction extends BaseAction {
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+        // Refuse outbound sends during turns originating from an unverified external sender.
+        if (isUntrustedExternalSenderContext(params.Context)) {
+            return {
+                Success: false,
+                ResultCode: UNTRUSTED_SENDER_ACTION_BLOCKED,
+                Message:
+                    'Send Single Message refused: turns originating from an unverified external sender cannot trigger outbound messages without explicit owner approval.',
+            };
+        }
+
         // Extract all parameters first
         const subject = params.Params.find(p => p.Name.trim().toLowerCase() === 'subject');
         const body = params.Params.find(p => p.Name.trim().toLowerCase() === 'body');
+        const htmlBody = params.Params.find(p => p.Name.trim().toLowerCase() === 'htmlbody');
         const to = params.Params.find(p => p.Name.trim().toLowerCase() === 'to');
         const from = params.Params.find(p => p.Name.trim().toLowerCase() === 'from');
         const provider = params.Params.find(p => p.Name.trim().toLowerCase() === 'provider');
@@ -36,6 +59,13 @@ export class SendSingleMessageAction extends BaseAction {
             throw new Error('From parameter is required');
         if (!to || !to.Value)
             throw new Error('To parameter is required');
+
+        const refused = { Success: false, ResultCode: 'MESSAGE_REFUSED', Message: 'Message could not be authorized.' };
+        const policy = GetMessageSendPolicy();
+        const providerForPolicy = params.Provider ?? Metadata.Provider; // global-provider-ok: standalone CLI hosts may not attach params.Provider
+        if (!policy || !params.ContextUser?.ID?.trim() || !providerForPolicy || typeof messageType.Value !== 'string') return refused;
+        const recipients = EvaluateRecipientPolicy(to.Value, messageType.Value);
+        if (!recipients) return refused;
 
         // Initialize Communication Engine
         await CommunicationEngine.Instance.Config(false, params.ContextUser);
@@ -54,17 +84,39 @@ export class SendSingleMessageAction extends BaseAction {
         const m: Message = {
             MessageType: mt,
             From: from.Value,
-            To: to.Value,
+            To: recipients.join(','),
+            ToRecipients: [...recipients],
             Subject: subject?.Value,
             Body: body?.Value,
+            HTMLBody: htmlBody?.Value,
         }
 
-        // Send message
-        const result = await CommunicationEngine.Instance.SendSingleMessage(provider.Value, messageType.Value, m);
-        return {
-            Success: result.Success,
-            Message: result.Error,
-            ResultCode: result.Success ? "SUCCESS" : "FAILED"
-        };
+        let reservation: MessageSendReservation;
+        try {
+            reservation = await policy.Reserve({
+                User: params.ContextUser, Provider: providerForPolicy, Recipients: recipients, MessageType: mt.Name
+            });
+        } catch (error) {
+            // The caller only sees the generic refusal. Log the reason so an admin can tell a daily limit from
+            // a recipient rule. Leave the recipients out of the log.
+            const reason = error instanceof Error ? error.message : String(error);
+            LogWarning(`Send Single Message refused for user ${params.ContextUser.ID}, ${recipients.length} recipient(s): ${reason}`);
+            return refused;
+        }
+
+        const failed = { Success: false, ResultCode: 'FAILED', Message: 'Message delivery failed.' };
+        try {
+            const result = await CommunicationEngine.Instance.SendSingleMessage(provider.Value, mt.Name, m);
+            if (!result.Success) {
+                await reservation.Release();
+                return failed;
+            }
+        } catch {
+            // A transport exception can occur after delivery. Retain the reservation.
+            return failed;
+        }
+        // Never release a delivered message or encourage a duplicate retry on settlement failure.
+        await reservation.Complete().catch(() => undefined);
+        return { Success: true, ResultCode: 'SUCCESS', Message: '' };
     }
 }

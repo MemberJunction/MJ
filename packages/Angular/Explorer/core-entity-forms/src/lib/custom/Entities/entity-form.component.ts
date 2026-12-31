@@ -3,6 +3,7 @@ import {
     OnInit,
     OnDestroy,
     ChangeDetectionStrategy,
+    ViewChild,
     inject
 } from '@angular/core';
 import { Subject } from 'rxjs';
@@ -17,18 +18,21 @@ import {
     Metadata,
     CompositeKey,
     RunView,
+    type RoleInfo,
     type IEntityConfiguration,
     type IEntityCloneConfiguration,
     type IEntityFormConfiguration,
     type RelatedFormRoleCandidate,
 } from '@memberjunction/core';
 import { MJEntityEntity } from '@memberjunction/core-entities';
-import { ERDCompositeState } from '@memberjunction/ng-entity-relationship-diagram';
-import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
+import { ERDCompositeComponent, ERDCompositeState, type SaveAsEditableDiagramRequestEvent } from '@memberjunction/ng-entity-relationship-diagram';
+import { CreateEditableDiagramArtifactInLibrary } from '@memberjunction/ng-artifacts';
+import { IndexByUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { BaseFormComponent } from '@memberjunction/ng-base-forms';
-import { SharedService } from '@memberjunction/ng-shared';
+import { NavigationService, SharedService } from '@memberjunction/ng-shared';
 import { RecordOpenedEvent } from '@memberjunction/ng-entity-viewer';
 import { MJEntityFormComponent } from '../../generated/Entities/MJEntity/mjentity.form.component';
+import { SectionPickerItem, IsPhoneViewport, WatchPhoneViewport } from '@memberjunction/ng-ui-components';
 
 export type ExplorerSection =
     | 'overview'
@@ -158,6 +162,9 @@ export interface OrganicKeyIncoming {
 })
 export class MJEntityFormComponentExtended extends MJEntityFormComponent implements OnInit, OnDestroy {
     private sharedService = inject(SharedService);
+    private navigationService = inject(NavigationService, { optional: true });
+    @ViewChild('entityErdComposite') public EntityErdComposite?: ERDCompositeComponent;
+    public IsSavingEditableDiagram = false;
 
     /** The Entity record being displayed */
     public record!: MJEntityEntity;
@@ -175,6 +182,22 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
     /** @deprecated Use {@link AllEntities}. */
     public set allEntities(value: EntityInfo[]) {
       this.AllEntities = value;
+    }
+
+    private allEntitiesIndexSource: EntityInfo[] | null = null;
+    private allEntitiesIndex = new UUIDMap<EntityInfo>();
+
+    /**
+     * AllEntities keyed by ID. Rebuilt only when AllEntities is replaced (it is never mutated in
+     * place), so per-render callers such as FormChromeCandidates look entities up in O(1) instead
+     * of scanning every entity once per relationship.
+     */
+    private get allEntitiesByID(): UUIDMap<EntityInfo> {
+      if (this.allEntitiesIndexSource !== this.AllEntities) {
+        this.allEntitiesIndex = IndexByUUID(this.AllEntities);
+        this.allEntitiesIndexSource = this.AllEntities;
+      }
+      return this.allEntitiesIndex;
     }
 
     /** All entity fields (flattened from all entities) for ERD details panel */
@@ -523,12 +546,33 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
     private get _metadata() { return this.ProviderToUse; }
     override async ngOnInit(): Promise<void> {
         await super.ngOnInit();
+        this.ApplyPhoneDefaults(IsPhoneViewport());
+        this.stopPhoneWatch = WatchPhoneViewport(() => this.SyncPhoneViewport());
         this.setupStateManagement();
         this.loadExplorerData();
     }
 
+    /**
+     * Phone-width defaults, applied at init and whenever the breakpoint is crossed into phone width: Relations opens as the list, since the ERD is a
+     * desktop experience (pan, zoom, depth) that a 375px canvas cannot carry. The user can still
+     * switch to the diagram from the section header.
+     */
+    public ApplyPhoneDefaults(isPhone: boolean): void {
+        if (isPhone) this.RelationshipViewMode = 'list';
+    }
+
+    /** Stops following the breakpoint; set at init, called from ngOnDestroy. */
+    private stopPhoneWatch: () => void = () => undefined;
+
+    /** Re-reads the breakpoint and re-applies the phone defaults (rotation, resize). */
+    public SyncPhoneViewport(): void {
+        this.ApplyPhoneDefaults(IsPhoneViewport());
+        this.cdr.markForCheck();
+    }
+
     ngOnDestroy(): void {
         super.ngOnDestroy();
+        this.stopPhoneWatch();
         this.destroy$.next();
         this.destroy$.complete();
     }
@@ -569,6 +613,7 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
 
                 // Load row count asynchronously (don't block UI)
                 this.loadRowCountAsync();
+                this.loadFieldPermissionCount();
 
                 // Load IS-A child entity counts asynchronously
                 if (this.IsParentType) {
@@ -606,7 +651,7 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
             if (result.Success) {
                 this.Stats = {
                     ...this.Stats,
-                    rowCount: result.TotalRowCount
+                    rowCount: result.TotalRowCount ?? 0
                 };
             }
         } catch (err) {
@@ -855,7 +900,7 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
                 if (existing) {
                     existing.fields.push(field);
                 } else {
-                    const relatedEntity = this.AllEntities.find(e => UUIDsEqual(e.ID, field.RelatedEntityID));
+                    const relatedEntity = this.allEntitiesByID.Get(field.RelatedEntityID);
                     outgoingMap.set(field.RelatedEntityID, {
                         entityId: field.RelatedEntityID,
                         entityName: relatedEntity?.Name || field.RelatedEntity || 'Unknown',
@@ -905,7 +950,7 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
         this.OrganicKeysOutgoing = this.entity.OrganicKeys.map(ok => ({
             OrganicKey: ok,
             RelatedEntities: ok.RelatedEntities.map(re => {
-                const relEntity = this.AllEntities.find(e => UUIDsEqual(e.ID, re.RelatedEntityID));
+                const relEntity = this.allEntitiesByID.Get(re.RelatedEntityID);
                 return {
                     Info: re,
                     EntityName: re.RelatedEntity || relEntity?.Name || 'Unknown',
@@ -969,6 +1014,17 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
 
     // === Public Methods ===
 
+    /** The rail's items as `mj-section-picker` items: same order, the badge as the count. */
+    public get SectionPickerItems(): SectionPickerItem[] {
+        return this.NavItems.map((item) => ({ Key: item.id, Title: item.label, Icon: item.icon, Count: item.badge ?? null }));
+    }
+
+    /** A pick from the phone section sheet; a key that names no rail item is ignored. */
+    public OnSectionPicked(key: string): void {
+        const item = this.NavItems.find((i) => i.id === key);
+        if (item) this.SetActiveSection(item.id);
+    }
+
     public SetActiveSection(section: ExplorerSection): void {
         this.ActiveSection = section;
         this.CloseDetailPanel();
@@ -991,7 +1047,7 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
             RelatedEntity: rel.RelatedEntity,
             RelatedEntityID: rel.RelatedEntityID,
             RelatedEntityJoinField: rel.RelatedEntityJoinField,
-            RelatedEntitySchemaName: this.AllEntities.find((e) => UUIDsEqual(e.ID, rel.RelatedEntityID))?.SchemaName ?? '',
+            RelatedEntitySchemaName: this.allEntitiesByID.Get(rel.RelatedEntityID)?.SchemaName ?? '',
             DisplayInForm: rel.DisplayInForm,
             DisplayLocation: rel.DisplayLocation,
             DisplayComponentID: rel.DisplayComponentID,
@@ -1033,6 +1089,69 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
             }
         } finally {
             this.IsSavingCloneConfig = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    /** How many `MJ: Entity Field Permissions` rows this entity has; null until loaded or when unreadable. */
+    public FieldPermissionCount: number | null = null;
+    public IsSavingFieldSecurity = false;
+    public FieldSecuritySaveError = '';
+
+    /** Turning field-level security on or off is Owner-only on the server, so only an Owner is offered the switch. */
+    public get CanChangeFieldSecurity(): boolean {
+        return this.ProviderToUse.CurrentUser?.IsOwner ?? false;
+    }
+
+    /** Sets the field-level security flag on the record; it is written when the user saves. */
+    public OnFieldSecurityChange(enabled: boolean): void {
+        if (!this.record) return;
+        this.record.EnableFieldLevelSecurity = enabled;
+        this.cdr.markForCheck();
+    }
+
+    /**
+     * Saves the entity record and leaves edit mode. Turning field-level security on goes through
+     * the normal record save so the server writes the per-field permission rows with the flag.
+     */
+    public async SaveFieldSecurity(): Promise<void> {
+        this.IsSavingFieldSecurity = true;
+        this.FieldSecuritySaveError = '';
+        this.cdr.markForCheck();
+        try {
+            const saved = await this.SaveRecord(true);
+            if (!saved) {
+                this.FieldSecuritySaveError = this.record?.LatestResult?.CompleteMessage || 'The setting could not be saved.';
+            } else {
+                await this.loadFieldPermissionCount();
+            }
+        } finally {
+            this.IsSavingFieldSecurity = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    /** Counts this entity's field permission rows, read fresh so a save just made shows up. */
+    private async loadFieldPermissionCount(): Promise<void> {
+        if (!this.entity) return;
+        if (this.entity.Fields.length === 0) {
+            this.FieldPermissionCount = 0;
+            this.cdr.markForCheck();
+            return;
+        }
+        try {
+            const fieldIDs = this.entity.Fields.map(f => `'${f.ID}'`).join(', ');
+            const result = await RunView.FromMetadataProvider(this.ProviderToUse).RunView({
+                EntityName: 'MJ: Entity Field Permissions',
+                ExtraFilter: `EntityFieldID IN (${fieldIDs})`,
+                ResultType: 'count_only',
+                BypassCache: true,
+            });
+            this.FieldPermissionCount = result.Success ? (result.TotalRowCount ?? 0) : null;
+        } catch (err) {
+            console.warn('Failed to count field permissions:', err);
+            this.FieldPermissionCount = null;
+        } finally {
             this.cdr.markForCheck();
         }
     }
@@ -1308,6 +1427,34 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
     /**
      * Handle ERD composite state changes (for future persistence if needed).
      */
+    public OpenSaveEntityErdAsEditableDiagram(): void {
+        const defaultTitle = this.entity ? `${this.entity.Name} — Editable ERD` : undefined;
+        this.EntityErdComposite?.OpenSaveAsEditableDiagramModal(defaultTitle);
+    }
+
+    public async OnSaveEntityErdAsEditableDiagram(event: SaveAsEditableDiagramRequestEvent): Promise<void> {
+        if (this.IsSavingEditableDiagram) return;
+        this.IsSavingEditableDiagram = true;
+        try {
+            const created = await CreateEditableDiagramArtifactInLibrary({
+                Title: event.Title,
+                Document: event.Document,
+                Provider: this.ProviderToUse,
+                CurrentUser: this.ProviderToUse.CurrentUser,
+            });
+            if (this.navigationService) {
+                this.navigationService.OpenArtifact(created.ArtifactID, created.ArtifactName);
+            } else {
+                this.sharedService.OpenEntityRecord('MJ: Artifacts', CompositeKey.FromID(created.ArtifactID));
+            }
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Unable to save Editable Diagram.';
+            this.sharedService.CreateSimpleNotification(msg, 'error', 5000);
+        } finally {
+            this.IsSavingEditableDiagram = false;
+        }
+    }
+
     public OnERDStateChange(_state: ERDCompositeState): void {
         // ERD composite now handles all internal state management
         // This handler is kept for potential future state persistence needs
@@ -1627,6 +1774,11 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
     /** @deprecated Use {@link FormatFieldType}. */
     public formatFieldType(field: EntityFieldInfo): string {
       return this.FormatFieldType(field);
+    }
+
+    /** Roles known to this form's provider, used to name the Security matrix's rows. */
+    public get Roles(): RoleInfo[] {
+        return this._metadata.Roles;
     }
 
     /**

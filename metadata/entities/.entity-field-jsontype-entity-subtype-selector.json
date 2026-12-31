@@ -24,8 +24,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Entities&Name=SubtypeSelector"
           },
           "sync": {
-            "lastModified": "2026-09-29T19:22:28.645Z",
-            "checksum": "616b43133341120023b7626ee5fd75cd68f19b80f07c3baef9f9da1699a8654e"
+            "lastModified": "2026-12-29T23:36:21.011Z",
+            "checksum": "588d1569cffbfbefc70fad16acc70935625b5d44315254cab5052ccc0f8cfb44"
           }
         }
       ]

@@ -20,6 +20,12 @@ vi.mock('type-graphql', () => {
 });
 
 import { AIEngine } from '@memberjunction/aiengine';
+import { SetPromptUsagePolicy } from '@memberjunction/ai-agents';
+import { BaseLLM, ModelUsage } from '@memberjunction/ai';
+import { UserInfo } from '@memberjunction/core';
+import { MJGlobal } from '@memberjunction/global';
+import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { RunAIPromptResolver } from '../resolvers/RunAIPromptResolver.js';
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -87,7 +93,7 @@ function stubEngine(models: FakeModel[]): void {
 interface SelectorInternals {
   selectModelForSimplePrompt(
     preferred: string[] | undefined, power: string, user: unknown,
-  ): Promise<{ Model: { Name: string }; DriverClass: string; APIName: string }>;
+  ): Promise<{ Model: { Name: string }; VendorID: string; DriverClass: string; APIName: string }>;
 }
 const select = (r: RunAIPromptResolver) => r as unknown as SelectorInternals;
 
@@ -98,6 +104,43 @@ describe('selectModelForSimplePrompt (#3532)', () => {
     vi.restoreAllMocks();
     resolver = new RunAIPromptResolver();
     process.env['AI_VENDOR_API_KEY__GEMINILLM'] = 'sk-gemini';
+  });
+
+  it('reserves the selected model before dispatch and settles actual chat usage on the system wrapper', async () => {
+    stubEngine([model({ ModelVendors: [vendor()] })]);
+    const provider = new SQLServerDataProvider();
+    const user = new UserInfo(undefined, { ID: '421d22e7-1777-4f43-8823-224dde63cb15' });
+    const context = {
+      providers: [{ type: 'Read-Write' as const, provider }],
+      userPayload: { userRecord: user, email: 'user@example.org', sessionId: 'test' },
+    };
+    const chat = vi.fn().mockResolvedValue({
+      success: true, data: { choices: [{ message: { content: 'ok' } }], usage: new ModelUsage(2, 3, 0.02, 'USD') },
+    });
+    const factory = MJGlobal.Instance.ClassFactory;
+    const create = factory.CreateInstance.bind(factory);
+    vi.spyOn(factory, 'CreateInstance').mockImplementation((base, key, ...args) =>
+      base === BaseLLM ? { ChatCompletion: chat } : create(base, key, ...args));
+    const reservation = { Complete: vi.fn(), Release: vi.fn() };
+    const reserve = vi.fn(async () => reservation);
+    SetPromptUsagePolicy({ Reserve: reserve });
+    try {
+      expect((await resolver.ExecuteSimplePromptSystemUser('test', context)).success).toBe(true);
+      expect(reserve).toHaveBeenCalledWith(expect.objectContaining({
+        Kind: 'SimplePrompt', ModelID: 'm1', User: user, Provider: provider, InputBytes: Buffer.byteLength(JSON.stringify([{ role: 'system', content: 'test' }])),
+      }));
+      expect(reserve.mock.invocationCallOrder[0]).toBeLessThan(chat.mock.invocationCallOrder[0]);
+      expect(reservation.Complete).toHaveBeenCalledWith(expect.objectContaining({ TokensUsed: 5, CostUsd: 0.02 }));
+      reserve.mockRejectedValueOnce(new Error('limit'));
+      expect((await resolver.ExecuteSimplePrompt('test', context)).success).toBe(false);
+      expect(chat).toHaveBeenCalledOnce();
+      chat.mockResolvedValueOnce({ success: false, errorMessage: 'private driver details' });
+      const failure = await resolver.ExecuteSimplePrompt('test', context);
+      expect(failure.error).toBe('Simple prompt execution failed.');
+      expect(reservation.Release).toHaveBeenCalledOnce();
+    } finally {
+      SetPromptUsagePolicy(undefined);
+    }
   });
 
   it('finds the LLM through its TYPE ID, not the unpopulated AIModelType column', async () => {
@@ -117,6 +160,7 @@ describe('selectModelForSimplePrompt (#3532)', () => {
 
     const choice = await select(resolver).selectModelForSimplePrompt(undefined, 'highest', {});
 
+    expect(choice.VendorID).toBe('v1');
     expect(choice.DriverClass).toBe('GeminiLLM');
     expect(choice.APIName).toBe('gemini-3.1-flash');
   });
@@ -144,10 +188,10 @@ describe('selectModelForSimplePrompt (#3532)', () => {
     delete process.env['AI_VENDOR_API_KEY__DEVELOPERONLYLLM'];
   });
 
-  it('prefers the highest-priority vendor whose key actually resolves', async () => {
+  it('prefers the lowest-numeric-Priority (direct) vendor whose key actually resolves', async () => {
     stubEngine([model({ ModelVendors: [
-      vendor({ DriverClass: 'NoKeyLLM', Priority: 99 }),   // higher priority, no key in the env
-      vendor({ DriverClass: 'GeminiLLM', Priority: 10 }),
+      vendor({ DriverClass: 'NoKeyLLM', Priority: 1 }),    // preferred direct vendor, no key in the env
+      vendor({ DriverClass: 'GeminiLLM', Priority: 50 }),
     ] })]);
 
     const choice = await select(resolver).selectModelForSimplePrompt(undefined, 'highest', {});
@@ -155,15 +199,14 @@ describe('selectModelForSimplePrompt (#3532)', () => {
     expect(choice.DriverClass).toBe('GeminiLLM');
   });
 
-  it('picks the higher-PRIORITY vendor when both could serve the model', async () => {
-    // Two working providers for one model is the normal case (a model available direct and via a
-    // gateway). Priority is the deployment saying which it wants; ignoring it means the answer
-    // depends on row order, so the same request can hit a different provider after a data edit.
+  it('picks the lower-numeric-Priority (direct) vendor when both could serve the model', async () => {
+    // Two working providers for one model is the normal case (a model available direct at Priority 1
+    // and via a gateway/aggregator like OpenRouter at Priority 50). Lower numeric Priority wins.
     process.env['AI_VENDOR_API_KEY__PRIMARYLLM'] = 'sk-primary';
     process.env['AI_VENDOR_API_KEY__SECONDARYLLM'] = 'sk-secondary';
     stubEngine([model({ ModelVendors: [
-      vendor({ DriverClass: 'SecondaryLLM', APIName: 'via-gateway', Priority: 1 }),
-      vendor({ DriverClass: 'PrimaryLLM', APIName: 'direct', Priority: 99 }),
+      vendor({ DriverClass: 'SecondaryLLM', APIName: 'via-gateway', Priority: 50 }),
+      vendor({ DriverClass: 'PrimaryLLM', APIName: 'direct', Priority: 1 }),
     ] })]);
 
     const choice = await select(resolver).selectModelForSimplePrompt(undefined, 'highest', {});
@@ -267,5 +310,89 @@ describe('selectModelForSimplePrompt (#3532)', () => {
 
     expect(m.DriverClass).toBeNull();
     expect(m.APIName).toBeNull();
+  });
+});
+
+describe('RunAIPromptResolver.executeAIPrompt (effortLevel, multimodal messages, modelName)', () => {
+  it('forwards effortLevel and multimodal screenshot messages to AIPromptRunner and returns modelName', async () => {
+    vi.restoreAllMocks();
+    const resolver = new RunAIPromptResolver();
+    const capturedParams: Array<{ effortLevel?: number | string; conversationMessages?: unknown }> = [];
+    vi.spyOn(AIPromptRunner.prototype, 'ExecutePrompt').mockImplementation(async (params) => {
+      capturedParams.push({
+        effortLevel: params.effortLevel,
+        conversationMessages: params.conversationMessages,
+      });
+      return {
+        success: true,
+        rawResult: '{"action":"done","summary":"ok"}',
+        result: { action: 'done', summary: 'ok' },
+        tokensUsed: 42,
+        modelInfo: { modelId: 'm-helium', modelName: 'Gemini Helium' },
+      } as unknown as Awaited<ReturnType<AIPromptRunner['ExecutePrompt']>>;
+    });
+
+    const fakePrompt = {
+      ID: '0979949B-3043-4E77-B918-61F5586E4588',
+      Name: 'Desktop Control - Vision Planner',
+      IsSaved: true,
+      Status: 'Active',
+      ResponseFormat: 'JSON',
+      Load: vi.fn(async () => true),
+    };
+    const fakeProvider = {
+      GetEntityObject: vi.fn(async () => fakePrompt),
+    };
+    vi.spyOn(resolver as unknown as { GetUserFromPayload: () => unknown }, 'GetUserFromPayload').mockReturnValue({
+      ID: 'user-1',
+      Email: 'user@example.com',
+    });
+
+    const messages = JSON.stringify([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', content: 'Goal: Open Displays' },
+          { type: 'image_url', content: 'data:image/jpeg;base64,AAAA', mimeType: 'image/jpeg' },
+        ],
+      },
+    ]);
+
+    const result = await (
+      resolver as unknown as {
+        executeAIPrompt: (...args: unknown[]) => Promise<{ success: boolean; modelName?: string; parsedResult?: string }>;
+      }
+    ).executeAIPrompt(
+      fakeProvider,
+      fakePrompt.ID,
+      { email: 'user@example.com', isSystemUser: true },
+      undefined, // data
+      undefined, // overrideModelId
+      undefined, // overrideVendorId
+      undefined, // configurationId
+      undefined, // skipValidation
+      undefined, // templateData
+      'JSON',    // responseFormat
+      undefined, // temperature
+      undefined, // topP
+      undefined, // topK
+      undefined, // minP
+      undefined, // frequencyPenalty
+      undefined, // presencePenalty
+      undefined, // seed
+      undefined, // stopSequences
+      undefined, // includeLogProbs
+      undefined, // topLogProbs
+      messages,  // messages
+      undefined, // rerunFromPromptRunID
+      undefined, // systemPromptOverride
+      'low'      // effortLevel
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.modelName).toBe('Gemini Helium');
+    expect(capturedParams).toHaveLength(1);
+    expect(capturedParams[0].effortLevel).toBe('low');
+    expect(capturedParams[0].conversationMessages).toEqual(JSON.parse(messages));
   });
 });

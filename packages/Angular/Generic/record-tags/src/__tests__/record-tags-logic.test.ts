@@ -12,6 +12,8 @@ vi.mock('@angular/core', () => {
         Output: () => (target: unknown, key: string) => {},
         EventEmitter: MockEventEmitter,
         OnInit: undefined,
+        ChangeDetectionStrategy: { OnPush: 0, Default: 1 },
+        ChangeDetectorRef: class {},
         inject: vi.fn(),
     };
 });

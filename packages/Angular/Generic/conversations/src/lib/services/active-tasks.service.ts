@@ -2,6 +2,7 @@ import { Injectable } from '@angular/core';
 import { BehaviorSubject, Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 import { RunView, UserInfo, Metadata, IMetadataProvider, LogStatusEx } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import { MJAIAgentRunEntity } from '@memberjunction/core-entities';
 import { ConversationEngine } from '@memberjunction/core-entities';
 
@@ -206,7 +207,7 @@ export class ActiveTasksService {
    */
   GetByConversationDetailId(conversationDetailId: string): ActiveTask | undefined {
     const tasks = Array.from(this._tasks$.value.values());
-    return tasks.find(task => task.conversationDetailId === conversationDetailId);
+    return tasks.find(task => UUIDsEqual(task.conversationDetailId, conversationDetailId));
   }
 
   /** @deprecated Use {@link GetByConversationDetailId}. */
@@ -241,7 +242,7 @@ export class ActiveTasksService {
    */
   GetByAgentRunId(agentRunId: string): ActiveTask | undefined {
     const tasks = Array.from(this._tasks$.value.values());
-    return tasks.find(task => task.agentRunId === agentRunId);
+    return tasks.find(task => UUIDsEqual(task.agentRunId, agentRunId));
   }
 
   /** @deprecated Use {@link GetByAgentRunId}. */
@@ -269,10 +270,27 @@ export class ActiveTasksService {
   }
 
   /**
+   * True when at least one active task is currently tracked for `conversationId`
+   * (case-insensitive UUID comparison).
+   */
+  public HasActiveTasksForConversation(conversationId: string | null | undefined): boolean {
+    if (!conversationId) {
+      return false;
+    }
+    for (const task of this._tasks$.value.values()) {
+      if (UUIDsEqual(task.conversationId, conversationId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * Clear all active tasks
    */
   Clear(): void {
     this._tasks$.next(new Map());
+    this.updateConversationIdsSet();
   }
 
   /** @deprecated Use {@link Clear}. */

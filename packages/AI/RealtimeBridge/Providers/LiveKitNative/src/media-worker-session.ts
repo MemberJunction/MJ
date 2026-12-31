@@ -4,7 +4,9 @@
  * `media-worker-bootstrap.ts`, which is deliberately NOT exported from the package index.
  *
  * A {@link MediaWorkerSession} owns the native `@livekit/rtc-node` room inside a `worker_threads.Worker`,
- * the outbound pre-buffer + duration-paced publish loop, and the zero-copy inbound audio forwarding.
+ * the outbound pre-buffer + duration-paced publish loop, and the zero-copy forwarding of inbound audio and of the
+ * sampled JPEG frames of participant video (read in the worker when the agent watches the meeting, and encoded on the
+ * media worker's own encode worker when `videoEncodeWorker` is set).
  *
  * ## Outbound pacing
  * Model audio arrives in bursts far faster than real time. Each response is paced by audio DURATION
@@ -19,10 +21,11 @@
  */
 
 import { performance } from 'node:perf_hooks';
-import type { NativeConnectArgs } from '@memberjunction/ai-bridge-livekit';
+import type { NativeConnectArgs, NativeRoomAudioFrame, NativeRpcRequest } from '@memberjunction/ai-bridge-livekit';
 import { LogError } from '@memberjunction/core';
-import { LiveKitRtcNodeRoomClient, DefaultRtcNodeLoader } from './livekit-rtc-node-room';
+import { LiveKitRtcNodeRoomClient, DefaultRtcNodeLoader, type RtcNodeLoader } from './livekit-rtc-node-room';
 import { ReadEventLoop, type RoomAudioTelemetrySnapshot, type TelemetryRoomClient } from './room-telemetry';
+import { VideoEncodeWorkerHost } from './video-encode-worker-host';
 import type {
     MediaWorkerCommand,
     MediaWorkerEvent,
@@ -32,7 +35,7 @@ import type {
 /** Minimal port interface allowing both real worker parentPort and test ports. */
 export interface MediaWorkerPort {
     postMessage(message: MediaWorkerEvent, transferList?: ReadonlyArray<ArrayBuffer>): void;
-    on(event: 'message', listener: (msg: MediaWorkerCommand) => void): unknown;
+    on(event: 'message', listener: (msg: MediaWorkerCommand) => void): this | void;
 }
 
 /** Injectable collaborators (defaults are the real native client and the monotonic clock). */
@@ -53,6 +56,41 @@ interface OutboundQueueEntry {
 const DEFAULT_PREBUFFER_MS = 150;
 /** Timers firing within this many ms of their due time are treated as on-time. */
 const TIMER_SLACK_MS = 1;
+/** Fallback RPC response timeout inside the media worker when the caller does not specify one. */
+const DEFAULT_WORKER_RPC_TIMEOUT_MS = 15_000;
+
+interface PendingWorkerRpcEntry {
+    resolve: (result: string) => void;
+    reject: (err: Error) => void;
+    timer: NodeJS.Timeout;
+}
+
+/**
+ * The native room client a worker session builds for a connect (the session's default factory): the in-process
+ * client, at the session's rates, reading participant video when the options carry `video`, and encoding it on this
+ * media worker's own encode worker ({@link VideoEncodeWorkerHost}, nested) when `videoEncodeWorker` is set.
+ *
+ * @param options The options from the main thread's `connect` command.
+ * @param loader The `@livekit/rtc-node` loader (tests inject a fake). Default {@link DefaultRtcNodeLoader}.
+ */
+export function CreateMediaWorkerRoomClient(options: MediaWorkerClientOptions, loader: RtcNodeLoader = DefaultRtcNodeLoader): TelemetryRoomClient {
+    return new LiveKitRtcNodeRoomClient(options.sampleRate, options.inboundSampleRate, options.channels, loader, {
+        Video: options.video,
+        VideoEncoder: options.video && options.videoEncodeWorker ? VideoEncodeWorkerHost.Instance : undefined,
+        AvatarStatus: options.avatarStatus,
+    });
+}
+
+/** Copies an inbound audio frame's PCM into a standalone buffer the worker can transfer (zero-copy) to the main thread. */
+function transferableAudio(frame: NativeRoomAudioFrame): ArrayBuffer {
+    const frameData = frame.data;
+    if (frameData instanceof ArrayBuffer) {
+        return frameData;
+    }
+    const copy = new Uint8Array(frameData.byteLength);
+    copy.set(frameData);
+    return copy.buffer;
+}
 
 /**
  * Encapsulates the media worker's state and message handling for one WebRTC room session.
@@ -79,12 +117,12 @@ export class MediaWorkerSession {
     /** Cumulative audio duration released to the native source in the current response. */
     private sentMs = 0;
     private isPacing = false;
+    /** Pending worker->main RPC invocations awaiting response or expiration. */
+    private readonly pendingRpcRequests = new Map<string, PendingWorkerRpcEntry>();
 
     constructor(private readonly port: MediaWorkerPort, deps: MediaWorkerSessionDeps = {}) {
         this.now = deps.now ?? (() => performance.now());
-        this.clientFactory =
-            deps.clientFactory ??
-            ((o) => new LiveKitRtcNodeRoomClient(o.sampleRate, o.inboundSampleRate, o.channels, DefaultRtcNodeLoader));
+        this.clientFactory = deps.clientFactory ?? ((o) => CreateMediaWorkerRoomClient(o));
     }
 
     /**
@@ -102,14 +140,36 @@ export class MediaWorkerSession {
                 case 'flushOutbound':
                     this.handleFlushOutbound();
                     break;
-                case 'publishVideo':
-                    this.client?.publishVideo(command.frame);
-                    break;
-                case 'publishScreen':
-                    this.client?.publishScreen(command.frame);
+                case 'publishAvatarMedia':
+                    // Decoded and published in this worker: the avatar's decoders are its child processes.
+                    this.client?.publishAvatarMedia?.(command.chunk);
                     break;
                 case 'publishData':
-                    await this.handlePublishData(command.id, command.text);
+                    await this.handlePublishData(command.id, command.text, command.topic);
+                    break;
+                case 'sendText':
+                    await this.handleSendText(command.id, command.text, command.topic, command.attributes);
+                    break;
+                case 'setAttributes':
+                    await this.handleSetAttributes(command.id, command.attributes);
+                    break;
+                case 'registerRpcMethod':
+                    this.handleRegisterRpcMethod(command.id, command.method);
+                    break;
+                case 'unregisterRpcMethod':
+                    this.handleUnregisterRpcMethod(command.id, command.method);
+                    break;
+                case 'performRpc':
+                    await this.handlePerformRpc(
+                        command.id,
+                        command.destinationIdentity,
+                        command.method,
+                        command.payload,
+                        command.responseTimeoutMs,
+                    );
+                    break;
+                case 'rpcResponse':
+                    this.handleRpcResponse(command.requestId, command.result, command.error);
                     break;
                 case 'disconnect':
                     await this.handleDisconnect(command.id);
@@ -139,19 +199,44 @@ export class MediaWorkerSession {
 
         const client = this.clientFactory(this.options);
         this.client = client;
+        this.forwardMedia(client);
+        this.forwardRoomEvents(client);
 
-        // Forward inbound subscribed audio to main thread with transferable ArrayBuffers
+        const result = await client.connect(args);
+        if (this.client !== client) {
+            await this.disconnectStaleClient(client);
+            return;
+        }
+
+        // Seed the main thread's roster with everyone already in the room (participantConnected only
+        // fires for LATER joins). Sent before `connected` so getParticipants() is right the moment
+        // connect() resolves.
+        const participants = await client.getParticipants();
+        if (this.client !== client) {
+            await this.disconnectStaleClient(client);
+            return;
+        }
+        this.port.postMessage({ type: 'rosterSnapshot', participants });
+        this.port.postMessage({ type: 'connected', id, result });
+    }
+
+    /** Disconnects a room client that was superseded or cleared while connecting. */
+    private async disconnectStaleClient(client: TelemetryRoomClient): Promise<void> {
+        try {
+            await client.disconnect();
+        } catch (err) {
+            LogError(`[MediaWorkerSession] stale client disconnect failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
+    /**
+     * Forwards inbound media to the main thread, transferring each buffer (zero-copy): diarized audio frames, and the
+     * sampled JPEG frames and ended sources of participant video. A video frame's `data` is a standalone buffer, so
+     * transferring it detaches nothing else.
+     */
+    private forwardMedia(client: TelemetryRoomClient): void {
         client.onAudioFrame((frame) => {
-            const frameData = frame.data;
-            let buffer: ArrayBuffer;
-            if (frameData instanceof ArrayBuffer) {
-                buffer = frameData;
-            } else {
-                const copy = new Uint8Array(frameData.byteLength);
-                copy.set(frameData);
-                buffer = copy.buffer;
-            }
-
+            const buffer = transferableAudio(frame);
             this.port.postMessage(
                 {
                     type: 'audioFrame',
@@ -165,7 +250,19 @@ export class MediaWorkerSession {
                 [buffer]
             );
         });
+        client.onVideoFrame?.((frame) => {
+            this.port.postMessage({ type: 'videoFrame', frame }, [frame.data]);
+        });
+        client.onVideoSourceEnded?.((source) => {
+            this.port.postMessage({ type: 'videoSourceEnded', source });
+        });
+        client.onAvatarStatus?.((status) => {
+            this.port.postMessage({ type: 'avatarStatus', status });
+        });
+    }
 
+    /** Forwards roster changes and the room's own disconnect to the main thread. */
+    private forwardRoomEvents(client: TelemetryRoomClient): void {
         client.onParticipantConnected((participant) => {
             this.port.postMessage({ type: 'participantConnected', participant });
         });
@@ -176,17 +273,17 @@ export class MediaWorkerSession {
 
         client.onDisconnected((reason) => {
             this.resetPacing();
+            this.rejectPendingRpcRequests(new Error(reason ?? 'room disconnected'));
             this.port.postMessage({ type: 'disconnected', reason: reason ?? 'room disconnected' });
         });
 
-        const result = await client.connect(args);
+        client.onDataReceived?.((message) => {
+            this.port.postMessage({ type: 'dataReceived', message });
+        });
 
-        // Seed the main thread's roster with everyone already in the room (participantConnected only
-        // fires for LATER joins). Sent before `connected` so getParticipants() is right the moment
-        // connect() resolves.
-        const participants = await client.getParticipants();
-        this.port.postMessage({ type: 'rosterSnapshot', participants });
-        this.port.postMessage({ type: 'connected', id, result });
+        client.onTextStream?.((stream) => {
+            this.port.postMessage({ type: 'textStream', stream });
+        });
     }
 
     /** Handles outbound audio from the main thread with pre-buffering and duration pacing. */
@@ -273,15 +370,92 @@ export class MediaWorkerSession {
         this.client?.flushOutbound();
     }
 
-    private async handlePublishData(id: string, text: string): Promise<void> {
+    private async handlePublishData(id: string, text: string, topic?: string): Promise<void> {
         if (this.client) {
-            await this.client.publishData(text);
+            await this.client.publishData(text, topic);
         }
         this.port.postMessage({ type: 'commandSuccess', id });
     }
 
+    private async handleSendText(
+        id: string,
+        text: string,
+        topic?: string,
+        attributes?: Record<string, string>,
+    ): Promise<void> {
+        if (this.client?.sendText) {
+            await this.client.sendText(text, topic, attributes);
+        }
+        this.port.postMessage({ type: 'commandSuccess', id });
+    }
+
+    private async handleSetAttributes(id: string, attributes: Record<string, string>): Promise<void> {
+        if (this.client?.setAttributes) {
+            await this.client.setAttributes(attributes);
+        }
+        this.port.postMessage({ type: 'commandSuccess', id });
+    }
+
+    private handleRegisterRpcMethod(id: string, method: string): void {
+        this.client?.registerRpcMethod?.(method, (request: NativeRpcRequest): Promise<string> => {
+            return new Promise<string>((resolve, reject) => {
+                const timeoutMs = request.responseTimeoutMs > 0 ? request.responseTimeoutMs : DEFAULT_WORKER_RPC_TIMEOUT_MS;
+                const timer = setTimeout(() => {
+                    this.pendingRpcRequests.delete(request.requestId);
+                    reject(new Error(`RPC request ${request.requestId} (${request.method}) timed out after ${timeoutMs}ms.`));
+                }, timeoutMs);
+                timer.unref?.();
+                this.pendingRpcRequests.set(request.requestId, { resolve, reject, timer });
+                this.port.postMessage({ type: 'rpcRequest', request });
+            });
+        });
+        this.port.postMessage({ type: 'commandSuccess', id });
+    }
+
+    private handleUnregisterRpcMethod(id: string, method: string): void {
+        this.client?.unregisterRpcMethod?.(method);
+        this.port.postMessage({ type: 'commandSuccess', id });
+    }
+
+    private async handlePerformRpc(
+        id: string,
+        destinationIdentity: string,
+        method: string,
+        payload: string,
+        responseTimeoutMs?: number,
+    ): Promise<void> {
+        if (!this.client?.performRpc) {
+            throw new Error('MediaWorkerSession: connected room client does not implement performRpc.');
+        }
+        const result = await this.client.performRpc(destinationIdentity, method, payload, responseTimeoutMs);
+        this.port.postMessage({ type: 'rpcResult', id, result });
+    }
+
+    private handleRpcResponse(requestId: string, result?: string, error?: string): void {
+        const entry = this.pendingRpcRequests.get(requestId);
+        if (!entry) {
+            return; // Timed out or session torn down before main-thread reply arrived.
+        }
+        this.pendingRpcRequests.delete(requestId);
+        clearTimeout(entry.timer);
+        if (error !== undefined) {
+            entry.reject(new Error(error));
+        } else {
+            entry.resolve(result ?? '');
+        }
+    }
+
+    private rejectPendingRpcRequests(err: Error): void {
+        for (const [requestId, entry] of this.pendingRpcRequests) {
+            clearTimeout(entry.timer);
+            entry.reject(err);
+            this.pendingRpcRequests.delete(requestId);
+        }
+    }
+
     private async handleDisconnect(id: string): Promise<void> {
         this.resetPacing();
+        this.rejectPendingRpcRequests(new Error('media worker disconnecting'));
         const client = this.client;
         this.client = null;
         if (client) {

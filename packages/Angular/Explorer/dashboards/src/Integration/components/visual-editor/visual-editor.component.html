@@ -271,7 +271,7 @@
                         <path [attr.d]="GetConnectionPath(conn)"
                               class="ve-conn-line"
                               [class]="'ve-conn-line ' + GetConnectionLineClass(conn)"
-                              [class.selected]="SelectedConnectionIdx === i"
+                              [class.selected]="IsConnectionSelected(conn)"
                               (click)="SelectConnection(i, $event)" />
                         <!-- Transform badge at midpoint -->
                         <foreignObject
@@ -282,7 +282,7 @@
                           <div xmlns="http://www.w3.org/1999/xhtml"
                                class="ve-conn-badge"
                                [class]="'ve-conn-badge ' + GetConnectionBadgeClass(conn)"
-                               [class.selected]="SelectedConnectionIdx === i"
+                               [class.selected]="IsConnectionSelected(conn)"
                                (click)="SelectConnection(i, $event)">
                             <i [class]="GetConnectionDirectionIcon(conn)"></i>
                           </div>

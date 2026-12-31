@@ -2,6 +2,13 @@
   {
     "fields": {
       "Name": "Run Stored Query",
+      "Config": {
+        "resultExpirationMode": "Compact",
+        "resultExpirationTurns": 1,
+        "compactMode": "First N Chars",
+        "compactLength": 2000,
+        "sideEffectLevel": "read"
+      },
       "Description": "Executes a stored query by ID or name, with optional parameters. Uses the full query pipeline including composition resolution, Nunjucks templating, caching, and audit logging. Preferred over ad-hoc SQL when a matching stored query exists.",
       "DriverClass": "Run Stored Query",
       "Type": "Custom",
@@ -92,7 +99,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Format of the data shown in the message: 'csv' (token efficient) or 'json' (structured). Default: csv. The Results output parameter is always an array of row objects, whatever this is set to.",
+            "Description": "Format for data output: 'csv' (token efficient) or 'json' (structured). Default: csv.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -111,7 +118,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Maximum character length for column values. Values longer than this are trimmed with '...' suffix. Set to 0 for full values. Default: 50. It trims only the data shown in the message; the Results output parameter always carries full values.",
+            "Description": "Maximum character length for column values. Values longer than this are trimmed with '...' suffix. Set to 0 for full values. Default: 50.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -129,7 +136,7 @@
             "Type": "Output",
             "ValueType": "Other",
             "IsArray": true,
-            "Description": "The rows the query returned: an array of objects keyed by column name, with full, untrimmed values (DataFormat and ColumnMaxLength shape only the copy in the message). Map it into the payload to use the rows downstream, e.g. {\"Results\": \"rows\"}.",
+            "Description": "Query results formatted according to DataFormat parameter.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -161,34 +168,6 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
-            "Name": "TotalRowCount",
-            "Type": "Output",
-            "ValueType": "Scalar",
-            "IsArray": false,
-            "Description": "Total rows the query matches, ignoring MaxRows. Equal to RowCount unless MaxRows cut the result off. Useful for reporting 'showing N of M' or branching on whether the result is complete.",
-            "IsRequired": false
-          },
-          "primaryKey": {
-            "ID": "519882C3-4C33-43B4-B056-31C34D0461D6"
-          }
-        },
-        {
-          "fields": {
-            "ActionID": "@parent:ID",
-            "Name": "WasTruncated",
-            "Type": "Output",
-            "ValueType": "Scalar",
-            "IsArray": false,
-            "Description": "True when MaxRows cut the result off, i.e. TotalRowCount is greater than RowCount.",
-            "IsRequired": false
-          },
-          "primaryKey": {
-            "ID": "BBC4C298-8861-4251-A992-92B1EC3F07DB"
-          }
-        },
-        {
-          "fields": {
-            "ActionID": "@parent:ID",
             "Name": "ExecutionTimeMs",
             "Type": "Output",
             "ValueType": "Scalar",
@@ -211,7 +190,7 @@
             "Type": "Output",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "The resolved SQL that was executed (after composition and parameter substitution). Absent when the query pipeline does not report it.",
+            "Description": "The resolved SQL that was executed (after composition and parameter substitution).",
             "IsRequired": false
           },
           "primaryKey": {
@@ -290,8 +269,8 @@
       "ID": "C97F2BCE-609E-4EAA-8D3F-99771BDF48A0"
     },
     "sync": {
-      "lastModified": "2026-03-17T18:14:00.821Z",
-      "checksum": "ceb381ca2e6bae26974f747ad3728c97cb40911dce92eb123066eb5435f613db"
+      "lastModified": "2026-12-10T03:03:52.940Z",
+      "checksum": "82c37e59269d8b74a7a7b4794b060ef76edd43bddbefb05fce09116d7125eef4"
     }
   }
 ]

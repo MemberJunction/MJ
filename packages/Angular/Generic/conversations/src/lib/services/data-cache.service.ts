@@ -1,7 +1,7 @@
 import { Injectable } from '@angular/core';
-import { MJConversationEntity, MJConversationDetailEntity } from '@memberjunction/core-entities';
+import { ConversationEngine, ConversationScope, MJConversationEntity, MJConversationDetailEntity } from '@memberjunction/core-entities';
 import { Metadata, UserInfo, BaseEntity, RunView, IMetadataProvider } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 
 /**
  * Global singleton cache for conversation-related entities.
@@ -20,6 +20,10 @@ export class DataCacheService {
   // Separate arrays for each entity type
   private conversations: MJConversationEntity[] = [];
   private conversationDetails: MJConversationDetailEntity[] = [];
+  private conversationCacheEpoch = 0;
+  private detailCacheEpoch = 0;
+  private inFlightConversations = new Map<string, { epoch: number; promise: Promise<MJConversationEntity | null> }>();
+  private inFlightDetails = new Map<string, { epoch: number; promise: Promise<MJConversationDetailEntity | null> }>();
 
   private _provider: IMetadataProvider | null = null;
 
@@ -53,18 +57,44 @@ export class DataCacheService {
       return cached;
     }
 
-    // Not in cache - load from DB
-    const md = this.Provider;
-    const conversation = await md.GetEntityObject<MJConversationEntity>('MJ: Conversations', currentUser);
-    const loaded = await conversation.Load(id);
-
-    if (loaded) {
-      // Add to cache
-      this.conversations.push(conversation);
-      return conversation;
+    const key = NormalizeUUID(id);
+    const existing = this.inFlightConversations.get(key);
+    if (existing && existing.epoch === this.conversationCacheEpoch) {
+      return existing.promise;
     }
 
-    return null;
+    const epoch = this.conversationCacheEpoch;
+    const entry: { epoch: number; promise: Promise<MJConversationEntity | null> } = {
+      epoch,
+      promise: Promise.resolve(null)
+    };
+    entry.promise = (async () => {
+      try {
+        const md = this.Provider;
+        const conversation = await md.GetEntityObject<MJConversationEntity>('MJ: Conversations', currentUser);
+        const loaded = await conversation.Load(id);
+
+        if (loaded) {
+          if (epoch === this.conversationCacheEpoch && this.inFlightConversations.get(key) === entry) {
+            const alreadyCached = this.conversations.find(c => UUIDsEqual(c.ID, id));
+            if (alreadyCached) {
+              return alreadyCached;
+            }
+            this.conversations.push(conversation);
+          }
+          return conversation;
+        }
+
+        return null;
+      } finally {
+        if (this.inFlightConversations.get(key) === entry) {
+          this.inFlightConversations.delete(key);
+        }
+      }
+    })();
+
+    this.inFlightConversations.set(key, entry);
+    return entry.promise;
   }
 
   /** @deprecated Use {@link GetConversation}. */
@@ -101,6 +131,7 @@ export class DataCacheService {
    */
   RemoveConversation(id: string): void {
     this.conversations = this.conversations.filter(c => !UUIDsEqual(c.ID, id));
+    this.inFlightConversations.delete(NormalizeUUID(id));
   }
 
   /** @deprecated Use {@link RemoveConversation}. */
@@ -138,18 +169,44 @@ export class DataCacheService {
       return cached;
     }
 
-    // Not in cache - load from DB
-    const md = this.Provider;
-    const detail = await md.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', currentUser);
-    const loaded = await detail.Load(id);
-
-    if (loaded) {
-      // Add to cache
-      this.conversationDetails.push(detail);
-      return detail;
+    const key = NormalizeUUID(id);
+    const existing = this.inFlightDetails.get(key);
+    if (existing && existing.epoch === this.detailCacheEpoch) {
+      return existing.promise;
     }
 
-    return null;
+    const epoch = this.detailCacheEpoch;
+    const entry: { epoch: number; promise: Promise<MJConversationDetailEntity | null> } = {
+      epoch,
+      promise: Promise.resolve(null)
+    };
+    entry.promise = (async () => {
+      try {
+        const md = this.Provider;
+        const detail = await md.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', currentUser);
+        const loaded = await detail.Load(id);
+
+        if (loaded) {
+          if (epoch === this.detailCacheEpoch && this.inFlightDetails.get(key) === entry) {
+            const alreadyCached = this.conversationDetails.find(d => UUIDsEqual(d.ID, id));
+            if (alreadyCached) {
+              return alreadyCached;
+            }
+            this.conversationDetails.push(detail);
+          }
+          return detail;
+        }
+
+        return null;
+      } finally {
+        if (this.inFlightDetails.get(key) === entry) {
+          this.inFlightDetails.delete(key);
+        }
+      }
+    })();
+
+    this.inFlightDetails.set(key, entry);
+    return entry.promise;
   }
 
   /** @deprecated Use {@link GetConversationDetail}. */
@@ -182,23 +239,30 @@ export class DataCacheService {
   }
 
   /**
-   * Load all ConversationDetail entities for a conversation and cache them
-   * Used when loading a conversation's message history
+   * Load the ConversationDetail entities of one scope of a conversation (Main, or one fork's
+   * path) that no rerun replaced, and cache them
    * @param conversationId The conversation ID
    * @param currentUser User context
+   * @param scope The rows to read; Main when omitted
    * @returns Array of MJConversationDetailEntity objects
+   * @throws when the scope belongs to another conversation
    */
-  async LoadConversationDetails(conversationId: string, currentUser: UserInfo): Promise<MJConversationDetailEntity[]> {
+  async LoadConversationDetails(conversationId: string, currentUser: UserInfo, scope?: ConversationScope): Promise<MJConversationDetailEntity[]> {
+    if (scope && !UUIDsEqual(scope.ConversationID, conversationId)) {
+      throw new Error(`Conversation ${conversationId} cannot be read with the scope of conversation ${scope.ConversationID}`);
+    }
+    const resolved = scope ?? ConversationEngine.TrunkScope(conversationId);
     const timestamp = new Date().toISOString();
     console.log(`[${timestamp}] 💾 DataCacheService.loadConversationDetails - Loading messages for conversation ${conversationId}`);
 
+    const epoch = this.detailCacheEpoch;
     const rv = RunView.FromMetadataProvider(this.Provider);
 
     console.log(`[${timestamp}] 💾 DataCacheService - Executing RunView for Conversation Details`);
     const result = await rv.RunView<MJConversationDetailEntity>(
       {
         EntityName: 'MJ: Conversation Details',
-        ExtraFilter: `ConversationID='${conversationId}'`,
+        ExtraFilter: ConversationEngine.LiveRowsFilter(ConversationEngine.ScopeFilter(resolved)),
         OrderBy: '__mj_CreatedAt ASC',
         ResultType: 'entity_object'
       },
@@ -209,18 +273,9 @@ export class DataCacheService {
       const details = result.Results || [];
       console.log(`[${timestamp}] 💾 DataCacheService - Loaded ${details.length} message(s) for conversation ${conversationId}`);
 
-      // Add all to cache (avoid duplicates by checking ID)
-      for (const detail of details) {
-        const existingIndex = this.conversationDetails.findIndex(d => UUIDsEqual(d.ID, detail.ID));
-        if (existingIndex >= 0) {
-          // Replace existing (ensures we keep the same object reference)
-          this.conversationDetails[existingIndex] = detail;
-        } else {
-          // Add new
-          this.conversationDetails.push(detail);
-        }
+      if (epoch === this.detailCacheEpoch) {
+        this.upsertCachedDetails(details);
       }
-
       return details;
     }
 
@@ -228,9 +283,32 @@ export class DataCacheService {
     return [];
   }
 
+  /**
+   * Adds loaded details to the cache, replacing any cached detail with the same ID in place.
+   * Positions are indexed once up front: the cache spans every loaded conversation, so searching
+   * it for each loaded detail grew with both.
+   */
+  private upsertCachedDetails(details: MJConversationDetailEntity[]): void {
+    const positionByID = new UUIDMap<number>();
+    this.conversationDetails.forEach((d, i) => {
+      if (!positionByID.Has(d.ID)) positionByID.Set(d.ID, i);
+    });
+    for (const detail of details) {
+      const existingIndex = positionByID.Get(detail.ID);
+      if (existingIndex !== undefined) {
+        // Replace existing (ensures we keep the same object reference)
+        this.conversationDetails[existingIndex] = detail;
+      } else {
+        // Add new
+        positionByID.Set(detail.ID, this.conversationDetails.length);
+        this.conversationDetails.push(detail);
+      }
+    }
+  }
+
   /** @deprecated Use {@link LoadConversationDetails}. */
-  async loadConversationDetails(conversationId: string, currentUser: UserInfo): Promise<MJConversationDetailEntity[]> {
-    return this.LoadConversationDetails(conversationId, currentUser);
+  async loadConversationDetails(conversationId: string, currentUser: UserInfo, scope?: ConversationScope): Promise<MJConversationDetailEntity[]> {
+    return this.LoadConversationDetails(conversationId, currentUser, scope);
   }
 
   /**
@@ -253,6 +331,7 @@ export class DataCacheService {
    */
   RemoveConversationDetail(id: string): void {
     this.conversationDetails = this.conversationDetails.filter(d => !UUIDsEqual(d.ID, id));
+    this.inFlightDetails.delete(NormalizeUUID(id));
   }
 
   /** @deprecated Use {@link RemoveConversationDetail}. */
@@ -271,11 +350,16 @@ export class DataCacheService {
    */
   async RefreshEntity(entityName: string): Promise<void> {
     switch (entityName) {
+      case 'MJ: Conversations':
       case 'Conversations':
         this.conversations = [];
+        this.conversationCacheEpoch++;
+        this.inFlightConversations.clear();
         break;
       case 'MJ: Conversation Details':
         this.conversationDetails = [];
+        this.detailCacheEpoch++;
+        this.inFlightDetails.clear();
         break;
       default:
         console.warn('Unknown entity name for refresh:', entityName);
@@ -324,6 +408,10 @@ export class DataCacheService {
   Clear(): void {
     this.conversations = [];
     this.conversationDetails = [];
+    this.conversationCacheEpoch++;
+    this.detailCacheEpoch++;
+    this.inFlightConversations.clear();
+    this.inFlightDetails.clear();
   }
 
   /** @deprecated Use {@link Clear}. */
@@ -338,6 +426,9 @@ export class DataCacheService {
   ClearConversation(conversationId: string): void {
     this.conversations = this.conversations.filter(c => !UUIDsEqual(c.ID, conversationId));
     this.conversationDetails = this.conversationDetails.filter(d => !UUIDsEqual(d.ConversationID, conversationId));
+    this.inFlightConversations.delete(NormalizeUUID(conversationId));
+    this.detailCacheEpoch++;
+    this.inFlightDetails.clear();
   }
 
   /** @deprecated Use {@link ClearConversation}. */

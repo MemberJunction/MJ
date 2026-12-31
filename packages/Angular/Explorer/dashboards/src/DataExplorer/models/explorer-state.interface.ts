@@ -75,6 +75,8 @@ export interface DataExplorerDeepLink {
   viewMode?: DataExplorerViewMode;
   /** Saved view ID to load (uses view's filters/sort/grid state) */
   viewId?: string;
+  /** Optional semantic name of an alternate base view (`?abv=<Name>`) */
+  abv?: string;
   /** Map render mode (point/choropleth/heatmap) — only relevant when viewMode is 'map' */
   mapMode?: string;
 }
@@ -285,7 +287,7 @@ export interface AutoCardTemplate {
  */
 export const DEFAULT_EXPLORER_STATE: DataExplorerState = {
   navigationPanelWidth: 280,
-  navigationPanelCollapsed: true,
+  navigationPanelCollapsed: false,
   selectedEntityName: null,
   selectedViewId: null,
   viewModified: false,

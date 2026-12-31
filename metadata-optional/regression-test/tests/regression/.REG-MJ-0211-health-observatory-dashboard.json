@@ -1,0 +1,58 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "REG-MJ-0211 - Health Observatory Dashboard Load",
+    "Description": "Verifies the Health Observatory dashboard renders health telemetry cleanly.",
+    "InputDefinition": "{\n  \"goal\": \"Open the Admin application and navigate to Admin -> System & Dev -> Health & Probes (and Runtime Telemetry & OTEL). Wait for system health metrics and diagnostic panels to render cleanly. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/admin\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-reg-mj-0211@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 25,\n  \"judgeValidationCriteria\": [\n    \"Admin -> System & Dev -> Health & Probes and Runtime Telemetry & OTEL load showing system health indicators and observability panels\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 25,
+      "maxExecutionTime": 300000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "no-console-errors",
+          "weight": 0.4,
+          "config": {
+            "failOnError": true
+          }
+        },
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        }
+      ],
+      "scoringWeights": {
+        "no-console-errors": 0.4,
+        "goal-completion": 0.6
+      },
+      "ReplayScript": "@file:regression/scripts/reg-mj-0211-health-observatory-dashboard-load.json"
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,health-observatory",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "C2DB2DA5-CE65-4633-A3DB-276AA3F95AF4"
+  },
+  "sync": {
+    "lastModified": "2026-12-27T00:23:09.438Z",
+    "checksum": "de431a187728b27bca654ee1a17b023615f323d625ac1bd3e92c87128db6f0f1"
+  }
+}

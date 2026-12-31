@@ -1,8 +1,5 @@
-import { Component, Input, OnInit, OnDestroy } from '@angular/core';
-import { Observable, Subject } from 'rxjs';
-import { takeUntil } from 'rxjs/operators';
+import { Component, Input } from '@angular/core';
 import { BadgeConfig } from '../../models/notification.model';
-import { NotificationService } from '../../services/notification.service';
 
 /**
  * Displays notification badges with various styles and animations
@@ -79,16 +76,16 @@ import { NotificationService } from '../../services/notification.service';
       min-width: 18px;
       height: 18px;
       padding: 0 5px;
-      background: #0076B6;
+      background: var(--mj-brand-primary);
       box-shadow: 0 2px 4px rgba(0, 0, 0, 0.15);
     }
 
     .badge-count.badge-high {
-      background: #F59E0B;
+      background: var(--mj-status-warning);
     }
 
     .badge-count.badge-urgent {
-      background: #DC2626;
+      background: var(--mj-status-error);
     }
 
     /* Dot badge */
@@ -96,16 +93,16 @@ import { NotificationService } from '../../services/notification.service';
       width: 10px;
       height: 10px;
       border-radius: 50%;
-      background: #0076B6;
+      background: var(--mj-brand-primary);
       box-shadow: 0 2px 4px rgba(0, 0, 0, 0.15);
     }
 
     .badge-dot.badge-high {
-      background: #F59E0B;
+      background: var(--mj-status-warning);
     }
 
     .badge-dot.badge-urgent {
-      background: #DC2626;
+      background: var(--mj-status-error);
     }
 
     /* Pulse badge with animated rings */
@@ -113,17 +110,17 @@ import { NotificationService } from '../../services/notification.service';
       position: relative;
       width: 24px;
       height: 24px;
-      background: #0076B6;
+      background: var(--mj-brand-primary);
       border-radius: 50%;
       box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
     }
 
     .badge-pulse.badge-high {
-      background: #F59E0B;
+      background: var(--mj-status-warning);
     }
 
     .badge-pulse.badge-urgent {
-      background: #DC2626;
+      background: var(--mj-status-error);
     }
 
     .pulse-ring {
@@ -180,11 +177,11 @@ import { NotificationService } from '../../services/notification.service';
     .badge-new {
       height: 18px;
       padding: 0 6px;
-      background: linear-gradient(135deg, #10B981, #059669);
+      background: linear-gradient(135deg, var(--mj-status-success), var(--mj-status-success-hover));
       font-size: 9px;
       font-weight: 800;
       letter-spacing: 0.5px;
-      box-shadow: 0 2px 4px rgba(16, 185, 129, 0.3);
+      box-shadow: 0 2px 4px color-mix(in srgb, var(--mj-status-success) 30%, transparent);
     }
 
     /* Pop-in animation for badges */
@@ -230,7 +227,7 @@ import { NotificationService } from '../../services/notification.service';
     }
   `]
 })
-export class NotificationBadgeComponent implements OnInit, OnDestroy {
+export class NotificationBadgeComponent {
   @Input() ConversationId?: string;
 
   /** @deprecated Use {@link ConversationId}. */
@@ -252,30 +249,8 @@ export class NotificationBadgeComponent implements OnInit, OnDestroy {
     return this.BadgeConfig;
   }
 
-  private destroy$ = new Subject<void>();
-  private _loadedBadgeConfig: BadgeConfig | null = null;
-
-  constructor(private notificationService: NotificationService) {}
-
-  ngOnInit(): void {
-    // If badgeConfig not provided but conversationId is, load from service
-    if (!this.BadgeConfig && this.ConversationId) {
-      this.notificationService
-        .getBadgeConfig$(this.ConversationId)
-        .pipe(takeUntil(this.destroy$))
-        .subscribe(config => {
-          this._loadedBadgeConfig = config;
-        });
-    }
-  }
-
-  ngOnDestroy(): void {
-    this.destroy$.next();
-    this.destroy$.complete();
-  }
-
   get DisplayConfig(): BadgeConfig | null {
-    return this.BadgeConfig || this._loadedBadgeConfig;
+    return this.BadgeConfig ?? null;
   }
 
   /** @deprecated Use {@link DisplayConfig}. */

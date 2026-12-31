@@ -2,8 +2,6 @@
  * Tests for the database connection preflight. The SQL driver is mocked via the
  * `openConnection` helper, so no real database is touched — we drive it with the
  * error messages real drivers produce and assert the classification + suggestion.
- * The `master` probe that follows a SQL Server login failure talks to `mssql`
- * directly, so that module is mocked too.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -13,40 +11,6 @@ const openConnectionMock = vi.fn();
 vi.mock('../baseline/connection', () => ({
   OpenConnection: (...args: unknown[]) => openConnectionMock(...args),
     get openConnection() { return this.OpenConnection; },
-}));
-
-/** What the probe's `mssql` pool did: the config it was built with, the bound inputs, the SQL it ran. */
-const probe = {
-  construct: vi.fn(),
-  connect: vi.fn(),
-  query: vi.fn(),
-  close: vi.fn(),
-  inputs: [] as Array<[string, string]>,
-};
-vi.mock('mssql', () => ({
-  default: {
-    ConnectionPool: class {
-      constructor(config: unknown) {
-        probe.construct(config);
-      }
-      connect() {
-        return probe.connect();
-      }
-      request() {
-        const request = {
-          input: (name: string, value: string) => {
-            probe.inputs.push([name, value]);
-            return request;
-          },
-          query: (command: string) => probe.query(command),
-        };
-        return request;
-      }
-      close() {
-        return probe.close();
-      }
-    },
-  },
 }));
 
 import { VerifyDatabaseConnection, type DbConnectionConfig } from '../lib/db-preflight';
@@ -75,12 +39,6 @@ function fakeRunner(close = vi.fn().mockResolvedValue(undefined)) {
 describe('verifyDatabaseConnection', () => {
   beforeEach(() => {
     openConnectionMock.mockReset();
-    // By default the master probe cannot log in either — the wrong-password case.
-    probe.construct.mockReset();
-    probe.connect.mockReset().mockRejectedValue(new Error("Login failed for user 'MJ_CodeGen'."));
-    probe.query.mockReset();
-    probe.close.mockReset().mockResolvedValue(undefined);
-    probe.inputs = [];
   });
 
   it('returns Ok and closes the connection on success', async () => {
@@ -136,15 +94,12 @@ describe('verifyDatabaseConnection', () => {
     expect(result.Suggestion).toBeUndefined();
   });
 
-  it('classifies a login failure as auth when the master probe cannot log in either', async () => {
+  it('classifies a login failure as auth', async () => {
     openConnectionMock.mockRejectedValue(new Error("Login failed for user 'MJ_CodeGen'."));
 
     const result = await VerifyDatabaseConnection(baseConfig);
 
     expect(result.Reason).toBe('auth');
-    expect(result.Message).toBe("Login failed for user 'MJ_CodeGen'.");
-    expect(result.Suggestion).toContain('codeGenLogin / codeGenPassword');
-    expect(probe.close).toHaveBeenCalledTimes(1);
   });
 
   it('classifies a refused connection as unreachable', async () => {
@@ -177,136 +132,24 @@ describe('verifyDatabaseConnection', () => {
   });
 });
 
-describe('verifyDatabaseConnection — missing database behind a SQL Server login failure', () => {
-  const loginFailed = new Error("Login failed for user 'sa'.");
+describe('verifyDatabaseConnection — PostgreSQL TLS advice', () => {
+  const pgConfig: DbConnectionConfig = { ...baseConfig, dbPlatform: 'postgresql', dbPort: 5432 };
 
   beforeEach(() => {
-    openConnectionMock.mockReset().mockRejectedValue(loginFailed);
-    probe.construct.mockReset();
-    probe.connect.mockReset().mockResolvedValue(undefined);
-    probe.query.mockReset().mockResolvedValue({ recordset: [{ DatabaseId: null }] });
-    probe.close.mockReset().mockResolvedValue(undefined);
-    probe.inputs = [];
+    openConnectionMock.mockReset();
   });
 
-  it('reports the database as missing when the login works against master but DB_ID is NULL', async () => {
-    const result = await VerifyDatabaseConnection(baseConfig);
-
-    expect(result.Ok).toBe(false);
-    expect(result.Reason).toBe('database-missing');
-    expect(result.Message).toContain("Database 'TestDB' does not exist on localhost:1433");
-    expect(result.Message).toContain("Login failed for user 'sa'.");
-    expect(result.Suggestion).toContain('CREATE DATABASE [TestDB];');
-    expect(result.Suggestion).toContain('mj-db-setup.sql');
-    expect(result.Suggestion).not.toContain('codeGenPassword');
+  it('points an untrusted PostgreSQL certificate at PG_SSL_CA_FILE, not the SQL Server setting', async () => {
+    openConnectionMock.mockRejectedValue(new Error('unable to verify the first certificate'));
+    const result = await VerifyDatabaseConnection(pgConfig);
+    expect(result.Reason).toBe('tls-untrusted-cert');
+    expect(result.Suggestion).toMatch(/PG_SSL_CA_FILE/);
+    expect(result.Suggestion).not.toMatch(/DB_TRUST_SERVER_CERTIFICATE/);
   });
 
-  it('probes master with the same login and TLS settings, a short timeout, and a bound parameter', async () => {
-    await VerifyDatabaseConnection(baseConfig);
-
-    expect(probe.construct).toHaveBeenCalledTimes(1);
-    const config = probe.construct.mock.calls[0][0] as {
-      server: string; port: number; user: string; password: string; database: string;
-      connectionTimeout: number; requestTimeout: number; options: { encrypt: boolean; trustServerCertificate: boolean };
-    };
-    expect(config).toMatchObject({
-      server: 'localhost',
-      port: 1433,
-      user: 'MJ_CodeGen',
-      password: 'secret',
-      database: 'master',
-      options: { encrypt: true, trustServerCertificate: false },
-    });
-    expect(config.connectionTimeout).toBeLessThanOrEqual(10_000);
-    expect(config.requestTimeout).toBeLessThanOrEqual(10_000);
-    expect(probe.inputs).toEqual([['db', 'TestDB']]);
-    const sql = String(probe.query.mock.calls[0][0]);
-    expect(sql).toContain('DB_ID(@db)');
-    expect(sql).not.toContain('TestDB');
-  });
-
-  it('always closes the probe connection', async () => {
-    await VerifyDatabaseConnection(baseConfig);
-    expect(probe.close).toHaveBeenCalledTimes(1);
-  });
-
-  it('says the login cannot open an existing database instead of blaming the credentials', async () => {
-    probe.query.mockResolvedValue({ recordset: [{ DatabaseId: 7 }] });
-
-    const result = await VerifyDatabaseConnection(baseConfig);
-
-    expect(result.Reason).toBe('auth');
-    expect(result.Message).toBe("Login failed for user 'sa'.");
-    expect(result.Suggestion).toContain("database 'TestDB' exists");
-    expect(result.Suggestion).not.toContain('codeGenPassword');
-  });
-
-  it('falls back to the credentials message when the probe query fails, and still closes', async () => {
-    probe.query.mockRejectedValue(new Error('The SELECT permission was denied'));
-
-    const result = await VerifyDatabaseConnection(baseConfig);
-
-    expect(result.Reason).toBe('auth');
-    expect(result.Suggestion).toContain('codeGenLogin / codeGenPassword');
-    expect(probe.close).toHaveBeenCalledTimes(1);
-  });
-
-  it('falls back when the probe returns no row', async () => {
-    probe.query.mockResolvedValue({ recordset: [] });
-
-    const result = await VerifyDatabaseConnection(baseConfig);
-
-    expect(result.Reason).toBe('auth');
-    expect(result.Suggestion).toContain('codeGenLogin / codeGenPassword');
-  });
-
-  it('falls back, rather than throwing, when the probe pool cannot even be created', async () => {
-    probe.construct.mockImplementation(() => {
-      throw new Error('bad config');
-    });
-
-    const result = await VerifyDatabaseConnection(baseConfig);
-
-    expect(result.Reason).toBe('auth');
-    expect(probe.close).not.toHaveBeenCalled();
-  });
-
-  it('keeps the original result when closing the probe connection fails', async () => {
-    probe.close.mockRejectedValue(new Error('close boom'));
-
-    const result = await VerifyDatabaseConnection(baseConfig);
-
-    expect(result.Reason).toBe('database-missing');
-  });
-
-  it('escapes a closing bracket in the suggested CREATE DATABASE', async () => {
-    const result = await VerifyDatabaseConnection({ ...baseConfig, dbDatabase: 'My]DB' });
-
-    expect(result.Suggestion).toContain('CREATE DATABASE [My]]DB];');
-  });
-
-  it('does not probe when the configured database is master', async () => {
-    const result = await VerifyDatabaseConnection({ ...baseConfig, dbDatabase: 'master' });
-
-    expect(result.Reason).toBe('auth');
-    expect(probe.construct).not.toHaveBeenCalled();
-  });
-
-  it('does not probe a PostgreSQL login failure', async () => {
-    openConnectionMock.mockRejectedValue(new Error('password authentication failed for user "MJ_CodeGen"'));
-
-    const result = await VerifyDatabaseConnection({ ...baseConfig, dbPlatform: 'postgresql' });
-
-    expect(result.Reason).toBe('auth');
-    expect(probe.construct).not.toHaveBeenCalled();
-  });
-
-  it('does not probe a failure that is not a login failure', async () => {
-    openConnectionMock.mockRejectedValue(new Error('Failed to connect to localhost:1433 - ECONNREFUSED 127.0.0.1:1433'));
-
-    const result = await VerifyDatabaseConnection(baseConfig);
-
-    expect(result.Reason).toBe('unreachable');
-    expect(probe.construct).not.toHaveBeenCalled();
+  it('explains a TLS-only server rejecting a plain-TCP connection', async () => {
+    openConnectionMock.mockRejectedValue(new Error('no pg_hba.conf entry for host "127.0.0.1", user "mj", database "mj", no encryption'));
+    const result = await VerifyDatabaseConnection(pgConfig);
+    expect(result.Suggestion).toMatch(/only accepts TLS.*PG_SSL_MODE=verify-full/);
   });
 });

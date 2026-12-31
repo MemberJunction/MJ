@@ -118,9 +118,9 @@ describe('BaseEngine.SweepAgainstDatabase', () => {
         expect(engine.Rebuilds).toBe(0);
     });
 
-    it('treats timestamps within a second as equal', async () => {
+    it('treats timestamps within millisecond rounding tolerance as equal', async () => {
         const engine = new SweepEngine();
-        engine.Prepare(provider({ Success: true, RowCount: 2, MaxUpdatedAt: '2026-09-02T00:00:00.400Z' }), HELD);
+        engine.Prepare(provider({ Success: true, RowCount: 2, MaxUpdatedAt: '2026-09-02T00:00:00.005Z' }), HELD);
         expect((await engine.SweepAgainstDatabase()).Reloaded).toEqual([]);
     });
 

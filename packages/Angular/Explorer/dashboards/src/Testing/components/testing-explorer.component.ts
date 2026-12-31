@@ -5,18 +5,25 @@ import {
   ChangeDetectorRef,
   ChangeDetectionStrategy,
   ViewContainerRef,
-  Input
+  Input,
+  Output,
+  EventEmitter
 } from '@angular/core';
 import { ViewToggleOption, MJLeftNavItem, MJLeftNavSection, FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { Subject, BehaviorSubject, combineLatest } from 'rxjs';
 import { takeUntil, debounceTime } from 'rxjs/operators';
 import { RunView, CompositeKey } from '@memberjunction/core';
 import { MJTestEntity, MJTestSuiteEntity, MJTestSuiteTestEntity, MJTestTypeEntity, UserInfoEngine } from '@memberjunction/core-entities';
-import { SharedService } from '@memberjunction/ng-shared';
-import { TestingDialogService } from '@memberjunction/ng-testing';
+import { SharedService, UserSettingObject } from '@memberjunction/ng-shared';
+import {
+  AdaptHarborImportResultToPreview,
+  TestingDialogService,
+  type HarborImportPreviewData,
+  type HarborImportResultPayload,
+} from '@memberjunction/ng-testing';
 import { TestEngineBase } from '@memberjunction/testing-engine-base';
 import { TestingInstrumentationService } from '../services/testing-instrumentation.service';
-import { UUIDsEqual } from '@memberjunction/global';
+import { CountByUUID, IndexByUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 
 // ---------------------------------------------------------------------------
@@ -118,6 +125,9 @@ interface TestRunStatRow {
             </mj-stat-badge>
           </div>
           <div actions>
+            <button type="button" mjButton variant="outline" size="sm" (click)="OnToggleHarborImport()" data-testid="explorer-import-export-btn">
+              <i class="fa-solid fa-file-import" aria-hidden="true"></i> <span class="action-btn-label">Import / Export</span>
+            </button>
             <button mjButton variant="secondary" size="sm" (click)="OnNewSuite()">
               <i class="fa-solid fa-folder-plus"></i> <span class="action-btn-label">New Suite</span>
             </button>
@@ -157,6 +167,39 @@ interface TestRunStatRow {
           </div>
         </mj-page-header>
         <ng-container *ngTemplateOutlet="content"></ng-container>
+        @if (HarborImportOpen) {
+          <mj-slide-panel
+            Mode="slide"
+            Title="Harbor Task Bundle Import / Preview"
+            [Resizable]="true"
+            (Closed)="HarborImportOpen = false">
+            <div class="explorer-harbor-panel" data-testid="explorer-harbor-modal">
+              <mj-alert
+                Variant="info"
+                Size="sm"
+                Message="Paste serialized JSON from mj harbor import --json to inspect tasks, instructions, and oracle checks before importing.">
+              </mj-alert>
+              <textarea
+                class="explorer-harbor-textarea"
+                rows="6"
+                placeholder="Paste mj harbor import --json output here..."
+                [(ngModel)]="HarborJsonDraft">
+              </textarea>
+              <div class="explorer-harbor-actions">
+                <button type="button" mjButton size="sm" variant="primary" (click)="OnParseHarborPreview()">
+                  <i class="fa-solid fa-eye" aria-hidden="true"></i> Preview Bundle
+                </button>
+              </div>
+              @if (HarborErrorMessage) {
+                <mj-alert Variant="error" Size="sm" [Message]="HarborErrorMessage"></mj-alert>
+              }
+              <mj-harbor-import-preview
+                [Preview]="HarborPreview"
+                [ShowActions]="false">
+              </mj-harbor-import-preview>
+            </div>
+          </mj-slide-panel>
+        }
       </mj-page-layout>
     }
 
@@ -902,6 +945,7 @@ interface TestRunStatRow {
     .preview-score.bad { color: var(--mj-status-error); }
 
     .preview-bar {
+      display: block;
       width: 48px;
       height: 4px;
       background: var(--mj-border-default);
@@ -911,6 +955,7 @@ interface TestRunStatRow {
     }
 
     .preview-bar-fill {
+      display: block;
       height: 100%;
       border-radius: 2px;
       transition: width 0.3s ease;
@@ -931,6 +976,27 @@ interface TestRunStatRow {
     .preview-status[data-status="passed"] { color: var(--mj-status-success); }
     .preview-status[data-status="failed"] { color: var(--mj-status-error); }
     .preview-status[data-status="error"] { color: var(--mj-status-warning); }
+    .explorer-harbor-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 16px;
+    }
+    .explorer-harbor-textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--mj-border-default);
+      border-radius: 6px;
+      background: var(--mj-bg-surface-sunken);
+      color: var(--mj-text-primary);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      resize: vertical;
+    }
+    .explorer-harbor-actions {
+      display: flex;
+      justify-content: flex-end;
+    }
     .preview-status[data-status=""] { color: var(--mj-text-disabled); }
 
     .preview-more {
@@ -1267,6 +1333,38 @@ interface TestRunStatRow {
   `]
 })
 export class TestingExplorerComponent extends BaseAngularComponent implements OnInit, OnDestroy {
+  public HarborImportOpen = false;
+  public HarborJsonDraft = '';
+  public HarborPreview: HarborImportPreviewData | null = null;
+  public HarborErrorMessage: string | null = null;
+
+  public OnToggleHarborImport(): void {
+    this.HarborImportOpen = !this.HarborImportOpen;
+    this.cdr.markForCheck();
+  }
+
+  public OnParseHarborPreview(): void {
+    this.HarborErrorMessage = null;
+    const raw = this.HarborJsonDraft.trim();
+    if (!raw) {
+      this.HarborPreview = null;
+      this.cdr.markForCheck();
+      return;
+    }
+    const parsed = SafeJSONParse<HarborImportResultPayload>(raw, false);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      this.HarborPreview = null;
+      this.HarborErrorMessage = 'Invalid Harbor JSON payload. Paste the JSON output of `mj harbor import <path> --json`.';
+    } else {
+      try {
+        this.HarborPreview = AdaptHarborImportResultToPreview(parsed);
+      } catch (err) {
+        this.HarborPreview = null;
+        this.HarborErrorMessage = err instanceof Error ? err.message : 'Invalid Harbor bundle structure.';
+      }
+    }
+    this.cdr.markForCheck();
+  }
 
   public readonly HeaderViewOptions: ViewToggleOption[] = [
     { key: 'card', icon: 'fa-solid fa-grip', title: 'Card view' },
@@ -1287,6 +1385,23 @@ export class TestingExplorerComponent extends BaseAngularComponent implements On
 
   /** When true, the inner bespoke .toolbar is hidden — the parent shell owns the chrome. */
   @Input() HideToolbar = false;
+  @Input() set InitialState(value: UserSettingObject | null) {
+    if (!value) return;
+    if (typeof value['searchTerm'] === 'string') {
+      this._searchTerm$.next(value['searchTerm']);
+    }
+    if (value['viewMode'] === 'card' || value['viewMode'] === 'list') {
+      this._viewMode$.next(value['viewMode']);
+    }
+    if (value['displayMode'] === 'all' || value['displayMode'] === 'suites' || value['displayMode'] === 'tests') {
+      this._displayMode$.next(value['displayMode']);
+    }
+    if (value['sidebarType'] === 'all' || value['sidebarType'] === 'suite' || value['sidebarType'] === 'testType' || value['sidebarType'] === 'standalone') {
+      const id = typeof value['sidebarId'] === 'string' ? value['sidebarId'] : null;
+      this._selectedSidebar$.next({ Type: value['sidebarType'], ID: id });
+    }
+  }
+  @Output() StateChange = new EventEmitter<UserSettingObject>();
 
   private destroy$ = new Subject<void>();
 
@@ -2022,13 +2137,14 @@ export class TestingExplorerComponent extends BaseAngularComponent implements On
     const filteredSuites = this.AllSuites;
 
     const nodeMap = new Map<string, SuiteTreeNode>();
+    const testCountBySuite = CountByUUID(this.allSuiteTests, st => st.SuiteID);
 
     for (const suite of filteredSuites) {
       nodeMap.set(suite.ID, {
         ID: suite.ID,
         Name: suite.Name,
         ParentID: suite.ParentID,
-        TestCount: this.allSuiteTests.filter(st => UUIDsEqual(st.SuiteID, suite.ID)).length,
+        TestCount: testCountBySuite.Get(suite.ID) ?? 0,
         Children: [],
         Expanded: false
       });
@@ -2076,6 +2192,13 @@ export class TestingExplorerComponent extends BaseAngularComponent implements On
       this.ViewMode = viewMode;
       this.applyFilters();
       this.settingsPersistSubject.next();
+      this.StateChange.emit({
+        searchTerm,
+        viewMode,
+        displayMode,
+        sidebarType: selectedSidebar.Type,
+        sidebarId: selectedSidebar.ID,
+      });
       this.cdr.markForCheck();
     });
   }
@@ -2131,11 +2254,10 @@ export class TestingExplorerComponent extends BaseAngularComponent implements On
         const testIdsInSuites = new Set(this.allSuiteTests.map(st => st.TestID));
         return tests.filter(t => !testIdsInSuites.has(t.ID));
       }
-      case 'testType':
-        return tests.filter(t => {
-          const testEntity = this.allTests.find(te => UUIDsEqual(te.ID, t.ID));
-          return UUIDsEqual(testEntity?.TypeID, sel.ID);
-        });
+      case 'testType': {
+        const testsByID = IndexByUUID(this.allTests);
+        return tests.filter(t => UUIDsEqual(testsByID.Get(t.ID)?.TypeID, sel.ID));
+      }
       default:
         return tests;
     }

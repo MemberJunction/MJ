@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT218 - Phase 1b Sensitive RLS Enforcement",
+    "Description": "Live dual-database (SQL Server and PostgreSQL) verification of Phase 1b database-level Row-Level Security across all 14 sensitive entities: Master Plan §9 Frozen Test 1 (all 14 entities x all 9 read paths), Frozen Test 2 (unstamped reads 0 rows), Frozen Test 3 (interleaved pool reuse), Frozen Test 5 (write isolation via stored procedures & permitted readback), Frozen Test 6 (App-vs-DB parity harness across 14 entities x 9 personas), zero core Application filters, and base-view feedback stored queries under mode='sensitive'.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All 6 PS1-PS6 checks pass on both SQL Server and PostgreSQL under a real non-bypass service login with zero leftover test users, records, or logins."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "phase1b-sensitive-rls"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "9E4C2B71-3D8F-4A16-B520-7C1E9D4A6F82"
+  }
+}

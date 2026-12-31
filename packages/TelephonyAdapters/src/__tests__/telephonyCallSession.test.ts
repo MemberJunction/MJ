@@ -22,9 +22,11 @@ import { CALL_CONTROL_SETTLE_MS } from '../telephony/telephonyCallTools.js';
 import {
     AuthorizeOutboundCallOrRelease,
     BuildTelephonyCallConfiguration,
+    CloseAgentSessionRow,
     TelephonyCallSessionStarter,
     type TelephonyCallStartArgs,
 } from '../telephony/telephonyCallSession.js';
+import { IsTrustedSessionConfigWriteActive } from '@memberjunction/core-entities-server';
 
 const USER = { ID: 'user-1' } as unknown as UserInfo;
 const IDENTITY = { AgentID: 'target-agent', IdentityValue: '+18005550100' };
@@ -33,12 +35,18 @@ interface FakeRuntime {
     CancelInFlightDelegations: ReturnType<typeof vi.fn>;
     CancelPendingNarration: ReturnType<typeof vi.fn>;
     SetLocalToolHandler: ReturnType<typeof vi.fn>;
+    Finalize: ReturnType<typeof vi.fn>;
 }
 
 function fakeSession(cancelled = 0): { session: IRealtimeSession; runtime: FakeRuntime; close: ReturnType<typeof vi.fn> } {
     const close = vi.fn(async () => undefined);
     const session = { Close: close, SendContextNote: vi.fn() } as unknown as IRealtimeSession;
-    const runtime: FakeRuntime = { CancelInFlightDelegations: vi.fn(() => cancelled), CancelPendingNarration: vi.fn(), SetLocalToolHandler: vi.fn() };
+    const runtime: FakeRuntime = {
+        CancelInFlightDelegations: vi.fn(() => cancelled),
+        CancelPendingNarration: vi.fn(),
+        SetLocalToolHandler: vi.fn(),
+        Finalize: vi.fn(async () => undefined),
+    };
     runtimes.set(session, runtime as unknown as BridgeRealtimeRuntime);
     return { session, runtime, close };
 }
@@ -152,6 +160,17 @@ describe('TelephonyCallSessionStarter.Start — agents', () => {
         const s = setup();
         await s.starter.Start(s.args());
         expect(s.sessionFactory.mock.calls[0][0]).toMatchObject({ AgentSessionID: 'AS1', ConversationID: 'CONV1' });
+    });
+
+    it('opens every model session as a phone call, inbound or outbound and after a recovery, so it asks for no avatar', async () => {
+        const s = setup();
+        await s.starter.Start(s.args());
+        await s.starter.Start(s.args({ Direction: 'Outbound', RemoteNumber: '+14155550188' }));
+        const recover = (s.engine.StartBridgeSession.mock.calls[0][0] as { RecoverRealtimeSession: (r: { PriorTranscript: string; Attempt: number; Reason: string }) => Promise<IRealtimeSession> }).RecoverRealtimeSession;
+        await recover({ PriorTranscript: 'User: hi', Attempt: 1, Reason: 'closed' });
+        const opened = s.sessionFactory.mock.calls.map((c) => c[0] as Record<string, unknown>);
+        expect(opened.map((o) => o['PhoneCall'])).toEqual([true, true, true]);
+        expect(opened.every((o) => o['AvatarDelivery'] === undefined)).toBe(true);
     });
 
     it('gives the model the phone framing, the caller number and an unverified-caller warning', async () => {
@@ -356,6 +375,35 @@ describe('TelephonyCallSessionStarter.Start — cleanup', () => {
         expect(s.db.saved).toContainEqual(expect.objectContaining({ Status: 'Closed', CloseReason: 'Error' }));
     });
 
+    // Closing the model session alone finalizes its co-agent run as completed, so the call that never connected would
+    // read as a completed run.
+    it("on a failed start: finalizes the call's co-agent run as failed, with the start's error, before closing the model session", async () => {
+        const s = setup();
+        s.engine.StartBridgeSession.mockRejectedValue(new Error('connect failed'));
+
+        await expect(s.starter.Start(s.args())).rejects.toThrow('connect failed');
+
+        const { runtime, close } = s.sessions[0];
+        expect(runtime.Finalize).toHaveBeenCalledWith(false, 'connect failed');
+        expect(runtime.Finalize.mock.invocationCallOrder[0]).toBeLessThan(close.mock.invocationCallOrder[0]);
+    });
+
+    it('on a failed start: still closes the model session and rethrows the start error when recording the failure fails', async () => {
+        const s = setup();
+        s.engine.StartBridgeSession.mockRejectedValue(new Error('connect failed'));
+        s.sessionFactory.mockImplementationOnce(async () => {
+            const made = fakeSession();
+            made.runtime.Finalize.mockRejectedValue(new Error('db down'));
+            s.sessions.push(made);
+            return made.session;
+        });
+
+        await expect(s.starter.Start(s.args())).rejects.toThrow('connect failed');
+
+        expect(s.sessions[0].close).toHaveBeenCalled();
+        expect(vi.mocked(LogError)).toHaveBeenCalledWith(expect.stringContaining("recording a failed start on the call's agent run failed: db down"));
+    });
+
     it('releases the slot when the co-agent cannot be resolved', async () => {
         const s = setup();
         s.coAgentResolver.mockRejectedValue(new Error('no co-agent'));
@@ -411,5 +459,65 @@ describe('AuthorizeOutboundCallOrRelease', () => {
         const throwing = { ...guard(true), CanRunAgent: async () => { throw new Error('perm lookup failed'); } };
         await expect(AuthorizeOutboundCallOrRelease(request, throwing, lease as never)).rejects.toThrow('perm lookup failed');
         expect(gate.Active).toBe(0);
+    });
+});
+
+describe('CloseAgentSessionRow', () => {
+    // The session entity refuses a server-only CloseReason (Janitor, Shutdown) from an untrusted save, so the call
+    // bookkeeping that stamps one must save inside the trusted session-write scope.
+    it.each([
+        ['Janitor', 'Janitor'],
+        ['Shutdown', 'Shutdown'],
+        ['Error', 'Error'],
+    ] as const)('closes the row as %s inside the trusted session-write scope', async (reason, expected) => {
+        let trustedAtSave: boolean | null = null;
+        const row = {
+            Status: 'Active',
+            ClosedAt: null as Date | null,
+            CloseReason: null as string | null,
+            Load: vi.fn(async () => true),
+            Save: vi.fn(async () => {
+                trustedAtSave = IsTrustedSessionConfigWriteActive();
+                return true;
+            }),
+            LatestResult: { CompleteMessage: '' },
+        };
+        const provider = { GetEntityObject: vi.fn(async () => row) } as unknown as IMetadataProvider;
+
+        await CloseAgentSessionRow('session-1', reason, USER, provider);
+
+        expect(row.Status).toBe('Closed');
+        expect(row.CloseReason).toBe(expected);
+        expect(trustedAtSave).toBe(true);
+    });
+});
+
+describe('ADV-1: inbound call conversation isolation', () => {
+    it('gives two inbound calls under the same run-as user distinct per-session conversations (never sharing a home thread)', async () => {
+        let seq = 0;
+        const createSession = vi.fn(async (input: { conversationID?: string }) => {
+            seq++;
+            return { ID: `AS-${seq}`, ConversationID: input.conversationID ?? `CONV-${seq}` };
+        });
+        const s = setup();
+        const isolatedStarter = new TelephonyCallSessionStarter({
+            Engine: s.engine as never,
+            SessionFactory: s.sessionFactory as never,
+            SessionManager: { CreateSession: createSession } as never,
+            CoAgentResolver: s.coAgentResolver as never,
+            CallerResolver: { ResolveCaller: vi.fn(async () => ({ Verified: false })) },
+            OutboundPolicy: ResolveOutboundPolicy(),
+            TransferTargets: DIRECTORY,
+        });
+
+        await isolatedStarter.Start(s.args({ Direction: 'Inbound', RemoteNumber: '+14155550111' }));
+        await isolatedStarter.Start(s.args({ Direction: 'Inbound', RemoteNumber: '+14155550222' }));
+
+        expect(createSession).toHaveBeenCalledTimes(2);
+        // Neither inbound call passed a pre-resolved home conversationID — each gets its own conversation
+        expect(createSession.mock.calls[0][0].conversationID).toBeUndefined();
+        expect(createSession.mock.calls[1][0].conversationID).toBeUndefined();
+        expect(s.sessionFactory.mock.calls[0][0].ConversationID).toBe('CONV-1');
+        expect(s.sessionFactory.mock.calls[1][0].ConversationID).toBe('CONV-2');
     });
 });

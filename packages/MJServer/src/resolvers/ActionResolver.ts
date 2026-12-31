@@ -1,14 +1,21 @@
+import { GetAPIKeyEngine } from "@memberjunction/api-keys";
+import { UserCache } from "@memberjunction/generic-database-provider";
 import { Resolver, Mutation, Arg, Ctx } from "type-graphql";
 import { ActionEngineServer } from "@memberjunction/actions";
 import { EntityActionEngineServer } from "@memberjunction/actions";
-import { Metadata, UserInfo, BaseEntity, CompositeKey, KeyValuePair, LogError } from "@memberjunction/core";
-import { ActionParam, ActionResult } from "@memberjunction/actions-base";
+import { Metadata, UserInfo, BaseEntity, CompositeKey, KeyValuePair, LogError, EntityInfo, IMetadataProvider } from "@memberjunction/core";
+import { ActionParam, ActionResult, MJActionEntityExtended, ProjectActionParamValuesForUser } from "@memberjunction/actions-base";
 import { Field, InputType, ObjectType } from "type-graphql";
 import { KeyValuePairInput } from "../generic/KeyValuePairInput.js";
 import { AppContext, ProviderInfo } from "../types.js";
-import { CopyScalarsAndArrays, UUIDsEqual } from "@memberjunction/global";
+import { CopyScalarsAndArrays, IndexByUUID, UUIDsEqual } from "@memberjunction/global";
 import { GetReadOnlyProvider, GetReadWriteProvider } from "../util.js";
 import { ResolverBase } from "../generic/ResolverBase.js";
+import { IsScopeLimitedPrincipal } from "../auth/scopeLimitedPrincipal.js";
+import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from "../auth/scopeLimitedAccess.js";
+import { AssertNotImpersonationSession } from "../auth/impersonationGuard.js";
+import { EntityObjectDataBinding, ProjectActionParamsForCaller } from "../generic/actionOutputFieldSecurity.js";
+import type { EntityActionResult, MJEntityActionEntityExtended } from "@memberjunction/actions-base";
 
 /**
  * Input type for action parameters
@@ -55,8 +62,8 @@ export class RunActionInput {
   Params?: ActionParamInput[];
 
   /**
-   * Whether to skip logging the action execution
-   * Defaults to false
+   * Ignored. A run started through this API always writes an action execution log row; the field
+   * remains so that clients which send it still validate.
    */
   @Field(() => Boolean, { nullable: true })
   SkipActionLog?: boolean;
@@ -174,31 +181,33 @@ export class ActionResultOutput {
 @Resolver()
 export class ActionResolver extends ResolverBase {
   /**
-   * Mutation for running an action
+   * Mutation for running an action.
+   *
+   * Scope-limited sessions are refused. Any other caller must be authorized for the action — see
+   * {@link EvaluateActionRunAuthorization}: an Owner may run any action; anyone else needs a role that
+   * holds an authorization linked to the action through `MJ: Action Authorizations`, or, when the
+   * action has no such link, an action class that authorizes its caller itself. The run is always
+   * logged.
    * @param input The input parameters for running the action
    * @param ctx The GraphQL context containing user authentication information
    * @returns The result of running the action
    */
+  @RefuseImpersonationSessions()
   @Mutation(() => ActionResultOutput)
   async RunAction(
     @Arg("input") input: RunActionInput,
     @Ctx() ctx: AppContext
   ): Promise<ActionResultOutput> {
+    AssertNotImpersonationSession(ctx.userPayload, 'RunAction');
     try {
-      // Check API key scope authorization for action execution
-      await this.CheckAPIKeyScopeAuthorization('action:execute', input.ActionID, ctx.userPayload);
-
-      // Get the user from context
-      const user = ctx.userPayload.userRecord;
-      if (!user) {
-        throw new Error("User is not authenticated");
-      }
+      const user = this.getRunActionPrincipal(ctx);
 
       // Initialize the action engine
-      await ActionEngineServer.Instance.Config(false, user);
+      await ActionEngineServer.Instance.Config(false, user, GetReadWriteProvider(ctx.providers, { allowFallbackToReadOnly: true }) ?? undefined);
 
-      // Get the action by ID
       const action = this.findActionById(input.ActionID);
+      await this.checkActionScope(ctx, [action.ID, action.Name]);
+      await this.assertCanRunAction(action, user, ctx.providers);
 
       // Parse the parameters
       const params = this.parseActionParameters(input.Params);
@@ -206,12 +215,49 @@ export class ActionResolver extends ResolverBase {
       // Run the action — thread the request-scoped provider so provider-bound
       // actions (e.g. the semantic find-* / Search Entity actions, which call
       // params.Provider.SearchEntity) run against the caller's metadata layer.
-      const result = await this.executeAction(action, user, params, ctx.providers, input.SkipActionLog);
+      const result = await this.executeAction(action, user, params, ctx.providers);
 
-      // Return the result
-      return this.createActionResult(result);
+      // Return the result, its output parameters projected for the caller
+      return this.createActionResult(result, user, ctx.providers);
     } catch (e) {
       return this.handleActionError(e);
+    }
+  }
+
+  /**
+   * The authenticated caller of RunAction. A scope-limited session is refused: its confinement exists
+   * only as row-level-security filters, and an action can reach data and services those filters never
+   * cover.
+   * @throws Error when there is no user or the session is scope-limited
+   */
+  private getRunActionPrincipal(ctx: AppContext): UserInfo {
+    const user = ctx.userPayload?.userRecord;
+    if (!user) {
+      throw new Error("User is not authenticated");
+    }
+    if (IsScopeLimitedPrincipal(user)) {
+      throw new Error("RunAction is not permitted for scope-limited sessions");
+    }
+    return user;
+  }
+
+  private async checkActionScope(ctx: AppContext, aliases: readonly string[]): Promise<void> {
+    const { apiKeyHash, userRecord } = ctx.userPayload;
+    if (!apiKeyHash) return;
+    const reader = UserCache.Instance.GetSystemUser();
+    if (!reader || aliases.some(alias => !alias)) throw new Error('Action authorization unavailable.');
+    const result = await GetAPIKeyEngine().Authorize(
+      apiKeyHash, 'MJAPI', 'action:execute', aliases, reader,
+      { endpoint: '/graphql', method: 'POST' },
+      { actingContext: userRecord?.APIKeyActingContext }
+    );
+    if (!result.Allowed) throw new Error('Action execution is not permitted.');
+  }
+
+  private async assertCanRunAction(action: MJActionEntityExtended, user: UserInfo, providers: ProviderInfo[]): Promise<void> {
+    const provider = GetReadWriteProvider(providers, { allowFallbackToReadOnly: true }) ?? Metadata.Provider; // global-provider-ok: standalone resolver
+    if (await ActionEngineServer.Instance.CheckRunAuthorization(action, { User: user, Provider: provider })) {
+      throw new Error('Action execution is not permitted.');
     }
   }
 
@@ -222,7 +268,7 @@ export class ActionResolver extends ResolverBase {
    * @throws Error if the action is not found
    * @private
    */
-  private findActionById(actionID: string): any {
+  private findActionById(actionID: string): MJActionEntityExtended {
     const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, actionID));
     if (!action) {
       throw new Error(`Action with ID ${actionID} not found`);
@@ -264,20 +310,18 @@ export class ActionResolver extends ResolverBase {
   }
 
   /**
-   * Executes an action
+   * Executes an action. The run is always logged: a client cannot switch off the action execution log.
    * @param action The action to execute
    * @param user The user context
    * @param params The action parameters
-   * @param skipActionLog Whether to skip action logging
    * @returns The action result
    * @private
    */
   private async executeAction(
-    action: any,
+    action: MJActionEntityExtended,
     user: UserInfo,
     params: ActionParam[],
-    providers: Array<ProviderInfo>,
-    skipActionLog?: boolean
+    providers: Array<ProviderInfo>
   ): Promise<ActionResult> {
     // Resolve the request-scoped provider. Prefer read-write (actions may mutate);
     // fall back to read-only, then to the engine's global-Metadata default when no
@@ -287,27 +331,49 @@ export class ActionResolver extends ResolverBase {
       Action: action,
       ContextUser: user,
       Params: params,
-      SkipActionLog: skipActionLog,
+      SkipActionLog: false,
       Filters: [],
       Provider: provider
     });
   }
 
   /**
-   * Creates an action result from the execution result
+   * Creates an action result from the execution result. The output parameters are projected for
+   * the caller first (see {@link ProjectActionParamValuesForUser}): an action may return rows it
+   * did not load as the caller, such as engine-cached or system-user rows, so an entity object is
+   * sent as its field values projected for the caller and a plain row of a field-secured entity
+   * loses the keys the caller is denied. An entity object of an entity the caller cannot read is
+   * kept as it is, so `CopyScalarsAndArrays` drops it exactly as it always has.
    * @param result The execution result
+   * @param user The caller the result is sent to
+   * @param providers The request's providers, for the entity metadata the projection reads
    * @returns The formatted action result
    * @private
    */
-  private createActionResult(result: ActionResult): ActionResultOutput {
-    const x =(result.Params || result.RunParams.Params || [])
+  private createActionResult(result: ActionResult, user: UserInfo, providers: Array<ProviderInfo>): ActionResultOutput {
+    const outputs = (result.Params || result.RunParams.Params || [])
               .filter(p => p.Type.trim().toLowerCase() === 'output' ||
-                           p.Type.trim().toLowerCase() === 'both')     ;
+                           p.Type.trim().toLowerCase() === 'both');
+    const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true }) ?? undefined;
+    const projected = ProjectActionParamValuesForUser(outputs, user, provider, { UnreadableEntityObjects: 'keep' }) ?? outputs;
+    const receipt = result.ChatReceipt;
+    if (receipt) {
+      const safeProjected = projected.map((p) => CopyScalarsAndArrays(p));
+      return {
+        Success: result.Success,
+        Message: receipt.Summary,
+        ResultCode: result.Result?.ResultCode ?? result.ResultCode,
+        ResultData: JSON.stringify({
+          ChatReceipt: receipt,
+          Params: safeProjected,
+        }),
+      };
+    }
     return {
       Success: result.Success,
       Message: result.Message,
-      ResultCode: result.Result?.ResultCode,
-      ResultData: x && x.length > 0 ? JSON.stringify(CopyScalarsAndArrays(x)) : undefined
+      ResultCode: result.Result?.ResultCode ?? result.ResultCode,
+      ResultData: projected.length > 0 ? JSON.stringify(CopyScalarsAndArrays(projected)) : undefined
     };
   }
 
@@ -332,28 +398,34 @@ export class ActionResolver extends ResolverBase {
    * @param ctx The GraphQL context containing user authentication information
    * @returns The result of running the entity action
    */
+  @RefuseImpersonationSessions()
+  @RefuseScopeLimitedPrincipals()
   @Mutation(() => ActionResultOutput)
   async RunEntityAction(
     @Arg("input") input: EntityActionInput,
     @Ctx() ctx: AppContext
   ): Promise<ActionResultOutput> {
+    AssertNotImpersonationSession(ctx.userPayload, 'RunEntityAction');
     try {
-      // Check API key scope authorization for entity action execution
-      await this.CheckAPIKeyScopeAuthorization('action:execute', input.EntityActionID, ctx.userPayload);
-
       const user = ctx.userPayload.userRecord;
       if (!user) {
         throw new Error("User is not authenticated");
       }
 
       // Initialize the entity action engine
-      await EntityActionEngineServer.Instance.Config(false, user);
+      const provider = GetReadWriteProvider(ctx.providers, { allowFallbackToReadOnly: true }) ?? undefined;
+      await EntityActionEngineServer.Instance.Config(false, user, provider);
 
       // Get the entity action by ID
       const entityAction = this.getEntityAction(input.EntityActionID);
 
+      await ActionEngineServer.Instance.Config(false, user, provider);
+      const action = this.findActionById(entityAction.ActionID);
+      await this.checkActionScope(ctx, [entityAction.ID, action.ID, action.Name]);
+      await this.assertCanRunAction(action, user, ctx.providers);
+
       // Create the base parameters
-      const params = this.createBaseParams(entityAction, input.InvocationType, user);
+      const params = { ...this.createBaseParams(entityAction, input.InvocationType, user), Provider: provider };
 
       // Add entity object if we have entity information and primary key
       if ((input.EntityID || input.EntityName) && input.PrimaryKey && input.PrimaryKey.KeyValuePairs.length > 0) {
@@ -379,11 +451,11 @@ export class ActionResolver extends ResolverBase {
         };
       }
 
-      // Return the result
+      // Return the result, its echoed parameters projected for the caller
       return {
         Success: result.Success,
         Message: result.Message,
-        ResultData: JSON.stringify(result)
+        ResultData: JSON.stringify(this.projectEntityActionResult(result, entityAction, params.EntityObject, user, ctx.providers))
       };
     } catch (e) {
       return this.handleError(e);
@@ -397,7 +469,7 @@ export class ActionResolver extends ResolverBase {
    * @throws Error if entity action is not found
    * @private
    */
-  private getEntityAction(actionID: string): any {
+  private getEntityAction(actionID: string): MJEntityActionEntityExtended {
     const entityAction = EntityActionEngineServer.Instance.EntityActions.find(ea => UUIDsEqual(ea.ID, actionID));
     if (!entityAction) {
       throw new Error(`EntityAction with ID ${actionID} not found`);
@@ -430,7 +502,7 @@ export class ActionResolver extends ResolverBase {
    * @private
    */
   private async addEntityObject(providers: Array<ProviderInfo>, params: any, input: EntityActionInput, user: UserInfo): Promise<void> {
-    const md = GetReadOnlyProvider(providers);
+    const md = GetReadWriteProvider(providers, { allowFallbackToReadOnly: true });
     
     // Find the entity by ID or name
     let entity;
@@ -450,11 +522,63 @@ export class ActionResolver extends ResolverBase {
       throw new Error("Entity information is required");
     }
 
-    // Create a composite key and load the entity object
+    // Create a composite key and load the entity object FOR THE CALLER: with no user the load
+    // falls back to the provider's current user, which on a server is the system user (every
+    // column, and none of the caller's row-level security).
     const compositeKey = this.createCompositeKey(entity, input.PrimaryKey);
-    const entityObject = await md.GetEntityObject(entity.Name);
-    await entityObject.InnerLoad(compositeKey);
+    const entityObject = await md.GetEntityObject(entity.Name, user);
+    if (!await entityObject.InnerLoad(compositeKey)) {
+      // One message whether the record is missing or out of the caller's reach.
+      throw new Error('Record not found or access denied');
+    }
     params['EntityObject'] = entityObject;
+  }
+
+  /**
+   * The entity action result as it may be sent to `user`: its parameters, which the result echoes
+   * (in `Params` and in `RunParams.Params`), projected for the caller wherever their entity is known.
+   * That is any entity object among them, and the parameters bound to the record's field values
+   * (`'Entity Object Data'`), whose entity is the bound record's. Any other value then passes the
+   * general backstop ({@link ProjectActionParamValuesForUser}), which narrows plain objects shaped
+   * like a row of a field-secured entity.
+   */
+  private projectEntityActionResult(
+    result: EntityActionResult,
+    entityAction: { EntityID?: string; Params?: Array<{ ActionParamID: string; ValueType: string }> },
+    entityObject: BaseEntity | undefined,
+    user: UserInfo,
+    providers: Array<ProviderInfo>
+  ): EntityActionResult {
+    const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true }) ?? undefined;
+    const binding = this.entityObjectDataBinding(entityAction, entityObject, provider);
+    const project = (params: ActionParam[]) =>
+      ProjectActionParamValuesForUser(ProjectActionParamsForCaller(params, user, provider, binding), user, provider, { UnreadableEntityObjects: 'keep' });
+    const projected: EntityActionResult = { ...result, Params: project(result.Params) };
+    if (result.RunParams) {
+      projected.RunParams = { ...result.RunParams, Params: project(result.RunParams.Params) };
+    }
+    return projected;
+  }
+
+  /** The action parameters bound as `'Entity Object Data'`, with the entity their values belong to. */
+  private entityObjectDataBinding(
+    entityAction: { EntityID?: string; Params?: Array<{ ActionParamID: string; ValueType: string }> },
+    entityObject: BaseEntity | undefined,
+    provider: IMetadataProvider | undefined
+  ): EntityObjectDataBinding | undefined {
+    const entityInfo: EntityInfo | undefined = entityObject?.EntityInfo
+      ?? provider?.Entities?.find(e => UUIDsEqual(e.ID, entityAction?.EntityID));
+    if (!entityInfo) {
+      return undefined;
+    }
+    const names = new Set<string>();
+    const dataParams = (entityAction?.Params ?? []).filter(eap => eap.ValueType === 'Entity Object Data');
+    const actionParamsById = dataParams.length > 0 ? IndexByUUID(ActionEngineServer.Instance.ActionParams) : null;
+    for (const eap of dataParams) {
+      const param = actionParamsById?.Get(eap.ActionParamID);
+      if (param?.Name) names.add(param.Name.trim().toLowerCase());
+    }
+    return names.size > 0 ? { EntityInfo: entityInfo, ParamNames: names } : undefined;
   }
 
   /**

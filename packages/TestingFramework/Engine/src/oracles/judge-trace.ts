@@ -8,6 +8,7 @@
  */
 
 import { OracleInput, OracleConfig } from '../types';
+import { RenderJudgeEvidence } from '../utils/judge-evidence';
 
 /**
  * The trace a judge evaluates, as pretty-printed JSON. Each part is `JSON.stringify`'s output, so it
@@ -18,7 +19,10 @@ export interface JudgeTrace {
     Input: string | undefined;
     /** The test's expected output. */
     Expected: string | undefined;
-    /** The output the test produced. */
+    /**
+     * The output the test produced: the labeled evidence block when the driver supplied
+     * `judgeEvidence`, otherwise the actual output as JSON.
+     */
     Actual: string | undefined;
 }
 
@@ -32,6 +36,12 @@ export interface JudgeCriterion {
     /** The criterion's weight in a weighted score: a finite number of 0 or more, 1 when the test sets none. */
     Weight: number;
 }
+
+/**
+ * A criterion as a test writes it in `judgeValidationCriteria` or an oracle's `criteria`: a string, or
+ * an object with the criterion's text and an optional weight. Read it with {@link ReadJudgeCriteriaList}.
+ */
+export type JudgeCriterionInput = string | { criterion: string; weight?: number };
 
 /** A value read from the test or the oracle config, or the reason it cannot be used. */
 export type JudgeReadResult<T> =
@@ -49,14 +59,15 @@ export const DEFAULT_JUDGE_TIMEOUT_MS = 120_000;
  * Builds the trace a judge evaluates from the oracle input.
  *
  * @param input - The oracle input
- * @returns The input definition, the expected output and the actual output, as JSON
+ * @returns The input definition and the expected output as JSON, and the actual output — the
+ *   driver's labeled `judgeEvidence` when it supplied one, otherwise `actualOutput` as JSON
  * @throws SyntaxError when the test's input definition is a string that is not valid JSON
  */
 export function BuildJudgeTrace(input: OracleInput): JudgeTrace {
     return {
         Input: JSON.stringify(readInputDefinition(input), null, 2),
         Expected: JSON.stringify(input.expectedOutput, null, 2),
-        Actual: JSON.stringify(input.actualOutput, null, 2),
+        Actual: input.judgeEvidence ? RenderJudgeEvidence(input.judgeEvidence) : JSON.stringify(input.actualOutput, null, 2),
     };
 }
 
@@ -73,7 +84,23 @@ export function BuildJudgeTrace(input: OracleInput): JudgeTrace {
  */
 export function ReadJudgeCriteria(input: OracleInput, config: OracleConfig): JudgeReadResult<JudgeCriterion[]> {
     const raw = readExpectedCriteria(input.expectedOutput) || config.criteria;
-    if (!raw || (Array.isArray(raw) && raw.length === 0)) {
+    if (!raw) {
+        return { Success: false, ErrorMessage: 'No validation criteria provided' };
+    }
+    return ReadJudgeCriteriaList(raw);
+}
+
+/**
+ * Reads a list of criteria as a test writes them ({@link JudgeCriterionInput}), with the same rules
+ * and error messages as {@link ReadJudgeCriteria}. For a caller that holds the list itself rather than
+ * an oracle input, such as a driver that hands the criteria to its own in-run judge.
+ *
+ * @param raw - The criteria list
+ * @returns The criteria, in order, or the reason they cannot be read: there are none, the value is
+ *   not an array, an entry is malformed, or every weight is 0
+ */
+export function ReadJudgeCriteriaList(raw: unknown): JudgeReadResult<JudgeCriterion[]> {
+    if (raw == null || (Array.isArray(raw) && raw.length === 0)) {
         return { Success: false, ErrorMessage: 'No validation criteria provided' };
     }
     if (!Array.isArray(raw)) {

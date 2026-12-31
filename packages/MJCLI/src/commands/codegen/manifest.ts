@@ -1,102 +1,45 @@
 import { Command, Flags } from '@oclif/core';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { GetOptionalConfig } from '../../config.js';
+import {
+    ApplyOpenAppClientBootstrapBlock,
+    BuildPublicPagesFile,
+    IsCompletePublicPage,
+    IsPublicPage,
+    PublicPagesFilePath,
+    ReadFileIfExists,
+    WritePublicPagesFile,
+    type OpenAppClientEntry,
+    type OpenAppPublicPage,
+    type OpenAppPublicPageEntry,
+} from '../../lib/open-app-client-bootstrap.js';
 
-/** A client dynamic-package entry as read from mj.config `dynamicPackages.client`. */
-export interface OpenAppClientEntry {
-    PackageName: string;
-    Enabled?: boolean;
-}
-
-const OPEN_APP_BOOTSTRAP_BEGIN = '// ===== BEGIN Open App client bootstrap (managed by `mj app` / `mj codegen manifest`) =====';
-const OPEN_APP_BOOTSTRAP_END = '// ===== END Open App client bootstrap =====';
-
-function escapeRegex(s: string): string {
-    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
+export {
+    ApplyOpenAppClientBootstrapBlock,
+    BuildPublicPagesFile,
+    IsPublicPage,
+    PublicPagesFilePath,
+    ReadFileIfExists,
+    WritePublicPagesFile,
+    type OpenAppClientEntry,
+    type OpenAppPublicPage,
+    type OpenAppPublicPageEntry,
+};
 
 /**
- * Pure transform: given the current manifest file content and the set of Open App
- * client packages, returns the content with the managed bootstrap block refreshed.
- *
- * - Strips any prior managed block first, so the result is idempotent (re-running with
- *   the same entries is a no-op; changed entries fully replace the block).
- * - Enabled entries become a REFERENCED namespace import (`import * as _n from '<pkg>'`)
- *   collected into an exported `unknown[]` that is anchored by an observable side effect
- *   (a `globalThis` assignment). Disabled entries become a comment so a re-enable
- *   restores the import without losing the record.
- * - Zero entries => the block is removed entirely (no stale imports left behind).
- *
- * Why namespace imports and not a bare `import '<pkg>';`: a bare side-effect import
- * is legally dropped by production bundlers (esbuild/Angular) when the imported
- * package declares `"sideEffects": false` in its package.json — which some open-app
- * `-ng` packages do (e.g. `@mj-biz-apps/committees-ng`). When that happens the
- * package's module-scope `@RegisterClass(...)` calls never run, so its view/resource
- * components (e.g. `MemberHomeComponent`) are absent from the build. A namespace
- * import that is actually referenced forces the bundler to evaluate the module.
- * The `globalThis` assignment guarantees the reference (and thus the whole block)
- * survives even aggressive dead-code elimination, independent of how the host app
- * consumes the manifest.
- *
- * On the choice of anchor: this is NOT the same mechanism `CLASS_REGISTRATIONS` uses.
- * That array is anchored by being spread into `combinedClasses` in the host's
- * `app.module.ts` — a real consumer reference, no `globalThis` involved. The
- * `globalThis` assignment here is a deliberate variant whose tradeoff is that it
- * anchors the block without requiring an `app.module.ts` edit per installed app,
- * at the cost of a module-scope global write. Stated as a tradeoff, not a precedent.
- *
- * Note this is defense-in-depth, not the durable fix. A package that self-registers
- * classes at module scope and still declares `"sideEffects": false` is making a false
- * declaration; MJ's own such packages set `"sideEffects": true` (e.g.
- * `@memberjunction/ng-core-entity-forms`), and the Open App scaffold should do the
- * same for generated `-ng` packages. This block exists because third-party apps we
- * do not control will get it wrong anyway.
- *
- * Exported for unit testing of the idempotency / disabled / cleared cases.
+ * The path of the host's `src/main.ts` when it does not call `StartExplorer()`, or null.
+ * Such a host has start-up code from before public pages and does not serve them.
  */
-export function ApplyOpenAppClientBootstrapBlock(content: string, clientEntries: OpenAppClientEntry[]): string {
-    const blockPattern = new RegExp(
-        `\\n*${escapeRegex(OPEN_APP_BOOTSTRAP_BEGIN)}[\\s\\S]*?${escapeRegex(OPEN_APP_BOOTSTRAP_END)}\\n*`,
-        'g'
-    );
-    let result = content.replace(blockPattern, '\n').replace(/\n+$/, '\n');
+export function FindOutdatedHostMain(appDir: string): string | null {
+    const mainPath = join(appDir, 'src', 'main.ts');
+    const content = ReadFileIfExists(mainPath);
+    return content !== null && !/\bStartExplorer\s*\(/.test(content) ? mainPath : null;
+}
 
-    if (clientEntries.length > 0) {
-        const lines: string[] = [];
-        const refs: string[] = [];
-        for (const e of clientEntries) {
-            if (e.Enabled === false) {
-                lines.push(`// '${e.PackageName}' disabled by \`mj app disable\``);
-                continue;
-            }
-            // The alias index is `refs.length` — the position the alias is about to occupy
-            // in OPEN_APP_CLIENT_MODULES — so the declared name and the array contents share
-            // a single counter by construction. Numbering off the ENTRY index instead would
-            // leave the two able to drift: any future change that skipped a ref push (or
-            // pushed one for a commented-out entry) would emit an array element naming a
-            // variable that was never declared, which is a build break in the host app.
-            const alias = `__openAppClient${refs.length}`;
-            lines.push(`import * as ${alias} from '${e.PackageName}';`);
-            refs.push(alias);
-        }
-        // Anchor: the exported array references every namespace, and the globalThis
-        // assignment is an observable side effect the bundler must preserve — which
-        // keeps the array, the namespace imports, and their @RegisterClass side effects.
-        //
-        // `unknown[]` rather than `any[]`: the elements are module namespace objects that
-        // exist only to be referenced. Nothing reads them, so there is no member access to
-        // type — `unknown` states that precisely and needs no eslint escape hatch.
-        lines.push('');
-        lines.push(`export const OPEN_APP_CLIENT_MODULES: unknown[] = [${refs.join(', ')}];`);
-        // Bracket access, not dot: `globalThis` is cast to `Record<string, unknown>`, so this
-        // property comes from an index signature. Consumers compile this generated file under
-        // their own tsconfig, and MJExplorer sets `noPropertyAccessFromIndexSignature: true`,
-        // which rejects dot access here (TS4111) and fails its build with zero JS emitted.
-        lines.push("(globalThis as Record<string, unknown>)['__mjOpenAppClientModules'] = OPEN_APP_CLIENT_MODULES;");
-        result = `${result.replace(/\n+$/, '')}\n\n${OPEN_APP_BOOTSTRAP_BEGIN}\n${lines.join('\n')}\n${OPEN_APP_BOOTSTRAP_END}\n`;
-    }
-    return result;
+/** The pages and error pages from mj.config `publicPages` that carry every required field. */
+export function ReadConfiguredPublicPages(): OpenAppPublicPageEntry[] {
+    return (GetOptionalConfig()?.publicPages ?? []).filter(IsCompletePublicPage);
 }
 
 /** @deprecated Use {@link ApplyOpenAppClientBootstrapBlock}. */
@@ -198,7 +141,8 @@ generate a supplemental manifest covering only your own application classes.`;
         'open-app-client-bootstrap': Flags.boolean({
             description: 'After generating the manifest, append a managed block of side-effect imports — one per ' +
                 'Open App client package recorded in mj.config `dynamicPackages.client` — so installed apps\' client ' +
-                'classes register when the client bundle loads. Used by MJExplorer\'s prebuild; requires --output.',
+                'classes register when the client bundle loads. Also writes public-pages.generated.ts beside the manifest, ' +
+                'from mj.config `publicPages` (the pages installed Open Apps serve before sign-in). Used by MJExplorer\'s prebuild; requires --output.',
             default: false,
         }),
     };
@@ -254,6 +198,24 @@ generate a supplemental manifest covering only your own application classes.`;
                 this.error('--open-app-client-bootstrap requires --output (the manifest file to append the client bootstrap block to).');
             }
             this.appendOpenAppClientBootstrap(flags.output, flags.quiet);
+            this.writePublicPages(flags.output, flags.appDir || process.cwd(), flags.quiet);
+        }
+    }
+
+    /**
+     * Writes the public pages file beside the class manifest, from mj.config `publicPages`.
+     * Warns when the host's `main.ts` cannot serve the pages.
+     */
+    private writePublicPages(manifestPath: string, appDir: string, quiet: boolean): void {
+        const entries = ReadConfiguredPublicPages();
+        const changed = WritePublicPagesFile(PublicPagesFilePath(resolve(process.cwd(), manifestPath)), entries);
+        if (!quiet) {
+            this.log(`[class-manifest] Public pages: ${entries.length} ${entries.length === 1 ? 'entry' : 'entries'} ${changed ? 'written' : 'unchanged'}`);
+        }
+        const outdatedMain = entries.length > 0 ? FindOutdatedHostMain(resolve(process.cwd(), appDir)) : null;
+        if (outdatedMain) {
+            this.warn(`${outdatedMain} does not call StartExplorer(), so this host does not serve its ${entries.length} public page ${entries.length === 1 ? 'entry' : 'entries'}. ` +
+                `Replace it with the main.ts of this MemberJunction release.`);
         }
     }
 

@@ -9,7 +9,6 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtemp, mkdir, writeFile, rm, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import AdmZip from 'adm-zip';
 import { DistributionAssembler, DistributionSourcePaths, type WriteOp } from '../distribution/DistributionAssembler.js';
 
@@ -54,11 +53,14 @@ async function seedBaseFixture(dir: string): Promise<void> {
     'packages/MJExplorer/tsconfig.json',
     '{ "extends": "../../tsconfig.angular.json", "compilerOptions": { "paths": { "@memberjunction/ng-bootstrap": ["x"] } } }',
   );
-  await writeUnder(dir, 'packages/MJExplorer/angular.json', '{ "version": 1 }');
+  await writeUnder(
+    dir,
+    'packages/MJExplorer/angular.json',
+    '{ "version": 1, "projects": { "MJExplorer": { "architect": { "serve": { "options": { "prebundle": { "exclude": ["@memberjunction/*"] } } } } } } }',
+  );
   await writeUnder(dir, 'packages/MJExplorer/src/main.ts', 'bootstrap();');
   await writeUnder(dir, 'packages/MJExplorer/src/environments/environment.ts', 'export const secret = 1;');
   await writeUnder(dir, 'packages/MJExplorer/src/app/generated/form.ts', 'export const f = 1;');
-  await writeUnder(dir, 'packages/MJExplorer/kendo-ui-license.txt', 'LICENSE');
 
   // Generated packages (server)
   await writeUnder(dir, 'packages/GeneratedEntities/package.json', '{ "name": "mj_generatedentities", "scripts": { "build": "tsc && tsc-alias" } }');
@@ -117,14 +119,13 @@ describe('DistributionAssembler.Plan', () => {
     expect(d).toContain('SQL Scripts/MJ_Base.sql');
   });
 
-  it('excludes generated, node_modules, environments, kendo, and SQL exclusions', async () => {
+  it('excludes generated, node_modules, environments, and SQL exclusions', async () => {
     const ops = await new DistributionAssembler().Plan({ SourceDir: sourceDir });
     const d = dests(ops);
     expect(d).not.toContain('apps/MJAPI/src/generated/gen.ts');
     expect(d.some((p) => p.includes('node_modules'))).toBe(false);
     expect(d).not.toContain('apps/MJExplorer/src/environments/environment.ts');
     expect(d).not.toContain('apps/MJExplorer/src/app/generated/form.ts');
-    expect(d).not.toContain('apps/MJExplorer/kendo-ui-license.txt');
     expect(d).not.toContain('SQL Scripts/_all_entities.sql');
     expect(d).not.toContain('SQL Scripts/generated/gen.sql');
     expect(d).not.toContain('SQL Scripts/internal_only/secret.sql');
@@ -364,7 +365,8 @@ describe('DistributionAssembler sinks', () => {
       const apiPkg = JSON.parse(await readFile(path.join(dest, 'apps', 'MJAPI', 'package.json'), 'utf-8')) as { scripts: Record<string, string> };
       expect(apiPkg.scripts.build).toBe('tsc');
       const angularJson = await readFile(path.join(dest, 'apps', 'MJExplorer', 'angular.json'), 'utf-8');
-      expect(JSON.parse(angularJson)).toEqual({ version: 1 });
+      // The monorepo's @memberjunction/* prebundle exclude is dropped; the empty list stays for mj dev workspace.
+      expect(JSON.parse(angularJson)).toEqual({ version: 1, projects: { MJExplorer: { architect: { serve: { options: { prebundle: { exclude: [] } } } } } } });
       const rootEntries = await readdir(dest);
       expect(rootEntries).toContain('package.json');
       expect(rootEntries).not.toContain('migrations');
@@ -389,48 +391,5 @@ describe('DistributionAssembler sinks', () => {
     } finally {
       await rm(zipDir, { recursive: true, force: true });
     }
-  });
-});
-
-/**
- * The real `distribution.turbo.json`, which the assembler ships verbatim as every
- * install's `turbo.json` (see ROOT_FILES). These pin the two properties an install
- * depends on; the fixture-based tests above only check that the file is copied.
- */
-describe('shipped distribution.turbo.json', () => {
-  /** The keys of a turbo task / root config these assertions read. */
-  interface TurboTaskConfig {
-    cache?: boolean;
-    persistent?: boolean;
-    env?: string[];
-    passThroughEnv?: string[];
-  }
-  interface TurboConfig {
-    envMode?: string;
-    globalPassThroughEnv?: string[];
-    tasks: Record<string, TurboTaskConfig>;
-  }
-
-  const SHIPPED_TURBO_JSON = fileURLToPath(new URL('../../../../distribution.turbo.json', import.meta.url));
-
-  async function loadShippedTurboConfig(): Promise<TurboConfig> {
-    return JSON.parse(await readFile(SHIPPED_TURBO_JSON, 'utf-8')) as TurboConfig;
-  }
-
-  it('passes the whole environment through to the persistent start task', async () => {
-    // turbo 2 runs tasks in strict env mode: without this, variables injected into the
-    // container (AI_VENDOR_API_KEY__*, DB_*, MJ_BASE_ENCRYPTION_KEY, auth, REDIS_*, …)
-    // are stripped before `turbo start` launches MJAPI.
-    const { tasks } = await loadShippedTurboConfig();
-    expect(tasks.start).toMatchObject({ cache: false, persistent: true, passThroughEnv: ['*'] });
-  });
-
-  it('keeps build in strict env mode, so its cache key and environment are unchanged', async () => {
-    const config = await loadShippedTurboConfig();
-    expect(config.envMode).toBeUndefined();
-    expect(config.globalPassThroughEnv).toBeUndefined();
-    expect(config.tasks.build.cache).toBe(true);
-    expect(config.tasks.build.env).toBeUndefined();
-    expect(config.tasks.build.passThroughEnv).toBeUndefined();
   });
 });

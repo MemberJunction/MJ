@@ -19,7 +19,7 @@
  */
 import type { MJTaskEntity } from '@memberjunction/core-entities';
 import { TaskNode, type TaskGraphSpec, type TaskGraphSpecNode, type TaskNodeBase } from './task-graph-spec';
-import type { GraphNodePosition } from './graph-layout';
+import type { GraphNodePosition } from '@memberjunction/graph';
 import type { TaskGraphNodeConfigMap, TaskGraphNodeKind } from './task-graph-spec';
 
 /**
@@ -39,7 +39,11 @@ export type TaskRunRow = {
     Configuration?: string | null;
     AgentRunID?: string | null;
     ActionID?: string | null;
+    Action?: string | null;
     AgentID?: string | null;
+    Agent?: string | null;
+    PromptID?: string | null;
+    Prompt?: string | null;
     UserID?: string | null;
     ErrorMessage?: string | null;
     OutputPayload?: string | null;
@@ -106,6 +110,10 @@ export function ProjectTaskRowsToSpec(
             name: row.Name,
             description: row.Description ?? '',
             dependsOn: dependsOnByTask.get(row.ID) ?? [],
+            ...(config?.layout ? { layout: config.layout } : {}),
+            ...(config?.joinMode ? { joinMode: config.joinMode } : {}),
+            ...(config?.isFinallyStep ? { isFinallyStep: true } : {}),
+            ...(config?.policy ? { policy: config.policy } : {}),
         };
 
         const layout = config?.layout;
@@ -136,21 +144,40 @@ function nodeFor(
 ): TaskGraphSpecNode {
     switch (row.StepType as TaskGraphNodeKind | null | undefined) {
         case 'Agent':
-            return TaskNode.Agent(base, { agentName: row.Name, message: config?.agent?.message });
+            return TaskNode.Agent(base, {
+                agentName: row.Agent?.trim() || row.AgentID?.trim() || row.Name,
+                message: config?.agent?.message,
+                ...(config?.agent?.subGraph ? { subGraph: config.agent.subGraph } : {}),
+                ...(config?.agent?.presetName ? { presetName: config.agent.presetName } : {}),
+            });
         case 'Action':
             return TaskNode.Action(base, {
-                actionName: row.Name,
+                actionName: row.Action?.trim() || row.ActionID?.trim() || row.Name,
+                ...(config?.compensation ? { compensation: config.compensation } : {}),
                 inputMapping: config?.inputMapping,
                 outputMapping: config?.outputMapping,
             });
         case 'Prompt':
-            return TaskNode.Prompt(base, { promptName: row.Name });
+            return TaskNode.Prompt(base, {
+                promptName: row.Prompt?.trim() || row.PromptID?.trim() || row.Name,
+            });
         case 'ForEach':
-            return TaskNode.ForEach(base, config?.forEach ?? { collectionPath: '' });
+            return TaskNode.ForEach(base, {
+                ...config?.forEach,
+                collectionPath: config?.forEach?.collectionPath ?? '',
+            });
         case 'While':
             return TaskNode.While(base, config?.while ?? { condition: '' });
         case 'External':
+            if (config?.stepKind === 'Enqueue' || config?.enqueue) {
+                return TaskNode.Enqueue(base, config.enqueue ?? {});
+            }
             return TaskNode.External(base, config?.external ?? { domain: 'external' });
+        case 'Enqueue':
+            return TaskNode.Enqueue(base, config?.enqueue ?? {});
+        case 'Wait':
+            // A wait whose settings are unreadable still draws as a wait; the run's DueAt is the truth.
+            return TaskNode.Wait(base, config?.wait ?? { durationSeconds: 0 });
         case 'Decision':
             return TaskNode.Decision(base, {
                 promptName: config?.decision?.promptName,
@@ -162,21 +189,30 @@ function nodeFor(
             return TaskNode.Human(base, {
                 assignToUserID: row.UserID ?? undefined,
                 instructions: config?.human?.instructions,
+                ...(config?.human?.provider ? { provider: config.human.provider } : {}),
+                ...(config?.human?.providerConfiguration ? { providerConfiguration: config.human.providerConfiguration } : {}),
             });
     }
 }
 
 /** The parts of `Task.Configuration` this projection reads. */
 type StoredConfiguration = {
-    agent?: { message?: string };
-    human?: { instructions?: string };
-    forEach?: { collectionPath: string };
+    agent?: Partial<TaskGraphNodeConfigMap['Agent']>;
+    compensation?: TaskGraphNodeConfigMap['Action']['compensation'];
+    isFinallyStep?: boolean;
+    joinMode?: TaskNodeBase['joinMode'];
+    human?: { instructions?: string; provider?: string; providerConfiguration?: Record<string, unknown> };
+    forEach?: { collectionPath?: string; items?: unknown[] };
     while?: { condition: string };
-    external?: { domain: string; ref?: string };
+    stepKind?: TaskGraphNodeKind;
+    external?: TaskGraphNodeConfigMap['External'];
+    enqueue?: TaskGraphNodeConfigMap['Enqueue'];
+    wait?: TaskGraphNodeConfigMap['Wait'];
     decision?: Partial<TaskGraphNodeConfigMap['Decision']>;
     inputMapping?: string;
     outputMapping?: string;
     layout?: { x?: number; y?: number; width?: number; height?: number };
+    policy?: TaskNodeBase['policy'];
 };
 
 /**

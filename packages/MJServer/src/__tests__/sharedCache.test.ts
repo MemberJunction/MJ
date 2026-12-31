@@ -6,12 +6,21 @@ import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { CacheChangedEvent, ProviderBase } from '@memberjunction/core';
 
+// config.ts validates its configuration when it is imported; these three have no defaults.
+vi.hoisted(() => {
+    process.env.DB_DATABASE ??= 'unit_test';
+    process.env.DB_USERNAME ??= 'unit_test';
+    process.env.DB_PASSWORD ??= 'unit_test';
+});
+
 const dispatch = vi.fn();
 const publish = vi.fn();
 const startSweeper = vi.fn();
 
 /** Intervals StartUserCacheChecks handed to the user cache. */
 const userCacheInterval: number[] = [];
+/** Reconcile intervals StartUserCacheChecks handed to the user cache. */
+const userCacheReconcile: Array<number | undefined> = [];
 
 vi.mock('@memberjunction/core', () => ({
     CacheCategory: { RunViewCache: 'RunViewCache', RunQueryCache: 'RunQueryCache', DatasetCache: 'DatasetCache', Metadata: 'Metadata', Default: 'default' },
@@ -21,31 +30,43 @@ vi.mock('@memberjunction/core', () => ({
         TryAcquireSharedLease: vi.fn(async () => true),
     } },
     LogStatusEx: vi.fn(),
+    LogStatus: vi.fn(),
     LogError: vi.fn(),
+    // config.ts registers the configured limits when it loads (for CacheSettingsSchema below).
+    LimitsConfigResolver: { Instance: { RegisterMjConfigLimits: vi.fn() } },
     BaseEngineSweeper: { Instance: { Start: (ms: number) => startSweeper(ms) } },
 }));
-vi.mock('@memberjunction/redis-provider', () => ({ RedisLocalStorageProvider: vi.fn(function (this: Record<string, unknown>, cfg: unknown) { this.cfg = cfg; }) }));
+vi.mock('@memberjunction/redis-provider', () => ({
+    ENTITY_INVALIDATION_FANOUT_CHANNEL: 'entity-cache-invalidation',
+    RedisLocalStorageProvider: vi.fn(function (this: Record<string, unknown>, cfg: unknown) { this.cfg = cfg; }),
+}));
 vi.mock('../generic/PubSubManager.js', () => ({ PubSubManager: { Instance: { Publish: (...a: unknown[]) => publish(...a) } } }));
 vi.mock('../generic/CacheInvalidationResolver.js', () => ({ CACHE_INVALIDATION_TOPIC: 'CACHE_INVALIDATION' }));
 vi.mock('@memberjunction/generic-database-provider', () => ({
-  UserCache: { Instance: { StartStalenessChecks: (ms: number) => userCacheInterval.push(ms) } },
+  UserCache: { AlsoWriteStamp: true, Instance: { StartStalenessChecks: (ms: number, reconcileMs?: number) => { userCacheInterval.push(ms); userCacheReconcile.push(reconcileMs); } } },
 }));
 
 import {
-    CacheManagerConfigFromSettings, CreateSharedCacheFromEnvironment, MJAPI_PUBLISH_MODES, ResolveSharedCacheTTLSeconds, RouteSharedCacheEvent,
+    CacheManagerConfigFromSettings, CreateSharedCacheFromEnvironment, MJAPI_PUBLISH_MODES, ResolveRedisReadTimeoutMs, ResolveSharedCacheTTLSeconds, RouteSharedCacheEvent,
     StartEngineSweeper,
     StartUserCacheChecks,
     StartMetadataSweep,
     WirePushStatusFanOut,
+    WireEntityInvalidationFanOut,
+    PublishEntityInvalidationToPeers,
+    ResetEntityInvalidationFanOutForTests,
 } from '../sharedCache.js';
 import { MJGlobal } from '@memberjunction/global';
 import type { PubSubEngine } from 'type-graphql';
 import { PublishStatusUpdate, SetPushStatusPublishHook } from '../generic/PushStatusResolver.js';
 import { RedisLocalStorageProvider } from '@memberjunction/redis-provider';
-import type { CacheSettingsConfig } from '../config.js';
+import { CacheSettingsSchema, type CacheSettingsConfig } from '../config.js';
+import { CacheInvalidationBroadcastManager, RedisStreamBroadcastProvider, type BaseCacheInvalidationBroadcastProvider } from '../broadcast/index.js';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import { MetadataDatasetMemo } from '../resolvers/metadataDatasetMemo.js';
 
 function settings(overrides: Partial<CacheSettingsConfig>): CacheSettingsConfig {
-    return { maxMemoryMB: 150, maxPercentOfCachePerEntity: 50, defaultTTLSeconds: 0, evictionSweepIntervalSeconds: 300, verboseLogging: false, engineSweepIntervalSeconds: 300, ...overrides };
+    return { maxMemoryMB: 150, maxPercentOfCachePerEntity: 50, maxEntryPercentOfCache: 'auto', defaultTTLSeconds: 0, evictionSweepIntervalSeconds: 300, verboseLogging: false, engineSweepIntervalSeconds: 300, userCacheLegacyStampNotice: true, ...overrides };
 }
 
 function event(overrides: Partial<CacheChangedEvent>): CacheChangedEvent {
@@ -53,7 +74,7 @@ function event(overrides: Partial<CacheChangedEvent>): CacheChangedEvent {
 }
 
 function provider(isNotice: boolean): ProviderBase {
-    return { HandlePeerMetadataNotice: vi.fn(() => isNotice) } as unknown as ProviderBase;
+    return { IsMetadataChangeNotice: vi.fn(() => isNotice), HandlePeerMetadataNotice: vi.fn(() => isNotice) } as unknown as ProviderBase;
 }
 
 describe('shared cache event routing', () => {
@@ -68,15 +89,38 @@ describe('shared cache event routing', () => {
 
     it('hands a metadata notice to the provider and stops there', () => {
         const p = provider(true);
+        const clearMemo = vi.spyOn(MetadataDatasetMemo.Instance, 'Clear');
         RouteSharedCacheEvent(event({ Category: 'default', CacheKey: '___MJCore_Metadata_Timestamps' }), p);
+        expect(clearMemo).toHaveBeenCalledOnce();
+        clearMemo.mockRestore();
         expect(p.HandlePeerMetadataNotice).toHaveBeenCalledOnce();
         expect(dispatch).not.toHaveBeenCalled();
         expect(publish).not.toHaveBeenCalled();
     });
 
     it('dispatches a RunView change and relays it to browsers as an entity invalidation', () => {
-        RouteSharedCacheEvent(event({ CacheKey: 'MJ: AI Models|_|_|-1|0|_|_|imr:1' }), provider(false));
+        // Pure read cache fill (Action: 'set') must dispatch locally but NOT publish to browsers
+        RouteSharedCacheEvent(event({ CacheKey: 'MJ: AI Models|_|_|-1|0|_|_|imr:1', Action: 'set' }), provider(false));
         expect(dispatch).toHaveBeenCalledOnce();
+        expect(publish).not.toHaveBeenCalled();
+
+        dispatch.mockClear();
+        publish.mockClear();
+
+        // Eviction / removal (Action: 'removed') dispatches locally AND relays to browsers
+        RouteSharedCacheEvent(event({ CacheKey: 'MJ: AI Models|_|_|-1|0|_|_|imr:1', Action: 'removed' }), provider(false));
+        expect(dispatch).toHaveBeenCalledOnce();
+        expect(publish).toHaveBeenCalledWith('CACHE_INVALIDATION', expect.objectContaining({ entityName: 'MJ: AI Models', action: 'removed', primaryKeyValues: null }));
+    });
+
+    it('dispatches a RunView row_delta to LocalCacheManager while normalizing browser CACHE_INVALIDATION action to set', () => {
+        const deltaEvt = event({
+            CacheKey: 'MJ: AI Models|_|_|-1|0|_|_|imr:1',
+            Action: 'row_delta',
+            Data: JSON.stringify({ primaryKeyFields: ['ID'], upsertedRows: [{ ID: '1' }], deletedPrimaryKeys: [], rowCount: 1, maxUpdatedAt: '' }),
+        });
+        RouteSharedCacheEvent(deltaEvt, provider(false));
+        expect(dispatch).toHaveBeenCalledWith(deltaEvt);
         expect(publish).toHaveBeenCalledWith('CACHE_INVALIDATION', expect.objectContaining({ entityName: 'MJ: AI Models', action: 'set', primaryKeyValues: null }));
     });
 
@@ -107,6 +151,22 @@ describe('shared cache configuration', () => {
         });
     });
 
+    it('passes a read timeout to the provider: 2000 ms by default, else config, else env', () => {
+        const cfgOf = (s: CacheSettingsConfig | undefined, env: NodeJS.ProcessEnv) =>
+            (CreateSharedCacheFromEnvironment(s, { REDIS_URL: 'redis://h:1', ...env }) as unknown as { cfg: Record<string, unknown> }).cfg;
+        expect(cfgOf(undefined, {}).readTimeoutMs).toBe(2000);
+        expect(cfgOf(settings({ redisReadTimeoutMs: 500 }), {}).readTimeoutMs).toBe(500);
+        expect(cfgOf(settings({ redisReadTimeoutMs: 500 }), { REDIS_READ_TIMEOUT_MS: '0' }).readTimeoutMs).toBe(0);
+    });
+
+    it('lets REDIS_READ_TIMEOUT_MS override the configured timeout, and ignores junk', () => {
+        expect(ResolveRedisReadTimeoutMs(500, { REDIS_READ_TIMEOUT_MS: '750' })).toBe(750);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        expect(ResolveRedisReadTimeoutMs(500, { REDIS_READ_TIMEOUT_MS: '-1' })).toBe(500);
+        expect(ResolveRedisReadTimeoutMs(undefined, { REDIS_READ_TIMEOUT_MS: 'fast' })).toBe(2000);
+        warn.mockRestore();
+    });
+
     it('lets REDIS_TTL_SECONDS override the configured TTL, and ignores junk', () => {
         expect(ResolveSharedCacheTTLSeconds(120, { REDIS_TTL_SECONDS: '60' })).toBe(60);
         expect(ResolveSharedCacheTTLSeconds(120, { REDIS_TTL_SECONDS: '0' })).toBe(0);
@@ -117,9 +177,11 @@ describe('shared cache configuration', () => {
     });
 
     it('maps cacheSettings onto LocalCacheManager settings', () => {
-        expect(CacheManagerConfigFromSettings(settings({ maxMemoryMB: 10, maxPercentOfCachePerEntity: 20, defaultTTLSeconds: 5, evictionSweepIntervalSeconds: 7, verboseLogging: true })))
-            .toEqual({ maxSizeBytes: 10 * 1024 * 1024, maxPercentOfCachePerEntity: 20, defaultTTLMs: 5000, evictionSweepIntervalMs: 7000, verboseLogging: true });
+        expect(CacheManagerConfigFromSettings(settings({ maxMemoryMB: 10, maxPercentOfCachePerEntity: 20, maxEntryPercentOfCache: 40, defaultTTLSeconds: 5, evictionSweepIntervalSeconds: 7, verboseLogging: true })))
+            .toEqual({ maxSizeBytes: 10 * 1024 * 1024, maxPercentOfCachePerEntity: 20, maxEntryPercentOfCache: 40, defaultTTLMs: 5000, evictionSweepIntervalMs: 7000, verboseLogging: true });
         expect(CacheManagerConfigFromSettings(undefined).maxSizeBytes).toBe(150 * 1024 * 1024);
+        // The per-entry ceiling reaches the cache, and an unset one is derived rather than a fixed fraction.
+        expect(CacheManagerConfigFromSettings(undefined).maxEntryPercentOfCache).toBe('auto');
     });
 
     it('starts the engine sweep at the configured interval, off when 0', () => {
@@ -137,6 +199,32 @@ describe('shared cache configuration', () => {
         expect(StartUserCacheChecks(undefined)).toBe(300_000);
         expect(StartUserCacheChecks(settings({ userCacheCheckIntervalSeconds: 0 }))).toBe(0);
         expect(userCacheInterval).toEqual([60_000, 300_000, 0]);
+    });
+
+    it('passes cacheSettings.userCacheReconcileIntervalSeconds to the user cache: 6 hours by default, off when 0', () => {
+        userCacheReconcile.length = 0;
+        StartUserCacheChecks(settings({ userCacheReconcileIntervalSeconds: 600 }));
+        StartUserCacheChecks(undefined);
+        StartUserCacheChecks(settings({ userCacheReconcileIntervalSeconds: 0 }));
+        expect(userCacheReconcile).toEqual([600_000, 21_600_000, 0]);
+        expect(CacheSettingsSchema.parse({}).userCacheReconcileIntervalSeconds).toBe(21_600);
+        expect(CacheSettingsSchema.safeParse({ userCacheReconcileIntervalSeconds: -1 }).success).toBe(false);
+    });
+
+    it('defaults cacheSettings.userCacheLegacyStampNotice to true, and accepts false', () => {
+        expect(CacheSettingsSchema.parse({}).userCacheLegacyStampNotice).toBe(true);
+        expect(CacheSettingsSchema.parse({ userCacheLegacyStampNotice: false }).userCacheLegacyStampNotice).toBe(false);
+        expect(CacheSettingsSchema.safeParse({ userCacheLegacyStampNotice: 'no' }).success).toBe(false);
+    });
+
+    it('sets UserCache.AlsoWriteStamp from userCacheLegacyStampNotice, on when it is not configured', () => {
+        StartUserCacheChecks(settings({ userCacheLegacyStampNotice: false }));
+        expect(UserCache.AlsoWriteStamp).toBe(false);
+        StartUserCacheChecks(settings({ userCacheLegacyStampNotice: true }));
+        expect(UserCache.AlsoWriteStamp).toBe(true);
+        StartUserCacheChecks(settings({ userCacheLegacyStampNotice: false }));
+        StartUserCacheChecks(undefined);
+        expect(UserCache.AlsoWriteStamp).toBe(true);
     });
 });
 
@@ -306,5 +394,162 @@ describe('push-status fan-out wiring', () => {
         // No hook may be left pointing at a connection it could not subscribe on.
         PublishStatusUpdate(localTopic(), { sessionId: 's', ownerUserId: 'u', message: 'x' });
         expect(redis.PublishMessage).not.toHaveBeenCalled();
+    });
+});
+
+describe('entity invalidation fan-out wiring', () => {
+    class FakeSharedCache {
+        public SubscribedChannel: string | undefined;
+        public Published: Array<{ channel: string; payload: string }> = [];
+        private inboundHandler: ((raw: string) => void) | undefined;
+        constructor(private subscribeFails = false) {}
+
+        public SubscribeToChannel = vi.fn(async (channel: string, handler: (raw: string) => void) => {
+            if (this.subscribeFails) {
+                throw new Error('redis is down');
+            }
+            this.SubscribedChannel = channel;
+            this.inboundHandler = handler;
+            return () => undefined;
+        });
+
+        public PublishMessage = vi.fn((channel: string, payload: string) => {
+            this.Published.push({ channel, payload });
+        });
+
+        public Deliver(raw: string): void {
+            this.inboundHandler?.(raw);
+        }
+
+        public AsProvider(): RedisLocalStorageProvider {
+            return this as unknown as RedisLocalStorageProvider;
+        }
+    }
+
+    let originalProvider: BaseCacheInvalidationBroadcastProvider | undefined;
+
+    beforeEach(() => {
+        publish.mockReset();
+        ResetEntityInvalidationFanOutForTests();
+        originalProvider = CacheInvalidationBroadcastManager.Instance.Provider;
+    });
+    afterEach(() => {
+        ResetEntityInvalidationFanOutForTests();
+        if (originalProvider) {
+            CacheInvalidationBroadcastManager.Instance.SetProvider(originalProvider);
+        }
+    });
+
+    it('subscribes to the entity-cache-invalidation channel on the shared connection', async () => {
+        const redis = new FakeSharedCache();
+        await WireEntityInvalidationFanOut(redis.AsProvider());
+
+        expect(redis.SubscribeToChannel).toHaveBeenCalledTimes(1);
+        expect(redis.SubscribedChannel).toBe('entity-cache-invalidation');
+    });
+
+    it("hands a PEER's invalidation to this process's local topic, preserving originSessionId and primaryKeyValues", async () => {
+        const redis = new FakeSharedCache();
+        await WireEntityInvalidationFanOut(redis.AsProvider());
+
+        redis.Deliver(JSON.stringify({
+            entityName: 'MJ: Users',
+            primaryKeyValues: '{"ID":"123"}',
+            action: 'save',
+            sourceServerId: 'peer-replica-99',
+            timestamp: '2026-11-11T12:00:00.000Z',
+            originSessionId: 'browser-session-abc',
+            recordData: '{"ID":"123","Name":"Alice"}',
+        }));
+
+        expect(publish).toHaveBeenCalledTimes(1);
+        expect(publish).toHaveBeenCalledWith('CACHE_INVALIDATION', {
+            entityName: 'MJ: Users',
+            primaryKeyValues: '{"ID":"123"}',
+            action: 'save',
+            sourceServerId: 'peer-replica-99',
+            timestamp: new Date('2026-11-11T12:00:00.000Z'),
+            originSessionId: 'browser-session-abc',
+            recordData: '{"ID":"123","Name":"Alice"}',
+        });
+    });
+
+    it("drops this process's own invalidation echoed back, avoiding duplicate local processing", async () => {
+        const redis = new FakeSharedCache();
+        await WireEntityInvalidationFanOut(redis.AsProvider());
+
+        redis.Deliver(JSON.stringify({
+            entityName: 'MJ: Users',
+            primaryKeyValues: '{"ID":"123"}',
+            action: 'save',
+            sourceServerId: MJGlobal.Instance.ProcessUUID,
+            timestamp: '2026-11-11T12:00:00.000Z',
+            originSessionId: 'browser-session-abc',
+        }));
+
+        expect(publish).not.toHaveBeenCalled();
+    });
+
+    it('forwards a local entity invalidation onto the same channel via PublishEntityInvalidationToPeers', async () => {
+        const redis = new FakeSharedCache();
+        await WireEntityInvalidationFanOut(redis.AsProvider());
+
+        PublishEntityInvalidationToPeers({
+            entityName: 'MJ: Users',
+            primaryKeyValues: '{"ID":"456"}',
+            action: 'delete',
+            sourceServerId: MJGlobal.Instance.ProcessUUID,
+            timestamp: new Date('2026-11-11T12:00:00.000Z'),
+            originSessionId: 'session-xyz',
+        });
+
+        expect(redis.Published).toHaveLength(1);
+        expect(redis.Published[0].channel).toBe('entity-cache-invalidation');
+        expect(JSON.parse(redis.Published[0].payload)).toEqual({
+            entityName: 'MJ: Users',
+            primaryKeyValues: '{"ID":"456"}',
+            action: 'delete',
+            sourceServerId: MJGlobal.Instance.ProcessUUID,
+            timestamp: '2026-11-11T12:00:00.000Z',
+            originSessionId: 'session-xyz',
+        });
+    });
+
+    it('degrades gracefully without throwing when Redis cannot subscribe', async () => {
+        const redis = new FakeSharedCache(true);
+
+        await expect(WireEntityInvalidationFanOut(redis.AsProvider())).resolves.toBeUndefined();
+
+        // No hook left pointing at a failed connection
+        PublishEntityInvalidationToPeers({
+            entityName: 'MJ: Users',
+            primaryKeyValues: null,
+            action: 'save',
+            sourceServerId: 'srv',
+            timestamp: new Date(),
+        });
+        expect(redis.PublishMessage).not.toHaveBeenCalled();
+    });
+
+    it('skips duplicate Redis channel publish when CacheInvalidationBroadcastManager.Instance.Provider exposes PublishClusterInvalidation', async () => {
+        const redis = new FakeSharedCache();
+        await WireEntityInvalidationFanOut(redis.AsProvider());
+
+        // Use a real RedisStreamBroadcastProvider (which exposes PublishClusterInvalidation)
+        const clusterProvider = new RedisStreamBroadcastProvider();
+        CacheInvalidationBroadcastManager.Instance.SetProvider(clusterProvider);
+
+        PublishEntityInvalidationToPeers({
+            entityName: 'MJ: Users',
+            primaryKeyValues: '{"ID":"789"}',
+            action: 'save',
+            sourceServerId: MJGlobal.Instance.ProcessUUID,
+            timestamp: new Date('2026-11-11T12:00:00.000Z'),
+            originSessionId: 'session-stream',
+        });
+
+        // Must skip publishing to the legacy entity-cache-invalidation Redis channel because
+        // cluster-sequenced invalidation is already handled by Redis Streams
+        expect(redis.Published).toHaveLength(0);
     });
 });

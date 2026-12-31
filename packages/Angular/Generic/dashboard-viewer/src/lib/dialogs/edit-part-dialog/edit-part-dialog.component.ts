@@ -7,6 +7,7 @@ import {
     ViewChild,
     ViewContainerRef,
     ComponentRef,
+    Type,
     OnDestroy,
     AfterViewInit
 } from '@angular/core';
@@ -14,18 +15,10 @@ import { MJGlobal } from '@memberjunction/global';
 import { MJDashboardPartTypeEntity } from '@memberjunction/core-entities';
 import { PanelConfig, DashboardPanel } from '../../models/dashboard-types';
 import { BaseConfigPanel, ConfigPanelResult } from '../../config-panels/base-config-panel';
+import type { DashboardPartDialogResult } from '../part-dialog/dashboard-part-dialog.component';
 
-/**
- * Result from the edit part dialog
- */
-export interface EditPartDialogResult {
-    /** The updated panel configuration */
-    Config: PanelConfig;
-    /** Updated title */
-    Title: string;
-    /** Updated icon (optional) */
-    Icon?: string;
-}
+/** @deprecated Use {@link DashboardPartDialogResult}. */
+export type EditPartDialogResult = Omit<DashboardPartDialogResult, 'PartType'>;
 
 /**
  * Generic dialog for editing dashboard part configuration.
@@ -35,6 +28,8 @@ export interface EditPartDialogResult {
  *
  * This allows new part types to be added without modifying this dialog -
  * just create a config panel, register it, and set the ConfigDialogClass.
+ *
+ * @deprecated Use `DashboardPartDialogComponent` (`<mj-dashboard-part-dialog Mode="edit">`), which adds and edits parts on `mj-dialog`.
  */
 @Component({
   standalone: false,
@@ -196,16 +191,16 @@ export class EditPartDialogComponent implements OnDestroy, AfterViewInit {
         this.cdr.detectChanges();
 
         try {
-            // Use ClassFactory to create the config panel instance
-            console.log('[EditPartDialog] Attempting to create instance via ClassFactory:', this.PartType.ConfigDialogClass);
-            const panelInstance = await MJGlobal.Instance.ClassFactory.CreateInstanceAsync<BaseConfigPanel>(
+            // Resolve the registered config panel class via ClassFactory WITHOUT instantiating
+            // outside Angular's DI context (panels using inject() would throw NG0203).
+            console.log('[EditPartDialog] Resolving config panel registration via ClassFactory:', this.PartType.ConfigDialogClass);
+            const registration = await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(
                 BaseConfigPanel,
                 this.PartType.ConfigDialogClass
             );
 
-            console.log('[EditPartDialog] ClassFactory returned:', panelInstance);
-
-            if (!panelInstance) {
+            const componentClass = registration?.SubClass as Type<BaseConfigPanel> | undefined;
+            if (!componentClass) {
                 this.LoadError = `Could not create config panel: ${this.PartType.ConfigDialogClass}`;
                 console.error('[EditPartDialog]', this.LoadError);
                 this.IsLoading = false;
@@ -214,14 +209,11 @@ export class EditPartDialogComponent implements OnDestroy, AfterViewInit {
                 return;
             }
 
-            // Get the component class from the instance
-            // We need to find the Angular component class that was registered
-            const componentClass = (panelInstance as object).constructor as typeof BaseConfigPanel;
             console.log('[EditPartDialog] Component class:', componentClass.name);
 
-            // Clear the container and create the component
+            // Clear the container and create the component inside Angular's injection context
             this.ConfigPanelContainer.clear();
-            this.configPanelRef = this.ConfigPanelContainer.createComponent(componentClass as never);
+            this.configPanelRef = this.ConfigPanelContainer.createComponent<BaseConfigPanel>(componentClass);
             console.log('[EditPartDialog] Component created successfully');
 
             // Set inputs on the component

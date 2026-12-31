@@ -1,10 +1,7 @@
 import { ChangeDetectorRef, Component, EventEmitter, Input, OnChanges, Output, SimpleChanges, inject } from '@angular/core';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
-import {
-  IntegrationDataService,
-  EntityMapRow,
-  FieldMapRow
-} from '../../services/integration-data.service';
+import { IntegrationDataService, EntityMapRow, FieldMapRow } from '../../services/integration-data.service';
+import { ExtractErrorMessage, IntegrationFeedbackService } from '../../services/integration-feedback.service';
 import { IRunViewProvider } from '@memberjunction/core';
 
 // ---------------------------------------------------------------------------
@@ -33,7 +30,7 @@ interface VisualDestField {
   IsRequired: boolean;
 }
 
-interface VisualConnection {
+export interface VisualConnection {
   ID: string | null;
   SourceFieldName: string;
   DestFieldName: string;
@@ -73,6 +70,8 @@ export class VisualFieldEditorComponent implements OnChanges {
   EditorLoading = false;
   EditorSaving = false;
   EditorSaveSuccess = false;
+  EditorSaveError: string | null = null;
+  EditorLoadError: string | null = null;
 
   SelectedConnectionIdx: number | null = null;
   ConnectingFromSource: string | null = null;
@@ -112,6 +111,7 @@ export class VisualFieldEditorComponent implements OnChanges {
   ];
 
   private dataService = inject(IntegrationDataService);
+  private feedback = inject(IntegrationFeedbackService, { optional: true });
   private cdr = inject(ChangeDetectorRef);
 
   // ---------------------------------------------------------------------------
@@ -163,11 +163,21 @@ export class VisualFieldEditorComponent implements OnChanges {
     this.EntityMap.SyncEnabled = newValue;
     this.cdr.detectChanges();
     try {
-      await this.dataService.ToggleEntityMapEnabled(this.EntityMap.ID, newValue);
+      const ok = await this.dataService.ToggleEntityMapEnabled(this.EntityMap.ID, newValue);
+      if (!ok) {
+        this.EntityMap.SyncEnabled = !newValue;
+        checkbox.checked = !newValue;
+        const msg = this.dataService.LastErrorMessage || 'Could not update SyncEnabled state.';
+        this.EditorSaveError = msg;
+        this.feedback?.ShowError('Toggle Sync Failed', msg);
+      }
     } catch (err) {
       this.EntityMap.SyncEnabled = !newValue;
       checkbox.checked = !newValue;
-      console.error('[VisualFieldEditor] Failed to toggle SyncEnabled:', err);
+      const msg = ExtractErrorMessage(err, 'Could not update SyncEnabled state.');
+      this.EditorSaveError = msg;
+      this.feedback?.ShowError('Toggle Sync Failed', msg);
+    } finally {
       this.cdr.detectChanges();
     }
   }
@@ -378,11 +388,27 @@ export class VisualFieldEditorComponent implements OnChanges {
   // Connection selection / editing
   // ---------------------------------------------------------------------------
 
-  SelectConnection(index: number, event: Event): void {
+  SelectConnection(visibleIndex: number, event: Event): void {
     event.stopPropagation();
-    this.SelectedConnectionIdx = this.SelectedConnectionIdx === index ? null : index;
+    const visible = this.VisibleConnections[visibleIndex];
+    if (!visible) {
+      this.SelectedConnectionIdx = null;
+      this.cdr.detectChanges();
+      return;
+    }
+    const actualIdx = this.EditorConnections.indexOf(visible);
+    if (actualIdx < 0) {
+      this.SelectedConnectionIdx = null;
+      this.cdr.detectChanges();
+      return;
+    }
+    this.SelectedConnectionIdx = this.SelectedConnectionIdx === actualIdx ? null : actualIdx;
     this.ConnectingFromSource = null;
     this.cdr.detectChanges();
+  }
+
+  IsConnectionSelected(conn: VisualConnection): boolean {
+    return this.SelectedConnection === conn;
   }
 
   DeselectConnection(): void {
@@ -450,8 +476,25 @@ export class VisualFieldEditorComponent implements OnChanges {
   }
 
   OnTransformConfigChange(conn: VisualConnection, stepIndex: number, key: string, value: string): void {
-    if (!conn.TransformSteps[stepIndex]) return;
-    conn.TransformSteps[stepIndex].Config[key] = value;
+    const step = conn.TransformSteps[stepIndex];
+    if (!step) return;
+    if (key === 'SourceFields') {
+      step.Config[key] = value.split(',').map(s => s.trim()).filter(Boolean);
+    } else if (key === 'Map') {
+      try {
+        const parsed = JSON.parse(value);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          step.Config[key] = parsed;
+        }
+      } catch {
+        // Keep previous structured map until valid JSON is entered
+      }
+    } else if (key === 'Index' || key === 'Start' || key === 'Length') {
+      const num = Number(value);
+      step.Config[key] = Number.isFinite(num) ? num : 0;
+    } else {
+      step.Config[key] = value;
+    }
     conn.IsDirty = true;
   }
 
@@ -611,15 +654,20 @@ export class VisualFieldEditorComponent implements OnChanges {
     if (!this.EntityMap) return;
     this.EditorSaving = true;
     this.EditorSaveSuccess = false;
+    this.EditorSaveError = null;
     this.cdr.detectChanges();
 
+    const failures: string[] = [];
     try {
       for (const conn of this.EditorConnections) {
         if (!conn.IsDirty) continue;
         if (conn.MarkedForDelete && conn.ID) {
-          await this.dataService.DeleteFieldMap(conn.ID);
+          const ok = await this.dataService.DeleteFieldMap(conn.ID);
+          if (!ok) {
+            failures.push(`Delete ${conn.SourceFieldName}: ${this.dataService.LastErrorMessage || 'Delete failed'}`);
+          }
         } else if (conn.IsNew && !conn.MarkedForDelete) {
-          await this.dataService.CreateFieldMap({
+          const created = await this.dataService.CreateFieldMap({
             EntityMapID: this.EntityMap.ID,
             SourceFieldName: conn.SourceFieldName,
             DestinationFieldName: conn.DestFieldName,
@@ -628,8 +676,11 @@ export class VisualFieldEditorComponent implements OnChanges {
             Direction: conn.Direction,
             TransformPipeline: this.serializeTransformPipeline(conn.TransformSteps)
           });
+          if (!created) {
+            failures.push(`Create ${conn.SourceFieldName} -> ${conn.DestFieldName}: ${this.dataService.LastErrorMessage || 'Create failed'}`);
+          }
         } else if (conn.ID && !conn.MarkedForDelete) {
-          await this.dataService.UpdateFieldMap(conn.ID, {
+          const ok = await this.dataService.UpdateFieldMap(conn.ID, {
             SourceFieldName: conn.SourceFieldName,
             DestinationFieldName: conn.DestFieldName,
             IsKeyField: conn.IsKeyField,
@@ -637,13 +688,29 @@ export class VisualFieldEditorComponent implements OnChanges {
             Direction: conn.Direction,
             TransformPipeline: this.serializeTransformPipeline(conn.TransformSteps)
           });
+          if (!ok) {
+            failures.push(`Update ${conn.SourceFieldName} -> ${conn.DestFieldName}: ${this.dataService.LastErrorMessage || 'Update failed'}`);
+          }
         }
       }
-      await this.LoadVisualEditorData();
-      this.EditorSaveSuccess = true;
-      this.SelectedConnectionIdx = null;
+
+      if (failures.length > 0) {
+        this.EditorSaveSuccess = false;
+        this.EditorSaveError = `${failures.length} field map change(s) failed to save.`;
+        this.feedback?.ShowError('Field Mapping Save Failed', this.EditorSaveError, {
+          Details: failures.join('\n')
+        });
+      } else {
+        await this.LoadVisualEditorData();
+        this.EditorSaveSuccess = true;
+        this.SelectedConnectionIdx = null;
+        this.feedback?.ShowSuccess('Field Mappings Saved', 'All field mapping changes persisted.');
+      }
     } catch (err) {
-      console.error('[VisualFieldEditor] Failed to save field mappings:', err);
+      const msg = ExtractErrorMessage(err, 'Failed to save field mappings.');
+      this.EditorSaveSuccess = false;
+      this.EditorSaveError = msg;
+      this.feedback?.ShowError('Field Mapping Save Failed', msg);
     } finally {
       this.EditorSaving = false;
       this.cdr.detectChanges();
@@ -704,6 +771,7 @@ export class VisualFieldEditorComponent implements OnChanges {
   GetConfigValue(step: TransformStepUI, key: string): string {
     const val = step.Config[key];
     if (val == null) return '';
+    if (Array.isArray(val)) return val.join(', ');
     if (typeof val === 'object') return JSON.stringify(val);
     return String(val);
   }

@@ -1,10 +1,11 @@
 // @ts-check
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import { remarkMermaidToHtml } from './scripts/lib/remark-mermaid.mjs';
+import { labelFromSlug } from './scripts/lib/site-map.mjs';
 
 /**
  * Deploy-time knobs (set by .github/workflows/docs.yml):
@@ -32,6 +33,71 @@ const upgradeItems = [
 ]
   .filter((doc) => existsSync(path.join(REPO_ROOT, doc.src)))
   .map(({ label, slug }) => ({ label, slug }));
+
+/**
+ * The BizApps catalog gets its own top-level entry, but only when ingest wrote
+ * the page: it is skipped on documentation sets that predate Open Apps, and
+ * Starlight fails the build on a sidebar slug with no page behind it. (Ingest
+ * runs before `astro build` loads this file.)
+ */
+const CONTENT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'src/content/docs');
+const bizAppsItems = ['guides/bizapps.mdx', 'guides/bizapps.md'].some((file) => existsSync(path.join(CONTENT_DIR, file)))
+  ? [{ label: 'BizApps', slug: 'guides/bizapps' }]
+  : [];
+const cliRefItems = existsSync(path.join(CONTENT_DIR, 'packages/MJCLI/index.md'))
+  ? [{ label: 'CLI Reference (mj)', slug: 'packages/mjcli' }]
+  : [];
+// Starlight automatically prepends `base` (e.g. `/v6`) to root-relative sidebar links.
+// Guarded on `guides/CHIEF_OF_STAFF_GUIDE.md` so v5 LTS builds (which overlay docs-site/) omit it.
+const cosShowcaseItems = existsSync(path.join(REPO_ROOT, 'guides/CHIEF_OF_STAFF_GUIDE.md'))
+  ? [{ label: 'Chief of Staff Showcase ↗', link: '/chief-of-staff/' }]
+  : [];
+const capabilityItems = [
+  { label: 'Docs, Sheets & Slides', slug: 'capabilities/docs-sheets-slides', src: 'guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md' },
+  { label: 'Workflow Studio & Agent Manager', slug: 'capabilities/workflows-and-agent-manager', src: 'guides/WORKFLOWS_FOR_BUSINESS_USERS.md' },
+  { label: 'Diagramming Core', slug: 'capabilities/diagram-core', src: 'guides/DIAGRAM_CORE_GUIDE.md' },
+  { label: 'Unified Inbox & Connected Accounts', slug: 'capabilities/unified-inbox', src: 'guides/UNIFIED_INBOX_GUIDE.md' },
+]
+  .filter((doc) => existsSync(path.join(REPO_ROOT, doc.src)))
+  .map(({ label, slug }) => ({ label, slug }));
+
+/**
+ * Build the Guides sidebar entry so nested guide folders (e.g.
+ * `guides/testing-framework/`) appear as cleanly labeled collapsible groups
+ * without duplicating entries that Starlight's recursive autogenerate would
+ * otherwise emit twice.
+ */
+function buildGuideSidebar() {
+  const guidesRoot = path.join(CONTENT_DIR, 'guides');
+  if (!existsSync(guidesRoot)) {
+    return { label: 'Guides', collapsed: true, autogenerate: { directory: 'guides', collapsed: true } };
+  }
+  const entries = readdirSync(guidesRoot, { withFileTypes: true }).filter((entry) => !entry.name.startsWith('.'));
+  const nestedDirs = entries
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b));
+  if (nestedDirs.length === 0) {
+    return { label: 'Guides', collapsed: true, autogenerate: { directory: 'guides', collapsed: true } };
+  }
+  const nestedGroups = nestedDirs.map((dir) => ({
+    label: labelFromSlug(dir),
+    collapsed: true,
+    autogenerate: { directory: `guides/${dir}`, collapsed: true },
+  }));
+  const topLevelSlugs = entries
+    .filter((entry) => entry.isFile() && /\.(md|mdx)$/i.test(entry.name) && entry.name !== 'bizapps.mdx' && entry.name !== 'bizapps.md')
+    .map((entry) => entry.name.replace(/\.(md|mdx)$/i, ''))
+    .sort((a, b) => (a === 'index' ? -1 : b === 'index' ? 1 : a.localeCompare(b)))
+    .map((stem) => ({
+      slug: stem === 'index' ? 'guides' : `guides/${stem}`,
+    }));
+  return {
+    label: 'Guides',
+    collapsed: true,
+    items: [...nestedGroups, ...topLevelSlugs],
+  };
+}
 
 export default defineConfig({
   site,
@@ -88,12 +154,15 @@ export default defineConfig({
         { label: 'Release Notes', collapsed: true, autogenerate: { directory: 'releases', collapsed: true } },
         { label: 'Architecture', slug: 'architecture' },
         { label: 'Building Apps on MJ', slug: 'custom-apps' },
-        { label: 'Guides', collapsed: true, autogenerate: { directory: 'guides', collapsed: true } },
+        ...bizAppsItems,
+        ...(capabilityItems.length > 0 ? [{ label: 'Platform Capabilities', items: capabilityItems }] : []),
+        buildGuideSidebar(),
         {
           label: 'AI & Agents',
           items: [
             { label: 'Overview', slug: 'ai-and-agents' },
             { label: 'Agent Skills', slug: 'ai-and-agents/skills' },
+            ...cosShowcaseItems,
           ],
         },
         { label: 'Packages', collapsed: true, autogenerate: { directory: 'packages', collapsed: true } },
@@ -101,6 +170,7 @@ export default defineConfig({
           label: 'Reference',
           items: [
             { label: 'Metadata System', slug: 'metadata' },
+            ...cliRefItems,
             { label: 'API Reference (TypeDoc)', link: apiHref },
           ],
         },

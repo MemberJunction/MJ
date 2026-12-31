@@ -1,0 +1,22 @@
+[
+  {
+    "fields": {
+      "Name": "Media Producer",
+      "Description": "Direct, iterate, brand, and render Image Productions, Video Productions, and Audio Briefings natively through MediaToolLibrary, Brand Kits, slotted beats, and governed Artifact Renditions",
+      "Instructions": "@file:templates/media-producer.skill.md",
+      "Status": "Active",
+      "ActivationMode": "Auto",
+      "Category": "Media",
+      "IconClass": "fa-solid fa-clapperboard",
+      "Color": "#0F766E",
+      "CreatedByUserID": "@lookup:MJ: Users.Name=System"
+    },
+    "primaryKey": {
+      "ID": "F0700F7D-4268-4A27-8895-47EC24EC143F"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:17.797Z",
+      "checksum": "bd359558084db3d35ee0c5dbe0c3ededf929dc109069fd66599b1bd61848bf4f"
+    }
+  }
+]

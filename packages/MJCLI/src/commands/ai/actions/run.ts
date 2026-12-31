@@ -1,7 +1,6 @@
 import { Command, Flags } from '@oclif/core';
 import ora from 'ora-classic';
 import { AI_FORMAT_MAP, CANONICAL_FORMAT_FLAG, ResolveLegacyFormat } from '../../../lib/format-compat.js';
-import { CloseAIProvider, EndAICommand, RouteConsoleToStderr } from '../../../lib/ai-command-lifecycle.js';
 
 export default class ActionsRun extends Command {
   static description = 'Execute an AI action with parameters';
@@ -47,19 +46,18 @@ export default class ActionsRun extends Command {
   };
 
   async run(): Promise<void> {
-    // stdout is this command's result; framework logging goes to stderr so --format json parses.
-    RouteConsoleToStderr();
-    const { ActionService, OutputFormatter, CloseMJProvider } = await import('@memberjunction/ai-cli');
+    const { ActionService, OutputFormatter, CloseMJProvider, FlushStdout } = await import('@memberjunction/ai-cli');
 
     const { flags, metadata } = await this.parse(ActionsRun);
     const service = new ActionService();
-    const formatter = new OutputFormatter(ResolveLegacyFormat({
-        Format: flags.format,
-        Legacy: flags.output as 'compact' | 'json' | 'table',
-        LegacyDefault: 'compact' as const,
-        LegacyWasExplicit: metadata.flags.output?.setFromDefault === false,
-        Map: AI_FORMAT_MAP,
-      }));
+    const format = ResolveLegacyFormat({
+      Format: flags.format,
+      Legacy: flags.output as 'compact' | 'json' | 'table',
+      LegacyDefault: 'compact' as const,
+      LegacyWasExplicit: metadata.flags.output?.setFromDefault === false,
+      Map: AI_FORMAT_MAP,
+    });
+    const formatter = new OutputFormatter(format);
 
     // Parse parameters
     const params: Record<string, string> = {};
@@ -74,6 +72,7 @@ export default class ActionsRun extends Command {
     }
 
     let exitCode = 0;
+    const spinner = !flags['dry-run'] && format !== 'json' ? ora() : null;
     try {
       if (flags['dry-run']) {
         // Route the dry run through the same formatter as a real run, so --format=json
@@ -81,8 +80,7 @@ export default class ActionsRun extends Command {
         this.log(formatter.formatActionDryRun(flags.name, params));
       } else {
         // Execute action
-        const spinner = ora();
-        spinner.start(`Executing action: ${flags.name}`);
+        spinner?.start(`Executing action: ${flags.name}`);
 
         const result = await service.executeAction(flags.name, {
           parameters: params,
@@ -90,16 +88,24 @@ export default class ActionsRun extends Command {
           timeout: flags.timeout
         });
 
-        spinner.stop();
+        spinner?.stop();
         this.log(formatter.formatActionResult(result));
-        exitCode = result.success ? 0 : 1;
+
+        if (!result.success) {
+          exitCode = 1;
+        }
       }
     } catch (error) {
-      await CloseAIProvider(CloseMJProvider);
+      spinner?.fail(`Failed to execute action: ${flags.name}`);
       this.error(error as Error);
+    } finally {
+      await CloseMJProvider().catch(() => {});
     }
 
-    // Close the database pool so the process can exit; it used to hang here after printing.
-    await EndAICommand(CloseMJProvider, exitCode);
+    await FlushStdout();
+    if (exitCode !== 0) {
+      this.exit(exitCode);
+    }
+    setImmediate(() => process.exit(0));
   }
 }

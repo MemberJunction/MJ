@@ -19,7 +19,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // --- Mock the provider-scoped AIEngineBase whose cached AgentChannels the host reads ---
-const agentChannelsMock = vi.fn((): Array<{ ID: string; Name: string; ServerPluginClass: string | null; IsActive: boolean }> => []);
+const agentChannelsMock = vi.fn(
+    (): Array<{ ID: string; Name: string; ServerPluginClass: string | null; ClientPluginClass?: string | null; IsActive: boolean }> => [],
+);
 const engineConfigMock = vi.fn(async (): Promise<void> => undefined);
 vi.mock('@memberjunction/ai-engine-base', () => ({
     AIEngineBase: {
@@ -36,6 +38,7 @@ import { BaseRealtimeChannelServer, RealtimeChannelServerContext, RealtimeChanne
 import { RegisterClass } from '@memberjunction/global';
 import type { UserInfo, IMetadataProvider } from '@memberjunction/core';
 import { RealtimeChannelServerHost } from '../realtime/realtime-channel-server-host';
+import { ClientOnlyChannelServer, CLIENT_ONLY_CHANNEL_SERVER_KEY } from '../realtime/client-only-channel-server';
 
 // ---------------------------------------------------------------------------------------------
 // Test plugins (module-scope registration — the ClassFactory registry is append-only/global)
@@ -165,16 +168,71 @@ class ThrowingToolsChannelServer extends BaseRealtimeChannelServer {
     }
 }
 
+/** A channel that emits a context note during OnSessionStarted and exposes a mid-session trigger. */
+@RegisterClass(BaseRealtimeChannelServer, 'HostTestNoteEmitterServer')
+class NoteEmitterChannelServer extends BaseRealtimeChannelServer {
+    public get ChannelName(): string { return 'NoteEmitter'; }
+    public override async OnSessionStarted(): Promise<void> {
+        this.Context?.SendContextNote?.('[media-library] 1. "Deck" (pdf) fileId: f-1', {
+            StateKey: 'agent-media-kit',
+            MemoryText: '[media-library] full manifest',
+        });
+    }
+    public EmitMidSessionNote(text: string): void {
+        this.Context?.SendContextNote?.(text);
+    }
+}
+
+/** A server-only channel that emits an ephemeral startup note (no client plugin). */
+@RegisterClass(BaseRealtimeChannelServer, 'HostTestServerOnlyNoteEmitter')
+class ServerOnlyNoteEmitterChannelServer extends BaseRealtimeChannelServer {
+    public get ChannelName(): string { return 'ServerInsights'; }
+    public override async OnSessionStarted(): Promise<void> {
+        this.Context?.SendContextNote?.('[insights] live telemetry ready', { Ephemeral: true });
+    }
+}
+
+/** A channel that emits a note during OnSessionStarted and then throws (must not leak notes). */
+@RegisterClass(BaseRealtimeChannelServer, 'HostTestThrowingNoteEmitter')
+class ThrowingNoteEmitterChannelServer extends BaseRealtimeChannelServer {
+    public get ChannelName(): string { return 'BrokenEmitter'; }
+    public override async OnSessionStarted(): Promise<void> {
+        this.Context?.SendContextNote?.('[broken] should never leak', { StateKey: 'broken-state' });
+        throw new Error('startup failed after note');
+    }
+}
+
 // Keep the classes referenced so the decorators can never be tree-shaken in the test bundle.
 void AlphaChannelServer;
 void BetaChannelServer;
 void ToolsChannelServer;
 void ToolsLongChannelServer;
 void ThrowingToolsChannelServer;
+void NoteEmitterChannelServer;
+void ServerOnlyNoteEmitterChannelServer;
+void ThrowingNoteEmitterChannelServer;
 
 const TOOLS_ROW: RegistryRow = { ID: 'ch-t', Name: 'Tools', ServerPluginClass: 'HostTestToolsServer' };
 const TOOLS_LONG_ROW: RegistryRow = { ID: 'ch-tl', Name: 'ToolsLong', ServerPluginClass: 'HostTestToolsLongServer' };
 const THROW_TOOLS_ROW: RegistryRow = { ID: 'ch-tt', Name: 'ThrowTools', ServerPluginClass: 'HostTestThrowingToolsServer' };
+const NOTE_EMITTER_ROW: RegistryRow = {
+    ID: 'ch-ne',
+    Name: 'NoteEmitter',
+    ServerPluginClass: 'HostTestNoteEmitterServer',
+    ClientPluginClass: 'RealtimeNoteEmitterChannel',
+};
+const SERVER_ONLY_NOTE_ROW: RegistryRow = {
+    ID: 'ch-so',
+    Name: 'ServerInsights',
+    ServerPluginClass: 'HostTestServerOnlyNoteEmitter',
+    ClientPluginClass: null,
+};
+const THROWING_NOTE_ROW: RegistryRow = {
+    ID: 'ch-tn',
+    Name: 'BrokenEmitter',
+    ServerPluginClass: 'HostTestThrowingNoteEmitter',
+    ClientPluginClass: 'RealtimeBrokenChannel',
+};
 
 // ---------------------------------------------------------------------------------------------
 // Fixtures
@@ -191,6 +249,7 @@ interface RegistryRow {
     ID: string;
     Name: string;
     ServerPluginClass: string | null;
+    ClientPluginClass?: string | null;
     /** Defaults to true — pass false to exercise the active-only filter. */
     IsActive?: boolean;
 }
@@ -305,6 +364,34 @@ describe('RealtimeChannelServerHost — resolution from the channel registry', (
 // ---------------------------------------------------------------------------------------------
 // Lifecycle hook order
 // ---------------------------------------------------------------------------------------------
+
+describe('RealtimeChannelServerHost — the generic client-only server plugin', () => {
+    it('serves any number of channels from one registered class, each bound to its own registry row name', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        setRegistryRows([
+            { ID: 'ch-f', Name: 'FormsChannel', ServerPluginClass: CLIENT_ONLY_CHANNEL_SERVER_KEY },
+            { ID: 'ch-g', Name: 'GameChannel', ServerPluginClass: CLIENT_ONLY_CHANNEL_SERVER_KEY },
+        ]);
+        await host.OnSessionStarted(ctx(), USER, PROVIDER);
+
+        const forms = host.GetSessionPlugin('session-1', 'FormsChannel');
+        const game = host.GetSessionPlugin('session-1', 'GameChannel');
+        expect(forms).toBeInstanceOf(ClientOnlyChannelServer);
+        expect(game).toBeInstanceOf(ClientOnlyChannelServer);
+        expect(forms).not.toBe(game);
+        expect(forms?.ChannelName).toBe('FormsChannel');
+        expect(game?.ChannelName).toBe('GameChannel');
+        // Binding the row name means the host's plugin/registry name check has nothing to report.
+        expect(error.mock.calls.some((c) => String(c[0]).includes('reports ChannelName'))).toBe(false);
+        error.mockRestore();
+    });
+
+    it('keeps a state save exactly as the client sent it', async () => {
+        setRegistryRows([{ ID: 'ch-f', Name: 'FormsChannel', ServerPluginClass: CLIENT_ONLY_CHANNEL_SERVER_KEY }]);
+        await host.OnSessionStarted(ctx(), USER, PROVIDER);
+        expect(await host.OnChannelStateSave('session-1', 'FormsChannel', '{"a":1}')).toBe('{"a":1}');
+    });
+});
 
 describe('RealtimeChannelServerHost — lifecycle hook invocation order', () => {
     it('brackets session start as Initialize(ctx) → OnSessionStarted, with the session context bound', async () => {
@@ -546,5 +633,103 @@ describe('RealtimeChannelServerHost — server-channel tool aggregation', () => 
 
         const unknownSession = await host.ExecuteSessionServerTool('no-session', 'Tools_Alpha', '{}');
         expect(unknownSession.Success).toBe(false);
+    });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Pruning by resolved channel scope
+// ---------------------------------------------------------------------------------------------
+
+describe('RealtimeChannelServerHost — PruneSessionChannels (scope resolved after the session row exists)', () => {
+    it('disposes and forgets only the named channels, leaving siblings live', async () => {
+        setRegistryRows([ALPHA_ROW, BETA_ROW]);
+        await host.OnSessionStarted(ctx(), USER, PROVIDER);
+        const alpha = host.GetSessionPlugin('session-1', 'Alpha')!;
+
+        const dropped = host.PruneSessionChannels('session-1', ['alpha']);
+
+        expect(dropped).toEqual(['alpha']);
+        expect(host.GetSessionPlugin('session-1', 'Alpha')).toBeNull();
+        expect(host.GetSessionPlugin('session-1', 'Beta')).toBeInstanceOf(BetaChannelServer);
+        expect(journalOf(alpha).events).toContain('dispose');
+    });
+
+    it('ignores names with no plugin (a server-only channel the browser never reported keeps running) and unknown sessions', async () => {
+        setRegistryRows([ALPHA_ROW]);
+        await host.OnSessionStarted(ctx(), USER, PROVIDER);
+        expect(host.PruneSessionChannels('session-1', ['NotAServerChannel'])).toEqual([]);
+        expect(host.GetSessionPlugin('session-1', 'Alpha')).toBeInstanceOf(AlphaChannelServer);
+        expect(host.PruneSessionChannels('no-such-session', ['Alpha'])).toEqual([]);
+    });
+
+    it('a pruned channel no longer routes state saves through its plugin', async () => {
+        setRegistryRows([ALPHA_ROW]);
+        await host.OnSessionStarted(ctx(), USER, PROVIDER);
+        host.PruneSessionChannels('session-1', ['Alpha']);
+        behavior.stateReplacement = 'REPLACED';
+        expect(await host.OnChannelStateSave('session-1', 'Alpha', '{"v":1}')).toBe('{"v":1}');
+    });
+
+    it('collects initial context notes per channel with IsServerOnly + options, drops pruned/throwing notes, and ignores mid-session notes', async () => {
+        const received: string[] = [];
+        setRegistryRows([NOTE_EMITTER_ROW, SERVER_ONLY_NOTE_ROW, THROWING_NOTE_ROW, ALPHA_ROW]);
+        await host.OnSessionStarted(
+            { ...ctx('session-notes'), SendContextNote: (text) => received.push(text) },
+            USER,
+            PROVIDER,
+        );
+
+        // Mid-session notes emitted AFTER OnSessionStarted forward to the sink but do NOT accumulate in the initial buffer.
+        const emitter = host.GetSessionPlugin('session-notes', 'NoteEmitter') as NoteEmitterChannelServer;
+        emitter.EmitMidSessionNote('[mid-session] update');
+        expect(received).toContain('[mid-session] update');
+
+        const consumed = host.ConsumeInitialContextNotes('session-notes');
+        // Throwing plugin's note MUST NOT leak into ConsumeInitialContextNotes; client-surface vs server-only is tagged.
+        expect(consumed).toEqual([
+            {
+                ChannelName: 'NoteEmitter',
+                Text: '[media-library] 1. "Deck" (pdf) fileId: f-1',
+                IsServerOnly: false,
+                Options: { StateKey: 'agent-media-kit', MemoryText: '[media-library] full manifest' },
+            },
+            {
+                ChannelName: 'ServerInsights',
+                Text: '[insights] live telemetry ready',
+                IsServerOnly: true,
+                Options: { Ephemeral: true },
+            },
+        ]);
+        // Consumed once — second consume returns empty array for the live session.
+        expect(host.ConsumeInitialContextNotes('session-notes')).toEqual([]);
+
+        // When a channel is pruned before consumption, only that channel's initial notes are dropped.
+        await host.OnSessionStarted(
+            { ...ctx('session-pruned'), SendContextNote: () => undefined },
+            USER,
+            PROVIDER,
+        );
+        host.PruneSessionChannels('session-pruned', ['NoteEmitter']);
+        expect(host.ConsumeInitialContextNotes('session-pruned')).toEqual([
+            {
+                ChannelName: 'ServerInsights',
+                Text: '[insights] live telemetry ready',
+                IsServerOnly: true,
+                Options: { Ephemeral: true },
+            },
+        ]);
+        expect(host.ConsumeInitialContextNotes('unknown-session')).toBeNull();
+
+        // Closing a session clears unconsumed startup notes immediately even while disposal lingers.
+        host.DisposeLingerMs = 60_000;
+        vi.useFakeTimers();
+        await host.OnSessionStarted(
+            { ...ctx('session-closed-early'), SendContextNote: () => undefined },
+            USER,
+            PROVIDER,
+        );
+        await host.OnSessionClosed('session-closed-early', 'Error');
+        expect(host.ConsumeInitialContextNotes('session-closed-early')).toEqual([]);
+        vi.runAllTimers();
     });
 });

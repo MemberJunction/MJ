@@ -2,8 +2,9 @@ import { Command, Flags } from '@oclif/core';
 import ora from 'ora-classic';
 import sql from 'mssql';
 import { ArtifactMetadataEngine } from '@memberjunction/core-entities';
+import { IsAzureSqlHostName } from '@memberjunction/metadata-sync';
 import { ResolveStartupMode, RunView, LogStatus, SetProductionStatus } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
 import { setupSQLServerClient, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { GetValidatedConfig } from '../../config';
@@ -53,7 +54,7 @@ export default class ArtifactsReclassify extends Command {
             password: config.codeGenPassword,
             database: config.dbDatabase,
             options: {
-                encrypt: config.dbHost.includes('.database.windows.net'),
+                encrypt: IsAzureSqlHostName(config.dbHost),
                 trustServerCertificate: config.dbTrustServerCertificate ?? true,
             },
         });
@@ -65,7 +66,7 @@ export default class ArtifactsReclassify extends Command {
         // One-shot CLI command ⇒ 'task' default: skip engine pre-warm; the
         // ArtifactMetadataEngine.Config() call below lazy-loads what it needs
         const startupMode = ResolveStartupMode({ configValue: config.startup?.mode, defaultMode: 'task' });
-        await setupSQLServerClient(providerConfig, { mode: startupMode.mode });
+        const sqlProvider = await setupSQLServerClient(providerConfig, { mode: startupMode.mode });
         const sysUser = UserCache.Instance.GetSystemUser();
         if (!sysUser) {
             spinner.fail('System user not found in UserCache.');
@@ -119,12 +120,16 @@ export default class ArtifactsReclassify extends Command {
         const applySpinner = ora(`Applying ${writeable.length} change(s)...`).start();
         let updated = 0;
         let failed = 0;
+        const artifactTable = sqlProvider.QuoteSchemaAndView(config.coreSchema ?? '__mj', 'Artifact');
+        const updateSql = `UPDATE ${artifactTable} SET TypeID = ? WHERE ID = ?`;
         for (const t of writeable) {
             try {
-                await pool.request()
-                    .input('artifactId', sql.UniqueIdentifier, t.artifactId)
-                    .input('typeId', sql.UniqueIdentifier, t.proposedTypeID!)
-                    .query("UPDATE __mj.Artifact SET TypeID = @typeId WHERE ID = @artifactId");
+                await sqlProvider.ExecuteSQL(
+                    updateSql,
+                    [t.proposedTypeID!, t.artifactId],
+                    { description: 'artifacts:reclassify', isMutation: true },
+                    sysUser
+                );
                 updated++;
             } catch (err) {
                 failed++;
@@ -157,6 +162,7 @@ export default class ArtifactsReclassify extends Command {
         if (!artifactsResult.Success || artifactsResult.Results.length === 0) return [];
 
         const artifactIds = artifactsResult.Results.map(a => `'${a.ID}'`).join(',');
+        // conversation-scope: artifact-wide read, no conversation path applies
         const versionsResult = await rv.RunView<{
             ID: string;
             ArtifactID: string;
@@ -175,9 +181,10 @@ export default class ArtifactsReclassify extends Command {
         const genericText = ArtifactMetadataEngine.Instance.ArtifactTypes.find(t => t.Name === 'Generic Text');
         const genericBinary = ArtifactMetadataEngine.Instance.ArtifactTypes.find(t => t.Name === 'Generic Binary');
 
+        const artifactsByID = IndexByUUID(artifactsResult.Results);
         const targets: ReclassifyTarget[] = [];
         for (const v of versionsResult.Results) {
-            const artifact = artifactsResult.Results.find(a => UUIDsEqual(a.ID, v.ArtifactID))!;
+            const artifact = artifactsByID.Get(v.ArtifactID)!;
 
             let proposedTypeID: string | null = null;
             let proposedTypeName: string | null = null;

@@ -1,0 +1,17 @@
+[
+  {
+    "fields": {
+      "ApplicationID": null,
+      "Name": "Testing.SampledEvalTriageWorkflow",
+      "Value": "@lookup:MJ: AI Agents.Name=Testing: Sampled Agent Eval and Regression Triage Workflow",
+      "Comments": "Global default MJ Flow workflow invoked by EvaluateSampledAgentRunsDriver for nightly sampled agent rubric evaluations and regression drift triage. Accepts an MJ: AI Agents UUID or Agent Name (case-insensitive) resolving to an Active Flow agent. Set to 'disabled', 'none', or 'off' to opt out cleanly. Deployments wanting custom regression thresholds, AI root-cause diff prompts, or #ai-ops Slack/Task alerts can clone or customize this Flow in Workflow Studio and update this setting."
+    },
+    "primaryKey": {
+      "ID": "A1EC6444-FFB5-4591-BE85-8F5CC257AE2D"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:25.377Z",
+      "checksum": "786f9448765ece4b35c8e399593e67f8b11b7266c7389bf9be4fe41b4cd17e0d"
+    }
+  }
+]

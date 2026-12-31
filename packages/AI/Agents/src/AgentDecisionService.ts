@@ -9,10 +9,17 @@
  */
 
 import { AIEngine } from '@memberjunction/aiengine';
-import { UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { DecisionQuestion, DecisionAnswer } from '@memberjunction/ai';
 import { AIDecisionRunner, AIDecisionParams, AIDecisionRunResult } from '@memberjunction/ai-prompts';
 import { AgentDecisionAnswerSummary, PickPromptExecutionScope, type AIPromptExecutionScope } from '@memberjunction/ai-core-plus';
+import {
+    EnsureProviderScopedAICatalog,
+    GetProviderScopedAIEngine,
+    IsEngineBoundToProvider,
+    ResolveSecondaryProviderPromptIsolation,
+} from './learning/CanonLearningPromptUtils';
+import { ExecuteDecisionWithSecondaryIsolation } from './learning/CanonProviderSecondaryTemplate';
 
 /**
  * Parameters for the AgentDecisionService.Ask method.
@@ -55,6 +62,11 @@ export interface AgentDecisionAskParams {
      * Optional cancellation token to abort execution.
      */
     CancellationToken?: AbortSignal;
+
+    /**
+     * Optional executing database provider (defaults to `ExecutionScope?.provider`).
+     */
+    Provider?: IMetadataProvider;
 }
 
 /**
@@ -88,6 +100,24 @@ function isChoiceOption(value: unknown): value is { value: string; description: 
     return isPlainObject(value) && typeof value.value === 'string' && typeof value.description === 'string';
 }
 
+function areSameProvider(a: IMetadataProvider, b: IMetadataProvider): boolean {
+    if (a === b) return true;
+    const connA = a.InstanceConnectionString?.trim();
+    const connB = b.InstanceConnectionString?.trim();
+    return Boolean(connA && connB && connA === connB);
+}
+
+function resolveDecisionEffectiveProvider(args: AgentDecisionAskParams): IMetadataProvider | undefined {
+    const explicit = args.Provider;
+    const scoped = (args.ExecutionScope as { readonly provider?: IMetadataProvider } | undefined)?.provider;
+    if (explicit && scoped && !areSameProvider(explicit, scoped)) {
+        throw new Error(
+            'Conflicting providers supplied to AgentDecisionService: Provider and ExecutionScope.provider refer to different database connections.',
+        );
+    }
+    return explicit ?? scoped;
+}
+
 /**
  * Asks decision questions for an agent run through AIDecisionRunner and the configured decision prompt.
  */
@@ -103,29 +133,28 @@ export class AgentDecisionService {
      */
     public async Ask(args: AgentDecisionAskParams): Promise<AIDecisionRunResult> {
         try {
-            await AIEngine.Instance.Config(false, args.ContextUser);
-            const targetName = (args.PromptName ?? AgentDecisionService.DEFAULT_PROMPT_NAME).trim().toLowerCase();
-            const prompt = AIEngine.Instance.Prompts?.find(p => (p.Name ?? '').trim().toLowerCase() === targetName);
-
-            if (!prompt) {
+            const effectiveProvider = resolveDecisionEffectiveProvider(args);
+            if (effectiveProvider && !IsEngineBoundToProvider(AIEngine.Instance, effectiveProvider)) {
+                await EnsureProviderScopedAICatalog(effectiveProvider, args.ContextUser);
+            } else {
+                await AIEngine.Instance.Config(false, args.ContextUser);
+            }
+            const params = AgentDecisionService.BuildDecisionParams(args);
+            if (!params) {
                 return {
                     success: false,
                     errorMessage: `Decision prompt "${args.PromptName ?? AgentDecisionService.DEFAULT_PROMPT_NAME}" not found`,
                     Answers: {},
                 };
             }
-
-            const params = new AIDecisionParams();
-            if (args.ExecutionScope) {
-                Object.assign(params, PickPromptExecutionScope(args.ExecutionScope));
+            if (effectiveProvider) {
+                params.provider = effectiveProvider;
             }
-            params.prompt = prompt;
-            params.contextUser = args.ContextUser;
-            params.State = args.State;
-            params.Questions = args.Questions;
-            params.cancellationToken = args.CancellationToken;
-            params.agentId = args.AgentID;
-            return await new AIDecisionRunner().ExecuteDecision(params);
+            return await ExecuteDecisionWithSecondaryIsolation({
+                Runner: new AIDecisionRunner(),
+                Params: params,
+                ResolveIsolation: ResolveSecondaryProviderPromptIsolation,
+            });
         } catch (error) {
             return {
                 success: false,
@@ -133,6 +162,51 @@ export class AgentDecisionService {
                 Answers: {},
             };
         }
+    }
+
+    /**
+     * The runner params for a decision, as {@link Ask} would run it: the named prompt (by name, trimmed
+     * and case-insensitive) with the run's execution scope, user, state, questions, cancellation and
+     * agent. Null when the prompt is not in the engine's catalog or not Active. Synchronous: it reads
+     * the already loaded `AIEngine`, so a caller that runs the decision itself (`RunDecisionUse`) loads
+     * it first.
+     *
+     * @param args The decision to build.
+     */
+    public static BuildDecisionParams(args: AgentDecisionAskParams): AIDecisionParams | null {
+        const targetName = (args.PromptName ?? AgentDecisionService.DEFAULT_PROMPT_NAME).trim().toLowerCase();
+        const effectiveProvider = resolveDecisionEffectiveProvider(args);
+        const isSecondary = Boolean(effectiveProvider && !IsEngineBoundToProvider(AIEngine.Instance, effectiveProvider));
+        const catalog = isSecondary
+            ? GetProviderScopedAIEngine(effectiveProvider, args.ContextUser)
+            : AIEngine.Instance;
+        // Astra R12-H2: Reject Disabled/Pending decision prompts on all providers, and require
+        // explicit Status === 'Active' strictly on secondary providers (primary lightweight test
+        // stubs without a Status column resolve to null/undefined).
+        const prompt = catalog.Prompts?.find(
+            (p) =>
+                (p.Name ?? '').trim().toLowerCase() === targetName &&
+                (p.Status === 'Active' || (!isSecondary && p.Status == null)),
+        );
+        if (!prompt) {
+            return null;
+        }
+        const params = new AIDecisionParams();
+        if (args.ExecutionScope) {
+            Object.assign(params, PickPromptExecutionScope(args.ExecutionScope));
+        }
+        // Astra R12-H4: Always apply the resolved provider AFTER PickPromptExecutionScope so
+        // ExecutionScope.provider can never silently override an explicit Provider.
+        if (effectiveProvider) {
+            params.provider = effectiveProvider;
+        }
+        params.prompt = prompt;
+        params.contextUser = args.ContextUser;
+        params.State = args.State;
+        params.Questions = args.Questions;
+        params.cancellationToken = args.CancellationToken;
+        params.agentId = args.AgentID;
+        return params;
     }
 
     /**

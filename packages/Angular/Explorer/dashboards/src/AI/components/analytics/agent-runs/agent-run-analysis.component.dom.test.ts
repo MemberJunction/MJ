@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { RunQueryParams, RunViewParams } from '@memberjunction/core';
 import type { MJAIAgentRunEntity } from '@memberjunction/core-entities';
 import { createFakeProvider, useFakeGlobalProvider, query, queryAll, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
+import { MJBadgeComponent, MJCardComponent, MJSurfaceComponent } from '@memberjunction/ui-primitives-core/angular';
 import { AnalyticsAgentRunsComponent } from './agent-run-analysis.component';
 
 /**
@@ -45,7 +46,7 @@ async function render(
   rowsFn: (p: RunViewParams) => unknown[],
   queryFn: (p: RunQueryParams) => unknown[] = () => []
 ): Promise<ComponentFixture<AnalyticsAgentRunsComponent>> {
-  TestBed.configureTestingModule({ declarations: [AnalyticsAgentRunsComponent], imports: [StubLoadingComponent, StubEmptyStateComponent] });
+  TestBed.configureTestingModule({ declarations: [AnalyticsAgentRunsComponent], imports: [StubLoadingComponent, StubEmptyStateComponent, MJSurfaceComponent, MJCardComponent, MJBadgeComponent] });
   const fixture = TestBed.createComponent(AnalyticsAgentRunsComponent);
   fixture.componentRef.setInput('Provider', createFakeProvider({ runViewResults: rowsFn, RunQueryResults: queryFn }));
   fixture.detectChanges(false);

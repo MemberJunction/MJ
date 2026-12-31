@@ -20,13 +20,16 @@ import {
   type AuthorizationServerMetadataOptions,
 } from './AuthorizationServerMetadataBuilder.js';
 import { GetClientRegistry, type ClientRegistry } from './ClientRegistry.js';
+import { ClientRegistrationTooLargeError } from './SignedClientRegistration.js';
 import {
   GetAuthorizationStateManager,
   type AuthorizationStateManager,
 } from './AuthorizationStateManager.js';
 import { CreateJWTIssuer, type JWTIssuer } from './JWTIssuer.js';
+import { LoadMJServerModule, ScreenAdmittedEmail } from './TokenValidator.js';
+import { AuthProviderFactory } from '@memberjunction/auth-providers';
 import { LoadActiveScopes, GetDefaultScopes } from './ScopeService.js';
-import { RenderConsentPage, RenderConsentDeniedPage } from './ConsentPage.js';
+import { RenderConsentPageAsync, RenderConsentDeniedPage } from './ConsentPage.js';
 import { RenderLoginPage, RenderErrorPage } from './LoginPage.js';
 import type { APIScopeInfo } from './types.js';
 import type {
@@ -95,7 +98,12 @@ export function CreateOAuthProxyRouter(config: OAuthProxyConfig): Router {
       message: 'Too many requests. Try again later.',
     })
   );
-  const clientRegistry = GetClientRegistry();
+  // With a signing secret, registrations are carried in the client IDs themselves and survive
+  // restarts; without one they are held in memory. Either way the configured lifetime applies.
+  const clientRegistry = GetClientRegistry({
+    clientTtlMs: config.ClientTtlMs,
+    SigningSecret: config.jwt?.signingSecret,
+  });
   const stateManager = GetAuthorizationStateManager({ stateTtlMs: config.stateTtlMs });
 
   // Initialize JWT issuer if configured
@@ -150,13 +158,13 @@ export function CreateOAuthProxyRouter(config: OAuthProxyConfig): Router {
 
   // Login Endpoint - shows login page with provider selection
   router.get('/oauth/login', (req: Request, res: Response) => {
-    handleLoginEndpoint(req, res, config);
+    handleLoginEndpoint(req, res, config, clientRegistry);
   });
 
   // Consent Endpoints (only enabled if consent screen is configured)
   if (config.enableConsentScreen) {
     router.get('/oauth/consent', (req: Request, res: Response) => {
-      handleGetConsentEndpoint(req, res, stateManager);
+      handleGetConsentEndpoint(req, res, stateManager, clientRegistry);
     });
 
     router.post('/oauth/consent', (req: Request, res: Response) => {
@@ -225,6 +233,13 @@ function handleRegistrationEndpoint(
     const response = clientRegistry.registerClient(request);
     res.status(201).json(response);
   } catch (error) {
+    if (error instanceof ClientRegistrationTooLargeError) {
+      res.status(400).json({
+        error: 'invalid_client_metadata',
+        error_description: error.message,
+      });
+      return;
+    }
     console.error('OAuth Proxy: Registration error:', error);
     res.status(500).json({
       error: 'server_error',
@@ -867,6 +882,59 @@ interface UserValidationResult {
   };
 }
 
+/** Identity claims read from the upstream ID or access token. */
+interface UpstreamIdentityClaims extends jwt.JwtPayload {
+  email?: string;
+  preferred_username?: string;
+  unique_name?: string;
+  upn?: string;
+}
+
+/**
+ * Picks the email address of an upstream token with the same rule as MJServer sign-in.
+ * A token whose `email_verified` or Entra ID `xms_edov` claim normalizes to false is refused.
+ * The strict rule applies when the configured upstream provider (`upstream.providerName`) or
+ * the provider for the token's `iss` has `requireVerifiedEmail` on; then only a verified `email`
+ * claim is used. Otherwise the address is `email`, then `preferred_username`, `unique_name` or `upn`.
+ */
+async function screenUpstreamEmail(
+  decoded: UpstreamIdentityClaims,
+  config: OAuthProxyConfig
+): Promise<{ email?: string; error?: string }> {
+  const {
+    EvaluateServerExternalEmailVerification,
+    ScreenTokenEmailClaims,
+    IssuerRequiresVerifiedEmail,
+    IsVerifiedEmailRequired, configInfo,
+  } = await LoadMJServerModule();
+  const configuredProvider = config.upstream.providerName
+    ? AuthProviderFactory.Instance.GetByName(config.upstream.providerName)
+    : undefined;
+  const matchedProvider =
+    configuredProvider ?? (decoded.iss ? AuthProviderFactory.Instance.getByIssuer(decoded.iss) : undefined);
+  const globalEmailVerification = EvaluateServerExternalEmailVerification({
+    Payload: decoded,
+    ProviderName: matchedProvider?.name ?? config.upstream.providerName,
+    Issuer: decoded.iss ?? matchedProvider?.issuer,
+  });
+  if (globalEmailVerification.Allowed === false) {
+    console.warn(`OAuth Proxy: Token refused: ${globalEmailVerification.Reason}`);
+    return { error: 'The email address of this account is not verified' };
+  }
+  const claims = {
+    email: decoded.email,
+    preferredUsername: decoded.preferred_username ?? decoded.unique_name ?? decoded.upn,
+  };
+  const providerRequired =
+    IssuerRequiresVerifiedEmail(configuredProvider?.issuer) || IssuerRequiresVerifiedEmail(decoded.iss);
+  const screened = ScreenAdmittedEmail(ScreenTokenEmailClaims, decoded, claims, IsVerifiedEmailRequired(configInfo.userHandling), providerRequired);
+  if (!screened.Claims) {
+    console.warn(`OAuth Proxy: Token refused: ${screened.Reason}`);
+    return { error: 'The email address of this account is not verified' };
+  }
+  return { email: screened.Claims.email ?? screened.Claims.preferredUsername };
+}
+
 /**
  * Validates user from upstream tokens by extracting email and looking up MJ user.
  * This is only called when JWT signing is enabled.
@@ -884,23 +952,17 @@ async function validateUpstreamUser(
     }
 
     // Decode without verification - we already exchanged with upstream provider
-    const decoded = jwt.decode(tokenToDecode) as {
-      sub?: string;
-      email?: string;
-      preferred_username?: string;
-      unique_name?: string;
-      upn?: string;
-    } | null;
+    const decoded = jwt.decode(tokenToDecode) as UpstreamIdentityClaims | null;
 
     if (!decoded) {
       return { valid: false, error: 'Failed to decode upstream token' };
     }
 
-    // Extract email from various claim locations
-    const email = decoded.email
-      ?? decoded.preferred_username
-      ?? decoded.unique_name
-      ?? decoded.upn;
+    const screened = await screenUpstreamEmail(decoded, config);
+    if (screened.error) {
+      return { valid: false, error: screened.error };
+    }
+    const email = screened.email;
 
     if (!email) {
       console.error('OAuth Proxy: Token claims:', JSON.stringify(decoded, null, 2));
@@ -939,7 +1001,7 @@ async function validateUpstreamUser(
 async function lookupMJUser(email: string): Promise<{ ID: string; Email: string } | null> {
   try {
     // Try to use the MJServer verifyUserRecord function
-    const { verifyUserRecord } = await import('@memberjunction/server');
+    const { verifyUserRecord } = await LoadMJServerModule();
     const user = await verifyUserRecord(email);
     if (user) {
       return { ID: user.ID, Email: user.Email };
@@ -1038,7 +1100,8 @@ function sendTokenError(
 function handleLoginEndpoint(
   req: Request,
   res: Response,
-  config: OAuthProxyConfig
+  config: OAuthProxyConfig,
+  clientRegistry: ClientRegistry
 ): void {
   const { client_id, redirect_uri, state, scope } = readStringQueryParams(req, [
     'client_id',
@@ -1055,9 +1118,11 @@ function handleLoginEndpoint(
   if (scope) continueUrl.searchParams.set('scope', scope);
   continueUrl.searchParams.set('response_type', 'code');
 
-  // Render the login page
+  // Render the login page. Show the name the client registered, never the client ID: a signed
+  // client ID is a long opaque string. The page escapes the name, which the client chose itself.
+  const registeredName = client_id ? clientRegistry.GetClient(client_id)?.clientName : undefined;
   const html = RenderLoginPage({
-    clientName: client_id ?? 'An application',
+    clientName: registeredName || 'An application',
     providerName: config.upstream.providerName ?? 'your identity provider',
     continueUrl: continueUrl.toString(),
     resourceName: 'MemberJunction MCP Server',
@@ -1099,7 +1164,8 @@ async function handleScopesEndpoint(
 async function handleGetConsentEndpoint(
   req: Request,
   res: Response,
-  stateManager: AuthorizationStateManager
+  stateManager: AuthorizationStateManager,
+  clientRegistry: ClientRegistry
 ): Promise<void> {
   const { request_id } = readStringQueryParams(req, ['request_id'] as const);
 
@@ -1114,8 +1180,10 @@ async function handleGetConsentEndpoint(
     return;
   }
 
-  // Render the consent page
-  const html = RenderConsentPage(consentRequest);
+  // Render the consent page. Show the name the client registered, never the client ID: a signed
+  // client ID is a long opaque string. RenderConsentPage escapes the name.
+  const registeredName = clientRegistry.GetClient(consentRequest.clientId)?.clientName;
+  const html = await RenderConsentPageAsync(consentRequest, registeredName || 'An application');
   res.type('html').send(html);
 }
 
@@ -1175,7 +1243,12 @@ async function handlePostConsentEndpoint(
   const offeredScopePaths = new Set((consentRequest.availableScopes ?? []).map((s) => s.FullPath));
   const rejectedScopes = grantedScopes.filter((s) => !offeredScopePaths.has(s));
   if (rejectedScopes.length > 0) {
-    console.warn(`[OAuth Proxy] Dropping ${rejectedScopes.length} submitted scope(s) not offered on the consent screen: ${rejectedScopes.join(', ')}`);
+    // Rejected scopes are raw form input: strip line breaks and U+2028/U+2029 before logging (CWE-117
+    // log injection). String() guards against non-string entries the extended urlencoded parser can
+    // produce (scopes[0][x]=1). The count is read from the sanitized array too: CodeQL treats any
+    // read of the raw array, `.length` included, as tainted.
+    const safeRejectedScopes = rejectedScopes.map((s) => String(s).replace(/\n|\r/g, '').replace(/[\u2028\u2029]/g, ''));
+    console.warn(`[OAuth Proxy] Dropping ${safeRejectedScopes.length} submitted scope(s) not offered on the consent screen: ${safeRejectedScopes.join(', ')}`);
   }
   grantedScopes = grantedScopes.filter((s) => offeredScopePaths.has(s));
 
@@ -1184,7 +1257,11 @@ async function handlePostConsentEndpoint(
   if (grantedScopes.length === 0) {
     console.warn(`[OAuth Proxy] User ${consentRequest.user.email} granted NO SCOPES - token will have empty scopes array`);
   } else {
-    console.log(`[OAuth Proxy] User ${consentRequest.user.email} granted scopes: ${grantedScopes.join(', ')}`);
+    // Already filtered to offered scopes, but still form-derived: strip line breaks before logging.
+    const safeGrantedScopes = grantedScopes
+      .map((s) => String(s).replace(/\n|\r/g, '').replace(/[\u2028\u2029]/g, ''))
+      .join(', ');
+    console.log(`[OAuth Proxy] User ${consentRequest.user.email} granted scopes: ${safeGrantedScopes}`);
   }
 
   // Create authorization code with granted scopes

@@ -1,4 +1,4 @@
-import { Input, Output, EventEmitter, ChangeDetectorRef, Directive, OnInit, OnDestroy } from '@angular/core';
+import { Input, Output, EventEmitter, ChangeDetectorRef, Directive, OnInit, OnDestroy, NgZone, Optional, inject } from '@angular/core';
 import { MJDashboardPartTypeEntity } from '@memberjunction/core-entities';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
@@ -12,6 +12,18 @@ import {
     OpenApplicationNavRequest,
     OpenNavItemNavRequest
 } from '../models/dashboard-types';
+import {
+    DashboardPartContext,
+    DashboardPartEventArgs,
+    DashboardPartInput,
+    DashboardPartInputMapping,
+    GetInputMappings,
+    PartInputProblemMessage,
+    PartInputResolution,
+    PartInputResolutionKey,
+    ResolvePartInputs,
+} from '../models/dashboard-properties';
+import { GetLocalTimeZone, PropertyResolutionContext, PropertyValue } from '@memberjunction/core';
 
 /**
  * Event emitted when a part requests configuration
@@ -119,6 +131,41 @@ export abstract class BaseDashboardPart extends BaseAngularComponent implements 
     @Output() NavigationRequested = new EventEmitter<DashboardNavRequestEvent>();
 
     /**
+     * The dashboard's properties and their values as this part sees them, set by the viewer when the
+     * dashboard has properties or the part has input mappings. Null (the default): the part ignores
+     * its mappings and runs exactly as before. A new context reapplies the part's inputs only when
+     * the values it runs with change.
+     */
+    @Input()
+    set PropertyContext(value: DashboardPartContext | null) {
+        this._propertyContext = value;
+        this.OnPropertyContextChanged();
+    }
+    get PropertyContext(): DashboardPartContext | null {
+        return this._propertyContext;
+    }
+    private _propertyContext: DashboardPartContext | null = null;
+
+    /** The events of this part a dashboard wire listens to. After one fires, the part offers Clear selection. */
+    @Input() WiredEvents: string[] | null = null;
+
+    /**
+     * Emitted when the part raises one of the events it declares (a View part's `RecordSelected`, a
+     * Query part's `RowSelected`, a component's declared events). Values null: the selection was cleared.
+     */
+    @Output() PartEvent = new EventEmitter<DashboardPartEventArgs>();
+
+    /** The part's inputs as last worked out from its mappings. Null when it has no mappings: it runs as before. */
+    public InputResolution: PartInputResolution | null = null;
+
+    /** True after a wired event of this part fired with a value, until the selection is cleared. */
+    public HasActiveSelection = false;
+
+    private declaredInputs: DashboardPartInput[] | null = null;
+    private inputResolutionKey = '';
+    private lastWiredEvent: string | null = null;
+
+    /**
      * Whether the part is currently loading
      */
     public IsLoading = false;
@@ -128,8 +175,12 @@ export abstract class BaseDashboardPart extends BaseAngularComponent implements 
      */
     public ErrorMessage: string | null = null;
 
-    constructor(protected cdr: ChangeDetectorRef) {
+    private destroyed = false;
+    private readonly ngZone: NgZone | null;
+
+    constructor(protected cdr: ChangeDetectorRef, @Optional() ngZone?: NgZone) {
         super();
+        this.ngZone = ngZone ?? tryInjectNgZone();
     }
 
     ngOnInit(): void {
@@ -137,6 +188,7 @@ export abstract class BaseDashboardPart extends BaseAngularComponent implements 
     }
 
     ngOnDestroy(): void {
+        this.destroyed = true;
         this.cleanup();
     }
 
@@ -224,21 +276,158 @@ export abstract class BaseDashboardPart extends BaseAngularComponent implements 
         }
     }
 
+    // ========================================
+    // Dashboard properties, input mappings and events
+    // ========================================
+
+    /** This part's input mappings, from its config. Empty when it has none. */
+    protected get InputMappings(): DashboardPartInputMapping[] {
+        return GetInputMappings(this.Panel?.config);
+    }
+
+    /** Why the part can't run with its mappings (a broken mapping, a missing input), or null. */
+    public get InputProblem(): string | null {
+        return PartInputProblemMessage(this.InputResolution);
+    }
+
+    /**
+     * Records the inputs the part declares and works out their values from its mappings. Returns null,
+     * and the part runs exactly as before, when it has no mappings.
+     */
+    protected UpdateInputs(inputs: DashboardPartInput[]): PartInputResolution | null {
+        this.declaredInputs = inputs;
+        this.InputResolution = this.resolveInputs(inputs);
+        this.inputResolutionKey = PartInputResolutionKey(this.InputResolution);
+        return this.InputResolution;
+    }
+
+    /**
+     * Called when the viewer hands the part a new context. Reapplies the inputs only when the values the
+     * part runs with changed, so a property the part doesn't map, or a value its own event set, never
+     * refreshes it.
+     */
+    protected OnPropertyContextChanged(): void {
+        if (!this.declaredInputs) return; // not loaded yet: loading works the inputs out
+        const next = this.resolveInputs(this.declaredInputs);
+        const key = PartInputResolutionKey(next);
+        if (key === this.inputResolutionKey) return;
+        this.InputResolution = next;
+        this.inputResolutionKey = key;
+        this.ApplyInputs(next);
+    }
+
+    /** Applies new input values to the part's content. The default reloads it. */
+    protected ApplyInputs(_resolution: PartInputResolution | null): void {
+        void this.loadContent();
+    }
+
+    /** The context the part's token defaults are worked out with: the provider's user and the browser's zone. */
+    protected get ResolutionContext(): PropertyResolutionContext {
+        const user = this.ProviderToUse?.CurrentUser;
+        return { User: user ? { ID: user.ID, Email: user.Email, Name: user.Name } : undefined, TimeZone: GetLocalTimeZone() };
+    }
+
+    private resolveInputs(inputs: DashboardPartInput[]): PartInputResolution | null {
+        const mappings = this.InputMappings;
+        const context = this._propertyContext ?? { Properties: [], Values: {} };
+        if (mappings.length > 0) {
+            return ResolvePartInputs(inputs, mappings, context.Properties, context.Values, this.ResolutionContext);
+        }
+        // Opt-in entity-bound auto-binding only (prevents unintended cross-entity name collisions).
+        const autoBind = this.getConfig<PanelConfig>()?.['autoBind'] === true;
+        if (!autoBind || context.Values['RecordID'] === undefined || inputs.length === 0) {
+            return null;
+        }
+        const lowerValues = new Map<string, PropertyValue>();
+        for (const [k, v] of Object.entries(context.Values)) {
+            if (v !== null && v !== undefined) {
+                lowerValues.set(k.toLowerCase(), v);
+            }
+        }
+        const autoValues: Record<string, PropertyValue> = {};
+        const missing: string[] = [];
+        let matchedAny = false;
+        for (const inp of inputs) {
+            if (inp.ServerSet) continue;
+            const val = context.Values[inp.Name] ?? lowerValues.get(inp.Name.toLowerCase());
+            if (val !== null && val !== undefined) {
+                autoValues[inp.Name] = val;
+                matchedAny = true;
+            } else if (inp.IsRequired) {
+                missing.push(inp.Name);
+            }
+        }
+        return matchedAny || missing.length > 0
+            ? { Values: autoValues, Missing: missing, Broken: [] }
+            : null;
+    }
+    /** Raises one of the part's events. Values null clears the selection it set. */
+    protected EmitPartEvent(event: string, values: Record<string, unknown> | null): void {
+        if (!this.Panel) return;
+        const wired = this.WiredEvents?.includes(event) ?? false;
+        if (wired) {
+            this.lastWiredEvent = values ? event : null;
+            this.HasActiveSelection = values !== null;
+        }
+        this.PartEvent.emit(new DashboardPartEventArgs(event, values));
+    }
+
+    /** Clears the selection a wired event of this part set, so the dashboard property goes back to its host value or default. */
+    public ClearSelection(): void {
+        if (this.lastWiredEvent) {
+            this.EmitPartEvent(this.lastWiredEvent, null);
+            this.cdr.detectChanges();
+        }
+    }
+
+    /**
+     * Executes a state mutation inside Angular's zone (when available) and flushes change
+     * detection safely unless this part has been destroyed. Ensures dynamic Golden Layout
+     * and Card Grid panels never miss updates after native ES2022 async/await continuations.
+     */
+    protected RunInZoneAndDetectChanges(fn: () => void): void {
+        const execute = (): void => {
+            fn();
+            if (!this.destroyed) {
+                this.cdr?.markForCheck?.();
+                this.safeDetectChanges();
+            }
+        };
+        if (this.ngZone) {
+            this.ngZone.run(execute);
+        } else {
+            execute();
+        }
+    }
+
+    private safeDetectChanges(): void {
+        if (this.destroyed) {
+            return;
+        }
+        try {
+            this.cdr.detectChanges();
+        } catch {
+            // Guard against destroyed views
+        }
+    }
+
     /**
      * Set loading state
      */
     protected setLoading(loading: boolean): void {
-        this.IsLoading = loading;
-        this.cdr.detectChanges();
+        this.RunInZoneAndDetectChanges(() => {
+            this.IsLoading = loading;
+        });
     }
 
     /**
      * Set error state
      */
     protected setError(message: string | null): void {
-        this.ErrorMessage = message;
-        this.IsLoading = false;
-        this.cdr.detectChanges();
+        this.RunInZoneAndDetectChanges(() => {
+            this.ErrorMessage = message;
+            this.IsLoading = false;
+        });
     }
 
     // ========================================
@@ -352,5 +541,17 @@ export abstract class BaseDashboardPart extends BaseAngularComponent implements 
                 panel: this.Panel
             });
         }
+    }
+}
+
+/**
+ * Resolves Angular's NgZone when constructed inside an injection context, returning null
+ * when instantiated directly in stripped class-level unit tests (`new SomePart(cdr)`).
+ */
+function tryInjectNgZone(): NgZone | null {
+    try {
+        return inject(NgZone, { optional: true });
+    } catch {
+        return null;
     }
 }

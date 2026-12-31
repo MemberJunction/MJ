@@ -1,0 +1,522 @@
+[
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "SourcedFrom",
+      "Description": "Connects a synthesized or curated GraphConcept to a supporting ContentItemChunk or document.",
+      "IsDirected": true,
+      "InverseName": "SourceOf",
+      "DefaultWeight": 0.9,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "BF510E50-BDD5-4B44-8688-BF6689F44E00"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Mentions",
+      "Description": "Connects a ContentItemChunk or document to a GraphConcept or entity record mentioned within its text.",
+      "IsDirected": true,
+      "InverseName": "MentionedIn",
+      "DefaultWeight": 0.75,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "183EF614-BB17-4918-9DB2-491B77291218"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "BroaderThan",
+      "Description": "Connects a parent or umbrella concept to a more specific child concept.",
+      "IsDirected": true,
+      "InverseName": "NarrowerThan",
+      "DefaultWeight": 0.85,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "12797109-63C1-4581-BDB4-F1816020ACBF"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "NarrowerThan",
+      "Description": "Retired: the inverse label of BroaderThan, not a type of its own. Store a BroaderThan edge from the broader concept to the narrower one instead. The row stays so edges stored under it before it was retired still read; the \"Graph Edges: Retype NarrowerThan as BroaderThan\" Record Process converts them.",
+      "IsDirected": true,
+      "InverseName": "BroaderThan",
+      "DefaultWeight": 0.85,
+      "AllowStored": false
+    },
+    "primaryKey": {
+      "ID": "2AC4EAD6-1FF7-44FB-9C6C-BE13451FE40D"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Defines",
+      "Description": "Connects an Alternate Base View or Query to the Graph Concept it formally defines. Direction is artifact to concept: the source is the view or query, the target is the concept.",
+      "IsDirected": true,
+      "InverseName": "DefinedBy",
+      "DefaultWeight": 1,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "8DB67056-D702-46E4-82ED-A7E2A11D15CA"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Describes",
+      "Description": "Connects an Entity or Entity Field to the Graph Concept whose data it holds. Direction is artifact to concept: the source is the entity or field, the target is the concept.",
+      "IsDirected": true,
+      "InverseName": "DescribedBy",
+      "DefaultWeight": 0.9,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "8FE3F834-989C-44F6-9F86-45848284CC68"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Measures",
+      "Description": "Connects a Query or Alternate Base View to the metric Graph Concept it computes. Direction is artifact to concept: the source is the query or view, the target is the concept.",
+      "IsDirected": true,
+      "InverseName": "MeasuredBy",
+      "DefaultWeight": 0.95,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "57EC0A4D-B9FD-4C63-ADB1-8D5C3A70A3DA"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Implements",
+      "Description": "Connects an Action, AI Skill or AI Agent to the process or policy Graph Concept it implements. Direction is artifact to concept: the source is the action, skill or agent, the target is the concept.",
+      "IsDirected": true,
+      "InverseName": "ImplementedBy",
+      "DefaultWeight": 0.95,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "F38FBF6D-95F2-4775-A370-DC47A5DFB069"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Governs",
+      "Description": "Connects a Policy or Steward Role concept to the Process, Domain, or Entity it governs.",
+      "IsDirected": true,
+      "InverseName": "GovernedBy",
+      "DefaultWeight": 0.95,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "8FC20B23-DBFC-4172-B761-63C615A36B90"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "DependsOn",
+      "Description": "Connects a concept, metric, or workflow to another concept it depends upon.",
+      "IsDirected": true,
+      "InverseName": "RequiredBy",
+      "DefaultWeight": 0.9,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "7D0D294E-5574-4DE4-A91D-361EEB1F65C2"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Contradicts",
+      "Description": "Flags a discrepancy or conflicting numeric/policy threshold between two chunks or concepts for steward review.",
+      "IsDirected": true,
+      "InverseName": "ContradictedBy",
+      "DefaultWeight": 1,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "C6DAD64F-47EE-4C36-A073-0506F7C5412C"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Supersedes",
+      "Description": "Indicates that a newer or higher-authority concept or policy supersedes an older one.",
+      "IsDirected": true,
+      "InverseName": "SupersededBy",
+      "DefaultWeight": 0.9,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "AD211AAB-6F32-4BC7-8F5E-8AD956575215"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "RelatedTo",
+      "Description": "General symmetric association between two concepts or records.",
+      "IsDirected": false,
+      "InverseName": "RelatedTo",
+      "DefaultWeight": 0.7,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "74F99704-2356-4CBE-8938-AEB8388DCDD5"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "LinksTo",
+      "Description": "A document links to another record by name (a [[Name]] reference in its text). Recorded as an MJ: Record Links row by the artifact graph indexer and projected by the Record Link edge provider.",
+      "IsDirected": true,
+      "InverseName": "LinkedFrom",
+      "DefaultWeight": 0.8,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "E1673319-DC19-416D-9835-4CAA300DCC22"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "SharesConceptWith",
+      "Description": "Two documents (or other records indexed by the Content Pipeline) were each a source of the same graph concept. Derived on read by the Shared Concept edge provider; never stored.",
+      "IsDirected": false,
+      "InverseName": "SharesConceptWith",
+      "DefaultWeight": 0.6,
+      "AllowStored": false
+    },
+    "primaryKey": {
+      "ID": "B0590F00-B92D-4298-9F54-89DEF6C5CE37"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Subsets",
+      "Description": "Connects an Alternate Base View to the entity whose rows it is a subset of. Derived on read by the Alternate Base View edge provider; never stored.",
+      "IsDirected": true,
+      "InverseName": "Has Subset",
+      "DefaultWeight": 1,
+      "AllowStored": false
+    },
+    "primaryKey": {
+      "ID": "C5B691F3-F864-472A-9384-2380DC9D4356"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Is A",
+      "Description": "Connects an IS-A child entity to its parent entity. Derived on read by the Entity Metadata edge provider; never stored.",
+      "IsDirected": true,
+      "InverseName": "Has Subtype",
+      "DefaultWeight": 1,
+      "AllowStored": false
+    },
+    "primaryKey": {
+      "ID": "E7797155-44F0-4BF3-8EC7-0148C8CF214E"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "References",
+      "Description": "Connects an entity to an entity it holds a foreign key to (the description names the field). Derived on read by the Entity Metadata and Foreign Key edge providers; never stored.",
+      "IsDirected": true,
+      "InverseName": "Referenced By",
+      "DefaultWeight": 0.6,
+      "AllowStored": false
+    },
+    "primaryKey": {
+      "ID": "C619A425-DD03-472E-925B-B89B8BEAEEF5"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Reads",
+      "Description": "Connects a Query to an entity or Alternate Base View it selects from. Derived on read by the Query Metadata edge provider; never stored.",
+      "IsDirected": true,
+      "InverseName": "Read By",
+      "DefaultWeight": 0.8,
+      "AllowStored": false
+    },
+    "primaryKey": {
+      "ID": "703D544A-AB13-4D60-B89C-47DCED47134D"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Composes",
+      "Description": "Connects a Query to a query it composes through {{query:\"...\"}}. Derived on read by the Query Metadata edge provider; never stored.",
+      "IsDirected": true,
+      "InverseName": "Composed Into",
+      "DefaultWeight": 0.9,
+      "AllowStored": false
+    },
+    "primaryKey": {
+      "ID": "765AD658-B298-4155-897D-C323388622A5"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Field Of",
+      "Description": "Connects an Entity Field to the entity it belongs to. Derived on read by the Entity Metadata edge provider; never stored.",
+      "IsDirected": true,
+      "InverseName": "Has Field",
+      "DefaultWeight": 1,
+      "AllowStored": false
+    },
+    "primaryKey": {
+      "ID": "4640EF91-195D-4B10-8B0C-92C42FBD75E2"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Preferred Over",
+      "Description": "Says to use the source instead of the target: the target is a deprecated or lower-authority equivalent of the source.",
+      "IsDirected": true,
+      "InverseName": "Superseded By",
+      "DefaultWeight": 0.9,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "3C2ACF78-2E10-4E36-ABC1-E3CCC59CD7A5"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Same As",
+      "Description": "General symmetric equivalence between two nodes that name the same thing.",
+      "IsDirected": false,
+      "InverseName": "Same As",
+      "DefaultWeight": 1,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "F8C2FFC8-B633-4CE2-B3DF-3620D25EE710"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "AuthoritativeFor",
+      "Description": "Connects a Content Source or Content Item to a Graph Concept for which it is an authoritative source (per-concept authority override per D17). Direction is source to concept: the source is the Content Source or Content Item, the target is the Graph Concept.",
+      "IsDirected": true,
+      "InverseName": "HasAuthoritativeSource",
+      "DefaultWeight": 1,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "3C4E0BA3-1EEB-4C9E-B1E5-52BC12F0E2D5"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:39.417Z",
+      "checksum": "39f5ca3be08a078f2cf3be8bbe1aa6eaf3ce9703ebe25cc9d78f3ab54c0ec43d"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Tagged",
+      "Description": "Connects a record or concept to an active tag applied via MJ: Tagged Items. Derived on read by the Tag edge provider; never stored, and tags are never Canon members (D22).",
+      "IsDirected": true,
+      "InverseName": "Tags",
+      "DefaultWeight": 0.7,
+      "AllowStored": false
+    },
+    "primaryKey": {
+      "ID": "D2200001-0000-4000-B000-000000000001"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:39.432Z",
+      "checksum": "20228031aa14da21b110f9b9c344d62a6ca57f6e682f8d5ad7d6235ba8e2d86d"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Contains",
+      "Description": "A document contains a section, or a section contains a subsection. Derived on read from MJ: Content Item Chunks (ContentItemID for a document's top-level sections, ParentChunkID for subsections) by Foreign Key edge providers on per-content-source Document Structure graphs; never stored.",
+      "IsDirected": true,
+      "InverseName": "Contained In",
+      "DefaultWeight": 1,
+      "AllowStored": false
+    },
+    "primaryKey": {
+      "ID": "95772D77-0BFC-43B7-8DEF-B93628A9E296"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:26:50.134Z",
+      "checksum": "00cd88020e6d5ea8e86aa6cbde1227a36e5a335096d363dbe256592e1714bf2b"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "SimilarIssue",
+      "Description": "Connects a source thread, meeting, or personal context node outbound to a similar support case, complaint, incident, or operational issue visible to the caller.",
+      "IsDirected": true,
+      "InverseName": "SimilarIssueOf",
+      "DefaultWeight": 0.9,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "F63DC894-5398-405A-8FEA-B7FD185A49B6"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:36:53.775Z",
+      "checksum": "0596e1de21b6de095b2f1829b0820522b28492c31d68865db2009da165e307c5"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "ReferencedDocument",
+      "Description": "Connects a source record or personal context node outbound to a related MJ Artifact, tracked MJ File, or referenced knowledge document.",
+      "IsDirected": true,
+      "InverseName": "DocumentReferencedBy",
+      "DefaultWeight": 0.9,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "1DDBD991-D051-45A2-956B-5ADE5376D9A3"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:36:53.782Z",
+      "checksum": "940ca697b1229bcb6c10ce1d4c10c870b7632616a0966531a2c01fad21f196af"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "GoverningPolicy",
+      "Description": "Connects a source record, thread, meeting, or personal context node outbound to a Governed Canon policy, SOP, or shared graph concept that governs how it should be handled.",
+      "IsDirected": true,
+      "InverseName": "PolicyGoverns",
+      "DefaultWeight": 0.95,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "95D27CA6-8EF3-49C9-95DB-BA2C39F61E72"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:36:53.790Z",
+      "checksum": "f9bd21823d27c14f21633899c445e1034af23cced71acc2cfc58e739e874951f"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "PriorCommitment",
+      "Description": "Connects a source record or personal context node outbound to a prior commitment, promise, follow-up, or action item captured across Inbox, Notetaker, or personal memory.",
+      "IsDirected": true,
+      "InverseName": "CommitmentFrom",
+      "DefaultWeight": 0.9,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "D7874A2E-7A23-4D9D-B522-EB535547A7D3"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:36:53.797Z",
+      "checksum": "67cc110c3c32c986c7d48cf25973e65b458a6dfe00e4af12375b3223349a2c26"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "ExternalDocument",
+      "Description": "Connects a source record or user-scoped graph node outbound to an external cloud storage pointer concept (SharePoint, Google Drive, Box, Dropbox) live-checked via StorageAccessEvaluator.",
+      "IsDirected": true,
+      "InverseName": "ExternalDocumentOf",
+      "DefaultWeight": 0.85,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "967A805A-A751-4CF9-8D80-4B78D7D69D84"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:36:53.804Z",
+      "checksum": "34a287e992d9bbb359500573c6be94bab90e9ca35ad9ab5e94cda0f1c6aa4084"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "SameCustomer",
+      "Description": "Connects a source thread, meeting, or record outbound to another record, account, order, or issue associated with the same customer or organization.",
+      "IsDirected": true,
+      "InverseName": "CustomerMatchedBy",
+      "DefaultWeight": 0.9,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "A15EFB51-4DBE-42A0-B09F-1140DE7B2C23"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:36:53.811Z",
+      "checksum": "ac32c40fdffbbba20b84a472bc5103c031720668e3568cec96e0e91595941506"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "CandidateRelated",
+      "Description": "Directed federation candidate edge materialized when a user dismisses (Status=Rejected) or defers a related-context suggestion inside a user-scoped graph.",
+      "IsDirected": true,
+      "InverseName": "CandidateRelatedOf",
+      "DefaultWeight": 0.55,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "AD5B7EDD-44FF-4C95-B73B-FBA96995EF99"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:36:53.818Z",
+      "checksum": "e4a14b8b9a1acd3bfa0c892ac359e45e55b3e6177e00ddd5f6c4cb2577b9b3da"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "ConfirmedRelated",
+      "Description": "Directed user-confirmed general association from a source context node outbound to a verified target record, document, or shared graph concept.",
+      "IsDirected": true,
+      "InverseName": "ConfirmedRelatedOf",
+      "DefaultWeight": 1,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "1D320EB9-58C9-449D-B0D1-61797FE44C05"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:36:53.825Z",
+      "checksum": "1c08ea1ecc126a55e6a561e81fde42e31b251add25f8b10323d740b8e8459b5f"
+    }
+  }
+]

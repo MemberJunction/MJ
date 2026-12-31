@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 // empty catalog so the tests below exercise the tool set without a database.
 vi.mock('@memberjunction/aiengine', async (importOriginal) => {
     const actual = await importOriginal<Record<string, unknown>>();
-    return { ...actual, AIEngine: { Instance: { AgentActions: [] } } };
+    return { ...actual, AIEngine: { Instance: { AgentActions: [], GetAgentConfigurationPresets: (): unknown[] => [] } } };
 });
 import { BaseAgent } from '../base-agent';
 import { LoopAgentType } from '../agent-types/loop-agent-type';
@@ -86,6 +86,12 @@ describe('recordToolCallingInstrumentation — NativeDualChannel', () => {
         const b = step(); new Probe().Record(b, result('Envelope', undefined, '{"taskComplete":true}'));
         expect(b.NativeDualChannel).toBeUndefined();
     });
+    it('counts the calls on a NativeRecovered turn, which is native (#5847)', () => {
+        const s = step(); new Probe().Record(s, result('NativeRecovered', [{ name: 'create_svg_chart' }], ''));
+        expect(s.ToolCallingMode).toBe('NativeRecovered');
+        expect(s.NativeToolCallCount).toBe(1);
+        expect(s.NativeDualChannel).toBe(false);
+    });
     it('carries the flag into the queued save', () => {
         const p = new Probe(); const s = step();
         p.Record(s, result('Native', [{ name: 'x' }], '{"taskComplete":true}'));
@@ -102,25 +108,97 @@ const anAction = { ID: 'a1', Name: 'Run Ad-hoc Query', Description: 'd', Params:
 const aSubAgent = { ID: 's1', Name: 'Query Strategist', Description: 'Plans SQL.' };
 const agentParams = { agent: { ID: 'agent-1', Name: 'Query Builder' } } as unknown as ExecuteAgentParams;
 
-describe('applyNativeTools — actions plus control tools', () => {
+describe('applyNativeTools — actions plus unified control and framework tools', () => {
     beforeEach(() => { /* module mock above supplies AIEngine.Instance.AgentActions = [] */ });
 
-    it('declares actions, one tool per sub-agent, payload_change_request and ask_user, and names the control ones', () => {
-        const promptParams = {} as AIPromptParams;
+    it('declares actions, sub-agents, unlocked framework tools, loop control tools, and core control tools in controlFlowToolNames', () => {
+        const promptParams = { data: {} } as unknown as AIPromptParams;
         new DeclaringProbe([anAction], [aSubAgent]).Apply(promptParams, agentParams);
-        expect(promptParams.tools?.map((t) => t.name)).toEqual(['run_ad_hoc_query', 'delegate_to_query_strategist', 'payload_change_request', 'ask_user', 'complete_task']);
-        expect(promptParams.controlFlowToolNames).toEqual(['delegate_to_query_strategist', 'payload_change_request', 'ask_user', 'complete_task']);
+        expect(promptParams.tools?.map((t) => t.name)).toEqual([
+            'run_ad_hoc_query',
+            'delegate_to_query_strategist',
+            'scratchpad_write',
+            'emit_ui_commands',
+            'run_foreach',
+            'run_while',
+            'run_pipeline',
+            'expand_message',
+            'payload_change_request',
+            'ask_user',
+            'complete_task',
+        ]);
+        expect(promptParams.controlFlowToolNames).toEqual([
+            'delegate_to_query_strategist',
+            'scratchpad_write',
+            'emit_ui_commands',
+            'run_foreach',
+            'run_while',
+            'run_pipeline',
+            'expand_message',
+            'payload_change_request',
+            'ask_user',
+            'complete_task',
+        ]);
         expect(promptParams.toolChoice).toBe('auto');
     });
 
     it('declares for an agent with sub-agents but no actions (pure orchestrator)', () => {
-        const promptParams = {} as AIPromptParams;
+        const promptParams = { data: {} } as unknown as AIPromptParams;
         new DeclaringProbe([], [aSubAgent]).Apply(promptParams, agentParams);
-        expect(promptParams.tools?.map((t) => t.name)).toEqual(['delegate_to_query_strategist', 'payload_change_request', 'ask_user', 'complete_task']);
+        expect(promptParams.tools?.map((t) => t.name)).toEqual([
+            'delegate_to_query_strategist',
+            'scratchpad_write',
+            'emit_ui_commands',
+            'run_foreach',
+            'run_while',
+            'expand_message',
+            'payload_change_request',
+            'ask_user',
+            'complete_task',
+        ]);
     });
 
-    it('declares nothing for an agent with neither', () => {
-        const promptParams = {} as AIPromptParams;
+    it('declares enabled framework and loop control tools for a pure Loop agent with no actions or sub-agents', () => {
+        const promptParams = { data: {} } as unknown as AIPromptParams;
+        new DeclaringProbe([], []).Apply(promptParams, agentParams);
+        expect(promptParams.tools?.map((t) => t.name)).toEqual([
+            'scratchpad_write',
+            'emit_ui_commands',
+            'run_foreach',
+            'run_while',
+            'expand_message',
+            'payload_change_request',
+            'ask_user',
+            'complete_task',
+        ]);
+    });
+
+    it('declares ask_decisions when decisionsEnabled is true', () => {
+        const promptParams = {
+            data: { __agentTypePromptParams: { decisionsEnabled: true } },
+        } as unknown as AIPromptParams;
+        new DeclaringProbe([], []).Apply(promptParams, agentParams);
+        expect(promptParams.tools?.map((t) => t.name)).toContain('ask_decisions');
+        expect(promptParams.controlFlowToolNames).toContain('ask_decisions');
+    });
+
+    it('declares nothing when an agent has no actions/sub-agents AND all framework/loop capabilities are turned off', () => {
+        const promptParams = {
+            data: {
+                __agentTypePromptParams: {
+                    includeScratchpadDocs: false,
+                    includeDecisionsDocs: false,
+                    includeForEachDocs: false,
+                    includeWhileDocs: false,
+                    includePipelineDocs: false,
+                    includeMessageExpansionDocs: false,
+                    includeCommandDocs: false,
+                    includeMemoryWritesDocs: false,
+                    includeArtifactToolsDocs: false,
+                    includeConversationToolsDocs: false,
+                },
+            },
+        } as unknown as AIPromptParams;
         new DeclaringProbe([], []).Apply(promptParams, agentParams);
         expect(promptParams.tools).toBeUndefined();
     });

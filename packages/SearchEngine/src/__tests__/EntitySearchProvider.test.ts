@@ -162,6 +162,23 @@ describe('EntitySearchProvider', () => {
             expect(results).toEqual([]);
         });
 
+        it('a scoped search whose scope names no entity queries nothing — not every searchable entity', async () => {
+            mockEntities.push({
+                Name: 'People',
+                AllowUserSearchAPI: true,
+                Fields: [
+                    { Name: 'LastName', IncludeInUserSearchAPI: true, IsNameField: true, Sequence: 1 },
+                ],
+                NameField: { Name: 'LastName' },
+            });
+            mockRunViewFn.mockResolvedValue({ Success: true, Results: [{ ID: 'rec-1', LastName: 'Kligo' }] });
+
+            const results = await provider.Search('Kligo', 10, undefined, contextUser, { Entities: [] });
+
+            expect(mockRunViewFn).not.toHaveBeenCalled();
+            expect(results).toEqual([]);
+        });
+
         it('still queries entities that do declare a searchable field', async () => {
             mockEntities.push({
                 Name: 'MJ: Employees',
@@ -586,10 +603,10 @@ describe('EntitySearchProvider', () => {
 
         it('strips embedded `%` from a query while preserving the literal text', async () => {
             seedSearchableEntity();
-            await provider.Search('100% match', 10, undefined, contextUser);
+            await provider.Search('"100% match"', 10, undefined, contextUser);
             const passedSearchString = (mockRunViewFn.mock.calls[0][0] as { UserSearchString: string }).UserSearchString;
-            // `%` removed; whitespace collapsed
-            expect(passedSearchString).toBe('100 match');
+            // `%` removed while keeping the quoted literal text intact
+            expect(passedSearchString).toBe('"100 match"');
         });
 
         it('handles a query with all wildcard chars by returning empty', async () => {
@@ -600,9 +617,9 @@ describe('EntitySearchProvider', () => {
 
         it('does not modify queries without wildcard characters', async () => {
             seedSearchableEntity();
-            await provider.Search('normal query text', 10, undefined, contextUser);
+            await provider.Search('"normal query text"', 10, undefined, contextUser);
             const passedSearchString = (mockRunViewFn.mock.calls[0][0] as { UserSearchString: string }).UserSearchString;
-            expect(passedSearchString).toBe('normal query text');
+            expect(passedSearchString).toBe('"normal query text"');
         });
     });
 
@@ -824,6 +841,358 @@ describe('EntitySearchProvider', () => {
             expect(Provider.PerEntityTimeoutMS).toBe(3000);
             expect(mockLogErrorEx).not.toHaveBeenCalled();
         });
+    });
+
+    describe('multi-word token matching in convertResults', () => {
+        it('retains and scores records when multi-word query tokens match across separate fields (token match weighted equally with full match)', async () => {
+            mockEntities.push({
+                Name: 'Contacts',
+                AllowUserSearchAPI: true,
+                Fields: [
+                    { Name: 'ID', IncludeInUserSearchAPI: false, IsNameField: false, Sequence: 1 },
+                    { Name: 'FirstName', IncludeInUserSearchAPI: true, IsNameField: true, Sequence: 2 },
+                    { Name: 'LastName', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 3 },
+                ],
+                NameField: { Name: 'FirstName' },
+            });
+
+            mockRunViewFn.mockResolvedValue({
+                Success: true,
+                Results: [
+                    // Neither field contains the full string "alice smith", but each field matches a token.
+                    // By design, a token match counts the same as a full match toward matchedFields (2/2 fields + nameBoost = 0.95).
+                    { ID: 'c-1', FirstName: 'Alice', LastName: 'Smith' },
+                    // Zero tokens match -> must still be dropped by `if (matchedFields === 0) return null`.
+                    { ID: 'c-2', FirstName: 'Bob', LastName: 'Jones' },
+                ],
+            });
+
+            const results = await provider.Search('Alice Smith', 10, undefined, contextUser);
+
+            expect(results).toHaveLength(1);
+            expect(results[0].RecordID).toBe('c-1');
+            expect(results[0].Score).toBe(0.95);
+        });
+
+        it('keeps a record a quoted one-word query matches (agents quote their searches)', async () => {
+            mockEntities.push({
+                Name: 'Tasks',
+                AllowUserSearchAPI: true,
+                Fields: [{ Name: 'Name', IncludeInUserSearchAPI: true, IsNameField: true, Sequence: 1 }],
+                NameField: { Name: 'Name' },
+            });
+            mockRunViewFn.mockResolvedValue({ Success: true, Results: [{ ID: 't-1', Name: 'SOW 2026 Extension' }] });
+
+            const results = await provider.Search('"SOW"', 10, undefined, contextUser);
+
+            expect(results).toHaveLength(1);
+            expect(results[0].RecordID).toBe('t-1');
+        });
+
+        it('keeps a record whose text holds a quote the query also holds (only a wrapping pair is dropped)', async () => {
+            mockEntities.push({
+                Name: 'Parts',
+                AllowUserSearchAPI: true,
+                Fields: [{ Name: 'Name', IncludeInUserSearchAPI: true, IsNameField: true, Sequence: 1 }],
+                NameField: { Name: 'Name' },
+            });
+            mockRunViewFn.mockResolvedValue({ Success: true, Results: [{ ID: 'p-1', Name: '6" pipe fitting' }] });
+
+            const results = await provider.Search('6" pipe', 10, undefined, contextUser);
+
+            expect(results.map(r => r.RecordID)).toEqual(['p-1']);
+        });
+
+        it('measures the minimum term length without the quotes: `"a"` is one character', async () => {
+            mockEntities.push({
+                Name: 'Tasks',
+                AllowUserSearchAPI: true,
+                Fields: [{ Name: 'Name', IncludeInUserSearchAPI: true, IsNameField: true, Sequence: 1 }],
+                NameField: { Name: 'Name' },
+            });
+
+            expect(await provider.Search('"a"', 10, undefined, contextUser)).toEqual([]);
+            expect(mockRunViewFn).not.toHaveBeenCalled();
+        });
+
+        it('matches reversed-order sender names (e.g. "Rivera, Alex") and cross-field Inbox hits via selective-token SQL query + all-token filtering', async () => {
+            mockEntities.push({
+                Name: 'MJ: Inbox Messages',
+                AllowUserSearchAPI: true,
+                Fields: [
+                    { Name: 'ID', IncludeInUserSearchAPI: false, IsNameField: false, Sequence: 1 },
+                    { Name: 'ThreadID', IncludeInUserSearchAPI: false, IsNameField: false, Sequence: 2 },
+                    { Name: 'SenderName', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 3 },
+                    { Name: 'SenderAddress', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 4 },
+                    { Name: 'Subject', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 5 },
+                    { Name: 'BodyPlainText', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 6 },
+                ],
+            });
+
+            mockRunViewFn.mockResolvedValue({
+                Success: true,
+                Results: [
+                    {
+                        ID: 'msg-1',
+                        ThreadID: 'thread-1',
+                        SenderName: 'Rivera, Alex',
+                        SenderAddress: 'arivera@acme.test',
+                        Subject: 'Q4 Budget Follow-up',
+                        BodyPlainText: 'Hi team, sharing the revised Q4 schedule.',
+                    },
+                    {
+                        // Single-token false positive (only "Rivera", no "Alex") — must be dropped!
+                        ID: 'msg-2',
+                        ThreadID: 'thread-2',
+                        SenderName: 'Rivera, Jordan',
+                        SenderAddress: 'jrivera@acme.test',
+                        Subject: 'Unrelated Note',
+                        BodyPlainText: 'Nothing matching the first name.',
+                    },
+                ],
+            });
+
+            const results = await provider.Search('alex rivera', 10, undefined, contextUser);
+
+            // Selective (longest) token "rivera" issued to RunView, passing contextUser for Zero-Bypass RLS
+            expect(mockRunViewFn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    EntityName: 'MJ: Inbox Messages',
+                    UserSearchString: 'rivera',
+                    ResultType: 'simple',
+                }),
+                contextUser
+            );
+            expect(results).toHaveLength(1);
+            expect(results[0].RecordID).toBe('msg-1');
+            expect(results[0].Title).toBe('Q4 Budget Follow-up');
+            expect(results[0].RecordName).toBe('Q4 Budget Follow-up');
+            expect(results[0].Snippet).toContain('Rivera, Alex');
+            expect(results[0].Snippet).toContain('sharing the revised Q4 schedule');
+            expect(results[0].Score).toBeGreaterThanOrEqual(0.50);
+            expect(JSON.parse(results[0].RawMetadata ?? '{}')).toEqual({ ThreadID: 'thread-1' });
+        });
+
+        it('retries with the second token when the primary selective token saturates the candidate window with zero all-token matches', async () => {
+            mockEntities.push({
+                Name: 'MJ: Inbox Threads',
+                AllowUserSearchAPI: true,
+                Fields: [
+                    { Name: 'ID', IncludeInUserSearchAPI: false, IsNameField: false, Sequence: 1 },
+                    { Name: 'Subject', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 2 },
+                    { Name: 'Snippet', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 3 },
+                ],
+            });
+
+            // Primary token ("project", length 7) saturates 50 rows with none containing "alpha".
+            const saturatedRows = Array.from({ length: 50 }, (_, i) => ({
+                ID: `thr-sat-${i}`,
+                Subject: `Project Update ${i}`,
+                Snippet: 'Generic update without the second keyword',
+            }));
+            mockRunViewFn
+                .mockResolvedValueOnce({ Success: true, Results: saturatedRows })
+                .mockResolvedValueOnce({
+                    Success: true,
+                    Results: [{
+                        ID: 'thr-alpha',
+                        Subject: 'Alpha Launch Plan',
+                        Snippet: 'Kickoff notes for the project milestone.',
+                    }],
+                });
+
+            const results = await provider.Search('project alpha', 15, undefined, contextUser);
+
+            expect(mockRunViewFn).toHaveBeenCalledTimes(2);
+            expect(mockRunViewFn.mock.calls[0][0].UserSearchString).toBe('project');
+            expect(mockRunViewFn.mock.calls[1][0].UserSearchString).toBe('alpha');
+            expect(results).toHaveLength(1);
+            expect(results[0].RecordID).toBe('thr-alpha');
+            expect(results[0].Title).toBe('Alpha Launch Plan');
+            expect(results[0].Snippet).toBe('Kickoff notes for the project milestone.');
+        });
+
+        it('preserves exact-phrase matching when a multi-word query is wrapped in quotes', async () => {
+            mockEntities.push({
+                Name: 'MJ: Inbox Messages',
+                AllowUserSearchAPI: true,
+                Fields: [
+                    { Name: 'SenderName', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 1 },
+                    { Name: 'Subject', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 2 },
+                ],
+            });
+
+            mockRunViewFn.mockResolvedValue({
+                Success: true,
+                Results: [
+                    { ID: 'msg-rev', SenderName: 'Rivera, Alex', Subject: 'Hello' },
+                    { ID: 'msg-exact', SenderName: 'Alex Rivera', Subject: 'Hello' },
+                ],
+            });
+
+            const results = await provider.Search('"Alex Rivera"', 10, undefined, contextUser);
+
+            expect(mockRunViewFn).toHaveBeenCalledWith(
+                expect.objectContaining({ UserSearchString: '"Alex Rivera"' }),
+                contextUser
+            );
+            expect(results.map(r => r.RecordID)).toEqual(['msg-exact']);
+        });
+
+        it('enforces Zero-Bypass RLS by passing the restricted contextUser through every Inbox RunView (never leaks another user\'s rows)', async () => {
+            mockEntities.push({
+                Name: 'MJ: Inbox Messages',
+                AllowUserSearchAPI: true,
+                Fields: [
+                    { Name: 'SenderName', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 1 },
+                    { Name: 'Subject', IncludeInUserSearchAPI: true, IsNameField: false, Sequence: 2 },
+                ],
+            });
+
+            const userA = { ID: 'user-a', Name: 'User A', Email: 'a@acme.test' } as UserInfo;
+            const userB = { ID: 'user-b', Name: 'User B', Email: 'b@acme.test' } as UserInfo;
+            const ownedByUserA = [
+                { ID: 'msg-a1', ThreadID: 'thr-a1', OwnerUserID: 'user-a', SenderName: 'Rivera, Alex', Subject: 'Confidential' },
+            ];
+
+            // Simulate Zero-Bypass Inbox RLS hook filtering rows strictly by contextUser.ID
+            mockRunViewFn.mockImplementation(async (_params: unknown, user?: UserInfo) => ({
+                Success: true,
+                Results: ownedByUserA.filter(row => row.OwnerUserID === user?.ID),
+            }));
+
+            const userAResults = await provider.Search('alex rivera', 10, undefined, userA);
+            const userBResults = await provider.Search('alex rivera', 10, undefined, userB);
+
+            expect(userAResults).toHaveLength(1);
+            expect(userAResults[0].RecordID).toBe('msg-a1');
+            expect(userBResults).toHaveLength(0);
+        });
+    });
+});
+
+/**
+ * Fan-out contract — what the entity fan-out must be true of, regardless of HOW it runs.
+ *
+ * The fan-out is `Promise.all(scoped.map(...))` over every scoped entity. On a tenant with ~117
+ * searchable entities that is ~117 simultaneous `LIKE '%term%'` RunViews against one connection
+ * pool. They do not error — they QUEUE behind each other, each then exceeds its own
+ * `PerEntityTimeoutMS` budget, and the timeout wrapper resolves each to `[]`. The user sees a
+ * search that quietly returns nothing while every individual piece of the system reports success.
+ *
+ * BOUNDING that fan-out, and making a timed-out entity distinguishable from one with no matches,
+ * are implemented on the sibling branch `mjc/explorer-stops-misreporting` (a worker pool plus an
+ * `Incomplete` marker on each per-entity result). The pin for the bound itself lives with that
+ * implementation, because the bound is the only thing it can assert — there is no
+ * implementation-agnostic way to state "at most N at once" without naming N.
+ *
+ * What CAN be stated independently of the scheduling strategy is everything the fan-out must not
+ * break while it is being bounded, and that is what this block pins: every scoped entity is
+ * actually searched, and the results come back in ENTITY order rather than COMPLETION order. The
+ * relevance sort is stable, so insertion order is what breaks ties between equally-scored hits —
+ * any rescheduling that appends results as they settle would silently reorder equal-scoring hits.
+ * These tests pass against the current `Promise.all` and against a bounded worker pool alike; they
+ * were run unmodified against the sibling branch's pool implementation and pass there too.
+ */
+describe('EntitySearchProvider fan-out concurrency', () => {
+    const ENTITY_COUNT = 40;
+
+    let provider: EntitySearchProvider;
+    let contextUser: UserInfo;
+
+    /** Peak simultaneous RunView calls observed, and the order calls were issued in. */
+    let inFlight: number;
+    let peakInFlight: number;
+    let callOrder: string[];
+
+    /** Pushes `count` identically-shaped searchable entities named Entity00..Entity(count-1). */
+    function pushEntities(count: number): string[] {
+        const names: string[] = [];
+        for (let i = 0; i < count; i++) {
+            const name = `Entity${String(i).padStart(2, '0')}`;
+            names.push(name);
+            mockEntities.push({
+                Name: name,
+                AllowUserSearchAPI: true,
+                Fields: [{ Name: 'Name', IncludeInUserSearchAPI: true, IsNameField: true, Sequence: 1 }],
+                NameField: { Name: 'Name' },
+            });
+        }
+        return names;
+    }
+
+    beforeEach(() => {
+        provider = new EntitySearchProvider();
+        contextUser = createMockUser();
+        mockEntities.length = 0;
+        mockRunViewFn.mockReset();
+        inFlight = 0;
+        peakInFlight = 0;
+        callOrder = [];
+
+        // Every entity returns exactly ONE hit whose Name contains the query, so every hit scores
+        // identically (name-field match on the only searchable field). With all scores equal the
+        // relevance sort cannot reorder anything, and the final order IS the fan-out order — which
+        // is precisely what a rescheduled fan-out would corrupt.
+        //
+        // The delays deliberately DESCEND with the entity index, so later entities settle first.
+        // An implementation that appended results as they completed — rather than by position —
+        // would therefore produce a visibly different order. A fake that settled in request order
+        // would have pinned nothing.
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+            const entityName = params.EntityName;
+            callOrder.push(entityName);
+            inFlight++;
+            peakInFlight = Math.max(peakInFlight, inFlight);
+            const index = Number(entityName.replace('Entity', ''));
+            await new Promise(resolve => setTimeout(resolve, (ENTITY_COUNT - index) % 5));
+            inFlight--;
+            return {
+                Success: true,
+                Results: [{ ID: `${entityName}-rec`, Name: 'Test Widget' }],
+            };
+        });
+    });
+
+    it('searches every scoped entity — none is dropped from the fan-out', async () => {
+        const names = pushEntities(ENTITY_COUNT);
+
+        const results = await provider.Search('Widget', 100, undefined, contextUser);
+
+        expect(mockRunViewFn).toHaveBeenCalledTimes(ENTITY_COUNT);
+        expect([...callOrder].sort()).toEqual([...names].sort());
+        expect(results).toHaveLength(ENTITY_COUNT);
+    });
+
+    it('returns results in ENTITY order, not completion order', async () => {
+        const names = pushEntities(ENTITY_COUNT);
+
+        const results = await provider.Search('Widget', 100, undefined, contextUser);
+
+        expect(results.map(r => r.EntityName)).toEqual(names);
+        expect(new Set(results.map(r => r.Score)).size, 'the fixture holds scores equal on purpose').toBe(1);
+    });
+
+    it('runs a small fan-out genuinely in parallel, still in entity order', async () => {
+        const names = pushEntities(5);
+
+        const results = await provider.Search('Widget', 100, undefined, contextUser);
+
+        // Five entities is below any plausible concurrency bound, so all five overlap either way.
+        // A fully serialized fan-out would show a peak of 1 and fail here.
+        expect(peakInFlight).toBe(5);
+        expect(results.map(r => r.EntityName)).toEqual(names);
+    });
+
+    it('leaves no entity unsearched at the tail of the fan-out', async () => {
+        // 16 entities: an exact multiple of the bound the sibling branch applies, which is where a
+        // batching loop with an off-by-one bound would silently drop the final group.
+        const names = pushEntities(16);
+
+        const results = await provider.Search('Widget', 100, undefined, contextUser);
+
+        expect(mockRunViewFn).toHaveBeenCalledTimes(16);
+        expect(results.map(r => r.EntityName)).toEqual(names);
     });
 });
 

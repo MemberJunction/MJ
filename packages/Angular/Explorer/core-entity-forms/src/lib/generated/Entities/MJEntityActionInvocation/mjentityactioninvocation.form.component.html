@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="invocationConfiguration"
         SectionName="Invocation Configuration"
-        Icon="fa fa-cogs"
+        Icon="fa-solid fa-cogs"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -50,14 +50,32 @@
     <mj-collapsible-panel
         SectionKey="invocationStatus"
         SectionName="Invocation Status"
-        Icon="fa fa-flag"
+        Icon="fa-solid fa-flag"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="false"
+            [ShowLabel]="true"
             FieldName="Status"
             Type="select"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
+    <!-- Details Section -->
+    <mj-collapsible-panel
+        SectionKey="details"
+        SectionName="Details"
+        Icon="fa-solid fa-align-left"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="RecordName"
+            Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
@@ -68,7 +86,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-database"
+        Icon="fa-solid fa-database"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 

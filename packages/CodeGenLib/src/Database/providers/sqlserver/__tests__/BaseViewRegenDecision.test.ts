@@ -249,6 +249,20 @@ describe('extractViewSelectBody — the normalization contract the drift decisio
         expect(probe.Extract(singleLine)).toBe(singleLine);
     });
 
+    it('GM-EXTRACT-03B: passes over a same-line AS SELECT to the first one split across lines, lowercase included', () => {
+        const emission = '-- AS SELECT\nCREATE VIEW v\nas\r\n\r\n  select r.* FROM t AS r';
+        expect(probe.Extract(emission)).toBe('select r.* FROM t AS r');
+    });
+
+    it('GM-EXTRACT-03C: reads a long run of blank lines after AS in linear time', () => {
+        const blanks = `CREATE VIEW v AS${'\n'.repeat(200_000)}x`;
+        const start = process.cpuUsage();
+        probe.Extract(blanks);
+        const used = process.cpuUsage(start);
+        // Linear work takes milliseconds; rescanning the run from each newline takes tens of seconds.
+        expect((used.user + used.system) / 1000).toBeLessThan(2000);
+    });
+
     it('GM-EXTRACT-04: the GO batch separator is only honored at line start — an indented GO leaks the grants into the body', () => {
         const emission = `CREATE VIEW [__mj].[vwRegenTargets]
 AS
@@ -339,7 +353,7 @@ FROM
             entity: makeEntity(),
             relatedFieldsSelect: '\n    Customer_CustomerID.[Name] AS [Customer]',
             relatedFieldsJoins:
-                'INNER JOIN\n    [__mj].[Customer] AS Customer_CustomerID\n  ON\n    [r].[CustomerID] = Customer_CustomerID.[ID]',
+                'LEFT OUTER JOIN\n    [__mj].[Customer] AS Customer_CustomerID\n  ON\n    [r].[CustomerID] = Customer_CustomerID.[ID]',
             parentFieldsSelect: '',
             parentJoins: '',
             rootFieldsSelect: '',
@@ -348,6 +362,35 @@ FROM
         const generatedWithJoin = provider.generateBaseView(context);
         const pool = new MockConnection(STORED_DEFINITION_IN_SYNC);
         expect(await probe.Check(pool, makeEntity(), generatedWithJoin)).toBe(true);
+    });
+
+    it('GM-DECIDE-05b: DB view still has an INNER display join, emission now has LEFT OUTER (#4533) → regenerate', async () => {
+        const provider = new SQLServerCodeGenProvider();
+        const context: BaseViewGenerationContext = {
+            entity: makeEntity(),
+            relatedFieldsSelect: '\n    Customer_CustomerID.[Name] AS [Customer]',
+            relatedFieldsJoins:
+                'LEFT OUTER JOIN\n    [__mj].[Customer] AS Customer_CustomerID\n  ON\n    [r].[CustomerID] = Customer_CustomerID.[ID]',
+            parentFieldsSelect: '',
+            parentJoins: '',
+            rootFieldsSelect: '',
+            rootJoins: '',
+        };
+        const generated = provider.generateBaseView(context);
+        const dbInnerJoin = `CREATE VIEW [__mj].[vwRegenTargets]
+AS
+SELECT
+    r.*,
+    Customer_CustomerID.[Name] AS [Customer]
+FROM
+    [__mj].[RegenTarget] AS r
+INNER JOIN
+    [__mj].[Customer] AS Customer_CustomerID
+  ON
+    [r].[CustomerID] = Customer_CustomerID.[ID]
+`;
+        const pool = new MockConnection(dbInnerJoin);
+        expect(await probe.Check(pool, makeEntity(), generated)).toBe(true);
     });
 
     it('GM-DECIDE-06: display column REMOVED from metadata while the DB view still carries it → regenerate', async () => {
@@ -373,7 +416,7 @@ INNER JOIN
             entity: makeEntity(),
             relatedFieldsSelect: '\n    Customer_CustomerID.[Name] AS [Customer]',
             relatedFieldsJoins:
-                'INNER JOIN\n    [__mj].[Customer] AS Customer_CustomerID\n  ON\n    [r].[CustomerID] = Customer_CustomerID.[ID]',
+                'LEFT OUTER JOIN\n    [__mj].[Customer] AS Customer_CustomerID\n  ON\n    [r].[CustomerID] = Customer_CustomerID.[ID]',
             parentFieldsSelect: '',
             parentJoins: '',
             rootFieldsSelect: '',
@@ -387,7 +430,7 @@ SELECT
     Customer_CustomerID.[Name] AS [CustomerName]
 FROM
     [__mj].[RegenTarget] AS r
-INNER JOIN
+LEFT OUTER JOIN
     [__mj].[Customer] AS Customer_CustomerID
   ON
     [r].[CustomerID] = Customer_CustomerID.[ID]
@@ -572,29 +615,41 @@ describe('logSQLForNewOrModifiedEntity — the migration-log (force-log) gate', 
         expect(appendSpy).not.toHaveBeenCalled();
     });
 
-    it('GM-GATE-06: ⚠️ CURRENT BEHAVIOR — an entity with RelatedEntityJoinFieldsConfig logs its base view on EVERY run, changed or not', () => {
-        // ⚠️ The gate keys off the mere PRESENCE of a join-fields config, not off any
-        // drift check — so such an entity re-enters the migration log on every
-        // CodeGen run with logging enabled. Applies to base-view descriptions only.
-        const entity = makeEntity({}, [
-            {
-                ID: 'pk-1', Name: 'ID', Type: 'uniqueidentifier', Length: 16, IsPrimaryKey: true,
-                AllowsNull: false, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '',
-            },
-            {
-                ID: 'f-2', Name: 'AccountID', Type: 'uniqueidentifier', Length: 16, IsPrimaryKey: false,
-                AllowsNull: true, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '',
-                RelatedEntityID: 'ACCOUNT-ENTITY-1',
-                RelatedEntityJoinFields: '{"mode":"extend"}',
-            },
-        ]);
+    /** An entity whose foreign key has a RelatedEntityJoinFields setting. */
+    const joinFieldsEntity = () => {
+            return makeEntity({}, [
+                {
+                    ID: 'pk-1', Name: 'ID', Type: 'uniqueidentifier', Length: 16, IsPrimaryKey: true,
+                    AllowsNull: false, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '',
+                },
+                {
+                    ID: 'f-2', Name: 'AccountID', Type: 'uniqueidentifier', Length: 16, IsPrimaryKey: false,
+                    AllowsNull: true, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '',
+                    RelatedEntityID: 'ACCOUNT-ENTITY-1',
+                    RelatedEntityJoinFields: '{"mode":"extend"}',
+                },
+            ]);
+    };
+
+    const logAllThree = () => {
+        const entity = joinFieldsEntity();
         probe.Log(entity, 'SQL', 'Base View SQL for Regen Target', true, false);
         probe.Log(entity, 'SQL', 'Base View Permissions SQL for Regen Target', true, false);
         probe.Log(entity, 'SQL', 'spCreate SQL for Regen Target', true, false);
+    };
+
+    it('GM-GATE-06: with view text compared, RelatedEntityJoinFields alone logs nothing, so a second run is quiet', () => {
+        logAllThree();
+        expect(loggedDescriptions()).toEqual([]);
+    });
+
+    it('GM-GATE-06b: where only column names can be compared, such an entity logs its base view on every run', () => {
+        vi.spyOn(probe.DBProvider, 'ComparesViewText', 'get').mockReturnValue(false);
+        logAllThree();
+        // spCreate does not log: the branch is scoped to 'base view' descriptions.
         expect(loggedDescriptions()).toEqual([
             'Base View SQL for Regen Target',
             'Base View Permissions SQL for Regen Target',
-            // spCreate did NOT log — the branch is scoped to 'base view' descriptions
         ]);
     });
 

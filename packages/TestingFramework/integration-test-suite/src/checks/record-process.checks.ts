@@ -11,10 +11,12 @@
  * entity ID (the FK on ProcessRun), memoized per run. The ProcessRun/Detail audit rows the substrate
  * writes are its own output and left as-is (like the server-cache mutation checks), so no teardown.
  */
-import { RunView } from '@memberjunction/core';
+import { randomUUID } from 'node:crypto';
+import { DatabaseProviderBase, LogError, RunView } from '@memberjunction/core';
 import type { UserInfo } from '@memberjunction/core';
-import { RecordSetProcessor, FunctionRecordProcessor, NoOpTracker } from '@memberjunction/record-set-processor';
-import { ArraySource } from '@memberjunction/record-set-processor-base';
+import type { MJAIAgentRunEntity, MJRecordProcessEntity } from '@memberjunction/core-entities';
+import { RecordSetProcessor, RecordProcessExecutor, FunctionRecordProcessor, NoOpTracker } from '@memberjunction/record-set-processor';
+import { ArraySource, RecordProcessorRegistry } from '@memberjunction/record-set-processor-base';
 import type { IProcessRunTracker, ProcessCursor, RecordRef, RunCounts, RunHandle } from '@memberjunction/record-set-processor-base';
 import { Assert, AssertEqual, settle } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
@@ -92,7 +94,7 @@ export const RecordProcessChecks: NamedCheck[] = [
             const processor = new FunctionRecordProcessor(async () => ({ Status: 'Succeeded' as const, ResultPayload: { ok: true } }));
 
             const result = await RecordSetProcessor.Instance.Process({
-                source, processor, contextUser: user, entityID, triggeredBy: 'OnDemand',
+                Source: source, Processor: processor, ContextUser: user, EntityID: entityID, TriggeredBy: 'OnDemand',
             });
 
             Assert(result.ProcessRunID != null, 'No Process Run was created');
@@ -131,7 +133,7 @@ export const RecordProcessChecks: NamedCheck[] = [
             });
 
             const result = await RecordSetProcessor.Instance.Process({
-                source, processor, contextUser: user, entityID, triggeredBy: 'OnDemand',
+                Source: source, Processor: processor, ContextUser: user, EntityID: entityID, TriggeredBy: 'OnDemand',
             });
             AssertEqual(result.Processed, 3, 'processed');
             AssertEqual(result.Success, 1, 'success');
@@ -162,7 +164,7 @@ export const RecordProcessChecks: NamedCheck[] = [
             });
 
             const result = await RecordSetProcessor.Instance.Process({
-                source, processor, contextUser: user, entityID, triggeredBy: 'OnDemand',
+                Source: source, Processor: processor, ContextUser: user, EntityID: entityID, TriggeredBy: 'OnDemand',
             });
             AssertEqual(result.Processed, 3, 'all records were attempted (no abort on the throw)');
             AssertEqual(result.Success, 2, 'two succeeded');
@@ -188,8 +190,8 @@ export const RecordProcessChecks: NamedCheck[] = [
             const processor = new FunctionRecordProcessor(async () => ({ Status: 'Failed' as const, ErrorMessage: 'always fails' }));
 
             const result = await RecordSetProcessor.Instance.Process({
-                source, processor, contextUser: user, entityID, triggeredBy: 'OnDemand',
-                batchSize: 1, errorThresholdPercent: 50,
+                Source: source, Processor: processor, ContextUser: user, EntityID: entityID, TriggeredBy: 'OnDemand',
+                BatchSize: 1, ErrorThresholdPercent: 50,
             });
             AssertEqual(result.Status, 'Failed', 'run failed via circuit breaker');
             Assert(result.Processed < 10, `circuit breaker stopped early (processed ${result.Processed} of 10)`);
@@ -208,7 +210,7 @@ export const RecordProcessChecks: NamedCheck[] = [
             const processor = new FunctionRecordProcessor(async () => ({ Status: 'Succeeded' as const }));
 
             const result = await RecordSetProcessor.Instance.Process({
-                source, processor, contextUser: user, entityID, triggeredBy: 'OnDemand', batchSize: 2,
+                Source: source, Processor: processor, ContextUser: user, EntityID: entityID, TriggeredBy: 'OnDemand', BatchSize: 2,
             });
             AssertEqual(result.Status, 'Completed', 'completed across batches');
             AssertEqual(result.Processed, 5, 'all 5 records processed (3 batches of 2/2/1)');
@@ -236,7 +238,7 @@ export const RecordProcessChecks: NamedCheck[] = [
             });
 
             const result = await RecordSetProcessor.Instance.Process({
-                source, processor, contextUser: user, entityID, triggeredBy: 'OnDemand', batchSize: 6, maxConcurrency: 3,
+                Source: source, Processor: processor, ContextUser: user, EntityID: entityID, TriggeredBy: 'OnDemand', BatchSize: 6, MaxConcurrency: 3,
             });
             AssertEqual(result.Processed, 6, 'all processed');
             Assert(maxActive > 1, 'records genuinely ran concurrently');
@@ -255,7 +257,7 @@ export const RecordProcessChecks: NamedCheck[] = [
             const processor = new FunctionRecordProcessor(async () => ({ Status: 'Succeeded' as const }));
 
             const result = await RecordSetProcessor.Instance.Process({
-                source, processor, contextUser: user, entityID, triggeredBy: 'OnDemand', dryRun: true,
+                Source: source, Processor: processor, ContextUser: user, EntityID: entityID, TriggeredBy: 'OnDemand', DryRun: true,
             });
             Assert(result.ProcessRunID != null, 'No Process Run was created');
 
@@ -278,7 +280,7 @@ export const RecordProcessChecks: NamedCheck[] = [
 
             // dryRun omitted entirely — the default must persist as DryRun=0, not null.
             const result = await RecordSetProcessor.Instance.Process({
-                source, processor, contextUser: user, entityID, triggeredBy: 'OnDemand',
+                Source: source, Processor: processor, ContextUser: user, EntityID: entityID, TriggeredBy: 'OnDemand',
             });
             Assert(result.ProcessRunID != null, 'No Process Run was created');
 
@@ -301,9 +303,9 @@ export const RecordProcessChecks: NamedCheck[] = [
             // Leg 1: pause after the checkpoint where >=4 records are processed (batchSize 2 → offset 4).
             const t1 = new InMemoryRunTracker({ pauseAtProcessed: 4 });
             const r1 = await RecordSetProcessor.Instance.Process({
-                source: new ArraySource(all, entityID),
-                processor: new FunctionRecordProcessor(async (rec) => { firstLeg.push(String(rec.RecordID)); return { Status: 'Succeeded' as const }; }),
-                tracker: t1, contextUser: ctx.User, batchSize: 2,
+                Source: new ArraySource(all, entityID),
+                Processor: new FunctionRecordProcessor(async (rec) => { firstLeg.push(String(rec.RecordID)); return { Status: 'Succeeded' as const }; }),
+                Tracker: t1, ContextUser: ctx.User, BatchSize: 2,
             });
             AssertEqual(r1.Status, 'Paused', 'AP1 leg 1 must pause at the checkpoint');
             AssertEqual(r1.Processed, 4, 'AP1 leg 1 processed exactly to the pause boundary');
@@ -312,9 +314,9 @@ export const RecordProcessChecks: NamedCheck[] = [
             // Leg 2: resume from leg 1's cursor — the engine asks the tracker for the resume cursor.
             const t2 = new InMemoryRunTracker({ resumeCursor: t1.LastCursor });
             const r2 = await RecordSetProcessor.Instance.Process({
-                source: new ArraySource(all, entityID),
-                processor: new FunctionRecordProcessor(async (rec) => { secondLeg.push(String(rec.RecordID)); return { Status: 'Succeeded' as const }; }),
-                tracker: t2, contextUser: ctx.User, batchSize: 2, resume: true,
+                Source: new ArraySource(all, entityID),
+                Processor: new FunctionRecordProcessor(async (rec) => { secondLeg.push(String(rec.RecordID)); return { Status: 'Succeeded' as const }; }),
+                Tracker: t2, ContextUser: ctx.User, BatchSize: 2, Resume: true,
             });
             AssertEqual(r2.Status, 'Completed', 'AP1 leg 2 must run to completion');
 
@@ -335,10 +337,10 @@ export const RecordProcessChecks: NamedCheck[] = [
 
             // Leg A: the gate vetoes after the first batch → Paused with the stamped reason.
             const rA = await RecordSetProcessor.Instance.Process({
-                source: new ArraySource(makeRecordRefs(entityID, 'ap9a', 6), entityID),
-                processor: new FunctionRecordProcessor(async () => ({ Status: 'Succeeded' as const })),
-                tracker: new InMemoryRunTracker(), contextUser: ctx.User, batchSize: 2,
-                onAfterBatch: async () => ({ continue: false, reason: 'it-budget-cap' }),
+                Source: new ArraySource(makeRecordRefs(entityID, 'ap9a', 6), entityID),
+                Processor: new FunctionRecordProcessor(async () => ({ Status: 'Succeeded' as const })),
+                Tracker: new InMemoryRunTracker(), ContextUser: ctx.User, BatchSize: 2,
+                OnAfterBatch: async () => ({ Continue: false, Reason: 'it-budget-cap' }),
             });
             AssertEqual(rA.Status, 'Paused', 'AP9: a vetoing budget gate must pause the run');
             AssertEqual(rA.Processed, 2, 'AP9: the veto lands AFTER the first batch (2 of 6 processed)');
@@ -347,10 +349,10 @@ export const RecordProcessChecks: NamedCheck[] = [
 
             // Leg B: a THROWING gate must be isolated (safeAfterBatch) — the run completes.
             const rB = await RecordSetProcessor.Instance.Process({
-                source: new ArraySource(makeRecordRefs(entityID, 'ap9b', 6), entityID),
-                processor: new FunctionRecordProcessor(async () => ({ Status: 'Succeeded' as const })),
-                tracker: new InMemoryRunTracker(), contextUser: ctx.User, batchSize: 2,
-                onAfterBatch: async () => { throw new Error('it-hook-explosion'); },
+                Source: new ArraySource(makeRecordRefs(entityID, 'ap9b', 6), entityID),
+                Processor: new FunctionRecordProcessor(async () => ({ Status: 'Succeeded' as const })),
+                Tracker: new InMemoryRunTracker(), ContextUser: ctx.User, BatchSize: 2,
+                OnAfterBatch: async () => { throw new Error('it-hook-explosion'); },
             });
             AssertEqual(rB.Status, 'Completed', 'AP9: a throwing budget hook must be swallowed, not fail the run');
             AssertEqual(rB.Processed, 6, 'AP9: all records processed despite the throwing hook');
@@ -363,10 +365,10 @@ export const RecordProcessChecks: NamedCheck[] = [
             const entityID = await resolveEntityID(ctx.User);
             const processedIds: string[] = [];
             const result = await RecordSetProcessor.Instance.Process({
-                source: new ArraySource(makeRecordRefs(entityID, 'ap10', 10), entityID),
-                processor: new FunctionRecordProcessor(async (rec) => { processedIds.push(String(rec.RecordID)); return { Status: 'Succeeded' as const }; }),
-                tracker: new InMemoryRunTracker(), contextUser: ctx.User,
-                batchSize: 3, maxRecords: 7,
+                Source: new ArraySource(makeRecordRefs(entityID, 'ap10', 10), entityID),
+                Processor: new FunctionRecordProcessor(async (rec) => { processedIds.push(String(rec.RecordID)); return { Status: 'Succeeded' as const }; }),
+                Tracker: new InMemoryRunTracker(), ContextUser: ctx.User,
+                BatchSize: 3, MaxRecords: 7,
             });
             AssertEqual(result.Status, 'Completed', 'AP10: a capped run terminates Completed, not Paused/Failed');
             AssertEqual(result.Processed, 7, `AP10: the cap must trim mid-batch to EXACTLY 7 (3+3+1), got ${result.Processed}`);
@@ -385,14 +387,127 @@ export const RecordProcessChecks: NamedCheck[] = [
             // handshake is graceful (finish the in-flight batch) rather than abortive.
             const tracker = new InMemoryRunTracker({ pauseAtProcessed: 5 });
             const result = await RecordSetProcessor.Instance.Process({
-                source: new ArraySource(makeRecordRefs(entityID, 'ap11', 12), entityID),
-                processor: new FunctionRecordProcessor(async () => ({ Status: 'Succeeded' as const })),
-                tracker, contextUser: ctx.User, batchSize: 3,
+                Source: new ArraySource(makeRecordRefs(entityID, 'ap11', 12), entityID),
+                Processor: new FunctionRecordProcessor(async () => ({ Status: 'Succeeded' as const })),
+                Tracker: tracker, ContextUser: ctx.User, BatchSize: 3,
             });
             AssertEqual(result.Status, 'Paused', 'AP11: the tracker veto must pause the run');
             AssertEqual(result.Processed, 6, `AP11: halt lands at the NEXT batch boundary (6, not 5) — got ${result.Processed}`);
             Assert(tracker.LastCursor?.Offset === 6, `AP11: the checkpointed cursor equals the processed count (got ${tracker.LastCursor?.Offset})`);
             Assert(tracker.Checkpoints.length === 2, `AP11: exactly 2 checkpoints before the halt (got ${tracker.Checkpoints.length})`);
+        }
+    },
+    {
+        Id: 'record-process.AP12',
+        Name: 'AP12: spend ceiling aggregate sums COALESCE(NULLIF(TotalCostRollup, 0), TotalCost, 0) against the live database',
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const rv = RunView.FromMetadataProvider(ctx.Provider);
+            const [entRes, agentRes] = await rv.RunViews([
+                { EntityName: 'MJ: Entities', Fields: ['ID', 'Name'], ResultType: 'simple', MaxRows: 1 },
+                { EntityName: 'MJ: AI Agents', Fields: ['ID'], ResultType: 'simple', MaxRows: 1 },
+            ], ctx.User);
+            Assert(entRes.Success, `AP12: failed to query seed entity: ${entRes.ErrorMessage ?? 'unknown'}`);
+            Assert(agentRes.Success, `AP12: failed to query seed AI agent: ${agentRes.ErrorMessage ?? 'unknown'}`);
+            const entity = entRes.Results?.[0] as { ID?: string; Name?: string } | undefined;
+            const agent = agentRes.Results?.[0] as { ID?: string } | undefined;
+            Assert(!!entity?.ID && !!entity?.Name, 'AP12: could not resolve a seed entity');
+            Assert(!!agent?.ID, 'AP12: could not resolve a seed AI agent');
+
+            Assert(
+                ctx.Provider instanceof DatabaseProviderBase,
+                'AP12 requires a DatabaseProviderBase so test AIAgentRun rows roll back cleanly inside a transaction.',
+            );
+            const dbProvider = ctx.Provider as DatabaseProviderBase;
+            const scopeRecordId = randomUUID().toUpperCase();
+            const processorKey = `SpendCeilingFallbackTest_${randomUUID().replace(/-/g, '')}`;
+            RecordProcessorRegistry.Instance.Register(processorKey, () => new FunctionRecordProcessor(async () => ({ Status: 'Succeeded' as const })));
+            let txStarted = false;
+            let bodyThrew = false;
+
+            try {
+                await dbProvider.BeginTransaction();
+                txStarted = true;
+                // 3 top-level rows (ParentRunID = NULL): 6.00 (null rollup) + 3.50 (non-zero rollup) + 0.75 (zero rollup) = $10.25
+                const fixtures: Array<{ totalCost: number; totalCostRollup: number | null }> = [
+                    { totalCost: 6.0, totalCostRollup: null },
+                    { totalCost: 0.5, totalCostRollup: 3.5 },
+                    { totalCost: 0.75, totalCostRollup: 0 },
+                ];
+                const now = new Date();
+                for (const fx of fixtures) {
+                    const run = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', ctx.User);
+                    run.NewRecord();
+                    run.AgentID = agent!.ID!;
+                    run.UserID = ctx.User.ID;
+                    run.Status = 'Completed';
+                    run.StartedAt = now;
+                    run.CompletedAt = now;
+                    run.ParentRunID = null;
+                    run.PrimaryScopeEntityID = entity!.ID!;
+                    run.PrimaryScopeRecordID = scopeRecordId;
+                    run.TotalCost = fx.totalCost;
+                    run.TotalCostRollup = fx.totalCostRollup;
+                    Assert(await run.Save(), `AP12: failed to save AIAgentRun: ${run.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                }
+
+                const makeRp = async (maxUsdPerDay: number): Promise<MJRecordProcessEntity> => {
+                    const rp = await ctx.Provider.GetEntityObject<MJRecordProcessEntity>('MJ: Record Processes', ctx.User);
+                    rp.NewRecord();
+                    rp.Name = `AP12 Spend Ceiling (${maxUsdPerDay})`;
+                    rp.EntityID = entity!.ID!;
+                    rp.Status = 'Active';
+                    rp.WorkType = processorKey as MJRecordProcessEntity['WorkType'];
+                    rp.ScopeType = 'Filter';
+                    rp.ScopeFilter = '1 = 0';
+                    rp.Configuration = JSON.stringify({
+                        runtime: {
+                            spendCeiling: {
+                                maxUsdPerDay,
+                                window: 'utc-day',
+                                scope: { kind: 'primary-scope', entityName: entity!.Name!, recordId: scopeRecordId },
+                            },
+                        },
+                    });
+                    return rp;
+                };
+
+                // At $10.00 ceiling: $10.25 >= $10.00 must pause before batch 1 (Processed = 0).
+                const paused = await new RecordProcessExecutor().Run(await makeRp(10.0), {
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                    Tracker: new NoOpTracker(),
+                    Scope: { Kind: 'records', RecordIDs: ['ap12-r1'] },
+                });
+                AssertEqual(paused.Status, 'Paused', `AP12: expected Paused at $10.00 ceiling (got ${paused.Status}: ${paused.ErrorMessage ?? ''})`);
+                AssertEqual(paused.Processed, 0, `AP12: expected 0 processed when paused before batch 1 (got ${paused.Processed})`);
+                Assert((paused.ErrorMessage ?? '').includes('$10.25 / $10.00 UTC day'), `AP12: expected '$10.25 / $10.00 UTC day' in reason (got "${paused.ErrorMessage ?? ''}")`);
+
+                // At $10.26 ceiling: $10.25 < $10.26 must proceed and complete.
+                const ok = await new RecordProcessExecutor().Run(await makeRp(10.26), {
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                    Tracker: new NoOpTracker(),
+                    Scope: { Kind: 'records', RecordIDs: ['ap12-r1'] },
+                });
+                AssertEqual(ok.Status, 'Completed', `AP12: expected Completed at $10.26 ceiling (got ${ok.Status}: ${ok.ErrorMessage ?? ''})`);
+                AssertEqual(ok.Processed, 1, `AP12: expected 1 processed at $10.26 ceiling (got ${ok.Processed})`);
+            } catch (err) {
+                bodyThrew = true;
+                throw err;
+            } finally {
+                RecordProcessorRegistry.Instance.Unregister(processorKey);
+                if (txStarted) {
+                    try {
+                        await dbProvider.RollbackTransaction();
+                    } catch (err) {
+                        const msg = err instanceof Error ? err.message : String(err);
+                        LogError(`record-process.AP12: RollbackTransaction failed for scopeRecordId=${scopeRecordId}: ${msg}`);
+                        if (!bodyThrew) {
+                            throw err;
+                        }
+                    }
+                }
+            }
         }
     },
 ];

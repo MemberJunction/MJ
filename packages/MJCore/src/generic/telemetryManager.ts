@@ -32,7 +32,9 @@
  */
 
 import { BaseSingleton, GetGlobalObjectStore, WarningManager } from '@memberjunction/global';
+import type { BaseEngineRegistry } from './baseEngineRegistry.js';
 import { Metadata } from './metadata.js';
+import { GetDiagnosticContext, IsDiagnosticCaptureSuppressed } from './logging.js';
 
 // ============================================================================
 // TYPES - Using union types per MJ style guide
@@ -65,7 +67,8 @@ export type TelemetryCategory =
     | 'AI'
     | 'Cache'
     | 'Coalesce'
-    | 'Custom';
+    | 'Custom'
+    | 'Integration';
 
 /**
  * Severity levels for telemetry insights
@@ -92,6 +95,8 @@ export interface TelemetryRunViewParams {
     ViewID?: string;
     /** View name if running a saved view */
     ViewName?: string;
+    /** Effective semantic AlternateBaseView name (explicit or pinned on ViewEntity) */
+    AlternateBaseView?: string;
     /** SQL WHERE clause filter */
     ExtraFilter?: string;
     /** SQL ORDER BY clause */
@@ -158,6 +163,13 @@ export interface TelemetryRunViewsBatchParams {
      * (one entry per view, same order). See {@link StartRows}.
      */
     AfterKeys?: (string | undefined)[];
+    /**
+     * Per-view effective semantic `AlternateBaseView` names, parallel to {@link Entities}
+     * (one entry per view, same order). Keeps reads of the same entity over different
+     * alternate base views on distinct telemetry fingerprints so the Duplicate analyzer
+     * does not falsely flag them as redundant.
+     */
+    AlternateBaseViews?: (string | undefined)[];
     /** Internal marker for engine-initiated calls */
     _fromEngine?: boolean;
     /** When true, every view in the batch opted out of optimization/redundancy analyzers. */
@@ -299,12 +311,22 @@ export interface TelemetryNetworkParams {
     method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
     /** Request URL or endpoint */
     url?: string;
+    /** GraphQL or RPC operation kind/type */
+    operationType?: string;
+    /** GraphQL or RPC operation name */
+    operationName?: string;
     /** Response status code */
     statusCode?: number;
+    /** Alias for status code / status */
+    status?: number | string;
     /** Request size in bytes */
     requestSize?: number;
     /** Response size in bytes */
     responseSize?: number;
+    /** W3C traceparent trace ID */
+    traceId?: string;
+    /** Number of retries performed (e.g. JWT_EXPIRED refresh) */
+    retryCount?: number;
 }
 
 /**
@@ -346,6 +368,7 @@ export interface TelemetryCategoryParamsMap {
     Coalesce: TelemetryCoalesceParams;
     Network: TelemetryNetworkParams;
     Custom: TelemetryCustomParams;
+    Integration: TelemetryCustomParams;
 }
 
 // ============================================================================
@@ -374,6 +397,11 @@ export interface TelemetrySettings {
          * one insight is appended per emitted warning and they were never released.
          */
         maxInsights?: number;
+        /**
+         * Cap on concurrently open in-flight events (`_activeEvents`) to prevent leaks
+         * when `StartEvent` is not matched by `EndEvent`. Defaults to 2000.
+         */
+        maxActiveEvents?: number;
         maxAgeMs?: number;
     };
     /** Duplicate detection settings */
@@ -396,6 +424,33 @@ export interface MemorySnapshot {
     heapTotal: number;
     timestamp: number;
 }
+
+/**
+ * Lifecycle phase an {@link TelemetryEventCallback} is notified for: `'start'` when an event is
+ * created (via {@link TelemetryManager.StartEvent}), `'end'` when it completes (via
+ * {@link TelemetryManager.EndEvent} or {@link TelemetryManager.RecordEvent}).
+ */
+export type TelemetryEventLifecycleType = 'start' | 'end';
+
+/**
+ * Configuration options for {@link TelemetryManager.OnEvent}.
+ */
+export interface TelemetryOnEventOptions {
+    /**
+     * Which lifecycle phases to receive. Defaults to:
+     * - `['start', 'end']` when `listener.length >= 2`
+     * - `['end']` when `listener.length < 2`
+     */
+    Phases?: readonly TelemetryEventLifecycleType[];
+}
+
+/**
+ * Callback signature for {@link TelemetryManager.OnEvent}. Invoked synchronously; must never throw
+ * in a way that should disrupt the producer — `OnEvent` already catches and swallows exceptions,
+ * but implementations should still avoid relying on that as a substitute for their own error
+ * handling.
+ */
+export type TelemetryEventCallback = (event: TelemetryEvent, type: TelemetryEventLifecycleType) => void;
 
 /**
  * A single telemetry event
@@ -427,6 +482,10 @@ export interface TelemetryEvent<T extends TelemetryParamsUnion = TelemetryParams
 
     // Hierarchy
     parentEventId?: string;
+    /** Correlation trace ID (from W3C traceparent or DiagnosticContext) */
+    traceId?: string;
+    /** Active diagnostic session ID if captured inside a diagnostic session */
+    sessionId?: string;
 }
 
 /**
@@ -476,11 +535,11 @@ export interface TelemetryInsight {
  */
 export interface TelemetryAnalyzerContext {
     /** Recent events (last N or time window) */
-    recentEvents: TelemetryEvent[];
+    recentEvents: TelemetryEvent[];  // case-violation-ok-legacy-back-compat: existing plugins construct the public analyzer context as an object literal
     /** Aggregated patterns */
-    patterns: Map<string, TelemetryPattern>;
+    patterns: Map<string, TelemetryPattern>;  // case-violation-ok-legacy-back-compat: existing plugins construct the public analyzer context as an object literal
     /** Access to engine registry for cross-referencing */
-    getEngineLoadedEntities(): Map<string, string[]>;
+    getEngineLoadedEntities(): Map<string, string[]>;  // case-violation-ok-legacy-back-compat: existing plugins construct the public analyzer context as an object literal
 }
 
 /**
@@ -621,6 +680,35 @@ export function isNetworkParams(params: TelemetryParamsUnion): params is Telemet
 // BUILT-IN ANALYZERS
 // ============================================================================
 
+// The analyzer contract counts the last 1,000 completions before filtering exemptions.
+const ANALYZER_WINDOW_SIZE = 1000;
+
+// Only manager-owned analyzers use these shortcuts. Calls through GetAnalyzers() and
+// custom analyzers continue to work against a plain TelemetryAnalyzerContext.
+class BuiltInAnalyzerContext implements TelemetryAnalyzerContext {
+    private events?: TelemetryEvent[];
+
+    constructor(
+        public readonly patterns: TelemetryAnalyzerContext['patterns'],
+        public readonly getEngineLoadedEntities: TelemetryAnalyzerContext['getEngineLoadedEntities'],
+        private readonly snapshot: () => TelemetryEvent[],
+        public readonly HasThreeVariations: (entityName: string) => boolean,
+        public readonly IsSuppressed: (analyzer: string, title: string, entityName?: string) => boolean,
+    ) {}
+
+    public get recentEvents(): TelemetryEvent[] {
+        return this.events ??= this.snapshot();
+    }
+
+    /** Older registry bridges expose only the full tracking map. Both lookups use exact names. */
+    public GetEnginesLoadingEntity(entityName: string): string[] | undefined {
+        const registry: Partial<Pick<BaseEngineRegistry, 'GetEnginesLoadingEntity'>> | undefined =
+            GetGlobalObjectStore()?.__MJ_ENGINE_REGISTRY__;
+        if (!registry) return undefined;
+        return registry.GetEnginesLoadingEntity?.(entityName) ?? this.getEngineLoadedEntities().get(entityName);
+    }
+}
+
 /**
  * Detects when RunView is called for an entity already loaded by an engine.
  * Suggests using the engine's cached data instead.
@@ -646,8 +734,12 @@ class EngineOverlapAnalyzer implements TelemetryAnalyzer {
         const entityName = params.EntityName;
         if (!entityName) return null;
 
-        const loadedEntities = context.getEngineLoadedEntities();
-        const engines = loadedEntities.get(entityName);
+        const title = 'Entity Already in Engine';
+        if (context instanceof BuiltInAnalyzerContext && context.IsSuppressed(this.name, title, entityName)) return null;
+
+        const engines = context instanceof BuiltInAnalyzerContext
+            ? context.GetEnginesLoadingEntity(entityName)
+            : context.getEngineLoadedEntities().get(entityName);
 
         if (engines && engines.length > 0) {
             return {
@@ -655,7 +747,7 @@ class EngineOverlapAnalyzer implements TelemetryAnalyzer {
                 severity: 'optimization',
                 analyzerName: this.name,
                 category: this.category,
-                title: 'Entity Already in Engine',
+                title,
                 entityName,
                 message: `RunView for "${entityName}" called, but this entity is already loaded by: ${engines.join(', ')}`,
                 suggestion: `Consider using ${engines[0]} cached data instead of a separate RunView call`,
@@ -684,6 +776,11 @@ class SameEntityMultipleCallsAnalyzer implements TelemetryAnalyzer {
         const entityName = params.EntityName;
         if (!entityName) return null;
 
+        const title = 'Multiple Queries for Same Entity';
+        if (context instanceof BuiltInAnalyzerContext) {
+            if (context.IsSuppressed(this.name, title, entityName) || !context.HasThreeVariations(entityName)) return null;
+        }
+
         // Count distinct RunViews for same entity in recent events
         const entityEvents = context.recentEvents.filter(e => {
             if (e.category !== 'RunView') return false;
@@ -700,7 +797,7 @@ class SameEntityMultipleCallsAnalyzer implements TelemetryAnalyzer {
                 severity: 'optimization',
                 analyzerName: this.name,
                 category: this.category,
-                title: 'Multiple Queries for Same Entity',
+                title,
                 entityName,
                 message: `Entity "${entityName}" queried ${entityEvents.length} times with ${uniqueFingerprints.size} different filter combinations`,
                 suggestion: `Consider creating a dedicated engine to load and cache ${entityName} data centrally`,
@@ -747,6 +844,9 @@ class ParallelizationOpportunityAnalyzer implements TelemetryAnalyzer {
         // Guard 1: an already-batched RunViews call is not a candidate to be batched.
         if (!IsSingleRunViewParams(event.params)) return null;
 
+        const title = 'Sequential Queries Could Be Parallelized';
+        if (context instanceof BuiltInAnalyzerContext && context.IsSuppressed(this.name, title)) return null;
+
         // Guard 2 (best-effort): when this event carries a stack trace, attribute it to a caller and
         // require neighbors to match. Absent stack traces (standard level), callSite is null and the
         // per-neighbor match is skipped — Guard 1's single-only filter still applies.
@@ -778,7 +878,7 @@ class ParallelizationOpportunityAnalyzer implements TelemetryAnalyzer {
                 severity: 'optimization',
                 analyzerName: this.name,
                 category: this.category,
-                title: 'Sequential Queries Could Be Parallelized',
+                title,
                 message: `${allEvents.length} RunView calls executed sequentially: ${entities.join(', ')}`,
                 suggestion: `Use RunViews (batch) to execute these queries in parallel for better performance`,
                 relatedEventIds: allEvents.map(e => e.id),
@@ -811,18 +911,24 @@ class DuplicateRunViewAnalyzer implements TelemetryAnalyzer {
             const params = event.params as TelemetryRunViewParams | TelemetryRunViewsBatchParams;
 
             // Handle both single RunView (EntityName) and batch RunViews (Entities array)
-            const entityName = IsSingleRunViewParams(params)
-                ? params.EntityName || 'Unknown'
-                : IsBatchRunViewParams(params)
-                    ? params.Entities.filter(Boolean).join(', ')
-                    : 'Unknown';
+            let entityName = 'Unknown';
+            if (IsSingleRunViewParams(params)) {
+                entityName = params.EntityName || 'Unknown';
+            } else if (IsBatchRunViewParams(params)) {
+                entityName = params.Entities.length === 1
+                    ? params.Entities[0] || ''
+                    : params.Entities.filter(Boolean).join(', ');
+            }
+
+            const title = 'Duplicate RunView Detected';
+            if (context instanceof BuiltInAnalyzerContext && context.IsSuppressed(this.name, title, entityName)) return null;
 
             return {
                 id: `duplicate-${event.fingerprint}-${Date.now()}`,
                 severity: 'warning',
                 analyzerName: this.name,
                 category: this.category,
-                title: 'Duplicate RunView Detected',
+                title,
                 entityName,
                 message: `Identical RunView (${entityName}, same filter/orderBy) called ${pattern.count} times`,
                 suggestion: `Cache the result or use an engine to avoid redundant database queries`,
@@ -853,6 +959,7 @@ const DEFAULT_SETTINGS: TelemetrySettings = {
         enabled: true,
         maxEvents: 10000,
         maxInsights: 1000,
+        maxActiveEvents: 2000,
         maxAgeMs: 30 * 60 * 1000  // 30 minutes
     },
     duplicateDetection: {
@@ -864,6 +971,46 @@ const DEFAULT_SETTINGS: TelemetrySettings = {
         dedupeWindowMs: 30000  // 30 seconds
     }
 };
+
+const SENSITIVE_TELEMETRY_KEYS = /(?:token|password|secret|authorization|apikey|api_key|connectionstring|connection_string)/i;
+
+const SAFE_NUMERIC_TOKEN_KEYS: ReadonlySet<string> = new Set([
+    'inputTokens',
+    'outputTokens',
+    'promptTokens',
+    'completionTokens',
+    'totalTokens',
+    'cachedInputTokens',
+]);
+
+type TelemetryParamValue = string | number | boolean | object | null | undefined;
+
+/**
+ * Sanitizes telemetry params by redacting values whose key looks sensitive (credentials, secrets,
+ * auth tokens, connection strings). Finite numeric values for allowlisted token keys
+ * ({@link SAFE_NUMERIC_TOKEN_KEYS}) are preserved untouched so `mj.ai.tokens` OTel counters and
+ * cost-tracking analyzers keep working. All other matching sensitive keys (including non-allowlisted
+ * numeric secrets, NaN/Infinity token values, objects, and strings) are redacted to `'[REDACTED]'`.
+ */
+function sanitizeTelemetryParams<T extends TelemetryParamsUnion>(params: T): T {
+    if (!params || typeof params !== 'object') {
+        return params;
+    }
+    let cloned: Record<string, TelemetryParamValue> | null = null;
+    const record = params as Record<string, TelemetryParamValue>;
+    for (const [key, val] of Object.entries(record)) {
+        if (SENSITIVE_TELEMETRY_KEYS.test(key) && val !== undefined && val !== null) {
+            const isSafeNumericToken = SAFE_NUMERIC_TOKEN_KEYS.has(key) && typeof val === 'number' && Number.isFinite(val);
+            if (!isSafeNumericToken) {
+                if (!cloned) {
+                    cloned = { ...record };
+                }
+                cloned[key] = '[REDACTED]';
+            }
+        }
+    }
+    return (cloned ?? params) as T;
+}
 
 /**
  * How often the O(n) map sweeps in `trimIfNeeded` are allowed to run. `trimIfNeeded` is called on
@@ -888,13 +1035,80 @@ const DEEP_TRIM_INTERVAL_MS = 60000;
 export class TelemetryManager extends BaseSingleton<TelemetryManager> {
     private _settings: TelemetrySettings;
     private _events: TelemetryEvent[] = [];
+    private analyzerDepth = 0;
     private _patterns: Map<string, TelemetryPattern> = new Map();
     private _activeEvents: Map<string, TelemetryEvent> = new Map();
 
     // Analyzer infrastructure
+    private readonly builtInAnalyzers: TelemetryAnalyzer[] = [
+        new EngineOverlapAnalyzer(),
+        new SameEntityMultipleCallsAnalyzer(),
+        new ParallelizationOpportunityAnalyzer(),
+        new DuplicateRunViewAnalyzer(),
+    ];
     private _analyzers: TelemetryAnalyzer[] = [];
     private _insights: TelemetryInsight[] = [];
     private _insightDedupeWindow: Map<string, number> = new Map();
+    private _listeners: Map<TelemetryEventCallback, ReadonlySet<TelemetryEventLifecycleType>> = new Map();
+
+    /**
+     * Subscribe to telemetry events as they start and complete (zero-polling flight recorder /
+     * OpenTelemetry span-bridge hook).
+     *
+     * - **2-arg listeners** `(event, type) => ...`: receive balanced `'start'` and `'end'` notifications
+     *   from both `StartEvent`+`EndEvent` and `RecordEvent` (which fires both in immediate succession).
+     * - **1-arg listeners** `(event) => ...`: fire **only once** on `'end'` (when `elapsedMs` is populated)
+     *   for both `StartEvent`+`EndEvent` and `RecordEvent`.
+     * - Listeners can explicitly select phases by passing `{ Phases: ['start', 'end'] }` (or `['start']`, `['end']`).
+     *
+     * Exceptions thrown by `listener` are caught and swallowed — an observer must never disrupt
+     * the producer it is observing. Notification is skipped entirely while diagnostic capture is
+     * suppressed ({@link IsDiagnosticCaptureSuppressed}).
+     *
+     * @returns An idempotent unsubscribe function.
+     */
+    public OnEvent(listener: TelemetryEventCallback, options?: TelemetryOnEventOptions): () => void {
+        const phases: ReadonlySet<TelemetryEventLifecycleType> = options?.Phases
+            ? new Set(options.Phases)
+            : listener.length >= 2
+                ? new Set(['start', 'end'])
+                : new Set(['end']);
+
+        this._listeners.set(listener, phases);
+        let unsubscribed = false;
+        return () => {
+            if (unsubscribed) return;
+            unsubscribed = true;
+            this._listeners.delete(listener);
+        };
+    }
+
+    /**
+     * Epoch time origin (milliseconds) for converting relative `performance.now()` timestamps
+     * (`startTime` / `endTime`) to UTC wall-clock milliseconds.
+     */
+    public get TimeOrigin(): number {
+        if (typeof performance !== 'undefined' && typeof performance.timeOrigin === 'number') {
+            return performance.timeOrigin;
+        }
+        return 0;
+    }
+
+    private notifyEventListeners(event: TelemetryEvent, type: TelemetryEventLifecycleType): void {
+        if (this._listeners.size === 0 || IsDiagnosticCaptureSuppressed()) {
+            return;
+        }
+        for (const [listener, phases] of this._listeners) {
+            if (!phases.has(type)) {
+                continue;
+            }
+            try {
+                listener(event, type);
+            } catch {
+                // Listeners must never disrupt telemetry recording
+            }
+        }
+    }
 
     /**
      * When the two map sweeps in {@link trimIfNeeded} last ran. They are O(n) over their maps,
@@ -913,7 +1127,9 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
     protected constructor() {
         super();
         this._settings = this.loadSettings();
-        this.registerBuiltInAnalyzers();
+        for (const analyzer of this.builtInAnalyzers) {
+            this.RegisterAnalyzer(analyzer);
+        }
     }
 
     // ========== CONFIGURATION ==========
@@ -1068,20 +1284,40 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
 
         const level = this.GetLevelForCategory(category);
         const levelValue = this.GetLevelValue(level);
+        const diagCtx = GetDiagnosticContext();
+        const sanitizedParams = sanitizeTelemetryParams(params);
+        const paramTraceId = (sanitizedParams as { traceId?: string })?.traceId;
 
         const event: TelemetryEvent = {
             id: this.generateId(),
             category,
             operation,
-            fingerprint: this.generateFingerprint(category, params),
+            fingerprint: this.generateFingerprint(category, sanitizedParams),
             startTime: this.getTimestamp(),
-            userId,
-            params: levelValue >= TelemetryLevelValue['standard'] ? params : ({} as TelemetryParamsUnion),
+            userId: userId ?? diagCtx?.userId,
+            traceId: paramTraceId ?? diagCtx?.traceId,
+            sessionId: diagCtx?.sessionId,
+            params: levelValue >= TelemetryLevelValue['standard'] ? sanitizedParams : ({} as TelemetryParamsUnion),
             stackTrace: levelValue >= TelemetryLevelValue['verbose'] ? this.captureStackTrace() : undefined,
             memoryBefore: levelValue >= TelemetryLevelValue['debug'] ? this.captureMemory() : undefined
         };
 
+        const maxActive = this._settings.autoTrim.maxActiveEvents ?? 2000;
+        if (this._settings.autoTrim.enabled && maxActive > 0 && this._activeEvents.size >= maxActive) {
+            const oldestKey = this._activeEvents.keys().next().value;
+            if (oldestKey !== undefined) {
+                const evicted = this._activeEvents.get(oldestKey);
+                this._activeEvents.delete(oldestKey);
+                if (evicted) {
+                    evicted.endTime = this.getTimestamp();
+                    evicted.elapsedMs = evicted.endTime - evicted.startTime;
+                    this.notifyEventListeners(evicted, 'end');
+                }
+            }
+        }
+
         this._activeEvents.set(event.id, event);
+        this.notifyEventListeners(event, 'start');
         return event.id;
     }
 
@@ -1101,7 +1337,11 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
 
         // Merge additional params if provided
         if (additionalParams) {
-            event.params = { ...event.params, ...additionalParams } as TelemetryParamsUnion;
+            event.params = sanitizeTelemetryParams({ ...event.params, ...additionalParams } as TelemetryParamsUnion);
+            const mergedTraceId = (event.params as { traceId?: string })?.traceId;
+            if (mergedTraceId && !event.traceId) {
+                event.traceId = mergedTraceId;
+            }
         }
 
         event.endTime = this.getTimestamp();
@@ -1116,6 +1356,7 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
         this.updatePattern(event);
         this.runAnalyzers(event);
         this.trimIfNeeded();
+        this.notifyEventListeners(event, 'end');
 
         return event;
     }
@@ -1223,17 +1464,22 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
         const level = this.GetLevelForCategory(category);
         const levelValue = this.GetLevelValue(level);
         const now = this.getTimestamp();
+        const diagCtx = GetDiagnosticContext();
+        const sanitizedParams = sanitizeTelemetryParams(params);
+        const paramTraceId = (sanitizedParams as { traceId?: string })?.traceId;
 
         const event: TelemetryEvent = {
             id: this.generateId(),
             category,
             operation,
-            fingerprint: this.generateFingerprint(category, params),
+            fingerprint: this.generateFingerprint(category, sanitizedParams),
             startTime: now - elapsedMs,
             endTime: now,
             elapsedMs,
-            userId,
-            params: levelValue >= TelemetryLevelValue['standard'] ? params : ({} as TelemetryParamsUnion),
+            userId: userId ?? diagCtx?.userId,
+            traceId: paramTraceId ?? diagCtx?.traceId,
+            sessionId: diagCtx?.sessionId,
+            params: levelValue >= TelemetryLevelValue['standard'] ? sanitizedParams : ({} as TelemetryParamsUnion),
             stackTrace: levelValue >= TelemetryLevelValue['verbose'] ? this.captureStackTrace() : undefined
         };
 
@@ -1241,6 +1487,11 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
         this.updatePattern(event);
         this.runAnalyzers(event);
         this.trimIfNeeded();
+        // RecordEvent has no real "start" moment (the event is already complete), but both
+        // lifecycle phases fire in immediate succession so OTel-style span bridges that track
+        // open spans by event id see a balanced start/end pair rather than an orphaned 'end'.
+        this.notifyEventListeners(event, 'start');
+        this.notifyEventListeners(event, 'end');
     }
 
     // ========== PATTERN DETECTION ==========
@@ -1378,13 +1629,6 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
 
     // ========== ANALYZER SYSTEM ==========
 
-    private registerBuiltInAnalyzers(): void {
-        this.RegisterAnalyzer(new EngineOverlapAnalyzer());
-        this.RegisterAnalyzer(new SameEntityMultipleCallsAnalyzer());
-        this.RegisterAnalyzer(new ParallelizationOpportunityAnalyzer());
-        this.RegisterAnalyzer(new DuplicateRunViewAnalyzer());
-    }
-
     /**
      * Register a custom analyzer
      */
@@ -1467,8 +1711,15 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
             return;
         }
 
-        const context = this.buildAnalyzerContext();
+        this.analyzerDepth++;
+        try {
+            this.dispatchAnalyzers(event, this.buildAnalyzerContext());
+        } finally {
+            this.analyzerDepth--;
+        }
+    }
 
+    private dispatchAnalyzers(event: TelemetryEvent, context: TelemetryAnalyzerContext): void {
         for (const analyzer of this._analyzers) {
             try {
                 const insight = analyzer.analyze(event, context);
@@ -1487,19 +1738,47 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
     }
 
     private buildAnalyzerContext(): TelemetryAnalyzerContext {
-        return {
-            // Exclude exempt events so they don't inflate per-entity / sequential counts for OTHER queries.
-            recentEvents: this._events.slice(-1000).filter(e => !this.isEventExempt(e)),
-            patterns: this._patterns,
-            getEngineLoadedEntities: () => {
-                // Integration with BaseEngineRegistry
-                const g = GetGlobalObjectStore();
-                if (g && g.__MJ_ENGINE_REGISTRY__) {
-                    return g.__MJ_ENGINE_REGISTRY__.GetEntityLoadTracking?.() || new Map();
-                }
-                return new Map();
-            }
-        };
+        // Fix both boundaries before dispatch, even if a nested notification appends another event.
+        const history = this._events;
+        const end = history.length;
+        const start = Math.max(0, end - ANALYZER_WINDOW_SIZE);
+        const snapshot = () => history.slice(start, end).filter(e => !this.isEventExempt(e));
+
+        // A plugin can keep the context beyond this call or modify its snapshot. Preserve the
+        // original eager, shared array in that case and never hand it a reference to the full log.
+        if (this._analyzers.some(analyzer => !this.builtInAnalyzers.includes(analyzer))) {
+            return { recentEvents: snapshot(), patterns: this._patterns, getEngineLoadedEntities: this.getEngineLoadedEntities };
+        }
+
+        return new BuiltInAnalyzerContext(
+            this._patterns, this.getEngineLoadedEntities, snapshot,
+            entity => this.hasThreeVariations(history, start, end, entity),
+            (name, title, entity) => this.recentlyEmitted(this.dedupeKey(name, title, entity), Date.now()),
+        );
+    }
+
+    /**
+     * Reject the common repeated read without allocating a history snapshot, event lists or a Set.
+     * Once three fingerprints exist the analyzer still computes exact counts and IDs in log order.
+     * Read live events because callers can retain and mutate params, including their exemption.
+     */
+    private hasThreeVariations(history: TelemetryEvent[], start: number, end: number, entityName: string): boolean {
+        let first: string | undefined;
+        let second: string | undefined;
+        for (let i = end - 1; i >= start; i--) {
+            const event = history[i];
+            if (event.category !== 'RunView' || event.fingerprint === first || event.fingerprint === second) continue;
+            if (!IsSingleRunViewParams(event.params) || event.params.EntityName !== entityName || this.isEventExempt(event)) continue;
+            if (first === undefined) first = event.fingerprint;
+            else if (second === undefined) second = event.fingerprint;
+            else return true;
+        }
+        return false;
+    }
+
+    private getEngineLoadedEntities(): Map<string, string[]> {
+        const g = GetGlobalObjectStore();
+        return g?.__MJ_ENGINE_REGISTRY__?.GetEntityLoadTracking?.() || new Map();
     }
 
     /**
@@ -1567,6 +1846,15 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
         }
     }
 
+    private dedupeKey(analyzer: string, title: string, entityName?: string): string {
+        return `${analyzer}:${entityName || ''}:${title}`;
+    }
+
+    private recentlyEmitted(key: string, now: number): boolean {
+        const lastEmit = this._insightDedupeWindow.get(key);
+        return !!lastEmit && now - lastEmit < this._settings.analyzers.dedupeWindowMs;
+    }
+
     private shouldEmitInsight(insight: TelemetryInsight): boolean {
         // Suppress "create/use a dedicated engine" suggestions for entities that have opted out of
         // caching — the AllowCaching=false flag already declares them unsuitable for engine caching.
@@ -1574,16 +1862,11 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
             return false;
         }
 
-        // Dedupe similar insights within a time window
-        const dedupeKey = `${insight.analyzerName}:${insight.entityName || ''}:${insight.title}`;
-        const lastEmit = this._insightDedupeWindow.get(dedupeKey);
         const now = Date.now();
+        const key = this.dedupeKey(insight.analyzerName, insight.title, insight.entityName);
+        if (this.recentlyEmitted(key, now)) return false;
 
-        if (lastEmit && now - lastEmit < this._settings.analyzers.dedupeWindowMs) {
-            return false;
-        }
-
-        this._insightDedupeWindow.set(dedupeKey, now);
+        this._insightDedupeWindow.set(key, now);
         return true;
     }
 
@@ -1685,7 +1968,10 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
                     const rawStartRow = params.StartRows?.[index];
                     const startRow = rawStartRow ? String(rawStartRow) : '';
                     const afterKey = params.AfterKeys?.[index]?.trim() ?? '';
-                    return `${e}\x1f${filter}\x1f${orderBy}\x1f${startRow}\x1f${afterKey}`;
+                    const abv = params.AlternateBaseViews?.[index]?.toLowerCase().trim() ?? '';
+                    return abv
+                        ? `${e}\x1f${filter}\x1f${orderBy}\x1f${startRow}\x1f${afterKey}\x1f${abv}`
+                        : `${e}\x1f${filter}\x1f${orderBy}\x1f${startRow}\x1f${afterKey}`;
                 })
                 .filter((t): t is string => Boolean(t))
                 .sort();
@@ -1707,6 +1993,7 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
             // duplicated first-page read is still detected.
             return {
                 entity: params.EntityName?.toLowerCase().trim(),
+                alternateBaseView: params.AlternateBaseView?.toLowerCase().trim() || undefined,
                 filter: params.ExtraFilter?.toLowerCase().trim(),
                 orderBy: params.OrderBy?.toLowerCase().trim(),
                 resultType: params.ResultType,
@@ -1870,14 +2157,20 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
         const { maxEvents, maxAgeMs } = this._settings.autoTrim;
         const now = this.getTimestamp();
 
-        // Trim by age
-        if (maxAgeMs) {
+        // Trim by age (fast-path O(1) check on head when oldest event is still within maxAgeMs)
+        if (maxAgeMs && this._events.length > 0 && now - this._events[0].startTime >= maxAgeMs) {
             this._events = this._events.filter(e => now - e.startTime < maxAgeMs);
         }
 
         // Trim by count
         if (maxEvents && this._events.length > maxEvents) {
-            this._events = this._events.slice(-maxEvents);
+            // In steady state we retire just one event. A nested completion must
+            // leave the outer analyzer's lazy snapshot and its indices intact.
+            if (this.analyzerDepth === 0 && this._events.length === maxEvents + 1) {
+                this._events.shift();
+            } else {
+                this._events = this._events.slice(-maxEvents);
+            }
         }
 
         // Three collections derived from `_events` need bounding on the same schedule: `_insights`
@@ -1994,7 +2287,8 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
             AI: { events: 0, totalMs: 0 },
             Cache: { events: 0, totalMs: 0 },
             Coalesce: { events: 0, totalMs: 0 },
-            Custom: { events: 0, totalMs: 0 }
+            Custom: { events: 0, totalMs: 0 },
+            Integration: { events: 0, totalMs: 0 }
         };
 
         for (const event of this._events) {

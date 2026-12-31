@@ -1,3 +1,5 @@
+import type { BridgeConfiguration } from '@memberjunction/ai-bridge-base';
+
 /**
  * The injectable **LiveKit room SDK seam** — the minimal set of operations
  * {@link import('./livekit-bridge').LiveKitBridge} needs from LiveKit, declared as an interface so the
@@ -24,8 +26,8 @@
  * - {@link publishAudioFrame} → publishing PCM on the bot's audio track (the agent's voice).
  * - {@link onAudioTrack} → subscribing each remote participant's audio track; LiveKit delivers tracks
  *   **per participant**, which is the native source of speaker labels for diarization (no extra mixer).
- * - {@link publishVideoFrame} / {@link publishScreenFrame} → publishing the bot's camera / screen-share
- *   tracks (LiveKit does full A/V/screen; the realtime models light audio first).
+ * - {@link publishAvatarMedia} → publishing the agent's live avatar: its face on the bot's camera track and its voice
+ *   on the audio track. That is the bot's only video out: it publishes no raw camera frames and no screen share.
  * - {@link onParticipantJoin} / {@link onParticipantLeave} / {@link getParticipants} → the room's
  *   `ParticipantConnected` / `ParticipantDisconnected` events + the participant list.
  * - {@link sendDataMessage} → the LiveKit **data channel** (reliable data publish) — used for chat.
@@ -76,6 +78,67 @@ export interface LiveKitAudioFrame {
     TimestampMs?: number;
 }
 
+/** Which of a participant's video sources a frame comes from: their camera or a screen they share. */
+export type LiveKitVideoSourceKind = 'camera' | 'screen';
+
+/**
+ * One sampled frame of a person's camera or shared screen, from someone who lets agents see them. Already encoded for
+ * the model (JPEG) and paced to the model's rate by the room client.
+ */
+export interface LiveKitVideoFrame {
+    /** The encoded image. */
+    Bytes: ArrayBuffer;
+    /** The image format. */
+    MimeType: 'image/jpeg';
+    /** The participant whose camera or screen this is. */
+    ParticipantIdentity: string;
+    /** Their display name, when known. */
+    DisplayName?: string;
+    /** Which of their sources this is. */
+    Source: LiveKitVideoSourceKind;
+    /** The encoded image's width in pixels. */
+    Width: number;
+    /** The encoded image's height in pixels. */
+    Height: number;
+    /** Epoch-ms capture timestamp. */
+    TimestampMs: number;
+}
+
+/**
+ * A camera or screen the room client stopped reading: the person opted out, left, stopped sharing or turned it off, or
+ * the client moved the agent's view to another source.
+ */
+export interface LiveKitVideoSourceEnd {
+    /** The participant whose source it was. */
+    ParticipantIdentity: string;
+    /** Their display name, when known. */
+    DisplayName?: string;
+    /** Which of their sources ended. */
+    Source: LiveKitVideoSourceKind;
+}
+
+/**
+ * One piece of the agent's live avatar for the room client to publish: fragmented MP4 (an init segment, or `moof` +
+ * `mdat` fragments) whose video becomes the bot's camera track and whose audio is the agent's voice.
+ */
+export interface LiveKitAvatarMediaChunk {
+    /** The piece's bytes. The room client may take ownership of the buffer (transfer it to another thread). */
+    Bytes: ArrayBuffer;
+    /** Its MIME type, for example `'video/mp4'`. */
+    MimeType: string;
+}
+
+/** Why the room client can no longer show the agent's avatar: its decoders kept failing, or the room refused the track. */
+export type LiveKitAvatarFailure = 'decoder-failed' | 'publish-failed';
+
+/** A change in what the room client shows of the agent's avatar. */
+export interface LiveKitAvatarStatus {
+    /** `'on'`: the avatar's video track is published. `'audio-only'`: the avatar was taken down; the voice goes on. */
+    State: 'on' | 'audio-only';
+    /** Why, when {@link State} is `'audio-only'`. */
+    Reason?: LiveKitAvatarFailure;
+}
+
 /** Arguments to {@link ILiveKitRoomSdk.connect} — what the bot needs to join an MJ-native room. */
 export interface LiveKitConnectArgs {
     /** The LiveKit room server URL (e.g. `wss://livekit.myorg.com`). MJ-owned, self-hosted. */
@@ -97,6 +160,49 @@ export interface LiveKitConnectResult {
     /** The LiveKit room name the bot joined (the durable external connection id). */
     RoomName: string;
 }
+
+/** Inbound data-channel message surfaced across the SDK seam. */
+export interface LiveKitSdkDataMessage {
+    /** Decoded UTF-8 text payload. */
+    Text: string;
+    /** Optional raw payload bytes. */
+    Bytes?: Uint8Array;
+    /** Topic under which the message was published (e.g. `'mj.chat'`, `'mj.handRaised'`, `'lk-chat'`). */
+    Topic?: string;
+    /** Identity of the participant that published the message, if known. */
+    SenderIdentity?: string;
+}
+
+/** Inbound completed text stream surfaced across the SDK seam. */
+export interface LiveKitSdkTextStreamMessage {
+    /** LiveKit stream identifier. */
+    StreamId: string;
+    /** Stream topic (e.g. `'mj.chat'`, `'lk.transcription'`). */
+    Topic: string;
+    /** Full UTF-8 stream text. */
+    Text: string;
+    /** Identity of the participant that opened the stream, if known. */
+    SenderIdentity?: string;
+    /** Custom attributes attached to the stream, if any. */
+    Attributes?: Readonly<Record<string, string>>;
+}
+
+/** Inbound LiveKit RPC invocation request surfaced to a registered handler. */
+export interface LiveKitSdkRpcRequest {
+    /** Unique RPC request identifier. */
+    RequestId: string;
+    /** Identity of the participant that invoked the method. */
+    CallerIdentity: string;
+    /** Registered RPC method name. */
+    Method: string;
+    /** UTF-8 string payload sent by the caller. */
+    Payload: string;
+    /** Caller response timeout budget in milliseconds. */
+    ResponseTimeoutMs: number;
+}
+
+/** Callback invoked when a remote participant calls a registered RPC method. */
+export type LiveKitSdkRpcHandler = (request: LiveKitSdkRpcRequest) => Promise<string>;
 
 /**
  * The minimal LiveKit room SDK surface the {@link import('./livekit-bridge').LiveKitBridge} depends on.
@@ -138,20 +244,38 @@ export interface ILiveKitRoomSdk {
     onAudioTrack(cb: (frame: LiveKitAudioFrame) => void): void;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 
     /**
-     * Publishes one raw video frame on the bot's camera track. LiveKit does full video; the realtime
-     * models light audio first, so this is wired but typically unused until a model emits video.
+     * Subscribes sampled camera and screen frames from people who let agents see them (what the agent SEES). Only fires
+     * when the session's configuration asked the room client to watch. Optional: an SDK without inbound video omits it.
+     * "Latest handler wins."
      *
-     * @param frame The encoded/raw video frame bytes to publish.
+     * @param cb Invoked with each sampled frame.
      */
-    publishVideoFrame(frame: ArrayBuffer): void;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    onVideoTrack?(cb: (frame: LiveKitVideoFrame) => void): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
 
     /**
-     * Publishes one raw screen-share frame on the bot's screen track (e.g. a Remote Browser channel's
-     * viewport). LiveKit does full screen share.
+     * Subscribes the end of a camera or screen the room client was reading. Optional, like {@link onVideoTrack}.
+     * "Latest handler wins."
      *
-     * @param frame The encoded/raw screen frame bytes to publish.
+     * @param cb Invoked with each source that ended.
      */
-    publishScreenFrame(frame: ArrayBuffer): void;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    onVideoSourceEnded?(cb: (source: LiveKitVideoSourceEnd) => void): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
+     * Publishes one piece of the agent's live avatar: the room client decodes it, publishes the face on the bot's camera
+     * track (at its first frame) and the voice on its audio track, lip-synced. This is the bot's only video out. Optional:
+     * an SDK without avatar publishing omits it, and the avatar's pieces are dropped.
+     *
+     * @param chunk The avatar piece.
+     */
+    publishAvatarMedia?(chunk: LiveKitAvatarMediaChunk): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
+     * Subscribes changes in what the room client shows of the avatar (published, or taken down with a reason). Optional,
+     * like {@link publishAvatarMedia}. "Latest handler wins."
+     *
+     * @param cb Invoked with each change.
+     */
+    onAvatarStatus?(cb: (status: LiveKitAvatarStatus) => void): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
 
     /**
      * Registers a callback fired when a participant connects. "Latest handler wins."
@@ -176,11 +300,75 @@ export interface ILiveKitRoomSdk {
 
     /**
      * Sends a text message on the LiveKit data channel (reliable publish to all participants) — the
-     * room-native "chat".
+     * room-native "chat" or control topic.
      *
      * @param text The chat/data message text.
+     * @param topic Optional topic (for example `'mj.chat'`).
      */
-    sendDataMessage(text: string): Promise<void>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    sendDataMessage(text: string, topic?: string): Promise<void>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+
+    /**
+     * Publishes a text message over LiveKit's TextStream API (`sendText`). Optional for mocks/adapters.
+     *
+     * @param text The text body to send.
+     * @param topic Optional topic identifier (for example `'mj.chat'`).
+     * @param attributes Optional stream metadata attributes.
+     */
+    sendText?(text: string, topic?: string, attributes?: Record<string, string>): Promise<void>;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
+     * Updates the bot participant's own attributes (`lk.agent.state`, etc.). Optional for mocks/adapters.
+     *
+     * @param attributes Attribute key/value map to merge onto the local participant.
+     */
+    setAttributes?(attributes: Record<string, string>): Promise<void>;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
+     * Subscribes inbound data-channel messages (`mj.chat`, `mj.handRaised`, legacy `lk-*`). Optional.
+     *
+     * @param cb Invoked with each inbound data message.
+     */
+    onDataReceived?(cb: (message: LiveKitSdkDataMessage) => void): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
+     * Subscribes inbound completed text streams. Optional.
+     *
+     * @param cb Invoked with each received text stream.
+     */
+    onTextStream?(cb: (stream: LiveKitSdkTextStreamMessage) => void): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
+     * Registers an incoming RPC method handler on the bot's participant. Optional.
+     *
+     * @param method RPC method name.
+     * @param handler Handler returning the string response payload.
+     */
+    registerRpcMethod?(method: string, handler: LiveKitSdkRpcHandler): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
+     * Unregisters a previously registered RPC method handler. Optional.
+     *
+     * @param method RPC method name.
+     */
+    unregisterRpcMethod?(method: string): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
+     * Invokes an RPC method on another participant in the room. Optional.
+     *
+     * @param destinationIdentity Target participant identity.
+     * @param method Registered RPC method name.
+     * @param payload UTF-8 string payload.
+     * @param responseTimeoutMs Optional response timeout in milliseconds.
+     */
+    performRpc?(destinationIdentity: string, method: string, payload: string, responseTimeoutMs?: number): Promise<string>;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
+     * Actuates a server-backed audio mute for a participant (via `RoomServiceClient.mutePublishedTrack`).
+     * Optional for minimal test fakes.
+     *
+     * @param participantId Identity of the participant whose published audio track should be muted.
+     */
+    muteParticipant?(participantId: string): Promise<void>;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
 
     /**
      * Registers a callback fired when the room disconnects the bot (SFU closed / bot removed). "Latest
@@ -201,4 +389,4 @@ export interface ILiveKitRoomSdk {
  *   resolved upstream into a signed token).
  * @returns The LiveKit room SDK instance to drive the room with.
  */
-export type LiveKitRoomSdkFactory = (config?: Record<string, unknown>) => ILiveKitRoomSdk;
+export type LiveKitRoomSdkFactory = (config?: BridgeConfiguration) => ILiveKitRoomSdk;

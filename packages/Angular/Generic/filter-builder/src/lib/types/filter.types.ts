@@ -1,79 +1,22 @@
 /**
- * Filter Types - Kendo-compatible filter descriptor interfaces
+ * Filter Builder UI types.
  *
- * These types match the Kendo UI filter format used in UserView.FilterState
- * to ensure backward compatibility with existing saved views.
+ * The filter *payload* shapes — `FilterOperator`, `FilterLogic`, `FilterDescriptor`,
+ * `CompositeFilterDescriptor` and their type guards — are owned by
+ * `@memberjunction/core` (`generic/filters/filter.types.ts`) and are the format
+ * `UserView.FilterState` persists. Import them from there, not from here: this file
+ * declares only the types the builder's UI needs on top of that payload.
  */
 
-/**
- * Available filter operators
- * These match the operators supported by Kendo and the GenerateWhereClause method
- */
-export type FilterOperator =
-  // Equality
-  | 'eq'           // equals
-  | 'neq'          // not equals
-  // Comparison (numbers, dates)
-  | 'gt'           // greater than
-  | 'gte'          // greater than or equal
-  | 'lt'           // less than
-  | 'lte'          // less than or equal
-  // String operations
-  | 'contains'     // contains substring
-  | 'doesnotcontain' // does not contain substring
-  | 'startswith'   // starts with
-  | 'endswith'     // ends with
-  // Null checks
-  | 'isnull'       // is null
-  | 'isnotnull'    // is not null
-  | 'isempty'      // is empty (alias for isnull)
-  | 'isnotempty';  // is not empty (alias for isnotnull)
-
-/**
- * Logical operators for combining filters
- */
-export type FilterLogic = 'and' | 'or';
-
-/**
- * A single filter condition (Kendo FilterDescriptor)
- */
-export interface FilterDescriptor {
-  /** The field name to filter on */
-  field: string;
-  /** The filter operator */
-  operator: FilterOperator;
-  /** The value to filter by (type depends on field type) */
-  value: unknown;
-}
-
-/**
- * A group of filters combined with AND/OR logic (Kendo CompositeFilterDescriptor)
- * Filters can be nested to create complex expressions
- */
-export interface CompositeFilterDescriptor {
-  /** The logical operator to combine filters */
-  logic: FilterLogic;
-  /** Array of filters - can be simple FilterDescriptor or nested CompositeFilterDescriptor */
-  filters: (FilterDescriptor | CompositeFilterDescriptor)[];
-}
-
-/**
- * Type guard to check if a filter is a composite (group) filter
- */
-export function IsCompositeFilter(
-  filter: FilterDescriptor | CompositeFilterDescriptor
-): filter is CompositeFilterDescriptor {
-  return 'logic' in filter && 'filters' in filter;
-}
-
-/**
- * Type guard to check if a filter is a simple filter descriptor
- */
-export function IsSimpleFilter(
-  filter: FilterDescriptor | CompositeFilterDescriptor
-): filter is FilterDescriptor {
-  return 'field' in filter && 'operator' in filter;
-}
+import type {
+  CompositeFilterDescriptor,
+  FilterDescriptor,
+  FilterOperator,
+  ListFilterDescriptor,
+  RelatedFilterDescriptor,
+  RelatedFilterQuantifier,
+  RelatedFilterReference,
+} from './filter-protocol';
 
 /**
  * Field types supported by the filter builder
@@ -90,6 +33,10 @@ export interface FilterFieldInfo {
   displayName: string;
   /** The data type of the field */
   type: FilterFieldType;
+  /** Optional description shown as helper text in the field picker */
+  description?: string;
+  /** Optional underlying SQL or technical type badge shown in the field picker */
+  sqlType?: string;
   /** For lookup fields, the entity name to look up records from */
   lookupEntityName?: string;
   /** For fields with a fixed set of values, the available options */
@@ -110,6 +57,44 @@ export interface FilterSource {
   entityName?: string;
   /** Bare field names (not prefixed). */
   fields: FilterFieldInfo[];
+}
+
+/**
+ * Metadata describing a related entity relationship that can be authored as a
+ * `RelatedFilterDescriptor` in `<mj-filter-builder>`.
+ */
+export interface FilterRelatedOption {
+  /** Stable option key (e.g. `reverse:MJ: User Roles:UserID`) */
+  Key: string;
+  /** Human-readable relationship label shown in the picker */
+  Label: string;
+  /** Optional helper description */
+  Description?: string;
+  /** Portable relationship reference persisted into `RelatedFilterDescriptor.related` */
+  Reference: RelatedFilterReference;
+  /** Filterable fields on the target related entity (may be populated lazily via {@link ResolveFields}) */
+  Fields: FilterFieldInfo[];
+  /** Optional nested related options for multi-hop authoring (may be populated lazily via {@link ResolveRelatedOptions}) */
+  RelatedOptions?: FilterRelatedOption[];
+  /** Optional entity-scoped list options for the target related entity */
+  ListOptions?: FilterListOption[];
+  /** Optional lazy resolver for {@link Fields}, invoked once on first access when `Fields` is empty */
+  ResolveFields?: () => FilterFieldInfo[];
+  /** Optional lazy resolver for {@link RelatedOptions}, invoked once on first access when `RelatedOptions` is undefined */
+  ResolveRelatedOptions?: () => FilterRelatedOption[];
+}
+
+/**
+ * Metadata describing an entity-scoped `MJ: Lists` record that can be authored as a
+ * `ListFilterDescriptor` in `<mj-filter-builder>`.
+ */
+export interface FilterListOption {
+  /** UUID of the `MJ: Lists` record */
+  ListID: string;
+  /** Human-readable list name */
+  Name: string;
+  /** Optional list description */
+  Description?: string;
 }
 
 /**
@@ -185,6 +170,74 @@ export const EMPTY_FILTER: CompositeFilterDescriptor = {
  */
 export function CreateEmptyFilter(): CompositeFilterDescriptor {
   return { logic: 'and', filters: [] };
+}
+
+/**
+ * Build a stable option key for a `RelatedFilterReference`.
+ */
+export function RelatedOptionKey(ref: RelatedFilterReference): string {
+  if (ref.kind === 'reverse') {
+    return `reverse:${ref.relatedEntity}:${ref.joinField}`;
+  }
+  if (ref.kind === 'forward') {
+    return `forward:${ref.field}:${ref.relatedEntity}`;
+  }
+  return `polymorphic:${ref.relatedEntity}:${ref.recordIdField}`;
+}
+
+/**
+ * Resolve `Fields` for a {@link FilterRelatedOption}, invoking and memoizing `ResolveFields` on first access.
+ */
+export function ResolveRelatedOptionFields(option: FilterRelatedOption | undefined): FilterFieldInfo[] {
+  if (!option) return [];
+  if (option.Fields.length === 0 && typeof option.ResolveFields === 'function') {
+    option.Fields = option.ResolveFields();
+  }
+  return option.Fields;
+}
+
+/**
+ * Resolve nested `RelatedOptions` for a {@link FilterRelatedOption}, invoking and memoizing
+ * `ResolveRelatedOptions` on first access.
+ */
+export function ResolveNestedRelatedOptions(option: FilterRelatedOption | undefined): FilterRelatedOption[] {
+  if (!option) return [];
+  if (option.RelatedOptions === undefined && typeof option.ResolveRelatedOptions === 'function') {
+    option.RelatedOptions = option.ResolveRelatedOptions();
+  }
+  return option.RelatedOptions ?? [];
+}
+
+/**
+ * Create a new `RelatedFilterDescriptor` seeded with a default child rule when fields exist.
+ */
+export function CreateRelatedFilter(
+  option: FilterRelatedOption,
+  quantifier: RelatedFilterQuantifier = 'any',
+): RelatedFilterDescriptor {
+  const fields = ResolveRelatedOptionFields(option);
+  const defaultField = fields[0];
+  return {
+    related: { ...option.Reference },
+    quantifier,
+    where: {
+      logic: 'and',
+      filters: defaultField ? [CreateFilterRule(defaultField.name, defaultField.type)] : [],
+    },
+  };
+}
+
+/**
+ * Create a new `ListFilterDescriptor` targeting `listId`.
+ */
+export function CreateListFilter(
+  listId: string,
+  quantifier: RelatedFilterQuantifier = 'any',
+): ListFilterDescriptor {
+  return {
+    list: { listId },
+    quantifier,
+  };
 }
 
 /**

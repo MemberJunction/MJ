@@ -16,6 +16,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { UserInfo } from '@memberjunction/core';
+import type { FindUserOptions } from '@memberjunction/generic-database-provider';
 
 // ─── Hoisted state ──────────────────────────────────────────────────────────
 const {
@@ -23,6 +24,7 @@ const {
     mockCacheUsers,
     mockSystemUserId,
     mockRefresh,
+    mockFindUser,
     mockGetEntityObject,
     mockRunViewFn,
     mockLogError,
@@ -30,6 +32,8 @@ const {
     mockBeginTransaction,
     mockCommitTransaction,
     mockRollbackTransaction,
+    mockGlobalProviderCalls,
+    mockCreateIsolatedProvider,
     mockGetDefaultApplicationsForNewUser,
     mockRolesArray,
     mockApplicationsArray,
@@ -62,6 +66,7 @@ const {
         // would read as real data while being unrepresentable in the column it stands for.
         mockSystemUserId: { value: '00000000-0000-0000-0000-00000000d1f5' },
         mockRefresh: vi.fn(),
+        mockFindUser: vi.fn<(criteria: { Email?: string }, options?: FindUserOptions) => Promise<HoistedCacheUser | undefined>>(),
         mockGetEntityObject: vi.fn(),
         mockRunViewFn: vi.fn(),
         mockLogError: vi.fn(),
@@ -69,6 +74,10 @@ const {
         mockBeginTransaction: vi.fn(),
         mockCommitTransaction: vi.fn(),
         mockRollbackTransaction: vi.fn(),
+        // Every call new-user creation makes on the SHARED Metadata.Provider. Must stay empty: a
+        // transaction there nests into every concurrent request's (see CreateIsolatedProvider).
+        mockGlobalProviderCalls: [] as string[],
+        mockCreateIsolatedProvider: vi.fn(),
         mockGetDefaultApplicationsForNewUser: vi.fn(),
         mockRolesArray: [] as Array<{ ID: string; Name: string }>,
         mockApplicationsArray: [] as Array<{ ID: string; Name: string }>,
@@ -78,6 +87,9 @@ const {
 // ─── Module mocks ───────────────────────────────────────────────────────────
 
 vi.mock('../config.js', () => ({ configInfo: mockConfig }));
+
+// The provider new-user creation must use: its own instance, so its transaction is its own.
+vi.mock('../isolatedProvider.js', () => ({ CreateIsolatedProvider: mockCreateIsolatedProvider }));
 
 vi.mock('@memberjunction/generic-database-provider', () => {
     const instance = {
@@ -93,14 +105,7 @@ vi.mock('@memberjunction/generic-database-provider', () => {
          * The real cache falls back to a database read on a miss. The stub answers from
          * the same array `Users` exposes, so these tests still describe the cache's behaviour.
          */
-        FindUser: vi.fn(async ({ Email }: { Email?: string }) =>
-            mockCacheUsers.find((u: UserInfo) => {
-                if (!u.Email || u.Email.trim() === '') {
-                    console.error(`SYSTEM METADATA ISSUE: User ${u.ID} has no email address`);
-                    return false;
-                }
-                return u.Email.toLowerCase().trim() === (Email ?? '').toLowerCase().trim();
-            })),
+        FindUser: mockFindUser,
     };
     return {
         UserCache: class MockUserCache {
@@ -116,10 +121,11 @@ vi.mock('@memberjunction/generic-database-provider', () => {
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
-    const provider = {
-        BeginTransaction: mockBeginTransaction,
-        CommitTransaction: mockCommitTransaction,
-        RollbackTransaction: mockRollbackTransaction,
+    // The shared global provider: records any use instead of doing anything.
+    const globalProvider = {
+        BeginTransaction: async () => { mockGlobalProviderCalls.push('BeginTransaction'); },
+        CommitTransaction: async () => { mockGlobalProviderCalls.push('CommitTransaction'); },
+        RollbackTransaction: async () => { mockGlobalProviderCalls.push('RollbackTransaction'); },
         Dialect: { BooleanLiteral: (value: boolean) => (value ? '1' : '0') },
     };
     class MockMetadata {
@@ -130,9 +136,10 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
             return mockApplicationsArray;
         }
         public GetEntityObject(entityName: string, contextUser?: UserInfo): Promise<unknown> {
+            mockGlobalProviderCalls.push(`GetEntityObject:${entityName}`);
             return mockGetEntityObject(entityName, contextUser);
         }
-        static Provider = provider;
+        static Provider = globalProvider;
     }
     class MockUserInfo {
         constructor(_provider: unknown, initData: Record<string, unknown>) {
@@ -140,6 +147,9 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         }
     }
     class MockRunView {
+        public static FromMetadataProvider(_provider: unknown): MockRunView {
+            return new MockRunView();
+        }
         public RunView(params: unknown, contextUser?: UserInfo): Promise<unknown> {
             return mockRunViewFn(params, contextUser);
         }
@@ -306,7 +316,30 @@ beforeEach(() => {
         return entity;
     });
     mockRunViewFn.mockResolvedValue({ Success: true, Results: [] });
+    mockFindUser.mockImplementation(async ({ Email }: { Email?: string }) =>
+        mockCacheUsers.find((u) => {
+            if (!u.Email || u.Email.trim() === '') {
+                console.error(`SYSTEM METADATA ISSUE: User ${u.ID} has no email address`);
+                return false;
+            }
+            return u.Email.toLowerCase().trim() === (Email ?? '').toLowerCase().trim();
+        }));
     mockGetDefaultApplicationsForNewUser.mockReturnValue([]);
+
+    mockGlobalProviderCalls.length = 0;
+    mockCreateIsolatedProvider.mockImplementation(async () => ({
+        BeginTransaction: mockBeginTransaction,
+        CommitTransaction: mockCommitTransaction,
+        RollbackTransaction: mockRollbackTransaction,
+        Dialect: { BooleanLiteral: (value: boolean) => (value ? '1' : '0') },
+        get Roles() {
+            return mockRolesArray;
+        },
+        get Applications() {
+            return mockApplicationsArray;
+        },
+        GetEntityObject: (entityName: string, contextUser?: UserInfo) => mockGetEntityObject(entityName, contextUser),
+    }));
 });
 
 // ─── NewUserBase.createNewUser ──────────────────────────────────────────────
@@ -314,6 +347,34 @@ beforeEach(() => {
 describe('NewUserBase.createNewUser', () => {
     const create = (first = 'Ada', last = 'Lovelace', email = 'ada@example.com') =>
         new NewUserBase().createNewUser(first, last, email);
+
+    describe('provider isolation', () => {
+        it('runs the whole provisioning on its own provider, never the shared Metadata.Provider', async () => {
+            mockConfig.userHandling.CreateUserApplicationRecords = true;
+            mockConfig.userHandling.UserApplications = ['CRM'];
+            mockRunViewFn.mockResolvedValue({ Success: true, Results: [{ EntityID: 'ent-1', Entity: 'Accounts' }] });
+
+            const user = await create();
+
+            expect(user).toBeTruthy();
+            expect(mockCreateIsolatedProvider).toHaveBeenCalledTimes(1);
+            expect(mockBeginTransaction).toHaveBeenCalledTimes(1);
+            expect(mockCommitTransaction).toHaveBeenCalledTimes(1);
+            // User, role, application and application-entity records all came from the isolated one.
+            expect(getEntityObjectCalls.map((c) => c.entityName)).toEqual([
+                'MJ: Users', 'MJ: User Roles', 'MJ: User Applications', 'MJ: User Application Entities',
+            ]);
+            expect(mockGlobalProviderCalls).toEqual([]);
+        });
+
+        it('rolls back on the isolated provider too, never the shared one', async () => {
+            saveBehavior['MJ: Users'] = () => false;
+
+            expect(await create()).toBeNull();
+            expect(mockRollbackTransaction).toHaveBeenCalledTimes(1);
+            expect(mockGlobalProviderCalls).toEqual([]);
+        });
+    });
 
     describe('context-user resolution', () => {
         it('uses the configured contextUserForNewUserCreation for every entity it creates', async () => {
@@ -731,12 +792,15 @@ describe('verifyUserRecord', () => {
     });
 
     describe('cache-refresh retry', () => {
-        it('refreshes the cache once and retries when updateCacheWhenNotFound is set', async () => {
+        it('looks up the user in the database once with IgnoreRecentMiss and retries when updateCacheWhenNotFound is set', async () => {
             mockConfig.userHandling.autoCreateNewUsers = false;
             mockConfig.userHandling.updateCacheWhenNotFound = true;
             mockConfig.userHandling.updateCacheWhenNotFoundDelay = 0;
-            mockRefresh.mockImplementation(async () => {
-                addCacheUser('late@example.com');
+            mockFindUser.mockImplementation(async ({ Email }, options) => {
+                if (options?.IgnoreRecentMiss && Email === 'late@example.com') {
+                    addCacheUser('late@example.com');
+                }
+                return mockCacheUsers.find((u) => u.Email.toLowerCase().trim() === (Email ?? '').toLowerCase().trim());
             });
             const dataSource = {} as unknown as import('mssql').ConnectionPool;
 
@@ -744,10 +808,12 @@ describe('verifyUserRecord', () => {
 
             expect(user).toBeDefined();
             expect((user as unknown as { Email: string }).Email).toBe('late@example.com');
-            expect(mockRefresh).toHaveBeenCalledTimes(1); // no infinite retry loop
+            expect(mockRefresh).not.toHaveBeenCalled();
+            expect(mockFindUser).toHaveBeenCalledWith({ Email: 'late@example.com' }, { IgnoreRecentMiss: true });
+            expect(mockFindUser.mock.calls.filter((call) => call[1]?.IgnoreRecentMiss)).toHaveLength(1); // no infinite retry loop
         });
 
-        it('gives up after one refresh when the user still is not found', async () => {
+        it('gives up after one IgnoreRecentMiss lookup when the user still is not found', async () => {
             mockConfig.userHandling.autoCreateNewUsers = false;
             mockConfig.userHandling.updateCacheWhenNotFound = true;
             const dataSource = {} as unknown as import('mssql').ConnectionPool;
@@ -755,7 +821,9 @@ describe('verifyUserRecord', () => {
             const user = await VerifyUserRecord('never@example.com', undefined, undefined, undefined, dataSource);
 
             expect(user).toBeUndefined();
-            expect(mockRefresh).toHaveBeenCalledTimes(1);
+            expect(mockRefresh).not.toHaveBeenCalled();
+            expect(mockFindUser).toHaveBeenCalledWith({ Email: 'never@example.com' }, { IgnoreRecentMiss: true });
+            expect(mockFindUser.mock.calls.filter((call) => call[1]?.IgnoreRecentMiss)).toHaveLength(1);
         });
     });
 });

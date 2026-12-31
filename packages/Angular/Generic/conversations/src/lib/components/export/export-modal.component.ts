@@ -1,7 +1,8 @@
 import { Component, EventEmitter, Input, Output } from '@angular/core';
-import { MJConversationEntity } from '@memberjunction/core-entities';
+import { ConversationEngine, MJConversationEntity, type ConversationScope } from '@memberjunction/core-entities';
 import { UserInfo } from '@memberjunction/core';
-import { ExportService, ExportFormat, ExportOptions, ExportBranding } from '../../services/export.service';
+import { UUIDsEqual } from '@memberjunction/global';
+import { ExportService, ExportFormat, ExportOptions, ExportBranding, ExportArtifactLinkTarget } from '../../services/export.service';
 import { DialogService } from '../../services/dialog.service';
 import { ToastService } from '../../services/toast.service';
 
@@ -402,6 +403,18 @@ export class ExportModalComponent {
   get branding(): ExportBranding | null {
     return this.Branding;
   }
+
+  /**
+   * The scope to export: the view the person has open. Null, or a scope of another conversation,
+   * exports Main.
+   */
+  @Input() Scope: ConversationScope | null = null;
+
+  /**
+   * Builds a link that opens an exported artifact in the app (this package has no router, so
+   * the host supplies it). Null exports artifacts with their IDs only.
+   */
+  @Input() ArtifactLink: ((target: ExportArtifactLinkTarget) => string | null) | null = null;
   @Output() Cancelled = new EventEmitter<void>();
 
   /**
@@ -506,7 +519,8 @@ export class ExportModalComponent {
     return {
       ...this.ExportOptions,
       includeTheme: brandingOn,
-      branding: brandingOn ? (this.Branding ?? undefined) : undefined
+      branding: brandingOn ? (this.Branding ?? undefined) : undefined,
+      artifactLink: this.ArtifactLink ?? undefined
     };
   }
 
@@ -520,7 +534,10 @@ export class ExportModalComponent {
   }
 
   get CanExport(): boolean {
+    // Without a conversation OnExport has nothing to export, so the button is disabled
+    // rather than doing nothing when clicked.
     return !this.IsExporting &&
+           !!this.Conversation &&
            !!this.SelectedFormat &&
            (this.ExportOptions.includeMessages === true);
   }
@@ -595,10 +612,15 @@ export class ExportModalComponent {
 
     this.IsExporting = true;
     this.ErrorMessage = '';
+    const conversationId = this.Conversation.ID;
 
     try {
-      await this.exportService.exportConversation(
-        this.Conversation.ID,
+      const scope = this.Scope && UUIDsEqual(this.Scope.ConversationID, conversationId)
+        ? this.Scope
+        : ConversationEngine.TrunkScope(conversationId);
+      await this.exportService.ExportConversation(
+        conversationId,
+        scope,
         this.SelectedFormat!,
         this.CurrentUser,
         this.resolveExportOptions()

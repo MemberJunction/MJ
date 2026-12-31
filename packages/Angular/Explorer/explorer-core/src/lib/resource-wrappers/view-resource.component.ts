@@ -1,13 +1,29 @@
-import { Component, ViewChild, ElementRef, ChangeDetectorRef, OnInit } from '@angular/core';
-import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
-import { ResourceData, MJUserViewEntityExtended, ViewInfo } from '@memberjunction/core-entities';
+import type { DrilldownNavigateRequest } from '@memberjunction/ng-shared';
+import { Component, ViewChild, ElementRef, ChangeDetectorRef, OnInit, inject } from '@angular/core';
+import { BaseResourceComponent, NavigationService, HomeAppPinService, SafeDetectChanges } from '@memberjunction/ng-shared';
+import { ResourceData, MJUserViewEntityExtended, ViewInfo, UserViewEngine } from '@memberjunction/core-entities';
 import { RegisterClass, MJGlobal, MJEventType , UUIDsEqual } from '@memberjunction/global';
-import { CompositeKey, Metadata, EntityInfo, BaseEntity, BaseEntityEvent } from '@memberjunction/core';
-import { RecordOpenedEvent, ViewGridState, EntityViewerComponent, ViewRelatedRecordNavigation, ExportColumnTypeForSQLType } from '@memberjunction/ng-entity-viewer';
+import { CompositeKey, Metadata, EntityInfo, BaseEntity, BaseEntityEvent, LogError } from '@memberjunction/core';
+import type { PlatformSQL } from '@memberjunction/core';
+import { FormResolverService } from '@memberjunction/ng-base-forms';
+import {
+    DataLoadedEvent,
+    RecordOpenedEvent,
+    RecordSelectedEvent,
+    ViewGridState,
+    EntityViewerComponent,
+    ViewWorkspaceComponent,
+    ViewRelatedRecordNavigation,
+    NavigateToRelatedEvent,
+    OpenForeignKeyRecordEvent,
+} from '@memberjunction/ng-entity-viewer';
+import { ExportColumnTypeForSQLType } from '@memberjunction/viewing-core';
 import { ExportService } from '@memberjunction/ng-export-service';
 import { ExportColumn } from '@memberjunction/export-engine';
 import { GraphQLDataProvider, GraphQLListsClient } from '@memberjunction/graphql-dataprovider';
 import type { SaveViewAsListResult } from '@memberjunction/ng-list-management';
+import { IsUserViewPinnedToHome, PinUserViewToHome } from '@memberjunction/ng-dashboards/data-explorer-dashboards.module';
+import { ShouldOfferStandardFormCreate } from './standard-form-create';
 import { debounceTime, filter, takeUntil } from 'rxjs/operators';
 /**
  * UserViewResource - Resource wrapper for displaying User Views in tabs
@@ -65,51 +81,17 @@ import { debounceTime, filter, takeUntil } from 'rxjs/operators';
             margin: 0 0 4px 0;
             font-size: 1.25rem;
             font-weight: 600;
-            color: var(--text-primary, #1a1a1a);
+            color: var(--mj-text-primary);
         }
         .view-description {
             margin: 0;
             font-size: 0.875rem;
-            color: var(--text-secondary, #666);
+            color: var(--mj-text-secondary);
         }
-        .action-button {
-            display: flex;
+        .view-resource-extra-actions {
+            display: inline-flex;
             align-items: center;
-            gap: 6px;
-            padding: 8px 16px;
-            border: 1px solid var(--mj-border-default);
-            border-radius: 6px;
-            background: var(--mj-bg-surface-card);
-            color: var(--mj-text-primary);
-            font-size: 0.875rem;
-            font-weight: 500;
-            cursor: pointer;
-            transition: all 0.15s ease;
-            white-space: nowrap;
-        }
-        .action-button:hover:not(:disabled) {
-            background: var(--mj-bg-surface-sunken);
-            border-color: var(--mj-border-default);
-        }
-        .action-button:disabled {
-            opacity: 0.5;
-            cursor: not-allowed;
-        }
-        .action-button i {
-            font-size: 0.875rem;
-        }
-        .create-button {
-            background: var(--mj-brand-primary);
-            color: white;
-            border-color: var(--mj-brand-primary);
-        }
-        .create-button:hover:not(:disabled) {
-            background: var(--mj-brand-primary-hover);
-            border-color: var(--mj-brand-primary-hover);
-        }
-        .export-button:hover:not(:disabled) {
-            color: var(--mj-brand-primary);
-            border-color: var(--mj-brand-primary);
+            gap: 8px;
         }
         .view-loading-state,
         .view-error-state {
@@ -121,7 +103,7 @@ import { debounceTime, filter, takeUntil } from 'rxjs/operators';
             gap: 16px;
         }
         .view-error-state {
-            color: var(--danger-color, #dc3545);
+            color: var(--mj-status-error);
         }
         .view-error-state i {
             font-size: 2rem;
@@ -130,7 +112,7 @@ import { debounceTime, filter, takeUntil } from 'rxjs/operators';
             margin: 0;
             font-size: 1rem;
         }
-        mj-entity-viewer {
+        mj-view-workspace {
             flex: 1;
             min-height: 0;
         }
@@ -147,7 +129,15 @@ export class UserViewResource extends BaseResourceComponent {
     set containerElement(value: ElementRef<HTMLDivElement>) {
       this.ContainerElement = value;
     }
-    @ViewChild('entityViewer') EntityViewerRef?: EntityViewerComponent;
+    @ViewChild('viewWorkspace') ViewWorkspaceRef?: ViewWorkspaceComponent;
+    private manualEntityViewerRef?: EntityViewerComponent;
+
+    get EntityViewerRef(): EntityViewerComponent | undefined {
+      return this.manualEntityViewerRef ?? this.ViewWorkspaceRef?.InnerEntityViewerRef;
+    }
+    set EntityViewerRef(value: EntityViewerComponent | undefined) {
+      this.manualEntityViewerRef = value;
+    }
 
     /** @deprecated Use {@link EntityViewerRef}. */
     get entityViewerRef(): EntityViewerComponent | undefined {
@@ -172,6 +162,12 @@ export class UserViewResource extends BaseResourceComponent {
     }
     public ViewEntity: MJUserViewEntityExtended | null = null;
 
+    /**
+     * Show "New in standard form" (MJ#4755): a custom form hides the CodeGen
+     * form for this entity and the user may create. Resolved after load.
+     */
+    public ShowNewInStandardForm = false;
+
     /** @deprecated Use {@link ViewEntity}. */
     public get viewEntity(): MJUserViewEntityExtended | null {
       return this.ViewEntity;
@@ -181,6 +177,8 @@ export class UserViewResource extends BaseResourceComponent {
       this.ViewEntity = value;
     }
     public GridState: ViewGridState | null = null;
+    public AlternateBaseView: string | null = null;
+    public ExtraFilter: string | PlatformSQL | undefined = undefined;
 
     /** @deprecated Use {@link GridState}. */
     public get gridState(): ViewGridState | null {
@@ -249,6 +247,13 @@ export class UserViewResource extends BaseResourceComponent {
     }
 
     private dataLoaded = false;
+    private formResolver = inject(FormResolverService);
+    private readonly homePins = inject(HomeAppPinService, { optional: true });
+    public ShowAddToDashboardDialog = false;
+    public SelectedRecord: Record<string, unknown> | null = null;
+    public SelectedRecordId: string | null = null;
+    public DetailPanelOpen = false;
+    private pendingRecordIdFromUrl: string | null = null;
     private get metadata() { return this.ProviderToUse; }
     constructor(
         private cdr: ChangeDetectorRef,
@@ -259,6 +264,9 @@ export class UserViewResource extends BaseResourceComponent {
 
     public override ngOnInit(): void {
         super.ngOnInit();
+        this.registerAgentClientTools();
+        this.publishAgentContext();
+        this.hydratePendingRecordFromQueryParams(this.GetQueryParams());
 
         // Refresh when rows of this view's entity change: a local save/delete, or a server-side
         // write announced as remote-invalidate (a clone, or another server). Debounced, so a burst
@@ -283,28 +291,84 @@ export class UserViewResource extends BaseResourceComponent {
     override set Data(value: ResourceData) {
         const previousRecordId = super.Data?.ResourceRecordID;
         const previousEntity = super.Data?.Configuration?.Entity;
+        const previousAbv = super.Data?.Configuration?.AlternateBaseView;
         super.Data = value;
 
         const newRecordId = value?.ResourceRecordID;
         const newEntity = value?.Configuration?.Entity;
+        const newAbv = value?.Configuration?.AlternateBaseView;
 
         // View-type (grid/cards/timeline/map) and per-view-type config are now resolved
         // internally by mj-entity-viewer from the saved view's ViewTypeID — nothing to read here.
 
-        // Load on first set, or when the view/entity has changed
-        if (!this.dataLoaded || newRecordId !== previousRecordId || newEntity !== previousEntity) {
+        // Load on first set, or when the view/entity/alternateBaseView has changed
+        if (!this.dataLoaded || newRecordId !== previousRecordId || newEntity !== previousEntity || newAbv !== previousAbv) {
             this.dataLoaded = true;
             // Reset state before loading new view
             this.EntityInfo = null;
             this.ViewEntity = null;
             this.GridState = null;
+            this.AlternateBaseView = null;
             this.errorMessage = null;
+            this.ShowNewInStandardForm = false;
             this.loadView();
         }
     }
 
     override get Data(): ResourceData {
         return super.Data;
+    }
+
+    private publishAgentContext(): void {
+        if (!this.navigationService?.SetAgentContext) {
+            return;
+        }
+        this.navigationService.SetAgentContext(this, {
+            ApplicationName: 'Data Explorer',
+            Surface: 'User View',
+            Workspace: this.ViewWorkspaceRef?.AgentSummary,
+            EntityName: this.EntityInfo?.Name ?? this.Data?.Configuration?.Entity ?? null,
+            ViewID: this.ViewEntity?.ID ?? null,
+            ViewName: this.ViewEntity?.Name ?? null,
+            AlternateBaseView: this.AlternateBaseView,
+            IsDynamic: !this.ViewEntity,
+            IsPinnedToHome: this.IsPinnedToHome,
+            IsLoading: this.isLoading,
+        });
+    }
+
+    private registerAgentClientTools(): void {
+        if (!this.navigationService?.SetAgentClientTools) {
+            return;
+        }
+        this.navigationService.SetAgentClientTools(this, [
+            {
+                Name: 'refresh_user_view',
+                Description: 'Reload the active User View or dynamic entity view.',
+                ParameterSchema: { type: 'object', properties: {} },
+                Handler: async () => {
+                    await this.loadView();
+                    this.publishAgentContext();
+                    return {
+                        Success: !this.errorMessage,
+                        Message: this.errorMessage ?? `Refreshed ${this.ViewEntity?.Name ?? this.EntityInfo?.Name ?? 'view'}.`,
+                    };
+                },
+            },
+            {
+                Name: 'pin_user_view_to_home',
+                Description: 'Pin the currently open saved User View to the Home dashboard.',
+                ParameterSchema: { type: 'object', properties: {} },
+                Handler: async () => {
+                    await this.PinToHome();
+                    this.publishAgentContext();
+                    return {
+                        Success: !!this.ViewEntity,
+                        Data: { Pinned: this.IsPinnedToHome, ViewID: this.ViewEntity?.ID ?? null },
+                    };
+                },
+            },
+        ]);
     }
 
     /**
@@ -328,6 +392,8 @@ export class UserViewResource extends BaseResourceComponent {
             // record ID (tabs require ResourceRecordId) — that is NOT a saved-view ID.
             const recordId = data.ResourceRecordID;
             const isDynamicMarker = typeof recordId === 'string' && recordId.trim().toLowerCase() === 'dynamic';
+            const configExtraFilter = data.Configuration?.ExtraFilter as string | PlatformSQL | undefined;
+            this.ExtraFilter = configExtraFilter;
             // Case 1: Load view by ID
             if (recordId && !isDynamicMarker) {
                 await this.loadViewById(recordId);
@@ -336,12 +402,15 @@ export class UserViewResource extends BaseResourceComponent {
             else if (data.Configuration?.Entity) {
                 await this.loadDynamicView(
                     data.Configuration.Entity as string,
-                    data.Configuration.ExtraFilter as string | undefined
+                    configExtraFilter,
+                    data.Configuration.AlternateBaseView as string | undefined
                 );
             }
             else {
                 this.errorMessage = 'No view ID or entity specified';
             }
+            // Deliberately not awaited: the extra button must never hold up the view.
+            void this.refreshStandardFormCreate();
         } catch (error) {
             console.error('Error loading view:', error);
             this.errorMessage = error instanceof Error ? error.message : 'Failed to load view';
@@ -400,9 +469,9 @@ export class UserViewResource extends BaseResourceComponent {
     }
 
     /**
-     * Load a dynamic view (no saved view, just entity + filter)
+     * Load a dynamic view (no saved view, just entity + filter + optional alternate base view)
      */
-    private async loadDynamicView(entityName: string, _extraFilter?: string): Promise<void> {
+    private async loadDynamicView(entityName: string, extraFilter?: string | PlatformSQL, alternateBaseView?: string): Promise<void> {
         const entity = this.metadata.Entities.find(
             e => e.Name.trim().toLowerCase() === entityName.trim().toLowerCase()
         );
@@ -414,6 +483,8 @@ export class UserViewResource extends BaseResourceComponent {
         this.EntityInfo = entity;
         this.ViewEntity = null;
         this.GridState = null;
+        this.AlternateBaseView = alternateBaseView || null;
+        this.ExtraFilter = extraFilter;
 
         // For dynamic views, we could create a synthetic viewEntity with just the WhereClause
         // but for now, we'll rely on the entity-viewer's default behavior
@@ -451,17 +522,154 @@ export class UserViewResource extends BaseResourceComponent {
       return this.OnOpenRelatedRecord(nav);
     }
 
+    /** Opens a drill-down target View or Query in a full Explorer tab. */
+    public OnDrilldownNavigateRequested(event: DrilldownNavigateRequest): void {
+      this.navigationService.OpenDrilldownTarget(event);
+    }
+
+    /** Handles record open requests from `<mj-view-workspace>`. */
+    public OnWorkspaceOpenRecordRequested(event: { entity: EntityInfo; record: Record<string, unknown> }): void {
+      const ck = CompositeKey.FromEntityRecord(event.entity, event.record);
+      this.navigationService.OpenEntityRecord(event.entity.Name, ck);
+    }
+
+    /** Handles foreign key record navigation requests emitted from the detail drawer. */
+    public OnWorkspaceOpenForeignKeyRecord(event: OpenForeignKeyRecordEvent): void {
+      const targetEntity = this.metadata?.EntityByName(event.entityName);
+      this.navigationService.OpenEntityRecord(
+        event.entityName,
+        CompositeKey.FromURLSegment(targetEntity, event.recordId)
+      );
+    }
+
+    /** Handles related entity list navigation requests emitted from the detail drawer. */
+    public OnWorkspaceNavigateToRelated(event: NavigateToRelatedEvent): void {
+      if (event.entityName) {
+        this.navigationService.OpenDynamicView(event.entityName, event.filter);
+      }
+    }
+
+    /** Handles requests to open another view in its own Explorer tab. */
+    public OnOpenViewInTabRequested(viewId: string): void {
+      if (viewId) {
+        const view = UserViewEngine.Instance.GetViewById(viewId);
+        this.navigationService.OpenView(viewId, view?.Name ?? 'View');
+      }
+    }
+
+    /** Synchronizes the header title/description when the user switches views inside `<mj-view-workspace>`. */
+    public OnWorkspaceViewSelected(view: MJUserViewEntityExtended | null): void {
+      this.ViewEntity = view;
+      this.publishAgentContext();
+      this.cdr.detectChanges();
+    }
+
+    /** Handles record selection inside `<mj-view-workspace>` and syncs the URL `recordId` query param. */
+    public OnWorkspaceRecordSelected(event: RecordSelectedEvent): void {
+      if (!this.EntityInfo) {
+        return;
+      }
+      this.SelectedRecord = event.record;
+      this.SelectedRecordId = event.compositeKey.ToCompactURLSegment();
+      this.DetailPanelOpen = true;
+      this.pendingRecordIdFromUrl = null;
+      this.UpdateQueryParams({ recordId: this.SelectedRecordId });
+      this.cdr.detectChanges();
+    }
+
+    /** Closes the detail drawer and clears `recordId` from the URL when the user dismisses it. */
+    public OnWorkspaceDetailPanelOpenChange(isOpen: boolean): void {
+      this.DetailPanelOpen = isOpen;
+      if (!isOpen) {
+        this.SelectedRecord = null;
+        this.SelectedRecordId = null;
+        this.pendingRecordIdFromUrl = null;
+        this.UpdateQueryParams({ recordId: null, record: null });
+      }
+      this.cdr.detectChanges();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+      this.hydratePendingRecordFromQueryParams(params);
+      if (this.pendingRecordIdFromUrl && this.EntityInfo) {
+        this.applyPendingRecordFromUrl([]);
+      } else if (!params['recordId'] && !params['record'] && this.DetailPanelOpen) {
+        this.DetailPanelOpen = false;
+        this.SelectedRecord = null;
+        this.SelectedRecordId = null;
+        this.cdr.detectChanges();
+      }
+    }
+
+    private hydratePendingRecordFromQueryParams(params: Record<string, string>): void {
+      const fromBrowser = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const rawRecordId =
+        params['recordId'] ||
+        params['record'] ||
+        fromBrowser?.get('recordId') ||
+        fromBrowser?.get('record') ||
+        null;
+      if (rawRecordId && rawRecordId.trim().length > 0) {
+        this.pendingRecordIdFromUrl = rawRecordId.trim();
+        this.SelectedRecordId = this.pendingRecordIdFromUrl;
+      }
+    }
+
+    private applyPendingRecordFromUrl(records: Record<string, unknown>[]): void {
+      if (!this.pendingRecordIdFromUrl || !this.EntityInfo) {
+        return;
+      }
+      const targetId = this.pendingRecordIdFromUrl;
+      const targetLower = targetId.toLowerCase();
+      const entity = this.EntityInfo;
+      const matched = records.find((r) => {
+        const ck = CompositeKey.FromEntityRecord(entity, r);
+        return (
+          ck.ToCompactURLSegment().toLowerCase() === targetLower ||
+          ck.ToConcatenatedString().toLowerCase() === targetLower
+        );
+      });
+      if (matched) {
+        this.SelectedRecord = matched;
+        this.SelectedRecordId = CompositeKey.FromEntityRecord(entity, matched).ToCompactURLSegment();
+        this.DetailPanelOpen = true;
+        this.pendingRecordIdFromUrl = null;
+        this.cdr.detectChanges();
+        return;
+      }
+      const ck = CompositeKey.FromURLSegment(entity, targetId);
+      const stub: Record<string, unknown> = {};
+      if (ck.KeyValuePairs.length > 0) {
+        for (const kv of ck.KeyValuePairs) {
+          stub[kv.FieldName] = kv.Value;
+        }
+      } else if (entity.PrimaryKeys.length === 1) {
+        stub[entity.FirstPrimaryKey.Name] = targetId; // first-pk-ok: guarded by entity.PrimaryKeys.length === 1
+      }
+      if (Object.keys(stub).length > 0) {
+        this.SelectedRecord = stub;
+        this.SelectedRecordId = targetId;
+        this.DetailPanelOpen = true;
+        this.pendingRecordIdFromUrl = null;
+        this.cdr.detectChanges();
+      }
+    }
+
     /**
      * Handle data loaded event from entity-viewer
      */
-    public OnDataLoaded(): void {
+    public OnDataLoaded(event?: DataLoadedEvent): void {
         this.NotifyLoadComplete();
         this.refreshFallbackExportVisibility();
+        if (this.pendingRecordIdFromUrl && this.EntityInfo) {
+            this.applyPendingRecordFromUrl(event?.records ?? []);
+        }
+        this.publishAgentContext();
     }
 
     /** @deprecated Use {@link OnDataLoaded}. */
-    public onDataLoaded(): void {
-      return this.OnDataLoaded();
+    public onDataLoaded(event?: DataLoadedEvent): void {
+      return this.OnDataLoaded(event);
     }
 
     /** The active view type changed — recompute whether the fallback Export button is needed. */
@@ -610,6 +818,38 @@ export class UserViewResource extends BaseResourceComponent {
     }
 
     /**
+     * Create a new record in the CodeGen standard form (MJ#4755) — the escape
+     * hatch for entities whose custom form cannot create records.
+     */
+    public OnCreateNewRecordInStandardForm(): void {
+        if (!this.EntityInfo) return;
+        this.navigationService.OpenNewEntityRecord(this.EntityInfo.Name, { formMode: 'standard' });
+    }
+
+    /**
+     * Decide whether to offer "New in standard form" for the loaded entity.
+     * Discards the answer if the view moved to another entity meanwhile.
+     */
+    private async refreshStandardFormCreate(): Promise<void> {
+        const entity = this.EntityInfo;
+        if (!entity) return;
+        let show = false;
+        try {
+            const p = this.ProviderToUse;
+            const res = await this.formResolver.ResolveFormForEntity(entity, p.CurrentUser, p);
+            const canCreate = entity.GetUserPermisions(p.CurrentUser).CanCreate;
+            show = ShouldOfferStandardFormCreate(res, canCreate);
+        } catch (err) {
+            LogError(`ViewResource: could not resolve forms for "${entity.Name}": ${err instanceof Error ? err.message : String(err)}`);
+        }
+        if (this.EntityInfo !== entity) return;
+        this.ShowNewInStandardForm = show;
+        // Safe variant: this runs after an await in a fire-and-forget promise,
+        // so the view may be destroyed (tab closed) or mid-pass by now.
+        SafeDetectChanges(this.cdr);
+    }
+
+    /**
      * Open the Save-as-List dialog. Only meaningful for saved views (a
      * ViewID is required to materialize). Dynamic views fall back to a
      * user-visible notification rather than silently doing nothing.
@@ -698,5 +938,41 @@ export class UserViewResource extends BaseResourceComponent {
                 DisplayDuration: duration
             }
         });
+    }
+
+    /** True when the active saved User View is currently pinned to Home. */
+    public get IsPinnedToHome(): boolean {
+        return IsUserViewPinnedToHome(this.homePins, this.ViewEntity, this.EntityInfo);
+    }
+
+    /** Pins the open saved User View to the Explorer Home dashboard (`viewId` configuration). */
+    public async PinToHome(): Promise<void> {
+        if (!this.ViewEntity || !this.EntityInfo) {
+            return;
+        }
+        const outcome = await PinUserViewToHome(this.homePins, this.ViewEntity, this.EntityInfo);
+        if (outcome === 'pinned') {
+            this.showNotification(`Pinned "${this.ViewEntity.Name}" to Home`, 'success', 2500);
+        } else if (outcome === 'already-pinned') {
+            this.showNotification(`"${this.ViewEntity.Name}" is already pinned to Home`, 'info', 2500);
+        } else {
+            this.showNotification('Could not pin this view to Home.', 'warning', 3000);
+        }
+        SafeDetectChanges(this.cdr);
+    }
+
+    /** Opens the Add-to-Dashboard modal picker for the open saved view. */
+    public OpenAddToDashboardDialog(): void {
+        if (!this.ViewEntity?.ID || !this.EntityInfo) {
+            return;
+        }
+        this.ShowAddToDashboardDialog = true;
+        SafeDetectChanges(this.cdr);
+    }
+
+    /** Closes the Add-to-Dashboard modal picker. */
+    public OnAddViewToDashboardClosed(): void {
+        this.ShowAddToDashboardDialog = false;
+        SafeDetectChanges(this.cdr);
     }
 }

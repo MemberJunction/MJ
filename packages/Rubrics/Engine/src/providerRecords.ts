@@ -1,12 +1,12 @@
 import { AIPromptParams, ChildPromptParam, PickPromptExecutionScope, type AIPromptExecutionScope } from '@memberjunction/ai-core-plus';
 import { AIDecisionParams, AIDecisionRunner, AIPromptRunner } from '@memberjunction/ai-prompts';
 import type { EvaluationAgentRunner } from './AgentRubricEvaluator.js';
-import type { RubricDecisionOutput, RubricDecisionService, RubricPromptRef, RubricPromptRequest, RubricPromptService } from './evaluatorServices.js';
+import { RubricPromptExecutionError, type RubricDecisionOutput, type RubricDecisionService, type RubricPromptRef, type RubricPromptRequest, type RubricPromptService } from './evaluatorServices.js';
 import { RUBRIC_JUDGE_PLACEHOLDER } from './LLMRubricEvaluator.js';
 import type { RubricCriterionTemplateData, RubricPromptData } from './promptData.js';
-import { RunInEntityTransaction, RunView, type EntityTransactionScope } from '@memberjunction/core';
-import { EscapeSQLString } from '@memberjunction/global';
-import { MJAIPromptEntity, MJRubricBandEntity, MJRubricCriterionEntity, MJRubricCriterionLevelEntity, MJRubricEntity, MJRubricEvaluationEntity, MJRubricEvaluationScoreEntity, MJRubricVersionEntity } from '@memberjunction/core-entities';
+import { LogError, RunInEntityTransaction, RunView, type EntityTransactionScope } from '@memberjunction/core';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { ConversationEngine, MJAIPromptEntity, MJRubricBandEntity, MJRubricCriterionEntity, MJRubricCriterionExampleEntity, MJRubricCriterionLevelEntity, MJRubricEntity, MJRubricEvaluationEntity, MJRubricEvaluationScoreEntity, MJRubricVersionEntity } from '@memberjunction/core-entities';
 import { EvidenceJson, HighestNonDraftVersion, type RubricNodeSnapshot, type ScoredNode } from '@memberjunction/rubrics-base';
 import { RubricEngine, type RubricEvaluationStore, type RubricRecords } from './RubricEngine.js';
 
@@ -17,6 +17,7 @@ interface RubricProvider {
     GetEntityObject(entityName: 'MJ: Rubric Versions', contextUser?: unknown): Promise<MJRubricVersionEntity>;
     GetEntityObject(entityName: 'MJ: Rubric Criteria', contextUser?: unknown): Promise<MJRubricCriterionEntity>;
     GetEntityObject(entityName: 'MJ: Rubric Criterion Levels', contextUser?: unknown): Promise<MJRubricCriterionLevelEntity>;
+    GetEntityObject(entityName: 'MJ: Rubric Criterion Examples', contextUser?: unknown): Promise<MJRubricCriterionExampleEntity>;
     GetEntityObject(entityName: 'MJ: Rubric Bands', contextUser?: unknown): Promise<MJRubricBandEntity>;
     GetEntityObject(entityName: 'MJ: Rubric Evaluations', contextUser?: unknown): Promise<MJRubricEvaluationEntity>;
     GetEntityObject(entityName: 'MJ: Rubric Evaluation Scores', contextUser?: unknown): Promise<MJRubricEvaluationScoreEntity>;
@@ -24,7 +25,8 @@ interface RubricProvider {
 
 /**
  * Reads rubric rows through RunView and writes a Draft version through the
- * entity objects. Create sets Status to Draft and does not publish.
+ * entity objects. Create sets Status to Draft and does not publish. A
+ * conversation subject is read in Main.
  */
 export function ProviderRecords(provider: RubricProvider, user: unknown): RubricRecords {
     return {
@@ -36,6 +38,9 @@ export function ProviderRecords(provider: RubricProvider, user: unknown): Rubric
         },
         createDraft(input) {
             return CreateDraftVersion(provider, user, input);
+        },
+        conversationScope(conversationId) {
+            return Promise.resolve(ConversationEngine.TrunkScope(conversationId));
         },
     };
 }
@@ -102,7 +107,11 @@ export async function CreateDraftVersion(provider: RubricProvider, user: unknown
             id: storedIds.get(node.id) as string,
             parentId: node.parentId ? storedIds.get(node.parentId) ?? null : null,
         }));
-        if (base) await copyAnchorsAndBands(provider, user, base.id, versionId, stored);
+        if (base) {
+            await copyAnchorsAndBands(provider, user, base.id, versionId, stored);
+        } else {
+            await saveCallerSuppliedExamples(provider, user, stored);
+        }
         return { id: versionId, status: String(version.Status ?? '') };
     });
 }
@@ -195,22 +204,51 @@ async function copyAnchorsAndBands(
     nodes: Array<RubricNodeSnapshot & { sourceCriterionId?: string }>,
 ): Promise<void> {
     const baseCriteria = await listRows(provider, user, 'MJ: Rubric Criteria', `RubricVersionID='${baseId}'`);
-    const byKey = new Map(baseCriteria.map(row => [String(row.Key ?? ''), String(row.ID ?? '')]));
-    const baseIds = [...byKey.values()].filter(id => id.length > 0);
+    const byKey = new Map(baseCriteria.map(row => [String(row.Key ?? ''), {
+        id: String(row.ID ?? ''),
+        scaleId: row.ScaleID == null ? null : String(row.ScaleID),
+    }]));
+    const byId = new Map(baseCriteria.map(row => [String(row.ID ?? ''), {
+        id: String(row.ID ?? ''),
+        scaleId: row.ScaleID == null ? null : String(row.ScaleID),
+    }]));
+    const baseIds = [...byId.keys()].filter(id => id.length > 0);
     const anchors = baseIds.length === 0
         ? []
         : await listRows(provider, user, 'MJ: Rubric Criterion Levels', `CriterionID IN (${baseIds.map(id => `'${id}'`).join(',')})`);
+    const baseExamples = baseIds.length === 0
+        ? []
+        : await listRows(provider, user, 'MJ: Rubric Criterion Examples', `RubricCriterionID IN (${baseIds.map(id => `'${id}'`).join(',')})`);
     for (const node of nodes) {
-        const sourceId = node.sourceCriterionId ?? byKey.get(node.key);
-        if (!sourceId) continue;
-        for (const anchor of anchors.filter(row => String(row.CriterionID) === sourceId)) {
-            const level = await provider.GetEntityObject('MJ: Rubric Criterion Levels', user);
-            level.NewRecord();
-            level.CriterionID = node.id;
-            level.ScaleLevelID = anchor.ScaleLevelID == null ? null : String(anchor.ScaleLevelID);
-            if (anchor.AnchorValue != null && anchor.AnchorValue !== '') level.AnchorValue = Number(anchor.AnchorValue);
-            level.Descriptor = anchor.Descriptor == null ? '' : String(anchor.Descriptor);
-            if (!await level.Save()) throw new Error(level.LatestResult?.CompleteMessage || level.LatestResult?.Message || `Could not copy an anchor for ${node.key}.`);
+        const source = (node.sourceCriterionId ? byId.get(node.sourceCriterionId) : undefined) ?? byKey.get(node.key);
+        const sourceId = source?.id;
+        if (sourceId) {
+            for (const anchor of anchors.filter(row => String(row.CriterionID) === sourceId)) {
+                const level = await provider.GetEntityObject('MJ: Rubric Criterion Levels', user);
+                level.NewRecord();
+                level.CriterionID = node.id;
+                level.ScaleLevelID = anchor.ScaleLevelID == null ? null : String(anchor.ScaleLevelID);
+                if (anchor.AnchorValue != null && anchor.AnchorValue !== '') level.AnchorValue = Number(anchor.AnchorValue);
+                level.Descriptor = anchor.Descriptor == null ? '' : String(anchor.Descriptor);
+                if (!await level.Save()) throw new Error(level.LatestResult?.CompleteMessage || level.LatestResult?.Message || `Could not copy an anchor for ${node.key}.`);
+            }
+        }
+        if (node.examples !== undefined) {
+            if (node.examples.length > 0) {
+                await persistNodeExamples(provider, user, node.id, node.key, node.examples);
+            }
+        } else if (sourceId && sameScaleId(source?.scaleId ?? null, node.scaleId ?? null)) {
+            for (const ex of baseExamples.filter(row => String(row.RubricCriterionID) === sourceId)) {
+                const example = await provider.GetEntityObject('MJ: Rubric Criterion Examples', user);
+                example.NewRecord();
+                example.RubricCriterionID = node.id;
+                example.ScaleLevelID = ex.ScaleLevelID == null ? null : String(ex.ScaleLevelID);
+                example.NumericValue = ex.NumericValue == null || ex.NumericValue === '' ? null : Number(ex.NumericValue);
+                example.SampleAnswer = ex.SampleAnswer == null ? '' : String(ex.SampleAnswer);
+                example.Rationale = ex.Rationale == null ? '' : String(ex.Rationale);
+                example.Sequence = ex.Sequence == null ? 0 : Number(ex.Sequence);
+                if (!await example.Save()) throw new Error(example.LatestResult?.CompleteMessage || example.LatestResult?.Message || `Could not copy a graded example for ${node.key}.`);
+            }
         }
     }
     const bands = await listRows(provider, user, 'MJ: Rubric Bands', `RubricVersionID='${baseId}'`);
@@ -225,6 +263,47 @@ async function copyAnchorsAndBands(
         row.Sequence = band.Sequence == null ? 0 : Number(band.Sequence);
         if (band.Description !== undefined) row.Description = band.Description == null ? null : String(band.Description);
         if (!await row.Save()) throw new Error(row.LatestResult?.CompleteMessage || row.LatestResult?.Message || 'Could not copy a band.');
+    }
+}
+
+function sameScaleId(left: string | null, right: string | null): boolean {
+    if (left == null && right == null) return true;
+    if (left == null || right == null) return false;
+    return UUIDsEqual(left, right);
+}
+
+async function saveCallerSuppliedExamples(
+    provider: RubricProvider,
+    user: unknown,
+    nodes: Array<RubricNodeSnapshot & { sourceCriterionId?: string }>,
+): Promise<void> {
+    for (const node of nodes) {
+        const callerExamples = node.examples ?? [];
+        if (callerExamples.length > 0) {
+            await persistNodeExamples(provider, user, node.id, node.key, callerExamples);
+        }
+    }
+}
+
+async function persistNodeExamples(
+    provider: RubricProvider,
+    user: unknown,
+    criterionId: string,
+    criterionKey: string,
+    examples: NonNullable<RubricNodeSnapshot['examples']>,
+): Promise<void> {
+    for (const ex of examples) {
+        const row = await provider.GetEntityObject('MJ: Rubric Criterion Examples', user);
+        row.NewRecord();
+        row.RubricCriterionID = criterionId;
+        row.ScaleLevelID = ex.scaleLevelId ?? null;
+        row.NumericValue = ex.numericValue ?? null;
+        row.SampleAnswer = ex.sampleAnswer;
+        row.Rationale = ex.rationale;
+        row.Sequence = ex.sequence;
+        if (!await row.Save()) {
+            throw new Error(row.LatestResult?.CompleteMessage || row.LatestResult?.Message || `Could not save a graded example for ${criterionKey}.`);
+        }
     }
 }
 
@@ -262,6 +341,7 @@ export function ProviderEvaluationStore(provider: RubricProvider, user: unknown)
             if (input.aiAgentRunId) row.AIAgentRunID = input.aiAgentRunId;
             if (input.aiPromptRunId) row.AIPromptRunID = input.aiPromptRunId;
             if (input.evaluatorName) row.EvaluatorName = input.evaluatorName;
+            if (input.supersedesEvaluationId) row.SupersedesEvaluationID = input.supersedesEvaluationId;
             if (input.metadata !== undefined) row.Metadata = typeof input.metadata === 'string' ? input.metadata : JSON.stringify(input.metadata);
             if (!await row.Save()) throw new Error(row.LatestResult?.CompleteMessage || row.LatestResult?.Message || 'Could not create the evaluation draft.');
             return { id: String(row.ID ?? ''), status: 'Draft' };
@@ -287,6 +367,17 @@ export function ProviderEvaluationStore(provider: RubricProvider, user: unknown)
             await evaluation.Load(evaluationId);
             evaluation.Status = 'Submitted';
             if (!await evaluation.Save()) throw new Error(evaluation.LatestResult?.CompleteMessage || evaluation.LatestResult?.Message || 'Could not submit the evaluation.');
+            let nodes: ScoredNode[] = [];
+            try {
+                nodes = await loadScoredNodes(provider, user, evaluationId);
+            } catch {
+                try {
+                    nodes = await loadScoredNodes(provider, user, evaluationId);
+                } catch (retryError) {
+                    const detail = retryError instanceof Error ? retryError.message : String(retryError);
+                    LogError(`[Rubrics] Evaluation ${evaluationId} committed as Submitted, but reading scored nodes failed after retry: ${detail}`);
+                }
+            }
             return {
                 normalizedScore: numberOrNull(evaluation.NormalizedScore),
                 completeness: numberOrNull(evaluation.Completeness),
@@ -299,13 +390,17 @@ export function ProviderEvaluationStore(provider: RubricProvider, user: unknown)
                 scoredCriteriaCount: numberOrNull(evaluation.ScoredCriteriaCount) ?? 0,
                 applicableCriteriaCount: numberOrNull(evaluation.ApplicableCriteriaCount) ?? 0,
                 totalCriteriaCount: numberOrNull(evaluation.TotalCriteriaCount) ?? 0,
-                nodes: await loadScoredNodes(provider, user, evaluationId),
+                nodes,
                 scoringEngineVersion: '1.0',
             };
         },
         async fail(evaluationId, errorMessage) {
             const evaluation = await provider.GetEntityObject('MJ: Rubric Evaluations', user);
             await evaluation.Load(evaluationId);
+            // A Submitted evaluation is immutable; never overwrite it with Failed.
+            if (evaluation.Status === 'Submitted') {
+                return { id: evaluationId, status: 'Submitted', errorMessage };
+            }
             evaluation.Status = 'Failed';
             evaluation.ErrorMessage = errorMessage;
             if (!await evaluation.Save()) throw new Error(evaluation.LatestResult?.CompleteMessage || evaluation.LatestResult?.Message || 'Could not record the failure.');
@@ -368,6 +463,7 @@ async function LoadPrompt(provider: unknown, user: unknown, ref: RubricPromptRef
         ExtraFilter: filter,
         ResultType: 'entity_object',
         MaxRows: 1,
+        SkipTotalRowCount: true,
     }, user as never);
     if (!found.Success) throw new Error(found.ErrorMessage || `Could not read the ${ref.ID ?? ref.Name} prompt.`);
     const prompt = found.Results?.[0];
@@ -396,9 +492,24 @@ export function ProviderPromptService(provider: unknown, user: unknown, executio
             if (input.TimeoutMS !== undefined) params.timeoutMS = input.TimeoutMS;
             if (input.ModelSelection === 'Judge' && params.childPrompts?.[0]) params.modelSelectionPrompt = params.childPrompts[0].childPrompt.prompt;
             const result = await new AIPromptRunner().ExecutePrompt(params);
-            if (!result.success) throw new Error(result.errorMessage || `The ${params.prompt.Name} prompt failed.`);
+            if (!result.success) {
+                throw new RubricPromptExecutionError(
+                    result.errorMessage || `The ${params.prompt.Name} prompt failed.`,
+                    {
+                        ErrorInfo: result.chatResult?.errorInfo,
+                        ExpectedModel: input.ModelID,
+                        ActualModel: result.modelInfo?.modelName ?? result.modelInfo?.modelId,
+                    },
+                );
+            }
             const text = typeof result.rawResult === 'string' && result.rawResult.length > 0 ? result.rawResult : JSON.stringify(result.result ?? {});
-            return { Text: text, PromptRunID: result.promptRun?.ID ?? null, Cost: typeof result.cost === 'number' ? result.cost : null };
+            return {
+                Text: text,
+                PromptRunID: result.promptRun?.ID ?? null,
+                Cost: typeof result.cost === 'number' ? result.cost : null,
+                ...(result.modelInfo?.modelId ? { ModelID: result.modelInfo.modelId } : {}),
+                ...(result.modelInfo?.modelName ? { ModelName: result.modelInfo.modelName } : {}),
+            };
         },
         async RenderCriteria(input) {
             if (input.Items.length === 0) return [];
@@ -447,7 +558,7 @@ function RenderedOrThrow(rendered: Record<string, string>, placeholder: string, 
 
 /**
  * Asks typed Score questions with AIDecisionRunner, on the Decision-type models the prompt binds
- * (Default Decision binds Jev and LLM Decision). ModelID pins the model. Returns the prompt run it wrote.
+ * (Default Decision binds Gemini Decision 2, Jev and LLM Decision). ModelID pins the model. Returns the prompt run it wrote.
  */
 export function ProviderDecisionService(provider: unknown, user: unknown, executionScope?: AIPromptExecutionScope): RubricDecisionService {
     return {
@@ -461,13 +572,27 @@ export function ProviderDecisionService(provider: unknown, user: unknown, execut
             params.contextUser = user as AIDecisionParams['contextUser'];
             if (input.ModelID) params.override = { modelId: input.ModelID };
             const result = await new AIDecisionRunner().ExecuteDecision(params);
-            if (!result.success) throw new Error(result.errorMessage || `The ${prompt.Name} decision failed.`);
+            if (!result.success) {
+                throw new RubricPromptExecutionError(
+                    result.errorMessage || `The ${prompt.Name} decision failed.`,
+                    {
+                        ErrorInfo: result.DecisionResult?.errorInfo,
+                        ExpectedModel: input.ModelID,
+                        ActualModel: result.modelInfo?.modelName ?? result.modelInfo?.modelId,
+                    },
+                );
+            }
             const answers: RubricDecisionOutput['Answers'] = {};
             for (const [key, answer] of Object.entries(result.Answers)) {
                 if (answer.Kind !== 'Score') throw new Error(`The decision answered ${key} with a ${answer.Kind}, not a score.`);
                 answers[key] = answer;
             }
-            return { Answers: answers, PromptRunID: result.promptRun?.ID ?? null };
+            return {
+                Answers: answers,
+                PromptRunID: result.promptRun?.ID ?? null,
+                ModelName: result.modelInfo?.modelName ?? null,
+                ResolvedModel: result.DecisionResult?.ResolvedModel ?? null,
+            };
         },
     };
 }

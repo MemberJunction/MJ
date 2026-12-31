@@ -1,7 +1,6 @@
 import { Command, Flags } from '@oclif/core';
 import ora from 'ora-classic';
 import { AI_FORMAT_MAP, CANONICAL_FORMAT_FLAG, ResolveLegacyFormat } from '../../../lib/format-compat.js';
-import { CloseAIProvider, EndAICommand, RouteConsoleToStderr } from '../../../lib/ai-command-lifecycle.js';
 
 export default class AgentsList extends Command {
   static description = 'List available AI agents';
@@ -25,34 +24,34 @@ export default class AgentsList extends Command {
   };
 
   async run(): Promise<void> {
-    // stdout is this command's result; framework logging goes to stderr so --format json parses.
-    RouteConsoleToStderr();
-    const { AgentService, OutputFormatter, CloseMJProvider } = await import('@memberjunction/ai-cli');
+    const { AgentService, OutputFormatter, CloseMJProvider, FlushStdout } = await import('@memberjunction/ai-cli');
 
     const { flags, metadata } = await this.parse(AgentsList);
-    const spinner = ora();
+    const format = ResolveLegacyFormat({
+      Format: flags.format,
+      Legacy: flags.output as 'compact' | 'json' | 'table',
+      LegacyDefault: 'compact' as const,
+      LegacyWasExplicit: metadata.flags.output?.setFromDefault === false,
+      Map: AI_FORMAT_MAP,
+    });
+    const spinner = format !== 'json' ? ora() : null;
 
     try {
-      spinner.start('Loading available agents...');
+      spinner?.start('Loading available agents...');
       const service = new AgentService();
       const agents = await service.listAgents();
-      spinner.stop();
+      spinner?.stop();
 
-      const formatter = new OutputFormatter(ResolveLegacyFormat({
-        Format: flags.format,
-        Legacy: flags.output as 'compact' | 'json' | 'table',
-        LegacyDefault: 'compact' as const,
-        LegacyWasExplicit: metadata.flags.output?.setFromDefault === false,
-        Map: AI_FORMAT_MAP,
-      }));
+      const formatter = new OutputFormatter(format);
       this.log(formatter.formatAgentList(agents));
     } catch (error) {
-      spinner.fail('Failed to load agents');
-      await CloseAIProvider(CloseMJProvider);
+      spinner?.fail('Failed to load agents');
       this.error(error as Error);
+    } finally {
+      await CloseMJProvider().catch(() => {});
     }
 
-    // Close the pool instead of process.exit(): exiting at once could cut a piped list short.
-    await EndAICommand(CloseMJProvider, 0);
+    await FlushStdout();
+    setImmediate(() => process.exit(0));
   }
 }

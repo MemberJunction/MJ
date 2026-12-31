@@ -146,7 +146,7 @@ const entity = await md.GetEntityObject<AIModelEntity>('AI Models');
       }
   }
   ```
-- **Known weak singletons** that need migration: ~26 classes across the codebase including `GraphQLDataProvider`, `UserCache`, `StartupManager`, `RunQuerySQLFilterManager`, `QueueManager`, `SQLExpressionValidator`, `WarningManager`, `AuthProviderFactory`, `MCPClientManager`, `AgentDataPreloader`, and Angular/React services. See GitHub issue tracking this migration.
+- **When a class cannot extend `BaseSingleton<T>`** (e.g. `GraphQLDataProvider extends ProviderBase`, Angular `@Injectable()` services with DI constructor args, or classes whose constructor takes required arguments): back `Instance` with `GetGlobalObjectStore()` from `@memberjunction/global` under `private static readonly _globalStoreKey = '___SINGLETON__ClassName'` instead of a `private static _instance` field.
 
 ## 🚨 NO DYNAMIC `import()` UNLESS NARROWLY JUSTIFIED
 
@@ -183,6 +183,49 @@ The guard lives at `.github/scripts/check-esm-imports.mjs`. Only `OWN_DIST_MISSI
 
 ---
 
+## 🚨 COMPARE UUIDs WITH THE `@memberjunction/global` HELPERS — NEVER `===`, NEVER A NESTED SCAN
+
+SQL Server returns UUIDs upper-case and PostgreSQL lower-case, so `===`, `.includes()`, and a plain `Set`/`Map` keyed by ID break when the database changes. And a `.find()`/`.filter()` with `UUIDsEqual` inside a loop is an `n × m` scan.
+
+| Need | Use |
+|---|---|
+| Compare two IDs | `UUIDsEqual(a, b)` |
+| A set or map keyed by ID | `UUIDSet` / `UUIDMap` (not `Set` / `Map`) |
+| Look items up by ID inside a loop | `const byID = IndexByUUID(items);` once, then `byID.Get(id)` |
+| Children by parent ID inside a loop | `const byParent = GroupByUUID(items, x => x.ParentID);` once, then `byParent.Get(id) ?? []` |
+| Items whose ID is / is not in a list | `FilterByUUIDs(items, ids)` / `ExcludeByUUIDs(items, ids)` |
+
+`UUIDCompliance.test.ts` (the Source guards CI check) fails a PR that adds either pattern. Full patterns: [`guides/UUID_COMPARISON_GUIDE.md`](../../guides/UUID_COMPARISON_GUIDE.md).
+
+---
+
+## 🚨 NO ARBITRARY HARD CAPS OR UNEXPLAINED STATIC NUMERIC LITERALS
+
+**Never add hardcoded arbitrary count caps (`MAX_CACHED_ITEMS = 50`, `MAX_SESSIONS = 1_000`, `MAX_ENTRIES = 2_000`) to caches, registries, or session stores as a band-aid for lifecycle or scoping bugs.** Arbitrary caps silently drop active sessions, break concurrent in-flight parent/child operations, penalize legitimate UI sessions, and mask 0%-hit-rate per-request cache keys.
+
+### Fix the Root-Cause Lifecycle / Scope Instead (In Order of Preference)
+1. **Per-run / per-invocation instance state**: Keep run-scoped data on the run/manager instance and release it in `finally` / `Clear()` — never populate process-global UI caches (`BaseEngine`) from server-side agent or action execution.
+2. **`WeakMap` keyed by object lifetime**: When scoping state to a per-request `IMetadataProvider` or short-lived object, use `WeakMap<IMetadataProvider, ...>` so V8 garbage-collects both the provider and its cached values automatically when the request ends.
+3. **Deterministic settlement cleanup**: For in-flight tracking maps (save queues, pending promises, locks), delete the entry in `.finally()` / `Settled().finally()` the instant the operation settles.
+4. **Explicit teardown + configurable idle TTL**: For client/cloud sessions where peers can disconnect uncleanly, wire deterministic `onclose`/cancel teardown **plus** an idle TTL configurable in `mj.config.cjs` — never evict active sessions based on a magic count.
+5. **Centralized configurable limits (`LimitsConfigResolver` / `mj.config.cjs`)**: When a genuine runaway/resource ceiling, timeout, or batch size is required, route it through `LimitsConfigResolver` (`packages/MJCore/src/generic/limitsConfig.ts`) or `mj.config.cjs` schema defaults rather than scattering static numeric literals across classes.
+
+### Mandatory Rationale Comments on Static Numeric Literals (CI-Gated)
+Every `static readonly` (or `static SCREAMING_SNAKE_CASE`) class numeric literal/expression and every module-level `MAX_*` / `MIN_*` / `DEFAULT_*` / `LIMIT_*` / `CAP_*` numeric `const` **MUST** carry an explanatory comment (either a trailing inline `// ...` comment on the declaration line or an immediately preceding `/** ... */` / `// ...` comment with no blank line gap) stating **why** that value exists (protocol spec, unit conversion, configurable fallback default, etc.):
+
+```typescript
+// ❌ DEFECT — arbitrary cap & unexplained static numeric literal (fails StaticNumericLiteralCompliance.test.ts)
+public static readonly MAX_CACHED_CONVERSATION_DETAILS = 50;
+const MAX_STORED_KEYS = 500;
+
+// ✅ CORRECT — configurable fallback default with explicit inline rationale
+public static readonly DEFAULT_IDLE_TTL_MS = 24 * 60 * 60 * 1000; // 24h fallback when mcpServerSettings.sessionIdleTtlMs is unset
+```
+
+`StaticNumericLiteralCompliance.test.ts` (run by `pnpm run check:guards` and CI's **Source guards** job) flags any undocumented static numeric literal as a defect.
+
+---
+
 ## Code Style Guide
 
 - Use TypeScript strict mode and explicit typing
@@ -191,13 +234,13 @@ The guard lives at `.github/scripts/check-esm-imports.mjs`. Only `OWN_DIST_MISSI
 - No explicit `any` types - see above
 - Prefer union types over enums for better package exports (e.g., `type Status = 'active' | 'inactive'` instead of `enum Status`)
 - Prefer object shorthand syntax
-- Follow existing naming conventions:
+- Follow existing naming conventions. **Pick a member's case by its visibility first** — public → PascalCase, `private` → camelCase, a new `protected` extension point → PascalCase — and treat SCREAMING_SNAKE as an allowed alternative for any constant. **An override always keeps its parent's casing** (some base classes, e.g. `BaseDashboard.initDashboard()`, have camelCase protected hooks), so check the base class before naming a `protected` member. `static` and `readonly` never change the case: a `public static` member is PascalCase, but a `private static readonly` is `maxEntries` or `MAX_ENTRIES`, **never** `MaxEntries`.
   - PascalCase for classes and interfaces
   - **PascalCase for public class members** (properties, methods, `@Input()`, `@Output()`) — and remember TypeScript's default visibility is *public*, so a member with **no** access modifier follows this rule too
   - **camelCase for `private` class members** (a leading `_` is fine — `_config` backing a `public get Config()` is idiomatic)
   - **PascalCase for `protected` extension points** — see the carve-out below; `protected` is NOT camelCase in MJ
   - **PascalCase for exported functions, classes, interfaces, types and enums**; exported value `const`s are PascalCase or `SCREAMING_SNAKE`
-  - `SCREAMING_SNAKE_CASE` for constants, at any visibility
+  - `SCREAMING_SNAKE_CASE` is allowed for constants at any visibility — an alternative to the case above, not a third option for privates (a private constant is camelCase or SCREAMING_SNAKE, never PascalCase)
   - camelCase for local variables and function parameters
   - Use descriptive names and avoid abbreviations
 - Imports: group imports by type (external, internal, relative)
@@ -224,19 +267,27 @@ export class MyComponent {
     public IsLoading: boolean = false;
     public SelectedRows: Record<string, unknown>[] = [];
 
-    // Private/protected properties - camelCase
+    // Statics and constants - visibility decides; SCREAMING_SNAKE is allowed for constants (always document numeric literals)
+    public static readonly ComponentName = 'my-component'; // public static → PascalCase
+    public static readonly DEFAULT_TIMEOUT_MS = 30_000;    // 30s fallback timeout when unset in config
+    private static readonly DEBOUNCE_DELAY_MS = 250;       // 250ms input debounce before issuing search
+    private static readonly retryBackoffBaseMs = 500;      // 500ms initial exponential backoff step
+
+    // Private properties - camelCase
     private destroy$ = new Subject<void>();
     private _internalState: string = '';
-    protected cdr: ChangeDetectorRef;
+    private readonly cdr = inject(ChangeDetectorRef);
 
     // Public methods - PascalCase
     public LoadData(): void { }
     public OnGridReady(event: GridReadyEvent): void { }
     public GetSelectedRows(): Record<string, unknown>[] { }
 
-    // Private/protected methods - camelCase
+    // Private methods - camelCase
     private buildColumnDefs(): void { }
-    protected applyVisualConfig(): void { }
+
+    // Protected extension points - PascalCase (see the carve-out below)
+    protected ApplyVisualConfig(): void { }
 }
 
 // ❌ WRONG - Standard TypeScript convention (not used in MJ)
@@ -245,7 +296,18 @@ export class MyComponent {
     public isLoading: boolean = false;        // Should be PascalCase
     public loadData(): void { }               // Should be PascalCase
 }
+
+// ❌ ALSO WRONG - PascalCase on a private member (the gate fails the build on these)
+export class MyService {
+    private static readonly MaxEntries = 10_000;  // private is never PascalCase → MAX_ENTRIES or maxEntries
+    private LoadInternal(): void { }             // private method → loadInternal
+}
 ```
+
+**Don't copy a neighbor's casing without checking its visibility.** A public static member next to
+your new one is PascalCase because it is public; that says nothing about a `private` constant you add
+beside it. After adding or renaming class members, run `pnpm run check:naming` — it checks public and
+private members but not `protected`, so for a protected member check the base class yourself.
 
 **Why this matters:**
 - Consistency across the entire MemberJunction codebase

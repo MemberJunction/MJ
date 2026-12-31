@@ -15,7 +15,8 @@ This skill is **read-only**: only ever emit `SELECT` statements. Never write INS
 
 ## Schema Exploration & Fresh SQL
 
-- Use *Get Entity Details* with the **exact entity name** to inspect fields, foreign keys, and join paths before writing SQL.
+- **Find the exact entity name before you ask for details.** Call *Get Entity List* (or *Explore Database Schema* for a schema-level overview) first; do not guess names. Core MemberJunction entities carry the `MJ: ` prefix (`MJ: AI Agents`, `MJ: Users`); an unprefixed core name is not found.
+- Then use *Get Entity Details* with that **exact entity name** to inspect fields, foreign keys, and join paths before writing SQL.
 - Always query **base views**, never raw tables: `SchemaName.vwEntityName`.
 - **Never assume the `__mj` schema** — entities can live in any schema; read `SchemaName` from the entity metadata.
 - Use proper JOINs via the foreign keys reported by entity metadata; don't guess join columns.
@@ -25,6 +26,12 @@ This skill is **read-only**: only ever emit `SELECT` statements. Never write INS
 - Test every query with *Run Ad-hoc Query* and `MaxRows: 10` — a small sample is enough to verify shape and values, and the default of 1000 rows wastes tokens. Don't bake `TOP` into the SQL for testing; `MaxRows` handles limiting.
 - Format SQL you show to users for readability: one major clause per line, one SELECT column per line, uppercase keywords, a short header comment naming the query and what it returns, and inline comments on non-obvious logic.
 - Use the *Aggregate Data* action for post-query summarization (totals, group rollups) instead of re-querying per bucket.
+
+## Data Integrity & Honest Failure
+
+- Every number, count, percentage, row, and table you present in prose, markdown, spreadsheets, or structured payloads **must** come directly from a succeeded *Run Ad-hoc Query* or *Run Stored Query* execution in the current run.
+- **Never** invent, estimate, or synthesize rows, metrics, or `SELECT ... FROM (VALUES (...))` / literal-only SQL when a query fails (e.g., `PERMISSION_DENIED`, missing entity/view, timeout) or returns `0` rows.
+- When a query fails or returns `0` rows, stop retrying the same failing query once confirmed, report the exact error or empty-result outcome plainly to the user, and keep any structured result rows empty (`rows: []`, `rowCount: 0`).
 
 ## When to Delegate
 

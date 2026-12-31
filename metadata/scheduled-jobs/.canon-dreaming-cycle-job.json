@@ -1,0 +1,29 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Dreaming Cycle",
+      "Description": "Legacy single-stage scheduled job for Run Canon Dreaming Cycle (superseded by the unified active 'Agent Learning: Canon Cycle Workflow' scheduled job). Canon dreaming ships smart ON (canon.learning.dreamingEnabled = true) with $0 no-op guards; this legacy job remains Disabled by default so it does not double-run alongside the unified workflow job unless an administrator explicitly partitions it by AgentName/AgentID.",
+      "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=ActionScheduledJobDriver",
+      "CronExpression": "0 15 4 * * *",
+      "Timezone": "UTC",
+      "Status": "Disabled",
+      "Configuration": {
+        "ActionID": "@lookup:MJ: Actions.Name=Run Canon Dreaming Cycle",
+        "Params": [
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=DryRun&Action=Run Canon Dreaming Cycle",
+            "ValueType": "Static",
+            "Value": "false"
+          }
+        ]
+      }
+    },
+    "primaryKey": {
+      "ID": "1B613FC9-B765-4C3B-BFF5-E4CCDDFC3F49"
+    },
+    "sync": {
+      "lastModified": "2026-12-29T23:38:21.237Z",
+      "checksum": "6a49f09bcc23a19b702ac044bbd821afad391ead5cf90e8c459f76882a968fa9"
+    }
+  }
+]

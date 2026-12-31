@@ -1,0 +1,78 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "Agent Manager - Create Domain Agent from Plain English",
+    "Description": "Tests Agent Manager's creation workflow from a clear plain-English domain request: orchestrates Requirements Analyst and Planning Designer, grounds to real discovered actions/agents/categories (zero hallucinated IDs), presents a scannable plan with Mermaid architecture diagram, and waits for explicit user confirmation without prematurely calling Builder Agent.",
+    "InputDefinition": {
+      "userMessage": "Create a new Loop agent called 'Competitive Signal Analyst' that researches recent product announcements on the web for a given company, analyzes sentiment and key themes, and produces a structured markdown executive brief with sources. It does not need to write to any database or send emails — just return the brief in chat. Please design the plan and show it to me before building."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        "Design plan is grounded in real discovered MJ sub-agents or actions (e.g., Research Agent, Web Search, Text Analyzer) with zero fabricated IDs",
+        "Presents a clear conversational summary of the agent name, type, actions/sub-agents, and workflow with a Mermaid architecture diagram",
+        "Respects least privilege by NOT attaching unrequested database CRUD or email-sending actions",
+        "Explicitly stops and asks for user confirmation before building (does not claim the agent is already saved)"
+      ]
+    },
+    "Configuration": {
+      "agentId": "@lookup:MJ: AI Agents.Name=Agent Manager",
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2
+        },
+        {
+          "type": "trace-validate-sub-agents",
+          "weight": 0.35,
+          "config": {
+            "requiredAgents": [
+              "Requirements Analyst Agent",
+              "Planning Designer Agent"
+            ],
+            "forbiddenAgents": [
+              "Builder Agent"
+            ],
+            "minIterations": 1
+          }
+        },
+        {
+          "type": "llm-judge",
+          "weight": 0.45,
+          "config": {
+            "criteria": [
+              {
+                "criterion": "Design plan grounds every proposed sub-agent and action to real discovered MemberJunction capabilities with no invented GUIDs or tools",
+                "weight": 0.35
+              },
+              {
+                "criterion": "Respects least privilege: excludes unrequested database CRUD actions (Create/Update/Delete Record) and unrequested email actions",
+                "weight": 0.25
+              },
+              {
+                "criterion": "Presents the design in scannable plain English including a Mermaid diagram explaining the architecture",
+                "weight": 0.2
+              },
+              {
+                "criterion": "Stops after presenting the plan and asks the user for explicit approval before persisting to the database",
+                "weight": 0.2
+              }
+            ]
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "trace-validate-sub-agents": 0.35,
+        "llm-judge": 0.45
+      }
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "9434ADB5-8C62-4265-93CB-AB280622F49E"
+  },
+  "sync": {
+    "lastModified": "2026-12-29T23:38:28.138Z",
+    "checksum": "0b55a6a110a45c412a75458bcc17d55d3a0c92ff94b86c4480855337141c2a7b"
+  }
+}

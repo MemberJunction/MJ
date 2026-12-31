@@ -27,38 +27,30 @@ export const MEDIA_TOOL_DEFINITIONS: RealtimeToolDefinition[] = [
   {
     Name: MEDIA_TOOL_NAMES.ShowMedia,
     Description:
-      'Display a piece of media on the shared Media surface the user is watching during the call — ' +
-      'an image, video, audio clip, PDF, or web page. It opens in its own tab and becomes the active ' +
-      'pane. Provide `url` for an external/public asset, OR `fileId` to show a file stored in ' +
-      'MemberJunction (streamed securely, permission-gated) — supply at least one. Returns the new ' +
-      'item id so you can later play, highlight, or close it.',
+      'Show media (image/video/audio/PDF/web) in a new active Media tab. Pass `url` OR `fileId`; returns item id.',
     ParametersSchema: {
       type: 'object',
       properties: {
         mediaType: {
           type: 'string',
           enum: ['image', 'video', 'audio', 'pdf', 'web'],
-          description: 'The kind of media to display.',
+          description: 'Media kind.',
         },
         url: {
           type: 'string',
-          description:
-            'Absolute URL of an external/public media asset (include the scheme, e.g. https://…). ' +
-            'Provide this OR `fileId`.',
+          description: 'Absolute public URL (or pass `fileId`).',
         },
         fileId: {
           type: 'string',
-          description:
-            'Id of an "MJ: Files" record to show a file stored in MemberJunction — streamed securely ' +
-            'and permission-gated (no public URL needed). Provide this OR `url`.',
+          description: '"MJ: Files" ID (or pass `url`).',
         },
         displayName: {
           type: 'string',
-          description: 'Short label shown on the media\'s tab (e.g. "Q3 Revenue Chart").',
+          description: 'Short tab label.',
         },
         caption: {
           type: 'string',
-          description: 'Optional one-line caption shown beneath the media.',
+          description: 'Optional caption.',
         },
       },
       required: ['mediaType', 'displayName'],
@@ -66,50 +58,45 @@ export const MEDIA_TOOL_DEFINITIONS: RealtimeToolDefinition[] = [
   },
   {
     Name: MEDIA_TOOL_NAMES.CloseMedia,
-    Description: 'Close one piece of media (by its id) and remove its tab from the Media surface.',
+    Description: 'Close a media item tab by id.',
     ParametersSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: 'The id of the media item to close (returned by Media_ShowMedia).' },
+        id: { type: 'string', description: 'Item id from Media_ShowMedia.' },
       },
       required: ['id'],
     },
   },
   {
     Name: MEDIA_TOOL_NAMES.PlayMedia,
-    Description:
-      'Make a piece of media active (bring its tab to the front) and, for video/audio, request playback. ' +
-      'Use this to direct the user\'s attention to something already shared.',
+    Description: 'Activate a media tab and request playback for audio/video.',
     ParametersSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: 'The id of the media item to activate / play.' },
+        id: { type: 'string', description: 'Item id.' },
       },
       required: ['id'],
     },
   },
   {
     Name: MEDIA_TOOL_NAMES.Highlight,
-    Description:
-      'Draw a highlight rectangle over a region of a media item to point at something specific. ' +
-      'Coordinates are FRACTIONAL (0..1) relative to the media\'s own box: x,y is the top-left corner, ' +
-      'w,h are the width/height. Replaces any prior highlight on that item.',
+    Description: 'Highlight a region on a media item using fractional coordinates (0..1).',
     ParametersSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: 'The id of the media item to highlight.' },
-        x: { type: 'number', description: 'Left edge as a fraction of width (0..1).' },
-        y: { type: 'number', description: 'Top edge as a fraction of height (0..1).' },
-        w: { type: 'number', description: 'Width as a fraction of width (0..1).' },
-        h: { type: 'number', description: 'Height as a fraction of height (0..1).' },
-        label: { type: 'string', description: 'Optional short label shown on the highlight.' },
+        id: { type: 'string', description: 'Item id.' },
+        x: { type: 'number', description: 'Left (0..1).' },
+        y: { type: 'number', description: 'Top (0..1).' },
+        w: { type: 'number', description: 'Width (0..1).' },
+        h: { type: 'number', description: 'Height (0..1).' },
+        label: { type: 'string', description: 'Optional label.' },
       },
       required: ['id', 'x', 'y', 'w', 'h'],
     },
   },
   {
     Name: MEDIA_TOOL_NAMES.ClearAll,
-    Description: 'Remove all media from the Media surface, returning it to its empty state.',
+    Description: 'Remove all items from the Media surface.',
     ParametersSchema: { type: 'object', properties: {} },
   },
 ];

@@ -6,11 +6,12 @@
  * `ZoomBridge` (the reference driver) — only the platform names + join-coordinate parsing differ.
  *
  * Slack huddles do full audio + video + screen share and run on **Amazon Chime** under the hood. The
- * §8 seed row advertises: on-demand + scheduled + invite join, inbound routing (⚠️), audio/video/screen
- * in/out, a diarized roster (`SpeakerDiarization`, ⚠️), participant mute + huddle/thread chat (via the
- * Meeting Controls channel). Native raised-hand is ⚠️ partial. Telephony features (DTMF / transfer /
- * recording) are NOT Slack-huddle features, so those virtual base methods keep throwing
- * `BridgeCapabilityNotSupportedError`.
+ * seed row advertises: on-demand + scheduled + invite join, inbound routing (⚠️), audio in/out, a diarized
+ * roster (`SpeakerDiarization`, ⚠️), participant mute + huddle/thread chat (via the Meeting Controls
+ * channel). The driver carries no huddle video or screen share in either direction: the
+ * {@link ISlackHuddleSdk} seam carries audio only, so the seed row claims none of the video and screen
+ * flags. Native raised-hand is ⚠️ partial. Telephony features (DTMF / transfer / recording) are NOT
+ * Slack-huddle features, so those virtual base methods keep throwing `BridgeCapabilityNotSupportedError`.
  *
  * ## 🚨 REAL-API RISK — this is the one driver with a genuine API-availability risk 🚨
  * Unlike Zoom/Teams (where the SDK binding is a known, documented deployment TODO), the Slack **huddle
@@ -160,30 +161,44 @@ export class SlackBridge extends BaseRealtimeBridge {
      * @returns The bot participant + huddle (external connection) identifiers, persisted by the engine.
      */
     public async Connect(ctx: RealtimeBridgeContext): Promise<BridgeConnectResult> {
-        this.applyContext(ctx);
-        this.RequireFeature('AudioIn'); // a Slack huddle bridge requires bidirectional audio at minimum
-        this.RequireFeature('AudioOut');
+        const generation = this.beginConnectAttempt();
+        try {
+            this.applyContext(ctx);
+            this.RequireFeature('AudioIn'); // a Slack huddle bridge requires bidirectional audio at minimum
+            this.RequireFeature('AudioOut');
 
-        this.sdk = this.sdkFactory(ctx.Configuration);
-        this.wireInboundAudio(this.sdk);
-        this.sdk.onMeetingEnded(() => this.handleMeetingEnded());
+            const sdk = this.sdkFactory(ctx.Configuration);
+            this.sdk = sdk;
+            this.wireInboundAudio(sdk);
+            sdk.onMeetingEnded(() => this.handleMeetingEnded());
 
-        // Roster diarization is optional per provider; only stand up the Meeting Controls source when
-        // the platform advertises it (the engine also gates participant tracking on this flag).
-        if (this.features.SpeakerDiarization === true) {
-            this.meetingControls = new SlackMeetingControlsEventSource(this.sdk);
+            // Roster diarization is optional per provider; only stand up the Meeting Controls source when
+            // the platform advertises it (the engine also gates participant tracking on this flag).
+            if (this.features.SpeakerDiarization === true) {
+                this.meetingControls = new SlackMeetingControlsEventSource(sdk);
+            }
+            // The driver owns the single SDK subscription set and fans out to BOTH its own roster handler
+            // and the Meeting Controls source (the SDK seam is latest-handler-wins, so there is one owner).
+            this.wireRoster(sdk);
+
+            const result = await sdk.join(this.buildJoinArgs(ctx));
+            if (this.sdk !== sdk || !this.isCurrentConnectAttempt(generation)) {
+                throw new Error('SlackBridge connection attempt was superseded by disconnect');
+            }
+            this.botParticipantId = result.BotParticipantId;
+
+            // Seed the initial roster now that the bot has joined.
+            await this.refreshRoster(sdk);
+            if (this.sdk !== sdk || !this.completeConnectAttempt(generation)) {
+                throw new Error('SlackBridge connection attempt was superseded by disconnect');
+            }
+
+            return { BotParticipantId: result.BotParticipantId, ExternalConnectionId: result.HuddleId };
+        } catch (err) {
+            const error = err instanceof Error ? err : new Error(String(err));
+            this.endConnectAttempt(error, generation);
+            throw err;
         }
-        // The driver owns the single SDK subscription set and fans out to BOTH its own roster handler
-        // and the Meeting Controls source (the SDK seam is latest-handler-wins, so there is one owner).
-        this.wireRoster(this.sdk);
-
-        const result = await this.sdk.join(this.buildJoinArgs(ctx));
-        this.botParticipantId = result.BotParticipantId;
-
-        // Seed the initial roster now that the bot has joined.
-        await this.refreshRoster(this.sdk);
-
-        return { BotParticipantId: result.BotParticipantId, ExternalConnectionId: result.HuddleId };
     }
 
     /**
@@ -192,6 +207,9 @@ export class SlackBridge extends BaseRealtimeBridge {
      * @param _reason Why the disconnect happened (Slack teardown is uniform; the bot simply leaves).
      */
     public async Disconnect(_reason: BridgeDisconnectReason): Promise<void> {
+        this.endConnectAttempt(
+            this.IsReady ? 'SlackBridge disconnected' : 'SlackBridge disconnected before becoming ready',
+        );
         const sdk = this.sdk;
         this.sdk = null;
         this.botParticipantId = null;
@@ -209,8 +227,8 @@ export class SlackBridge extends BaseRealtimeBridge {
 
     /**
      * Sends an outbound media frame into the huddle. Audio is fed to the SDK's huddle media path;
-     * video/screen frames are gated by the directional capability flags (the transport carries them, and
-     * the SDK send is a deployment-time binding TODO — today the models emit audio).
+     * `video-out` and `screen-out` frames are dropped: the SDK seam has no video or screen send, so the
+     * provider row claims neither `VideoOut` nor `ScreenOut`.
      *
      * ⚠️ REAL-API RISK: the audio send depends on the huddle media path (Chime), the gating unknown — see
      * the file header + `slack-sdk.ts`.
@@ -232,8 +250,8 @@ export class SlackBridge extends BaseRealtimeBridge {
             }
             case 'video-out':
             case 'screen-out':
-                // Directional video/screen capability is declared; the SDK send binding lands with the
-                // first realtime model that emits these tracks (TODO at deployment). No-op for now.
+                // Dropped: the SDK seam has no video or screen send yet, and the provider row claims neither flag.
+                // Carrying one takes a seam method, its real binding, and the flag on the provider row.
                 break;
             default:
                 // An inbound track was passed to SendMedia — ignore (defensive).
@@ -356,8 +374,11 @@ export class SlackBridge extends BaseRealtimeBridge {
         }
     }
 
-    /** Handles the SDK's huddle-ended signal: surface an empty roster so the engine sees everyone gone. */
+    /** Handles the SDK's huddle-ended signal: update readiness and surface an empty roster so the engine sees everyone gone. */
     private handleMeetingEnded(): void {
+        this.endConnectAttempt(
+            this.IsReady ? 'SlackBridge disconnected: huddle ended' : 'SlackBridge huddle ended before becoming ready',
+        );
         this.participantHandler?.([]);
         this.meetingControls?.IngestRoster([]);
     }

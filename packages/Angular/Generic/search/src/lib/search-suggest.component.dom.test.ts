@@ -190,4 +190,67 @@ describe('SearchSuggestComponent (DOM)', () => {
     // the option matching the current MinRelevancePercent carries the active class
     expect(queryAll(fixture, '.suggest-filter-option-active').length).toBeGreaterThanOrEqual(1);
   });
+
+  it('unsubscribes the MJGlobal login listener on ngOnDestroy (MJ-NG-6)', () => {
+    const fixture = render({ IsOpen: true, Query: '' });
+    const internal = fixture.componentInstance as unknown as { _mjGlobalSub: { closed: boolean } | null };
+    expect(internal._mjGlobalSub).not.toBeNull();
+    expect(internal._mjGlobalSub?.closed).toBe(false);
+    fixture.destroy();
+    expect(internal._mjGlobalSub).toBeNull();
+  });
+
+  it('never renders a raw schema-qualified `<EntityName> Record` sentinel when RecordName is stale', () => {
+    const fixture = render({
+      IsOpen: true,
+      Query: 'board',
+      MinQueryLength: 2,
+      IsLoading: false,
+      PreviewResults: [
+        makeResult({
+          ID: 'si-1',
+          EntityName: 'MJ_BizApps_Collaboration: Space Items',
+          EntityDisplayName: 'Space Items',
+          Title: 'Approved Minutes · Board Portal',
+          RecordName: 'MJ_BizApps_Collaboration: Space Items Record',
+          Snippet: 'MJ: Artifacts · Shared',
+        }),
+      ],
+      TotalCount: 1,
+    });
+    expect(text(fixture, '.suggest-result-title')).toBe('Approved Minutes · Board Portal');
+    expect(text(fixture, '.suggest-result-entity')).toBe('Space Items');
+    expect(text(fixture, '.suggest-result-snippet')).toBe('MJ: Artifacts · Shared');
+  });
+
+  it('omits generic placeholder snippets like "Matched from index ..." while keeping real snippets', () => {
+    const fixture = render({
+      IsOpen: true,
+      Query: 'budget',
+      MinQueryLength: 2,
+      IsLoading: false,
+      PreviewResults: [
+        makeResult({
+          ID: 'msg-1',
+          EntityName: 'MJ: Inbox Messages',
+          EntityDisplayName: 'Inbox Messages',
+          Title: 'Q4 Budget Follow-up',
+          Snippet: 'Rivera, Alex — Sharing updated numbers.',
+          Score: 0.9,
+        }),
+        makeResult({
+          ID: 'vec-1',
+          EntityName: 'MJ: Actions',
+          EntityDisplayName: 'Actions',
+          Title: 'Budget Action',
+          Snippet: 'Matched from index "Default" with score 0.7200',
+          Score: 0.7,
+        }),
+      ],
+      TotalCount: 2,
+    });
+    const items = queryAll(fixture, '.suggest-result-item');
+    expect(items[0].querySelector('.suggest-result-snippet')?.textContent?.trim()).toBe('Rivera, Alex — Sharing updated numbers.');
+    expect(items[1].querySelector('.suggest-result-snippet')).toBeNull();
+  });
 });

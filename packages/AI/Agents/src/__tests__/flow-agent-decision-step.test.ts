@@ -263,6 +263,7 @@ class DecisionFlowHarness {
             Agents: subAgentRows,
             AgentRelationships: [],
             AgentCategories: [],
+            ResolveAgentStorageAccountID: () => null,
             ScopedPromptParts: [],
             ScopedPromptConfigs: [],
             AgentTypes: [{
@@ -299,6 +300,8 @@ class DecisionFlowHarness {
             }
             throw new Error(`DecisionFlowHarness: unexpected GetEntityObject('${entityName}')`);
         },
+        RunView: async () => ({ Success: true, Results: [] }),
+        RunViews: async () => [],
     };
 
     public get run(): FakeRun {

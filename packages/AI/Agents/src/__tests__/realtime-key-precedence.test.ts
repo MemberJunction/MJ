@@ -193,7 +193,7 @@ describe.each(branches)('RealtimeClientSessionService key precedence — $name',
 describe('probe: BaseAgent.StartBridgeRealtimeSession mints on the run\'s key', () => {
     type ServiceInternals = {
         configureEngine: () => Promise<void>;
-        buildSessionParams: () => Promise<RealtimeSessionParams>;
+        buildSessionParams: (input: PrepareClientSessionInput) => Promise<RealtimeSessionParams>;
         getAPIKeyForDriver: (driverClass: string) => string | undefined;
     };
     const proto = RealtimeClientSessionService.prototype as unknown as ServiceInternals;
@@ -237,6 +237,47 @@ describe('probe: BaseAgent.StartBridgeRealtimeSession mints on the run\'s key', 
     it('no run keys, AI_VENDOR_API_KEY__<driver> set → the session mints on the platform key', async () => {
         await start(undefined);
         expect(minted).toEqual([{ DriverClass: 'VoiceDriver', APIKey: 'sk-platform' }]);
+    });
+
+    it("passes the room delivery of the agent's avatar to the session prep only when the bridge set it", async () => {
+        const build = vi.spyOn(proto, 'buildSessionParams');
+        await start(RUN_KEYS, { realtimeAvatarDelivery: 'room' });
+        await start(RUN_KEYS, { realtimeAvatarDelivery: 'browser' });
+        expect(build.mock.calls.map(([input]) => input.AvatarDelivery)).toEqual(['room', undefined]);
+    });
+
+    it("hands the session prep the run's validated scope and active skills, built from the run (#5624)", async () => {
+        const build = vi.spyOn(proto, 'buildSessionParams');
+        await new BaseAgent().StartBridgeRealtimeSession({
+            agent: coAgent,
+            conversationMessages: [],
+            contextUser: { ID: 'u1' } as unknown as UserInfo,
+            apiKeys: RUN_KEYS,
+            PrimaryScopeEntityName: 'Organizations',
+            PrimaryScopeRecordID: ' TENANT-A ',
+            parentActivatedSkillIDs: ['SKILL-1'],
+        });
+        await start(RUN_KEYS);
+        const [scoped, unscoped] = build.mock.calls.map(([input]) => input);
+        expect(scoped.RunScope).toEqual({ PrimaryScopeEntityName: 'Organizations', PrimaryScopeRecordID: 'TENANT-A', SecondaryScopes: null });
+        expect(scoped.ActiveSkillIDs).toEqual(['SKILL-1']);
+        expect(unscoped.RunScope).toEqual({ PrimaryScopeEntityName: null, PrimaryScopeRecordID: null, SecondaryScopes: null });
+        expect(unscoped.ActiveSkillIDs).toEqual([]);
+    });
+
+    it('marks the session prep as server-side, with or without room delivery', async () => {
+        const build = vi.spyOn(proto, 'buildSessionParams');
+        await start(RUN_KEYS, { realtimeAvatarDelivery: 'room' });
+        await start(RUN_KEYS);
+        expect(build.mock.calls.map(([input]) => input.ServerSide)).toEqual([true, true]);
+    });
+
+    it('marks the session prep as a phone call only when the telephony host said so', async () => {
+        const build = vi.spyOn(proto, 'buildSessionParams');
+        await start(RUN_KEYS, { realtimePhoneCall: true });
+        await start(RUN_KEYS, { realtimePhoneCall: 'yes' });
+        await start(RUN_KEYS);
+        expect(build.mock.calls.map(([input]) => input.PhoneCall)).toEqual([true, undefined, undefined]);
     });
 
     it('RuntimeOnly with no run keys → no session, even though the platform holds a key', async () => {

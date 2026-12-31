@@ -32,8 +32,10 @@ export interface ThemeSeeds {
    * strength. 1 reproduces MJ's brand shadows. Default 1.
    */
   depth?: number;
-  /** Type (audit G1): body font stack -> --mj-font-family. Default MJ Inter stack. */
+  /** Type (audit G1): body font stack -> --mj-font-family. Default MJ Montserrat stack. */
   fontFamily?: string;
+  /** Display / heading font stack -> --mj-font-family-display. Defaults to `fontFamily`. */
+  fontFamilyDisplay?: string;
   /** Monospace font stack -> --mj-font-family-mono. */
   fontFamilyMono?: string;
   /**
@@ -46,12 +48,36 @@ export interface ThemeSeeds {
 /** Seeds with every optional field resolved to its default. */
 export type ResolvedSeeds = Required<Omit<ThemeSeeds, 'vizPalette'>> & Pick<ThemeSeeds, 'vizPalette'>;
 
-const MJ_FONT = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif";
+const MJ_FONT = "'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif";
 const MJ_FONT_MONO = "'JetBrains Mono', 'SF Mono', Consolas, 'Liberation Mono', Menlo, monospace";
+
+/**
+ * Legacy default font stack from before the Montserrat retoken. Saved `MJ: Themes` rows
+ * that serialized `MJ_DEFAULT_SEEDS` verbatim without picking a custom font stored this
+ * string; normalizing it to `MJ_FONT` upgrades persisted themes seamlessly at load.
+ */
+export const MJ_LEGACY_INTER_FONT = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif";
+
+function normalizeDefaultFont(fontStack: string | undefined): string | undefined {
+  const trimmed = fontStack?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (trimmed === MJ_LEGACY_INTER_FONT || trimmed.replace(/"/g, "'") === MJ_LEGACY_INTER_FONT) {
+    return MJ_FONT;
+  }
+  return fontStack;
+}
 
 /**
  * Seeds that, when derived, reproduce MJ's own default theme within tolerance.
  * Used as the fixture for the reproduction test and as the fallback theme.
+ *
+ * `fontFamilyDisplay` is intentionally omitted here so `{ ...MJ_DEFAULT_SEEDS, ...saved }`
+ * never stamps Montserrat onto existing saved themes that only set a custom `fontFamily`:
+ * `ResolveSeeds` falls back to `fontFamily`, so new themes using `MJ_DEFAULT_SEEDS` still
+ * resolve both body and display fonts to Montserrat, while saved themes without an explicit
+ * display font continue to match their body font across every load/save path.
  */
 export const MJ_DEFAULT_SEEDS: ThemeSeeds = {
   primary: '#0076b6',
@@ -68,6 +94,8 @@ export const MJ_DEFAULT_SEEDS: ThemeSeeds = {
 /** Fill in seed defaults. */
 export function ResolveSeeds(seeds: ThemeSeeds): ResolvedSeeds {
   const accent = seeds.accent ?? seeds.primary;
+  const fontFamily = normalizeDefaultFont(seeds.fontFamily) ?? MJ_FONT;
+  const fontFamilyDisplay = normalizeDefaultFont(seeds.fontFamilyDisplay) ?? fontFamily;
   return {
     primary: seeds.primary,
     accent,
@@ -76,7 +104,8 @@ export function ResolveSeeds(seeds: ThemeSeeds): ResolvedSeeds {
     vibrancy: seeds.vibrancy ?? 1,
     radius: seeds.radius ?? 8,
     depth: seeds.depth ?? 1,
-    fontFamily: seeds.fontFamily ?? MJ_FONT,
+    fontFamily,
+    fontFamilyDisplay,
     fontFamilyMono: seeds.fontFamilyMono ?? MJ_FONT_MONO,
     vizPalette: seeds.vizPalette,
   };
@@ -85,4 +114,43 @@ export function ResolveSeeds(seeds: ThemeSeeds): ResolvedSeeds {
 /** @deprecated Use {@link ResolveSeeds}. */
 export function resolveSeeds(seeds: ThemeSeeds): ResolvedSeeds {
   return ResolveSeeds(seeds);
+}
+
+const SEED_HEX = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+/** A font stack: names, quotes, commas, spaces, dashes, dots. Nothing that can end a CSS declaration. */
+const SEED_FONT = /^[A-Za-z0-9 ,'"._-]{1,200}$/;
+
+/**
+ * Seeds from an untrusted source, reduced to what derivation can use safely: hex colors, finite numbers
+ * clamped to sane ranges, and font stacks that cannot end the CSS declaration they are written into.
+ * Anything else is dropped (the default takes its place); no usable `primary` means null.
+ *
+ * For a page that applies a theme before anyone signs in, where the seeds came over an unauthenticated
+ * route: `derive` writes several of these values into CSS verbatim.
+ */
+export function SanitizeThemeSeeds(value: unknown): ThemeSeeds | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  const hex = (x: unknown): string | undefined => (typeof x === 'string' && SEED_HEX.test(x) ? x : undefined);
+  const num = (x: unknown, min: number, max: number): number | undefined =>
+    (typeof x === 'number' && Number.isFinite(x) ? Math.max(min, Math.min(max, x)) : undefined);
+  const font = (x: unknown): string | undefined => (typeof x === 'string' && SEED_FONT.test(x) ? x : undefined);
+  const primary = hex(v['primary']);
+  if (!primary) return null;
+  const out: ThemeSeeds = { primary };
+  const set = <K extends keyof ThemeSeeds>(k: K, x: ThemeSeeds[K] | undefined): void => { if (x !== undefined) out[k] = x; };
+  set('accent', hex(v['accent']));
+  set('tertiary', hex(v['tertiary']));
+  set('neutralChroma', num(v['neutralChroma'], 0, 0.4));
+  set('vibrancy', num(v['vibrancy'], 0, 3));
+  set('radius', num(v['radius'], 0, 64));
+  set('depth', num(v['depth'], 0, 2));
+  set('fontFamily', normalizeDefaultFont(font(v['fontFamily'])));
+  set('fontFamilyDisplay', normalizeDefaultFont(font(v['fontFamilyDisplay'])));
+  set('fontFamilyMono', font(v['fontFamilyMono']));
+  if (Array.isArray(v['vizPalette'])) {
+    const palette = v['vizPalette'].map(hex).filter((c): c is string => !!c).slice(0, 24);
+    if (palette.length) out.vizPalette = palette;
+  }
+  return out;
 }

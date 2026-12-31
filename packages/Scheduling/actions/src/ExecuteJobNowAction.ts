@@ -1,6 +1,6 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
-import { RegisterClass } from '@memberjunction/global';
-import { BaseAction } from '@memberjunction/actions';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { BaseAction, RunAsActionRoot } from '@memberjunction/actions';
 import { LogError } from '@memberjunction/core';
 import { MJScheduledJobRunEntity } from '@memberjunction/core-entities';
 import { SchedulingEngine } from '@memberjunction/scheduling-engine';
@@ -62,6 +62,10 @@ export class ExecuteScheduledJobNowAction extends BaseJobAction {
             }
 
             const job = loadResult.job!;
+            const caller = params.ContextUser;
+            if (!caller?.ID || (!caller.IsOwner && !(job.OwnerUserID && UUIDsEqual(job.OwnerUserID, caller.ID)))) {
+                return { Success: false, ResultCode: 'ACCESS_DENIED', Message: 'Only the job owner or an Owner may run this job.' };
+            }
 
             // Checked here rather than left to the engine so the caller gets a specific message.
             // The engine's own job list only holds active jobs, so it would report "not found".
@@ -75,13 +79,31 @@ export class ExecuteScheduledJobNowAction extends BaseJobAction {
 
             const engine = SchedulingEngine.Instance;
             await engine.Config(false, params.ContextUser, params.Provider);
+            // The job was just read from the database. A migration or an Open App install writes jobs and job
+            // types without a cache event, so the engine may not have loaded them yet.
+            const isLoaded = engine.ScheduledJobs.some(j => UUIDsEqual(j.ID, job.ID))
+                && engine.ScheduledJobTypes.some(t => UUIDsEqual(t.ID, job.JobTypeID));
+            if (!isLoaded) {
+                await engine.Config(true, params.ContextUser, params.Provider);
+            }
+
+            // Before the Wait branch: a background start only logs the engine's refusal, so the caller would
+            // be told the job had started when nothing ran (#7922).
+            const missingDriver = engine.MissingDriverReason(job);
+            if (missingDriver) {
+                return {
+                    Success: false,
+                    ResultCode: 'VALIDATION_ERROR',
+                    Message: `Cannot execute job '${job.Name}' on this server. ${missingDriver}`
+                };
+            }
 
             const wait = this.getBooleanParam(params, 'Wait', true);
             if (!wait) {
                 return this.startWithoutWaiting(engine, jobId, job.Name, params);
             }
 
-            const run = await engine.ExecuteScheduledJob(jobId, params.ContextUser);
+            const run = await RunAsActionRoot(() => engine.ExecuteScheduledJob(jobId, params.ContextUser));
             return this.describeRun(run, job.Name, params);
 
         } catch (error) {
@@ -101,7 +123,7 @@ export class ExecuteScheduledJobNowAction extends BaseJobAction {
         jobName: string,
         params: RunActionParams
     ): ActionResultSimple {
-        engine.ExecuteScheduledJob(jobId, params.ContextUser).catch((error) => {
+        RunAsActionRoot(() => engine.ExecuteScheduledJob(jobId, params.ContextUser)).catch((error) => {
             LogError(`Execute Scheduled Job Now: background execution of '${jobName}' failed`, undefined, error);
         });
 

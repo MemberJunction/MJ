@@ -3,15 +3,15 @@
     "Name": "Testing",
     "Description": "Testing framework for evaluating AI agents, workflows, and system components through automated test suites with multi-oracle evaluation",
     "Icon": "fa-solid fa-vial-circle-check",
-    "DefaultForNewUser": true,
-    "DefaultSequence": 1004,
+    "DefaultForNewUser": false,
+    "DefaultSequence": 1000,
     "Color": "#00897b",
     "DefaultNavItems": [
       {
         "Label": "Overview",
         "Icon": "fa-solid fa-gauge-high",
         "ResourceType": "Custom",
-        "DriverClass": "TestingDashboardTabResource",
+        "DriverClass": "TestingDashboard",
         "isDefault": true
       },
       {
@@ -29,6 +29,13 @@
         "isDefault": false
       },
       {
+        "Label": "Benchmarks",
+        "Icon": "fa-solid fa-ranking-star",
+        "ResourceType": "Custom",
+        "DriverClass": "TestingBenchmarksResource",
+        "isDefault": false
+      },
+      {
         "Label": "Analytics",
         "Icon": "fa-solid fa-chart-bar",
         "ResourceType": "Custom",
@@ -36,10 +43,17 @@
         "isDefault": false
       },
       {
-        "Label": "Review",
-        "Icon": "fa-solid fa-clipboard-check",
+        "Label": "Review & Judges",
+        "Icon": "fa-solid fa-scale-balanced",
         "ResourceType": "Custom",
         "DriverClass": "TestingReviewResource",
+        "isDefault": false
+      },
+      {
+        "Label": "Canaries",
+        "Icon": "fa-solid fa-heart-pulse",
+        "ResourceType": "Custom",
+        "DriverClass": "TestingCanariesResource",
         "isDefault": false
       }
     ]
@@ -172,7 +186,7 @@
     "ID": "43029FF9-D1EF-4A22-AE02-4383C0B000F7"
   },
   "sync": {
-    "lastModified": "2026-02-01T14:16:21.898Z",
-    "checksum": "a25f7dab9ad59332ae24c0d8d18bed43a215424a9f42ad4985616334858fa67d"
+    "lastModified": "2026-12-29T23:38:24.067Z",
+    "checksum": "84d3d80edfcab653eb3e2b4a77a9db605d0b93742a273845260f21d3d579c783"
   }
 }

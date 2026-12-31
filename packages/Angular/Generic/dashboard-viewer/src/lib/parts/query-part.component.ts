@@ -1,9 +1,12 @@
 import { Component, ChangeDetectorRef, ViewChild, AfterViewInit, OnDestroy } from '@angular/core';
-import { RegisterClass } from '@memberjunction/global';
+import { IMetadataProvider } from '@memberjunction/core';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseDashboardPart } from './base-dashboard-part';
 import { PanelConfig } from '../models/dashboard-types';
-import { MJQueryEntity } from '@memberjunction/core-entities';
-import { QueryViewerComponent, QueryEntityLinkClickEvent } from '@memberjunction/ng-query-viewer';
+import { MJQueryEntity, QueryEngine } from '@memberjunction/core-entities';
+import { QueryViewerComponent, QueryEntityLinkClickEvent, QueryParameterValues, QuerySelectionChangedEvent } from '@memberjunction/ng-query-viewer';
+import { PartInputProblemMessage, PartInputResolution, ROW_SELECTED_EVENT } from '../models/dashboard-properties';
+import { LoadPartInterface } from '../models/dashboard-part-interfaces';
 
 /**
  * Runtime renderer for Query dashboard parts.
@@ -39,21 +42,35 @@ import { QueryViewerComponent, QueryEntityLinkClickEvent } from '@memberjunction
               class="part-placeholder"
               Icon="fa-solid fa-flask"
               Title="No Query Selected"
-              Message="Click the configure button to select a query for this part."
+              Message="Use Edit part to choose a query."
               Size="compact" />
           }
         
+          @if (HasActiveSelection && !IsLoading && !ErrorMessage) {
+            <div class="part-selection-bar">
+              <button type="button" class="part-clear-selection" (click)="ClearSelection()">
+                <i class="fa-solid fa-xmark" aria-hidden="true"></i> Clear selection
+              </button>
+            </div>
+          }
+
           <!-- Query Viewer -->
           @if (!IsLoading && !ErrorMessage && hasQuery && queryId) {
             <div class="query-content">
               <mj-query-viewer
                 #queryViewer
+                [Provider]="Provider"
                 [QueryId]="queryId"
+                [ViewTypeID]="ViewTypeID"
                 [AutoRun]="true"
+                [ShowHeader]="ShowHeader"
+                [ShowExecutionMetadata]="ShowExecutionMetadata"
                 [ShowToolbar]="showToolbar"
                 [PersistState]="true"
                 [PersistParameters]="true"
+                [MappedParameters]="MappedParameters"
                 (EntityLinkClick)="onEntityLinkClick($event)"
+                (SelectionChange)="OnSelectionChange($event)"
                 (QueryError)="onQueryError($event)">
               </mj-query-viewer>
             </div>
@@ -101,6 +118,31 @@ import { QueryViewerComponent, QueryEntityLinkClickEvent } from '@memberjunction
             width: 100%;
             height: 100%;
         }
+
+        .part-selection-bar {
+            display: flex;
+            justify-content: flex-end;
+            padding: 4px 8px;
+            border-bottom: 1px solid var(--mj-border-subtle);
+        }
+
+        .part-clear-selection {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 2px 10px;
+            border: 1px solid var(--mj-border-default);
+            border-radius: 12px;
+            background: var(--mj-bg-surface);
+            color: var(--mj-text-secondary);
+            font-size: 12px;
+            cursor: pointer;
+        }
+
+        .part-clear-selection:hover {
+            background: var(--mj-bg-surface-hover);
+            color: var(--mj-text-primary);
+        }
     `]
 })
 export class QueryPartComponent extends BaseDashboardPart implements AfterViewInit, OnDestroy {
@@ -135,6 +177,8 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
     public set queryId(value: string | null) {
       this.QueryId = value;
     }
+    public ShowHeader = false;
+    public ShowExecutionMetadata = false;
     public ShowToolbar = true;
 
     /** @deprecated Use {@link ShowToolbar}. */
@@ -146,8 +190,22 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
       this.ShowToolbar = value;
     }
 
+    /**
+     * Parameter values from the part's input mappings. They override the user's saved values, are
+     * never saved back into them, and show read-only. Null when the part has no mappings.
+     */
+    public MappedParameters: QueryParameterValues | null = null;
+
+    /** Optional ViewTypeID override from dashboard part config (supports all 13 ViewTypes). */
+    public ViewTypeID: string | null = null;
+
+    /** True while the part shows a problem with its mappings rather than a load error. */
+    private showingInputProblem = false;
+
     private queryEntity: MJQueryEntity | null = null;
     private autoRefreshTimer: ReturnType<typeof setInterval> | null = null;
+    /** Incremented on each load and in cleanup() so stale/post-destroy async continuations stop. */
+    private loadSequence = 0;
 
     constructor(cdr: ChangeDetectorRef) {
         super(cdr);
@@ -160,9 +218,11 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
     }
 
     public async loadContent(): Promise<void> {
+        const seq = ++this.loadSequence;
         const config = this.getConfig<PanelConfig>();
         const queryId = config?.['queryId'] as string | undefined;
         const queryName = config?.['queryName'] as string | undefined;
+        this.ViewTypeID = (config?.['viewTypeId'] as string | undefined) ?? null;
 
         if (!queryId && !queryName) {
             this.HasQuery = false;
@@ -177,26 +237,43 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
             const p = this.ProviderToUse;
 
             if (queryId) {
-                // Load query by ID to verify it exists
-                this.queryEntity = await p.GetEntityObject<MJQueryEntity>('MJ: Queries', p.CurrentUser);
-                const loaded = await this.queryEntity.Load(queryId);
-
-                if (!loaded) {
-                    throw new Error('Query not found');
+                // Check provider-scoped QueryEngine cache first to avoid redundant per-panel Load() roundtrips
+                let entity = await this.tryLoadQueryFromEngine(p, queryId);
+                if (seq !== this.loadSequence) {
+                    return;
                 }
 
+                if (!entity) {
+                    // Cache miss (e.g., freshly created query not yet in QueryEngine) — fall back to direct Load
+                    const loadedEntity = await p.GetEntityObject<MJQueryEntity>('MJ: Queries', p.CurrentUser);
+                    const loaded = await loadedEntity.Load(queryId);
+                    if (seq !== this.loadSequence) {
+                        return;
+                    }
+
+                    if (!loaded) {
+                        throw new Error('Query not found');
+                    }
+                    entity = loadedEntity;
+                }
+
+                this.queryEntity = entity;
                 this.QueryId = queryId;
             } else if (queryName) {
-                // Query by name - find the query ID from metadata
-                const queryInfo = p.Queries.find(q => q.Name === queryName);
-                if (queryInfo) {
-                    this.QueryId = queryInfo.ID;
-                } else {
-                    throw new Error(`Query "${queryName}" not found`);
+                const resolvedId = await this.findQueryIdByName(queryName);
+                if (seq !== this.loadSequence) {
+                    return;
                 }
+                this.QueryId = resolvedId;
             }
 
+            if (!(await this.applyQueryInputs(config))) return;
+            if (seq !== this.loadSequence) {
+                return;
+            }
             this.HasQuery = true;
+            this.ShowHeader = (config?.['showHeader'] as boolean) ?? false;
+            this.ShowExecutionMetadata = (config?.['showExecutionMetadata'] as boolean) ?? false;
             this.ShowToolbar = (config?.['showParameterControls'] as boolean) !== false;
 
             // Set auto-refresh if configured
@@ -207,8 +284,102 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
 
             this.setLoading(false);
         } catch (error) {
+            if (seq !== this.loadSequence) {
+                return;
+            }
+            this.showingInputProblem = false;
             this.setError(error instanceof Error ? error.message : 'Failed to load query');
         }
+    }
+
+    /**
+     * Attempts to resolve a query by ID from the provider-scoped QueryEngine cache before
+     * issuing an individual entity.Load() roundtrip. Returns null on cache miss or failure.
+     */
+    private async tryLoadQueryFromEngine(
+        provider: IMetadataProvider,
+        queryId: string
+    ): Promise<MJQueryEntity | null> {
+        try {
+            const engine = QueryEngine.GetProviderInstance<QueryEngine>(provider, QueryEngine) as QueryEngine;
+            await engine.Config(false, provider.CurrentUser, provider);
+            return engine.Queries.find(q => UUIDsEqual(q.ID, queryId)) ?? null;
+        } catch {
+            return null;
+        }
+    }
+
+    /**
+     * Resolves a query name to its ID through the provider's QueryEngine, loading the engine first
+     * if it has not loaded yet. Throws when no query has that name.
+     */
+    private async findQueryIdByName(queryName: string): Promise<string> {
+        const p = this.ProviderToUse;
+        const engine = QueryEngine.GetProviderInstance<QueryEngine>(p, QueryEngine) as QueryEngine;
+        await engine.Config(false, p.CurrentUser, p);
+        const query = engine.FindQueryByName(queryName);
+        if (!query) throw new Error(`Query "${queryName}" not found`);
+        return query.ID;
+    }
+
+    /**
+     * Works out the mapped parameter values. A part without mappings loads nothing more and runs as
+     * before. Returns false, showing why, when a mapping is broken or a mapped input has no value.
+     */
+    private async applyQueryInputs(config: PanelConfig | null): Promise<boolean> {
+        const autoBind = config?.['autoBind'] === true && this.PropertyContext?.Values?.['RecordID'] !== undefined;
+        if (this.InputMappings.length === 0 && !autoBind) {
+            this.MappedParameters = null;
+            return true;
+        }
+        const partInterface = await LoadPartInterface(config, this.ProviderToUse);
+        return this.showInputs(this.UpdateInputs(partInterface.Inputs));
+    }
+
+    /** Shows the inputs' problem, or takes their values. Returns false when the part stops. */
+    private showInputs(resolution: PartInputResolution | null): boolean {
+        const problem = PartInputProblemMessage(resolution);
+        this.showingInputProblem = problem !== null;
+        if (problem) {
+            this.setError(problem);
+            return false;
+        }
+        this.MappedParameters = resolution ? this.mappedValues(resolution) : null;
+        return true;
+    }
+
+    /**
+     * Every mapped parameter with its value, or null when nothing set it, so the query viewer never
+     * falls back to the user's saved value for a parameter the dashboard drives.
+     */
+    private mappedValues(resolution: PartInputResolution): QueryParameterValues {
+        const values: QueryParameterValues = {};
+        if (this.InputMappings.length > 0) {
+            for (const mapping of this.InputMappings) {
+                values[mapping.Input] = resolution.Values[mapping.Input] ?? null;
+            }
+        } else {
+            for (const [key, val] of Object.entries(resolution.Values)) {
+                values[key] = val ?? null;
+            }
+        }
+        return values;
+    }
+
+    /** New input values: the query viewer reruns the query with them. */
+    protected override ApplyInputs(resolution: PartInputResolution | null): void {
+        if (this.ErrorMessage && !this.showingInputProblem) return; // a load error stays until the next load
+        if (this.showInputs(resolution)) {
+            this.ErrorMessage = null;
+            this.HasQuery = !!this.QueryId;
+            this.cdr.detectChanges();
+        }
+    }
+
+    /** RowSelected: the selected row's columns; an empty selection clears it. */
+    public OnSelectionChange(event: QuerySelectionChangedEvent): void {
+        const row = event?.selectedRows?.[0];
+        this.EmitPartEvent(ROW_SELECTED_EVENT, row ? { ...row } : null);
     }
 
     public OnEntityLinkClick(event: QueryEntityLinkClickEvent): void {
@@ -272,6 +443,7 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
     }
 
     protected override cleanup(): void {
+        this.loadSequence++;
         this.stopAutoRefresh();
         this.queryEntity = null;
         this.QueryId = null;

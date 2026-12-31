@@ -4,8 +4,6 @@
     "autoCreateMissingRecords": true
   },
   "directoryOrder": [
-    "queries",
-    "actions",
     "prompts",
     "agents"
   ]

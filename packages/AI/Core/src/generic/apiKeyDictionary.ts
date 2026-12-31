@@ -18,6 +18,15 @@ export interface AIAPIKey {
 }
 
 /**
+ * Driver-to-driver environment-variable fallbacks for vendors whose sibling drivers share the same
+ * API key. Checked only when the requested driver's own `AI_VENDOR_API_KEY__<DRIVER>` variable is
+ * unset so explicit per-driver keys always win.
+ */
+const DRIVER_API_KEY_FALLBACKS: Readonly<Record<string, readonly string[]>> = {
+    OPENAIAUDIOGENERATOR: ['OPENAILLM'],
+};
+
+/**
  * Default AI API Key Dictionary. You can override this with a custom implementation by creating a sub-class of this class and doing whatever you want in that class
  * Make sure any sub-class implementation is registered with the RegisterClass decorator and a priority higher than 1.
  */
@@ -45,21 +54,34 @@ export class AIAPIKeys {
             return undefined;
         }
         const normalizedKey = AIDriverName.toUpperCase();
-        const cached = this.GetCachedAPIKey(normalizedKey);
+        const direct = this.lookupDirectEnvKey(normalizedKey);
+        if (direct) {
+            return direct;
+        }
+        const fallbacks = DRIVER_API_KEY_FALLBACKS[normalizedKey];
+        if (fallbacks) {
+            for (const fallbackDriver of fallbacks) {
+                const fallbackVal = this.lookupDirectEnvKey(fallbackDriver);
+                if (fallbackVal) {
+                    return fallbackVal;
+                }
+            }
+        }
+        return undefined;
+    }
+
+    private lookupDirectEnvKey(normalizedDriverName: string): string | undefined {
+        const cached = this.GetCachedAPIKey(normalizedDriverName);
         if (cached) {
             return cached;
-        } 
-        else {
-            // Adjust the way we build the env key to ensure it's normalized
-            const envKey = AIAPIKeys._apiKeyPrefix + normalizedKey;
-            const value = this.getEnvVariableCaseInsensitive(envKey);
-            if (value) {
-                this.SetCachedAPIKey(normalizedKey, value);
-                return value;
-            }
-            else 
-                return undefined;
         }
+        const envKey = AIAPIKeys._apiKeyPrefix + normalizedDriverName;
+        const value = this.getEnvVariableCaseInsensitive(envKey);
+        if (value) {
+            this.SetCachedAPIKey(normalizedDriverName, value);
+            return value;
+        }
+        return undefined;
     }
 
     protected getEnvVariableCaseInsensitive(name: string): string | undefined {
@@ -126,12 +148,27 @@ export function CredentialScopeAllows(scope: AICredentialScope | undefined, sour
  * @returns The key, or `undefined` when none applies
  */
 export function GetAIAPIKey(AIDriverName: string, apiKeys?: AIAPIKey[], verbose?: boolean, scope: AICredentialScope = 'Any'): string {
-    const localKey = apiKeys?.find(k => k.driverClass === AIDriverName);
+    const normalizedDriver = AIDriverName ? AIDriverName.toUpperCase() : '';
+    const localKey = normalizedDriver
+        ? apiKeys?.find(k => k.driverClass?.toUpperCase() === normalizedDriver)
+        : undefined;
     if (localKey) {
         if (verbose) {
             console.log(`   Using local API key for driver class: ${AIDriverName}`);
         }
         return localKey.apiKey;
+    }
+    const fallbacks = normalizedDriver ? DRIVER_API_KEY_FALLBACKS[normalizedDriver] : undefined;
+    if (fallbacks && apiKeys && apiKeys.length > 0) {
+        for (const fallbackDriver of fallbacks) {
+            const fallbackLocalKey = apiKeys.find(k => k.driverClass?.toUpperCase() === fallbackDriver);
+            if (fallbackLocalKey) {
+                if (verbose) {
+                    console.log(`   Using fallback local API key (${fallbackLocalKey.driverClass}) for driver class: ${AIDriverName}`);
+                }
+                return fallbackLocalKey.apiKey;
+            }
+        }
     }
     if (!CredentialScopeAllows(scope, 'Environment')) {
         if (verbose) {
@@ -189,4 +226,45 @@ export type AIAPIKeyResolver = (driverClass: string) => string | undefined;
  */
 export function MakeAIAPIKeyResolver(apiKeys?: AIAPIKey[], verbose?: boolean, scope: AICredentialScope = 'Any'): AIAPIKeyResolver {
     return (driverClass: string): string | undefined => GetAIAPIKey(driverClass, apiKeys, verbose, scope) || undefined;
+}
+
+/**
+ * Formats decrypted `MJ: Credentials` field values into the string passed to an AI model driver
+ * constructor (`BaseModel(apiKey)`).
+ *
+ * - Single-field `API Key` credentials (`{ apiKey: "..." }`, or objects whose only non-empty field
+ *   is `apiKey`) unwrap to the trimmed raw key string so standard SDK drivers (`GeminiLLM`,
+ *   `GeminiEmbedding`, `GeminiRealtime`, `OpenAILLM`, `AnthropicLLM`, etc.) receive the exact same
+ *   bare key they receive from `AI_VENDOR_API_KEY__*`. If the trimmed value itself starts with `'{'`,
+ *   the JSON envelope is preserved so JSON-aware parsers (`ParseSystemOneCredential`,
+ *   `ParseOpenAICompatibleCredential`, `GeminiSpeechToText`) unwrap the outer object without
+ *   misinterpreting the key text as a credential envelope.
+ * - Multi-field credentials (e.g., Vertex AI `Google Cloud Platform`, `AWS IAM`, `Azure Service
+ *   Principal`, or `API Key with Endpoint` with a non-empty `endpoint`) stay JSON-encoded so
+ *   multi-field drivers can parse every field.
+ * - Non-object/array inputs and empty objects (or objects whose fields are all null/empty/whitespace)
+ *   return `''` rather than a truthy `'{}'` or `'{"apiKey":""}'` sentinel that would bypass fallback
+ *   checks.
+ *
+ * @param values The decrypted credential field map returned by `CredentialEngine.getCredential()`.
+ * @returns The bare API key for single-field `apiKey` credentials, JSON for multi-field
+ *          credentials, or `''` when no non-empty values are present.
+ */
+export function FormatCredentialValuesForAIDriver(values: Record<string, string>): string {
+    if (!values || typeof values !== 'object' || Array.isArray(values)) {
+        return '';
+    }
+    const nonEmptyEntries = Object.entries(values).filter(
+        ([, value]) => value != null && (typeof value !== 'string' || value.trim().length > 0)
+    );
+    if (nonEmptyEntries.length === 0) {
+        return '';
+    }
+    if (nonEmptyEntries.length === 1 && nonEmptyEntries[0][0] === 'apiKey' && typeof nonEmptyEntries[0][1] === 'string') {
+        const trimmed = nonEmptyEntries[0][1].trim();
+        if (!trimmed.startsWith('{')) {
+            return trimmed;
+        }
+    }
+    return JSON.stringify(values);
 }

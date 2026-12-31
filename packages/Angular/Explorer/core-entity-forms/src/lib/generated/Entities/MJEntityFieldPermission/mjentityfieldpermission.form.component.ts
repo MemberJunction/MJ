@@ -17,6 +17,7 @@ export class MJEntityFieldPermissionFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'permissionScope', sectionName: 'Permission Scope', isExpanded: true },
             { sectionKey: 'accessControls', sectionName: 'Access Controls', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

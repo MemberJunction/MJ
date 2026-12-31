@@ -25,8 +25,8 @@ import {
   FALLBACK_PNPM_PIN,
   NPMRC_BASE_LINES,
   ONLY_BUILT_DEPENDENCIES,
+  PARENT_BUILD_SCRIPT,
   PEER_INSTALL_SETTINGS,
-  PickTurboJson,
   ResolveDevDependencyUnion,
   ResolveDuplicateProviderLinks,
   ResolveMemberPnpmBlocks,
@@ -48,7 +48,6 @@ function repo(name: string, overrides?: Partial<CandidateRepo>): CandidateRepo {
     Packages: [],
     UnsupportedGlobs: [],
     Lockfile: null,
-    TurboJson: null,
     MjAppJson: null,
     MjAppJsonError: null,
     WorkspaceGlobs: ['packages/*'],
@@ -506,10 +505,12 @@ describe('CollectOpenAppClientPackages', () => {
 
   // The set mirrors the HOST's own rule, which is the only thing that decides what the shell
   // imports: GetClientPackagesFromManifest (OpenApp/Engine config-manager.ts) builds the client
-  // dynamic-package list as [...client, ...shared] with NO role filter — "every client/shared
-  // package is emitted regardless of startupExport". Anything narrower here is unlinked at the
-  // parent while the shell's generated manifest still imports it (#4401 review, F6/F7).
-  it('collects every client entry regardless of role — the host applies no role filter', () => {
+  // dynamic-package list as [...client, ...shared], filtered only by platform (#4428) — role
+  // itself decides nothing beyond supplying 'actions' as that filter's Node-only default.
+  // Anything narrower here is unlinked at the parent while the shell's generated manifest still
+  // imports it (#4401 review, F6/F7). None of bootstrap/library/components trips the platform
+  // default away from 'both', so all three still collect.
+  it('collects every client entry regardless of role — the host applies no role-specific filter', () => {
     const mixed = repo('bizapps-mixed', {
       MjAppJson: {
         packages: {
@@ -544,6 +545,50 @@ describe('CollectOpenAppClientPackages', () => {
     ]);
   });
 
+  // Mirrors ResolvePackagePlatform in packages/OpenApp/Engine/src/manifest/package-platform.ts —
+  // keep the two in lockstep. A Node-only actions package declared `shared` was imported into the
+  // Angular bundle before this filter existed, and the host could not build (#4428).
+  it('omits a node-only shared package from the shell import set (#4428)', () => {
+    const mixed = repo('bizapps-common', {
+      MjAppJson: {
+        packages: {
+          client: [{ name: '@mj-biz-apps/common-ng', role: 'bootstrap' }],
+          shared: [
+            { name: '@mj-biz-apps/common-entities', role: 'library' },
+            { name: '@mj-biz-apps/common-actions', role: 'library', platform: 'node' },
+          ],
+        },
+      },
+      Packages: [
+        pkg('packages/Angular', '@mj-biz-apps/common-ng'),
+        pkg('packages/Entities', '@mj-biz-apps/common-entities'),
+        pkg('packages/Actions', '@mj-biz-apps/common-actions'),
+      ],
+    });
+    const names = CollectOpenAppClientPackages([mixed], IndexWorkspacePackages([mixed])).Packages.map((c) => c.Package);
+    expect(names).toContain('@mj-biz-apps/common-ng');
+    expect(names).toContain('@mj-biz-apps/common-entities');
+    expect(names).not.toContain('@mj-biz-apps/common-actions');
+  });
+
+  it('omits a role:actions shared package with no explicit platform (#4428)', () => {
+    const acme = repo('acme', {
+      MjAppJson: { packages: { shared: [{ name: '@acme/acme-actions', role: 'actions' }] } },
+      Packages: [pkg('packages/Actions', '@acme/acme-actions')],
+    });
+    const names = CollectOpenAppClientPackages([acme], IndexWorkspacePackages([acme])).Packages.map((c) => c.Package);
+    expect(names).not.toContain('@acme/acme-actions');
+  });
+
+  it('still collects a shared library with no platform declared', () => {
+    const acme = repo('acme', {
+      MjAppJson: { packages: { shared: [{ name: '@acme/acme-entities', role: 'library' }] } },
+      Packages: [pkg('packages/Entities', '@acme/acme-entities')],
+    });
+    const names = CollectOpenAppClientPackages([acme], IndexWorkspacePackages([acme])).Packages.map((c) => c.Package);
+    expect(names).toContain('@acme/acme-entities');
+  });
+
   // server[] goes to dynamicPackages.SERVER, a Node process that resolves importer-relative —
   // not the vite root. It is not part of the shell's resolution problem.
   it('never collects a server entry', () => {
@@ -573,6 +618,20 @@ describe('CollectOpenAppClientPackages', () => {
     });
     expect(() => CollectOpenAppClientPackages([broken], IndexWorkspacePackages([broken]))).toThrow(
       /bizapps-broken[\s\S]*packages\.shared/
+    );
+  });
+
+  // MjAppPackageEntry.platform is a closed three-literal union ('node' | 'browser' | 'both'), and
+  // readDeclaredEntries' final `declared as MjAppPackageEntry[]` cast is only true if this guard
+  // enforces it. An unvalidated typo like "Node" would satisfy the cast, then silently fail every
+  // comparison in runsInBrowser and drop the package from the shell import set with no error
+  // (#4428) — so an invalid platform must throw here, the same way an invalid/missing name does.
+  it('rejects an invalid platform value, naming the offending value', () => {
+    const broken = repo('bizapps-broken-platform', {
+      MjAppJson: JSON.parse('{"packages":{"shared":[{"name":"@acme/x","role":"library","platform":"Node"}]}}') as CandidateRepo['MjAppJson'],
+    });
+    expect(() => CollectOpenAppClientPackages([broken], IndexWorkspacePackages([broken]))).toThrow(
+      /bizapps-broken-platform[\s\S]*packages\.shared\[0\][\s\S]*"Node"/
     );
   });
 
@@ -680,6 +739,38 @@ describe('ResolveMemberPnpmBlocks', () => {
     expect(result.Conflicts).toEqual([]);
   });
 
+  it('re-roots a member-relative file: or link: override onto the parent and leaves every other value alone', () => {
+    const result = ResolveMemberPnpmBlocks([
+      repo('MJ', {
+        RootPackageJson: {
+          pnpm: {
+            overrides: {
+              xlsx: 'file:vendor/xlsx-0.20.3.tgz',
+              dotted: 'file:./vendor/dotted.tgz',
+              linked: 'link:packages/Linked',
+              absolute: 'file:/opt/vendor/absolute.tgz',
+              windows: 'file:C:/vendor/windows.tgz',
+              home: 'file:~/vendor/home.tgz',
+              aliased: 'npm:tar-fs@^3.0.4',
+              pinned: '26.1.0',
+            },
+          },
+        },
+      }),
+    ]);
+    expect(result.Overrides).toEqual({
+      absolute: 'file:/opt/vendor/absolute.tgz',
+      aliased: 'npm:tar-fs@^3.0.4',
+      dotted: 'file:MJ/vendor/dotted.tgz',
+      home: 'file:~/vendor/home.tgz',
+      linked: 'link:MJ/packages/Linked',
+      pinned: '26.1.0',
+      windows: 'file:C:/vendor/windows.tgz',
+      xlsx: 'file:MJ/vendor/xlsx-0.20.3.tgz',
+    });
+    expect(result.Conflicts).toEqual([]);
+  });
+
   it('resolves override conflicts highest-comparable-wins and reports them', () => {
     const result = ResolveMemberPnpmBlocks([
       repo('a', { RootPackageJson: { pnpm: { overrides: { react: '19.1.0' } } } }),
@@ -784,6 +875,28 @@ describe('AssembleParentOverrides', () => {
     expect(SupersededPins).toEqual(['@memberjunction/core']);
     expect(PatchPins).toEqual([]);
   });
+
+  it('pins parse5-sax-parser to 8.0.0 alongside parse5@^8: 8.0.0 so @angular/build never floats parse5-sax-parser to 8.0.1', () => {
+    const { Overrides } = AssembleParentOverrides({ 'parse5@^7': '7.3.0', 'parse5@^8': '8.0.0' }, {}, []);
+    expect(Overrides).toEqual({
+      'parse5-sax-parser': '8.0.0',
+      'parse5@^7': '7.3.0',
+      'parse5@^8': '8.0.0',
+    });
+  });
+
+  it('pins parse5-sax-parser to 8.0.0 alongside a plain parse5: 8.0.0 override, and respects explicit member overrides', () => {
+    const plain = AssembleParentOverrides({ parse5: '8.0.0' }, {}, []);
+    expect(plain.Overrides).toEqual({ parse5: '8.0.0', 'parse5-sax-parser': '8.0.0' });
+
+    const explicit = AssembleParentOverrides({ 'parse5@^8': '8.0.0' }, { 'parse5-sax-parser': '8.0.1' }, []);
+    expect(explicit.Overrides).toEqual({ 'parse5-sax-parser': '8.0.1', 'parse5@^8': '8.0.0' });
+  });
+
+  it('does not pin parse5-sax-parser when parse5 is pinned at 7.x or 8.1.x+', () => {
+    expect(AssembleParentOverrides({ 'parse5@^7': '7.3.0' }, {}, []).Overrides).toEqual({ 'parse5@^7': '7.3.0' });
+    expect(AssembleParentOverrides({ 'parse5@^8': '8.1.1' }, {}, []).Overrides).toEqual({ 'parse5@^8': '8.1.1' });
+  });
 });
 
 describe('BuildPnpmWorkspaceSettings', () => {
@@ -854,6 +967,39 @@ describe('BuildRootPackageJson', () => {
     expect(result.Content.endsWith('\n')).toBe(true);
   });
 
+  // #4913: the quickstart's `pnpm run build` at the parent needs a script there.
+  it('writes a parent build script that recurses with pnpm, one package at a time', () => {
+    const manifest = JSON.parse(BuildRootPackageJson('ws', [repo('a')]).Content) as { scripts: Record<string, string> };
+    expect(manifest.scripts).toEqual({ build: 'pnpm -r --workspace-concurrency=1 run build' });
+    expect(PARENT_BUILD_SCRIPT).toBe(manifest.scripts.build);
+  });
+
+  // #4129: an importer the generated workspace drops (an app shell outside packages/) must not vote.
+  it('derives lockfile pins only from the root and the importers the member contributes to the workspace', () => {
+    const member = repo('bizapps-x', {
+      Packages: [pkg('packages/core', '@mj-biz-apps/x-core')],
+      Lockfile: {
+        Kind: 'npm',
+        Direct: [
+          { Name: 'chalk', Version: '5.6.2', Importer: '.' },
+          { Name: 'zod', Version: '3.24.1', Importer: 'packages/core' },
+          { Name: '@azure/msal-browser', Version: '5.20.0', Importer: 'apps/MJExplorer' },
+        ],
+        Types: [],
+        Resolutions: [],
+        Skipped: [],
+      },
+    });
+    const overrides = (BuildRootPackageJson('ws', [member]).PnpmSettings as { overrides: Record<string, string> }).overrides;
+    expect(overrides.chalk).toBe('5.6.2');
+    expect(overrides.zod).toBe('3.24.1');
+    expect(overrides['@azure/msal-browser']).toBeUndefined();
+    // admitting the shell with --apps puts it in Packages, and then it votes
+    const admitted = { ...member, AppGlobs: ['apps/*'], Packages: [...member.Packages, pkg('apps/MJExplorer', 'x-explorer')] };
+    const admittedOverrides = (BuildRootPackageJson('ws', [admitted]).PnpmSettings as { overrides: Record<string, string> }).overrides;
+    expect(admittedOverrides['@azure/msal-browser']).toBe('5.20.0');
+  });
+
   it('sanitizes the parent directory name into a valid npm name', () => {
     const result = BuildRootPackageJson('Blue Cypress Code!', [repo('a')]);
     const manifest = JSON.parse(result.Content) as { name: string };
@@ -886,8 +1032,8 @@ describe('BuildRootPackageJson', () => {
       Lockfile: {
         Kind: 'pnpm',
         Direct: [
-          { Name: 'axios', Version: '1.13.6' },
-          { Name: '@memberjunction/core', Version: '6.1.0' }, // family — excluded from pins
+          { Name: 'axios', Version: '1.13.6', Importer: '.' },
+          { Name: '@memberjunction/core', Version: '6.1.0', Importer: 'packages/MJCore' }, // family — excluded from pins
         ],
         Types: [{ Name: '@types/express', Version: '5.1.1' }],
         Resolutions: [{ Name: 'axios', Version: '1.13.6' }, { Name: '@types/express', Version: '5.1.1' }],
@@ -1088,6 +1234,187 @@ describe('shell peer gaps', () => {
     expect(gaps[0].Pin).toBe('21.2.22');
   });
 
+  it('picks the matching 0.x compatibility line pin for pre-1.0 peer ranges (Astra Round 3 L2)', () => {
+    const pre1App = repo('pre1-app', {
+      MjAppJson: { packages: { client: [{ name: '@acme/pre1-ng', role: 'bootstrap' }] } },
+      Packages: [
+        pkg('packages/Angular', '@acme/pre1-ng', {
+          peerDependencies: { 'pre-one-lib': '^0.9.1' },
+        }),
+      ],
+    });
+    const members = [shell(), pre1App];
+    const index = IndexWorkspacePackages(members);
+    const gaps = ResolveShellPeerGaps(
+      CollectOpenAppClientPackages(members, index).Packages,
+      CollectWorkspaceShells(members),
+      index,
+      { 'pre-one-lib@^0.8': '0.8.11', 'pre-one-lib@^0.9': '0.9.2' }
+    );
+    expect(gaps[0].Pin).toBe('0.9.2');
+  });
+
+  it('replaces only the matching 0.x compatibility selector when patching pre-1.0 packages (Astra Round 3 M30)', () => {
+    const assembled = AssembleParentOverrides(
+      { 'foo@^0.8': '0.8.11', 'foo@^0.9': '0.9.2' },
+      {},
+      [],
+      ['foo@0.8.10']
+    );
+    expect(assembled.Overrides['foo@^0.8']).toBe('0.8.10');
+    expect(assembled.Overrides['foo@^0.9']).toBe('0.9.2');
+    expect(assembled.Overrides['foo@^0']).toBeUndefined();
+  });
+
+  // Astra Round 4 M31: direct foo@0.8.7 + transitive foo@0.9.8 emits ONLY the scoped pin `foo@^0.8`.
+  // Patching foo@0.8.7 must keep `foo@^0.8` rather than collapsing to global `foo: 0.8.7` (which downgrades 0.9).
+  it('preserves existing scoped selectors when patching the only pinned compatibility line (Astra Round 4 M31)', () => {
+    const sameVersion = AssembleParentOverrides({ 'foo@^0.8': '0.8.7' }, {}, [], ['foo@0.8.7']);
+    expect(sameVersion.Overrides).toEqual({ 'foo@^0.8': '0.8.7' });
+    expect(sameVersion.Overrides.foo).toBeUndefined();
+    expect(sameVersion.PatchPins).toEqual(['foo@^0.8']);
+    expect(sameVersion.SupersededPins).toEqual([]);
+
+    const overriddenVersion = AssembleParentOverrides({ 'foo@^0.8': '0.8.11' }, {}, [], ['foo@0.8.7']);
+    expect(overriddenVersion.Overrides).toEqual({ 'foo@^0.8': '0.8.7' });
+    expect(overriddenVersion.Overrides.foo).toBeUndefined();
+    expect(overriddenVersion.PatchPins).toEqual(['foo@^0.8']);
+    expect(overriddenVersion.SupersededPins).toEqual(['foo@^0.8']);
+
+    // End-to-end through BuildRootPackageJson: direct 0.8.7 + transitive 0.9.8 + patch 0.8.7
+    const member = repo('MJ', {
+      RootPackageJson: {
+        pnpm: {
+          patchedDependencies: { 'foo@0.8.7': 'patches/foo@0.8.7.patch' },
+        },
+      },
+      Lockfile: {
+        Kind: 'pnpm',
+        Direct: [{ Name: 'foo', Version: '0.8.7', Importer: '.' }],
+        Types: [],
+        Resolutions: [
+          { Name: 'foo', Version: '0.8.7' },
+          { Name: 'foo', Version: '0.9.8' },
+        ],
+        Skipped: [],
+      },
+    });
+    const built = BuildRootPackageJson('ws', [member]);
+    const overrides = (built.PnpmSettings as { overrides: Record<string, string> }).overrides;
+    expect(overrides['foo@^0.8']).toBe('0.8.7');
+    expect(overrides.foo).toBeUndefined();
+    expect(built.Report.PatchPins).toEqual(['foo@^0.8']);
+
+    // Split-range selectors on the same compat line must also be preserved rather than widened.
+    const splitPatched = AssembleParentOverrides(
+      { 'foo@>=1.0.0 <1.10.0': '1.9.0', 'foo@>=1.10.0 <2.0.0': '1.10.0' },
+      {},
+      [],
+      ['foo@1.9.1']
+    );
+    expect(splitPatched.Overrides).toEqual({
+      'foo@>=1.0.0 <1.10.0': '1.9.1',
+      'foo@>=1.10.0 <2.0.0': '1.10.0',
+    });
+    expect(splitPatched.Overrides.foo).toBeUndefined();
+    expect(splitPatched.Overrides['foo@^1']).toBeUndefined();
+    expect(splitPatched.PatchPins).toEqual(['foo@>=1.0.0 <1.10.0']);
+    expect(splitPatched.SupersededPins).toEqual(['foo@>=1.0.0 <1.10.0']);
+  });
+
+  // Round 5 Low #21: patching one major/compat version of a package that already has a bare pin
+  // on another major/compat version must preserve the existing pin under its own scoped selector
+  // rather than deleting it.
+  it('preserves an existing pin on another major or 0.x line under its own scope when patching a different compat line (Round 5 Low #21)', () => {
+    // 1) Direct AssembleParentOverrides with forceScoped=true (as BuildRootPackageJson passes via collectMultiCompatPatchedNames)
+    const forcedScoped = AssembleParentOverrides({ foo: '1.2.3' }, {}, [], ['foo@2.0.0'], new Set(['foo']));
+    expect(forcedScoped.Overrides).toEqual({ 'foo@^1': '1.2.3', 'foo@^2': '2.0.0' });
+    expect(forcedScoped.Overrides.foo).toBeUndefined();
+    expect(forcedScoped.PatchPins).toEqual(['foo@^2']);
+    expect(forcedScoped.SupersededPins).toEqual([]);
+
+    // 2) Direct AssembleParentOverrides WITHOUT multiCompatPatchedNames — still detects cross-major pin and scopes both
+    const directCrossMajor = AssembleParentOverrides({ foo: '1.2.3' }, {}, [], ['foo@2.0.0']);
+    expect(directCrossMajor.Overrides).toEqual({ 'foo@^1': '1.2.3', 'foo@^2': '2.0.0' });
+    expect(directCrossMajor.Overrides.foo).toBeUndefined();
+    expect(directCrossMajor.PatchPins).toEqual(['foo@^2']);
+    expect(directCrossMajor.SupersededPins).toEqual([]);
+
+    // 3) Pre-1.0 cross-minor: bare 0.8.7 pin + 0.9.1 patch keeps both scoped lines
+    const preOneCrossMinor = AssembleParentOverrides({ foo: '0.8.7' }, {}, [], ['foo@0.9.1']);
+    expect(preOneCrossMinor.Overrides).toEqual({ 'foo@^0.8': '0.8.7', 'foo@^0.9': '0.9.1' });
+    expect(preOneCrossMinor.Overrides.foo).toBeUndefined();
+    expect(preOneCrossMinor.PatchPins).toEqual(['foo@^0.9']);
+
+    // 4) End-to-end through BuildRootPackageJson: lockfile pins foo@1.2.3 while member patches foo@2.0.0
+    const member = repo('MJ', {
+      RootPackageJson: {
+        pnpm: {
+          patchedDependencies: { 'foo@2.0.0': 'patches/foo@2.0.0.patch' },
+        },
+      },
+      Lockfile: {
+        Kind: 'pnpm',
+        Direct: [{ Name: 'foo', Version: '1.2.3', Importer: '.' }],
+        Types: [],
+        Resolutions: [{ Name: 'foo', Version: '1.2.3' }],
+        Skipped: [],
+      },
+    });
+    const built = BuildRootPackageJson('ws', [member]);
+    const overrides = (built.PnpmSettings as { overrides: Record<string, string> }).overrides;
+    expect(overrides['foo@^1']).toBe('1.2.3');
+    expect(overrides['foo@^2']).toBe('2.0.0');
+    expect(overrides.foo).toBeUndefined();
+    expect(built.Report.PatchPins).toEqual(['foo@^2']);
+
+    // 5) Non-semver bare member override (e.g. file: tarball with version digits in path) must NOT be mis-scoped as foo@^1
+    const nonSemver = AssembleParentOverrides({}, { foo: 'file:MJ/vendor/foo-1.0.0.tgz' }, [], ['foo@2.0.0']);
+    expect(nonSemver.Overrides).toEqual({ foo: '2.0.0' });
+    expect(nonSemver.Overrides['foo@^1']).toBeUndefined();
+    expect(nonSemver.SupersededPins).toEqual(['foo']);
+  });
+
+  // Astra Round 4 L1: peer guidance must search for a resolution satisfying the peer range FIRST,
+  // before falling back to same-compatibility-line or same-major selectors.
+  it('selects a satisfying peer pin over an earlier same-major selector (Astra Round 4 L1)', () => {
+    const peerApp = repo('peer-app', {
+      MjAppJson: { packages: { client: [{ name: '@acme/peer-ng', role: 'bootstrap' }] } },
+      Packages: [
+        pkg('packages/Angular', '@acme/peer-ng', {
+          peerDependencies: {
+            'split-lib': '^1.5.0',
+            'union-lib': '^1.5.0 || ^2.0.0',
+            'pre-lib': '^1.0.0-beta.1',
+            'fallback-lib': '^0.9.5',
+          },
+        }),
+      ],
+    });
+    const members = [shell(), peerApp];
+    const index = IndexWorkspacePackages(members);
+    const gaps = ResolveShellPeerGaps(
+      CollectOpenAppClientPackages(members, index).Packages,
+      CollectWorkspaceShells(members),
+      index,
+      {
+        'split-lib@>=1.0.0 <1.5.0': '1.1.0',
+        'split-lib@>=1.5.0 <2.0.0': '1.6.0',
+        'union-lib@^1': '1.1.0',
+        'union-lib@^2': '2.3.0',
+        'pre-lib@>=1.0.1-beta.1 <2.0.0': '1.0.1-beta.3',
+        'pre-lib@>=1.0.0-beta.1 <1.0.1-beta.1': '1.0.0-beta.3',
+        'fallback-lib@^0.8': '0.8.11',
+        'fallback-lib@^0.9': '0.9.0',
+      }
+    );
+    const byPeer = Object.fromEntries(gaps.map((g) => [g.Peer, g.Pin]));
+    expect(byPeer['split-lib']).toBe('1.6.0');
+    expect(byPeer['union-lib']).toBe('2.3.0');
+    expect(byPeer['pre-lib']).toBe('1.0.0-beta.3');
+    expect(byPeer['fallback-lib']).toBe('0.9.0');
+  });
+
   it('reports Pin null when nothing in the parent pins the missing peer', () => {
     const members = [shell(), caliber];
     const index = IndexWorkspacePackages(members);
@@ -1152,25 +1479,5 @@ describe('BuildSentinel', () => {
   it('throws on an empty file list or an empty member list', () => {
     expect(() => BuildSentinel([], ['repo-1'])).toThrow(/at least one generated file/);
     expect(() => BuildSentinel(['a.json'], [])).toThrow(/at least one member/);
-  });
-});
-
-describe('PickTurboJson', () => {
-  it('copies the first member turbo.json (sorted by repo name) verbatim', () => {
-    const content = '{\n  "tasks": { "build": {} }\n}\n';
-    const result = PickTurboJson([
-      repo('z-repo', { TurboJson: '{"other": true}' }),
-      repo('a-repo', { TurboJson: content }),
-    ]);
-    expect(result.Content).toBe(content);
-    expect(result.Source).toBe('a-repo');
-  });
-
-  it('falls back to a minimal dependency-ordered build config when no member carries one', () => {
-    const result = PickTurboJson([repo('a'), repo('b')]);
-    expect(result.Source).toBe('generator fallback');
-    const parsed = JSON.parse(result.Content) as { tasks: { build: { dependsOn: string[]; outputs: string[] } } };
-    expect(parsed.tasks.build.dependsOn).toEqual(['^build']);
-    expect(parsed.tasks.build.outputs).toContain('dist/**');
   });
 });

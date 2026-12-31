@@ -39,6 +39,12 @@ export interface HtmlContentCleaningOptions extends ContentCleaningOptions {
     ReplaceDefaultExcludes?: boolean;
     /** Keep `alt` text from images as content. Default: false. */
     IncludeImageAltText?: boolean;
+    /**
+     * Render `<h1>`-`<h6>` as Markdown heading lines (`#` per level) instead of plain text, so a
+     * structure-aware segmenter can still find the sections after the markup is gone. Default: false.
+     * The content pipeline turns this on whenever it segments HTML by structure.
+     */
+    HeadingsAsMarkdown?: boolean;
 }
 
 /**
@@ -71,6 +77,7 @@ export class HtmlContentCleaner extends BaseContentCleaner {
         this.removeExcluded($, options);
         const scope = this.resolveScope($, options);
         this.promoteImageAltText($, scope, options);
+        this.renderHeadingsAsMarkdown($, scope, options);
 
         return this.extractText($, scope);
     }
@@ -132,6 +139,23 @@ export class HtmlContentCleaner extends BaseContentCleaner {
             if (alt && alt.trim().length > 0) {
                 $(el).replaceWith(`<p>${alt.trim()}</p>`);
             }
+        });
+    }
+
+    /** Rewrite each heading's text as a Markdown heading line, when requested. */
+    private renderHeadingsAsMarkdown(
+        $: cheerio.CheerioAPI,
+        scope: cheerio.Cheerio<never>,
+        options?: HtmlContentCleaningOptions,
+    ): void {
+        if (!options?.HeadingsAsMarkdown) {
+            return;
+        }
+        $(scope).find('h1, h2, h3, h4, h5, h6').each((_i, el) => {
+            const level = Number(el.tagName.slice(1));
+            const title = $(el).text().replace(/\s+/g, ' ').trim();
+            // .text() escapes the value, so a title containing markup stays text.
+            $(el).text(title ? `\n\n${'#'.repeat(level)} ${title}` : '');
         });
     }
 

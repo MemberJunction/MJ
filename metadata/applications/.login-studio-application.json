@@ -1,0 +1,21 @@
+{
+  "fields": {
+    "Name": "Login Studio",
+    "Description": "Design the Explorer sign-in page as data: drag blocks into the story panel and the sign-in column, set the layout, background and colors, and publish it on the default theme. Drafts stay private until published.",
+    "Icon": "fa-solid fa-right-to-bracket",
+    "DefaultForNewUser": false,
+    "Color": "#0ea5e9",
+    "Status": "Deprecated",
+    "DefaultNavItems": null
+  },
+  "relatedEntities": {
+    "MJ: Application Entities": []
+  },
+  "primaryKey": {
+    "ID": "AEE03C0A-86DA-4852-8C71-635AF9C8F71E"
+  },
+  "sync": {
+    "lastModified": "2026-12-14T19:04:24.722Z",
+    "checksum": "1fdf0f1324753a93691c3d2970cd0839cf85ee2756e61dcf03b9726645dba7f4"
+  }
+}

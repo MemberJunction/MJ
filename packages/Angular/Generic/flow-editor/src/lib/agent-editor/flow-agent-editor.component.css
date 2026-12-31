@@ -309,9 +309,52 @@ mj-flow-agent-editor.mj-flow-agent-editor--fullscreen .mj-agent-editor {
   position: relative;
 }
 
-.mj-agent-editor-diagram mj-flow-editor {
+.mj-agent-editor-diagram mj-flow-editor,
+.mj-agent-editor-diagram-stage {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
   display: flex;
+  flex-direction: column;
+}
+
+.mj-agent-editor-diagram-stage mj-diagram-canvas {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.mj-workflow-decor-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--mj-space-2);
+  padding: var(--mj-space-1) var(--mj-space-3);
+  background: var(--mj-bg-surface-card);
+  border-bottom: 1px solid var(--mj-border-subtle);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.mj-workflow-decor-label {
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-medium);
+  color: var(--mj-text-muted);
+  margin-inline-end: var(--mj-space-1);
+}
+
+.mj-agent-editor-split-playbook {
+  width: 340px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.mj-agent-editor-split-playbook mj-agent-step-list {
+  flex: 1;
+  min-height: 0;
 }
 
 .mj-agent-editor-list {
@@ -462,4 +505,36 @@ mj-flow-agent-editor.mj-flow-agent-editor--fullscreen .mj-agent-editor {
   gap: 8px;
   justify-content: center;
   flex-wrap: wrap;
+}
+
+.mj-agent-editor .mj-flow-node-body--presence {
+  outline: 3px solid var(--mj-brand-primary);
+  outline-offset: 3px;
+}
+.mj-draft-playbook { flex: 1; overflow: auto; color: var(--mj-text-secondary); padding-inline-end: 1rem; }
+.mj-draft-playbook button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--mj-border-subtle);
+  border-radius: 0.5rem;
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  margin-block: 0.5rem;
+  padding: 0.65rem;
+  cursor: pointer;
+}
+.mj-draft-playbook button:hover { background: var(--mj-bg-surface-hover); }
+.mj-draft-playbook small { display: block; border-inline-start: 3px solid var(--mj-border-default); padding-inline-start: 0.4rem; }
+
+/* Semantic tint override for Workflow decorative annotations (zero hardcoded colors) */
+.mj-wf-annotation--tinted .mj-diagram-stencil-shape-fill {
+  fill: color-mix(in srgb, var(--mj-diagram-annotation-accent) 14%, var(--mj-bg-surface));
+  stroke: var(--mj-diagram-annotation-accent);
+}
+.mj-wf-annotation--tinted .mj-diagram-stencil-shape-stroke {
+  stroke: var(--mj-diagram-annotation-accent);
+}
+.mj-wf-annotation--tinted.mj-diagram-annotation--label .mj-diagram-annotation-text {
+  color: var(--mj-diagram-annotation-accent);
 }

@@ -34,7 +34,7 @@ import type { EntityInfo, IMetadataProvider, RunQueryParams, RunQueryResult, Use
 import { QueryEngine } from '@memberjunction/core-entities';
 import type { MJQueryEntityExtended, MJQueryParameterEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
-import { Assert, AssertEqual, RowKeys } from '@memberjunction/testing-integration';
+import { Assert, AssertEqual, RowKeys, SkipCheck } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
 
@@ -99,9 +99,26 @@ function isRawToken(strippedSql: string, paramName: string): boolean {
     return new RegExp(`\\{\\{\\s*${escapeRegExp(paramName)}\\s*\\}\\}`).test(strippedSql);
 }
 
-/** True for queries created by OTHER integration bundles (runquery-cache fixtures, etc.). */
-function isIntegrationFixtureQuery(q: MJQueryEntityExtended): boolean {
-    return /integration test/i.test(q.CategoryPath) || /^CacheTest /.test(q.Name);
+/**
+ * True for queries created by OTHER integration bundles (runquery-cache, runquery-rendering,
+ * `IT Render *`, `zzz-it*`, `zzz-integrationtest-*`, `it<N>-*`, or `(safe to delete)` fixtures).
+ */
+export function IsIntegrationFixtureQuery(q: Pick<MJQueryEntityExtended, 'CategoryPath' | 'Name'>): boolean {
+    const categoryPath = q.CategoryPath ?? '';
+    const name = q.Name ?? '';
+    return /integration test/i.test(categoryPath)
+        || /mj-integration-test/i.test(categoryPath)
+        || /mj-integration-test/i.test(name)
+        || /\(safe to delete\)/i.test(categoryPath)
+        || /\(safe to delete\)/i.test(name)
+        || /(?:^|\/)IT Render\b/i.test(categoryPath)
+        || /(?:^|\/)it\d+-/i.test(categoryPath)
+        || /^IT\d+\b/i.test(name)
+        || /(?:^|\/)zzz-/i.test(categoryPath)
+        || /^zzz-/i.test(name)
+        || /^CacheTest /.test(name)
+        || /^QF\d+\b/.test(name)
+        || /^RunQuery Features\b/.test(name);
 }
 
 /**
@@ -113,7 +130,7 @@ export async function LoadCatalog(ctx: IntegrationCheckContext): Promise<Catalog
     await QueryEngine.Instance.Config(false, ctx.User, ctx.Provider);
     const catalog: CatalogQueryClass[] = [];
     for (const q of QueryEngine.Instance.Queries) {
-        if (q.Status !== 'Approved' || isIntegrationFixtureQuery(q)) {
+        if (q.Status !== 'Approved' || IsIntegrationFixtureQuery(q)) {
             continue;
         }
         const strippedSql = StripSqlComments(q.SQL);
@@ -210,8 +227,22 @@ export function DeriveSafeValue(param: MJQueryParameterEntity, refEntity: Entity
             return ['00000000-0000-0000-0000-000000000000'];
         }
         case 'string':
-        default:
+        default: {
+            if (sample !== '' && sample.toLowerCase() !== 'example') {
+                return sample;
+            }
+            const lowerName = param.Name.trim().toLowerCase();
+            if (lowerName.endsWith('id')) {
+                return '00000000-0000-0000-0000-000000000000';
+            }
+            if (/(date|period(start|end)|since|before|after)$/.test(lowerName)) {
+                return '2024-01-01';
+            }
+            if (/(only|^(is|has)[a-z])/.test(lowerName)) {
+                return '0';
+            }
             return sample !== '' ? sample : 'mj-integration-test';
+        }
     }
 }
 
@@ -282,13 +313,11 @@ export const RunQueryCatalogChecks: NamedCheck[] = [
             Assert(catalog.length > 0 || QueryEngine.Instance.Queries.length === 0,
                 'catalog classification must not drop every Approved query');
             if (catalog.length === 0) {
-                SkipAsPass('runquery-catalog.QC1', 'no Approved catalog queries in this deployment (seed metadata/queries)');
-                return;
+                SkipCheck('no Approved catalog queries in this deployment (seed metadata/queries)');
             }
             const bare = catalog.filter(c => c.Params.length === 0 && !c.Query.UsesTemplate);
             if (bare.length === 0) {
-                SkipAsPass('runquery-catalog.QC1', 'no zero-parameter, non-templated catalog queries in this deployment');
-                return;
+                SkipCheck('no zero-parameter, non-templated catalog queries in this deployment');
             }
             const offenders: string[] = [];
             for (const cls of bare) {
@@ -318,8 +347,7 @@ export const RunQueryCatalogChecks: NamedCheck[] = [
             const catalog = await LoadCatalog(ctx);
             const required = catalog.filter(c => c.RequiredParams.length > 0);
             if (required.length === 0) {
-                SkipAsPass('runquery-catalog.QC2', 'no catalog query declares a required parameter in this deployment');
-                return;
+                SkipCheck('no catalog query declares a required parameter in this deployment');
             }
             const offenders: string[] = [];
             for (const cls of required) {
@@ -361,8 +389,7 @@ export const RunQueryCatalogChecks: NamedCheck[] = [
             const catalog = await LoadCatalog(ctx);
             const strict = catalog.filter(c => c.Params.length > 0 && c.RawSpliceParams.length === 0);
             if (strict.length === 0) {
-                SkipAsPass('runquery-catalog.QC3', 'no filtered parameterized catalog queries in this deployment');
-                return;
+                SkipCheck('no filtered parameterized catalog queries in this deployment');
             }
             const refEntity = PickReferenceEntity(ctx.Provider);
             const offenders: string[] = [];
@@ -394,8 +421,7 @@ export const RunQueryCatalogChecks: NamedCheck[] = [
             const catalog = await LoadCatalog(ctx);
             const rawSet = catalog.filter(c => c.RawSpliceParams.length > 0);
             if (rawSet.length === 0) {
-                SkipAsPass('runquery-catalog.QC4', 'no raw-identifier catalog queries in this deployment');
-                return;
+                SkipCheck('no raw-identifier catalog queries in this deployment');
             }
             const refEntity = PickReferenceEntity(ctx.Provider);
             Assert(!!refEntity, 'QC4 precondition: a reference entity must be resolvable from live metadata');
@@ -435,8 +461,7 @@ export const RunQueryCatalogChecks: NamedCheck[] = [
             const catalog = await LoadCatalog(ctx);
             const strict = catalog.filter(c => c.Params.length > 0 && c.RawSpliceParams.length === 0);
             if (strict.length === 0) {
-                SkipAsPass('runquery-catalog.QC5', 'no filtered parameterized catalog queries in this deployment');
-                return;
+                SkipCheck('no filtered parameterized catalog queries in this deployment');
             }
             const refEntity = PickReferenceEntity(ctx.Provider);
             for (const cls of strict) {
@@ -457,7 +482,7 @@ export const RunQueryCatalogChecks: NamedCheck[] = [
                 console.log(`      → QC5 pinned on ${queryLabel(cls)}: ${appliedKeys.size} key(s) echoed`);
                 return;
             }
-            SkipAsPass('runquery-catalog.QC5', 'no parameterized catalog query succeeded with derived params (QC3 reports the failures)');
+            SkipCheck('no parameterized catalog query succeeded with derived params (QC3 reports the failures)');
         }
     },
     {
@@ -467,8 +492,7 @@ export const RunQueryCatalogChecks: NamedCheck[] = [
             const catalog = await LoadCatalog(ctx);
             const templatedNoParam = catalog.filter(c => c.Params.length === 0 && c.Query.UsesTemplate);
             if (templatedNoParam.length === 0) {
-                SkipAsPass('runquery-catalog.QC6', 'no templated zero-parameter catalog queries in this deployment');
-                return;
+                SkipCheck('no templated zero-parameter catalog queries in this deployment');
             }
             const offenders: string[] = [];
             for (const cls of templatedNoParam) {

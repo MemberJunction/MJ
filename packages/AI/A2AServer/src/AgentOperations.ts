@@ -1,4 +1,4 @@
-import { IMetadataProvider, UserInfo } from "@memberjunction/core";
+import { ResolvePublicOperationError, MarkClientSafeRefusal, IMetadataProvider, UserInfo } from "@memberjunction/core";
 import { UUIDsEqual } from "@memberjunction/global";
 import { AIEngine } from "@memberjunction/aiengine";
 import { MJAIAgentEntityExtended, MJAIAgentRunEntityExtended } from "@memberjunction/ai-core-plus";
@@ -9,6 +9,11 @@ export interface OperationResult {
     success: boolean;  // case-violation-ok-legacy-back-compat: the A2A protocol wire shape — these field names ARE the protocol, serialized to every A2A client
     result?: any;  // case-violation-ok-legacy-back-compat: the A2A protocol wire shape — these field names ARE the protocol, serialized to every A2A client
     errorMessage?: string;  // case-violation-ok-legacy-back-compat: the A2A protocol wire shape — these field names ARE the protocol, serialized to every A2A client
+}
+
+function agentFailure<T>(error: T): OperationResult {
+    const failure = ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined });
+    return MarkClientSafeRefusal({ success: false, errorMessage: failure.Message });
 }
 
 export interface OperationParameters {
@@ -77,10 +82,7 @@ export class AgentOperations {
                 }))
             };
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return agentFailure(error);
         }
     }
 
@@ -94,7 +96,7 @@ export class AgentOperations {
      * @param parameters Parameters containing agent ID/name and execution params
      * @returns The operation result with run info
      */
-    public async ExecuteAgent(parameters: OperationParameters): Promise<OperationResult> {
+    public async ExecuteAgent(parameters: OperationParameters, cancellationToken?: AbortSignal): Promise<OperationResult> {
         try {
             // Find the agent
             const aiEngine = AIEngine.Instance;
@@ -105,15 +107,15 @@ export class AgentOperations {
             if (parameters.agentId) {
                 agent = aiEngine.Agents.find(a => UUIDsEqual(a.ID, parameters.agentId)) || null;
                 if (!agent) {
-                    throw new Error(`Agent not found with ID: ${parameters.agentId}`);
+                    return { success: false, errorMessage: `Agent not found with ID: ${parameters.agentId}` };
                 }
             } else if (parameters.agentName) {
                 agent = aiEngine.Agents.find(a => a.Name?.toLowerCase() === parameters.agentName.toLowerCase()) || null;
                 if (!agent) {
-                    throw new Error(`Agent not found with name: ${parameters.agentName}`);
+                    return { success: false, errorMessage: `Agent not found with name: ${parameters.agentName}` };
                 }
             } else {
-                throw new Error('Either agentId or agentName must be provided');
+                return { success: false, errorMessage: 'Either agentId or agentName must be provided' };
             }
             
             // Convert conversation history
@@ -125,33 +127,34 @@ export class AgentOperations {
                 agent,
                 conversationMessages: messages,
                 contextUser: this.contextUser,
-                data: parameters.data || {}
+                data: parameters.data || {},
+                ...(cancellationToken ? { cancellationToken } : {})
             });
             
-            return { 
-                success: result.success, 
+            if (!result.success) {
+                return { success: false, errorMessage: ResolvePublicOperationError({ Operation: 'Other' }).Message };
+            }
+            return {
+                success: true,
                 result: {
                     runId: result.agentRun?.ID,
                     agentName: agent.Name,
-                    status: result.agentRun?.Status || (result.success ? 'Completed' : 'Failed'),
+                    status: result.agentRun?.Status || 'Completed',
                     startTime: result.agentRun?.StartedAt,
                     endTime: result.agentRun?.CompletedAt,
-                    errorMessage: result.agentRun?.ErrorMessage,
+                    errorMessage: result.agentRun?.ErrorMessage ? ResolvePublicOperationError({ Operation: 'Other' }).Message : result.agentRun?.ErrorMessage,
                     finalStep: result.agentRun?.FinalStep,
                     result: result.payload
                 }
             };
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return agentFailure(error);
         }
     }
 
     /** @deprecated Use {@link ExecuteAgent}. */
-    public async executeAgent(parameters: OperationParameters): Promise<OperationResult> {
-        return this.ExecuteAgent(parameters);
+    public async executeAgent(parameters: OperationParameters, cancellationToken?: AbortSignal): Promise<OperationResult> {
+        return this.ExecuteAgent(parameters, cancellationToken);
     }
 
     /**
@@ -189,15 +192,12 @@ export class AgentOperations {
                     status: agentRun.Status,
                     startTime: agentRun.StartedAt,
                     endTime: agentRun.CompletedAt,
-                    errorMessage: agentRun.ErrorMessage,
+                    errorMessage: agentRun.ErrorMessage ? ResolvePublicOperationError({ Operation: 'Other' }).Message : agentRun.ErrorMessage,
                     totalTokens: agentRun.TotalTokensUsed
                 }
             };
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return agentFailure(error);
         }
     }
 
@@ -251,10 +251,7 @@ export class AgentOperations {
                 errorMessage: saved ? undefined : 'Failed to update run status'
             };
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return agentFailure(error);
         }
     }
 
@@ -269,13 +266,13 @@ export class AgentOperations {
      * @param parameters The operation parameters
      * @returns The operation result
      */
-    public async ProcessOperation(operation: string, parameters: OperationParameters): Promise<OperationResult> {
+    public async ProcessOperation(operation: string, parameters: OperationParameters, cancellationToken?: AbortSignal): Promise<OperationResult> {
         switch(operation) {
             case 'discoverAgents':
                 return await this.DiscoverAgents(parameters);
                 
             case 'executeAgent':
-                return await this.ExecuteAgent(parameters);
+                return await this.ExecuteAgent(parameters, cancellationToken);
                 
             case 'getAgentRunStatus':
                 return await this.GetAgentRunStatus(parameters);
@@ -292,7 +289,7 @@ export class AgentOperations {
     }
 
     /** @deprecated Use {@link ProcessOperation}. */
-    public async processOperation(operation: string, parameters: OperationParameters): Promise<OperationResult> {
-        return this.ProcessOperation(operation, parameters);
+    public async processOperation(operation: string, parameters: OperationParameters, cancellationToken?: AbortSignal): Promise<OperationResult> {
+        return this.ProcessOperation(operation, parameters, cancellationToken);
     }
 }

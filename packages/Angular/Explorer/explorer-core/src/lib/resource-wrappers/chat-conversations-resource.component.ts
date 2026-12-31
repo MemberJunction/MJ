@@ -1,19 +1,25 @@
-import { Component, ViewEncapsulation, OnDestroy, ViewChild, ChangeDetectorRef, HostListener } from '@angular/core';
-import { Metadata, CompositeKey } from '@memberjunction/core';
-import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
+import { Component, inject, ViewEncapsulation, OnDestroy, ViewChild, ChangeDetectorRef, HostListener } from '@angular/core';
+import { BaseEntity, BaseEntityEvent, Metadata, CompositeKey, UserInfo } from '@memberjunction/core';
+import { MJEvent, MJEventType, MJGlobal, RegisterClass, UUIDsEqual, IsValidUUID } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
-import { ResourceData, MJEnvironmentEntityExtended, MJConversationEntity, MJUserSettingEntity, UserInfoEngine, ConversationEngine } from '@memberjunction/core-entities';
+import { ResourceData, MJEnvironmentEntityExtended, MJConversationEntity, MJUserSettingEntity, UserInfoEngine, ConversationEngine, DashboardEngine } from '@memberjunction/core-entities';
 import { ResolveDeepLinkParam } from './chat-deeplink-params.js';
 import { ResolveChatSearchRoute } from './chat-search-routing.js';
+import { BuildExportArtifactLink } from './chat-export-artifact-link.js';
 import { ResolveComposeEmailDraft, BuildComposeEmailFallbackNotice } from './compose-email-fallback.js';
-import { ConversationChatAreaComponent, ConversationListComponent, ConversationStreamingService, ActiveTasksService, UICommandHandlerService, ConversationBridgeService, SearchResult, ActionableCommandRequest } from '@memberjunction/ng-conversations';
+import { ConversationChatAreaComponent, ConversationListComponent, ConversationStreamingService, ActiveTasksService, UICommandHandlerService, ConversationBridgeService, ConversationAgentService, HomeConversationService, SearchResult, ActionableCommandRequest, ExportArtifactLinkTarget, AgentPreviewDataService, type AgentPreviewActionEvent } from '@memberjunction/ng-conversations';
+import { DefaultAgentResolver } from '@memberjunction/conversations-runtime';
 import { PendingAttachment } from '@memberjunction/ng-composer';
-import { MentionAutocompleteService } from '@memberjunction/ng-conversations';
-import { ComposeEmailCommand, OpenResourceCommand } from '@memberjunction/ai-core-plus';
+import { MentionAutocompleteService, LibraryPrefetchService } from '@memberjunction/ng-conversations';
+import { MJAuthBase } from '@memberjunction/ng-auth-services';
+import { ScheduleLibraryWarmup } from './library-warmup';
+import { ComposeEmailCommand, MJAIAgentEntityExtended, OpenResourceCommand } from '@memberjunction/ai-core-plus';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { NavigationRequest } from '@memberjunction/ng-artifacts';
+import type { ApplicationManager, BaseApplication } from '@memberjunction/ng-base-application';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { Subject, takeUntil } from 'rxjs';
+import { firstValueFrom, Subject, takeUntil } from 'rxjs';
+import { debounceTime, filter, take } from 'rxjs/operators';
 /**
  * Chat Conversations Resource - wraps the conversation chat area for tab-based display
  * Extends BaseResourceComponent to work with the resource type system
@@ -82,24 +88,26 @@ import { Subject, takeUntil } from 'rxjs';
               [currentUser]="currentUser"
               [conversationId]="selectedConversationId"
               [conversation]="selectedConversation"
-              [threadId]="selectedThreadId"
+              [DefaultAgentId]="DefaultChatAgentId"
+              [AccessDeniedMessage]="ConversationAccessDeniedMessage"
               [isNewConversation]="isNewUnsavedConversation"
               [pendingMessage]="pendingMessageToSend"
               [pendingAttachments]="pendingAttachmentsToSend"
               [pendingArtifactId]="pendingArtifactId"
               [pendingArtifactConversationId]="pendingArtifactConversationId"
               [pendingArtifactVersionNumber]="pendingArtifactVersionNumber"
+              [ExportArtifactLink]="ExportArtifactLink"
               [showSidebarToggle]="isSidebarCollapsed && isSidebarSettingsLoaded"
               (sidebarToggleClicked)="expandSidebar()"
+              (NewConversationRequested)="OnNewConversationRequested()"
               (conversationRenamed)="onConversationRenamed($event)"
               (conversationCreated)="onConversationCreated($event)"
-              (threadOpened)="onThreadOpened($event)"
-              (threadClosed)="onThreadClosed()"
               (pendingArtifactConsumed)="onPendingArtifactConsumed()"
               (pendingMessageConsumed)="onPendingMessageConsumed()"
               (pendingMessageRequested)="onPendingMessageRequested($event)"
               (artifactLinkClicked)="onArtifactLinkClicked($event)"
               (openEntityRecord)="onOpenEntityRecord($event)"
+              (ConfigureAgentBindings)="OnConfigureAgentBindings($event)"
               (navigationRequest)="onNavigationRequest($event)"
               [composerAgentMention]="pendingComposerAgentMention"
               (composerAgentMentionConsumed)="onComposerAgentMentionConsumed()">
@@ -127,6 +135,26 @@ import { Subject, takeUntil } from 'rxjs';
 
     <!-- Toast notifications container -->
     <mj-toast></mj-toast>
+
+    <!-- Access & Bindings slide-in drawer launched from inline @Agent hover preview cards -->
+    @if (ActiveBindingsAgent; as bindingsAgent) {
+      <mj-slide-panel
+        [Visible]="true"
+        Mode="slide"
+        [Title]="'Access & Bindings — ' + bindingsAgent.AgentName"
+        [WidthPx]="600"
+        [MinWidthPx]="420"
+        (Closed)="OnAgentBindingsDrawerClosed()">
+        <div class="chat-agent-bindings-drawer-body" data-testid="chat-agent-bindings-drawer">
+          <mj-agent-connected-accounts-panel
+            [AgentID]="bindingsAgent.AgentID"
+            [AgentName]="bindingsAgent.AgentName"
+            [Provider]="ProviderToUse"
+            (OpenConnectedAccountsRequested)="OnOpenConnectedAccountsApp()">
+          </mj-agent-connected-accounts-panel>
+        </div>
+      </mj-slide-panel>
+    }
     `,
   styles: [`
     :host {
@@ -222,6 +250,14 @@ import { Subject, takeUntil } from 'rxjs';
       flex: 1;
     }
 
+    .chat-agent-bindings-drawer-body {
+      padding: 16px 20px;
+      height: 100%;
+      box-sizing: border-box;
+      overflow-y: auto;
+      background: var(--mj-bg-page);
+    }
+
     /* Mobile: sidebar slides over the chat instead of squishing it.
        The chat area always fills the full width; the sidebar overlays on
        top and is dismissed by tapping the backdrop. */
@@ -297,14 +333,14 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     this.ChatArea = value;
   }
 
-  public CurrentUser: any = null;
+  public CurrentUser: UserInfo | null = null;
 
   /** @deprecated Use {@link CurrentUser}. */
-  public get currentUser(): any {
+  public get currentUser(): UserInfo | null {
     return this.CurrentUser;
   }
   /** @deprecated Use {@link CurrentUser}. */
-  public set currentUser(value: any) {
+  public set currentUser(value: UserInfo | null) {
     this.CurrentUser = value;
   }
   private skipUrlUpdate = true; // Skip URL updates during initialization
@@ -333,6 +369,8 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     this.SelectedConversationId = value;
   }
   public SelectedConversation: MJConversationEntity | null = null;
+  /** Non-null when a conversation deep link is denied (for example after owner revocation). */
+  public ConversationAccessDeniedMessage: string | null = null;
 
   /** @deprecated Use {@link SelectedConversation}. */
   public get selectedConversation(): MJConversationEntity | null {
@@ -341,16 +379,6 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   /** @deprecated Use {@link SelectedConversation}. */
   public set selectedConversation(value: MJConversationEntity | null) {
     this.SelectedConversation = value;
-  }
-  public SelectedThreadId: string | null = null;
-
-  /** @deprecated Use {@link SelectedThreadId}. */
-  public get selectedThreadId(): string | null {
-    return this.SelectedThreadId;
-  }
-  /** @deprecated Use {@link SelectedThreadId}. */
-  public set selectedThreadId(value: string | null) {
-    this.SelectedThreadId = value;
   }
   public IsNewUnsavedConversation: boolean = false;
 
@@ -512,9 +540,24 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
 
   // User Settings persistence
   private readonly USER_SETTING_SIDEBAR_KEY = 'Conversations.SidebarState';
+  private readonly USER_SETTING_DEFAULT_CHAT_AGENT_KEY = DefaultAgentResolver.SETTING_NAME;
+  private readonly LEGACY_USER_SETTING_DEFAULT_CHAT_AGENT_KEY = DefaultAgentResolver.LEGACY_USER_SETTING_NAME;
   private saveSettingsTimeout: ReturnType<typeof setTimeout> | null = null;
 
+  /** Per-user preferred default chat agent ID from `UserInfoEngine` (`Conversations.DefaultAgentID`), or null for org default. */
+  public DefaultChatAgentId: string | null = null;
+
   private engine = ConversationEngine.Instance;
+  private readonly libraryPrefetch = inject(LibraryPrefetchService);
+  private readonly auth = inject(MJAuthBase);
+  private readonly agentPreviewData = inject(AgentPreviewDataService, { optional: true });
+
+  /** Active agent whose connected-account bindings slide-in drawer is currently open over Chat. */
+  public ActiveBindingsAgent: AgentPreviewActionEvent | null = null;
+
+  /** Deep link written into conversation exports for each artifact; opens it in this resource. */
+  public readonly ExportArtifactLink = (target: ExportArtifactLinkTarget): string | null =>
+    typeof window === 'undefined' ? null : BuildExportArtifactLink(window.location.href, target);
 
   // Shared AI mention/suggestion engine (BaseSingleton — same instance the composer plugins use)
   private mentionAutocompleteService = MentionAutocompleteService.Instance;
@@ -524,15 +567,22 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     private streamingService: ConversationStreamingService,
     private activeTasksService: ActiveTasksService,
     private uiCommandHandler: UICommandHandlerService,
-    private bridge: ConversationBridgeService
+    private bridge: ConversationBridgeService,
+    private agentService: ConversationAgentService,
+    private homeConversationService?: HomeConversationService
   ) {
     super();
   }
 
   async ngOnInit() {
     super.ngOnInit();
+    // Runs before the first await, so ngOnDestroy always comes after it
+    this.bridge.NotifyWorkspaceActive(true, this);
     const md = this.ProviderToUse;
     this.CurrentUser = md.CurrentUser;
+    if (this.CurrentUser) {
+      void this.homeConversationService?.LoadUserHomeConversations(this.CurrentUser);
+    }
 
     // Check initial mobile state and set default collapsed
     this.checkMobileView();
@@ -582,8 +632,8 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
         }
       });
 
-    // Notify the bridge that the workspace is active
-    this.bridge.NotifyWorkspaceActive(true);
+    // React live when user changes their Default Chat Agent in My Agents (or archives an agent)
+    this.subscribeToDefaultChatAgentChanges();
 
     // Enable URL updates after initialization
     this.skipUrlUpdate = false;
@@ -591,19 +641,33 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     // Update URL to reflect current state
     this.updateUrl();
 
+    // Defer the first Library page until Conversations is usable. Never stall this tab on Library I/O.
+    const idle = ScheduleLibraryWarmup(md, () => {
+      if (this.ProviderToUse !== md || this.navigationService.IsResourceDetached(this)
+          || this.auth.GetSessionScope()?.restrictedToApplicationId) return null;
+      return this.navigationService.AppManager.GetActiveApp();
+    }, environmentId => this.libraryPrefetch.Prewarm(md, environmentId));
+    this.destroy$.pipe(take(1)).subscribe(() => idle.unsubscribe());
+
     // Notify load complete after user is set
     setTimeout(() => {
       this.NotifyLoadComplete();
     }, 100);
   }
 
+  private renameAnimationTimeout: ReturnType<typeof setTimeout> | null = null;
+
   ngOnDestroy() {
     super.ngOnDestroy();
-    this.bridge.NotifyWorkspaceActive(false);
+    this.bridge.NotifyWorkspaceActive(false, this);
 
     // Clear any pending save timeout
     if (this.saveSettingsTimeout) {
       clearTimeout(this.saveSettingsTimeout);
+    }
+    if (this.renameAnimationTimeout) {
+      clearTimeout(this.renameAnimationTimeout);
+      this.renameAnimationTimeout = null;
     }
 
     // Clean up resize event listeners
@@ -618,15 +682,24 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
    */
   private async initializeEngines(): Promise<void> {
     try {
-      // Initialize AIEngine, conversations, and mention service in parallel
+      const currentUser = this.CurrentUser;
+      // Initialize AIEngine, UserInfoEngine, conversations, and mention service in parallel
       await Promise.all([
         AIEngineBase.Instance.Config(false),
-        this.engine.LoadConversations(this.EnvironmentId, this.CurrentUser, false),
-        this.mentionAutocompleteService.initialize(this.CurrentUser)
+        UserInfoEngine.Instance.Config(false),
+        ...(currentUser ? [
+          this.engine.LoadConversations(this.EnvironmentId, currentUser, false),
+          this.mentionAutocompleteService.initialize(currentUser)
+        ] : [])
       ]);
 
+      // Resolve user's preferred Default Chat Agent (falls back to null -> Sage)
+      this.refreshDefaultChatAgentId();
+
       // Restore active tasks AFTER conversations are cached (uses in-memory lookup)
-      await this.activeTasksService.restoreFromDatabase(this.CurrentUser);
+      if (currentUser) {
+        await this.activeTasksService.restoreFromDatabase(currentUser);
+      }
 
       // Mark as ready - child components can now render
       this.IsReady = true;
@@ -640,19 +713,115 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   }
 
   /**
+   * Resolves the user's preferred Default Chat Agent ID from `UserInfoEngine`
+   * (`Conversations.DefaultAgentID`, with read-only fallback to legacy `chat.defaultAgentId`),
+   * validating that it points to an active, runnable top-level agent in `AIEngineBase`.
+   * Returns `null` when unset or invalid so `DefaultAgentResolver` falls back to primary instance / org default.
+   */
+  private resolveDefaultChatAgentId(explicitRawValue?: string | null): string | null {
+    const raw = (
+      explicitRawValue !== undefined
+        ? explicitRawValue
+        : (UserInfoEngine.Instance.GetSetting(this.USER_SETTING_DEFAULT_CHAT_AGENT_KEY) ||
+            UserInfoEngine.Instance.GetSetting(this.LEGACY_USER_SETTING_DEFAULT_CHAT_AGENT_KEY))
+    )?.trim() ?? '';
+    if (!raw || !IsValidUUID(raw)) {
+      return null;
+    }
+    const aiEngine = AIEngineBase.GetProviderInstance<AIEngineBase>(this.ProviderToUse, AIEngineBase) as AIEngineBase;
+    const agent = aiEngine.GetAgentByID(raw);
+    if (!agent || agent.Status !== 'Active' || agent.ParentID != null || agent.InstantiationMode === 'Required') {
+      return null;
+    }
+    const user = this.CurrentUser ?? this.ProviderToUse.CurrentUser;
+    if (user && !aiEngine.CanUserRunAgentSync(agent, user)) {
+      return null;
+    }
+    return agent.ID;
+  }
+
+  private refreshDefaultChatAgentId(explicitRawValue?: string | null): void {
+    const nextId = this.resolveDefaultChatAgentId(explicitRawValue);
+    if (nextId !== this.DefaultChatAgentId) {
+      this.DefaultChatAgentId = nextId;
+      this.agentService.ClearConversationManagerCache();
+      this.cdr.markForCheck();
+    }
+  }
+
+  /**
+   * Listens for BaseEntity save/delete/remote-invalidate events on `MJ: User Settings`
+   * (`Conversations.DefaultAgentID` / legacy `chat.defaultAgentId`) and `MJ: AI Agents` /
+   * `MJ: AI Agent Permissions` so updating Default Chat Agent in My Agents or Chat updates open tabs live.
+   */
+  private subscribeToDefaultChatAgentChanges(): void {
+    MJGlobal.Instance.GetEventListener(false)
+      .pipe(
+        filter((event: MJEvent) => {
+          if (
+            event.event !== MJEventType.ComponentEvent ||
+            event.eventCode !== BaseEntity.BaseEventCode ||
+            !event.args
+          ) {
+            return false;
+          }
+          const args = event.args as BaseEntityEvent;
+          const entityName =
+            args.type === 'remote-invalidate'
+              ? args.entityName
+              : args.baseEntity?.EntityInfo?.Name;
+          const norm = entityName?.trim().toLowerCase() ?? '';
+          if (norm === 'mj: user settings') {
+            if (args.type === 'remote-invalidate') {
+              return true;
+            }
+            const settingEntity = args.baseEntity as MJUserSettingEntity | null | undefined;
+            return (
+              settingEntity?.Setting === this.USER_SETTING_DEFAULT_CHAT_AGENT_KEY ||
+              settingEntity?.Setting === this.LEGACY_USER_SETTING_DEFAULT_CHAT_AGENT_KEY
+            );
+          }
+          return norm === 'mj: ai agents' || norm === 'mj: ai agent permissions';
+        }),
+        debounceTime(75),
+        takeUntil(this.destroy$)
+      )
+      .subscribe((event: MJEvent) => {
+        const args = event.args as BaseEntityEvent;
+        if (args.type === 'save' || args.type === 'delete') {
+          const entityName = args.baseEntity?.EntityInfo?.Name?.trim().toLowerCase() ?? '';
+          if (entityName === 'mj: user settings') {
+            const settingEntity = args.baseEntity as MJUserSettingEntity;
+            if (settingEntity.Setting === this.USER_SETTING_DEFAULT_CHAT_AGENT_KEY) {
+              this.refreshDefaultChatAgentId(args.type === 'delete' ? null : (settingEntity.Value ?? null));
+              return;
+            }
+          }
+        }
+        this.refreshDefaultChatAgentId();
+      });
+  }
+
+  /**
    * Load the conversation entity asynchronously (non-blocking).
    * The conversationId is already set synchronously, this just loads the full entity.
    */
   private async loadConversationEntity(conversationId: string | undefined): Promise<void> {
     if (!conversationId) return;
 
-    // Try to get from cache first
-    const conversation = this.engine.GetConversation(conversationId);
-    if (conversation) {
-      this.SelectedConversation = conversation;
+    this.ConversationAccessDeniedMessage = null;
+    const cached = this.engine.GetConversation(conversationId);
+    const isOwnedCached = Boolean(
+      cached?.UserID && this.CurrentUser?.ID && UUIDsEqual(cached.UserID, this.CurrentUser.ID),
+    );
+    if (cached && isOwnedCached) {
+      this.SelectedConversation = cached;
       this.updateTabTitle();
+      this.cdr.detectChanges();
+      return;
     }
-    // If not in cache, the chat area component will handle loading it
+
+    await this.loadUnlistedConversation(conversationId, true);
   }
 
   /**
@@ -815,13 +984,14 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     this.PendingArtifactConversationId = artifactId ? conversationId : null;
     this.PendingArtifactVersionNumber = versionNumber;
 
-    if (conversationId && conversationId !== this.SelectedConversationId) {
+    this.ConversationAccessDeniedMessage = null;
+    if (conversationId && (conversationId !== this.SelectedConversationId || _source === 'deeplink')) {
       // The URL is already the source of truth here — suppress the echo back to it.
       // selectConversation()'s body is synchronous up to its URL-update check, so
       // toggling the flag around the call reliably gates that check.
       const prevSkip = this.skipUrlUpdate;
       this.skipUrlUpdate = true;
-      void this.selectConversation(conversationId);
+      void this.selectConversation(conversationId, true);
       this.skipUrlUpdate = prevSkip;
       this.cdr.detectChanges();
     }
@@ -834,7 +1004,8 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   /**
    * Select a conversation by ID - loads the entity and updates local state
    */
-  private async selectConversation(conversationId: string): Promise<void> {
+  private async selectConversation(conversationId: string, verifyRemote = false): Promise<void> {
+    this.ConversationAccessDeniedMessage = null;
     this.SelectedConversationId = conversationId;
     this.IsNewUnsavedConversation = false;
 
@@ -842,19 +1013,65 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     // which conversation the workspace is viewing
     this.bridge.SetActiveFromWorkspace(conversationId);
 
-    // Load the conversation entity from data service
+    // Load the conversation entity from the engine's list; non-owned or unlisted deep-linked
+    // conversations must remain unbound until VerifyConversationAccess resolves (fail closed).
     const conversation = this.engine.GetConversation(conversationId);
-    if (conversation) {
-      this.SelectedConversation = conversation;
-    } else {
-      // Conversation might not be loaded yet - the chat area will handle loading
-      this.SelectedConversation = null;
-    }
+    const isOwnedCached = Boolean(
+      conversation?.UserID && this.CurrentUser?.ID && UUIDsEqual(conversation.UserID, this.CurrentUser.ID),
+    );
+    const hasOtherOwner = Boolean(
+      conversation?.UserID && (!this.CurrentUser?.ID || !UUIDsEqual(conversation.UserID, this.CurrentUser.ID)),
+    );
+    const needsRemoteCheck = !conversation || (verifyRemote && !isOwnedCached) || hasOtherOwner;
+    this.SelectedConversation = needsRemoteCheck ? null : (conversation ?? null);
 
     // Update URL if not skipping
     if (!this.skipUrlUpdate) {
       this.updateUrl();
     }
+
+    if (needsRemoteCheck) {
+      await this.loadUnlistedConversation(conversationId, verifyRemote || hasOtherOwner);
+    }
+  }
+
+  /**
+   * Loads a selected conversation the engine's list does not hold (for example, an explicitly
+   * shared `ParentID` side thread or app-scoped deep link) and verifies access on the server.
+   * If access has been revoked or denied, clears selection and sets {@link ConversationAccessDeniedMessage}.
+   */
+  private async loadUnlistedConversation(conversationId: string, forceVerify = false): Promise<void> {
+    let loaded: MJConversationEntity | null = null;
+    try {
+      const currentUser = this.CurrentUser;
+      if (currentUser && forceVerify && typeof this.engine.VerifyConversationAccess === 'function') {
+        loaded = await this.engine.VerifyConversationAccess(conversationId, currentUser);
+      } else if (currentUser && typeof this.engine.EnsureConversationLoaded === 'function') {
+        loaded = await this.engine.EnsureConversationLoaded(conversationId, currentUser);
+      }
+    } catch {
+      loaded = null;
+    }
+
+    if (!loaded) {
+      if (UUIDsEqual(this.SelectedConversationId, conversationId)) {
+        this.SelectedConversationId = null;
+        this.SelectedConversation = null;
+        this.ConversationAccessDeniedMessage =
+          'You do not have permission to access this conversation. Access may have been revoked by the owner.';
+        this.updateTabTitle();
+        this.cdr.detectChanges();
+      }
+      return;
+    }
+
+    if (!UUIDsEqual(this.SelectedConversationId, conversationId)) {
+      return;
+    }
+    this.ConversationAccessDeniedMessage = null;
+    this.SelectedConversation = loaded;
+    this.updateTabTitle();
+    this.cdr.detectChanges();
   }
 
   /**
@@ -970,7 +1187,6 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
       } else {
         this.SelectedConversationId = null;
         this.SelectedConversation = null;
-        this.SelectedThreadId = null;
         this.IsNewUnsavedConversation = true;
         this.updateUrl();
       }
@@ -987,7 +1203,6 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
    */
   async OnConversationSelected(conversationId: string): Promise<void> {
     await this.selectConversation(conversationId);
-    this.SelectedThreadId = null; // Clear thread when switching conversations
     this.IsNewUnsavedConversation = false;
     this.updateUrl();
     this.updateTabTitle();
@@ -1247,7 +1462,6 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   OnNewConversationRequested(): void {
     this.SelectedConversationId = null;
     this.SelectedConversation = null;
-    this.SelectedThreadId = null;
     this.IsNewUnsavedConversation = true;
     this.updateUrl();
     this.NotifyDisplayNameChanged('New Conversation');
@@ -1256,11 +1470,132 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     if (this.IsMobileView || !this.IsSidebarPinned) {
       this.CollapseSidebar();
     }
+    this.cdr.detectChanges();
   }
 
   /** @deprecated Use {@link OnNewConversationRequested}. */
   onNewConversationRequested(): void {
     return this.OnNewConversationRequested();
+  }
+
+  /**
+   * Opens (or lazily creates on the server) the user's durable home conversation for this
+   * agent via `ResolveOrCreateHomeConversation` (Master Plan §6.2 & §6.5), replacing the
+   * legacy client-side guess.
+   */
+  async OnStartChatWithAgent(agent: MJAIAgentEntityExtended): Promise<void> {
+    if (!this.CurrentUser || !this.EnvironmentId) {
+      return;
+    }
+
+    if (this.homeConversationService) {
+      const resolved = await this.homeConversationService.ResolveOrCreateHomeConversation(
+        agent.ID,
+        this.EnvironmentId
+      );
+      if (resolved.Success && resolved.ConversationID) {
+        await this.engine.EnsureConversationLoaded(resolved.ConversationID, this.CurrentUser);
+        await this.OnConversationSelected(resolved.ConversationID);
+        return;
+      }
+    }
+
+    // Fallback when running without GraphQLDataProvider (e.g., offline unit harness)
+    const existing = this.engine.Conversations
+      .filter(
+        (c) =>
+          !c.IsArchived &&
+          c.DefaultAgentID != null &&
+          UUIDsEqual(c.DefaultAgentID, agent.ID)
+      )
+      .sort((a, b) => {
+        const tA = new Date(a.__mj_UpdatedAt ?? a.__mj_CreatedAt ?? 0).getTime();
+        const tB = new Date(b.__mj_UpdatedAt ?? b.__mj_CreatedAt ?? 0).getTime();
+        return tB - tA;
+      })[0];
+
+    if (existing) {
+      await this.OnConversationSelected(existing.ID);
+      return;
+    }
+
+    await this.OnStartNewChatWithAgent(agent);
+  }
+
+  /**
+   * Explicitly creates a brand-new conversation pinned to a personal agent instance
+   * (triggered by the hover '+' action in My Agents or when no existing thread exists).
+   */
+  async OnStartNewChatWithAgent(agent: MJAIAgentEntityExtended): Promise<void> {
+    if (!this.CurrentUser || !this.EnvironmentId) {
+      return;
+    }
+    const conversation = await this.engine.CreateConversation(
+      `Chat with ${agent.Name}`,
+      this.EnvironmentId,
+      this.CurrentUser,
+      undefined,
+      undefined,
+      { defaultAgentId: agent.ID }
+    );
+    if (!conversation) {
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        `Could not start a conversation with ${agent.Name}.`,
+        'error',
+        4000
+      );
+      return;
+    }
+    this.PendingMessageToSend = null;
+    this.PendingAttachmentsToSend = null;
+    this.SelectedConversationId = conversation.ID;
+    this.SelectedConversation = conversation;
+    this.IsNewUnsavedConversation = false;
+    this.bridge.SetActiveFromWorkspace(conversation.ID);
+    this.updateUrl();
+    this.NotifyDisplayNameChanged(conversation.Name || `Chat with ${agent.Name}`);
+    if (this.IsMobileView || !this.IsSidebarPinned) {
+      this.CollapseSidebar();
+    }
+    this.cdr.detectChanges();
+  }
+
+  /**
+   * Starts a guided conversational onboarding chat pinned to an instantiable template agent
+   * (e.g., Chief of Staff) so the agent walks the user through minting their personal instance.
+   */
+  async OnStartOnboardingWithTemplate(template: MJAIAgentEntityExtended): Promise<void> {
+    if (!this.CurrentUser || !this.EnvironmentId) {
+      return;
+    }
+    const conversation = await this.engine.CreateConversation(
+      `Set up My ${template.Name}`,
+      this.EnvironmentId,
+      this.CurrentUser,
+      undefined,
+      undefined,
+      { defaultAgentId: template.ID }
+    );
+    if (!conversation) {
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        `Could not start onboarding with ${template.Name}.`,
+        'error',
+        4000
+      );
+      return;
+    }
+    this.PendingMessageToSend = `Hi! Help me personalize and set up my own ${template.Name}.`;
+    this.PendingAttachmentsToSend = null;
+    this.SelectedConversationId = conversation.ID;
+    this.SelectedConversation = conversation;
+    this.IsNewUnsavedConversation = false;
+    this.bridge.SetActiveFromWorkspace(conversation.ID);
+    this.updateUrl();
+    this.NotifyDisplayNameChanged(conversation.Name || `Set up My ${template.Name}`);
+    if (this.IsMobileView || !this.IsSidebarPinned) {
+      this.CollapseSidebar();
+    }
+    this.cdr.detectChanges();
   }
 
   /**
@@ -1281,6 +1616,7 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     this.bridge.SetActiveFromWorkspace(event.conversation.ID);
     this.updateUrl();
     this.updateTabTitle();
+    this.cdr.detectChanges();
   }
 
   /** @deprecated Use {@link OnConversationCreated}. */
@@ -1304,39 +1640,23 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
       this.NotifyDisplayNameChanged(event.name);
     }
 
+    this.cdr.detectChanges();
+
+    if (this.renameAnimationTimeout) {
+      clearTimeout(this.renameAnimationTimeout);
+    }
+
     // Clear the animation trigger after it completes
-    setTimeout(() => {
+    this.renameAnimationTimeout = setTimeout(() => {
+      this.renameAnimationTimeout = null;
       this.RenamedConversationId = null;
+      this.cdr.detectChanges();
     }, 1500);
   }
 
   /** @deprecated Use {@link OnConversationRenamed}. */
   onConversationRenamed(event: { conversationId: string; name: string; description: string }): void {
     return this.OnConversationRenamed(event);
-  }
-
-  /**
-   * Handle thread opened event
-   */
-  OnThreadOpened(threadId: string): void {
-    this.SelectedThreadId = threadId;
-  }
-
-  /** @deprecated Use {@link OnThreadOpened}. */
-  onThreadOpened(threadId: string): void {
-    return this.OnThreadOpened(threadId);
-  }
-
-  /**
-   * Handle thread closed event
-   */
-  OnThreadClosed(): void {
-    this.SelectedThreadId = null;
-  }
-
-  /** @deprecated Use {@link OnThreadClosed}. */
-  onThreadClosed(): void {
-    return this.OnThreadClosed();
   }
 
   /**
@@ -1348,6 +1668,7 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     this.PendingArtifactVersionNumber = null;
     // Update URL to remove artifact params
     this.updateUrl();
+    this.cdr.detectChanges();
   }
 
   /** @deprecated Use {@link OnPendingArtifactConsumed}. */
@@ -1361,6 +1682,7 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   OnPendingMessageConsumed(): void {
     this.PendingMessageToSend = null;
     this.PendingAttachmentsToSend = null;
+    this.cdr.detectChanges();
   }
 
   /** @deprecated Use {@link OnPendingMessageConsumed}. */
@@ -1387,27 +1709,36 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     artifactId?: string;
     versionNumber?: number;
   }): void {
-    // Map the link type to the nav item name
-    const navItemName = event.type === 'conversation' ? 'Conversations' : 'Collections';
-
-    // Build configuration params to pass to the target resource
-    const params: Record<string, unknown> = {};
-    if (event.type === 'conversation') {
-      params['conversationId'] = event.id;
-    } else {
-      params['collectionId'] = event.id;
+    if (event.type === 'collection') {
+      const queryParams: Record<string, string> = { collectionId: event.id };
+      if (event.artifactId) {
+        queryParams['artifactId'] = event.artifactId;
+        if (event.versionNumber) {
+          queryParams['version'] = String(event.versionNumber);
+        }
+      }
+      void this.navigateToDriverClassOrFallback(
+        ['LibraryResource', 'ChatCollectionsResource'],
+        'Library',
+        queryParams,
+        'Collections',
+      );
+      return;
     }
 
-    // Include artifact info so destination can open it
+    // Build configuration params to pass to the Conversations resource
+    const params: Record<string, string | number> = { conversationId: event.id };
+    const queryParams: Record<string, string> = { conversationId: event.id };
     if (event.artifactId) {
       params['artifactId'] = event.artifactId;
+      queryParams['artifactId'] = event.artifactId;
       if (event.versionNumber) {
         params['versionNumber'] = event.versionNumber;
+        queryParams['version'] = String(event.versionNumber);
       }
     }
 
-    // Navigate using the generic nav item method
-    this.navigationService.OpenNavItemByName(navItemName, params);
+    void this.navigationService.OpenNavItemByName('Conversations', params, undefined, { queryParams });
   }
 
   /** @deprecated Use {@link OnArtifactLinkClicked}. */
@@ -1426,6 +1757,38 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
    */
   OnOpenEntityRecord(event: {entityName: string; compositeKey: CompositeKey}): void {
     this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey);
+  }
+
+  /**
+   * Opens the `#8304` Access & Bindings slide-in drawer pre-focused on the hovered agent
+   * right over Chat without navigating away from the active conversation.
+   */
+  public OnConfigureAgentBindings(event: AgentPreviewActionEvent): void {
+    if (!event?.AgentID) {
+      return;
+    }
+    this.ActiveBindingsAgent = event;
+    this.cdr.markForCheck();
+  }
+
+  /** Closes the agent bindings slide-in drawer and invalidates the hover preview cache for that agent. */
+  public OnAgentBindingsDrawerClosed(): void {
+    const closedAgent = this.ActiveBindingsAgent;
+    this.ActiveBindingsAgent = null;
+    if (closedAgent?.AgentID) {
+      this.agentPreviewData?.InvalidateAgent(closedAgent.AgentID, this.ProviderToUse);
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Navigates to the full My Connected Accounts app when requested from inside the agent bindings slide-in. */
+  public OnOpenConnectedAccountsApp(): void {
+    this.OnAgentBindingsDrawerClosed();
+    void this.navigateToDriverClassOrFallback(
+      ['ConnectedAccountsResource'],
+      'Connected Accounts',
+      {},
+    );
   }
 
   // ========================================
@@ -1457,7 +1820,8 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
    *
    * Explorer renders each chat surface as a separate resource, so results for another
    * surface go through NavigationService. Conversations and messages resolve to a
-   * conversation, which this component owns, so they are selected in place.
+   * conversation, which this component owns, so they are selected in place; a message then
+   * opens on its branch at its sequence.
    */
   OnSearchResultSelected(result: SearchResult): void {
     this.CloseSearch();
@@ -1467,13 +1831,140 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
       case 'conversation':
         void this.OnConversationSelected(route.ConversationId);
         break;
+      case 'message':
+        this.openMessageResult(route.ConversationId, route.BranchId, route.Sequence)
+          .catch((error: Error | string) => console.error('Failed to open the message from search:', error));
+        break;
       case 'artifact':
         this.navigationService.OpenArtifact(route.ArtifactId, route.Title);
         break;
       case 'nav-item':
-        void this.navigationService.OpenNavItemByName(route.NavItemName, route.Configuration);
+        if (route.NavItemName === 'Library' || route.NavItemName === 'Collections') {
+          void this.navigateToDriverClassOrFallback(
+            ['LibraryResource', 'ChatCollectionsResource'],
+            'Library',
+            route.Configuration,
+            'Collections',
+          );
+        } else if (route.NavItemName === 'Agent Activity') {
+          void this.navigateToDriverClassOrFallback(
+            ['ChatTasksResource'],
+            'Agent Activity',
+            route.Configuration,
+            'Tasks',
+          );
+        } else {
+          void this.navigationService.OpenNavItemByName(route.NavItemName, route.Configuration);
+        }
         break;
     }
+  }
+
+  /**
+   * Resolves a destination application and nav item across `appManager.Applications` (falling back
+   * to `ProviderToUse.Applications`) by `DriverClass` so `Library`, `Collections`, and
+   * `Agent Activity` navigation never depends on hardcoded application names.
+   */
+  private async navigateToDriverClassOrFallback(
+    driverClasses: readonly string[],
+    fallbackNavItemName: string,
+    queryParams: Record<string, string>,
+    legacyFallbackNavItemName?: string,
+  ): Promise<void> {
+    const resolved = await this.resolveNavTargetByDriverClass(driverClasses);
+    if (resolved) {
+      await this.navigationService.SwitchToApp(resolved.AppId, resolved.NavLabel, queryParams);
+      return;
+    }
+
+    const tabId = await this.navigationService.OpenNavItemByName(
+      fallbackNavItemName,
+      queryParams,
+      undefined,
+      { queryParams },
+    );
+    if (!tabId && legacyFallbackNavItemName) {
+      await this.navigationService.OpenNavItemByName(
+        legacyFallbackNavItemName,
+        queryParams,
+        undefined,
+        { queryParams },
+      );
+    }
+  }
+
+  private async resolveNavTargetByDriverClass(
+    driverClasses: readonly string[],
+  ): Promise<{ AppId: string; NavLabel: string } | null> {
+    const manager = this.navigationService?.AppManager;
+
+    if (manager) {
+      const activeApps: BaseApplication[] =
+        typeof manager.GetAllApps === 'function' && manager.GetAllApps().length > 0
+          ? manager.GetAllApps()
+          : manager.Applications
+            ? await firstValueFrom(manager.Applications).catch(() => [])
+            : [];
+
+      if (activeApps.length > 0) {
+        const navLists = await Promise.all(
+          activeApps.map(async (app) => ({
+            app,
+            items: await app.GetNavItems().catch(() => []),
+          })),
+        );
+
+        for (const driverClass of driverClasses) {
+          for (const entry of navLists) {
+            const match = entry.items.find(
+              (item) =>
+                item.DriverClass === driverClass && (item.Status ?? 'Active') === 'Active',
+            );
+            if (match?.Label) {
+              return { AppId: entry.app.ID, NavLabel: match.Label };
+            }
+          }
+        }
+        return null;
+      }
+    }
+
+    // Fallback when appManager is not attached in isolated harnesses
+    const apps = this.ProviderToUse?.Applications ?? [];
+    for (const driverClass of driverClasses) {
+      for (const app of apps) {
+        if ((app.Status ?? 'Active') !== 'Active' || !app.DefaultNavItems) {
+          continue;
+        }
+        try {
+          const parsed = JSON.parse(app.DefaultNavItems) as Array<{
+            Label?: string;
+            DriverClass?: string;
+            Status?: string;
+          }>;
+          const match = parsed.find(
+            (item) =>
+              item.DriverClass === driverClass && (item.Status ?? 'Active') === 'Active',
+          );
+          if (match?.Label) {
+            return { AppId: app.ID, NavLabel: match.Label };
+          }
+        } catch {
+          // Ignore malformed DefaultNavItems JSON
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Selects the message's conversation, renders it into the chat area, then has the chat area
+   * switch to the message's branch and scroll to it.
+   */
+  private async openMessageResult(conversationId: string, branchId: string | null, sequence: number): Promise<void> {
+    await this.OnConversationSelected(conversationId);
+    this.cdr.detectChanges();
+    await this.ChatArea?.OpenMessage(conversationId, branchId, sequence);
   }
 
   /** @deprecated Use {@link OnOpenEntityRecord}. */
@@ -1482,14 +1973,45 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   }
 
   /**
-   * Handle navigation request from artifact viewer plugins.
-   * Opens the target nav item (switching apps if needed) then applies query params to the URL.
+   * Handle navigation request from artifact viewer plugins or actionable commands.
+   * Opens the requested artifact in its own tab, or the target nav item or application (switching apps
+   * if needed) then applies query params to the URL.
    */
   async OnNavigationRequest(event: NavigationRequest): Promise<void> {
+    if (event.ArtifactID) {
+      this.navigationService.OpenArtifact(event.ArtifactID, event.ArtifactName);
+      return;
+    }
     const appId = event.appName ? this.resolveAppId(event.appName) : undefined;
-    await this.navigationService.OpenNavItemByName(event.navItemName, undefined, appId, {
-      queryParams: event.queryParams
+    if (appId && (!event.navItemName || this.normalizeNavToken(event.navItemName) === this.normalizeNavToken(event.appName))) {
+      await this.navigationService.SwitchToApp(appId, undefined, event.queryParams);
+      return;
+    }
+    const resolvedNavName = appId && event.navItemName
+      ? (this.resolveNavItemLabelInApp(appId, event.navItemName) ?? event.navItemName)
+      : event.navItemName;
+    let canceled = false;
+    const cancelSub = this.navigationService.BeforeNavigate$?.subscribe((navEvent) => {
+      if (
+        navEvent.Cancel &&
+        navEvent.Target.Kind === 'nav-item-by-name' &&
+        (!appId || UUIDsEqual(navEvent.Target.AppId, appId)) &&
+        navEvent.Target.NavItemName === resolvedNavName
+      ) {
+        canceled = true;
+      }
     });
+    let tabId: string | null;
+    try {
+      tabId = await this.navigationService.OpenNavItemByName(resolvedNavName, undefined, appId, {
+        queryParams: event.queryParams
+      });
+    } finally {
+      cancelSub?.unsubscribe();
+    }
+    if (!tabId && !canceled && appId) {
+      await this.navigationService.SwitchToApp(appId, resolvedNavName || undefined, event.queryParams);
+    }
   }
 
   /** @deprecated Use {@link OnNavigationRequest}. */
@@ -1497,14 +2019,138 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     return this.OnNavigationRequest(event);
   }
 
+  private normalizeNavToken(value: string | null | undefined): string {
+    return String(value ?? '')
+      .toLowerCase()
+      .replace(/[-_]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  private stripActionVerbPrefix(label: string | null | undefined): string {
+    return String(label ?? '')
+      .replace(/^(open|view|go\s+to|launch|show|explore)\s+/i, '')
+      .trim();
+  }
+
   /**
-   * Resolve an application name to its ID.
+   * Resolve an application name, URL slug/path, or UUID to its ID.
    */
-  private resolveAppId(appName: string): string | undefined {
+  private resolveAppId(appNameOrId: string): string | undefined {
+    const raw = String(appNameOrId ?? '').trim();
+    if (!raw) {
+      return undefined;
+    }
     const md = this.ProviderToUse;
-    const apps = md.Applications;
-    const app = apps.find(a => a.Name.toLowerCase() === appName.toLowerCase());
+    const apps = md.Applications || [];
+    const lower = raw.toLowerCase();
+    const normalized = this.normalizeNavToken(raw);
+    const app = apps.find(a =>
+      UUIDsEqual(a.ID, raw) ||
+      a.Name?.toLowerCase() === lower ||
+      a.Path?.toLowerCase() === lower ||
+      this.normalizeNavToken(a.Name) === normalized ||
+      this.normalizeNavToken(a.Path) === normalized
+    );
     return app?.ID;
+  }
+
+  /**
+   * Resolves a nav item label inside a specific application's DefaultNavItems by case/slug-insensitive match.
+   */
+  private resolveNavItemLabelInApp(appId: string, navItemTarget: string): string | undefined {
+    const raw = String(navItemTarget ?? '').trim();
+    if (!raw) {
+      return undefined;
+    }
+    const app = (this.ProviderToUse.Applications || []).find(a => UUIDsEqual(a.ID, appId));
+    if (!app?.DefaultNavItems) {
+      return undefined;
+    }
+    try {
+      const items = JSON.parse(app.DefaultNavItems) as Array<{ Label?: string; Route?: string }>;
+      const normalized = this.normalizeNavToken(raw);
+      const matched = items.find(item =>
+        this.normalizeNavToken(item.Label) === normalized ||
+        this.normalizeNavToken(item.Route) === normalized
+      );
+      return matched?.Label;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private toQueryParamsRecord(params?: OpenResourceCommand['parameters']): Record<string, string> | undefined {
+    if (!params || Object.keys(params).length === 0) {
+      return undefined;
+    }
+    const result: Record<string, string> = {};
+    for (const [k, v] of Object.entries(params)) {
+      if (v != null) {
+        result[k] = String(v);
+      }
+    }
+    return Object.keys(result).length > 0 ? result : undefined;
+  }
+
+  /**
+   * Navigates to an Application or NavItem referenced by an `open:resource` command,
+   * matching by ID, Name, URL Path slug (e.g. `"data-explorer"` -> `"Data Explorer"`),
+   * or NavItem label across applications.
+   */
+  private async handleAppOrNavItemCommand(command: OpenResourceCommand): Promise<void> {
+    const queryParams = this.toQueryParamsRecord(command.parameters);
+    const rt = (command.resourceType ?? '').trim().toLowerCase();
+    const strippedLabel = this.stripActionVerbPrefix(command.label);
+
+    // 1. Try resolving as an Application directly
+    const appCandidates = rt === 'navitem'
+      ? [command.entityName, command.resourceId, strippedLabel]
+      : [command.resourceId, command.entityName, strippedLabel];
+
+    for (const candidate of appCandidates) {
+      if (!candidate) continue;
+      const appId = this.resolveAppId(candidate);
+      if (appId) {
+        const navHint = rt === 'navitem' ? command.resourceId : command.entityName;
+        const resolvedNavLabel = navHint ? this.resolveNavItemLabelInApp(appId, navHint) : undefined;
+        await this.navigationService.SwitchToApp(appId, resolvedNavLabel, queryParams);
+        return;
+      }
+    }
+
+    // 2. Search across all applications' DefaultNavItems for a matching NavItem label or route slug
+    const navCandidates = [command.resourceId, command.entityName, strippedLabel].filter(
+      (c): c is string => !!c && c.trim().length > 0
+    );
+    for (const candidate of navCandidates) {
+      for (const app of this.ProviderToUse.Applications || []) {
+        const matchedLabel = this.resolveNavItemLabelInApp(app.ID, candidate);
+        if (matchedLabel) {
+          await this.navigationService.SwitchToApp(app.ID, matchedLabel, queryParams);
+          return;
+        }
+      }
+    }
+
+    // 3. Fallback to OpenNavItemByName in the active app
+    for (const candidate of navCandidates) {
+      const tabId = await this.navigationService.OpenNavItemByName(
+        candidate,
+        command.parameters,
+        undefined,
+        queryParams ? { queryParams } : undefined
+      );
+      if (tabId) {
+        return;
+      }
+    }
+
+    MJNotificationService.Instance?.CreateSimpleNotification(
+      `Unable to open "${command.label || command.resourceId}": destination was not found.`,
+      'info',
+      4000
+    );
   }
 
   /**
@@ -1516,15 +2162,95 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     const command = request.command;
     if (command.type === 'open:resource') {
       const resourceCommand = command as OpenResourceCommand;
-      if (resourceCommand.resourceType === 'Record') {
+      const rt = (resourceCommand.resourceType ?? '').trim().toLowerCase();
+      if (rt === 'record') {
         // Record opens are emitted as openEntityRecord from mj-conversation-chat-area
         // (composite-key aware). Handling them here too would open the record twice.
         return;
-      } else if (resourceCommand.resourceType === 'Report' || resourceCommand.resourceType === 'Dashboard') {
-        // Reports and dashboards from agents are stored as conversation artifacts.
-        // Find the most recent artifact in the active conversation and open it.
-        this.openMostRecentArtifact();
       }
+      const resourceId = resourceCommand.resourceId;
+      if (rt === 'artifact' || rt === 'file') {
+        if (this.ChatArea?.OpenConversationArtifactForCommand(resourceCommand)) {
+          return;
+        }
+        if (resourceId && IsValidUUID(resourceId)) {
+          this.navigationService.OpenArtifact(resourceId, resourceCommand.label);
+          return;
+        }
+        this.openMostRecentArtifact();
+        return;
+      }
+      if (rt === 'dashboard') {
+        if (resourceId && IsValidUUID(resourceId)) {
+          if (request.Handled) {
+            return; // the dashboard tab whose AI pane shows the button opens it
+          }
+          request.Handled = true;
+          void this.openDashboardAfterRefresh(resourceId, resourceCommand.label || 'Dashboard');
+          return;
+        }
+        if (this.ChatArea?.OpenConversationArtifactForCommand(resourceCommand)) {
+          return;
+        }
+        this.openMostRecentArtifact();
+        return;
+      }
+      if (rt === 'report') {
+        if (this.ChatArea?.OpenConversationArtifactForCommand(resourceCommand)) {
+          return;
+        }
+        this.openMostRecentArtifact();
+        return;
+      }
+      if (rt === 'app' || rt === 'navitem') {
+        void this.handleAppOrNavItemCommand(resourceCommand);
+        return;
+      }
+      if (rt === 'view') {
+        if (resourceId && IsValidUUID(resourceId)) {
+          this.navigationService.OpenView(resourceId, resourceCommand.label || 'View');
+        } else if (resourceCommand.entityName) {
+          const extraFilter = typeof resourceCommand.parameters?.['ExtraFilter'] === 'string'
+            ? resourceCommand.parameters['ExtraFilter']
+            : undefined;
+          this.navigationService.OpenDynamicView(resourceCommand.entityName, extraFilter);
+        } else {
+          void this.handleAppOrNavItemCommand(resourceCommand);
+        }
+        return;
+      }
+      if (rt === 'query') {
+        if (resourceId && IsValidUUID(resourceId)) {
+          this.navigationService.OpenQuery(resourceId, resourceCommand.label || 'Query');
+        } else {
+          void this.handleAppOrNavItemCommand(resourceCommand);
+        }
+        return;
+      }
+      if (rt === 'search') {
+        const query = String(
+          resourceCommand.resourceId ||
+          resourceCommand.parameters?.['query'] ||
+          this.stripActionVerbPrefix(resourceCommand.label) ||
+          ''
+        ).trim();
+        if (query) {
+          this.navigationService.OpenSearch(query);
+        }
+        return;
+      }
+      if (rt === 'form') {
+        if (resourceCommand.entityName) {
+          this.navigationService.OpenNewEntityRecord(resourceCommand.entityName, {
+            newRecordValues: resourceCommand.parameters
+          });
+        } else {
+          void this.handleAppOrNavItemCommand(resourceCommand);
+        }
+        return;
+      }
+      // Fallback for any unrecognized open:resource type
+      void this.handleAppOrNavItemCommand(resourceCommand);
     } else if (command.type === 'compose:email') {
       // The service handles compose:email directly whenever the draft fits in a mailto: URL, so
       // reaching here means it did NOT fit. Opening the mail client would hand the user a draft
@@ -1532,6 +2258,19 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
       // our job is to show the full draft, which lives in the artifact.
       this.openComposeEmailDraft(command, request.DraftCopiedToClipboard === true);
     }
+  }
+
+  /**
+   * Refreshes the client DashboardEngine cache before opening a dashboard referenced by a chat command
+   * so newly created or server-updated dashboards load immediately without a browser reload.
+   */
+  private async openDashboardAfterRefresh(dashboardId: string, label: string): Promise<void> {
+    try {
+      await DashboardEngine.Instance.Config(true, this.currentUser ?? undefined);
+    } catch (error) {
+      console.warn('[ChatConversationsResource] Failed to refresh DashboardEngine before opening dashboard:', error);
+    }
+    this.navigationService.OpenDashboard(dashboardId, label);
   }
 
   /**
@@ -1578,6 +2317,11 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
       this.ChatArea.onArtifactClicked(latestArtifact);
     } else {
       console.warn('No artifacts found in conversation to open for Report/Dashboard command');
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        'No artifact found in this conversation to open.',
+        'info',
+        3500
+      );
     }
   }
 }

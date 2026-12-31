@@ -136,6 +136,55 @@ export class YourModule {}
 - `FlowPosition` / `FlowSize` -- Position and size types
 - `FlowSnapshot` -- Serializable snapshot of the entire flow state
 - `FlowLayoutDirection` -- `'vertical' | 'horizontal'`
+- `FlowStepDomainPreset` / `FlowStepDomainPresetProvider` / `FlowStepDomainPresetRegistry` -- the domain step preset seam (see below)
+
+## Domain Step Presets (`FlowStepDomainPreset`)
+
+Any package can add ready-made steps to the Flow Agent editor's palette without the editor knowing
+that package exists. A preset is a named, pre-configured instance of an existing runtime step type
+— one of `FLOW_STEP_PRESET_BASE_TYPES` (`Action`, `Sub-Agent`, `Prompt`, `Human`, `External`, `Wait`,
+`ForEach`, `While`; never `Decision`, never the compiler-rejected `Custom`, checked at runtime too) —
+so the compiler and dispatcher can always run it. A `Wait` preset sets exactly one of `until` or
+`durationSeconds`; applying it drops the base step's other field so the step stays valid. Those are
+the only timing keys the compiler reads, and `ValidateFlowStepDomainPreset` (which `Register` and
+`GetPresets` apply) refuses a `Wait` preset whose timing would not run:
+
+| Key | Accepted | Refused |
+|---|---|---|
+| `durationSeconds` | a finite number of seconds greater than zero (`60`) | `0`, negatives, `NaN`, `Infinity`, non-numbers |
+| `until` | an ISO-8601 timestamp naming a real calendar moment (`'2027-01-01T00:00:00Z'`) or `'payload.<path>'` with at least one non-empty segment | empty or whitespace strings, unparseable text, impossible dates (`'2027-02-30'`, hour `24`), bare `'payload'` / `'payload.'` / empty path segments, non-strings |
+| `duration` | never — the compiler ignores it, so use `durationSeconds` | always |
+
+```typescript
+import { RegisterClass } from '@memberjunction/global';
+import { FlowStepDomainPresetProvider, type FlowStepDomainPreset } from '@memberjunction/ng-flow-editor';
+
+@RegisterClass(FlowStepDomainPresetProvider, 'Marketing')
+export class MarketingFlowPresets extends FlowStepDomainPresetProvider {
+  public GetPresets(): FlowStepDomainPreset[] {
+    return [{
+      Key: 'marketing.wait-for-reply',
+      Domain: 'Marketing',
+      Label: 'Wait for Reply',
+      Icon: 'fa-reply',
+      Color: 'var(--mj-brand-primary)',   // a semantic token; tints use color-mix, so it follows the theme
+      BaseStepType: 'External',
+      DefaultConfiguration: { domain: 'email-reply' },
+    }];
+  }
+}
+```
+
+- `FlowStepDomainPresetRegistry.Instance` merges ClassFactory providers with imperative
+  `Register(preset)` calls (an imperative registration overrides a provider preset with the same key).
+- The palette shows presets under their `Domain` (`AgentFlowTransformerService.GetNodeTypeConfigs()`);
+  a preset entry's node type is `preset:<Key>`.
+- Dropping or clicking a preset creates a step of `BaseStepType` named `DefaultStepName ?? Label`,
+  whose `Configuration` is the base type's defaults overlaid with `DefaultConfiguration`, plus
+  `domainPreset: <Key>`. The canvas node and the properties panel show the preset's icon, accent and
+  domain. A step whose preset is later unregistered renders as its base type and keeps working.
+- `FlowAgentEditorComponent.ApplyDomainPreset(step, preset)` is a protected extension point for
+  host-specific wiring.
 
 ## Services
 

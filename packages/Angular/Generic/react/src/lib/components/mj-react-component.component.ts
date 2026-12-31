@@ -1,3 +1,4 @@
+import { ComponentExecutionApproval, ResolveComponentExecutionMode } from '../sandbox/component-execution-policy';
 /**
  * @fileoverview Angular component that hosts React components with proper memory management.
  * Provides a bridge between Angular and React ecosystems in MemberJunction applications.
@@ -18,7 +19,7 @@ import {
 } from '@angular/core';
 import { Subject } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { ComponentSpec, ComponentCallbacks, ComponentStyles, ComponentObject, BaseEventArgs, StyleOverrides } from '@memberjunction/interactive-component-types';
+import { ComponentSpec, ComponentCallbacks, ComponentStyles, ComponentObject, BaseEventArgs, StyleOverrides, OpenUserViewOptions, ResolveAllowedOperations } from '@memberjunction/interactive-component-types';
 import { ReactBridgeService } from '../services/react-bridge.service';
 import { AngularAdapterService } from '../services/angular-adapter.service';
 import {
@@ -44,7 +45,21 @@ import {
 import { LogError, CompositeKey, KeyValuePair, Metadata, RunView, RunViewParams, RunViewResult, RunQueryParams, RunQueryResult, DataSnapshot, DataTable, MJColumnDescriptor } from '@memberjunction/core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { ComponentMetadataEngine, UserInfoEngine } from '@memberjunction/core-entities';
-import { ComponentUtilities, SimpleRunView, SimpleRunQuery } from '@memberjunction/interactive-component-types';
+import { ComponentUtilities, SimpleRunView, SimpleRunQuery, JsonObject, IsJsonObject } from '@memberjunction/interactive-component-types';
+import { ExportComponentToPDF, PdfOrientation } from '../export/component-pdf-export';
+import { ComponentFrameHost, SandboxTransportFactory } from '../sandbox/component-frame-host';
+import { SandboxHostOperationExecutor } from '../sandbox/bridge-data-provider';
+import { SandboxFrameConfigOptions } from '../sandbox/sandbox-frame-config';
+import { SandboxErrorPayload, SandboxEventPayload } from '../sandbox/sandbox-protocol';
+import { BuildHostDisplayRegistry, BuildHostPrimitiveRegistry } from '../displays/host-registries';
+
+/**
+ * Execution isolation mode for `<mj-react-component>`:
+ * - `'in-realm'` : requires explicit host approval.
+ * - `'iframe-opaque'`: mounts the component inside an opaque-origin `<iframe sandbox="allow-scripts">`
+ *   with strict CSP and fail-closed `ComponentAccessPolicy` RPC bridging.
+ */
+export type SandboxMode = 'iframe-opaque' | 'in-realm';
 
 /**
  * A captured RunView/RunQuery result with its original parameters.
@@ -100,9 +115,27 @@ export interface UserSettingsChangedEvent {
   standalone: false,
   selector: 'mj-react-component',
   template: `
-    <div class="react-component-wrapper">
+    @if (SandboxMode === 'iframe-opaque') {
+      <mj-component-frame-host
+        [Component]="Component"
+        [Provider]="ProviderToUse"
+        [ComponentProps]="SandboxComponentProps"
+        [SavedUserSettings]="SandboxSavedUserSettings"
+        [Styles]="SandboxStyles"
+        [FrameConfig]="SandboxFrameConfig"
+        [OperationExecutor]="SandboxOperationExecutor"
+        [TransportFactory]="SandboxTransportFactory"
+        (Ready)="OnSandboxReady()"
+        (ComponentEvent)="OnSandboxComponentEvent($event)"
+        (FrameError)="OnSandboxFrameError($event)"
+        (OpenEntityRecord)="OpenEntityRecord.emit($event)"
+        (OpenUserView)="OpenUserView.emit($event)"
+        (UserSettingsChanged)="OnSandboxUserSettingsChanged($event)">
+      </mj-component-frame-host>
+    }
+    <div class="react-component-wrapper" [hidden]="SandboxMode === 'iframe-opaque'">
       <div #container class="react-component-container" [class.loading]="!isInitialized"></div>
-      @if (!isInitialized && !hasError) {
+      @if (!isInitialized && !hasError && SandboxMode === 'in-realm') {
         <div class="loading-overlay">
           <div class="loading-spinner">
             <i class="fa-solid fa-spinner fa-spin"></i>
@@ -170,6 +203,12 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
   set Component(value: ComponentSpec) {
     const previousComponent = this._component;
     this._component = value;
+    if (this.executionApproval && previousComponent && this.approvedSpec !== JSON.stringify(value)) {
+      this.ExecutionApproval = undefined;
+      return;
+    }
+    if (this.executionApproval) this.approvedSpec = JSON.stringify(value);
+    if (this.SandboxMode === 'iframe-opaque') return;
 
     // If already initialized and component spec changed, reinitialize
     if (this.IsInitialized && value && previousComponent !== value) {
@@ -220,6 +259,108 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
   get enableLogging(): boolean {
     return this.EnableLogging;
   }
+  private _sandboxMode: SandboxMode = 'in-realm';
+  private requestedMode?: SandboxMode;
+  private executionApproval?: ComponentExecutionApproval;
+  private approvalGateActive = false;
+  private approvedSpec?: string;
+  private viewInitialized = false;
+
+  /** Supplied only by the trusted host. Approval expires when the reviewed specification changes. */
+  @Input()
+  set ExecutionApproval(value: ComponentExecutionApproval | undefined) {
+    this.approvalGateActive = true;
+    this.executionApproval = value;
+    this.approvedSpec = value && JSON.stringify(this.Component);
+    this.applyExecutionPolicy();
+  }
+
+  @Input()
+  set SandboxMode(value: SandboxMode | undefined) {
+    this.requestedMode = value;
+    this.applyExecutionPolicy();
+  }
+
+  private applyExecutionPolicy(): void {
+    const normalized: SandboxMode = this.approvalGateActive
+      ? ResolveComponentExecutionMode(this.requestedMode, this.executionApproval)
+      : (this.requestedMode === 'iframe-opaque' ? 'iframe-opaque' : 'in-realm');
+    if (normalized === this._sandboxMode) {
+      return;
+    }
+    this._sandboxMode = normalized;
+    if (this.viewInitialized && !this.isDestroying) {
+      if (normalized === 'iframe-opaque') {
+        this.cleanup();
+        this.HasError = false;
+        this.cdr.markForCheck();
+      } else {
+        this.IsInitialized = false;
+        this.HasError = false;
+        this.cdr.markForCheck();
+        void this.initializeComponent();
+      }
+    }
+  }
+  get SandboxMode(): SandboxMode {
+    return this._sandboxMode;
+  }
+
+  /** Optional CSP and origin configuration when {@link SandboxMode} is `'iframe-opaque'`. */
+  @Input() SandboxFrameConfig?: SandboxFrameConfigOptions;
+
+  /** Optional host operation executor when {@link SandboxMode} is `'iframe-opaque'`. */
+  @Input() SandboxOperationExecutor?: SandboxHostOperationExecutor;
+
+  /** Optional custom transport factory when {@link SandboxMode} is `'iframe-opaque'`. */
+  @Input() SandboxTransportFactory?: SandboxTransportFactory;
+
+  @ViewChild(ComponentFrameHost) FrameHost?: ComponentFrameHost;
+
+  /** JSON-safe projection of {@link ComponentProps} for the opaque-origin frame host. */
+  public get SandboxComponentProps(): JsonObject {
+    return IsJsonObject(this._componentProps) ? this._componentProps : {};
+  }
+
+  /** JSON-safe projection of {@link SavedUserSettings} for the opaque-origin frame host. */
+  public get SandboxSavedUserSettings(): JsonObject {
+    return IsJsonObject(this._savedUserSettings) ? this._savedUserSettings : {};
+  }
+
+  /** JSON-safe projection of {@link Styles} for the opaque-origin frame host. */
+  public get SandboxStyles(): JsonObject | undefined {
+    const styles = this._styles;
+    return IsJsonObject(styles) ? styles : undefined;
+  }
+
+  /** Handles readiness emitted by `<mj-component-frame-host>` in `'iframe-opaque'` mode. */
+  public OnSandboxReady(): void {
+    this.IsInitialized = true;
+    this.HasError = false;
+    this.ResolvedComponentSpec = this.Component ?? null;
+    this.cdr.markForCheck();
+    this.Initialized.emit();
+  }
+
+  /** Forwards sandbox frame component events through {@link ComponentEvent}. */
+  public OnSandboxComponentEvent(event: SandboxEventPayload): void {
+    this.ComponentEvent.emit({ type: event.EventName, payload: event.Args });
+  }
+
+  /** Forwards sandbox frame/policy errors through {@link ComponentEvent}. */
+  public OnSandboxFrameError(error: SandboxErrorPayload): void {
+    if (!error.Recoverable) {
+      this.HasError = true;
+    }
+    this.ComponentEvent.emit({ type: 'error', payload: error });
+    this.cdr.markForCheck();
+  }
+
+  /** Persists and bubbles user settings updates from the sandboxed frame. */
+  public OnSandboxUserSettingsChanged(settings: JsonObject): void {
+    this.handleSaveUserSettings(settings);
+  }
+
   @Input() UseComponentManager: boolean = true;
 
   /** @deprecated Use {@link UseComponentManager}. */
@@ -241,7 +382,10 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
     // Lazy initialization - only create default utilities when needed
     if (!this._utilities) {
       const runtimeUtils = createRuntimeUtilities();
-      this._utilities = runtimeUtils.buildUtilities(this.EnableLogging, this.ProviderToUse);
+      const allowedOperations = ResolveAllowedOperations(this.Component?.dataRequirements).map((op) => op.operationKey);
+      this._utilities = runtimeUtils.BuildUtilities(this.EnableLogging, this.ProviderToUse, {
+        AllowedOperations: allowedOperations,
+      });
       if (this.EnableLogging) {
         console.log('MJReactComponent: Auto-initialized utilities using createRuntimeUtilities()');
       }
@@ -476,6 +620,9 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
    * initialise in order, and the other way round this captures undefined.
    */
   @Output() openEntityRecord = this.OpenEntityRecord;
+  @Output() OpenUserView = new EventEmitter<OpenUserViewOptions>();
+  /** @deprecated Use {@link OpenUserView}. */
+  @Output() openUserView = this.OpenUserView;
   @Output() UserSettingsChanged = new EventEmitter<UserSettingsChangedEvent>();
 
   /**
@@ -553,6 +700,19 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
    */
   public ResolvedComponentSpec: ComponentSpec | null = null;
 
+  /**
+   * Downloads the rendered component as a PDF: everything it shows in its current state (filters,
+   * selections, grid pages), including content behind inner scrollbars, laid out at the A4 page's
+   * printable width in the given orientation. Content in portals (antd modals, drawers) is not included.
+   *
+   * @param orientation A4 portrait (default) or landscape.
+   * @param title File name stem; defaults to the component spec's title or name.
+   */
+  public async CapturePDF(orientation: PdfOrientation = 'portrait', title?: string): Promise<void> {
+    const spec = this.ResolvedComponentSpec;
+    await ExportComponentToPDF(this.Container.nativeElement, title ?? spec?.title ?? spec?.name, orientation);
+  }
+
   /** @deprecated Use {@link ResolvedComponentSpec}. */
   public get resolvedComponentSpec(): ComponentSpec | null {
     return this.ResolvedComponentSpec;
@@ -574,6 +734,12 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
   }
 
   async ngAfterViewInit() {
+    this.viewInitialized = true;
+    if (this.SandboxMode === 'iframe-opaque') {
+      this.cdr.detectChanges();
+      return;
+    }
+
     // Try to get registry size safely
     let registrySize = 'N/A';
     try {
@@ -625,6 +791,15 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
       return;
     }
 
+    if (this.SandboxMode === 'iframe-opaque') {
+      this.IsInitialized = false;
+      this.HasError = false;
+      this.ResolvedComponentSpec = null;
+      this.FrameHost?.Remount();
+      this.cdr.markForCheck();
+      return;
+    }
+
     // Clear cached state from previous component
     this.compiledComponent = null;
     this.ResolvedComponentSpec = null;
@@ -633,6 +808,7 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
     this.HasError = false;
     this.IsInitialized = false;
     this.capturedData = [];
+    this._utilities = undefined;
 
     // Unmount existing React root if present
     if (this.reactRootId) {
@@ -649,21 +825,26 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
     await this.initializeComponent();
   }
 
-  /**
-   * Initialize the React component
-   */
+  private canRunInRealm(): boolean {
+    return !this.isDestroying && this.SandboxMode === 'in-realm' &&
+      this.approvedSpec === JSON.stringify(this.Component);
+  }
+
   private async initializeComponent() {
+    if (!this.canRunInRealm()) return;
     try {
       // Ensure React is loaded
       await this.reactBridge.getReactContext();
 
       // Wait for React to be fully ready (handles first-load delay)
       await this.reactBridge.waitForReactReady();
+      if (!this.canRunInRealm()) return;
 
       // NEW: Use ComponentManager if enabled (default: true)
       if (this.UseComponentManager) {
         console.log(`🎯 [initializeComponent] Using NEW ComponentManager approach`);
         await this.loadComponentWithManager();
+        if (!this.canRunInRealm()) return;
         
         // Component is already compiled and stored in this.compiledComponent
         // No need to fetch from registry - it's already set
@@ -671,6 +852,7 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
         console.log(`📦 [initializeComponent] Using legacy approach (will be deprecated)`);
         // Register component hierarchy (this compiles and registers all components including from registries)
         await this.registerComponentHierarchy();
+        if (!this.canRunInRealm()) return;
         
         // The resolved spec should now be available from the registration result
         // No need to fetch again
@@ -929,6 +1111,7 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
     
     // Initialize metadata engine
     await ComponentMetadataEngine.Instance.Config(false, this.ProviderToUse.CurrentUser);
+    if (!this.canRunInRealm()) return;
     
     // Use the runtime's hierarchy registrar
     const registrar = new ComponentHierarchyRegistrar(
@@ -1061,6 +1244,7 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
    * Render the React component
    */
   private async renderComponent() {
+    if (!this.canRunInRealm()) return;
     // Don't render if component is being destroyed
     if (this.isDestroying) {
       return;
@@ -1089,6 +1273,7 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
     let components = {};
     if (!this.UseComponentManager) {
       components = await this.resolveComponentsWithVersion(this.Component, this.componentVersion);
+      if (!this.canRunInRealm()) return;
     } else {
       // Use the dependencies that were already loaded and unwrapped by ComponentManager
       components = this.loadedDependencies;
@@ -1106,14 +1291,18 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
     
     // Build props — wrap utilities with data capture for fallback snapshot support.
     // Host-supplied componentProps spread first so platform-provided keys
-    // (utilities, callbacks, components, styles, libraries, savedUserSettings,
-    // onSaveUserSettings) always win — the contract stays stable regardless of
-    // what a host passes in.
+    // (utilities, callbacks, primitives, displays, components, styles, libraries,
+    // savedUserSettings, onSaveUserSettings) always win — the contract stays stable
+    // and user entries cannot shadow host primitives or display widgets.
     const wrappedUtilities = this.wrapUtilitiesWithCapture(this.utilities);
+    const hostPrimitives = BuildHostPrimitiveRegistry();
+    const hostDisplays = BuildHostDisplayRegistry(React);
     const props = {
       ...this._componentProps,
       utilities: wrappedUtilities,
       callbacks: this.currentCallbacks,
+      primitives: hostPrimitives,
+      displays: hostDisplays,
       components,
       styles: this.Styles as any,
       libraries, // Pass the loaded libraries to components
@@ -1230,6 +1419,9 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
       },
       NotifyEvent: async (eventName: string, args: BaseEventArgs) => {
         this.ComponentEvent.emit({ type: eventName, payload: args });
+      },
+      OpenUserView: (options: OpenUserViewOptions) => {
+        this.OpenUserView.emit(options);
       }
     };
   }
@@ -1496,10 +1688,11 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
   }
 
   /**
-   * Public method to refresh the component
-   * @deprecated Components manage their own state and data now
+   * Refreshes the component: calls the component's own `refresh()` when it registered one, otherwise re-renders it.
+   * Hosts that drive a component from outside (an agent operating it through a realtime channel) use this; a
+   * component that manages its own data does not need it.
    */
-  refresh() {
+  Refresh(): void {
     // Check if the component has registered a refresh method
     if (this.compiledComponent?.refresh) {
       this.compiledComponent.refresh();
@@ -1507,6 +1700,11 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
       // Fallback: trigger a re-render if needed
       this.renderComponent();
     }
+  }
+
+  /** @deprecated Use {@link Refresh}. */
+  refresh(): void {
+    this.Refresh();
   }
 
   /**

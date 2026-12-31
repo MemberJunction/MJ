@@ -20,9 +20,12 @@ How to build a new integration connector for MemberJunction.
 > | `"ImportPath": "@memberjunction/integration-connectors"` | `"ImportPath": "@memberjunction/connector-mysystem"` |
 > | tests under `src/__tests__/` in the shared package | tests under `<Category>/MySystem/src/__tests__/` |
 >
-> That repo enforces a **four-way identity invariant** — registration key ≡ `Integration.ClassName` ≡
-> `Integration.ImportPath` ≡ `package.json` name, all equal to `@memberjunction/connector-<vendor>` —
-> checked in CI by `scripts/validate-invariants.mjs`. Start from an existing Open App as a template and
+> By convention, a connector's registration key, `Integration.ClassName`, `Integration.ImportPath` and
+> `package.json` name are all `@memberjunction/connector-<vendor>`. CI (`scripts/validate-invariants.mjs`)
+> checks a three-way invariant: the Open App's server package name equals the seeded Integration's
+> `ImportPath`, and that Integration's `ClassName` is a `@RegisterClass` key the package's own source
+> exports. `ConnectorFactory` resolves the connector by `ClassName`, so `ClassName` must equal a
+> registration key; it need not be the package name (Impexium registers `ImpexiumConnector`). Start from an existing Open App as a template and
 > read that repo's contributing docs before you begin.
 >
 > **This package still hosts** the three External Data Source connector base classes
@@ -138,30 +141,52 @@ Fetches a batch of records, optionally using a watermark for incremental sync.
 ```typescript
 public async FetchChanges(ctx: FetchContext): Promise<FetchBatchResult> {
     const config = this.ParseCredentials(ctx.CompanyIntegration);
-    const objectName = ctx.EntityMap.ExternalObjectName;
+    const offset = ctx.CurrentOffset ?? 0;
 
-    // Build query with watermark for incremental sync
     const params: Record<string, string> = {
         limit: String(ctx.BatchSize),
+        offset: String(offset),
     };
 
-    if (ctx.Watermark) {
-        params.modifiedSince = ctx.Watermark as string;
+    // null on a full fetch
+    if (ctx.WatermarkValue) {
+        params.modifiedSince = ctx.WatermarkValue;
     }
 
-    const response = await this.callApi(config, `/api/objects/${objectName}/records`, params);
+    const response = await this.callApi(config, `/api/objects/${ctx.ObjectName}/records`, params);
 
     return {
         Records: response.data.map(record => ({
             ExternalID: record.id,
+            ObjectType: ctx.ObjectName,
             Fields: record,
             IsDeleted: record._deleted ?? false,
         })),
         HasMore: response.hasNextPage,
-        NewWatermark: response.lastModified,  // Save for next incremental fetch
+        NextOffset: offset + response.data.length,  // Comes back as ctx.CurrentOffset
+        NewWatermarkValue: response.lastModified,   // Saved for the next incremental fetch
     };
 }
 ```
+
+#### `ctx.RequestedSourceFields`
+
+If the API returns only the properties it is asked for, request these as well as your own defaults. The list is a
+hint about what the sync reads, not a complete projection. It holds the source fields of the entity map's active
+pull field maps, plus fields that may have no map of their own: those read by a `combine` or `custom` transform,
+tested by the record filter, or used as the source delete flag.
+
+- **Add, never replace.** The primary key and the watermark field are not guaranteed to be in the list, and
+  unmapped columns are not in it. Always request what your connector needs to build `ExternalID`, page and
+  return `NewWatermarkValue`.
+- It is `undefined`, never `[]`, when no field is named. It is also unset during discovery, which wants every field.
+- Return each value under the name exactly as requested, case and spaces included. The engine looks it up in
+  `Fields` by that spelling. You may return the vendor's own spelling as well.
+- A name is what the sync reads, not a vendor selector. The engine flattens nested objects, so `address_city` can
+  mean `city` inside `address`: request it the way the API expects (`address.city`, or all of `address`) and return
+  either the nested object or the flattened name.
+- Names come from user-editable maps. If the API rejects a name it does not know, check them first.
+- An API that already returns whole records can ignore the list.
 
 ## Step 3: Optional Methods
 

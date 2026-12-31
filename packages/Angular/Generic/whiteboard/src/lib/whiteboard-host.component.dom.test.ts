@@ -320,6 +320,38 @@ describe('RealtimeWhiteboardHostComponent (DOM)', () => {
   // carries its positive control, so a listener that died for an unrelated reason cannot pass
   // as "correctly gated".
 
+  describe('Move to stage', () => {
+    const stageButton = (f: Fix) =>
+      (Array.from(f.nativeElement.querySelectorAll('button.head-btn')) as HTMLButtonElement[]).find((b) =>
+        /Move to stage|Back to tab/.test(b.textContent ?? '')
+      ) as HTMLButtonElement;
+
+    it('offers "Move to stage", and asks for the stage when clicked', () => {
+      const f = render();
+      const asked: boolean[] = [];
+      f.componentInstance.FocusModeChange.subscribe((on: boolean) => asked.push(on));
+      expect(stageButton(f).textContent?.trim()).toBe('Move to stage');
+      stageButton(f).click();
+      f.detectChanges();
+      expect(asked).toEqual([true]);
+    });
+
+    it('offers "Back to tab" once the host reports the board on the stage, and asks for the tab when clicked', () => {
+      const f = render();
+      const asked: boolean[] = [];
+      f.componentInstance.FocusModeChange.subscribe((on: boolean) => asked.push(on));
+      f.componentInstance.SetOnStage(true);
+      f.detectChanges();
+      expect(stageButton(f).textContent?.trim()).toBe('Back to tab');
+      stageButton(f).click();
+      f.detectChanges();
+      expect(asked).toEqual([false]);
+      f.componentInstance.SetOnStage(false);
+      f.detectChanges();
+      expect(stageButton(f).textContent?.trim()).toBe('Move to stage');
+    });
+  });
+
   describe('ReadOnly', () => {
     const renderRO = (
       readOnly: boolean,
@@ -396,6 +428,350 @@ describe('RealtimeWhiteboardHostComponent (DOM)', () => {
       const rwState = new WhiteboardState();
       canvasClick(renderRO(false, rwState, 'sticky'));
       expect(rwState.ElementCount).toBe(1);
+    });
+  });
+
+  // ── ShowFocusToggle: chrome a host can turn off (LXP P12) ─────────────────────────
+  describe('ShowFocusToggle', () => {
+    /** The header's "Move to stage" / "Back to tab" control, or null when it is not rendered. */
+    const focusButton = (f: Fix): HTMLButtonElement | null =>
+      (Array.from(f.nativeElement.querySelectorAll('button.head-btn')) as HTMLButtonElement[])
+        .find((b) => /Move to stage|Back to tab/.test(b.textContent ?? '')) ?? null;
+
+    it('renders the Focus toggle by default (MJ\'s own overlay services FocusModeChange)', () => {
+      expect(focusButton(render())).not.toBeNull();
+    });
+
+    it('a host that cannot service FocusModeChange hides the toggle instead of shipping a dead button', () => {
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: new WhiteboardState(), ShowFocusToggle: false },
+      });
+      expect(focusButton(f)).toBeNull();
+      // Only the Focus toggle goes: the rest of the header chrome is untouched.
+      expect(f.nativeElement.querySelector('button.head-btn--more')).not.toBeNull();
+    });
+
+    it('with the toggle hidden, the stage state the host reports still lands (no button is not no feature)', () => {
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: new WhiteboardState(), ShowFocusToggle: false },
+      });
+      f.componentInstance.SetOnStage(true);
+      expect(f.componentInstance.FocusMode).toBe(true);
+      expect(focusButton(f)).toBeNull();
+    });
+  });
+
+  // ── PenPalette: the host's palette reaches the toolbar; the pen never points off it (LXP P14.3) ──
+  describe('PenPalette', () => {
+    const DEFAULT_FIRST = '#cbd5e1';
+
+    it('defaults to the five MJ pen colors with the first selected', () => {
+      const f = render();
+      expect(f.componentInstance.PenPalette).toBeNull();
+      expect(f.componentInstance.PenColor).toBe(DEFAULT_FIRST);
+    });
+
+    it('a palette that excludes the current pen color moves the pen to its first entry', () => {
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: new WhiteboardState(), PenPalette: ['#1d4ed8', '#b91c1c'] },
+      });
+      expect(f.componentInstance.PenColor).toBe('#1d4ed8');
+    });
+
+    it('a palette that still contains the current pen color leaves the pen alone', () => {
+      const f = render();
+      f.componentInstance.PenColor = '#f87171';
+      f.componentInstance.PenPalette = ['#f87171', '#1d4ed8'];
+      expect(f.componentInstance.PenColor).toBe('#f87171');
+    });
+
+    it('membership is case-insensitive: an upper-case palette entry keeps a lower-case pen', () => {
+      const f = render();
+      f.componentInstance.PenColor = '#1d4ed8';
+      f.componentInstance.PenPalette = ['#1D4ED8', '#b91c1c'];
+      expect(f.componentInstance.PenColor).toBe('#1d4ed8');
+    });
+
+    it('blank and non-string entries are dropped; a palette with nothing usable reads as none', () => {
+      const f = render();
+      f.componentInstance.PenPalette = ['', ' #1d4ed8 ', 9] as unknown as string[];
+      expect(f.componentInstance.PenPalette).toEqual(['#1d4ed8']);
+      expect(f.componentInstance.PenColor).toBe('#1d4ed8');
+      f.componentInstance.PenPalette = ['', '  '] as unknown as string[];
+      expect(f.componentInstance.PenPalette).toBeNull();
+      expect(f.componentInstance.PenColor).toBe(DEFAULT_FIRST);
+    });
+
+    it('a non-array reads as no palette, and the default palette comes back', () => {
+      const f = render();
+      f.componentInstance.PenPalette = ['#1d4ed8'];
+      f.componentInstance.PenPalette = '#000' as unknown as string[];
+      expect(f.componentInstance.PenPalette).toBeNull();
+      expect(f.componentInstance.PenColor).toBe(DEFAULT_FIRST);
+    });
+
+    it('entries that are not hex colors are dropped, so the pen never moves to a url() or a named color', () => {
+      const f = render();
+      f.componentInstance.PenPalette = ['url(https://tracker.example/pixel.gif)', 'red', '#1d4ed8'];
+      expect(f.componentInstance.PenPalette).toEqual(['#1d4ed8']);
+      expect(f.componentInstance.PenColor).toBe('#1d4ed8');
+      f.componentInstance.PenPalette = ['url(https://tracker.example/pixel.gif)', 'rgb(0, 0, 0)'];
+      expect(f.componentInstance.PenPalette).toBeNull();
+      expect(f.componentInstance.PenColor).toBe(DEFAULT_FIRST);
+    });
+
+    it('the toolbar renders the host palette', () => {
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: new WhiteboardState(), PenPalette: ['#1d4ed8', '#b91c1c'] },
+        // `setup` runs before the first change-detection pass; a post-render `Tool = 'pen'`
+        // trips dev-mode NG0100 on the board's [Tool] binding (a harness artifact — see renderRO).
+        setup: (c) => { c.Tool = 'pen'; },
+      });
+      const swatches = Array.from(f.nativeElement.querySelectorAll('.pen-flyout .pen-c')) as HTMLElement[];
+      expect(swatches.length).toBe(2);
+    });
+  });
+
+  // ── Tag → wb-tag-<slug> on the item wrapper (LXP P14.1) ─────────────────────────────
+  describe('item Tag as a wrapper class', () => {
+    it('a tagged sticky carries wb-tag-<slug> beside its kind classes; an untagged one carries no wb-tag-*', () => {
+      const state = new WhiteboardState();
+      state.AddItem({ Kind: 'sticky', X: 10, Y: 20, Text: 'fill me', Tag: 'Slot' }, 'agent');
+      state.AddItem({ Kind: 'sticky', X: 200, Y: 20, Text: 'hello' }, 'user');
+      const f = render(null, state);
+      const wrappers = Array.from(f.nativeElement.querySelectorAll('.bi.sticky')) as HTMLElement[];
+      const taggedEl = wrappers.find((w) => w.textContent?.includes('fill me'));
+      const plainEl = wrappers.find((w) => w.textContent?.includes('hello'));
+      expect(taggedEl?.classList.contains('wb-tag-slot')).toBe(true);
+      expect(taggedEl?.classList.contains('sticky--sage')).toBe(true); // the kind/author classes survive
+      expect(Array.from(plainEl?.classList ?? []).some((c) => c.startsWith('wb-tag-'))).toBe(false);
+    });
+
+    it('an ink path and a connector group carry the class too (SVG elements take the [class] binding)', () => {
+      const state = new WhiteboardState();
+      const a = state.AddItem({ Kind: 'sticky', X: 10, Y: 20, Text: 'a' }, 'user')!;
+      const b = state.AddItem({ Kind: 'sticky', X: 300, Y: 20, Text: 'b' }, 'user')!;
+      state.AddItem({ Kind: 'ink', Points: [{ X: 0, Y: 0 }, { X: 40, Y: 40 }], Color: '#f87171', StrokeWidth: 4, Tag: 'underline' }, 'user');
+      state.AddItem({ Kind: 'connector', FromItemID: a.ID, ToItemID: b.ID, FromPoint: null, ToPoint: null, Tag: 'flow' }, 'agent');
+      const f = render(null, state);
+      expect(f.nativeElement.querySelector('.ink-layer path.wb-tag-underline')).not.toBeNull();
+      expect(f.nativeElement.querySelector('.ink-layer g.wb-tag-flow')).not.toBeNull();
+    });
+
+    it('a tagged shape box carries the class too (static-class wrappers were converted to [class] bindings)', () => {
+      const state = new WhiteboardState();
+      state.AddItem({ Kind: 'shape', Shape: 'rect', X: 0, Y: 0, W: 120, H: 40, Label: 'Head', Tag: 'heading' }, 'agent');
+      const f = render(null, state);
+      const box = f.nativeElement.querySelector('.bi.shape-box') as HTMLElement | null;
+      expect(box?.classList.contains('wb-tag-heading')).toBe(true);
+    });
+  });
+
+  // ── Pen flyout Escape isolation with host keydown listener (MJ#7456) ────────────────
+  describe('pen flyout Escape isolation', () => {
+    it('closes only the pen flyout on Escape without reverting the host tool to select, then reverts on a second Escape', () => {
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: new WhiteboardState() },
+        setup: (c) => { c.Tool = 'pen'; },
+      });
+      const penBtn = f.nativeElement.querySelector('button.tool[data-tool="pen"]') as HTMLButtonElement;
+      const swatch = f.nativeElement.querySelector('.pen-flyout .pen-c') as HTMLButtonElement;
+      expect(penBtn).not.toBeNull();
+      expect(swatch).not.toBeNull();
+
+      swatch.focus();
+      swatch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+
+      expect(f.nativeElement.querySelector('.pen-flyout')).toBeNull();
+      expect(f.componentInstance.Tool).toBe('pen');
+      expect(document.activeElement).toBe(penBtn);
+
+      // Second Escape from the Pen trigger button bubbles to host and reverts to select
+      penBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+      expect(f.componentInstance.Tool).toBe('select');
+    });
+
+    it('keeps focus inside the host when switching tools via shortcut from a focused pen swatch so subsequent shortcuts still work', () => {
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: new WhiteboardState() },
+        setup: (c) => { c.Tool = 'pen'; },
+      });
+      const swatches = Array.from(f.nativeElement.querySelectorAll('.pen-flyout .pen-c')) as HTMLButtonElement[];
+      expect(swatches.length).toBeGreaterThanOrEqual(3);
+
+      swatches[2].focus();
+      expect(document.activeElement).toBe(swatches[2]);
+
+      swatches[2].dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, cancelable: true }));
+      f.detectChanges();
+
+      expect(f.componentInstance.Tool).toBe('text');
+      const textBtn = f.nativeElement.querySelector('button.tool[data-tool="text"]') as HTMLButtonElement;
+      expect(document.activeElement).toBe(textBtn);
+      expect(f.nativeElement.contains(document.activeElement)).toBe(true);
+
+      (document.activeElement as HTMLElement).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'v', bubbles: true, cancelable: true }),
+      );
+      f.detectChanges();
+      expect(f.componentInstance.Tool).toBe('select');
+    });
+
+    it('falls back to focusing the whiteboard host when ToolRoster empties while focus is inside an open flyout', () => {
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: new WhiteboardState() },
+        setup: (c) => { c.Tool = 'pen'; },
+      });
+      const swatch = f.nativeElement.querySelector('.pen-flyout .pen-c') as HTMLButtonElement;
+      swatch.focus();
+      expect(document.activeElement).toBe(swatch);
+
+      f.componentRef.setInput('ToolRoster', []);
+      f.detectChanges();
+
+      expect(f.componentInstance.Tool).toBe('select');
+      expect(document.activeElement).toBe(f.nativeElement);
+    });
+
+    it('does not steal focus from outside the flyout when Tool changes programmatically', () => {
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: new WhiteboardState() },
+        setup: (c) => { c.Tool = 'pen'; },
+      });
+      const externalBtn = document.createElement('button');
+      externalBtn.type = 'button';
+      externalBtn.textContent = 'Outside';
+      document.body.appendChild(externalBtn);
+      try {
+        externalBtn.focus();
+        expect(document.activeElement).toBe(externalBtn);
+
+        f.componentRef.setInput('ToolRoster', ['text']);
+        f.detectChanges();
+
+        expect(f.componentInstance.Tool).toBe('text');
+        expect(document.activeElement).toBe(externalBtn);
+      } finally {
+        externalBtn.remove();
+      }
+    });
+
+    it('reopens a dismissed Text flyout when Restyle is invoked on a sticky or text item and applies a style pick', () => {
+      const state = new WhiteboardState();
+      const sticky = state.AddItem({ Kind: 'sticky', X: 10, Y: 20, Text: 'Sticky note' }, 'user')!;
+      const label = state.AddItem({ Kind: 'text', X: 220, Y: 20, Text: 'Heading label' }, 'user')!;
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: state },
+        setup: (c) => { c.Tool = 'text'; },
+      });
+
+      const textBtn = f.nativeElement.querySelector('button.tool[data-tool="text"]') as HTMLButtonElement;
+      const invokeRestyle = (selector: string): void => {
+        rightClick(f, selector);
+        const restyleBtn = (
+          Array.from(f.nativeElement.querySelectorAll('.wb-context-menu__item')) as HTMLButtonElement[]
+        ).find((b) => (b.textContent ?? '').includes('Restyle'));
+        expect(restyleBtn).toBeDefined();
+        restyleBtn!.click();
+        f.detectChanges();
+      };
+
+      // 1. Dismiss Text flyout via Escape from a flyout control while Text is active.
+      const sizeBtn = f.nativeElement.querySelector('.text-flyout .txt-s') as HTMLButtonElement;
+      expect(sizeBtn).not.toBeNull();
+      sizeBtn.focus();
+      sizeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+      expect(f.componentInstance.Tool).toBe('text');
+      expect(f.nativeElement.querySelector('.text-flyout')).toBeNull();
+      expect(textBtn.getAttribute('aria-expanded')).toBe('false');
+
+      // Right-click sticky -> Restyle… must reopen the Text flyout and let a style pick update it.
+      invokeRestyle('.bi.sticky');
+      expect(f.componentInstance.Tool).toBe('text');
+      expect(f.nativeElement.querySelector('.text-flyout')).not.toBeNull();
+      expect(textBtn.getAttribute('aria-expanded')).toBe('true');
+
+      const size24Btn = f.nativeElement.querySelector('.text-flyout button[aria-label="Font size: 24 px"]') as HTMLButtonElement;
+      expect(size24Btn).not.toBeNull();
+      size24Btn.click();
+      f.detectChanges();
+      const updatedSticky = state.GetItem(sticky.ID);
+      expect(updatedSticky?.Kind).toBe('sticky');
+      expect(updatedSticky && updatedSticky.Kind === 'sticky' ? updatedSticky.FontSize : undefined).toBe(24);
+
+      // 2. Dismiss Text flyout by clicking the active Text trigger button again.
+      textBtn.click();
+      f.detectChanges();
+      expect(f.componentInstance.Tool).toBe('text');
+      expect(f.nativeElement.querySelector('.text-flyout')).toBeNull();
+
+      // Right-click text label -> Restyle… must reopen the Text flyout and let a color pick update it.
+      invokeRestyle('.bi.tlabel');
+      expect(f.nativeElement.querySelector('.text-flyout')).not.toBeNull();
+      const skyColorBtn = f.nativeElement.querySelector('.text-flyout .txt-colors button[aria-label="Color: Sky blue"]') as HTMLButtonElement;
+      expect(skyColorBtn).not.toBeNull();
+      skyColorBtn.click();
+      f.detectChanges();
+      const updatedLabel = state.GetItem(label.ID);
+      expect(updatedLabel?.Kind).toBe('text');
+      expect(updatedLabel && updatedLabel.Kind === 'text' ? updatedLabel.Color : undefined).toBe('#5cc0ed');
+    });
+
+    it('reopens a dismissed flyout when its p/t/r tool shortcut is pressed while keeping click-to-toggle and roster gating', () => {
+      const f = render();
+      focusHost(f);
+
+      const cases: ReadonlyArray<{ Key: string; Tool: WhiteboardTool; FlyoutSelector: string }> = [
+        { Key: 'p', Tool: 'pen', FlyoutSelector: '.pen-flyout:not(.text-flyout):not(.shape-flyout)' },
+        { Key: 't', Tool: 'text', FlyoutSelector: '.text-flyout' },
+        { Key: 'r', Tool: 'shape', FlyoutSelector: '.shape-flyout' },
+      ];
+
+      for (const entry of cases) {
+        pressKey(f, entry.Key);
+        expect(f.componentInstance.Tool).toBe(entry.Tool);
+        expect(f.nativeElement.querySelector(entry.FlyoutSelector)).not.toBeNull();
+
+        // Click active trigger button to toggle flyout closed.
+        const trigger = f.nativeElement.querySelector(`button.tool[data-tool="${entry.Tool}"]`) as HTMLButtonElement;
+        trigger.click();
+        f.detectChanges();
+        expect(f.componentInstance.Tool).toBe(entry.Tool);
+        expect(f.nativeElement.querySelector(entry.FlyoutSelector)).toBeNull();
+
+        // Pressing the shortcut for the already-active tool reopens its flyout.
+        trigger.focus();
+        pressKey(f, entry.Key);
+        expect(f.nativeElement.querySelector(entry.FlyoutSelector)).not.toBeNull();
+
+        // Dismiss via Escape from a flyout control, then reopen again via shortcut.
+        const control = f.nativeElement.querySelector(`${entry.FlyoutSelector} button`) as HTMLButtonElement;
+        control.focus();
+        control.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        f.detectChanges();
+        expect(f.nativeElement.querySelector(entry.FlyoutSelector)).toBeNull();
+        expect(document.activeElement).toBe(trigger);
+
+        pressKey(f, entry.Key);
+        expect(f.nativeElement.querySelector(entry.FlyoutSelector)).not.toBeNull();
+      }
+
+      // Narrow roster: pressing a disallowed tool shortcut must NOT reopen a different tool's dismissed flyout.
+      const narrow = render(['select', 'pen']);
+      focusHost(narrow);
+      pressKey(narrow, 'p');
+      const penBtn = narrow.nativeElement.querySelector('button.tool[data-tool="pen"]') as HTMLButtonElement;
+      penBtn.click();
+      narrow.detectChanges();
+      expect(narrow.nativeElement.querySelector('.pen-flyout')).toBeNull();
+
+      penBtn.focus();
+      pressKey(narrow, 't');
+      expect(narrow.componentInstance.Tool).toBe('pen');
+      expect(narrow.nativeElement.querySelector('.pen-flyout')).toBeNull();
     });
   });
 });

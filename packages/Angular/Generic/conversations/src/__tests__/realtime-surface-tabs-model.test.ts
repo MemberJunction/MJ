@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { RealtimeSurfaceTabsModel, ShouldRemoveReviewWhiteboardTab } from '../lib/components/realtime/realtime-surface-tabs.model';
+import { RealtimeSurfaceTabsModel, ShouldRemoveReviewChannelTab, ShouldRemoveReviewWhiteboardTab } from '../lib/components/realtime/realtime-surface-tabs.model';
 
 describe('RealtimeSurfaceTabsModel', () => {
   let model: RealtimeSurfaceTabsModel;
@@ -57,6 +57,34 @@ describe('RealtimeSurfaceTabsModel', () => {
     });
   });
 
+  describe('ActiveChannelKey (which surface the user is looking at)', () => {
+    it('is null on an empty strip and while the Activity tab is focused', () => {
+      expect(model.ActiveChannelKey).toBeNull();
+      model.SetShowActivityTab(true);
+      expect(model.ActiveChannelKey).toBeNull();
+    });
+
+    it('is the focused channel tab, and follows focus between channels and back to Activity', () => {
+      model.SetShowActivityTab(true);
+      model.RegisterChannelTab({ Key: 'Whiteboard', Title: 'Whiteboard', Icon: 'fa-solid fa-chalkboard' });
+      model.RegisterChannelTab({ Key: 'Media', Title: 'Media', Icon: 'fa-solid fa-images' });
+      model.Focus('Media');
+      expect(model.ActiveChannelKey).toBe('Media');
+      model.Focus('Whiteboard');
+      expect(model.ActiveChannelKey).toBe('Whiteboard');
+      model.Focus('activity');
+      expect(model.ActiveChannelKey).toBeNull();
+    });
+
+    it('falls back to null when the focused channel tab is removed and Activity takes over', () => {
+      model.SetShowActivityTab(true);
+      model.RegisterChannelTab({ Key: 'Media', Title: 'Media', Icon: 'fa-solid fa-images', Focus: true });
+      expect(model.ActiveChannelKey).toBe('Media');
+      model.RemoveTab('Media');
+      expect(model.ActiveChannelKey).toBeNull();
+    });
+  });
+
   describe('RegisterChannelTab', () => {
     it('adds a channel tab in the left cluster, with a derived color, without stealing focus', () => {
       model.RegisterChannelTab({ Key: 'Whiteboard', Title: 'Whiteboard', Icon: 'fa-solid fa-chalkboard' });
@@ -101,6 +129,24 @@ describe('RealtimeSurfaceTabsModel', () => {
       model.SetShowActivityTab(true);
 
       expect(model.Tabs.map(t => t.Key)).toEqual(['Whiteboard', 'Notes', 'activity']);
+    });
+
+    it('keeps canonical channel order (Workspace, Whiteboard, Browser, Media, custom) even when registered out of order on resume', () => {
+      model.RegisterChannelTab({ Key: 'Media', Title: 'Media', Icon: 'fa-solid fa-images' });
+      model.RegisterChannelTab({ Key: 'Remote Browser', Title: 'Browser', Icon: 'fa-solid fa-globe' });
+      model.RegisterChannelTab({ Key: 'Notes', Title: 'Notes', Icon: 'fa-solid fa-note' });
+      model.RegisterChannelTab({ Key: 'Whiteboard', Title: 'Whiteboard', Icon: 'fa-solid fa-chalkboard' });
+      model.RegisterChannelTab({ Key: 'ArtifactWorkspace', Title: 'Workspace', Icon: 'fa-solid fa-file-lines' });
+      model.SetShowActivityTab(true);
+
+      expect(model.Tabs.map(t => t.Key)).toEqual([
+        'ArtifactWorkspace',
+        'Whiteboard',
+        'Remote Browser',
+        'Media',
+        'Notes',
+        'activity',
+      ]);
     });
   });
 
@@ -261,5 +307,14 @@ describe('ShouldRemoveReviewWhiteboardTab (review→live continuation edge)', ()
 
   it('never removes when review mode registered no whiteboard tab', () => {
     expect(ShouldRemoveReviewWhiteboardTab(true, false, [])).toBe(false);
+  });
+});
+
+describe('ShouldRemoveReviewChannelTab (generic review→live continuation)', () => {
+  it('removes a review channel tab only when live is active and the channel is missing case-insensitively', () => {
+    expect(ShouldRemoveReviewChannelTab(true, true, 'ArtifactWorkspace', [{ ChannelName: 'Whiteboard' }])).toBe(true);
+    expect(ShouldRemoveReviewChannelTab(true, true, 'Media', [{ ChannelName: ' media ' }])).toBe(false);
+    expect(ShouldRemoveReviewChannelTab(false, true, 'Media', [])).toBe(false);
+    expect(ShouldRemoveReviewChannelTab(true, false, 'ArtifactWorkspace', [])).toBe(false);
   });
 });

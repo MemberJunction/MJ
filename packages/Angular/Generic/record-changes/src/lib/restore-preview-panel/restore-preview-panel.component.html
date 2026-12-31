@@ -34,6 +34,14 @@
         </div>
       }
 
+      <!-- Encrypted fields masked in snapshot -->
+      @if (EncryptedMaskedCount > 0) {
+        <div class="rpp-banner rpp-banner-warning">
+          <i class="fa-solid fa-lock" aria-hidden="true"></i>
+          <span>{{ EncryptedMaskedCount }} encrypted field{{ EncryptedMaskedCount === 1 ? '' : 's' }} cannot be restored from this snapshot and will be skipped.</span>
+        </div>
+      }
+
       <!-- Empty state -->
       @if (Rows.length === 0) {
         <mj-empty-state class="rpp-empty" Size="compact"
@@ -75,14 +83,14 @@
                 @if (row.IsChanged || ShowUnchanged) {
                   <tr [class.rpp-row-changed]="row.IsChanged"
                       [class.rpp-row-unchanged]="!row.IsChanged"
-                      [class.rpp-row-immutable]="row.IsImmutable"
+                      [class.rpp-row-immutable]="row.IsImmutable || row.IsEncryptedMasked"
                       [class.rpp-row-drift]="row.IsMissingInSchema">
                     <td class="rpp-col-check">
                       <button type="button"
                         class="rpp-checkbox"
                         [class.checked]="row.Selected"
-                        [class.disabled]="row.IsImmutable || row.IsMissingInSchema"
-                        [disabled]="row.IsImmutable || row.IsMissingInSchema || IsRestoring"
+                        [class.disabled]="row.IsImmutable || row.IsMissingInSchema || row.IsEncryptedMasked"
+                        [disabled]="row.IsImmutable || row.IsMissingInSchema || row.IsEncryptedMasked || IsRestoring"
                         [attr.aria-label]="'Toggle ' + row.DisplayName"
                         (click)="ToggleRow(row)">
                         @if (row.Selected) {
@@ -110,6 +118,10 @@
                       @if (row.IsMissingInSchema) {
                         <i class="fa-solid fa-triangle-exclamation rpp-flag-drift"
                            title="This field no longer exists on the entity and will be skipped"
+                           aria-hidden="true"></i>
+                      } @else if (row.IsEncryptedMasked) {
+                        <i class="fa-solid fa-lock rpp-flag-immutable"
+                           title="Encrypted field — cannot be restored from this snapshot"
                            aria-hidden="true"></i>
                       } @else if (row.IsImmutable) {
                         <i class="fa-solid fa-lock rpp-flag-immutable"

@@ -1,64 +1,21 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-// Mock @memberjunction/global so @RegisterClass is a no-op decorator (ToJSONSafe rides along for
-// the OpenAI provider's LLM module, which the driver's base-class import chain now loads).
-vi.mock('@memberjunction/global', () => ({
-    RegisterClass: () => (target: unknown) => target,
-    ToJSONSafe: (value: unknown) => value,
-}));
-
-// Mock @memberjunction/ai — the driver now subclasses the OpenAI provider's OpenAIRealtime, and
-// importing `@memberjunction/ai-openai` evaluates that package's whole index (LLM, embeddings,
-// TTS, image, realtime modules), so every base class those modules EXTEND at module-evaluation
-// time must exist here alongside BaseModel/BaseRealtimeModel. The realtime type aliases
-// (RealtimeSessionParams, etc.) are compile-time interfaces and need no runtime mock.
-vi.mock('@memberjunction/ai', async () => {
-    class BaseModel {
-        protected _apiKey: string;
-        constructor(apiKey: string) {
-            this._apiKey = apiKey;
-        }
-    }
-    // Mirror the real BaseRealtimeModel's default client-direct surface: SupportsClientDirect
-    // defaults to false and CreateClientSession throws unless overridden (OpenAIRealtime — which
-    // xAIRealtime now subclasses — overrides both, matching Grok Voice's real client-direct support).
-    class BaseRealtimeModel extends BaseModel {
-        public get SupportsClientDirect(): boolean {
-            return false;
-        }
-        public async CreateClientSession(): Promise<never> {
-            throw new Error(`${this.constructor.name} does not support client-direct realtime sessions`);
-        }
-    }
-    // Base classes the OpenAI provider's other modules extend during module evaluation.
-    class BaseLLM extends BaseModel {}
-    class BaseEmbeddings extends BaseModel {}
-    class BaseAudioGenerator extends BaseModel {}
-    // The OpenAI audio driver also registers against the split TTS and STT bases, so its
-    // decorators read these at module evaluation.
-    class BaseTextToSpeech extends BaseModel {}
-    class BaseSpeechToText extends BaseModel {}
-    class BaseImageGenerator extends BaseModel {}
-    // Static-method error helper referenced by those modules' method bodies.
-    class ErrorAnalyzer {
-        public static analyzeError(): Record<string, never> {
-            return {};
-        }
-    }
-    // RealtimeDiagLog is a verbose-gated console logger used by the realtime session; a no-op suffices.
-    const RealtimeDiagLog = () => { /* no-op in tests */ };
-    // IsTranscriptContinuation is a PURE, dependency-free helper — pull in the REAL implementation
-    // rather than stubbing it, so this driver test asserts against shipped behavior. It lives in its
-    // own module precisely so importing it here can't cascade into other mocked packages.
-    const { IsTranscriptContinuation } = await import('../../../../Core/src/generic/transcriptContinuation');
-    // Same reasoning for ResolveResponseDoneUsage — PURE and dependency-free, and it encodes the
-    // provider-specific rule for WHERE usage lives on a response.done frame (xAI puts it at the
-    // top level, OpenAI under response.usage). Stubbing it would let this test restate that rule
-    // and drift from reality, which is how the xAI top-level-usage bug survived here in the first
-    // place — so the real implementation is the thing under test.
-    const { ResolveResponseDoneUsage } = await import('../../../../Core/src/generic/realtimeUsage');
-    return { BaseModel, BaseRealtimeModel, BaseLLM, BaseEmbeddings, BaseAudioGenerator, BaseTextToSpeech, BaseSpeechToText, BaseImageGenerator, ErrorAnalyzer, RealtimeDiagLog, IsTranscriptContinuation, ResolveResponseDoneUsage };
+// Mock @memberjunction/global so @RegisterClass is a no-op decorator while keeping BaseSingleton intact.
+vi.mock('@memberjunction/global', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/global')>();
+    return {
+        ...actual,
+        RegisterClass: () => (target: unknown) => target,
+        ToJSONSafe: (value: unknown) => value,
+    };
 });
+
+// The OpenAI provider and its live protocol extend AI base classes at import time.
+// Keep that inheritance chain intact and silence only the diagnostic side effect.
+vi.mock('@memberjunction/ai', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@memberjunction/ai')>(),
+    RealtimeDiagLog: vi.fn(),
+}));
 
 // Mock the SDK WebSocket so importing the driver never touches the network. The driver's
 // createConnection() is overridden in tests, so this constructor is never actually invoked.
@@ -75,7 +32,13 @@ vi.mock('openai', () => ({
     }),
 }));
 
-import { xAIRealtime, xAIRealtimeSession, IxAIRealtimeConnection } from '../models/xaiRealtime';
+import {
+    xAIRealtime,
+    xAIRealtimeSession,
+    IxAIRealtimeConnection,
+    MapEffortLevelToGrokRealtime,
+    XAI_REALTIME_VOICES,
+} from '../models/xaiRealtime';
 import type { OpenAIRealtimeError } from 'openai/realtime/index';
 import type { RealtimeServerEvent, RealtimeClientEvent } from 'openai/resources/realtime/realtime';
 import type { ClientSecretCreateParams, ClientSecretCreateResponse } from 'openai/resources/realtime/client-secrets';
@@ -89,6 +52,15 @@ import type { ClientSecretCreateParams, ClientSecretCreateResponse } from 'opena
 class FakeConnection implements IxAIRealtimeConnection {
     public Sent: RealtimeClientEvent[] = [];
     public Closed = false;
+    /**
+     * Behave like the real `OpenAIRealtimeWebSocket`: the socket is still CONNECTING when the driver gets it, a
+     * `send` before it opens is dropped and reported as the SDK's 'could not send data' error, and the server's
+     * `session.created` is the first frame after it opens.
+     */
+    public RequireOpen = false;
+    private open = false;
+    /** Fire `session.created` on its own once the session listens, as the real socket does once it opens. */
+    public AutoSessionCreated = true;
     private listeners: Array<(event: RealtimeServerEvent) => void> = [];
     private errorListeners: Array<(error: OpenAIRealtimeError) => void> = [];
     private socketCloseListeners: Array<() => void> = [];
@@ -107,7 +79,17 @@ class FakeConnection implements IxAIRealtimeConnection {
         listener: ((event: RealtimeServerEvent) => void) | ((error: OpenAIRealtimeError) => void)
     ): void {
         if (event === 'event') {
-            this.listeners.push(listener as (event: RealtimeServerEvent) => void);
+            const eventListener = listener as (event: RealtimeServerEvent) => void;
+            this.listeners.push(eventListener);
+            if (this.AutoSessionCreated) {
+                // Each session on this (reused) fake hears its own session.created, as each real socket sends one.
+                queueMicrotask(() => {
+                    if (this.AutoSessionCreated && this.listeners.includes(eventListener)) {
+                        this.open = true;
+                        eventListener({ type: 'session.created', event_id: 'auto-created' } as RealtimeServerEvent);
+                    }
+                });
+            }
         } else {
             this.errorListeners.push(listener as (error: OpenAIRealtimeError) => void);
         }
@@ -125,6 +107,10 @@ class FakeConnection implements IxAIRealtimeConnection {
         }
     }
     public send(event: RealtimeClientEvent): void {
+        if (this.RequireOpen && !this.open) {
+            this.FireError(makeSdkError('could not send data'));
+            return;
+        }
         this.Sent.push(event);
     }
     public close(): void {
@@ -132,7 +118,10 @@ class FakeConnection implements IxAIRealtimeConnection {
     }
     /** Test helper: dispatch a server event to all registered listeners. */
     public Fire(event: RealtimeServerEvent): void {
-        for (const l of this.listeners) {
+        if (event.type === 'session.created') {
+            this.open = true;
+        }
+        for (const l of [...this.listeners]) {
             l(event);
         }
     }
@@ -186,6 +175,25 @@ class ClientDirectTestablexAI extends xAIRealtime {
     }
 }
 
+describe('xAIRealtime start config on a socket that is still connecting', () => {
+    it('sends the start session.update only once the socket is open, so the config reaches xAI', async () => {
+        const driver = new TestablexAIRealtime('xai-key');
+        driver.Fake.RequireOpen = true;
+        driver.Fake.AutoSessionCreated = false;
+        const session = (await driver.StartSession({
+            Model: 'grok-voice',
+            SystemPrompt: 'sys',
+            Config: { turnDetection: { Eagerness: 'high' } },
+        })) as xAIRealtimeSession;
+        const applied = session.WaitForConfigApplied();
+        driver.Fake.Fire({ type: 'session.created', event_id: 'e1' } as RealtimeServerEvent);
+        await expect(applied).resolves.toBeUndefined();
+        const update = driver.Fake.Sent.find((e) => e.type === 'session.update');
+        expect(update?.type === 'session.update' && update.session.type === 'realtime' ? (update.session as Record<string, unknown>).turn_detection : null)
+            .toMatchObject({ type: 'server_vad', silence_duration_ms: 400 });
+    });
+});
+
 describe('xAIRealtime construction', () => {
     beforeEach(() => {
         openAICtor.mockClear();
@@ -225,6 +233,13 @@ describe('xAIRealtime construction', () => {
     it('CreateClientSession omits tools when none are provided', async () => {
         const cfg = await new ClientDirectTestablexAI('k').CreateClientSession({ Model: 'grok-voice', SystemPrompt: 'hi' });
         expect((cfg.SessionConfig as Record<string, unknown>).tools).toBeUndefined();
+    });
+
+    it('CreateClientSession carries the 7200s xAI cap as MaxSessionSeconds (not the OpenAI 3600)', async () => {
+        const cfg = await new ClientDirectTestablexAI('k').CreateClientSession({ Model: 'grok-voice', SystemPrompt: 'hi' });
+        expect(cfg.MaxSessionSeconds).toBe(7200);
+        const host = await new ClientDirectTestablexAI('k').CreateClientSession({ Model: 'grok-voice', SystemPrompt: 'hi', MaxSessionSeconds: 900 });
+        expect(host.MaxSessionSeconds).toBe(900);
     });
 });
 
@@ -285,20 +300,18 @@ describe('xAIRealtime', () => {
             await driver.StartSession({ Model: 'grok-voice', SystemPrompt: 'sys' });
             const update = driver.Fake.Sent.find((e) => e.type === 'session.update');
             if (update?.type === 'session.update' && update.session.type === 'realtime') {
-                // input transcription (both-role parity) AND explicit server-VAD turn detection with
-                // create_response, so Grok commits the user's turn and auto-replies (+ barge-in interrupt).
-                expect(update.session.audio).toEqual({
-                    input: {
-                        transcription: { model: 'whisper-1' },
-                        turn_detection: { type: 'server_vad', create_response: true, interrupt_response: true },
-                    },
-                });
+                // input transcription (both-role parity) under `audio`, AND explicit server-VAD turn
+                // detection with create_response at the session TOP LEVEL (where Grok Voice reads it),
+                // so Grok commits the user's turn and auto-replies (+ barge-in interrupt).
+                expect(update.session.audio).toEqual({ input: { transcription: { model: 'grok-transcribe' } } });
+                expect((update.session as Record<string, unknown>).turn_detection)
+                    .toEqual({ type: 'server_vad', create_response: true, interrupt_response: true });
             } else {
                 throw new Error('expected realtime session.update');
             }
         });
 
-        it('lets the Config bag override the default audio/input-transcription block', async () => {
+        it('merges a Config bag audio override into the default audio block (the bag leaf wins, built turn_detection survives at the top level)', async () => {
             await driver.StartSession({
                 Model: 'grok-voice',
                 SystemPrompt: 'sys',
@@ -307,6 +320,39 @@ describe('xAIRealtime', () => {
             const update = driver.Fake.Sent.find((e) => e.type === 'session.update');
             if (update?.type === 'session.update' && update.session.type === 'realtime') {
                 expect(update.session.audio).toEqual({ input: { transcription: { model: 'grok-transcribe' } } });
+                expect((update.session as Record<string, unknown>).turn_detection)
+                    .toEqual({ type: 'server_vad', create_response: true, interrupt_response: true });
+            } else {
+                throw new Error('expected realtime session.update');
+            }
+        });
+
+        it('a raw audio override merges into the required explicit server_vad block, sent at the top level', async () => {
+            await driver.StartSession({
+                Model: 'grok-voice',
+                SystemPrompt: 'sys',
+                Config: { audio: { input: { turn_detection: { idle_timeout_ms: 5000 } } } },
+            });
+            const update = driver.Fake.Sent.find((e) => e.type === 'session.update');
+            if (update?.type === 'session.update' && update.session.type === 'realtime') {
+                expect((update.session as Record<string, unknown>).turn_detection)
+                    .toEqual({ type: 'server_vad', create_response: true, interrupt_response: true, idle_timeout_ms: 5000 });
+                expect(update.session.audio?.input).not.toHaveProperty('turn_detection');
+            } else {
+                throw new Error('expected realtime session.update');
+            }
+        });
+
+        it('a raw audio override in meeting mode keeps the floor on the top-level turn_detection', async () => {
+            await driver.StartSession({
+                Model: 'grok-voice',
+                SystemPrompt: 'sys',
+                Config: { disableAutoResponse: true, audio: { input: { turn_detection: { idle_timeout_ms: 5000, create_response: true } } } },
+            });
+            const update = driver.Fake.Sent.find((e) => e.type === 'session.update');
+            if (update?.type === 'session.update' && update.session.type === 'realtime') {
+                expect((update.session as Record<string, unknown>).turn_detection)
+                    .toEqual({ type: 'server_vad', create_response: false, interrupt_response: true, idle_timeout_ms: 5000 });
             } else {
                 throw new Error('expected realtime session.update');
             }
@@ -331,11 +377,32 @@ describe('xAIRealtime', () => {
         it('SendInput appends base64 PCM16 audio', async () => {
             const session = await driver.StartSession({ Model: 'grok-voice', SystemPrompt: 'sys' });
             const bytes = new Uint8Array([1, 2, 3, 4]);
-            session.SendInput(bytes.buffer);
+            session.SendInput({ Data: bytes.buffer, Kind: 'audio' });
             const append = driver.Fake.Sent.find((e) => e.type === 'input_audio_buffer.append');
             expect(append).toBeDefined();
             if (append?.type === 'input_audio_buffer.append') {
                 expect(append.audio).toBe(Buffer.from(bytes).toString('base64'));
+            }
+        });
+
+        it('SendInput drops a video frame instead of appending it as audio, reports it once, and still appends audio (#5091)', async () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            try {
+                const session = await driver.StartSession({ Model: 'grok-voice', SystemPrompt: 'sys' });
+                driver.Fake.Sent = [];
+                const jpeg = new Uint8Array([0xff, 0xd8, 0xff]);
+                session.SendInput({ Data: jpeg.buffer, Kind: 'video', MimeType: 'image/jpeg' });
+                session.SendInput({ Data: jpeg.buffer, Kind: 'video', MimeType: 'image/jpeg' });
+
+                expect(driver.Fake.Sent).toEqual([]);
+                const drops = warn.mock.calls.filter((call) => String(call[0]).startsWith('[xaiRealtime] Dropped video input of type image/jpeg'));
+                expect(drops).toHaveLength(1);
+
+                const audio = new Uint8Array([1, 2, 3, 4]);
+                session.SendInput({ Data: audio.buffer, Kind: 'audio' });
+                expect(driver.Fake.Sent).toEqual([{ type: 'input_audio_buffer.append', audio: Buffer.from(audio).toString('base64') }]);
+            } finally {
+                warn.mockRestore();
             }
         });
 
@@ -705,13 +772,18 @@ describe('xAIRealtime', () => {
     });
 
     describe('lifecycle', () => {
-        it('Close removes the event + error listeners and closes the connection', async () => {
+        it('Close removes the session\'s event + error listeners, leaves a no-op error guard, and closes the connection', async () => {
             const session = await driver.StartSession({ Model: 'grok-voice', SystemPrompt: 'sys' });
+            const onError = vi.fn();
+            session.OnError(onError);
             expect(driver.Fake.ListenerCount).toBe(1);
             expect(driver.Fake.ErrorListenerCount).toBe(1);
             await session.Close();
             expect(driver.Fake.ListenerCount).toBe(0);
-            expect(driver.Fake.ErrorListenerCount).toBe(0);
+            // The guard keeps the SDK from turning a late socket error into an unhandled rejection; it reaches no one.
+            expect(driver.Fake.ErrorListenerCount).toBe(1);
+            driver.Fake.FireError(makeSdkError('closed before the connection was established'));
+            expect(onError).not.toHaveBeenCalled();
             expect(driver.Fake.Closed).toBe(true);
         });
 
@@ -739,12 +811,12 @@ describe('xAIRealtime GA feature gating (profile-driven)', () => {
         driver = new TestablexAIRealtime('test-key');
     });
 
-    it('scrubs reasoningEffort/parallelToolCalls/mcpTools from the Config bag WITHOUT translating them (unconfirmed on Grok Voice)', async () => {
+    it('translates reasoningEffort and mcpTools, but still scrubs parallelToolCalls (undocumented on Grok Voice)', async () => {
         await driver.StartSession({
-            Model: 'grok-voice',
+            Model: 'grok-voice-3.0',
             SystemPrompt: 'sys',
             Config: {
-                reasoningEffort: 'high',
+                reasoningEffort: 'none',
                 parallelToolCalls: true,
                 mcpTools: [{ type: 'mcp', server_label: 'kb', server_url: 'https://mcp.example.com' }],
             },
@@ -752,11 +824,10 @@ describe('xAIRealtime GA feature gating (profile-driven)', () => {
         const update = driver.Fake.Sent.find((e) => e.type === 'session.update');
         if (update?.type === 'session.update' && update.session.type === 'realtime') {
             const session = update.session as Record<string, unknown>;
-            // Not translated (profile gates are OFF until xAI documents support)…
-            expect(session.reasoning).toBeUndefined();
+            expect(session.reasoning).toEqual({ effort: 'none' });
+            expect(session.tools).toEqual([{ type: 'mcp', server_label: 'kb', server_url: 'https://mcp.example.com' }]);
             expect(session.parallel_tool_calls).toBeUndefined();
-            expect(session.tools).toBeUndefined();
-            // …and never leaked raw (Grok would reject unknown fields).
+            // …and none of the MJ keys leak raw (Grok would reject unknown fields).
             expect(session.reasoningEffort).toBeUndefined();
             expect(session.parallelToolCalls).toBeUndefined();
             expect(session.mcpTools).toBeUndefined();
@@ -769,7 +840,7 @@ describe('xAIRealtime GA feature gating (profile-driven)', () => {
         await driver.StartSession({ Model: 'grok-voice', SystemPrompt: 'sys' });
         const update = driver.Fake.Sent.find((e) => e.type === 'session.update');
         if (update?.type === 'session.update' && update.session.type === 'realtime') {
-            const turnDetection = (update.session.audio as { input?: { turn_detection?: Record<string, unknown> } })?.input?.turn_detection;
+            const turnDetection = (update.session as Record<string, unknown>).turn_detection;
             expect(turnDetection).toMatchObject({ type: 'server_vad', create_response: true, interrupt_response: true });
         } else {
             throw new Error('expected realtime session.update');
@@ -782,11 +853,79 @@ describe('xAIRealtime GA feature gating (profile-driven)', () => {
         if (update?.type === 'session.update' && update.session.type === 'realtime') {
             const session = update.session as Record<string, unknown>;
             expect(session.disableAutoResponse).toBeUndefined();
-            const turnDetection = (session.audio as { input?: { turn_detection?: Record<string, unknown> } })?.input?.turn_detection;
-            expect(turnDetection).toMatchObject({ type: 'server_vad', create_response: false, interrupt_response: true });
+            expect(session.turn_detection).toMatchObject({ type: 'server_vad', create_response: false, interrupt_response: true });
         } else {
             throw new Error('expected realtime session.update');
         }
+    });
+
+    describe('Eagerness silence ladder (xAI has no eagerness knob)', () => {
+        async function startTurnDetection(turnDetection: Record<string, unknown>, extra: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+            await driver.StartSession({ Model: 'grok-voice', SystemPrompt: 'sys', Config: { turnDetection, ...extra } });
+            const update = driver.Fake.Sent.find((e) => e.type === 'session.update');
+            if (update?.type === 'session.update' && update.session.type === 'realtime') {
+                const td = (update.session as { turn_detection?: Record<string, unknown> }).turn_detection;
+                if (!td) throw new Error('expected turn_detection in session.update');
+                expect(td).not.toHaveProperty('eagerness');
+                return td;
+            }
+            throw new Error('expected realtime session.update');
+        }
+
+        it("Eagerness 'low' alone -> silence_duration_ms 1200", async () => {
+            expect(await startTurnDetection({ Eagerness: 'low' })).toMatchObject({ type: 'server_vad', silence_duration_ms: 1200 });
+        });
+
+        it("Eagerness 'high' -> 400; 'auto' -> 700", async () => {
+            expect(await startTurnDetection({ Mode: 'serverVad', Eagerness: 'high' })).toMatchObject({ silence_duration_ms: 400 });
+            driver.Fake.Sent.length = 0;
+            expect(await startTurnDetection({ Mode: 'serverVad', Eagerness: 'auto' })).toMatchObject({ silence_duration_ms: 700 });
+        });
+
+        it('explicit SilenceDurationMs 900 beats the ladder', async () => {
+            expect(await startTurnDetection({ Mode: 'serverVad', Eagerness: 'low', SilenceDurationMs: 900 })).toMatchObject({ silence_duration_ms: 900 });
+        });
+
+        it('no Eagerness and no silence -> no silence_duration_ms', async () => {
+            expect(await startTurnDetection({ Mode: 'serverVad', Threshold: 0.6 })).not.toHaveProperty('silence_duration_ms');
+        });
+
+        it('explicit SilenceDurationMs 900 with Eagerness and no Mode -> 900', async () => {
+            expect(await startTurnDetection({ Eagerness: 'low', SilenceDurationMs: 900 })).toMatchObject({ type: 'server_vad', silence_duration_ms: 900 });
+        });
+
+        it('SilenceDurationMs 900 alone, no Mode -> 900', async () => {
+            expect(await startTurnDetection({ SilenceDurationMs: 900 })).toMatchObject({ type: 'server_vad', silence_duration_ms: 900 });
+        });
+
+        it('a request with no tuning field is unchanged: plain floor block', async () => {
+            const td = await startTurnDetection({});
+            expect(td).toEqual({ type: 'server_vad', create_response: true, interrupt_response: true });
+        });
+
+        it("Mode 'semanticVad' + Eagerness -> today's fallback block, no ladder value", async () => {
+            const td = await startTurnDetection({ Mode: 'semanticVad', Eagerness: 'low' });
+            expect(td).toEqual({ type: 'server_vad', create_response: true, interrupt_response: true });
+        });
+
+        it("Reconfigure after a start with Eagerness 'high' carries silence_duration_ms 400", async () => {
+            const session = (await driver.StartSession({ Model: 'grok-voice', SystemPrompt: 'sys', Config: { turnDetection: { Eagerness: 'high' } } })) as xAIRealtimeSession;
+            const before = driver.Fake.Sent.length;
+            session.Reconfigure({ DisableAutoResponse: true });
+            const frame = driver.Fake.Sent.slice(before)[0];
+            if (frame.type === 'session.update' && frame.session.type === 'realtime') {
+                const td = (frame.session as { turn_detection?: Record<string, unknown> }).turn_detection;
+                expect(td).toMatchObject({ create_response: false, silence_duration_ms: 400 });
+                expect(td).not.toHaveProperty('eagerness');
+            } else {
+                throw new Error('expected realtime session.update from Reconfigure');
+            }
+        });
+
+        it('the ladder keeps the meeting floor', async () => {
+            const td = await startTurnDetection({ Mode: 'serverVad', Eagerness: 'high' }, { disableAutoResponse: true });
+            expect(td).toMatchObject({ create_response: false, interrupt_response: true, silence_duration_ms: 400 });
+        });
     });
 });
 
@@ -797,10 +936,13 @@ describe('xAIRealtime edge coverage (shared-driver surface)', () => {
         driver = new TestablexAIRealtime('test-key');
     });
 
-    it('resolves WaitForConfigApplied immediately (non-deferring profile sends config synchronously)', async () => {
+    it('holds the start config until session.created, then resolves WaitForConfigApplied', async () => {
+        driver.Fake.AutoSessionCreated = false;
         const session = (await driver.StartSession({ Model: 'grok-voice', SystemPrompt: 'sys' })) as xAIRealtimeSession;
+        // Nothing on the socket before the server's first frame: a send there would be dropped on a connecting socket.
+        expect(driver.Fake.Sent.some((e) => e.type === 'session.update')).toBe(false);
+        driver.Fake.Fire({ type: 'session.created', event_id: 'e' } as RealtimeServerEvent);
         await expect(session.WaitForConfigApplied()).resolves.toBeUndefined();
-        // Config already on the socket BEFORE any server frame — xAI accepts it right after connect.
         expect(driver.Fake.Sent[0]?.type).toBe('session.update');
     });
 
@@ -815,26 +957,25 @@ describe('xAIRealtime edge coverage (shared-driver surface)', () => {
         }
     });
 
-    it('scrubs the MJ-normalized effortLevel key too (not just reasoningEffort) while gates are off', async () => {
-        await driver.StartSession({ Model: 'grok-voice', SystemPrompt: 'sys', Config: { effortLevel: 85 } });
+    it('maps the MJ-normalized effortLevel key onto the reasoning switch, and never sends it raw', async () => {
+        await driver.StartSession({ Model: 'grok-voice-3.0', SystemPrompt: 'sys', Config: { effortLevel: 85 } });
         const update = driver.Fake.Sent.find((e) => e.type === 'session.update');
         if (update?.type === 'session.update' && update.session.type === 'realtime') {
             const session = update.session as Record<string, unknown>;
-            expect(session.reasoning).toBeUndefined();
+            expect(session.reasoning).toEqual({ effort: 'high' });
             expect(session.effortLevel).toBeUndefined();
         } else {
             throw new Error('expected realtime session.update');
         }
     });
 
-    it('keeps voice output OFF for Grok even when a voice is configured (unconfirmed on the endpoint)', async () => {
-        await driver.StartSession({ Model: 'grok-voice', SystemPrompt: 'sys', Config: { voice: 'sage' } });
+    it('sends a configured voice at the session TOP LEVEL, never under audio.output', async () => {
+        await driver.StartSession({ Model: 'grok-voice-3.0', SystemPrompt: 'sys', Config: { voice: 'ara' } });
         const update = driver.Fake.Sent.find((e) => e.type === 'session.update');
         if (update?.type === 'session.update' && update.session.type === 'realtime') {
             const session = update.session as Record<string, unknown>;
-            const audio = session.audio as { output?: unknown };
-            expect(audio.output).toBeUndefined();
-            expect(session.voice).toBeUndefined(); // scrubbed, never raw
+            expect(session.voice).toBe('ara');
+            expect((session.audio as { output?: unknown }).output).toBeUndefined();
         } else {
             throw new Error('expected realtime session.update');
         }
@@ -844,8 +985,8 @@ describe('xAIRealtime edge coverage (shared-driver surface)', () => {
         const cd = new ClientDirectTestablexAI('k');
         const cfg = await cd.CreateClientSession({ Model: 'grok-voice', SystemPrompt: 'sys', Config: { disableAutoResponse: true } });
         const sc = cfg.SessionConfig as Record<string, unknown>;
-        const td = (sc.audio as { input?: { turn_detection?: Record<string, unknown> } }).input?.turn_detection;
-        expect(td).toMatchObject({ type: 'server_vad', create_response: false, interrupt_response: true });
+        expect(sc.turn_detection).toMatchObject({ type: 'server_vad', create_response: false, interrupt_response: true });
+        expect((sc.audio as { input?: { turn_detection?: unknown } }).input?.turn_detection).toBeUndefined();
         expect(sc.disableAutoResponse).toBeUndefined();
     });
 
@@ -872,17 +1013,453 @@ describe('xAIRealtime edge coverage (shared-driver surface)', () => {
 
     it('inherits live Reconfigure with the Grok transcription model', async () => {
         const session = (await driver.StartSession({ Model: 'grok-voice', SystemPrompt: 'sys' })) as xAIRealtimeSession;
-        expect(session.Capabilities).toEqual({ CanReconfigureTurnMode: true, SupportsDynamicToolSet: true });
+        // The session carries xAI's own ceiling, not the OpenAI parent's.
+        expect(session.Capabilities).toEqual({
+            ProviderMaxSessionSeconds: 7200,
+            SupportedTurnSettings: { Mode: 'exact', Eagerness: 'approximate', SilenceDurationMs: 'exact', Threshold: 'exact' },
+            CanReconfigureTurnMode: true,
+            SupportsDynamicToolSet: true,
+            SupportsTextOnlyOutput: true,
+            SupportsSilentAudioMode: true,
+        });
+        expect(session.Capabilities?.ProviderMaxSessionSeconds).toBe(xAIRealtime.DriverFacts.ProviderMaxSessionSeconds);
         expect(xAIRealtime.SupportsDynamicToolSet).toBe(true);
         const before = driver.Fake.Sent.length;
         session.Reconfigure({ DisableAutoResponse: true });
         const frame = driver.Fake.Sent.slice(before)[0];
         if (frame.type === 'session.update' && frame.session.type === 'realtime') {
             const audio = frame.session.audio as { input?: { transcription?: { model?: string }; turn_detection?: Record<string, unknown> } };
-            expect(audio.input?.transcription?.model).toBe('whisper-1');
-            expect(audio.input?.turn_detection).toMatchObject({ create_response: false });
+            expect(audio.input?.transcription?.model).toBe('grok-transcribe');
+            expect(audio.input?.turn_detection).toBeUndefined();
+            expect((frame.session as Record<string, unknown>).turn_detection).toMatchObject({ create_response: false });
         } else {
             throw new Error('expected realtime session.update from Reconfigure');
         }
+    });
+
+    it('sends resumption: { enabled: true } in session.update on the socket unless ZeroDataRetention is true, while omitting it from the REST client_secrets mint (#12)', async () => {
+        await driver.StartSession({ Model: 'grok-voice', SystemPrompt: 'sys' });
+        const update = driver.Fake.Sent.find((e) => e.type === 'session.update');
+        if (update?.type === 'session.update' && update.session.type === 'realtime') {
+            const session = update.session as Record<string, unknown>;
+            expect(session['resumption']).toEqual({ enabled: true });
+        } else {
+            throw new Error('expected realtime session.update');
+        }
+
+        const zdrDriver = new TestablexAIRealtime('test-key');
+        await zdrDriver.StartSession({ Model: 'grok-voice', SystemPrompt: 'sys', ZeroDataRetention: true });
+        const zdrUpdate = zdrDriver.Fake.Sent.find((e) => e.type === 'session.update');
+        if (zdrUpdate?.type === 'session.update' && zdrUpdate.session.type === 'realtime') {
+            const session = zdrUpdate.session as Record<string, unknown>;
+            expect(session['resumption']).toBeUndefined();
+        } else {
+            throw new Error('expected realtime session.update for ZDR');
+        }
+
+        const cd = new ClientDirectTestablexAI('k');
+        await cd.CreateClientSession({ Model: 'grok-voice', SystemPrompt: 'sys' });
+        const mintSession = cd.LastSecretParams?.session as Record<string, unknown> | undefined;
+        expect(mintSession?.['resumption']).toBeUndefined();
+    });
+});
+
+/** Driver whose every connection is a fresh fake: the first opens on its own, later ones answer only what a test fires. */
+class ReconnectingxAIRealtime extends xAIRealtime {
+    public readonly Connections: FakeConnection[] = [];
+    public readonly ResumptionHandlesUsed: Array<string | undefined> = [];
+    protected override createConnection(_model: string, resumptionHandle?: string): IxAIRealtimeConnection {
+        const conn = new FakeConnection();
+        conn.AutoSessionCreated = this.Connections.length === 0;
+        this.Connections.push(conn);
+        this.ResumptionHandlesUsed.push(resumptionHandle);
+        return conn;
+    }
+}
+
+describe('xAIRealtime reconnect keeps the frames that come with session.created', () => {
+    const conversationCreated = (id: string): RealtimeServerEvent =>
+        ({ type: 'conversation.created', event_id: 'e', conversation: { id, object: 'realtime.conversation' } }) as RealtimeServerEvent;
+
+    it.each([
+        ['an explicit native resumption', true],
+        ['a default lossless reseed', false],
+    ])('records the conversation.created that arrives with the new connection\'s session.created, after %s', async (_move, explicitNative) => {
+        const driver = new ReconnectingxAIRealtime('xai-key');
+        const session = (await driver.StartSession({
+            Model: 'grok-voice',
+            SystemPrompt: 'sys',
+            ...(explicitNative ? { Config: { trustNativeResumption: true } } : {}),
+        })) as xAIRealtimeSession;
+        await session.WaitForConfigApplied();
+        driver.Connections[0].Fire(conversationCreated('conv_1'));
+        expect(session.ResumptionHandle).toBe('conv_1');
+
+        const reconnect = session.TriggerReconnect('connection-lost');
+        const second = driver.Connections[1];
+        // One burst, as xAI sends them: both frames arrive before the reconnect's wait for session.created resumes.
+        second.Fire({ type: 'session.created', event_id: 'e2' } as RealtimeServerEvent);
+        second.Fire(conversationCreated('conv_2'));
+        expect(await reconnect).toBe(true);
+
+        expect(driver.ResumptionHandlesUsed[1]).toBe(explicitNative ? 'conv_1' : undefined);
+        expect(session.ResumptionHandle).toBe('conv_2');
+        await session.Close();
+    });
+
+    it('defaults TrustsNativeResumption to false across server and client-direct xAI sessions and preserves full memory across drop + subsequent reconnects', async () => {
+        const driver = new ReconnectingxAIRealtime('xai-key');
+        expect(driver.TrustsNativeResumption).toBe(false);
+
+        const cd = new ClientDirectTestablexAI('k');
+        const minted = await cd.CreateClientSession({ Model: 'grok-voice', SystemPrompt: 'sys' });
+        expect(minted.TrustNativeResumption).toBe(false);
+
+        const session = (await driver.StartSession({ Model: 'grok-voice', SystemPrompt: 'sys' })) as xAIRealtimeSession;
+        expect(session.TrustsNativeResumption).toBe(false);
+        await session.WaitForConfigApplied();
+
+        // Initial conversation conv_1 receives spoken turns, screen context notes, and ephemeral progress
+        driver.Connections[0].Fire(conversationCreated('conv_1'));
+        driver.Connections[0].Fire({
+            type: 'conversation.item.input_audio_transcription.completed',
+            transcript: 'Remember my launch code is 7788.',
+            content_index: 0,
+            event_id: 'e_u1',
+            item_id: 'item_u1',
+        } as RealtimeServerEvent);
+        driver.Connections[0].Fire({
+            type: 'response.output_audio_transcript.done',
+            transcript: 'Noted — launch code 7788.',
+            content_index: 0,
+            event_id: 'e_a1',
+            item_id: 'item_a1',
+            output_index: 0,
+            response_id: 'r1',
+        } as RealtimeServerEvent);
+        session.SendContextNote('[app-context]\nlocation: Explorer › Old Screen', { StateKey: 'app-context' });
+        session.SendContextNote('[app-context]\nlocation: Explorer › Current Screen', { StateKey: 'app-context' });
+        session.SendContextNote('[delegated-agent progress] running step 1', { Ephemeral: true });
+
+        // Network drop -> recovers onto conv_2 via text seeding (NOT ?conversation_id=conv_1)
+        const r1 = session.TriggerReconnect('connection-lost');
+        driver.Connections[1].Fire({ type: 'session.created', event_id: 's2' } as RealtimeServerEvent);
+        driver.Connections[1].Fire(conversationCreated('conv_2'));
+        expect(await r1).toBe(true);
+
+        // Next planned reconnect -> recovers onto conv_3 via text seeding (NOT ?conversation_id=conv_2)
+        const r2 = session.TriggerReconnect('duration-expiry');
+        driver.Connections[2].Fire({ type: 'session.created', event_id: 's3' } as RealtimeServerEvent);
+        driver.Connections[2].Fire(conversationCreated('conv_3'));
+        expect(await r2).toBe(true);
+
+        expect(driver.ResumptionHandlesUsed).toEqual([undefined, undefined, undefined]);
+        for (const conn of [driver.Connections[1], driver.Connections[2]]) {
+            const seededText = JSON.stringify(conn.Sent.filter((e) => e.type === 'conversation.item.create'));
+            expect(seededText).toContain('Remember my launch code is 7788.');
+            expect(seededText).toContain('Noted — launch code 7788.');
+            expect(seededText).toContain('Current Screen');
+            expect(seededText).not.toContain('Old Screen');
+            expect(seededText).not.toContain('delegated-agent progress');
+        }
+        await session.Close();
+    });
+});
+
+describe('MapEffortLevelToGrokRealtime (Grok Voice reasoning switch)', () => {
+    it('turns reasoning OFF for none, minimal and the 1–20 numeric band', () => {
+        expect(MapEffortLevelToGrokRealtime('none')).toBe('none');
+        expect(MapEffortLevelToGrokRealtime(' Minimal ')).toBe('none');
+        expect(MapEffortLevelToGrokRealtime('1')).toBe('none');
+        expect(MapEffortLevelToGrokRealtime('20')).toBe('none');
+    });
+
+    it('turns reasoning ON for every other recognized level', () => {
+        for (const level of ['low', 'medium', 'high', 'xhigh', '21', '50', '100']) {
+            expect(MapEffortLevelToGrokRealtime(level)).toBe('high');
+        }
+    });
+
+    it('drops values it cannot map rather than sending them raw', () => {
+        expect(MapEffortLevelToGrokRealtime('turbo')).toBeUndefined();
+        expect(MapEffortLevelToGrokRealtime('0')).toBeUndefined();
+        expect(MapEffortLevelToGrokRealtime('-5')).toBeUndefined();
+    });
+});
+
+describe('xAIRealtime Grok Voice 3.0 features', () => {
+    let driver: TestablexAIRealtime;
+
+    beforeEach(() => {
+        driver = new TestablexAIRealtime('test-key');
+    });
+
+    /** The first session.update the driver sent, as a plain record. */
+    function firstSessionUpdate(): Record<string, unknown> {
+        const update = driver.Fake.Sent.find((e) => e.type === 'session.update');
+        if (update?.type !== 'session.update') {
+            throw new Error('expected a session.update');
+        }
+        return update.session as Record<string, unknown>;
+    }
+
+    /** The input-transcription block of a session record. */
+    function transcriptionOf(session: Record<string, unknown>): Record<string, unknown> | undefined {
+        return (session.audio as { input?: { transcription?: Record<string, unknown> } } | undefined)?.input?.transcription;
+    }
+
+    it('lists the 26 built-in voices, labelled for the picker', () => {
+        const voices = new xAIRealtime('k').SupportedVoices;
+        expect(voices).toHaveLength(26);
+        expect(voices).toHaveLength(XAI_REALTIME_VOICES.length);
+        expect(voices).toContainEqual({ ID: 'eve', Name: 'Eve' });
+        expect(voices).toContainEqual({ ID: 'ara', Name: 'Ara' });
+    });
+
+    it('passes a custom voice ID through untouched (the picker list is not an allow-list)', async () => {
+        await driver.StartSession({ Model: 'grok-voice-3.0', SystemPrompt: 'sys', Config: { voice: 'my-cloned-voice-123' } });
+        expect(firstSessionUpdate().voice).toBe('my-cloned-voice-123');
+    });
+
+    it('sends voiceSpeed as audio.output.speed, clamped to Grok\'s 0.7–1.5 range', async () => {
+        await driver.StartSession({ Model: 'grok-voice-3.0', SystemPrompt: 'sys', Config: { voiceSpeed: 1.2 } });
+        expect((firstSessionUpdate().audio as { output?: unknown }).output).toEqual({ speed: 1.2 });
+
+        const slow = new TestablexAIRealtime('k');
+        await slow.StartSession({ Model: 'grok-voice-3.0', SystemPrompt: 'sys', Config: { voiceSpeed: 0.25 } });
+        const update = slow.Fake.Sent.find((e) => e.type === 'session.update');
+        if (update?.type === 'session.update') {
+            const session = update.session as Record<string, unknown>;
+            expect((session.audio as { output?: unknown }).output).toEqual({ speed: 0.7 });
+            expect(session.voiceSpeed).toBeUndefined();
+        } else {
+            throw new Error('expected a session.update');
+        }
+    });
+
+    it('adds the first expected language as language_hint and the keyterms to grok-transcribe', async () => {
+        await driver.StartSession({
+            Model: 'grok-voice-3.0',
+            SystemPrompt: 'sys',
+            Config: { transcriptionLanguages: ['es-MX', 'en-US'], transcriptionKeyterms: ['MemberJunction', 'Skip'] },
+        });
+        const session = firstSessionUpdate();
+        expect(transcriptionOf(session)).toEqual({ model: 'grok-transcribe', language_hint: 'es-MX', keyterms: ['MemberJunction', 'Skip'] });
+        expect(session.transcriptionLanguages).toBeUndefined();
+        expect(session.transcriptionKeyterms).toBeUndefined();
+    });
+
+    it('keeps keyterms within xAI\'s limits: at most 100, each at most 50 characters', async () => {
+        const many = Array.from({ length: 120 }, (_, i) => `term${i}`);
+        await driver.StartSession({
+            Model: 'grok-voice-3.0',
+            SystemPrompt: 'sys',
+            Config: { transcriptionKeyterms: ['x'.repeat(51), ...many] },
+        });
+        const keyterms = transcriptionOf(firstSessionUpdate())?.keyterms as string[];
+        expect(keyterms).toHaveLength(100);
+        expect(keyterms[0]).toBe('term0');
+        expect(keyterms.every((t) => t.length <= 50)).toBe(true);
+    });
+
+    it('maps IdleTimeoutMs onto top-level server VAD as idle_timeout_ms, even with no Mode set', async () => {
+        await driver.StartSession({ Model: 'grok-voice-3.0', SystemPrompt: 'sys', Config: { turnDetection: { IdleTimeoutMs: 8000 } } });
+        expect(firstSessionUpdate().turn_detection).toEqual({
+            type: 'server_vad', idle_timeout_ms: 8000, create_response: true, interrupt_response: true,
+        });
+    });
+
+    it('meeting mode still composes on top of an idle timeout', async () => {
+        await driver.StartSession({
+            Model: 'grok-voice-3.0',
+            SystemPrompt: 'sys',
+            Config: { disableAutoResponse: true, turnDetection: { Mode: 'serverVad', IdleTimeoutMs: 5000, SilenceDurationMs: 400 } },
+        });
+        expect(firstSessionUpdate().turn_detection).toEqual({
+            type: 'server_vad', silence_duration_ms: 400, idle_timeout_ms: 5000, create_response: false, interrupt_response: true,
+        });
+    });
+
+    it('ignores a non-integer or non-positive IdleTimeoutMs', async () => {
+        await driver.StartSession({ Model: 'grok-voice-3.0', SystemPrompt: 'sys', Config: { turnDetection: { IdleTimeoutMs: 0 } } });
+        expect(firstSessionUpdate().turn_detection).toEqual({ type: 'server_vad', create_response: true, interrupt_response: true });
+    });
+
+    it('appends the provider-hosted tools xAI documents after the function tools', async () => {
+        await driver.StartSession({
+            Model: 'grok-voice-3.0',
+            SystemPrompt: 'sys',
+            Tools: [{ Name: 'GetWeather', Description: 'weather', ParametersSchema: { type: 'object' } }],
+            Config: {
+                providerTools: [
+                    { type: 'web_search' },
+                    { type: 'x_search', allowed_x_handles: ['xai'] },
+                    { type: 'file_search', vector_store_ids: ['col-1'], max_num_results: 5 },
+                ],
+            },
+        });
+        const session = firstSessionUpdate();
+        const tools = session.tools as Array<Record<string, unknown>>;
+        expect(tools.map((t) => t.type)).toEqual(['function', 'web_search', 'x_search', 'file_search']);
+        expect(tools[2]).toEqual({ type: 'x_search', allowed_x_handles: ['xai'] });
+        expect(tools[3]).toEqual({ type: 'file_search', vector_store_ids: ['col-1'], max_num_results: 5 });
+        expect(session.providerTools).toBeUndefined();
+    });
+
+    it('drops a hosted tool type xAI does not document, and keeps the rest', async () => {
+        await driver.StartSession({
+            Model: 'grok-voice-3.0',
+            SystemPrompt: 'sys',
+            Config: { providerTools: [{ type: 'code_interpreter' }, { type: 'web_search' }, { no_type: true }] },
+        });
+        expect(firstSessionUpdate().tools).toEqual([{ type: 'web_search' }]);
+    });
+
+    it('drops a hosted tool whose function names an MJ tool already uses (xAI would fail the turn)', async () => {
+        await driver.StartSession({
+            Model: 'grok-voice-3.0',
+            SystemPrompt: 'sys',
+            Tools: [{ Name: 'web_search', Description: 'MJ web search', ParametersSchema: { type: 'object' } }],
+            Config: { providerTools: [{ type: 'web_search' }, { type: 'x_search' }] },
+        });
+        const tools = firstSessionUpdate().tools as Array<Record<string, unknown>>;
+        expect(tools.map((t) => t.type)).toEqual(['function', 'x_search']);
+        expect(tools[0].name).toBe('web_search');
+    });
+
+    it('RegisterTools re-appends the hosted tools the session config declared', async () => {
+        const session = (await driver.StartSession({
+            Model: 'grok-voice-3.0',
+            SystemPrompt: 'sys',
+            Config: {
+                providerTools: [{ type: 'web_search' }],
+                mcpTools: [{ type: 'mcp', server_label: 'kb', server_url: 'https://mcp.example.com' }],
+            },
+        })) as xAIRealtimeSession;
+        const before = driver.Fake.Sent.length;
+        await session.RegisterTools([{ Name: 'Lookup', Description: 'look up', ParametersSchema: { type: 'object' } }]);
+        const frame = driver.Fake.Sent.slice(before)[0];
+        if (frame.type !== 'session.update') {
+            throw new Error('expected a session.update from RegisterTools');
+        }
+        const tools = (frame.session as Record<string, unknown>).tools as Array<Record<string, unknown>>;
+        expect(tools.map((t) => t.type)).toEqual(['function', 'mcp', 'web_search']);
+    });
+
+    it('Reconfigure re-sends the WHOLE transcription block so the hint and keyterms survive', async () => {
+        const session = (await driver.StartSession({
+            Model: 'grok-voice-3.0',
+            SystemPrompt: 'sys',
+            Config: { transcriptionLanguages: ['fr-FR'], transcriptionKeyterms: ['Gruyère'], turnDetection: { IdleTimeoutMs: 6000 } },
+        })) as xAIRealtimeSession;
+        const before = driver.Fake.Sent.length;
+        session.Reconfigure({ DisableAutoResponse: true });
+        const frame = driver.Fake.Sent.slice(before)[0];
+        if (frame.type !== 'session.update') {
+            throw new Error('expected a session.update from Reconfigure');
+        }
+        const update = frame.session as Record<string, unknown>;
+        expect(transcriptionOf(update)).toEqual({ model: 'grok-transcribe', language_hint: 'fr-FR', keyterms: ['Gruyère'] });
+        expect(update.turn_detection).toEqual({ type: 'server_vad', idle_timeout_ms: 6000, create_response: false, interrupt_response: true });
+    });
+
+    it('client-direct: the minted SessionConfig carries every Grok Voice 3.0 setting in xAI\'s wire shape', async () => {
+        const cd = new ClientDirectTestablexAI('k');
+        const cfg = await cd.CreateClientSession({
+            Model: 'grok-voice-3.0',
+            SystemPrompt: 'sys',
+            Config: {
+                voice: 'rex',
+                voiceSpeed: 1.1,
+                effortLevel: 'minimal',
+                transcriptionLanguages: ['en-GB'],
+                turnDetection: { IdleTimeoutMs: 9000 },
+                providerTools: [{ type: 'web_search' }],
+            },
+        });
+        expect(cfg.SessionConfig).toEqual({
+            type: 'realtime',
+            model: 'grok-voice-3.0',
+            instructions: 'sys',
+            audio: { input: { transcription: { model: 'grok-transcribe', language_hint: 'en-GB' } }, output: { speed: 1.1 } },
+            voice: 'rex',
+            turn_detection: { type: 'server_vad', idle_timeout_ms: 9000, create_response: true, interrupt_response: true },
+            reasoning: { effort: 'none' },
+            tools: [{ type: 'web_search' }],
+        });
+    });
+
+    describe('inbound Grok Voice 3.0 frames', () => {
+        let session: xAIRealtimeSession;
+
+        beforeEach(async () => {
+            session = (await driver.StartSession({ Model: 'grok-voice-3.0', SystemPrompt: 'sys' })) as xAIRealtimeSession;
+        });
+
+        /** Fires a frame the OpenAI SDK union does not model (xAI-only event types). */
+        function fireXai(frame: Record<string, unknown>): void {
+            driver.Fake.Fire(frame as unknown as RealtimeServerEvent);
+        }
+
+        it('collapses streamed .updated caption snapshots and the final .completed into ONE in-place caption', () => {
+            const transcripts: Array<{ Role: string; Text: string; IsFinal: boolean; ReplacesPrevious?: boolean }> = [];
+            session.OnTranscript((t) => transcripts.push(t));
+            fireXai({ type: 'conversation.item.input_audio_transcription.updated', item_id: 'i', transcript: 'book a' });
+            fireXai({ type: 'conversation.item.input_audio_transcription.updated', item_id: 'i', transcript: 'book a table' });
+            driver.Fake.Fire({
+                type: 'conversation.item.input_audio_transcription.completed', transcript: 'Book a table for two.', content_index: 0, event_id: 'e', item_id: 'i',
+            } as RealtimeServerEvent);
+            expect(transcripts).toEqual([
+                { Role: 'user', Text: 'book a', IsFinal: true, ReplacesPrevious: false },
+                { Role: 'user', Text: 'book a table', IsFinal: true, ReplacesPrevious: true },
+                { Role: 'user', Text: 'Book a table for two.', IsFinal: true, ReplacesPrevious: true },
+            ]);
+        });
+
+        it('ignores a blank caption snapshot', () => {
+            const transcripts: unknown[] = [];
+            session.OnTranscript((t) => transcripts.push(t));
+            fireXai({ type: 'conversation.item.input_audio_transcription.updated', item_id: 'i', transcript: '   ' });
+            expect(transcripts).toEqual([]);
+        });
+
+        it('treats the idle-timeout notice as diagnostic: no transcript, no error, no interruption', () => {
+            const seen: string[] = [];
+            session.OnTranscript(() => seen.push('transcript'));
+            session.OnError(() => seen.push('error'));
+            session.OnInterruption(() => seen.push('interruption'));
+            driver.Fake.Fire({ type: 'input_audio_buffer.timeout_triggered', audio_start_ms: 0, audio_end_ms: 8000, event_id: 'e', item_id: 'i' } as RealtimeServerEvent);
+            expect(seen).toEqual([]);
+        });
+    });
+
+    it('keeps the meeting-mode floor when the bag carries a stray top-level turn_detection', async () => {
+        await driver.StartSession({
+            Model: 'grok-voice-3.0',
+            SystemPrompt: 'sys',
+            Config: {
+                disableAutoResponse: true,
+                turn_detection: { type: 'server_vad', create_response: true, interrupt_response: true },
+            },
+        });
+        expect(firstSessionUpdate().turn_detection).toEqual({
+            type: 'server_vad', create_response: false, interrupt_response: true,
+        });
+    });
+
+    it('omits top-level voice and audio.output in listen-only mode while keeping top-level turn_detection', async () => {
+        await driver.StartSession({
+            Model: 'grok-voice-3.0',
+            SystemPrompt: 'sys',
+            OutputMode: 'listen-only',
+            Config: { voice: 'eve', voiceSpeed: 1.2 },
+        });
+        const session = firstSessionUpdate();
+        expect(session.voice).toBeUndefined();
+        expect((session.audio as { output?: unknown } | undefined)?.output).toBeUndefined();
+        expect(transcriptionOf(session)).toEqual({ model: 'grok-transcribe' });
+        expect(session.turn_detection).toEqual({
+            type: 'server_vad', create_response: false, interrupt_response: true,
+        });
     });
 });
