@@ -470,3 +470,19 @@ describe('XSS / malformed-token safety', () => {
         expect(r.Tokens.at(-1)?.Kind).toBe('record');
     });
 });
+
+describe('ParseInAppLinkTokens — code ranges after an unclosed @{', () => {
+    it('never emits a JSON chip that starts in a fenced block or inline code span', () => {
+        const json = '@{"type":"record","entityName":"Accounts","ID":"1","name":"Acme"}';
+        expect(ParseInAppLinkTokens('@{ broken\n```\n' + json + '\n```').Tokens).toEqual([]);
+        expect(ParseInAppLinkTokens('@{ broken\n`' + json + '`').Tokens).toEqual([]);
+        expect(ParseInAppLinkTokens('@{ broken\n`' + json + '`', { IncludeCodeRanges: true }).Tokens).toHaveLength(1);
+    });
+
+    it('an in-code JSON span never swallows a live wiki citation', () => {
+        const text = '@{ broken\n`@{"type":"record","entityName":"Contacts","ID":"2","name":"a` [[Accounts|1|Acme]] `"}`';
+        const tokens = ParseInAppLinkTokens(text).Tokens;
+        expect(tokens.map(t => t.EntityName)).toEqual(['Accounts']);
+        expect(text.slice(tokens[0].SourceStart, tokens[0].SourceEnd)).toBe('[[Accounts|1|Acme]]');
+    });
+});

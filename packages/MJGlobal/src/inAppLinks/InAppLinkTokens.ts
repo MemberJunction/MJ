@@ -391,15 +391,14 @@ function dropConflicting(items: readonly Candidate[], blockers: readonly Candida
  * 1. an `@{...}` span fully inside a `[[app:...]]` token is dropped (it is part of the label);
  * 2. a `[[Entity|ID]]` record token overlapping any remaining `@{...}` span (chip or form /
  *    attachment blocker) is dropped — structured tokens beat wiki record citations;
- *    `@{...}` spans that start inside markdown code never block a citation (Chat skips them first);
+ *    (`@{...}` spans that start inside markdown code were already removed by the caller);
  * 3. among what remains, the outer / earlier span wins.
  */
-function resolveOverlaps(input: Candidate[], codeRanges: readonly TextRange[]): Candidate[] {
+function resolveOverlaps(input: Candidate[]): Candidate[] {
     const bySource = (source: Candidate['Source']): Candidate[] => input.filter(c => c.Source === source);
     const wikiApps = bySource('wiki-app');
     const json = dropConflicting(bySource('json'), wikiApps, (app, j) => j.Start >= app.Start && j.End <= app.End);
-    const recordBlockers = json.filter(j => !IsIndexInCodeRange(j.Start, codeRanges));
-    const records = dropConflicting(bySource('wiki-record'), recordBlockers, (j, r) => j.Start < r.End && r.Start < j.End);
+    const records = dropConflicting(bySource('wiki-record'), json, (j, r) => j.Start < r.End && r.Start < j.End);
     const candidates = [...wikiApps, ...json, ...records];
     candidates.sort((a, b) => a.Start - b.Start || b.End - a.End);
     const kept: Candidate[] = [];
@@ -453,13 +452,13 @@ export function ParseInAppLinkTokens(text: string | null | undefined, options?: 
     collectJsonCandidates(source, Boolean(options?.IncludeCodeRanges), candidates);
     collectWikiCandidates(source, codeRanges, candidates);
 
-    // JSON openers inside code were already skipped by the brace scanner (exactly like Chat's
-    // ParseSpecialContent); Chat additionally drops app chips that start in code — BEFORE they can
-    // occupy a range (ParseMessageCitations), so filter them ahead of overlap resolution.
-    const live = candidates.filter(c => !(c.Token?.Kind === 'app' && c.Source === 'json' && IsIndexInCodeRange(c.Start, codeRanges)));
+    // The brace scanner skips JSON openers inside code only while no `@{` is open, so an earlier
+    // unclosed `@{` lets in-code spans through. Chat never treats a span that starts in code as live
+    // (ParseMessageCitations / message-item), so drop them BEFORE they can occupy a range.
+    const live = candidates.filter(c => !(c.Source === 'json' && IsIndexInCodeRange(c.Start, codeRanges)));
     const kinds = options?.Kinds ? new Set<InAppLinkTokenKind>(options.Kinds) : null;
     const drafts: TokenDraft[] = [];
-    for (const c of resolveOverlaps(live, codeRanges)) {
+    for (const c of resolveOverlaps(live)) {
         if (!c.Token) {
             continue;
         }

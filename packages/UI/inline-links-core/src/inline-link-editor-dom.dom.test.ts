@@ -113,6 +113,47 @@ describe('inline-link editor DOM controller (L1)', () => {
         expect(chip.getAttribute('title')).not.toContain('click to open');
     });
 
+    it('a point at the start of the line after a block counts the block\'s line break', () => {
+        const root = document.createElement('div');
+        const block = document.createElement('div');
+        block.textContent = 'hello';
+        const world = document.createTextNode('world');
+        root.append(block, world);
+        expect(SerializeEditorNodes(root)).toBe('hello\nworld');
+        expect(SourceOffsetOfPoint(root, world, 0)).toBe(6);
+        expect(SourceOffsetOfPoint(root, world, 1)).toBe(7);
+        expect(SourceOffsetOfPoint(root, block.firstChild as Text, 5)).toBe(5);
+        expect(SourceOffsetOfPoint(root, root, 2)).toBe(11);
+
+        const root2 = document.createElement('div');
+        const blank = document.createElement('div');
+        blank.append(document.createElement('br'));
+        const b = document.createTextNode('b');
+        root2.append(document.createTextNode('a'), blank, b);
+        expect(SerializeEditorNodes(root2)).toBe('a\n\nb');
+        expect(SourceOffsetOfPoint(root2, b, 0)).toBe(3);
+        expect(SourceOffsetOfPoint(root2, b, 1)).toBe(4);
+    });
+
+    it('a chip after a block maps to the next line (before) and its end (after)', () => {
+        const root = surface(REC);
+        const chip = root.firstChild as HTMLElement;
+        const block = document.createElement('div');
+        block.textContent = 'hello';
+        root.replaceChildren(block, chip);
+        expect(SerializeEditorNodes(root)).toBe(`hello\n${REC}`);
+        expect(SourceOffsetOfPoint(root, chip, 0, 'before')).toBe(6);
+        expect(SourceOffsetOfPoint(root, chip, 0, 'after')).toBe(6 + REC.length);
+    });
+
+    it('a point after a final block with nothing following clamps to the end', () => {
+        const root = document.createElement('div');
+        const block = document.createElement('div');
+        block.textContent = 'hello';
+        root.append(block);
+        expect(SourceOffsetOfPoint(root, root, 1)).toBe(5);
+    });
+
     it('detects new-tab gestures', () => {
         expect(IsOpenInNewTabGesture(new MouseEvent('click', { ctrlKey: true }))).toBe(true);
         expect(IsOpenInNewTabGesture(new MouseEvent('auxclick', { button: 1 }))).toBe(true);

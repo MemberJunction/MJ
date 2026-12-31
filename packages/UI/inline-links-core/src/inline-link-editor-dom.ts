@@ -271,27 +271,61 @@ export function IsCanonicalEditorContent(root: HTMLElement, isKnownChip: (el: HT
     });
 }
 
+/** Private-use sentinel marking a DOM point inside a cloned editor tree (never valid source text). */
+const POINT_SENTINEL = '\uE000\uE001\uE000';
+
+/** Child-index path from `root` down to `node` (`root.contains(node)` must hold). */
+function childIndexPath(root: Node, node: Node): number[] {
+    const path: number[] = [];
+    for (let n: Node = node; n !== root && n.parentNode; n = n.parentNode) {
+        path.unshift(Array.from(n.parentNode.childNodes).indexOf(n as ChildNode));
+    }
+    return path;
+}
+
 /**
  * Source offset of a DOM point (`container`, `offset`) inside `root`. A point inside an atomic
  * chip snaps to the chip's start (`before`) or end (`after`).
+ *
+ * The point is marked with a sentinel in a deep clone and the WHOLE clone is serialized, so the
+ * serializer's look-ahead decisions (the line break deferred after a block, placeholder `<br>`s)
+ * are made exactly as for the live content — serializing only a truncated prefix loses the
+ * deferred break when the point sits at the start of the line after a block.
  */
 export function SourceOffsetOfPoint(root: HTMLElement, container: Node, offset: number, affinity: 'before' | 'after' = 'after'): number {
+    const fullLength = SerializeEditorNodes(root).length;
     if (!root.contains(container)) {
-        return SerializeEditorNodes(root).length;
+        return fullLength;
     }
     const chip = ClosestEditorChip(container, root);
-    const range = root.ownerDocument.createRange();
-    range.setStart(root, 0);
-    if (chip && affinity === 'before') {
-        range.setEndBefore(chip);
-    } else if (chip) {
-        range.setEndAfter(chip);
+    const clone = root.cloneNode(true) as HTMLElement;
+    const resolve = (live: Node): Node => {
+        let n: Node = clone;
+        for (const i of childIndexPath(root, live)) {
+            n = n.childNodes[i] ?? n;
+        }
+        return n;
+    };
+    const sentinel = root.ownerDocument.createTextNode(POINT_SENTINEL);
+    if (chip) {
+        const target = resolve(chip);
+        if (affinity === 'before') {
+            target.parentNode?.insertBefore(sentinel, target);
+        } else {
+            target.parentNode?.insertBefore(sentinel, target.nextSibling);
+        }
+    } else if (container.nodeType === 3) {
+        const target = resolve(container) as Text;
+        const at = Math.max(0, Math.min(offset, target.length));
+        target.parentNode?.insertBefore(sentinel, at < target.length ? target.splitText(at) : target.nextSibling);
     } else {
-        range.setEnd(container, offset);
+        const target = resolve(container);
+        target.insertBefore(sentinel, target.childNodes[offset] ?? null);
     }
-    // Clamp: a point past the root's trailing placeholder `<br>` serializes that `<br>` as a real
-    // break inside the cloned fragment, but it carries no source text.
-    return Math.min(SerializeEditorNodes(range.cloneContents()).length, SerializeEditorNodes(root).length);
+    const index = SerializeEditorNodes(clone).indexOf(POINT_SENTINEL);
+    // Clamp: a point past the trailing content (e.g. after the placeholder `<br>`, or after a final
+    // block with nothing following it) carries no source text of its own.
+    return index < 0 ? fullLength : Math.min(index, fullLength);
 }
 
 /**

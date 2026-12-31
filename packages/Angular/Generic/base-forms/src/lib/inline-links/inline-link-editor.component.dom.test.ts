@@ -3,6 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { SerializeAppLinkToken, SerializeRecordLinkToken } from '@memberjunction/global';
 import { MjInlineLinkEditorComponent } from './inline-link-editor.component';
+import { MjRecordPreviewPopoverService } from '../preview-popover/record-preview-popover.service';
 import { CHIP_TOKEN_ATTR, GetSourceSelection, IsCanonicalEditorContent, PlaceCaretAtSourceOffset, SerializeEditorNodes, SourceOffsetOfPoint } from '@memberjunction/inline-links-core';
 import type { RecordChipClickedEventArgs } from '@memberjunction/entity-forms-core';
 
@@ -367,6 +368,63 @@ describe('MjInlineLinkEditorComponent (DOM)', () => {
         document.dispatchEvent(new MouseEvent('mouseup'));
         await new Promise(r => setTimeout(r, 0));
         expect(emitted).toEqual([`@x ${REC} y`]); // chip untouched
+    });
+
+    it('a right-click on a chip with the picker open never arms a stale click swallow', async () => {
+        const { surface, emitted, keydown, cmp } = render(`x ${REC} y`);
+        PlaceCaretAtSourceOffset(surface, 0);
+        keydown('@');
+        await new Promise(r => setTimeout(r, 0));
+        const remove = surface.querySelector('.mj-ilink-chip__remove') as HTMLElement;
+        remove.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 })); // context menu eats mouseup
+        expect(cmp.PickerOpen).toBe(false);
+        expect(emitted).toEqual([`@x ${REC} y`]);
+        // The user's next real click on × must act on the chip, not be silently swallowed.
+        (surface.querySelector('.mj-ilink-chip__remove') as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(emitted).toEqual([`@x ${REC} y`, '@x  y']);
+    });
+
+    it('a right-click inside the text with the picker open dismisses it without waiting for mouseup', async () => {
+        const { surface, emitted, keydown, cmp } = render('ab cd');
+        PlaceCaretAtSourceOffset(surface, 3);
+        keydown('@');
+        await new Promise(r => setTimeout(r, 0));
+        surface.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 }));
+        await new Promise(r => setTimeout(r, 0));
+        expect(cmp.PickerOpen).toBe(false);
+        expect(emitted).toEqual(['ab @cd']);
+    });
+
+    it('removing a hovered record chip closes its preview immediately (no popover on a detached chip)', () => {
+        const closed: Array<string | undefined> = [];
+        TestBed.configureTestingModule({
+            providers: [{
+                provide: MjRecordPreviewPopoverService,
+                useValue: {
+                    RequestOpen: () => undefined,
+                    RequestClose: () => undefined,
+                    CloseImmediately: (id?: string) => closed.push(id),
+                },
+            }],
+        });
+        const { surface, emitted } = render(`x ${REC} y`);
+        const chip = surface.querySelector('.mj-ilink-chip') as HTMLElement;
+        chip.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        closed.length = 0;
+        (chip.querySelector('.mj-ilink-chip__remove') as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(emitted).toEqual(['x  y']);
+        expect(closed.length).toBeGreaterThan(0);
+    });
+
+    it('× on a chip that follows a browser-inserted block removes exactly that chip', () => {
+        const { surface, emitted } = render(`hello\n${REC}`);
+        // Simulate native editing that wrapped the first line in a block (non-canonical DOM).
+        const chip = surface.querySelector('.mj-ilink-chip') as HTMLElement;
+        const block = document.createElement('div');
+        block.textContent = 'hello';
+        surface.replaceChildren(block, chip);
+        (chip.querySelector('.mj-ilink-chip__remove') as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(emitted).toEqual(['hello\n']);
     });
 
     it('an outside click while the picker holds focus reports EditorBlurred', () => {

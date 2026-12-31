@@ -31,6 +31,8 @@ const CORPUS: string[] = [
     '@{"type":"record","entityName":"Accounts","id":42,"name":"Integer PK"}',
     '@{ broken\n[[Accounts|1|Use `@{type:"app", app:"Inbox"}` here]]',
     '@{ broken\n`@{"type":"record","entityName":"Accounts","ID":"1","name":"Acme"}`',
+    '@{ broken\n```\n@{"type":"record","entityName":"Accounts","ID":"1","name":"Acme"}\n```',
+    '@{ broken\n`@{"type":"record","entityName":"Contacts","ID":"2","name":"a` [[Accounts|1|Acme]] `"}`',
     '@{"type":"app","app":"file:///etc/passwd"} [[app:java script:alert(1)|x]]',
     `emoji 👋🏽 ${SerializeRecordLinkToken('Accounts', 'Café 😀', { ID: 'x' })} ${SerializeAppLinkToken({ AppNameOrID: 'CRM' })}`,
 ];
@@ -38,11 +40,11 @@ const CORPUS: string[] = [
 describe('In-app link parity: @memberjunction/global ⇔ Chat (ConversationUtility)', () => {
     it('recognizes the same @{...} chip spans as ParseSpecialContent', () => {
         for (const text of CORPUS) {
-            // Chat's renderer (message-item transformMentionsToHTML) additionally drops app chips that start in code.
+            // Chat's renderer (message-item transformMentionsToHTML) additionally drops spans that start in code.
             const code = FindMarkdownCodeRanges(text);
             const chat = ConversationUtility.ParseSpecialContent(text)
                 .filter(t => t.mode === 'mention')
-                .filter(t => !((t.content as MentionContent).type === 'app' && IsIndexInCodeRange(t.startIndex, code)))
+                .filter(t => !IsIndexInCodeRange(t.startIndex, code))
                 .map(t => ({ Start: t.startIndex, End: t.endIndex, Type: (t.content as MentionContent).type }));
             const shared = ParseInAppLinkTokens(text).Tokens
                 .filter(t => t.Syntax === 'json')
@@ -53,8 +55,10 @@ describe('In-app link parity: @memberjunction/global ⇔ Chat (ConversationUtili
 
     it('resolves record keys and labels identically to RecordLinkKeyMap / ResolveRecordLinkLabel', () => {
         for (const text of CORPUS) {
+            const code = FindMarkdownCodeRanges(text);
             const chat = ConversationUtility.ParseSpecialContent(text)
                 .filter(t => t.mode === 'mention' && (t.content as MentionContent).type === 'record')
+                .filter(t => !IsIndexInCodeRange(t.startIndex, code))
                 .map(t => t.content as MentionContent);
             const shared = ParseInAppLinkTokens(text).Tokens.filter(t => t.Kind === 'record' && t.Syntax === 'json');
             expect(shared.length, text).toBe(chat.length);

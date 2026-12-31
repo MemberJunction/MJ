@@ -2270,8 +2270,10 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     const replacements: Array<{ startIndex: number; endIndex: number; html: string }> = [];
 
     for (const token of tokens) {
-      // Never transform app-navigation tokens that sit inside markdown code blocks or inline code spans
-      if (token.mode === 'mention' && (token.content as MentionContent).type === 'app' && IsIndexInCodeRange(token.startIndex, codeRanges)) {
+      // Never transform tokens that start inside markdown code blocks or inline code spans. The brace
+      // scanner already skips code while no `@{` is open; this also covers spans let through after
+      // an earlier unclosed `@{` (matches ParseMessageCitations and the shared in-app link parser).
+      if (IsIndexInCodeRange(token.startIndex, codeRanges)) {
         continue;
       }
 

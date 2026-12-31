@@ -43,6 +43,7 @@ import {
     PlaceCaretAtSourceOffset,
     RenderEditorContent,
     SerializeEditorNodes,
+    SourceOffsetOfPoint,
 } from '@memberjunction/inline-links-core';
 import { MjInlineLinkPickerComponent, type InAppLinkPickerAnchor, type InAppLinkPickerMode } from './inline-link-picker.component';
 
@@ -138,6 +139,8 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     private insideClickMouseUp: (() => void) | null = null;
     private insideClickTimer: ReturnType<typeof setTimeout> | null = null;
     private swallowNextSurfaceClick = false;
+    private swallowResetMouseUp: (() => void) | null = null;
+    private swallowResetTimer: ReturnType<typeof setTimeout> | null = null;
     private destroyed = false;
 
     @ViewChild('surface', { static: true }) SurfaceRef!: ElementRef<HTMLDivElement>;
@@ -252,6 +255,7 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     ngOnDestroy(): void {
         this.destroyed = true;
         this.detachOutsideListener();
+        this.clearSwallowReset();
         this.previewService?.RequestClose(this.previewSourceId, 0);
     }
 
@@ -364,7 +368,7 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
 
     public OnSurfaceClick(event: MouseEvent): void {
         if (this.swallowNextSurfaceClick) {
-            this.swallowNextSurfaceClick = false; // that click only dismissed the picker
+            this.clearSwallowReset(); // that click only dismissed the picker
             event.preventDefault();
             return;
         }
@@ -439,6 +443,9 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     // ── Internals ───────────────────────────────────────────────────────────
 
     private render(): void {
+        // Re-rendering replaces every chip node without a `mouseout`: a preview anchored to the old
+        // (possibly removed) chip would otherwise stay open on a detached element.
+        this.previewService?.CloseImmediately(this.previewSourceId);
         this.chipTokens = RenderEditorContent(
             this.surface,
             this._value,
@@ -499,20 +506,11 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     }
 
     private removeChip(chip: HTMLElement): void {
-        const range = this.doc.createRange();
-        range.setStartBefore(chip);
-        const at = SerializeEditorNodes(this.cloneBefore(range)).length;
+        const at = SourceOffsetOfPoint(this.surface, chip, 0, 'before');
         const raw = this._value.slice(at);
         const token = this.chipTokens.get(chip);
         const len = token && raw.startsWith(token.RawToken) ? token.RawToken.length : 0;
         this.apply({ Text: this._value.slice(0, at) + this._value.slice(at + len), Cursor: at });
-    }
-
-    private cloneBefore(range: Range): DocumentFragment {
-        const r = this.doc.createRange();
-        r.setStart(this.surface, 0);
-        r.setEnd(range.startContainer, range.startOffset);
-        return r.cloneContents();
     }
 
     /** Whether `token`'s chip is interactive under the current host capabilities. */
@@ -631,9 +629,22 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
             if (target && ClosestEditorChip(target, this.surface)) {
                 // A chip (× / Ctrl+click) while the picker is open: this click only dismisses the
                 // picker — acting on the chip with a pending insert offset would corrupt the text.
-                this.swallowNextSurfaceClick = true;
-                this.doc.addEventListener('mouseup', () => setTimeout(() => (this.swallowNextSurfaceClick = false)), { once: true });
+                // Only a primary press produces a `click` to swallow (a right-click's `mouseup` may
+                // never arrive — the context menu consumes it).
+                if (e.button === 0) {
+                    this.armSwallowNextSurfaceClick();
+                }
                 this.OnPickerCancelled(true);
+                return;
+            }
+            if (target && this.surface.contains(target) && e.button !== 0) {
+                // Non-primary press inside our text (context menu): no caret placement to wait for,
+                // and its `mouseup` may never arrive — dismiss on the next tick.
+                this.clearInsideClick();
+                this.insideClickTimer = setTimeout(() => {
+                    this.insideClickTimer = null;
+                    this.cancelAfterInsideClick();
+                });
                 return;
             }
             if (target && this.surface.contains(target)) {
@@ -656,6 +667,33 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
             this.EditorBlurred.emit();
         };
         this.doc.addEventListener('mousedown', this.outsideListener, true);
+    }
+
+    /** Swallows the `click` that completes the current primary press; reset on its `mouseup`. */
+    private armSwallowNextSurfaceClick(): void {
+        this.clearSwallowReset();
+        this.swallowNextSurfaceClick = true;
+        this.swallowResetMouseUp = () => {
+            this.swallowResetMouseUp = null;
+            // The `click` fires right after `mouseup`: reset on the next tick so it is still swallowed.
+            this.swallowResetTimer = setTimeout(() => {
+                this.swallowResetTimer = null;
+                this.swallowNextSurfaceClick = false;
+            });
+        };
+        this.doc.addEventListener('mouseup', this.swallowResetMouseUp, { once: true });
+    }
+
+    private clearSwallowReset(): void {
+        if (this.swallowResetMouseUp) {
+            this.doc.removeEventListener('mouseup', this.swallowResetMouseUp);
+            this.swallowResetMouseUp = null;
+        }
+        if (this.swallowResetTimer) {
+            clearTimeout(this.swallowResetTimer);
+            this.swallowResetTimer = null;
+        }
+        this.swallowNextSurfaceClick = false;
     }
 
     private clearInsideClick(): void {
