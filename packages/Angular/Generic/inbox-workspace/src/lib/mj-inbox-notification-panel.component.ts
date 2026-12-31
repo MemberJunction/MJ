@@ -741,6 +741,7 @@ export class MJInboxNotificationPanelComponent
       Unread: Math.max(0, this.ViewCounts.Unread - 1),
     };
     this.ViewCountsUpdated.emit(this.ViewCounts);
+    this.scheduleDetailRender();
     this.cdr.markForCheck();
 
     try {
@@ -756,12 +757,14 @@ export class MJInboxNotificationPanelComponent
         setLocalUnread(true);
         this.ViewCounts = prevCounts;
         this.ViewCountsUpdated.emit(this.ViewCounts);
+        this.scheduleDetailRender();
         this.cdr.markForCheck();
       }
     } catch (err) {
       setLocalUnread(true);
       this.ViewCounts = prevCounts;
       this.ViewCountsUpdated.emit(this.ViewCounts);
+      this.scheduleDetailRender();
       this.cdr.markForCheck();
       this.Toast.emit({
         Message: err instanceof Error ? err.message : 'Unable to update read state.',

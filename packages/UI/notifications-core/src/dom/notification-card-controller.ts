@@ -10,6 +10,19 @@ import type {
   NotificationCardModel,
 } from '../types.js';
 
+const FA_STYLE_PREFIX_PATTERN = /\b(fa-solid|fa-regular|fa-brands|fa-light|fa-thin|fa-duotone|fa-sharp|fas|far|fab|fal|fat|fad)\b/i;
+
+function normalizeFaIconClass(raw: string | null | undefined): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) {
+    return 'fa-solid fa-bell';
+  }
+  if (trimmed.includes('fa-') && !FA_STYLE_PREFIX_PATTERN.test(trimmed)) {
+    return `fa-solid ${trimmed}`;
+  }
+  return trimmed;
+}
+
 /** Callbacks emitted by the L1 Vanilla DOM {@link MJAgentRequestFormController}. */
 export interface AgentRequestFormCallbacks {
   OnSubmit?: (submission: AgentRequestFormSubmission) => void;
@@ -386,7 +399,7 @@ export class MJNotificationCardController {
     const iconWrap = doc.createElement('span');
     iconWrap.className = 'mj-notif-card-icon';
     const icon = doc.createElement('i');
-    icon.className = this.model.IconClass;
+    icon.className = normalizeFaIconClass(this.model.IconClass);
     icon.setAttribute('aria-hidden', 'true');
     iconWrap.appendChild(icon);
     header.appendChild(iconWrap);
@@ -483,7 +496,15 @@ export class MJNotificationCardController {
         const btn = doc.createElement('button');
         btn.type = 'button';
         btn.className = `mj-notif-btn mj-notif-btn-${action.Variant}`;
-        btn.textContent = action.Label;
+        if (action.IconClass) {
+          const iconEl = doc.createElement('i');
+          iconEl.className = normalizeFaIconClass(action.IconClass);
+          iconEl.setAttribute('aria-hidden', 'true');
+          btn.appendChild(iconEl);
+        }
+        const labelSpan = doc.createElement('span');
+        labelSpan.textContent = action.Label;
+        btn.appendChild(labelSpan);
         btn.disabled = Boolean(action.Disabled);
         btn.setAttribute('data-action-key', action.Key);
         btn.addEventListener('click', () => this.callbacks.OnAction?.(action));

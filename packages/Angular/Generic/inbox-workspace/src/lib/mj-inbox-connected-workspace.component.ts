@@ -363,7 +363,7 @@ export class MJInboxConnectedWorkspaceComponent
   }
 
   public get HasConnectedAccounts(): boolean {
-    return this.WorkspaceData.Accounts.length > 0;
+    return this.WorkspaceData.Accounts.some((account) => account.AccountScope !== 'NativeVirtual');
   }
 
   public get NotificationPanelView(): 'inbox' | 'needsYou' | 'notifications' | 'unread' {

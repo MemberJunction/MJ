@@ -12,8 +12,7 @@
       "DefaultGuideMode": "Visual",
       "AllowAgentActions": false,
       "StartLocation": {
-        "Application": "Inbox",
-        "NavItem": "Inbox"
+        "Application": "Inbox"
       }
     },
     "primaryKey": {
