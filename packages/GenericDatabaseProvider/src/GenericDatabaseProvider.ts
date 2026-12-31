@@ -965,6 +965,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         this.OnUnstampedRLSStatement = source.OnUnstampedRLSStatement;
         this.RLSEnforcementRolloutConfig = source.RLSEnforcementRolloutConfig;
         if (configChanged) this.clearPoolVerification();
+        if (this.verificationPool === source.verificationPool) {
+            // Share the live-catalog view graph state (loaded graph, single-flight load promise, and
+            // failure backoff timestamp) by reference across providers on the same physical pool so
+            // concurrent per-request providers reuse one catalog load even before health verification.
+            this._rlsViewGraphState = source._rlsViewGraphState;
+        }
         this.lastValidatedRLSSignature = configChanged ? null : source.lastValidatedRLSSignature;
     }
 
@@ -990,6 +996,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         this._verifiedViewReadEntitiesRef = null;
         this._verifiedNativeOpsByEntity = new Map<string, ReadonlySet<RLSOperationType>>();
         this._verifiedNativeOpsByEntityRef = null;
+        this._rlsViewGraphState = { graph: null, loadPromise: null, lastFailureAtMs: 0, generation: 0 };
         this._rlsDriftEntities = new Map<string, string>();
     }
 

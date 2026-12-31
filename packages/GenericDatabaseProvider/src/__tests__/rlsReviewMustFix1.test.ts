@@ -39,6 +39,10 @@ class RefreshProbeProvider extends GenericDatabaseProviderTestBase {
     async CommitTransaction(): Promise<void> {}
     async RollbackTransaction(): Promise<void> {}
 
+    public ExposeBindVerificationPool(pool: object): void {
+        this.BindVerificationPool(pool);
+    }
+
     public StampToReturn: string | null = 'stamp-v1';
     public GraphLoads = 0;
     public GraphLoadDelayMs = 0;
@@ -255,5 +259,28 @@ describe('MUST FIX 1: RefreshIfNeeded hotfix-drift probe & verification re-run',
 
         expect(counter.count).toBe(1);
         expect(root.GetRLSViewGraph()).toBeNull();
+    });
+
+    it('does not share RLS view graph state across providers bound to different physical pools', async () => {
+        const rootCounter = { count: 0 };
+        const roCounter = { count: 0 };
+        const rwPool = { name: 'rw-pool' };
+        const roPool = { name: 'ro-pool' };
+
+        const root = new RefreshProbeProvider();
+        root.EnableRLSSessionStamping = true;
+        root.SharedGraphLoadCounter = rootCounter;
+        root.ExposeBindVerificationPool(rwPool);
+
+        const roProvider = new RefreshProbeProvider();
+        roProvider.SharedGraphLoadCounter = roCounter;
+        roProvider.ExposeBindVerificationPool(roPool);
+        roProvider.CopyRLSSessionStampingConfigFrom(root);
+
+        await root.CallPrepareQueryCache();
+        await roProvider.CallPrepareQueryCache();
+
+        expect(rootCounter.count).toBe(1);
+        expect(roCounter.count).toBe(1);
     });
 });
