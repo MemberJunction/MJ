@@ -27,7 +27,7 @@ function strangerCanRun(agent: AgentAccessNode, rows: ReturnType<typeof permRow>
 
 describe('ClassifyAgentDefaultAccess — the 2×2 table', () => {
     const cases: Array<[string, AgentAccessNode, number, string, boolean]> = [
-        ['root, 0 rows', node('root', null), 0, 'public', true],
+        ['root, 0 rows', node('root', null), 0, 'owner-only', false],
         ['root, >=1 rows', node('root', null), 1, 'acl', false],
         ['derived, 0 rows', node('child', 'root'), 0, 'owner-only', false],
         ['derived, >=1 rows', node('child', 'root'), 2, 'acl', false],
@@ -39,8 +39,9 @@ describe('ClassifyAgentDefaultAccess — the 2×2 table', () => {
         expect(strangerCanRun(agent, rows)).toBe(strangerRuns);
     });
 
-    it('treats a blank BaseAgentID as a root agent, as the runtime does', () => {
-        expect(ClassifyAgentDefaultAccess({ BaseAgentID: '   ' }, 0)).toBe('public');
+    it('treats a blank BaseAgentID with 0 rows as owner-only, and explicit Everyone as public', () => {
+        expect(ClassifyAgentDefaultAccess({ BaseAgentID: '   ' }, 0)).toBe('owner-only');
+        expect(ClassifyAgentDefaultAccess({ BaseAgentID: '   ' }, 1, true)).toBe('public');
     });
 });
 
@@ -49,9 +50,9 @@ describe('SummarizeAncestorRunGate', () => {
         expect(SummarizeAncestorRunGate(node('root', null), [], [])).toEqual({ Kind: 'none' });
     });
 
-    it('reports nothing when every ancestor is public', () => {
+    it('reports restricted when a root ancestor has no Everyone grant', () => {
         const gate = SummarizeAncestorRunGate(node('leaf', 'root'), [node('root', null)], []);
-        expect(gate).toEqual({ Kind: 'none' });
+        expect(gate).toEqual({ Kind: 'restricted', AncestorNames: ['root'] });
     });
 
     it('names ancestors that have permission rows or are private derived agents', () => {
@@ -70,10 +71,9 @@ describe('SummarizeAncestorRunGate', () => {
     });
 
     it('accepts a chain of exactly five ancestors', () => {
-        // a1..a4 are derived with no rows (private to their owners), so they restrict running.
         const ancestors = ['a1', 'a2', 'a3', 'a4', 'a5'].map((id, i, all) => node(id, all[i + 1] ?? null));
         const gate = SummarizeAncestorRunGate(node('leaf', 'a1'), ancestors, []);
-        expect(gate).toEqual({ Kind: 'restricted', AncestorNames: ['a1', 'a2', 'a3', 'a4'] });
+        expect(gate).toEqual({ Kind: 'restricted', AncestorNames: ['a1', 'a2', 'a3', 'a4', 'a5'] });
     });
 
     it('refuses a chain that loops', () => {

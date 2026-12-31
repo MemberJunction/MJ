@@ -21,14 +21,14 @@ export function CountStorageAccountGrants(grants: readonly StorageAccountGrant[]
 
 /**
  * Short label for who may use an account, e.g. `Everyone · 2 roles · 1 user`. An account with no
- * grants at all is open to every user, so it reads `All Users`.
+ * grants at all is restricted to Owners (default-deny), so it reads `Owner Only (No Grants)`.
  */
 export function DescribeStorageAccountAccess(counts: StorageAccountGrantCounts): string {
   const parts = [
     ...(counts.Everyone ? ['Everyone'] : []),
     ...describeNonEveryone(counts),
   ];
-  return parts.length > 0 ? parts.join(' · ') : 'All Users';
+  return parts.length > 0 ? parts.join(' · ') : 'Owner Only (No Grants)';
 }
 
 /**

@@ -21,9 +21,10 @@ const render = (Rows: SkillPermissionRow[], LoadError: string | null = null) =>
   });
 
 describe('SkillPermissionsPanelComponent (DOM)', () => {
-  it('shows the open-access banner when the skill has no permission rows', () => {
+  it('shows the restricted owner-only banner when the skill has no permission rows', () => {
     const f = render([]);
-    expect(query(f, '.ap-open-banner')).not.toBeNull();
+    expect(query(f, '.ap-banner-private')).not.toBeNull();
+    expect(query(f, '.ap-open-banner')).toBeNull();
     expect(query(f, '.ap-banner-error')).toBeNull();
   });
 

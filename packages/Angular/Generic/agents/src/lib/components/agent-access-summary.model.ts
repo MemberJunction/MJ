@@ -61,18 +61,25 @@ export function IsDerivedAgent(agent: Pick<AgentAccessNode, 'BaseAgentID'>): boo
 }
 
 /**
- * Classifies an agent's default access from its kind and its own permission-row count.
- * @param agent - The agent (only `BaseAgentID` is read).
+ * Classifies an agent's default access from its permission-row count and optional explicit
+ * `Everyone` grant flag. Zero permission rows always means `owner-only` (default-deny) for both
+ * root and derived agents; an explicit `Type = 'Everyone'` grant classifies as `public`.
+ * @param _agent - The agent (kept for signature compatibility).
  * @param permissionRowCount - How many `MJ: AI Agent Permissions` rows name this agent.
+ * @param hasEveryoneGrant - True when a `Type = 'Everyone'` row grants view or run access.
  */
 export function ClassifyAgentDefaultAccess(
-    agent: Pick<AgentAccessNode, 'BaseAgentID'>,
+    _agent: Pick<AgentAccessNode, 'BaseAgentID'>,
     permissionRowCount: number,
+    hasEveryoneGrant = false,
 ): AgentDefaultAccessKind {
+    if (hasEveryoneGrant) {
+        return 'public';
+    }
     if (permissionRowCount > 0) {
         return 'acl';
     }
-    return IsDerivedAgent(agent) ? 'owner-only' : 'public';
+    return 'owner-only';
 }
 
 /**

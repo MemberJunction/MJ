@@ -66,17 +66,18 @@ const render = (state: State = {}) =>
   });
 
 describe('AgentPermissionsPanelComponent (DOM)', () => {
-  it('shows the open-access banner for a root agent with no grantees', () => {
+  it('shows the restricted owner-only banner for a root agent with no grantees', () => {
     const f = render({ Rows: [] });
-    expect(query(f, '.ap-open-banner')).not.toBeNull();
+    expect(query(f, '.ap-banner-private')).not.toBeNull();
+    expect(query(f, '.ap-open-banner')).toBeNull();
     expect(query(f, '.ap-row')).toBeNull();
   });
 
-  it('says a derived agent with no grantees is private to its owner, not open', () => {
+  it('says a derived agent with no grantees is restricted to its owner, not open', () => {
     const f = render({ Rows: [], Derived: true, OwnerName: 'Grace Hopper' });
     expect(query(f, '.ap-open-banner')).toBeNull();
     expect(query(f, '.ap-banner-private')).not.toBeNull();
-    expect(text(f, '.ap-banner-private h4')).toContain('Private');
+    expect(text(f, '.ap-banner-private h4')).toContain('Restricted');
     expect(text(f, '.ap-banner-private')).toContain('Grace Hopper');
   });
 

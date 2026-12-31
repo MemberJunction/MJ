@@ -16,19 +16,18 @@
         </div>
       </div>
     } @else if (Rows.length === 0) {
-      <div class="ap-banner ap-open-banner">
+      <div class="ap-banner ap-banner-private">
         <div class="ap-banner-icon">
-          <i class="fa-solid fa-lock-open" aria-hidden="true"></i>
+          <i class="fa-solid fa-lock" aria-hidden="true"></i>
         </div>
         <div class="ap-banner-content">
-          <h4>Open to Everyone</h4>
+          <h4>Restricted (Owner Only)</h4>
           <p>
-            No permission records are configured. All users can
-            <strong>view</strong> and <strong>run</strong> this skill.
-            Only the owner can edit or delete it.
+            No permission records are configured, so only Owners{{ OwnerName ? ' and ' + OwnerName : '' }}
+            can <strong>view</strong>, <strong>run</strong>, <strong>edit</strong>, or <strong>delete</strong> this skill.
           </p>
           <p class="ap-banner-hint">
-            Add a permission below to restrict access to specific users or roles.
+            Add a permission below to share it with Everyone, specific users, or roles.
           </p>
         </div>
       </div>

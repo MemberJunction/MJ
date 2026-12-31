@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { CountStorageAccountGrants, DescribeStorageAccountAccess, DescribeUneditedStorageGrants } from './storage-account-access';
 
 describe('storage account access labels', () => {
-    it('reads "All Users" only when the account has no grants at all', () => {
-        expect(DescribeStorageAccountAccess(CountStorageAccountGrants([]))).toBe('All Users');
+    it('reads "Owner Only (No Grants)" when the account has no grants at all', () => {
+        expect(DescribeStorageAccountAccess(CountStorageAccountGrants([]))).toBe('Owner Only (No Grants)');
     });
 
     it('names each kind of grant instead of counting them all as roles', () => {

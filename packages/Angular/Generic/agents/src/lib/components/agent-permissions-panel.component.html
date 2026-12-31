@@ -23,12 +23,10 @@
         <div class="ap-banner-content">
           <h4>Open to Everyone</h4>
           <p>
-            No permission records are configured. All users can
-            <strong>view</strong> and <strong>run</strong> this agent.
-            Only the owner can edit or delete it.
+            An explicit <strong>Everyone</strong> permission grant allows all signed-in (non-anonymous) users to access this agent.
           </p>
           <p class="ap-banner-hint">
-            Add a permission below to restrict access to specific users or roles.
+            Remove the Everyone grant below to restrict access to Owners and explicitly named users or roles.
           </p>
         </div>
       </div>
@@ -38,13 +36,13 @@
           <i class="fa-solid fa-user-lock" aria-hidden="true"></i>
         </div>
         <div class="ap-banner-content">
-          <h4>Private — only the owner</h4>
+          <h4>Restricted (Owner Only)</h4>
           <p>
-            No permission records are configured, and this agent is built on another agent, so only its owner{{ OwnerName ? ' (' + OwnerName + ')' : '' }}
-            can <strong>view</strong>, <strong>run</strong>, <strong>edit</strong> or <strong>delete</strong> it.
+            No permission records are configured, so only Owners{{ OwnerName ? ' and ' + OwnerName : '' }}
+            can <strong>view</strong>, <strong>run</strong>, <strong>edit</strong>, or <strong>delete</strong> this agent.
           </p>
           <p class="ap-banner-hint">
-            Add a permission below to share it with specific users or roles.
+            Add a permission below to share it with Everyone, specific users, or roles.
           </p>
         </div>
       </div>
