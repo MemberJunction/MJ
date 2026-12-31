@@ -235,15 +235,17 @@ describe('#6852 Agent Instance Security & Dual-Dialect RLS Audit (§2.4 & §3.1)
         expect(readFilter).toBeDefined();
         expect(writeFilter).toBeDefined();
 
-        // SQL Server read RLS checks OwnerUserID, public root catalog, explicit AIAgentPermission, and Owner/Admin roles
+        // SQL Server read RLS checks OwnerUserID, explicit AIAgentPermission (incl. Everyone excluding Anonymous), and Owner/Admin roles
         expect(readFilter!.fields.FilterText).toContain("[OwnerUserID] = '{{UserID}}'");
-        expect(readFilter!.fields.FilterText).toContain('[BaseAgentID] IS NULL');
+        expect(readFilter!.fields.FilterText).toContain("[ap].[Type] = N'Everyone'");
+        expect(readFilter!.fields.FilterText).not.toContain('NOT IN (SELECT [ap].[AgentID]');
         expect(readFilter!.fields.FilterText).toContain('[AIAgentPermission]');
 
         // PostgreSQL read RLS has verified PlatformVariants with matching predicates
         const readPg = JSON.parse(readFilter!.fields.PlatformVariants ?? '{}') as { FilterText?: { postgresql?: string } };
         expect(readPg.FilterText?.postgresql).toContain('"OwnerUserID" = \'{{UserID}}\'');
-        expect(readPg.FilterText?.postgresql).toContain('"BaseAgentID" IS NULL');
+        expect(readPg.FilterText?.postgresql).toContain('ap."Type" = \'Everyone\'');
+        expect(readPg.FilterText?.postgresql).not.toContain('NOT IN (SELECT ap."AgentID"');
         expect(readPg.FilterText?.postgresql).toContain('"AIAgentPermission"');
 
         // SQL Server & PostgreSQL write RLS restrict UI updates/deletes to BaseAgentID IS NOT NULL AND OwnerUserID = UserID

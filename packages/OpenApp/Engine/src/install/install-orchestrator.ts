@@ -25,6 +25,10 @@ import { ExtractApplicationIds } from './migration-application-ids.js';
 import { CleanupAppMetadataOverrides, HasAnyAppMetadataOverrides } from './metadata-override-cleanup.js';
 import { CreateAppTempDir } from './temp-dir.js';
 import { RunAppMigrations, type SkywayDatabaseConfig } from './migration-runner.js';
+import {
+  BackfillNewlyAddedCatalogAgentAndSkillPermissions,
+  SnapshotExistingCatalogAgentsAndSkills,
+} from './catalog-permission-backfill.js';
 import { AddAppPackages, RemoveAppPackages, RunPackageInstallAsync, BumpPrefixedDependencies, PreflightAppPackages, ListPackageStepFiles, type AppPackageGroups, type PackageManagerOptions, type PackageManagerType, type VersionStrategy, type WorkspaceTarget } from './package-manager.js';
 import { RestoreFileSnapshot, SnapshotFiles } from './file-snapshot.js';
 import { ResolveClientPackagePath } from './workspace-paths.js';
@@ -261,6 +265,9 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
 
   const { Callbacks } = context;
   const installMutatedEntities = new Set<string>();
+  const preCatalogSnapshot = context.DatabaseProvider
+    ? await SnapshotExistingCatalogAgentsAndSkills(context.DatabaseProvider, context.ContextUser)
+    : null;
   let createdAppId: string | undefined;
   let manifest: MJAppManifest | undefined;
   // Downloaded before migrations run so a rollback needs no network (#3506); removed in `finally`.
@@ -527,6 +534,15 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
         await ExecutePostMigrationTasksSafe(context, 'open-app-install', manifest.name, manifest.schema?.name, options.Verbose, installMutatedEntities);
       }
       await SetAppStep(context.ContextUser, createdAppId!, 'HooksRun');
+    }
+
+    if (context.DatabaseProvider && preCatalogSnapshot) {
+      await BackfillNewlyAddedCatalogAgentAndSkillPermissions(
+        context.DatabaseProvider,
+        preCatalogSnapshot,
+        context.ContextUser,
+        (msg) => Callbacks?.OnWarn?.('Permissions', msg),
+      );
     }
 
     // The install is complete (status is already 'Active'/'Disabled'). Clear the resume
@@ -1311,6 +1327,9 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
 
   const { Callbacks } = context;
   const upgradeMutatedEntities = new Set<string>();
+  const preUpgradeCatalogSnapshot = context.DatabaseProvider
+    ? await SnapshotExistingCatalogAgentsAndSkills(context.DatabaseProvider, context.ContextUser)
+    : null;
   let upgradeAppId: string | undefined;
   let manifest: MJAppManifest | undefined;
   let previousVersion = '';
@@ -1751,6 +1770,14 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
     }
 
     // Finalize settled status and clear the resume checkpoint in one write.
+    if (context.DatabaseProvider && preUpgradeCatalogSnapshot) {
+      await BackfillNewlyAddedCatalogAgentAndSkillPermissions(
+        context.DatabaseProvider,
+        preUpgradeCatalogSnapshot,
+        context.ContextUser,
+        (msg) => Callbacks?.OnWarn?.('Permissions', msg),
+      );
+    }
     await UpdateAppRecord(context.ContextUser, existingApp.ID, {
       Version: manifest.version,
       Status: upgradeFinalStatus,

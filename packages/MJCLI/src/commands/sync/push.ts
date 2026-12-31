@@ -19,6 +19,11 @@ import type { MJCLIResult, PluginUsage } from '@memberjunction/cli-core';
 import { SyncPushPlugin } from '@memberjunction/metadata-sync/plugins';
 import { GetDataProvider, GetSystemUser, LoadMJConfig, PushAbortedError } from '@memberjunction/metadata-sync';
 import { MetadataOverrideApplierService } from '@memberjunction/core-entities-server';
+import {
+  BackfillNewlyAddedCatalogAgentAndSkillPermissions,
+  SnapshotExistingCatalogAgentsAndSkills,
+  type CatalogAgentAndSkillSnapshot,
+} from '@memberjunction/open-app-engine';
 import { AppendSharedCacheClear, ClearSharedCacheAfterWrite, SKIP_CACHE_CLEAR_ENV } from '../../lib/shared-cache.js';
 import type { SharedCacheClearReport } from '../../lib/shared-cache.js';
 import { CheckSyncPushLoginRLSExemption, RLSLoginExemptionError } from '../../lib/rls-login-guard.js';
@@ -42,9 +47,11 @@ export default class SyncPush extends SyncPushPlugin {
   };
 
   protected override async Execute(): Promise<MJCLIResult> {
-    if (!this.GetFlags<SyncPushCacheFlags>()['dry-run']) {
+    const isDryRun = Boolean(this.GetFlags<SyncPushCacheFlags>()['dry-run']);
+    if (!isDryRun) {
       await this.assertPushLoginExemptFromRLS();
     }
+    const preCatalogSnapshot = isDryRun ? null : await this.capturePrePushCatalogSnapshot();
     let result: MJCLIResult;
     try {
       result = await super.Execute();
@@ -65,9 +72,40 @@ export default class SyncPush extends SyncPushPlugin {
     if (result.success && this.successfulPushWroteNothing(result)) {
       return result; // cancelled, or a no-op: nothing in the database changed
     }
+    if (!isDryRun && preCatalogSnapshot) {
+      await this.backfillNewCatalogPermissionsAfterPush(preCatalogSnapshot);
+    }
     const mutatedEntities = await this.reconcileMetadataOverridesAfterPush();
     const report = await this.clearSharedCache(result.success ? 'mj sync push' : 'mj sync push (failed)', mutatedEntities);
     return AppendSharedCacheClear(result, report, this.Host);
+  }
+
+  private async capturePrePushCatalogSnapshot(): Promise<CatalogAgentAndSkillSnapshot | null> {
+    try {
+      const provider = GetDataProvider();
+      const systemUser = GetSystemUser();
+      if (!provider || !systemUser) return null;
+      return await SnapshotExistingCatalogAgentsAndSkills(provider, systemUser);
+    } catch {
+      return null;
+    }
+  }
+
+  private async backfillNewCatalogPermissionsAfterPush(snapshot: CatalogAgentAndSkillSnapshot): Promise<void> {
+    try {
+      const provider = GetDataProvider();
+      const systemUser = GetSystemUser();
+      if (!provider || !systemUser) return;
+      await BackfillNewlyAddedCatalogAgentAndSkillPermissions(
+        provider,
+        snapshot,
+        systemUser,
+        (msg) => this.Host.Log(msg, 'warn'),
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.Host.Log(`Catalog permission backfill skipped: ${msg}`, 'warn');
+    }
   }
 
   /**

@@ -285,3 +285,8 @@ RegisterUserWorkSurfacePreferenceReadSecurityHook();
 RegisterWorkActivityReadSecurityHook();
 LoadWorkSurfaceRemoteOperations();
 export * from './custom/MJRecordArtifactEntityServer.server';
+export * from './custom/MJAIAgentPermissionEntityServer.server';
+export * from './custom/MJMCPServerConnectionPermissionEntityServer.server';
+export * from './custom/MJFileStorageAccountPermissionEntityServer.server';
+export * from './custom/MJMCPServerConnectionEntityServer.server';
+export * from './custom/MJFileStorageAccountEntityServer.server';

@@ -177,11 +177,23 @@ describe('ValidateAgentInheritanceAndSandbox & ValidateAgentPersonaOwnership', (
     }
 
     it('allows a UI-role user to create a valid personal derived instance', () => {
+        const publicPerm = Object.create(MJAIAgentPermissionEntity.prototype) as MJAIAgentPermissionEntity;
+        Object.defineProperties(publicPerm, {
+            AgentID: { value: COS_ID },
+            Type: { value: 'Everyone' },
+            RoleID: { value: null },
+            UserID: { value: null },
+            CanView: { value: true },
+            CanRun: { value: true },
+            CanEdit: { value: false },
+            CanDelete: { value: false },
+            CanInstantiate: { value: true },
+        });
         const errors = ValidateAgentInheritanceAndSandbox({
             Target: makeTarget(),
             User: makeUser(ALICE, 'User'),
             AllAgents: [baseAgentRow()],
-            AllPermissions: [],
+            AllPermissions: [publicPerm],
         });
         expect(errors).toEqual([]);
     });
