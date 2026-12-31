@@ -316,7 +316,10 @@ export class BookingWidgetController {
     tzWrap.appendChild(el('label', undefined, 'Invitee Time Zone (IANA · DST-Safe)'));
     const select = el('select');
     select.setAttribute('data-testid', 'booking-tz-select');
-    for (const tz of COMMON_IANA_TIMEZONES) {
+    const tzOptions = COMMON_IANA_TIMEZONES.some((tz) => tz.Value === this.model.InviteeTimeZone)
+      ? COMMON_IANA_TIMEZONES
+      : [{ Value: this.model.InviteeTimeZone, Label: this.model.InviteeTimeZone }, ...COMMON_IANA_TIMEZONES];
+    for (const tz of tzOptions) {
       const opt = el('option', undefined, tz.Label);
       opt.value = tz.Value;
       opt.selected = tz.Value === this.model.InviteeTimeZone;
@@ -357,6 +360,11 @@ export class BookingWidgetController {
     col.appendChild(head);
 
     const slotGrid = el('div', 'mj-sched-slot-grid');
+    if (slots.length === 0) {
+      slotGrid.appendChild(
+        el('div', 'mj-sched-panel-sub', 'No available time slots for this date.'),
+      );
+    }
     slots.forEach((iso, idx) => {
       const active = iso === chosenIso;
       const btn = el('button', `mj-sched-slot-btn${active ? ' mj-sched-slot-btn--active' : ''}`);
@@ -385,9 +393,17 @@ export class BookingWidgetController {
     top.style.alignItems = 'center';
     top.style.marginBottom = '10px';
     top.appendChild(el('strong', undefined, 'Intake & Risk-Based Verification'));
-    const holdPillText = chosenIso
-      ? `Hold 4:58 · ${FormatViewerTime(chosenIso, this.model.InviteeTimeZone)}`
-      : 'Select a slot';
+    let holdPillText = 'Select a slot';
+    if (chosenIso) {
+      const formattedTime = FormatViewerTime(chosenIso, this.model.InviteeTimeZone);
+      if (this.model.HoldSecondsRemaining != null && this.model.HoldSecondsRemaining > 0) {
+        const mins = Math.floor(this.model.HoldSecondsRemaining / 60);
+        const secs = String(this.model.HoldSecondsRemaining % 60).padStart(2, '0');
+        holdPillText = `Hold ${mins}:${secs} · ${formattedTime}`;
+      } else {
+        holdPillText = `Selected · ${formattedTime}`;
+      }
+    }
     top.appendChild(el('span', 'mj-sched-pill mj-sched-pill--brand', holdPillText));
     card.appendChild(top);
 
@@ -442,15 +458,17 @@ export class BookingWidgetController {
       card.appendChild(qRow);
     }
 
-    const orgSize = this.model.IntakeAnswers['orgSize'];
-    if (orgSize) {
-      const routeText =
-        orgSize === 'ent'
-          ? 'Routing Preview: 500+ Enterprise → Balanced Round-Robin AE Pool (Cold-start seeded)'
-          : orgSize === 'artisan'
-            ? 'Routing Preview: Artisan Producer → Claire Donovan (Direct 1:1)'
-            : 'Routing Preview: Mid-Market (50–499) → Regional Partnerships Desk';
-      card.appendChild(el('div', 'mj-sched-route-callout', routeText));
+    if (this.options.ShowShowcaseToolbar) {
+      const orgSize = this.model.IntakeAnswers['orgSize'];
+      if (orgSize) {
+        const routeText =
+          orgSize === 'ent'
+            ? 'Routing Preview: 500+ Enterprise → Balanced Round-Robin AE Pool (Cold-start seeded)'
+            : orgSize === 'artisan'
+              ? 'Routing Preview: Artisan Producer → Claire Donovan (Direct 1:1)'
+              : 'Routing Preview: Mid-Market (50–499) → Regional Partnerships Desk';
+        card.appendChild(el('div', 'mj-sched-route-callout', routeText));
+      }
     }
 
     if (this.model.RiskPreviewMode === 'elevated') {

@@ -42,6 +42,17 @@ async function gotoHome(page: Page): Promise<void> {
   await expect(
     page.locator('.search-btn').or(page.locator('.shell-search-bar')).first()
   ).toBeVisible({ timeout: 120_000 });
+  // Dismiss first-run Guided Tour modal if present on a freshly-provisioned user
+  const tourBackdrop = page.locator('.mjt-modal-backdrop');
+  if (await tourBackdrop.isVisible({ timeout: 2_500 }).catch(() => false)) {
+    const dismissBtn = page.locator('.mjt-dialog').getByRole('button', { name: /dismiss|skip|close|not now/i }).first();
+    if (await dismissBtn.isVisible({ timeout: 1_500 }).catch(() => false)) {
+      await dismissBtn.click();
+    } else {
+      await page.keyboard.press('Escape');
+    }
+    await tourBackdrop.waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {});
+  }
   // The omnibar is per-user OPT-IN — enable it for the test user (idempotent).
   await ensureOmnibarEnabled(page);
 }
@@ -56,8 +67,13 @@ test.describe.serial('Unified command palette', () => {
     await gotoHome(page);
     await openPalette(page);
     await expect(page.locator('.ob-mode-badge')).toHaveText(/search/i);
-    // Empty state: trigger hint chips for #, /, @
-    await expect(page.locator('.ob-hint-chip')).toHaveCount(3);
+    // Empty state: trigger hint chips include core #, /, @ modes (additional trigger providers may also register)
+    const hintChips = page.locator('.ob-hint-chip');
+    await expect(hintChips.first()).toBeVisible();
+    expect(await hintChips.count()).toBeGreaterThanOrEqual(3);
+    for (const ch of ['#', '/', '@']) {
+      await expect(page.locator('.ob-hint-chip b', { hasText: ch }).first()).toBeVisible();
+    }
     await page.keyboard.press('Escape');
     await expect(page.locator('.omnibar-palette')).toBeHidden();
 

@@ -13,7 +13,8 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { LogError, UserInfo } from '@memberjunction/core';
+import { CompositeKey, LogError, UserInfo } from '@memberjunction/core';
+import { NavigationService } from '@memberjunction/ng-shared';
 import {
   MJConversationEntity,
   MJEnvironmentEntityExtended,
@@ -411,8 +412,18 @@ export class VSCopilotPanelComponent
     this.cdr.markForCheck();
   }
 
+  private readonly navigationService = inject(NavigationService, { optional: true });
+
   public OnNavigationRequest(event: NavigationRequest): void {
     this.NavigationRequest.emit(event);
+  }
+
+  public OnOpenEntityRecord(event: { entityName: string; compositeKey: CompositeKey }): void {
+    this.navigationService?.OpenEntityRecord(event.entityName, event.compositeKey, { Provider: this.ProviderToUse });
+  }
+
+  public OnOpenApp(event: { AppNameOrID: string; NavItemName?: string; QueryParams?: Record<string, string> }): void {
+    void this.navigationService?.OpenAppFromChat(event);
   }
 
   public OnCloseClick(): void {

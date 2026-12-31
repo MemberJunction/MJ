@@ -49,6 +49,7 @@ import {
     type InboundCommsMessageWakeInput,
     RouteInboundCommsMessageWakeImpl,
 } from './InboundCommsWakeRouter';
+import { ComputeWakeIsolationPartition } from './InboundCommsPolicyAndIsolationHelper';
 import {
     LookupActiveRhythmTemplateForWorkstream,
     ResolveRoutineSeededAgentConfigurationID,
@@ -1413,7 +1414,8 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
         const appBucket = params.applicationID?.trim()
             ? BuildAppWorkstreamKey(params.applicationID, params.workstreamKey)
             : params.workstreamKey;
-        const key = this.wakeWriteKey(params.targetUserID, params.targetAgentID, appBucket);
+        const isolationPartition = ComputeWakeIsolationPartition(params.resumeState as Record<string, unknown>);
+        const key = this.wakeWriteKey(params.targetUserID, params.targetAgentID, `${appBucket}::iso:${isolationPartition}`);
         return this.enqueueWakeWrite(key, () => this.upsertImmediateWakeRoutineUnlocked(params));
     }
 
@@ -1430,9 +1432,16 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
     private isRoutineInBucket(
         routine: MJUserRoutineEntity,
         workstreamKey: string,
-        normalizedAppKey: string | null
+        normalizedAppKey: string | null,
+        incomingIsolationPartition: string
     ): boolean {
         const cfg = this.parseWakeConfiguration(routine);
+        const existingPartition = ComputeWakeIsolationPartition(this.asResumeState(cfg.resumeState) as Record<string, unknown> | null);
+        // Security invariant: owner wakes and outside-sender wakes (or distinct CapabilityEnvelope signatures)
+        // MUST NEVER coalesce into the same routine even if workstreamKey or applicationID match.
+        if (existingPartition !== incomingIsolationPartition) {
+            return false;
+        }
         const routineWorkstream = (cfg.workstreamKey ?? 'default').toLowerCase();
         if (routineWorkstream === workstreamKey.toLowerCase()) {
             return true;
@@ -1514,9 +1523,10 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
             return { ok: false, matches: [] };
         }
         const rows = existingResult.Results ?? [];
+        const incomingPartition = ComputeWakeIsolationPartition(params.resumeState as Record<string, unknown>);
         return {
             ok: true,
-            matches: rows.filter((r) => this.isRoutineInBucket(r, params.workstreamKey, normalizedAppKey)),
+            matches: rows.filter((r) => this.isRoutineInBucket(r, params.workstreamKey, normalizedAppKey, incomingPartition)),
         };
     }
 

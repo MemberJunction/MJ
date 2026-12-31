@@ -63,7 +63,6 @@ import { BaseUserMenu, UserMenuElement, UserMenuItem, UserMenuContext, isUserMen
 import { MJUserImpersonationService } from '../user-impersonation';
 import { MJUserEntity, InstanceConfigEngine, InteractiveFormsEngine, UserInfoEngine, type MJUserNotificationEntity } from '@memberjunction/core-entities';
 import { CommandPaletteService } from '../command-palette/command-palette.service';
-import { IsInboxSearchEntity, TryOpenInboxSearchResult } from '../utils/inbox-search-navigation';
 import { FileOpenService } from '@memberjunction/ng-file-storage';
 import { FeedbackDialogService, FeedbackService } from '@memberjunction/ng-feedback';
 import { MJDiagnosticsService } from '@memberjunction/ng-diagnostics';
@@ -611,10 +610,29 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       (t) => UUIDsEqual(t.applicationId, NOTETAKER_APPLICATION_ID) && !IsRecordsRegionTab(t.configuration),
     );
     if (existingNotetakerTab) {
+      const navHandle = this.navigationService?.CancelPendingNavigation?.();
+      const previousAppId = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp()?.ID : undefined;
       if (!this.ActiveApp || !UUIDsEqual(this.ActiveApp.ID, NOTETAKER_APPLICATION_ID)) {
         await this.appManager.SetActiveApp(NOTETAKER_APPLICATION_ID);
+        const activeAfter = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null;
+        if (
+          navHandle?.IsStale() ||
+          !this.appManager.GetAppById(NOTETAKER_APPLICATION_ID) ||
+          (typeof this.appManager.GetActiveApp === 'function' && (!activeAfter || !UUIDsEqual(activeAfter.ID, NOTETAKER_APPLICATION_ID)))
+        ) {
+          return;
+        }
       }
-      this.workspaceManager.SetActiveTab(existingNotetakerTab.id);
+      if (!navHandle?.IsStale()) {
+        const liveTab = typeof this.workspaceManager.GetTab === 'function'
+          ? this.workspaceManager.GetTab(existingNotetakerTab.id)
+          : this.workspaceManager.GetConfiguration()?.tabs?.find(t => t.id === existingNotetakerTab.id);
+        if (liveTab && UUIDsEqual(liveTab.applicationId, NOTETAKER_APPLICATION_ID)) {
+          this.workspaceManager.SetActiveTab(liveTab.id);
+        } else if (previousAppId && !UUIDsEqual(previousAppId, NOTETAKER_APPLICATION_ID)) {
+          await this.appManager.SetActiveApp(previousAppId);
+        }
+      }
       return;
     }
     await this.OnAppSwitch(NOTETAKER_APPLICATION_ID);
@@ -724,12 +742,31 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   public async OnReturnToMeetCall(): Promise<void> {
     const existingTab = this.findMeetCallTab();
     if (existingTab) {
+      const navHandle = this.navigationService?.CancelPendingNavigation?.();
+      const previousAppId = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp()?.ID : undefined;
       if (!this.ActiveApp || !UUIDsEqual(this.ActiveApp.ID, existingTab.applicationId)) {
         await this.appManager.SetActiveApp(existingTab.applicationId);
+        const activeAfter = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null;
+        if (
+          navHandle?.IsStale() ||
+          !this.appManager.GetAppById(existingTab.applicationId) ||
+          (typeof this.appManager.GetActiveApp === 'function' && (!activeAfter || !UUIDsEqual(activeAfter.ID, existingTab.applicationId)))
+        ) {
+          return;
+        }
       }
-      this.workspaceManager.SetActiveTab(existingTab.id);
-      // A call minimized to the PiP from its own tab comes back on screen (immersive) too.
-      await this.meetActiveSession?.ReturnToCall();
+      if (!navHandle?.IsStale()) {
+        const liveTab = typeof this.workspaceManager.GetTab === 'function'
+          ? this.workspaceManager.GetTab(existingTab.id)
+          : this.workspaceManager.GetConfiguration()?.tabs?.find(t => t.id === existingTab.id);
+        if (liveTab && UUIDsEqual(liveTab.applicationId, existingTab.applicationId)) {
+          this.workspaceManager.SetActiveTab(liveTab.id);
+          // A call minimized to the PiP from its own tab comes back on screen (immersive) too.
+          await this.meetActiveSession?.ReturnToCall();
+        } else if (previousAppId && !UUIDsEqual(previousAppId, existingTab.applicationId)) {
+          await this.appManager.SetActiveApp(previousAppId);
+        }
+      }
       return;
     }
     await this.OnAppSwitch(MEET_APPLICATION_ID);
@@ -2442,6 +2479,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /**
    * Sync URL with active tab's resource
    */
+  /** Tracks the URL most recently pushed by {@link syncUrlWithWorkspace} so programmatic URL syncs are distinguished from browser history navigations. */
+  private pendingProgrammaticUrlSync: string | null = null;
+  /** Current URL-sync navigation handle observed by {@link handleMissingTabForUrl} without altering its 1-arg signature. */
+  private activeUrlSyncHandle: { IsStale: () => boolean } | undefined;
+
   private async syncUrlWithWorkspace(config: WorkspaceConfiguration): Promise<void> {
     // Don't sync URL during URL-based navigation initialization
     if (this.urlBasedNavigation) {
@@ -2495,7 +2537,17 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         const leavingRecord = this.parseRecordUrl(currentUrl);
         const replaceUrl = !!leavingRecord &&
           this.tabService.ConsumeRecordUrlReplacement(leavingRecord.EntityName, leavingRecord.RecordId);
-        this.router.navigateByUrl(resourceUrl, { replaceUrl });
+        this.pendingProgrammaticUrlSync = resourceUrl;
+        try {
+          const navigated = await this.router.navigateByUrl(resourceUrl, { replaceUrl });
+          if (!navigated && this.pendingProgrammaticUrlSync === resourceUrl) {
+            this.pendingProgrammaticUrlSync = null;
+          }
+        } catch {
+          if (this.pendingProgrammaticUrlSync === resourceUrl) {
+            this.pendingProgrammaticUrlSync = null;
+          }
+        }
       }
     }
   }
@@ -2542,9 +2594,34 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return false;
     }
 
+    // Consume pending programmatic URL sync marker when this call is the framework's own mirror
+    const isProgrammaticSync =
+      this.pendingProgrammaticUrlSync != null &&
+      ResourceUrlsEquivalent(this.pendingProgrammaticUrlSync, url);
+    if (isProgrammaticSync) {
+      this.pendingProgrammaticUrlSync = null;
+    }
+
+    // Check stale-URL ordering BEFORE invalidating any in-flight navigation or awaiting URL
+    // resolution: a stale NavigationEnd older than the current tab's activation must yield
+    // immediately without cancelling newer user navigations.
+    const activeTabAtStart = config.tabs.find(t => t.id === config.activeTabId);
+    const activatedAtStart = activeTabAtStart?.lastAccessedAt ? Date.parse(activeTabAtStart.lastAccessedAt) : 0;
+    if (Number.isFinite(activatedAtStart) && activatedAtStart > navigatedAt && activatedAtStart <= Date.now()) {
+      return true;
+    }
+
+    // For genuine browser history / deep-link navigations (not framework-generated URL syncs),
+    // supersede any in-flight async navigation BEFORE awaiting findTabForUrl so a suspended chat
+    // chip or opener cannot complete during URL lookup and steal focus or trip the timestamp guard.
+    const navHandle = !isProgrammaticSync ? this.navigationService?.CancelPendingNavigation?.() : undefined;
+
     // Find the tab that matches this URL (null when workspace has no tabs yet,
     // which falls through to handleMissingTabForUrl below so deep links still open).
     const matchingTab = config.tabs.length > 0 ? await this.findTabForUrl(url, config.tabs) : null;
+    if (navHandle?.IsStale()) {
+      return false;
+    }
 
     if (matchingTab && matchingTab.id !== config.activeTabId) {
       /**
@@ -2630,8 +2707,16 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       }
       return true;
     } else if (!matchingTab) {
-      const handled = await this.handleMissingTabForUrl(url);
-      return handled !== false;
+      const prevHandle = this.activeUrlSyncHandle;
+      this.activeUrlSyncHandle = navHandle;
+      try {
+        const handled = await this.handleMissingTabForUrl(url);
+        return handled !== false;
+      } finally {
+        if (this.activeUrlSyncHandle === navHandle) {
+          this.activeUrlSyncHandle = prevHandle;
+        }
+      }
     }
     return false;
   }
@@ -2733,6 +2818,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Returns true when a valid resource/tab was opened, or false when the URL did not resolve.
    */
   private async handleMissingTabForUrl(url: string): Promise<boolean> {
+    const navHandle = this.activeUrlSyncHandle;
     const urlPath = url.split('?')[0];
     const queryString = url.split('?')[1] || '';
     const queryParams = new URLSearchParams(queryString);
@@ -2814,6 +2900,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         if (app) {
           let targetApp = app;
           const navItems = await app.GetNavItems();
+          if (navHandle?.IsStale()) {
+            return false;
+          }
           let navItem = navItems.find(
             item => item.Label?.trim().toLowerCase() === navItemName.trim().toLowerCase()
           );
@@ -2821,8 +2910,14 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
           if (!navItem) {
             const resolvedMove = await ResolveMovedNavItem(app.Name, navItemName, apps);
+            if (navHandle?.IsStale()) {
+              return false;
+            }
             if (resolvedMove) {
               const movedNavItems = await resolvedMove.App.GetNavItems();
+              if (navHandle?.IsStale()) {
+                return false;
+              }
               const movedCandidate = movedNavItems.find(
                 item => item.Label?.trim().toLowerCase() === resolvedMove.Move.ToNavItem.trim().toLowerCase()
               );
@@ -2836,6 +2931,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
           if (navItem) {
             await this.appManager.SetActiveApp(targetApp.ID);
+            if (navHandle?.IsStale() || !this.appManager.GetAppById(targetApp.ID)) {
+              return false;
+            }
             // Parse query params to pass as configuration
             const qpObj = { ...(extraParams ?? {}), ...this.urlSearchParamsToRecord(queryParams) };
             this.navigationService.OpenNavItem(
@@ -2847,6 +2945,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
             return true;
           } else {
             await this.appManager.SetActiveApp(app.ID);
+            if (navHandle?.IsStale() || !this.appManager.GetAppById(app.ID)) {
+              return false;
+            }
             console.warn('handleMissingTabForUrl: nav item not found or restricted:', navItemName, 'in app:', appPath);
             // Fall back to the app's default permitted nav item so deep-linking to a
             // role-restricted or removed nav item redirects cleanly instead of leaving a blank workspace.
@@ -2864,13 +2965,22 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           const resolvedMove =
             (await ResolveMovedNavItem(appPath, navItemName, apps)) ??
             ResolveRetiredApplication(appPath, apps);
+          if (navHandle?.IsStale()) {
+            return false;
+          }
           if (resolvedMove) {
             const movedNavItems = await resolvedMove.App.GetNavItems();
+            if (navHandle?.IsStale()) {
+              return false;
+            }
             const movedCandidate = movedNavItems.find(
               item => item.Label?.trim().toLowerCase() === resolvedMove.Move.ToNavItem.trim().toLowerCase()
             );
             if (movedCandidate) {
               await this.appManager.SetActiveApp(resolvedMove.App.ID);
+              if (navHandle?.IsStale() || !this.appManager.GetAppById(resolvedMove.App.ID)) {
+                return false;
+              }
               const qpObj = {
                 ...(resolvedMove.Move.ToQueryParams ?? {}),
                 ...this.urlSearchParamsToRecord(queryParams),
@@ -2898,25 +3008,40 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         if (app) {
           const qpObj = this.urlSearchParamsToRecord(queryParams);
           const navItems = await app.GetNavItems();
+          if (navHandle?.IsStale()) {
+            return false;
+          }
           // Only auto-create tabs for apps with zero nav items
           // Apps with nav items should have had their tabs preserved
           if (navItems.length === 0) {
-            // Set the app as active and create its default tab
-            await this.appManager.SetActiveApp(app.ID);
             const defaultTab = await app.CreateDefaultTab();
-            if (defaultTab) {
-              if (Object.keys(qpObj).length > 0) {
-                defaultTab.Configuration = {
-                  ...(defaultTab.Configuration || {}),
-                  queryParams: qpObj
-                };
-              }
-              this.workspaceManager.OpenTab(defaultTab, app.GetColor());
-              return true;
+            if (!defaultTab || navHandle?.IsStale() || !this.appManager.GetAppById(app.ID)) {
+              return false;
             }
+            // Set the app as active and verify activation succeeded before opening tab
+            await this.appManager.SetActiveApp(app.ID);
+            const activeAfter = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null;
+            if (
+              navHandle?.IsStale() ||
+              !this.appManager.GetAppById(app.ID) ||
+              (typeof this.appManager.GetActiveApp === 'function' && (!activeAfter || !UUIDsEqual(activeAfter.ID, app.ID)))
+            ) {
+              return false;
+            }
+            if (Object.keys(qpObj).length > 0) {
+              defaultTab.Configuration = {
+                ...(defaultTab.Configuration || {}),
+                queryParams: qpObj
+              };
+            }
+            this.workspaceManager.OpenTab(defaultTab, app.GetColor());
+            return true;
           } else {
             // App has nav items — activate the app and its default nav item
             await this.appManager.SetActiveApp(app.ID);
+            if (navHandle?.IsStale()) {
+              return false;
+            }
             const defaultNavItem = navItems.find(item => (item as { isDefault?: boolean }).isDefault) || navItems[0];
             if (defaultNavItem) {
               this.navigationService.OpenNavItem(
@@ -2932,11 +3057,17 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           const resolved = ResolveRetiredApplication(appPath, apps);
           if (resolved) {
             const movedNavItems = await resolved.App.GetNavItems();
+            if (navHandle?.IsStale()) {
+              return false;
+            }
             const movedCandidate = movedNavItems.find(
               item => item.Label?.trim().toLowerCase() === resolved.Move.ToNavItem.trim().toLowerCase()
             );
             if (movedCandidate) {
               await this.appManager.SetActiveApp(resolved.App.ID);
+              if (navHandle?.IsStale() || !this.appManager.GetAppById(resolved.App.ID)) {
+                return false;
+              }
               const qpObj = {
                 ...(resolved.Move.ToQueryParams ?? {}),
                 ...this.urlSearchParamsToRecord(queryParams),
@@ -3060,12 +3191,18 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         newRecordValues: nrv,
         recordSource: 'none',
         formMode,
+        Provider: this.ProviderToUse,
       });
       return true;
     }
     const compositeKey = new CompositeKey();
     compositeKey.SimpleLoadFromURLSegment(recordId);
-    this.navigationService.OpenEntityRecord(entityName, compositeKey, { recordSource: 'none', formMode });
+    this.navigationService.OpenEntityRecord(entityName, compositeKey, {
+      recordSource: 'none',
+      formMode,
+      ForceEntityForm: true,
+      Provider: this.ProviderToUse,
+    });
     return true;
   }
 
@@ -4125,6 +4262,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /**
    * Handle app switch from app switcher
    */
+  private activeAppSwitchSeq = 0;
+
   async OnAppSwitch(appId: string): Promise<void> {
     const app = this.appManager.GetAppById(appId);
     if (!app) {
@@ -4143,13 +4282,26 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return;
     }
 
-    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
-      Kind: 'nav-item',
-      AppId: appId,
-      Label: app.Name,
-    })) {
+    const navHandle = this.navigationService?.BeginBeforeNavigate
+      ? this.navigationService.BeginBeforeNavigate({
+          Kind: 'nav-item',
+          AppId: appId,
+          Label: app.Name,
+        })
+      : this.navigationService?.CheckBeforeNavigate
+        ? {
+            Allowed: this.navigationService.CheckBeforeNavigate({
+              Kind: 'nav-item',
+              AppId: appId,
+              Label: app.Name,
+            }),
+            IsStale: () => false,
+          }
+        : null;
+    if (navHandle && !navHandle.Allowed) {
       return;
     }
+    const isStaleSwitch = (): boolean => Boolean(navHandle?.IsStale());
 
     // Remember if focus came from chrome (or just dropped to body when AppSwitcher closed
     // its launcher modal before emitting AppSelected) so a chrome swap moves focus to main.
@@ -4164,24 +4316,54 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.IsViewingSystemTab = false;
 
     // Show loading indicator in app switcher
+    const switchSeq = (this.activeAppSwitchSeq ?? 0) + 1;
+    this.activeAppSwitchSeq = switchSeq;
+    const previousAppId = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp()?.ID : undefined;
     this.LoadingAppId = appId;
     this.cdr.detectChanges();
 
     try {
+      // Preflight default tab BEFORE SetActiveApp when the destination app has no open tabs yet so
+      // a null CreateDefaultTab() (even under overlapping switches) never leaves activeApp pointing
+      // at an app with no visible tab.
+      let preflightDefaultTab: Awaited<ReturnType<BaseApplication['CreateDefaultTab']>> | undefined;
+      if (this.workspaceManager.GetAppTabs(appId).length === 0) {
+        preflightDefaultTab = await app.CreateDefaultTab();
+        if (!preflightDefaultTab || isStaleSwitch() || !this.appManager.GetAppById(appId)) {
+          return;
+        }
+      }
+
       await this.appManager.SetActiveApp(appId);
+      const activeAfterSwitch = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null;
+      if (
+        isStaleSwitch() ||
+        !this.appManager.GetAppById(appId) ||
+        (typeof this.appManager.GetActiveApp === 'function' && (!activeAfterSwitch || !UUIDsEqual(activeAfterSwitch.ID, appId)))
+      ) {
+        return;
+      }
 
       // Get the default nav item for this app (if any)
       const navItems = await app.GetNavItems();
+      if (isStaleSwitch() || !this.appManager.GetAppById(appId)) {
+        return;
+      }
       const defaultNavItem = navItems.find(item => item.isDefault);
 
       // Check if app has any tabs
       const appTabs = this.workspaceManager.GetAppTabs(appId);
 
       if (appTabs.length === 0) {
-        // No tabs - create default tab (will trigger URL sync via workspace config subscription)
-        const defaultTab = await app.CreateDefaultTab();
+        // No tabs - create default tab (reusing preflight result when already resolved)
+        const defaultTab = preflightDefaultTab !== undefined ? preflightDefaultTab : await app.CreateDefaultTab();
+        if (isStaleSwitch() || !this.appManager.GetAppById(appId)) {
+          return;
+        }
         if (defaultTab) {
           this.workspaceManager.OpenTab(defaultTab, app.GetColor());
+        } else if (previousAppId && !UUIDsEqual(previousAppId, appId)) {
+          await this.appManager.SetActiveApp(previousAppId);
         }
       } else if (defaultNavItem) {
         // App has tabs AND has a default nav item - try to find/create tab for default nav item
@@ -4192,6 +4374,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           // Found existing tab for default nav item - activate it
           this.workspaceManager.SetActiveTab(defaultNavItemTab.id);
           const resourceUrl = await this.buildResourceUrl(defaultNavItemTab);
+          if (isStaleSwitch()) {
+            return;
+          }
           if (resourceUrl) {
             this.router.navigateByUrl(resourceUrl);
           }
@@ -4207,15 +4392,20 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         // The workspace configuration subscription will trigger URL sync
         // but we can also manually trigger it here to ensure immediate update
         const resourceUrl = await this.buildResourceUrl(firstTab);
+        if (isStaleSwitch()) {
+          return;
+        }
         if (resourceUrl) {
           this.router.navigateByUrl(resourceUrl);
         }
       }
     } finally {
-      // Clear loading indicator
-      this.pendingChromeFocusMove = false;
-      this.LoadingAppId = null;
-      this.cdr.detectChanges();
+      // Clear loading indicator only if this exact switch operation is still the latest
+      if (this.activeAppSwitchSeq === switchSeq) {
+        this.pendingChromeFocusMove = false;
+        this.LoadingAppId = null;
+        this.cdr.detectChanges();
+      }
     }
   }
 
@@ -4287,19 +4477,43 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Open a nav bar app's default content in a new tab
    */
   private async openNavBarAppInNewTab(app: BaseApplication): Promise<void> {
-    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
-      Kind: 'nav-item',
-      AppId: app.ID,
-      Label: app.Name
-    })) {
+    const navHandle = this.navigationService?.BeginBeforeNavigate
+      ? this.navigationService.BeginBeforeNavigate({
+          Kind: 'nav-item',
+          AppId: app.ID,
+          Label: app.Name,
+        })
+      : this.navigationService?.CheckBeforeNavigate
+        ? {
+            Allowed: this.navigationService.CheckBeforeNavigate({
+              Kind: 'nav-item',
+              AppId: app.ID,
+              Label: app.Name,
+            }),
+            IsStale: () => false,
+          }
+        : null;
+    if (navHandle && !navHandle.Allowed) {
       return;
     }
+    const isStaleSwitch = (): boolean => Boolean(navHandle?.IsStale());
     // Create the default tab for this app with forceNewTab
     const tabRequest = await app.CreateDefaultTab();
+    if (isStaleSwitch() || !this.appManager.GetAppById(app.ID)) {
+      return;
+    }
     if (tabRequest) {
       // Set the app as active first if it isn't already
       if (!UUIDsEqual(this.ActiveApp?.ID, app.ID)) {
         await this.appManager.SetActiveApp(app.ID);
+        const activeAfterSwitch = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null;
+        if (
+          isStaleSwitch() ||
+          !this.appManager.GetAppById(app.ID) ||
+          (typeof this.appManager.GetActiveApp === 'function' && (!activeAfterSwitch || !UUIDsEqual(activeAfterSwitch.ID, app.ID)))
+        ) {
+          return;
+        }
       }
 
       // Open in new tab by adding to workspace
@@ -5355,7 +5569,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       );
       return false;
     }
-    this.navigationService.OpenEntityRecord(entityInfo?.Name ?? entityName, compositeKey);
+    this.navigationService.OpenEntityRecord(entityInfo?.Name ?? entityName, compositeKey, {
+      Provider: provider,
+    });
     return true;
   }
 
@@ -5710,30 +5926,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       // lanes read it off entity metadata). Resolve it against that metadata; hardcoding
       // `{ FieldName: 'ID' }` made Load() fail with "Primary key ID not found" for every entity
       // whose key isn't called ID, and could never open a composite-key record at all.
-      if (IsInboxSearchEntity(result.EntityName)) {
-          void this.openSearchEntityRecord(result);
-          return;
-      }
       const entityInfo = this.ProviderToUse.EntityByName(result.EntityName);
       const pkey = CompositeKey.FromURLSegment(entityInfo, result.RecordID);
-      this.navigationService.OpenEntityRecord(result.EntityName, pkey);
-  }
-
-  private async openSearchEntityRecord(result: { EntityName: string; RecordID: string; RawMetadata?: string }): Promise<void> {
-      const handled = await TryOpenInboxSearchResult({
-          EntityName: result.EntityName,
-          RecordID: result.RecordID,
-          RawMetadata: result.RawMetadata,
-          Navigation: this.navigationService,
-          AppManager: this.appManager,
+      this.navigationService.OpenEntityRecord(result.EntityName, pkey, {
           Provider: this.ProviderToUse,
+          ...(result.RawMetadata ? { SearchResultMetadata: result.RawMetadata } : {}),
       });
-      if (handled) {
-          return;
-      }
-      const entityInfo = this.ProviderToUse.EntityByName(result.EntityName);
-      const pkey = CompositeKey.FromURLSegment(entityInfo, result.RecordID);
-      this.navigationService.OpenEntityRecord(result.EntityName, pkey);
   }
 
   /** Legacy search overlay selection → same navigation path as the old composite. */

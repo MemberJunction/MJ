@@ -370,7 +370,9 @@ export class WebSearchEngine extends BaseSingleton<WebSearchEngine> {
         if (!result.Success) {
             this._loadError = result.ErrorMessage || 'the provider view query failed without a message';
             LogError(`WebSearchEngine: failed to load providers — ${this._loadError}`);
-            this._loaded = true;
+            // Never latch _loaded = true on failure: a transient error or low-privilege caller must
+            // not permanently poison the engine for subsequent authorized callers.
+            this._loaded = false;
             return;
         }
         this._loadError = null;

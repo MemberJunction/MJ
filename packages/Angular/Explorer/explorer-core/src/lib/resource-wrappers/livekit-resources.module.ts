@@ -71,3 +71,19 @@ export { HumanHandoffConsoleResource } from './human-handoff-console-resource.co
 export { MeetingsResource, LoadMeetingsResource } from './meetings-resource.component';
 export { MeetLibraryResource, LoadMeetLibraryResource } from './meet-library-resource.component';
 export * from './meet-home-bizapps-merge';
+export {
+  BaseMeetingFollowUpTaskWriter,
+  CORE_MEETING_FOLLOW_UP_TASK_WRITER_KEY,
+  DEFAULT_MEETING_FOLLOW_UP_TASK_WRITER_LAZY_KEY,
+  CoreMeetingFollowUpTaskWriter,
+  ExecuteMeetProposedActionAsTask,
+  MEET_ACTION_TASK_TYPE_NAMES,
+  MEET_PROPOSAL_DECISIONS_SETTING_PREFIX,
+  MeetProposedActionLedger,
+  ResolveMeetingFollowUpTaskWriter,
+  ResolveMeetingFollowUpTaskWriterAsync,
+  type IBaseMeetingFollowUpTaskWriter,
+  type MeetActionExecutionResult,
+  type MeetingFollowUpTaskInput,
+  type MeetProposalSettingsStore,
+} from './meet-ai-memory-operations';

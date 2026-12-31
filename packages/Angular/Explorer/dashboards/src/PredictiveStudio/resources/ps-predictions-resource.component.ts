@@ -217,7 +217,9 @@ interface TrainedNotPublishedCard {
                         [defaultAgentId]="ModelDevAgentId" [pendingMessage]="PendingPrompt"
                         [applicationScope]="'Application'" [applicationId]="ApplicationID" [appContext]="ChatAppContext"
                         (conversationCreated)="OnChatConversationCreated($event)"
-                        (pendingMessageConsumed)="OnChatPendingMessageConsumed()">
+                        (pendingMessageConsumed)="OnChatPendingMessageConsumed()"
+                        (OpenEntityRecord)="OnChatOpenEntityRecord($event)"
+                        (OpenApp)="OnChatOpenApp($event)">
                       </mj-conversation-chat-area>
                     } @else { <div class="ps-biz-copilot-empty"><mj-loading text="Connecting…" size="small"></mj-loading></div> }
                   </div>
@@ -536,6 +538,14 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
   public OpenProductionOperate(event: Event): void {
     event.preventDefault();
     void this.navigationService.SwitchToApp?.(PREDICTIVE_STUDIO_APP_ID, 'Models', { section: 'production' });
+  }
+
+  public OnChatOpenEntityRecord(event: { entityName: string; compositeKey: CompositeKey }): void {
+    this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey, { Provider: this.ProviderToUse });
+  }
+
+  public OnChatOpenApp(event: { AppNameOrID: string; NavItemName?: string; QueryParams?: Record<string, string> }): void {
+    void this.navigationService.OpenAppFromChat(event);
   }
 
   /** "Checked against N past records it had never seen." — N is the locked holdout the stored decision was measured on. */

@@ -477,6 +477,8 @@ describe('CommunicationEngine', () => {
 
             expect(result.Success).toBe(false);
             expect(result.Error).toContain('Failed to process message: Template render error');
+            // Flagged so provider fallback chains (NotificationEngine SMS) stop instead of retrying elsewhere.
+            expect(result.ProcessingFailed).toBe(true);
         });
 
         it('should throw when provider message type not found', async () => {

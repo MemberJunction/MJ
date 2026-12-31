@@ -16,12 +16,12 @@ import { FormChromeCoordinator } from '../chrome/form-chrome-coordinator.service
 /** Child stubs, copied from record-form-container.component.dom.test.ts: every input the template binds. */
 @Component({ standalone: true, selector: 'mj-form-toolbar', template: '' })
 class ToolbarStub {
-  @Input() Record: unknown; @Input() EditMode = false; @Input() UserCanEdit = false; @Input() UserCanDelete = false;
+  @Input() Provider: unknown; @Input() Record: unknown; @Input() EditMode = false; @Input() UserCanEdit = false; @Input() UserCanDelete = false;
   @Input() IsFavorite = false; @Input() FavoriteInitDone = false; @Input() IsDirty = false; @Input() DirtyFieldNames: unknown;
   @Input() ListCount = 0; @Input() TagCount = 0; @Input() LinksOpen = false; @Input() LinkCount = 0; @Input() CommentsOpen = false; @Input() CommentCount = 0; @Input() ConflictCount = 0; @Input() AttachmentCount = 0; @Input() AttachmentsAvailable = false; @Input() IsAttachmentsPanelOpen = false; @Input() VersionCount = 0; @Input() EntityInfo: unknown; @Input() Config: unknown;
   @Input() IsSaving = false; @Input() IsRefreshing = false; @Input() VisibleSectionCount = 0; @Input() TotalSectionCount = 0; @Input() ExpandedSectionCount = 0;
   @Input() SearchFilter = ''; @Input() ShowEmptyFields = false; @Input() WidthMode = ''; @Input() HasCustomSectionOrder = false;
-  @Input() HideEmptySections = true; @Input() HideableEmptyCount = 0;
+  @Input() HideEmptySections = true; @Input() HideableEmptyCount = 0; @Input() ShowManageForm = false;
   @Input() Variants: unknown; @Input() CurrentVariantID: unknown; @Input() FormModeSwitch: unknown;
   @Input() RegisteredItems: unknown; @Input() ItemOverrides: unknown; @Input() FormComponent: unknown;
   @Input() ChromeLayout = 'accordion';
@@ -34,6 +34,7 @@ class ToolbarStub {
   @Output() CancelRequested = new EventEmitter<void>();
   @Output() DeleteRequested = new EventEmitter<void>();
   @Output() ToolbarItemClick = new EventEmitter<unknown>();
+  @Output() ManageFormRequested = new EventEmitter<void>();
   @Output() HideEmptySectionsChange = new EventEmitter<boolean>();
   @Output() ResetViewRequested = new EventEmitter<void>();
 }

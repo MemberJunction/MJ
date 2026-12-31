@@ -1393,7 +1393,10 @@ export class FormBuilderResourceComponent
         try {
             const pk = this.PreviewRecord.PrimaryKey;
             if (!pk) return;
-            this.navigationService.OpenEntityRecord(this.TargetEntityName, pk);
+            this.navigationService.OpenEntityRecord(this.TargetEntityName, pk, {
+                ForceEntityForm: true,
+                Provider: this.ProviderToUse,
+            });
         } catch (err) {
             LogError(`OpenPreviewRecord: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -1566,10 +1569,17 @@ export class FormBuilderResourceComponent
      */
     public OnChatOpenEntityRecord(event: { entityName: string; compositeKey: CompositeKey }): void {
         try {
-            this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey);
+            this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey, {
+                Provider: this.ProviderToUse,
+            });
         } catch (err) {
             LogError(`FormBuilderResource.OnChatOpenEntityRecord: ${err instanceof Error ? err.message : String(err)}`);
         }
+    }
+
+    /** Switches directly to an application requested by an inline App Navigation chip in the cockpit chat. */
+    public OnChatOpenApp(event: { AppNameOrID: string; NavItemName?: string; QueryParams?: Record<string, string> }): void {
+        void this.navigationService.OpenAppFromChat(event);
     }
 
     /**
