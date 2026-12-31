@@ -315,7 +315,9 @@ There is no "off" value: each setting takes a positive number. To effectively re
 | What the user or server log shows | Setting | Default |
 |---|---|---|
 | `Usage limit exceeded: daily AI cost budget.` or `Usage limit exceeded: daily AI budget reached.` | `usage.DailyCostUsd` (see the note below) | `10` |
-| `Message could not be authorized` from **Send Single Message** (result code `MESSAGE_REFUSED`) | `usage.DailyRecipients`. The same message appears when `usage.AllowedDomains` or `usage.AllowedRecipients` doesn't allow the address. | `100` |
+| `Message could not be authorized` from **Send Single Message** (result code `MESSAGE_REFUSED`). The server log gives the reason: `Usage limit exceeded: daily message recipient limit.` | `usage.DailyRecipients` | `100` |
+| The same message, with `Recipient policy refused this message.` in the server log | Not a limit. `usage.AllowedDomains` or `usage.AllowedRecipients` doesn't allow the address. | n/a |
+| The same message, with no reason in the server log | Not a limit. An address isn't valid, or the action ran without a user. | n/a |
 | `Resource limit exceeded.` or `Read limit exceeded. Request a smaller page or batch.` | The matching `limits.ResourceGuards` value in the next table | see below |
 | `Embedding batch limit exceeded.` | `limits.ResourceGuards.MaxVectorBatchSize` | `500` |
 | `Usage limit exceeded: maximum concurrent AI requests (10).` | None. Each user can have 10 direct AI calls running at once. | `10` |
