@@ -9,11 +9,28 @@ import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER } from '@memberjunction/global';
 // Mocks
 // ---------------------------------------------------------------------------
 
-const { mockRunView, mockLoadEntityById, mockLoadSnapshot } = vi.hoisted(() => ({
+const { mockRunView, mockLoadEntityById, mockLoadSnapshot, mockLoadProjectedSnapshot, decryptable } = vi.hoisted(() => ({
   mockRunView: vi.fn(),
   mockLoadEntityById: vi.fn(),
   mockLoadSnapshot: vi.fn(),
+  mockLoadProjectedSnapshot: vi.fn(),
+  /** Stored encrypted values the fake engine can decrypt, mapped to their original values. */
+  decryptable: new Map<string, string>(),
 }));
+
+vi.mock('@memberjunction/encryption', () => {
+  const engine = {
+    Config: vi.fn().mockResolvedValue(undefined),
+    // Mirrors EncryptionEngine.Decrypt: values not in a stored encrypted form pass through.
+    Decrypt: vi.fn(async (value: string) => {
+      if (!value.startsWith('$ENC$') && !value.startsWith('$CUSTOM$')) return value;
+      const original = decryptable.get(value);
+      if (original === undefined) throw new Error('authentication tag mismatch');
+      return original;
+    }),
+  };
+  return { EncryptionEngine: { Instance: engine } };
+});
 
 vi.mock('@memberjunction/core', () => {
   class FakeRunView {
@@ -45,7 +62,8 @@ vi.mock('../constants', () => ({
   ENTITY_VERSION_LABELS: 'MJ: Version Labels',
   SqlEquals: (field: string, value: string) => `${field}='${value}'`,
   SqlNotIn: () => '',
-  LoadRecordChangeSnapshot: (...args: unknown[]) => mockLoadSnapshot(...args),
+  LoadRecordChangeSnapshot: (...args: unknown[]) => mockLoadProjectedSnapshot(...args),
+  LoadRecordChangeSnapshotForRestore: (...args: unknown[]) => mockLoadSnapshot(...args),
   LoadEntityById: (...args: unknown[]) => mockLoadEntityById(...args),
   BuildPrimaryKeyForLoad: (_info: object, id: string) => ({ ID: id }),
 }));
@@ -145,7 +163,12 @@ function setUpLabel(audit: FakeAudit, snapshot: Record<string, unknown>): void {
     entityName === 'MJ: Version Labels' ? { ID: 'label-1', Name: 'Label', Scope: 'Record' } : audit,
   );
   mockLoadSnapshot.mockResolvedValue(snapshot);
+  mockLoadProjectedSnapshot.mockResolvedValue(snapshot);
 }
+
+const STORED_TOKEN = `${ENCRYPTION_MARKER}key-1$AES-256-GCM$iv$token-ct$tag`;
+const STORED_SECRET = `$CUSTOM$key-2$AES-256-GCM$iv$secret-ct$tag`;
+const UNREADABLE = `${ENCRYPTION_MARKER}key-1$AES-256-GCM$iv$other-ct$tag`;
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -154,6 +177,9 @@ function setUpLabel(audit: FakeAudit, snapshot: Record<string, unknown>): void {
 describe('RestoreEngine — encrypted-field placeholder', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    decryptable.clear();
+    decryptable.set(STORED_TOKEN, 'labeled-token');
+    decryptable.set(STORED_SECRET, 'labeled-secret');
   });
 
   it('does not write the placeholder over the current value when the field is no longer marked Encrypt', async () => {
@@ -184,18 +210,71 @@ describe('RestoreEngine — encrypted-field placeholder', () => {
     expect(result.Details[0].Warning).toContain('Token');
   });
 
-  it('writes a value in its stored encrypted form back unchanged', async () => {
-    const stored = `${ENCRYPTION_MARKER}key-1$AES-256-GCM$iv$ct$tag`;
-    const record = new FakeRecord({ ID: 'rec-1', Name: 'Current', Secret: 'other' });
+  it('restores the original value from its stored encrypted form when the field is no longer marked Encrypt', async () => {
+    const record = new FakeRecord({ ID: 'rec-1', Name: 'Current', Token: 'current-token', Secret: 'other' });
     const audit = new FakeAudit();
-    setUpLabel(audit, { ID: 'rec-1', Name: 'Current', Secret: stored });
+    setUpLabel(audit, { ID: 'rec-1', Name: 'Current', Token: STORED_TOKEN, Secret: STORED_SECRET });
 
     const result = await new RestoreEngine().RestoreToLabel(
       'label-1', { CreatePreRestoreLabel: false }, CONTEXT_USER, buildProvider(record, audit),
     );
 
-    expect(record.Get('Secret')).toBe(stored);
+    expect(record.Get('Token')).toBe('labeled-token');
+    expect(record.Get('Secret')).toBe('labeled-secret');
     expect(result.Details[0].FieldsNotRestored).toBeUndefined();
+  });
+
+  it('leaves a field unchanged and reports it when its stored encrypted form cannot be decrypted', async () => {
+    const record = new FakeRecord({ ID: 'rec-1', Name: 'Current', Token: 'current-token' });
+    const audit = new FakeAudit();
+    setUpLabel(audit, { ID: 'rec-1', Name: 'Labeled', Token: UNREADABLE });
+
+    const result = await new RestoreEngine().RestoreToLabel(
+      'label-1', { CreatePreRestoreLabel: false }, CONTEXT_USER, buildProvider(record, audit),
+    );
+
+    expect(record.Get('Token')).toBe('current-token');
+    expect(record.Get('Name')).toBe('Labeled');
+    expect(result.Details[0].FieldsNotRestored).toEqual(['Token']);
+    expect(audit.ErrorLog).toContain('Token');
+  });
+
+  it('reports a value that cannot be decrypted in a dry run', async () => {
+    const record = new FakeRecord({ ID: 'rec-1', Name: 'Current', Token: 'current-token' });
+    const audit = new FakeAudit();
+    setUpLabel(audit, { ID: 'rec-1', Name: 'Labeled', Token: UNREADABLE });
+
+    const result = await new RestoreEngine().RestoreToLabel(
+      'label-1', { DryRun: true }, CONTEXT_USER, buildProvider(record, audit),
+    );
+
+    expect(result.Details[0].FieldsNotRestored).toEqual(['Token']);
+  });
+
+  it('does not save a record whose current values already match the decrypted snapshot', async () => {
+    const record = new FakeRecord({ ID: 'rec-1', Name: 'Current', Secret: 'labeled-secret' });
+    const audit = new FakeAudit();
+    setUpLabel(audit, { ID: 'rec-1', Name: 'Current', Secret: STORED_SECRET });
+
+    const result = await new RestoreEngine().RestoreToLabel(
+      'label-1', { CreatePreRestoreLabel: false }, CONTEXT_USER, buildProvider(record, audit),
+    );
+
+    expect(record.SaveCalls).toBe(0);
+    expect(result.Details[0].Status).toBe('Skipped');
+  });
+
+  it('reads the snapshot in its stored form rather than the caller-facing view of it', async () => {
+    const record = new FakeRecord({ ID: 'rec-1', Name: 'Current', Secret: 'current-secret' });
+    const audit = new FakeAudit();
+    setUpLabel(audit, { ID: 'rec-1', Name: 'Current', Secret: STORED_SECRET });
+    mockLoadProjectedSnapshot.mockResolvedValue({ ID: 'rec-1', Name: 'Current', Secret: ENCRYPTED_SENTINEL });
+
+    await new RestoreEngine().RestoreToLabel(
+      'label-1', { CreatePreRestoreLabel: false }, CONTEXT_USER, buildProvider(record, audit),
+    );
+
+    expect(record.Get('Secret')).toBe('labeled-secret');
   });
 
   it('records skipped encrypted fields in the restore audit record', async () => {

@@ -34,7 +34,8 @@ export class RestoreRecordAction extends BaseAction {
                     ResultCode: 'RESTORE_COMPLETE',
                     Message:
                         `Record restored successfully. ` +
-                        `Restored fields: ${result.RestoredFields.join(', ') || 'none'}`,
+                        `Restored fields: ${result.RestoredFields.join(', ') || 'none'}` +
+                        (result.Warning ? `. ${result.Warning}` : ''),
                 };
             }
 

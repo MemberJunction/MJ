@@ -10,6 +10,7 @@ import {
     LogStatus,
 } from '@memberjunction/core';
 import { IsEncryptedSentinel, UUIDsEqual } from '@memberjunction/global';
+import { EncryptionEngine } from '@memberjunction/encryption';
 import {
     MJVersionLabelEntity,
     MJVersionLabelItemEntityType,
@@ -31,7 +32,7 @@ import {
     ENTITY_VERSION_LABELS,
     SqlEquals,
     SqlNotIn,
-    LoadRecordChangeSnapshot,
+    LoadRecordChangeSnapshotForRestore,
     LoadEntityById,
     BuildPrimaryKeyForLoad,
 } from './constants';
@@ -266,14 +267,15 @@ export class RestoreEngine {
         }
 
         try {
-            const snapshotData = await LoadRecordChangeSnapshot(item.RecordChangeID, contextUser);
-            if (!snapshotData) {
+            const rawSnapshot = await LoadRecordChangeSnapshotForRestore(item.RecordChangeID, entityInfo, contextUser);
+            if (!rawSnapshot) {
                 return this.failedItemResult(entityInfo.Name, item.RecordID,
                     'Could not load snapshot from RecordChange');
             }
+            const snapshot = await this.resolveSnapshotValues(rawSnapshot, entityInfo, contextUser);
 
             if (dryRun) {
-                const fieldsNotRestored = this.findMaskedEncryptedFields(snapshotData, entityInfo);
+                const fieldsNotRestored = snapshot.FieldsNotRestored;
                 return {
                     EntityName: entityInfo.Name,
                     RecordID: item.RecordID,
@@ -281,13 +283,13 @@ export class RestoreEngine {
                     ...(fieldsNotRestored.length > 0
                         ? {
                               FieldsNotRestored: fieldsNotRestored,
-                              Warning: `Encrypted fields cannot be restored from masked history and will be left unchanged: ${fieldsNotRestored.join(', ')}`,
+                              Warning: `Encrypted fields cannot be restored from this snapshot and will be left unchanged: ${fieldsNotRestored.join(', ')}`,
                           }
                         : {}),
                 };
             }
 
-            return await this.applyRestore(entityInfo, item.RecordID, snapshotData, contextUser);
+            return await this.applyRestore(entityInfo, item.RecordID, snapshot, contextUser);
         } catch (e: unknown) {
             const msg = e instanceof Error ? e.message : String(e);
             LogError(`RestoreEngine: Error restoring ${entityInfo.Name}/${item.RecordID}: ${msg}`);
@@ -309,7 +311,7 @@ export class RestoreEngine {
     private async applyRestore(
         entityInfo: EntityInfo,
         recordId: string,
-        snapshotData: Record<string, unknown>,
+        snapshot: ResolvedSnapshot,
         contextUser: UserInfo
     ): Promise<RestoreItemResult> {
         const entity = await this.loadOrCreateEntity(entityInfo, recordId, contextUser);
@@ -318,11 +320,12 @@ export class RestoreEngine {
         }
 
         const wasExisting = entity.IsSaved;
-        const { anyChanged, fieldsNotRestored } = this.applySnapshotToEntity(entity, snapshotData, entityInfo);
+        const anyChanged = this.applySnapshotToEntity(entity, snapshot.Values, entityInfo);
+        const fieldsNotRestored = snapshot.FieldsNotRestored;
         const warning = fieldsNotRestored.length > 0
             ? (wasExisting
-                ? `Encrypted fields could not be restored from masked history and were left unchanged: ${fieldsNotRestored.join(', ')}`
-                : `Encrypted fields could not be restored from masked history on re-create; please re-enter: ${fieldsNotRestored.join(', ')}`)
+                ? `Encrypted fields could not be restored from this snapshot and were left unchanged: ${fieldsNotRestored.join(', ')}`
+                : `Encrypted fields could not be restored from this snapshot on re-create; please re-enter: ${fieldsNotRestored.join(', ')}`)
             : undefined;
         if (!anyChanged) {
             return {
@@ -381,56 +384,89 @@ export class RestoreEngine {
     }
 
     /**
-     * Names of the writable fields whose snapshot value is the encrypted-field placeholder.
-     * Checked whatever the field's current Encrypt setting is: encryption may have been turned off
-     * after the snapshot was taken, and the placeholder must still never be written as data.
+     * Prepare a snapshot for writing: every writable field's value, with any value in its stored
+     * encrypted form decrypted. Values are decrypted whatever the field's current Encrypt setting
+     * is, since encryption may have been turned off after the snapshot was taken. A field whose
+     * value is the encrypted-field placeholder, or cannot be decrypted, is left out of the values
+     * (so the current value is kept) and listed in FieldsNotRestored.
      */
-    private findMaskedEncryptedFields(
+    private async resolveSnapshotValues(
         snapshotData: Record<string, unknown>,
         entityInfo: EntityInfo,
-    ): string[] {
-        return entityInfo.Fields
-            .filter(field => !field.ReadOnly && !field.IsPrimaryKey && !field.Name.startsWith('__mj_'))
-            .filter(field => IsPlaceholderValue(snapshotData[field.Name]))
-            .map(field => field.Name);
-    }
-
-    /**
-     * Apply snapshot data to an entity, setting each field from the snapshot.
-     * Skips any field whose snapshot value is the encrypted-field placeholder (whatever the field's
-     * current Encrypt setting is) so the current value is never overwritten with the placeholder.
-     * A value in its stored encrypted form is written back as-is.
-     */
-    private applySnapshotToEntity(
-        entity: BaseEntity,
-        snapshotData: Record<string, unknown>,
-        entityInfo: EntityInfo
-    ): { anyChanged: boolean; fieldsNotRestored: string[] } {
-        let anyChanged = false;
+        contextUser: UserInfo
+    ): Promise<ResolvedSnapshot> {
+        const engine = await this.loadEncryptionEngine(contextUser);
+        const values: Record<string, unknown> = {};
         const fieldsNotRestored: string[] = [];
 
         for (const field of entityInfo.Fields) {
-            // Skip read-only, primary key, and system fields
-            if (field.ReadOnly) continue;
-            if (field.IsPrimaryKey) continue;
-            if (field.Name.startsWith('__mj_')) continue;
-
+            if (field.ReadOnly || field.IsPrimaryKey || field.Name.startsWith('__mj_')) continue;
             const snapshotValue = snapshotData[field.Name];
             if (snapshotValue === undefined) continue;
 
-            if (IsPlaceholderValue(snapshotValue)) {
+            const decoded = await this.decodeSnapshotValue(snapshotValue, engine, contextUser);
+            if ('Reason' in decoded) {
+                LogStatus(`RestoreEngine: leaving ${entityInfo.Name}.${field.Name} unchanged: ${decoded.Reason}`);
                 fieldsNotRestored.push(field.Name);
-                continue;
+            } else {
+                values[field.Name] = decoded.Value;
             }
+        }
+        return { Values: values, FieldsNotRestored: fieldsNotRestored };
+    }
 
-            const currentValue = entity.Get(field.Name);
-            if (!this.valuesDiffer(currentValue, snapshotValue)) continue;
+    /**
+     * Load the encryption engine's key metadata so values written with a key's custom marker are
+     * recognized. A failure is logged and not fatal: an encrypted value then fails to decrypt and
+     * its field is reported as not restored.
+     */
+    private async loadEncryptionEngine(contextUser: UserInfo): Promise<EncryptionEngine> {
+        const engine = EncryptionEngine.Instance;
+        try {
+            await engine.Config(false, contextUser, this.ProviderToUse);
+        } catch (e: unknown) {
+            LogError(`RestoreEngine: could not load encryption keys: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        return engine;
+    }
 
+    /**
+     * One snapshot value as it should be written. Decrypt returns a value that is not in a stored
+     * encrypted form unchanged, so only values in that form are actually decrypted.
+     */
+    private async decodeSnapshotValue(
+        value: unknown,
+        engine: EncryptionEngine,
+        contextUser: UserInfo
+    ): Promise<DecodedSnapshotValue> {
+        if (IsPlaceholderValue(value)) {
+            return { Reason: 'the snapshot holds the encrypted-field placeholder' };
+        }
+        if (typeof value !== 'string' || value === '') return { Value: value };
+        try {
+            return { Value: await engine.Decrypt(value, contextUser) };
+        } catch (e: unknown) {
+            return { Reason: `the value could not be decrypted (${e instanceof Error ? e.message : String(e)})` };
+        }
+    }
+
+    /**
+     * Apply prepared snapshot values to an entity. Returns true when at least one field changed.
+     */
+    private applySnapshotToEntity(
+        entity: BaseEntity,
+        values: Record<string, unknown>,
+        entityInfo: EntityInfo
+    ): boolean {
+        let anyChanged = false;
+        for (const field of entityInfo.Fields) {
+            if (!(field.Name in values)) continue;
+            const snapshotValue = values[field.Name];
+            if (!this.valuesDiffer(entity.Get(field.Name), snapshotValue)) continue;
             entity.Set(field.Name, snapshotValue);
             anyChanged = true;
         }
-
-        return { anyChanged, fieldsNotRestored };
+        return anyChanged;
     }
 
     /**
@@ -608,6 +644,15 @@ export class RestoreEngine {
         };
     }
 }
+
+/** A snapshot prepared for writing: the values to set and the fields left unchanged. */
+interface ResolvedSnapshot {
+    Values: Record<string, unknown>;
+    FieldsNotRestored: string[];
+}
+
+/** One snapshot value as it should be written, or why it cannot be. */
+type DecodedSnapshotValue = { Value: unknown } | { Reason: string };
 
 /** True when a snapshot value is the encrypted-field placeholder rather than real data. */
 function IsPlaceholderValue(value: unknown): boolean {
