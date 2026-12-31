@@ -617,9 +617,13 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
       manager.SetActiveTab(keepTab);
 
       let releaseActivate!: () => void;
+      let blockedOnce = false;
       const origSetActive = appManager.SetActiveApp;
       appManager.SetActiveApp = vi.fn(async (id: string) => {
-        await new Promise<void>(r => { releaseActivate = r; });
+        if (!blockedOnce) {
+          blockedOnce = true;
+          await new Promise<void>(r => { releaseActivate = r; });
+        }
         await origSetActive(id);
       });
 
@@ -632,6 +636,51 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
 
       expect(manager.GetTab(manager.GetActiveTabId()!)).toBeDefined();
       expect(manager.GetActiveTabId()).toBe(keepTab);
+      // M1 (R9): Closing the captured shortcut tab during activation restores Home as activeApp
+      expect(appManager.GetActiveApp()).toBe(home);
+    }
+
+    // 4. H1a (R9): Stale named route /app/:app/:navItem cannot reclaim focus after newer OpenAppFromChat
+    {
+      const portal = createApp('p', 'Portal');
+      const inbox = createApp('i', 'Inbox');
+      const { nav, manager, appManager } = createNavigationService([portal, inbox]);
+      const shell = createShell(nav, manager, appManager);
+      Object.assign(appManager, { GetAppByPath: (path: string) => (path === 'portal' ? portal : undefined) });
+      Object.assign(shell, { HasZeroApplicationGrants: false });
+
+      let releasePortalNav!: () => void;
+      portal.GetNavItems = () => new Promise<NavItem[]>(r => { releasePortalNav = () => r([NAV_ITEM]); });
+
+      const syncWorkspaceWithUrl = Reflect.get(shell, 'syncWorkspaceWithUrl') as (url: string, navigatedAt?: number) => Promise<boolean>;
+      const back = syncWorkspaceWithUrl.call(shell, '/app/portal/Overview', Date.now() + 1000);
+      await Promise.resolve();
+
+      expect(await nav.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: 'Overview' })).toBe(true);
+      releasePortalNav();
+      await back;
+      expect(manager.GetTab(manager.GetActiveTabId()!)?.applicationId).toBe(inbox.ID);
+    }
+
+    // 5. H1b (R9): Cancelled programmatic navigateByUrl clears pendingProgrammaticUrlSync so subsequent Back cancels pending nav
+    {
+      const { nav, manager, appManager } = createNavigationService();
+      const shell = createShell(nav, manager, appManager);
+      Object.assign(shell, {
+        HasZeroApplicationGrants: false,
+        tabService: { SuppressNextResolve: vi.fn(), ConsumeRecordUrlReplacement: vi.fn(() => false) },
+        router: { url: '/app/other', navigateByUrl: vi.fn(async () => false) },
+      });
+      Object.assign(appManager, { GetAppByPath: () => appManager.GetActiveApp() });
+
+      nav.OpenNavItem('app-1', NAV_ITEM, 'blue');
+      const syncUrlWithWorkspace = Reflect.get(shell, 'syncUrlWithWorkspace') as (cfg: unknown) => Promise<void>;
+      await syncUrlWithWorkspace.call(shell, manager.GetConfiguration()!);
+
+      const pending = nav.CancelPendingNavigation();
+      const syncWorkspaceWithUrl = Reflect.get(shell, 'syncWorkspaceWithUrl') as (url: string, navigatedAt?: number) => Promise<boolean>;
+      await syncWorkspaceWithUrl.call(shell, '/app/portal/overview', Date.now() + 1000);
+      expect(pending.IsStale()).toBe(true);
     }
   });
 });

@@ -30,9 +30,78 @@ interface InlineJsonScanState {
 }
 
 /**
+ * Returns true when `text` immediately after `openBrace` (`{`) begins like a strict or relaxed
+ * JSON object key (`"key":` or `key:`) rather than arbitrary prose/code wrapped in `@{ ... }`.
+ */
+function startsLikeJsonObjectKey(text: string, openBrace: number, lineEnd: number): boolean {
+    let k = openBrace + 1;
+    while (k < lineEnd) {
+        const ch = text.charCodeAt(k);
+        if (ch !== 32 /* space */ && ch !== 9 /* tab */) {
+            break;
+        }
+        k++;
+    }
+    if (k >= lineEnd) {
+        return false;
+    }
+    const first = text.charCodeAt(k);
+    if (first === 34 /* " */) {
+        // Strict JSON property key: `"..."` followed by optional whitespace and `:`
+        k++;
+        while (k < lineEnd) {
+            const ch = text.charCodeAt(k);
+            if (ch === 92 /* \\ */) {
+                k += 2;
+                continue;
+            }
+            if (ch === 34 /* " */) {
+                k++;
+                break;
+            }
+            k++;
+        }
+    } else if (
+        (first >= 65 && first <= 90) || // A-Z
+        (first >= 97 && first <= 122) || // a-z
+        first === 95 || // _
+        first === 36 // $
+    ) {
+        // Relaxed JSON property key: identifier followed by optional whitespace and `:`
+        k++;
+        while (k < lineEnd) {
+            const ch = text.charCodeAt(k);
+            if (
+                (ch >= 65 && ch <= 90) ||
+                (ch >= 97 && ch <= 122) ||
+                (ch >= 48 && ch <= 57) ||
+                ch === 95 ||
+                ch === 36
+            ) {
+                k++;
+            } else {
+                break;
+            }
+        }
+    } else {
+        return false;
+    }
+
+    while (k < lineEnd) {
+        const ch = text.charCodeAt(k);
+        if (ch !== 32 /* space */ && ch !== 9 /* tab */) {
+            return ch === 58 /* : */;
+        }
+        k++;
+    }
+    return false;
+}
+
+/**
  * Matches a balanced single-line `@{...}` JSON object starting at `openBrace` (`text[openBrace] === '{'`)
  * in amortized O(N): balanced tokens stop at their own closing `}`, line ends are cached across
- * tokens on the same line, and an unclosed prefix scans its line at most once.
+ * tokens on the same line, non-JSON wrappers (e.g. ``@{ `code` }``) return `-1` immediately, and
+ * an unclosed prefix scans its line at most once.
  */
 function matchSingleLineJsonTokenEnd(text: string, openBrace: number, state: InlineJsonScanState): number {
     if (openBrace < state.FailedLineEnd) {
@@ -45,6 +114,10 @@ function matchSingleLineJsonTokenEnd(text: string, openBrace: number, state: Inl
         state.CachedLineEnd = nlIdx === -1 ? len : nlIdx;
     }
     const lineEnd = state.CachedLineEnd;
+    if (!startsLikeJsonObjectKey(text, openBrace, lineEnd)) {
+        return -1;
+    }
+
     const stack = state.Stack;
     stack.length = 0;
     stack.push(openBrace);
@@ -66,6 +139,10 @@ function matchSingleLineJsonTokenEnd(text: string, openBrace: number, state: Inl
         if (ch === 34 /* " */) {
             inStr = true;
             continue;
+        }
+        if (ch === 96 /* ` */) {
+            // Unquoted backticks are never valid JSON syntax; let the Markdown inline-code scanner handle them
+            return -1;
         }
         if (ch === 123 /* { */) {
             stack.push(j);

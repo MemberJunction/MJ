@@ -310,14 +310,12 @@ export class NavigationService implements OnDestroy {
    * any superseded in-flight async opener or redirect so stale completions can never win.
    */
   private beginNavigationOperation(externalSignal?: AbortSignal): NavigationOperation {
-    this.navigationSequence = (this.navigationSequence ?? 0) + 1;
-    if (this.activeNavOp) {
-      this.activeNavOp.AbortController.abort();
-    }
-    this.appManager?.CancelPendingAppSwitch?.();
+    const seq = (this.navigationSequence ?? 0) + 1;
+    this.navigationSequence = seq;
+    const prevOp = this.activeNavOp;
     const controller = new AbortController();
     const op: NavigationOperation = {
-      Seq: this.navigationSequence,
+      Seq: seq,
       AbortController: controller,
       BeforeNavigateCancelled: false,
       ExternalSignal: externalSignal,
@@ -327,6 +325,14 @@ export class NavigationService implements OnDestroy {
       this.operationsBySignal = new WeakMap<AbortSignal, NavigationOperation>();
     }
     this.operationsBySignal.set(controller.signal, op);
+    // Abort the prior operation AFTER publishing `op` as current so any synchronous abort
+    // listener that starts a newer navigation cleanly supersedes `op` instead of colliding on Seq.
+    if (prevOp) {
+      prevOp.AbortController.abort();
+    }
+    if (this.activeNavOp === op) {
+      this.appManager?.CancelPendingAppSwitch?.();
+    }
     return op;
   }
 
@@ -2427,11 +2433,20 @@ export class NavigationService implements OnDestroy {
       return false;
     }
 
-    // When switching to an app's default tab and the app has no open nav tabs yet, resolve
-    // CreateDefaultTab() BEFORE SetActiveApp so a null default tab never leaves activeApp
-    // pointing at an app with no visible tab.
+    // Preflight nav items (for non-strict named switches too) and default tab BEFORE SetActiveApp
+    // so an abort/veto or null default tab during lookup never leaves activeApp diverged from the UI.
+    if (navItemName && !preflightNavItems) {
+      preflightNavItems = await app.GetNavItems();
+      if (this.isOperationStale(op)) {
+        return false;
+      }
+    }
+
+    const willUseDefaultTab =
+      (!navItemName || (preflightNavItems !== undefined && !FindNavItemByLabel(preflightNavItems, navItemName) && !switchOptions?.RequireNavItemMatch)) &&
+      this.getAppNavTabs(appId).length === 0;
     let preflightDefaultTab: TabRequest | null | undefined;
-    if (!navItemName && this.getAppNavTabs(appId).length === 0) {
+    if (willUseDefaultTab) {
       preflightDefaultTab = await app.CreateDefaultTab();
       if (!preflightDefaultTab || this.isOperationStale(op)) {
         return false;

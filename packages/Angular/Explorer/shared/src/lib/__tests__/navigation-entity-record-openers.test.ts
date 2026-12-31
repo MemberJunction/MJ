@@ -888,5 +888,39 @@ describe('NavigationService — BaseEntityRecordOpener registry & SwitchToAppByN
       expect(manager.GetTab(otherTab)?.configuration?.['queryParams']).toEqual({ filter: 'keep-me' });
       expect(notifySpy).not.toHaveBeenCalledWith(otherTab, expect.anything(), expect.anything());
     }
+
+    // 4. M2 (R9): Non-strict SwitchToApp preflights GetNavItems before SetActiveApp so cancellation leaves previous app active
+    {
+      const { service, appManager } = createHarness();
+      await appManager.SetActiveApp(HOME_APP_ID);
+      const inboxApp = appManager.GetAppById(INBOX_APP_ID)!;
+      const setActiveAppSpy = vi.spyOn(appManager, 'SetActiveApp');
+      let releaseNav!: () => void;
+      inboxApp.GetNavItems = () => new Promise<NavItem[]>(r => { releaseNav = () => r([{ Label: 'Inbox', Icon: 'fa-solid fa-envelope', ResourceType: 'Custom', DriverClass: 'InboxDashboardResource' }]); });
+
+      const pending = service.SwitchToApp(INBOX_APP_ID, 'Inbox');
+      await flushMicrotasks();
+      service.CancelPendingNavigation();
+      releaseNav();
+
+      expect(await pending).toBe(false);
+      expect(setActiveAppSpy).not.toHaveBeenCalledWith(INBOX_APP_ID);
+      expect(appManager.GetActiveApp()?.ID).toBe(HOME_APP_ID);
+    }
+
+    // 5. L1 (R9): Synchronous abort listener starting a newer navigation supersedes the outer handle cleanly
+    {
+      const { service } = createHarness();
+      const first = service.BeginBeforeNavigate({ Kind: 'nav-item', AppId: HOME_APP_ID, Label: 'First' });
+      let reentrant!: ReturnType<NavigationService['BeginBeforeNavigate']>;
+      first.Signal.addEventListener('abort', () => {
+        reentrant = service.BeginBeforeNavigate({ Kind: 'nav-item', AppId: INBOX_APP_ID, Label: 'Reentrant' });
+      }, { once: true });
+
+      const outer = service.BeginBeforeNavigate({ Kind: 'nav-item', AppId: HOME_APP_ID, Label: 'Outer' });
+      expect(first.IsStale()).toBe(true);
+      expect(outer.IsStale()).toBe(true);
+      expect(reentrant.IsStale()).toBe(false);
+    }
   });
 });

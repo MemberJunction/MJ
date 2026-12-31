@@ -611,6 +611,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     );
     if (existingNotetakerTab) {
       const navHandle = this.navigationService?.CancelPendingNavigation?.();
+      const previousAppId = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp()?.ID : undefined;
       if (!this.ActiveApp || !UUIDsEqual(this.ActiveApp.ID, NOTETAKER_APPLICATION_ID)) {
         await this.appManager.SetActiveApp(NOTETAKER_APPLICATION_ID);
         const activeAfter = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null;
@@ -628,6 +629,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           : this.workspaceManager.GetConfiguration()?.tabs?.find(t => t.id === existingNotetakerTab.id);
         if (liveTab && UUIDsEqual(liveTab.applicationId, NOTETAKER_APPLICATION_ID)) {
           this.workspaceManager.SetActiveTab(liveTab.id);
+        } else if (previousAppId && !UUIDsEqual(previousAppId, NOTETAKER_APPLICATION_ID)) {
+          await this.appManager.SetActiveApp(previousAppId);
         }
       }
       return;
@@ -740,6 +743,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     const existingTab = this.findMeetCallTab();
     if (existingTab) {
       const navHandle = this.navigationService?.CancelPendingNavigation?.();
+      const previousAppId = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp()?.ID : undefined;
       if (!this.ActiveApp || !UUIDsEqual(this.ActiveApp.ID, existingTab.applicationId)) {
         await this.appManager.SetActiveApp(existingTab.applicationId);
         const activeAfter = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null;
@@ -759,6 +763,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           this.workspaceManager.SetActiveTab(liveTab.id);
           // A call minimized to the PiP from its own tab comes back on screen (immersive) too.
           await this.meetActiveSession?.ReturnToCall();
+        } else if (previousAppId && !UUIDsEqual(previousAppId, existingTab.applicationId)) {
+          await this.appManager.SetActiveApp(previousAppId);
         }
       }
       return;
@@ -2532,7 +2538,16 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         const replaceUrl = !!leavingRecord &&
           this.tabService.ConsumeRecordUrlReplacement(leavingRecord.EntityName, leavingRecord.RecordId);
         this.pendingProgrammaticUrlSync = resourceUrl;
-        this.router.navigateByUrl(resourceUrl, { replaceUrl });
+        try {
+          const navigated = await this.router.navigateByUrl(resourceUrl, { replaceUrl });
+          if (!navigated && this.pendingProgrammaticUrlSync === resourceUrl) {
+            this.pendingProgrammaticUrlSync = null;
+          }
+        } catch {
+          if (this.pendingProgrammaticUrlSync === resourceUrl) {
+            this.pendingProgrammaticUrlSync = null;
+          }
+        }
       }
     }
   }
@@ -2885,6 +2900,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         if (app) {
           let targetApp = app;
           const navItems = await app.GetNavItems();
+          if (navHandle?.IsStale()) {
+            return false;
+          }
           let navItem = navItems.find(
             item => item.Label?.trim().toLowerCase() === navItemName.trim().toLowerCase()
           );
@@ -2892,8 +2910,14 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
           if (!navItem) {
             const resolvedMove = await ResolveMovedNavItem(app.Name, navItemName, apps);
+            if (navHandle?.IsStale()) {
+              return false;
+            }
             if (resolvedMove) {
               const movedNavItems = await resolvedMove.App.GetNavItems();
+              if (navHandle?.IsStale()) {
+                return false;
+              }
               const movedCandidate = movedNavItems.find(
                 item => item.Label?.trim().toLowerCase() === resolvedMove.Move.ToNavItem.trim().toLowerCase()
               );
@@ -2907,6 +2931,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
           if (navItem) {
             await this.appManager.SetActiveApp(targetApp.ID);
+            if (navHandle?.IsStale() || !this.appManager.GetAppById(targetApp.ID)) {
+              return false;
+            }
             // Parse query params to pass as configuration
             const qpObj = { ...(extraParams ?? {}), ...this.urlSearchParamsToRecord(queryParams) };
             this.navigationService.OpenNavItem(
@@ -2918,6 +2945,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
             return true;
           } else {
             await this.appManager.SetActiveApp(app.ID);
+            if (navHandle?.IsStale() || !this.appManager.GetAppById(app.ID)) {
+              return false;
+            }
             console.warn('handleMissingTabForUrl: nav item not found or restricted:', navItemName, 'in app:', appPath);
             // Fall back to the app's default permitted nav item so deep-linking to a
             // role-restricted or removed nav item redirects cleanly instead of leaving a blank workspace.
@@ -2935,13 +2965,22 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           const resolvedMove =
             (await ResolveMovedNavItem(appPath, navItemName, apps)) ??
             ResolveRetiredApplication(appPath, apps);
+          if (navHandle?.IsStale()) {
+            return false;
+          }
           if (resolvedMove) {
             const movedNavItems = await resolvedMove.App.GetNavItems();
+            if (navHandle?.IsStale()) {
+              return false;
+            }
             const movedCandidate = movedNavItems.find(
               item => item.Label?.trim().toLowerCase() === resolvedMove.Move.ToNavItem.trim().toLowerCase()
             );
             if (movedCandidate) {
               await this.appManager.SetActiveApp(resolvedMove.App.ID);
+              if (navHandle?.IsStale() || !this.appManager.GetAppById(resolvedMove.App.ID)) {
+                return false;
+              }
               const qpObj = {
                 ...(resolvedMove.Move.ToQueryParams ?? {}),
                 ...this.urlSearchParamsToRecord(queryParams),
@@ -3018,11 +3057,17 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           const resolved = ResolveRetiredApplication(appPath, apps);
           if (resolved) {
             const movedNavItems = await resolved.App.GetNavItems();
+            if (navHandle?.IsStale()) {
+              return false;
+            }
             const movedCandidate = movedNavItems.find(
               item => item.Label?.trim().toLowerCase() === resolved.Move.ToNavItem.trim().toLowerCase()
             );
             if (movedCandidate) {
               await this.appManager.SetActiveApp(resolved.App.ID);
+              if (navHandle?.IsStale() || !this.appManager.GetAppById(resolved.App.ID)) {
+                return false;
+              }
               const qpObj = {
                 ...(resolved.Move.ToQueryParams ?? {}),
                 ...this.urlSearchParamsToRecord(queryParams),

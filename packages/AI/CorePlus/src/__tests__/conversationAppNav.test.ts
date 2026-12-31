@@ -385,5 +385,9 @@ describe('App Navigation Chips — parsing, sanitization & plain-text conversion
         const elapsedMs = performance.now() - start;
         expect(codeRanges).toHaveLength(1);
         expect(elapsedMs).toBeLessThan(80);
+
+        // Non-JSON balanced @{ ... } wrapper must NOT suppress Markdown inline code protection (R9 L2)
+        const nonJsonWrapper = 'Use @{ `[[MJ: Users|1|Code]]` } in examples.';
+        expect(ParseMessageCitations(nonJsonWrapper).Citations).toHaveLength(0);
     });
 });
