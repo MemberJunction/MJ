@@ -163,11 +163,17 @@ type ScreenTokenEmailClaimsFn = (
   claims: { email?: string; preferredUsername?: string },
   requireVerifiedEmail: boolean
 ) => { Claims: { email?: string; preferredUsername?: string } | null; Reason?: string };
+
+/** True for a missing, `null` or blank claim, which MJServer's claim normalizer also treats as omitted. */
+function isOmittedClaim(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === 'string' && value.trim().length === 0);
+}
+
 // The shared global check has already admitted this provider. Its missing-claim
 // exception still requires the actual email claim, never a username fallback.
 export function ScreenAdmittedEmail(screen: ScreenTokenEmailClaimsFn, payload: JwtPayload,
     claims: Parameters<ScreenTokenEmailClaimsFn>[1], globalRequired: boolean, providerRequired: boolean) {
-  if (globalRequired && !providerRequired && !('email_verified' in payload) && !('xms_edov' in payload)) {
+  if (globalRequired && !providerRequired && isOmittedClaim(payload['email_verified']) && isOmittedClaim(payload['xms_edov'])) {
     if (!claims.email || typeof payload.email !== 'string' || claims.email.toLowerCase() !== payload.email.toLowerCase()) {
       return { Claims: null, Reason: 'Missing email claim' };
     }

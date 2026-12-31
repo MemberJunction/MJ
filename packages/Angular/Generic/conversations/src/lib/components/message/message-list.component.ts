@@ -27,6 +27,7 @@ import { MJEvent, MJEventType, MJGlobal, NormalizeUUID, UUIDMap, UUIDsEqual, UUI
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MessageItemComponent, MessageAttachment, MessageArtifactRef, MessagePendingArtifactRef } from './message-item.component';
+import type { OpenAppNavigationEvent } from '../../models/app-navigation-event';
 import type { AgentPreviewActionEvent } from '../agent/agent-preview-popover.model';
 import type { MJChatCitationTransform } from '../slots/slot-interfaces';
 import {
@@ -766,6 +767,8 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
    * initialise in order, and the other way round this captures undefined.
    */
   @Output() public openEntityRecord = this.OpenEntityRecord;
+  /** Emitted when the user activates an inline App Navigation chip (`@{type:"app",...}` or `[[app:...]]`). */
+  @Output() public OpenApp = new EventEmitter<OpenAppNavigationEvent>();
   /** Emitted when the user clicks "Configure Bindings" in an `@Agent` hover preview card. */
   @Output() public ConfigureAgentBindings = new EventEmitter<AgentPreviewActionEvent>();
 
@@ -2506,6 +2509,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       instance.artifactClicked.subscribe((data: {artifactId: string; versionId?: string}) => this.ArtifactClicked.emit(data)),
       instance.messageEdited.subscribe((msg: MJConversationDetailEntity) => this.MessageEdited.emit(msg)),
       instance.openEntityRecord.subscribe((data: {entityName: string; compositeKey: CompositeKey}) => this.OpenEntityRecord.emit(data)),
+      instance.OpenApp.subscribe((data: OpenAppNavigationEvent) => this.OpenApp.emit(data)),
       instance.ConfigureAgentBindings.subscribe((data: AgentPreviewActionEvent) => this.ConfigureAgentBindings.emit(data)),
       instance.suggestedResponseSelected.subscribe((data: {text: string; customInput?: string}) => this.SuggestedResponseSelected.emit(data)),
       instance.attachmentClicked.subscribe((attachment: MessageAttachment) => this.AttachmentClicked.emit(attachment)),

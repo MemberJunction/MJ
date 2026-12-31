@@ -9,6 +9,7 @@
      ============================================ -->
 @if (EffectiveShowToolbar) {
 <mj-form-toolbar
+  [Provider]="Provider"
   [Record]="EffectiveRecord"
   [EditMode]="EffectiveEditMode"
   [UserCanEdit]="EffectiveUserCanEdit"
@@ -42,6 +43,7 @@
   [HideEmptySections]="HideEmptySections"
   [HideableEmptyCount]="TotalHideableEmptyCount"
   [ChromeLayout]="ChromeLayout"
+  [ShowManageForm]="HasManageablePanels"
   [Variants]="EffectiveVariants"
   [CurrentVariantID]="EffectiveCurrentVariantID"
   [FormModeSwitch]="EffectiveFormModeSwitch"
@@ -73,6 +75,7 @@
   (WidthModeChange)="OnWidthModeChange($event)"
   (ResetSectionOrderRequested)="OnResetSectionOrder()"
   (ManageSectionsRequested)="OnManageSections()"
+  (ManageFormRequested)="OnManagePanels()"
   (HideEmptySectionsChange)="OnHideEmptySectionsChange($event)"
   (ResetViewRequested)="OnResetViewToDefaults()"
   (TagsPanelToggled)="OnTagsPanelToggled()"

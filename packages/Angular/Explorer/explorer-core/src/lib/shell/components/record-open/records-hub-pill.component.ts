@@ -1,6 +1,6 @@
 import { Component, OnInit, OnDestroy, ChangeDetectorRef, Output, EventEmitter, inject } from '@angular/core';
 import { WorkspaceStateManager, WorkspaceTab } from '@memberjunction/ng-base-application';
-import { IsRecordsRegionTab, IsRecordsTabConfiguration, SafeDetectChanges, ExplorerBreakpointService } from '@memberjunction/ng-shared';
+import { IsRecordsRegionTab, IsRecordsTabConfiguration, SafeDetectChanges, ExplorerBreakpointService, NavigationService } from '@memberjunction/ng-shared';
 import { Subscription } from 'rxjs';
 import { RecordSwitcherService } from './record-switcher.service';
 
@@ -28,6 +28,7 @@ export class RecordsHubPillComponent implements OnInit, OnDestroy {
   private cdr = inject(ChangeDetectorRef);
   private breakpoint = inject(ExplorerBreakpointService);
   private recordSwitcher = inject(RecordSwitcherService);
+  private navigationService = inject(NavigationService, { optional: true });
 
   /** Emitted after the pill resumes a record (hosts may close drawers etc.) */
   @Output() Activated = new EventEmitter<void>();
@@ -119,6 +120,9 @@ export class RecordsHubPillComponent implements OnInit, OnDestroy {
     const target =
       this.RecordTabs.find(t => t.id === this.lastViewedRecordTabId) ??
       [...this.RecordTabs].sort((a, b) => (b.lastAccessedAt || '').localeCompare(a.lastAccessedAt || ''))[0];
+    if (this.activeTabId !== target.id) {
+      this.navigationService?.CancelPendingNavigation?.();
+    }
     this.workspaceManager.SetActiveTab(target.id);
     this.Activated.emit();
   }

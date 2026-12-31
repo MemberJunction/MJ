@@ -52,7 +52,7 @@ import { BaseEntity, BaseEntityEvent, CompositeKey, EntityInfo, IEntityDataProvi
 import type { PubSubEngine } from 'type-graphql';
 import { ResolverBase } from '../generic/ResolverBase';
 import type { UserPayload } from '../types.js';
-import { EmployeeEntityInit, EncryptedNotesEntityInit, FullWidthEmployeeRow, HRUser, SECRET_SALARY } from './fieldSecurityFixtures.js';
+import { DeclaredNotesEntityInit, EmployeeEntityInit, EncryptedNotesEntityInit, FullWidthEmployeeRow, HRUser, SECRET_SALARY } from './fieldSecurityFixtures.js';
 
 /** `Employees` with every field updatable through the API, so a real save can dirty them. */
 function updatableEmployees(withFls: boolean, init = EmployeeEntityInit(withFls)): EntityInfo {
@@ -153,6 +153,15 @@ describe('ResolverBase CloudEvents: changed fields from a real save', () => {
 
         expect(data).toEqual({ PrimaryKey: [{ FieldName: 'ID', Value: 'emp-1' }], ChangedFields: ['Notes'] });
         expect(JSON.stringify(cloudEventInits)).not.toContain('sk-plaintext');
+    });
+
+    it('an entity with a declared column emits field names, not its row, and no status payload', async () => {
+        const entity = await loadedEmployee(updatableEmployees(false, DeclaredNotesEntityInit()), HRUser());
+
+        const data = new TestResolver().Payload(entity, ['Name']);
+
+        expect(data).toEqual({ PrimaryKey: [{ FieldName: 'ID', Value: 'emp-1' }], ChangedFields: ['Name'] });
+        expect(JSON.parse(new TestResolver().Status(entity, { Notes: 'n' }))).not.toHaveProperty('message');
     });
 
     it('an entity whose encrypted field the API may decrypt still emits its row', async () => {

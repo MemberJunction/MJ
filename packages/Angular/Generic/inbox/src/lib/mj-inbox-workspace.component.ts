@@ -1,13 +1,17 @@
 import {
   AfterViewInit,
   ChangeDetectionStrategy,
+  ChangeDetectorRef,
   Component,
+  DoCheck,
   ElementRef,
   EventEmitter,
   Input,
+  OnChanges,
   OnDestroy,
   Output,
   ViewChild,
+  inject,
 } from '@angular/core';
 import {
   AfterAttachToRecordEventArgs,
@@ -79,12 +83,29 @@ function createEmptyWorkspaceData(): InboxWorkspaceData {
   host: {
     'data-mj-ui-layer': 'L1A',
     'data-mj-ui-name': 'mj-inbox-workspace',
-    style: 'display:block;width:100%;height:100%;min-height:0;',
+    style: 'display:flex;flex-direction:column;width:100%;height:100%;min-height:0;',
   },
-  template: `<div #l1Host style="width:100%;height:100%;min-height:0;"></div>`,
+  template: `
+    <div
+      #l1Host
+      [style.flex]="SchedulingActive ? '0 0 auto' : '1 1 auto'"
+      [style.height]="SchedulingActive ? 'auto' : '100%'"
+      style="width:100%;min-height:0;"
+    ></div>
+    @if (SchedulingActive) {
+      <div
+        class="mj-inbox-scheduling-slot"
+        data-testid="inbox-scheduling-slot"
+        style="flex:1 1 auto;width:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden;"
+      >
+        <ng-content select="[mjInboxSchedulingContent]"></ng-content>
+      </div>
+    }
+  `,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
+export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCheck, OnDestroy {
+  private readonly cdr = inject(ChangeDetectorRef);
   @ViewChild('l1Host', { static: true }) private l1Host?: ElementRef<HTMLElement>;
 
   private controller: MJInboxWorkspaceController | null = null;
@@ -95,11 +116,21 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   private enableGlobalShortcuts = true;
   private layoutPrefs: Partial<InboxWorkspaceLayoutPrefs> | null = null;
   private outboxSettlementRetryDelayMs?: number;
+  private showSchedulingTab: boolean | undefined = undefined;
+  private schedulingActive = false;
+  private requestedSchedulingActive = false;
+  private hasBoundSchedulingActive = false;
+  private dirtyCallbacks = false;
+  private dirtyUser = false;
+  private dirtyLayoutPrefs = false;
+  private dirtyScheduling = false;
+  private dirtyData = false;
 
   @Input()
   public set Data(value: InboxWorkspaceData | null | undefined) {
     this.data = value ?? createEmptyWorkspaceData();
-    this.controller?.UpdateData(this.data);
+    this.dirtyData = true;
+    this.cdr.markForCheck();
   }
   public get Data(): InboxWorkspaceData {
     return this.data;
@@ -108,7 +139,8 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   @Input()
   public set Callbacks(value: InboxWorkspaceControllerCallbacks | null | undefined) {
     this.callbacks = value ?? {};
-    this.controller?.UpdateCallbacks(this.buildMergedCallbacks());
+    this.dirtyCallbacks = true;
+    this.cdr.markForCheck();
   }
   public get Callbacks(): InboxWorkspaceControllerCallbacks {
     return this.callbacks;
@@ -117,7 +149,8 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   @Input()
   public set CurrentUserAddress(value: string | null | undefined) {
     this.currentUserAddress = value ?? null;
-    this.controller?.UpdateCurrentUserAddress(this.currentUserAddress);
+    this.dirtyUser = true;
+    this.cdr.markForCheck();
   }
   public get CurrentUserAddress(): string | null {
     return this.currentUserAddress;
@@ -126,7 +159,8 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   @Input()
   public set CurrentUserID(value: string | null | undefined) {
     this.currentUserID = value ?? null;
-    this.controller?.UpdateCurrentUserID(this.currentUserID);
+    this.dirtyUser = true;
+    this.cdr.markForCheck();
   }
   public get CurrentUserID(): string | null {
     return this.currentUserID;
@@ -144,7 +178,8 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   public set LayoutPrefs(value: Partial<InboxWorkspaceLayoutPrefs> | null | undefined) {
     this.layoutPrefs = value ?? null;
     if (value) {
-      this.controller?.UpdateLayoutPrefs(value);
+      this.dirtyLayoutPrefs = true;
+      this.cdr.markForCheck();
     }
   }
   public get LayoutPrefs(): Partial<InboxWorkspaceLayoutPrefs> | null {
@@ -159,7 +194,48 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
     return this.outboxSettlementRetryDelayMs;
   }
 
+  @Input()
+  public set ShowSchedulingTab(value: boolean | undefined) {
+    if (value === this.showSchedulingTab) return;
+    this.showSchedulingTab = value;
+    // Re-evaluate bound SchedulingActive intent whenever visibility changes so simultaneous
+    // [SchedulingActive]="true" + [ShowSchedulingTab]="true" works in any input order (Astra R6-M1).
+    this.schedulingActive =
+      value === false
+        ? false
+        : this.hasBoundSchedulingActive
+          ? this.requestedSchedulingActive
+          : this.schedulingActive;
+    this.dirtyScheduling = true;
+    this.dirtyCallbacks = true;
+    this.cdr.markForCheck();
+  }
+  public get ShowSchedulingTab(): boolean | undefined {
+    return this.showSchedulingTab;
+  }
+
+  @Input()
+  public set SchedulingActive(value: boolean) {
+    this.hasBoundSchedulingActive = true;
+    this.requestedSchedulingActive = Boolean(value);
+    const next = this.showSchedulingTab === false ? false : this.requestedSchedulingActive;
+    const changed = next !== this.schedulingActive;
+    this.schedulingActive = next;
+    this.dirtyScheduling = true;
+    this.dirtyCallbacks = true;
+    if (changed) {
+      this.cdr.markForCheck();
+    }
+  }
+  public get SchedulingActive(): boolean {
+    return this.schedulingActive;
+  }
+
   @Output() public readonly LayoutPrefsChange = new EventEmitter<InboxWorkspaceLayoutPrefs>();
+  @Output() public readonly SchedulingActiveChange = new EventEmitter<{
+    Active: boolean;
+    TargetMode?: 'inbox' | 'calendar';
+  }>();
   @Output() public readonly BeforeThreadSelect = new EventEmitter<BeforeThreadSelectEventArgs>();
   @Output() public readonly AfterThreadSelect = new EventEmitter<AfterThreadSelectEventArgs>();
   @Output() public readonly BeforeThreadAction = new EventEmitter<BeforeThreadActionEventArgs>();
@@ -193,6 +269,11 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   public ngAfterViewInit(): void {
     const host = this.l1Host?.nativeElement;
     if (!host) return;
+    this.dirtyCallbacks = false;
+    this.dirtyUser = false;
+    this.dirtyLayoutPrefs = false;
+    this.dirtyScheduling = false;
+    this.dirtyData = false;
     this.controller = new MJInboxWorkspaceController({
       Data: this.data,
       Callbacks: this.buildMergedCallbacks(),
@@ -201,8 +282,35 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
       EnableGlobalShortcuts: this.enableGlobalShortcuts,
       LayoutPrefs: this.layoutPrefs,
       OutboxSettlementRetryDelayMs: this.outboxSettlementRetryDelayMs,
+      ShowSchedulingTab: this.showSchedulingTab,
+      SchedulingActive: this.schedulingActive,
+      ControlledScheduling: this.hasBoundSchedulingActive,
     });
     this.controller.Mount(host);
+  }
+
+  public ngOnChanges(): void {
+    this.syncDirtyInputsToController();
+  }
+
+  public ngDoCheck(): void {
+    this.syncDirtyInputsToController();
+  }
+
+  /** Imperatively synchronize whether Scheduling mode is active under the single topbar. */
+  public UpdateSchedulingActive(active: boolean): void {
+    const next = this.showSchedulingTab === false ? false : Boolean(active);
+    this.schedulingActive = next;
+    this.dirtyScheduling = false;
+    this.dirtyCallbacks = false;
+    this.controller?.UpdateCallbacks(this.buildMergedCallbacks());
+    this.controller?.UpdateSchedulingActive(next);
+    this.cdr.markForCheck();
+  }
+
+  /** Return whether Scheduling mode is currently active in the workspace switcher. */
+  public GetSchedulingActive(): boolean {
+    return this.controller?.GetSchedulingActive() ?? this.schedulingActive;
   }
 
   /** Invalidate cached right-rail record previews (e.g., on Refresh or SpaceGrantRevoked). */
@@ -233,6 +341,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   public ApplyNavigationState(state: {
     View?: InboxViewKey;
     ChannelTypeID?: string | null;
+    AccountID?: string | null;
     SelectedThreadID?: string | null;
   }): void {
     this.controller?.ApplyNavigationState(state);
@@ -398,6 +507,59 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
         cb.OnViewStateChanged?.(e);
         this.ViewStateChanged.emit(e);
       },
+      OnSchedulingActiveChange:
+        this.showSchedulingTab === false
+          ? undefined
+          : this.showSchedulingTab ||
+              this.schedulingActive ||
+              this.hasBoundSchedulingActive ||
+              cb.OnSchedulingActiveChange ||
+              this.SchedulingActiveChange.observed
+            ? (active, targetMode) => {
+                if (!this.hasBoundSchedulingActive) {
+                  this.schedulingActive = active;
+                }
+                cb.OnSchedulingActiveChange?.(active, targetMode);
+                this.SchedulingActiveChange.emit({ Active: active, TargetMode: targetMode });
+                this.cdr.markForCheck();
+              }
+            : undefined,
     };
+  }
+
+  /**
+   * Synchronize batched Angular input updates in deterministic order:
+   * callbacks -> user identity -> Scheduling mode -> layout prefs -> Data.
+   * Ensures SchedulingActive suppression takes effect BEFORE Data updates so
+   * simultaneous input changes never emit stale Inbox ViewStateChanged events (Astra R5-M2).
+   */
+  private syncDirtyInputsToController(): void {
+    const ctrl = this.controller;
+    if (!ctrl) return;
+    if (this.dirtyCallbacks) {
+      this.dirtyCallbacks = false;
+      ctrl.UpdateCallbacks(this.buildMergedCallbacks());
+    }
+    if (this.dirtyUser) {
+      this.dirtyUser = false;
+      ctrl.UpdateCurrentUserID(this.currentUserID);
+      ctrl.UpdateCurrentUserAddress(this.currentUserAddress);
+    }
+    if (this.dirtyScheduling) {
+      this.dirtyScheduling = false;
+      ctrl.UpdateControlledScheduling(this.hasBoundSchedulingActive);
+      ctrl.UpdateShowSchedulingTab(this.showSchedulingTab);
+      ctrl.UpdateSchedulingActive(this.schedulingActive);
+    }
+    if (this.dirtyLayoutPrefs) {
+      this.dirtyLayoutPrefs = false;
+      if (this.layoutPrefs) {
+        ctrl.UpdateLayoutPrefs(this.layoutPrefs);
+      }
+    }
+    if (this.dirtyData) {
+      this.dirtyData = false;
+      ctrl.UpdateData(this.data);
+    }
   }
 }

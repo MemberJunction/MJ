@@ -68,7 +68,9 @@ function makeEntity(opts: {
         ChildEntities: [] as EntityInfo[],
         EnableFieldLevelSecurity: flsEnabled,
         FieldLevelSecurityApplies: flsEnabled,
+        EffectiveReadFieldSecurityApplies: flsEnabled,
         GetDeniedReadFields: () => deniedSet,
+        GetEffectiveDeniedReadFields: () => deniedSet,
         FieldByName: (name: string) =>
             fields.find((f) => f.Name.toLowerCase() === name.toLowerCase()),
     };

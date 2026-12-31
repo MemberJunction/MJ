@@ -299,14 +299,17 @@ export class MjGridFkPickerComponent implements OnChanges, OnDestroy {
   }
 
   private resolveDisplayField(entityInfo: EntityInfo): string {
-    if (entityInfo.NameField?.Name) {
-      return entityInfo.NameField.Name;
+    const user = this.ProviderToUse.CurrentUser;
+    const nameField = entityInfo.ReadableNameField(user);
+    if (nameField) {
+      return nameField.Name;
     }
-    const nameCandidate = entityInfo.Fields.find((f) => f.IsNameField);
+    const readable = entityInfo.Fields.filter((f) => entityInfo.IsFieldReadableByUser(f.Name, user));
+    const nameCandidate = readable.find((f) => f.IsNameField);
     if (nameCandidate) {
       return nameCandidate.Name;
     }
-    const firstNonPk = entityInfo.Fields.find(
+    const firstNonPk = readable.find(
       (f) => !f.IsPrimaryKey && !f.Name.toLowerCase().startsWith('__mj_')
     );
     const pkNames = entityInfo.PrimaryKeys.map((pk) => pk.Name);

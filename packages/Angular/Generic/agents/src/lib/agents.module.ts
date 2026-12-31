@@ -14,6 +14,11 @@ import { CreateAgentDialogComponent } from './components/create-agent-dialog.com
 import { CreateAgentSlideInComponent } from './components/create-agent-slidein.component';
 import { AgentInvocationsComponent } from './components/agent-invocations.component';
 import { AgentRubricsComponent } from './components/agent-rubrics.component';
+import { MJAgentSimpleOverviewComponent } from './components/agent-simple-overview.component';
+import { MJAgentGuidedSetupWizardComponent } from './components/agent-guided-setup-wizard.component';
+import { MJAgentSetupHelperComponent } from './components/agent-setup-helper.component';
+import { MJCommsTurnkeySetupComponent } from './components/comms-turnkey-setup.component';
+import { MJAgentRuleBuilderSimulatorComponent } from './components/agent-rule-builder-simulator.component';
 
 /**
  * Module providing reusable AI Agent UI components.
@@ -49,7 +54,12 @@ import { AgentRubricsComponent } from './components/agent-rubrics.component';
         CreateAgentDialogComponent,
         CreateAgentSlideInComponent,
         AgentInvocationsComponent,
-        AgentRubricsComponent
+        AgentRubricsComponent,
+        MJAgentSimpleOverviewComponent,
+        MJAgentGuidedSetupWizardComponent,
+        MJAgentSetupHelperComponent,
+        MJCommsTurnkeySetupComponent,
+        MJAgentRuleBuilderSimulatorComponent
     ],
     imports: [
         CommonModule,
@@ -70,7 +80,12 @@ import { AgentRubricsComponent } from './components/agent-rubrics.component';
         CreateAgentDialogComponent,
         CreateAgentSlideInComponent,
         AgentInvocationsComponent,
-        AgentRubricsComponent
+        AgentRubricsComponent,
+        MJAgentSimpleOverviewComponent,
+        MJAgentGuidedSetupWizardComponent,
+        MJAgentSetupHelperComponent,
+        MJCommsTurnkeySetupComponent,
+        MJAgentRuleBuilderSimulatorComponent
     ]
 })
 export class AgentsModule {}

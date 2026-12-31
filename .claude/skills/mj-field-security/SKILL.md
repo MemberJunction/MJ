@@ -59,10 +59,12 @@ const safe = ProjectEntityValuesForUser(provider, entity.EntityInfo, entity.GetA
 const rows = ProjectEntityValueRowsForUser(provider, entityInfo, plainRows, user);
 ```
 
-It drops denied keys by Name and CodeName in any case, projects Record Changes payloads per row,
-and can add `ReadableFields___` for MJ clients (`{ includeReadableFields: true }`). **With no user
-it returns its input unchanged** (the browser has no user to project for), so on a server always
-pass the user the output is for.
+It drops denied keys by Name and CodeName in any case, uses `EffectiveReadFieldSecurityApplies` and
+`GetEffectiveDeniedReadFields(user)` (so hidden declared columns are projected out alongside
+field-security denials — never use the narrow `FieldLevelSecurityApplies` / `GetDeniedReadFields`
+for output filtering), projects Record Changes payloads per row, and can add `ReadableFields___`
+for MJ clients (`{ includeReadableFields: true }`). **With no user it returns its input unchanged**
+(the browser has no user to project for), so on a server always pass the user the output is for.
 
 Wire transports project **everything** they return, as defence in depth, and return `simple`
 rows, never `entity_object`. Broadcasts and events for an entity where FLS applies carry keys and
@@ -105,7 +107,12 @@ Pass transport-only keys through `additionalAllowedKeys`.
   the provider's ad-hoc SQL path with the user passed explicitly (no user is refused) and the
   read-only connection; `FieldSecuritySQLGate.AssertStatementAllowed` checks a statement against a
   user.
-- **IS-A:** check `EntityInfo.FieldLevelSecurityApplies`, not `EnableFieldLevelSecurity`, at runtime.
+- **Output/read vs. write checks (and IS-A):** for output and read filtering, check
+  `EntityInfo.EffectiveReadFieldSecurityApplies` and `EntityInfo.GetEffectiveDeniedReadFields(user)`
+  (covers both field-security rules — including IS-A ancestor inheritance — and hidden declared
+  columns). Keep `EntityInfo.FieldLevelSecurityApplies` (with `GetDeniedUpdateFields` /
+  `GetDeniedCreateFields`) for write checks only, and never check raw `EnableFieldLevelSecurity`
+  at runtime.
 
 ## Step 6 — Satisfy the source guard
 

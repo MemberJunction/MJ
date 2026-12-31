@@ -165,15 +165,18 @@ describe('SearchEngine MinScore is a semantic-lane floor applied before fusion',
     });
 
     it('does not filter on the fused Score', async () => {
-        // Both pass their lane (vector 0.7 >= 0.6; keyword has no floor). Each is one lane's #1
-        // out of two lanes, so its fused Score is 0.5, below MinScore. Both must still come back.
+        // Both pass their lane (vector 0.7 >= 0.6; keyword has no floor). Adding a second vector
+        // hit 'both' corroborated by both lanes pushes single-lane 'a' below MinScore (0.6) in
+        // fused Score (~0.48), proving MinScore is never re-applied to the fused Score.
         engine.InjectProviders([
-            makeEntry('Vec', new FixedProvider('vector', [scored('a', 'vector', 0.7)])),
-            makeEntry('Kw', new FixedProvider('entity', [scored('b', 'entity', 0.59)])),
+            makeEntry('Vec', new FixedProvider('vector', [scored('both', 'vector', 0.8), scored('a', 'vector', 0.7)])),
+            makeEntry('Kw', new FixedProvider('entity', [scored('both', 'entity', 0.59), scored('b', 'entity', 0.55)])),
         ]);
         const result = await engine.Search({ Query: 'floor-c', MinScore: 0.6 } as SearchParams, user);
-        expect(result.Results.map(r => r.RecordID).sort()).toEqual(['a', 'b']);
-        for (const r of result.Results) expect(r.Score).toBeCloseTo(0.5, 10);
+        expect(result.Results.map(r => r.RecordID).sort()).toEqual(['a', 'b', 'both']);
+        // Single-lane rank-2 items have fused Score < 0.6 yet survive because MinScore applies only pre-fusion.
+        const aItem = result.Results.find(r => r.RecordID === 'a');
+        expect(aItem?.Score).toBeLessThan(0.6);
     });
 
     it('counts only the vector hits that passed the floor', async () => {

@@ -46,6 +46,7 @@ import {
     ClassifySmsComplianceKeyword,
     CommsInboundWorkPayload,
     EvaluateInboundEmailSenderAuth,
+    ExtractNormalizedMediaAttachments,
     ExtractTwilioMediaAttachments,
     HashNormalizedAddress,
     InboundCommsAttachment,
@@ -555,7 +556,7 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         if (payload.ProviderKey.toLowerCase() === 'twilio') {
             return ExtractTwilioMediaAttachments(notification.RawData as Record<string, unknown> | undefined);
         }
-        return [];
+        return ExtractNormalizedMediaAttachments(notification.RawData as Record<string, unknown> | undefined);
     }
 
         private async markInboundLogComplete(logEntity: MJCommunicationLogEntity | null): Promise<void> {

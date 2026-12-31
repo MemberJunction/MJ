@@ -6,6 +6,7 @@ import { EntityFieldRules } from '../generic/EntityFieldRules';
 import type { IMetadataProvider } from '../generic/interfaces';
 import { UserInfo } from '../generic/securityInfo';
 import { RunView } from '../views/runView';
+import { ADMIN_ROLE, baseSpecs, buildUser, buildWorld, fieldOf, SALES_ROLE } from './fixtures/declaredColumnFixtures';
 
 function makeField(overrides: Partial<EntityFieldInfo> & { Name: string }): EntityFieldInfo {
     return {
@@ -55,9 +56,9 @@ function makeEntity(opts: {
         CanUpdate: opts.canUpdate ?? true,
         CanDelete: false,
     });
-    entity.GetDeniedReadFields = vi.fn().mockReturnValue(
-        new Set((opts.deniedRead ?? []).map((f) => f.toLowerCase())),
-    );
+    const deniedRead = new Set((opts.deniedRead ?? []).map((f) => f.toLowerCase()));
+    entity.GetDeniedReadFields = vi.fn().mockReturnValue(deniedRead);
+    entity.GetEffectiveDeniedReadFields = vi.fn().mockReturnValue(deniedRead);
     entity.GetDeniedUpdateFields = vi.fn().mockReturnValue(
         new Set((opts.deniedUpdate ?? []).map((f) => f.toLowerCase())),
     );
@@ -334,5 +335,156 @@ describe('EntityFieldRules — FLS & Metadata Hardening', () => {
         });
         expect(failedChanges[0].Error).toContain('db unavailable');
         spy.mockRestore();
+    });
+
+    describe('hidden declared columns', () => {
+        function makeDeclaredWorld() {
+            const specs = baseSpecs();
+            fieldOf(specs, 'Accounts', 'Name').DeniedToSales = true;
+            const world = buildWorld(specs);
+            const accounts = world.Entity('Accounts');
+            Object.defineProperty(accounts, 'AllowUpdateAPI', { value: true, configurable: true });
+            const origPerms = accounts.GetUserPermisions.bind(accounts);
+            accounts.GetUserPermisions = (u) => ({ ...origPerms(u), CanUpdate: true });
+            accounts.GetDeniedUpdateFields = () => new Set(['name']);
+            const city = accounts.FieldByName('City');
+            if (city) {
+                Object.defineProperty(city, 'ReadOnly', { value: false, configurable: true });
+                Object.defineProperty(city, 'AllowUpdateAPI', { value: true, configurable: true });
+            }
+            return world;
+        }
+
+        it('refuses a hidden declared column as source, formula, condition, and lookup match/return field with FLS error messages', () => {
+            const world = makeDeclaredWorld();
+            const accounts = world.Entity('Accounts');
+            const salesUser = buildUser(SALES_ROLE);
+            const adminUser = buildUser(ADMIN_ROLE);
+
+            // Sanity: Accounts.Label is hidden by declared-column source security, not direct FLS on Label itself.
+            expect(accounts.GetDeniedReadFields(salesUser).has('label')).toBe(false);
+            expect(accounts.GetEffectiveDeniedReadFields(salesUser).has('label')).toBe(true);
+            expect(accounts.GetEffectiveDeniedReadFields(adminUser).has('label')).toBe(false);
+
+            const ruleSet: FieldRuleSet = {
+                Rules: [
+                    { TargetField: 'City', Source: { Kind: 'field', Field: 'Label' } },
+                    { TargetField: 'City', Source: { Kind: 'formula', Expression: 'String(fields.Label)' } },
+                    { TargetField: 'City', Source: { Kind: 'static', Value: 'Fallback' }, Condition: "Label == 'Secret'" },
+                    {
+                        TargetField: 'City',
+                        Source: {
+                            Kind: 'lookup',
+                            Lookup: {
+                                Entity: 'Accounts',
+                                MatchField: 'Label',
+                                MatchValue: { Kind: 'static', Value: 'x' },
+                                ReturnField: 'City',
+                            },
+                        },
+                    },
+                    {
+                        TargetField: 'City',
+                        Source: {
+                            Kind: 'lookup',
+                            Lookup: {
+                                Entity: 'Accounts',
+                                MatchField: 'City',
+                                MatchValue: { Kind: 'static', Value: 'x' },
+                                ReturnField: 'Label',
+                            },
+                        },
+                    },
+                ],
+            };
+
+            const res = EntityFieldRules.Validate('Accounts', ruleSet, world.Provider, salesUser);
+            expect(res.Valid).toBe(false);
+            expect(res.Errors).toEqual([
+                "rule 1: source field 'Label' does not exist or is not accessible on 'Accounts'",
+                "rule 2: formula references inaccessible field 'Label'",
+                "rule 3: condition references inaccessible field 'Label'",
+                "rule 4: lookup MatchField 'Label' is invalid or inaccessible on 'Accounts'",
+                "rule 5: lookup ReturnField 'Label' is invalid or inaccessible on 'Accounts'",
+            ]);
+
+            // Compare error text directly against a field hidden by direct FLS.
+            const flsRes = EntityFieldRules.Validate(
+                'Accounts',
+                { Rules: [{ TargetField: 'City', Source: { Kind: 'field', Field: 'Name' } }] },
+                world.Provider,
+                salesUser,
+            );
+            expect(flsRes.Valid).toBe(false);
+            expect(res.Errors[0].replace("'Label'", "'Name'")).toBe(flsRes.Errors[0]);
+        });
+
+        it('strips a hidden declared column from ApplyToEntity snapshots and refuses lookup access without saving', async () => {
+            const world = makeDeclaredWorld();
+            const accounts = world.Entity('Accounts');
+            const salesUser = buildUser(SALES_ROLE);
+            const saveSpy = vi.fn().mockResolvedValue(true);
+            const setSpy = vi.fn();
+            const mockRecord = {
+                EntityInfo: accounts,
+                ContextCurrentUser: salesUser,
+                GetAll: () => ({ ID: 'a-1', Name: 'Secret', City: 'Boston', Label: 'Secret · Boston' }),
+                Set: setSpy,
+                Save: saveSpy,
+            } as unknown as BaseEntity;
+
+            const rules = new EntityFieldRules(salesUser, undefined, undefined, world.Provider);
+
+            // Lookup on hidden declared column refuses in ApplyToEntity and never saves.
+            const lookupMatchResult = await rules.ApplyToEntity(mockRecord, {
+                Rules: [{
+                    TargetField: 'City',
+                    Source: {
+                        Kind: 'lookup',
+                        Lookup: {
+                            Entity: 'Accounts',
+                            MatchField: 'Label',
+                            MatchValue: { Kind: 'static', Value: 'x' },
+                            ReturnField: 'City',
+                        },
+                    },
+                }],
+            });
+            expect(lookupMatchResult.Saved).toBe(false);
+            expect(lookupMatchResult.Errors.length).toBe(1);
+            expect(lookupMatchResult.Errors[0]).toContain('access denied');
+            expect(setSpy).not.toHaveBeenCalled();
+            expect(saveSpy).not.toHaveBeenCalled();
+
+            const lookupReturnResult = await rules.ApplyToEntity(mockRecord, {
+                Rules: [{
+                    TargetField: 'City',
+                    Source: {
+                        Kind: 'lookup',
+                        Lookup: {
+                            Entity: 'Accounts',
+                            MatchField: 'City',
+                            MatchValue: { Kind: 'static', Value: 'Boston' },
+                            ReturnField: 'Label',
+                        },
+                    },
+                }],
+            });
+            expect(lookupReturnResult.Saved).toBe(false);
+            expect(lookupReturnResult.Errors.length).toBe(1);
+            expect(lookupReturnResult.Errors[0]).toContain('access denied');
+            expect(setSpy).not.toHaveBeenCalled();
+            expect(saveSpy).not.toHaveBeenCalled();
+
+            // Even if ComputeForEntity is called directly with a full-width snapshot, Label is stripped.
+            const computed = await rules.ComputeForEntity(mockRecord, {
+                Rules: [{
+                    TargetField: 'City',
+                    Source: { Kind: 'formula', Expression: "COALESCE(fields.Label, 'REDACTED')" },
+                }],
+            });
+            expect(computed[0].NewValue).toBe('REDACTED');
+            expect(saveSpy).not.toHaveBeenCalled();
+        });
     });
 });

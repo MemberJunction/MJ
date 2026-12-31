@@ -25,7 +25,7 @@ export type InboxDataSourceMode = 'inbox' | 'notifications';
 /** Top-level inbox filter chips. */
 export type InboxFilter = 'all' | 'unread' | 'outlook' | 'teams' | 'slack' | 'shared' | 'external';
 
-/** Semantic link category driving Option A's 3-color pill system. */
+/** Semantic link category driving the 3-color pill system. */
 export type InboxSemanticLinkKind = 'entity' | 'document' | 'commitment';
 
 /** Entity record, policy/document, or commitment linked to an inbox thread. */
@@ -37,13 +37,13 @@ export interface InboxLinkedEntity {
     readonly Label: string;
     /** Optional 3-color semantic category (`'entity'` blue, `'document'` violet, `'commitment'` amber). */
     readonly SemanticKind?: InboxSemanticLinkKind;
-    /** Optional authority/origin subtitle (e.g., `'Dropbox · /ICF-Governance/ColdChain_Policy_v4.2.pdf'`). */
+    /** Optional authority/origin subtitle (e.g., `'Dropbox · /Governance/Policy_v4.2.pdf'`). */
     readonly SourcePath?: string;
     /** Optional concise explanation of why MJ linked this record/policy. */
     readonly Rationale?: string;
     /** Optional confidence percentage (0-100). */
     readonly Confidence?: number;
-    /** Optional key-value metadata rows displayed in the Option A Connected Records sheet. */
+    /** Optional key-value metadata rows displayed in the Connected Records sheet. */
     readonly MetadataRows?: ReadonlyArray<{ readonly Label: string; readonly Value: string }>;
     /** True once the user taps Confirm Link. */
     readonly Confirmed?: boolean;
@@ -111,7 +111,7 @@ export interface InboxThreadItem {
     readonly TriageSummary?: string | null;
     /** Optional triage category name when populated on the thread row. */
     readonly TriageCategory?: string | null;
-    /** Optional meeting invite attached to this thread (powers inline Option A RSVP + conflict bar). */
+    /** Optional meeting invite attached to this thread (powers inline RSVP + conflict bar). */
     readonly MeetingInvite?: InboxThreadMeetingInvite | null;
     /** Optional attachment preview items surfaced in the thread reader. */
     readonly Attachments?: readonly InboxAttachmentPreviewItem[];
@@ -280,7 +280,7 @@ export function FilterInboxThreadsWithQuery(
     );
 }
 
-/** Toggles starred state on one thread (used by Option A left-swipe Star action). */
+/** Toggles starred state on one thread (used by left-swipe Star action). */
 export function ToggleInboxThreadStarred(
     state: InboxTriageState,
     threadKey: string,
@@ -294,7 +294,7 @@ export function ToggleInboxThreadStarred(
     return changed ? { ...state, Threads: nextThreads, LastError: null } : state;
 }
 
-/** Marks a linked record Confirmed or Dismissed inside a thread (used by Option A Connected Records sheet). */
+/** Marks a linked record Confirmed or Dismissed inside a thread (used by Connected Records sheet). */
 export function UpdateInboxEntityLinkStatus(
     state: InboxTriageState,
     threadKey: string,

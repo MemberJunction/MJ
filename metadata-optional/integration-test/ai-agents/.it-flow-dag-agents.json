@@ -1,0 +1,94 @@
+[
+  {
+    "fields": {
+      "Name": "IT: Flow DAG Report",
+      "Description": "Flow agent for the flow-agents-as-dags bundle: one Prompt step over the payload it is started with. InvocationMode is Sub-Agent, as every shipped Flow's is, so it is never offered in chat and is reached through IT: Flow DAG Front Desk. (mj-integration-test — safe to delete)",
+      "CategoryID": "@lookup:MJ: AI Agent Categories.Name=IT: Integration Test",
+      "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
+      "Status": "Active",
+      "InvocationMode": "Sub-Agent",
+      "ExposeAsAction": false,
+      "ArtifactCreationMode": "Never",
+      "IconClass": "fa-solid fa-diagram-project",
+      "InjectNotes": false,
+      "InjectExamples": false
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Steps": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Summarize the lead",
+            "Description": "Runs IT: Flow DAG Step over the payload.",
+            "StartingStep": 1,
+            "StepType": "Prompt",
+            "PromptID": "@lookup:MJ: AI Prompts.Name=IT: Flow DAG Step",
+            "Status": "Active",
+            "PositionX": 80,
+            "PositionY": 80,
+            "Width": 220,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "def94fea-41dd-4afa-b7d4-105256538737"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "acc1aab5-54df-47ee-9537-f4ff9d239b2c"
+    }
+  },
+  {
+    "fields": {
+      "Name": "IT: Flow DAG Front Desk",
+      "Description": "Loop agent for the flow-agents-as-dags bundle: the conversational front of IT: Flow DAG Report. DriverClass=ITFlowDagFrontDeskAgent collects the inputs, runs the Flow as a sub-agent and explains its result, with no model call. (mj-integration-test — safe to delete)",
+      "CategoryID": "@lookup:MJ: AI Agent Categories.Name=IT: Integration Test",
+      "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
+      "DriverClass": "ITFlowDagFrontDeskAgent",
+      "Status": "Active",
+      "InvocationMode": "Any",
+      "ExecutionOrder": 0,
+      "ExposeAsAction": false,
+      "ModelSelectionMode": "Agent",
+      "ArtifactCreationMode": "Never",
+      "IconClass": "fa-solid fa-comments",
+      "InjectNotes": false,
+      "InjectExamples": false,
+      "MaxIterationsPerRun": 4
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Prompts": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "PromptID": "@lookup:MJ: AI Prompts.Name=IT: Decisions Switch Agent - System Prompt",
+            "ExecutionOrder": 0,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9f325a20-7920-4be4-9617-8e9b4f70db60"
+          }
+        }
+      ],
+      "MJ: AI Agent Relationships": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "SubAgentID": "@lookup:MJ: AI Agents.Name=IT: Flow DAG Report",
+            "Status": "Active",
+            "SubAgentInputMapping": "{\"lead\":\"lead\"}",
+            "SubAgentOutputMapping": "{\"summary\":\"summary\"}",
+            "MessageMode": "None"
+          },
+          "primaryKey": {
+            "ID": "eb03aba5-d5aa-427d-a163-d95e6396ee1a"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "5d123a13-9cde-49ce-a4e8-36f580a5ad5b"
+    }
+  }
+]

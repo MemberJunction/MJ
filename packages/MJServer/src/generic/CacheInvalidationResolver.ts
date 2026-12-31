@@ -67,12 +67,13 @@ export function MayBroadcastRecordData(entityName: string, entityInfo?: EntityIn
 }
 
 /**
- * Whether the entity has fields some session may not read, through field-level security or because
- * the API may not decrypt them. The entity is resolved by name when not supplied.
+ * Whether the entity has fields some session may not read: through field-level security, because
+ * one of its declared columns can be hidden from some reader, or because the API may not decrypt
+ * them. The entity is resolved by name when not supplied.
  */
 function hasRestrictedFields(entityName: string, entityInfo: EntityInfo | null | undefined): boolean {
   const info = entityInfo ?? lookUpEntity(entityName);
-  return Boolean(info?.FieldLevelSecurityApplies) || HidesEncryptedFieldsFromAPI(info);
+  return Boolean(info?.EffectiveReadFieldSecurityApplies) || HidesEncryptedFieldsFromAPI(info);
 }
 
 /**

@@ -1,0 +1,74 @@
+[
+  {
+    "fields": {
+      "Name": "Telnyx",
+      "Description": "Telnyx SMS/MMS provider (Messaging API v2) for bring-your-own-carrier messaging: outbound SMS/MMS, inline inbound webhooks verified with Ed25519 signatures, and messaging-profile webhook subscriptions.",
+      "Status": "Active",
+      "SupportsSending": true,
+      "SupportsReceiving": true,
+      "SupportsScheduledSending": false,
+      "SupportsForwarding": true,
+      "SupportsReplying": true,
+      "SupportsDrafts": false,
+      "SupportsCalendar": false,
+      "SupportsFreeBusy": false,
+      "EnterpriseScopeMode": "TenantWide",
+      "AllowedEmailDomains": null,
+      "AllowUserDelegatedOAuth": false
+    },
+    "relatedEntities": {
+      "MJ: Communication Provider Message Types": [
+        {
+          "fields": {
+            "CommunicationProviderID": "@parent:ID",
+            "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=SMS",
+            "Name": "Standard SMS",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1516329B-A2C6-4793-8BB6-FCE735FBDAD5"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "1A1076E1-FCA2-492C-A8C6-7A5BDE7A91C0"
+    }
+  },
+  {
+    "fields": {
+      "Name": "SignalWire",
+      "Description": "SignalWire SMS/MMS provider (Compatibility REST API) for bring-your-own-carrier messaging: outbound SMS/MMS, message listing, inline inbound webhooks verified with the space Signing Key (HMAC), and per-number SMS webhook subscriptions.",
+      "Status": "Active",
+      "SupportsSending": true,
+      "SupportsReceiving": true,
+      "SupportsScheduledSending": false,
+      "SupportsForwarding": true,
+      "SupportsReplying": true,
+      "SupportsDrafts": false,
+      "SupportsCalendar": false,
+      "SupportsFreeBusy": false,
+      "EnterpriseScopeMode": "TenantWide",
+      "AllowedEmailDomains": null,
+      "AllowUserDelegatedOAuth": false
+    },
+    "relatedEntities": {
+      "MJ: Communication Provider Message Types": [
+        {
+          "fields": {
+            "CommunicationProviderID": "@parent:ID",
+            "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=SMS",
+            "Name": "Standard SMS",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "5AF9C1EF-9B93-4818-987E-2A9ED8E9431F"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "0400BC6D-1702-45E2-B2C6-E0AB841C6E59"
+    }
+  }
+]

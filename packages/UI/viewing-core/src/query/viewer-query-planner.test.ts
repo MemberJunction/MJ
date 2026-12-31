@@ -49,6 +49,7 @@ function makeEntity(options?: {
   });
   Object.defineProperty(entity, 'Fields', { value: fields, configurable: true });
   const denied = new Set((options?.deniedRead ?? []).map((f) => f.toLowerCase()));
+  entity.EnableFieldLevelSecurity = true;
   entity.GetDeniedReadFields = vi.fn(() => denied);
   return entity;
 }

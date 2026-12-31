@@ -5,6 +5,7 @@
       "Description": "Base for personal Flow workflows created in the Workflows app. Add steps to the derived workflow before enabling it.",
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
       "Status": "Active",
+      "InvocationMode": "Sub-Agent",
       "InstantiationMode": "Required",
       "ExecutionOrder": 0,
       "ExposeAsAction": false,

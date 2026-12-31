@@ -15,7 +15,7 @@ import type {
   MJSchedulingHostPoolEntity,
   MJSchedulingHostPoolMemberEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
   ComputeEventSlots,
   ComputeMutualMeetingSlots,
@@ -29,6 +29,13 @@ import {
   type SchedulingWeeklyWindow,
   type SchedulingWorkingSchedule,
 } from '@memberjunction/scheduling-core';
+import {
+  FetchLivePrivacyStrippedFreeBusy,
+  ResolveEffectiveCalendarAccountsForUser,
+  ResolveTargetUserInfoForFreeBusy,
+  type LiveCalendarFreeBusyBlock,
+  type LiveCalendarFreeBusyFetcher,
+} from './connected-calendar-availability.js';
 
 const MAX_AVAILABILITY_RANGE_DAYS = 60; // Bounds date span for availability queries against event-loop abuse (Opus 5.6 C5/H5)
 const MS_PER_DAY = 24 * 60 * 60 * 1000; // Standard 24-hour day in milliseconds
@@ -137,9 +144,31 @@ function parseScheduleJson(schedule: MJAvailabilityScheduleEntity | null, fallba
  */
 export class AvailabilityProjectionService {
   private readonly provider: IMetadataProvider;
+  private readonly liveFreeBusyFetcher: LiveCalendarFreeBusyFetcher;
 
-  constructor(provider?: IMetadataProvider) {
+  constructor(provider?: IMetadataProvider, liveFreeBusyFetcher?: LiveCalendarFreeBusyFetcher) {
     this.provider = provider ?? Metadata.Provider;
+    this.liveFreeBusyFetcher = liveFreeBusyFetcher ?? FetchLivePrivacyStrippedFreeBusy;
+  }
+
+  /**
+   * Ensures any active connected M365/Google/LocalJson calendars already present in
+   * `MJ: User Connected Accounts` / `MJ: Inbox Accounts` are included in the user's
+   * unified availability accounts (respecting any explicitly paused/excluded rows).
+   */
+  public async EnsureConnectedCalendarAccountsForUser(
+    targetUserID: string,
+    contextUser: UserInfo,
+    options?: { PersistNewAccounts?: boolean },
+  ): Promise<MJCalendarAvailabilityAccountEntity[]> {
+    const readUser = await this.resolveAuthorizedReadPrincipal(contextUser);
+    const resolved = await ResolveEffectiveCalendarAccountsForUser({
+      Provider: this.provider,
+      TargetUserID: targetUserID,
+      ReadUser: readUser,
+      PersistNewAccounts: options?.PersistNewAccounts ?? true,
+    });
+    return resolved.ActiveAccounts;
   }
 
   /**
@@ -337,7 +366,10 @@ export class AvailabilityProjectionService {
 
   /**
    * Builds a `SchedulingHostAvailabilityInput` from the Stored Busy Projection + active Bookings.
-   * ZERO live external Graph/Google calls are made here.
+   * When `AllowLiveFreeBusyFallback` is false (default — always used by public `/book/` queries),
+   * ZERO live external Graph/Google calls are made. When true (authenticated `QueryUnifiedAvailability`
+   * after owner/consent verification), connected M365/Google calendars without projection rows fall
+   * back to live privacy-stripped free/busy (and best-effort auto-project busy-only blocks).
    */
   public async BuildHostAvailabilityFromProjection(options: {
     UserID: string;
@@ -354,6 +386,7 @@ export class AvailabilityProjectionService {
     Priority?: number;
     ColdStartBaselineCount?: number;
     FairnessWindowDays?: number;
+    AllowLiveFreeBusyFallback?: boolean;
     ContextUser: UserInfo;
   }): Promise<SchedulingHostAvailabilityInput> {
     const readUser = await this.resolveAuthorizedReadPrincipal(options.ContextUser);
@@ -404,20 +437,71 @@ export class AvailabilityProjectionService {
     if (!accountsRes?.Success || !projRes?.Success || !bookingsRes?.Success || (!options.Schedule && !schedRes?.Success)) {
       throw new Error('Availability projection or schedule query failed; failing closed to prevent double-booking.');
     }
-    const accounts = accountsRes.Results as MJCalendarAvailabilityAccountEntity[];
+    let accounts = accountsRes.Results as MJCalendarAvailabilityAccountEntity[];
     const projections = (projRes?.Success ? projRes.Results : []) as MJCalendarAvailabilityProjectionEntity[];
     const allBookings = (bookingsRes?.Success ? bookingsRes.Results : []) as MJSchedulingBookingEntity[];
     const defaultSchedule = options.Schedule ?? ((schedRes?.Success ? (schedRes.Results as MJAvailabilityScheduleEntity[])[0] : null) ?? null);
 
-    const activeAccountMap = new Map<string, MJCalendarAvailabilityAccountEntity>();
+    let persistedAccountIds = new UUIDSet(accounts.map((a) => a.ID));
+    if (options.AllowLiveFreeBusyFallback) {
+      const resolvedAccounts = await ResolveEffectiveCalendarAccountsForUser({
+        Provider: this.provider,
+        TargetUserID: options.UserID,
+        ReadUser: readUser,
+        ExistingAccounts: accounts,
+        PersistNewAccounts: UUIDsEqual(options.UserID, options.ContextUser.ID),
+      });
+      accounts = resolvedAccounts.ActiveAccounts.filter((a) => a.IncludeInFreeBusy !== false);
+      persistedAccountIds = resolvedAccounts.PersistedAccountIDs;
+    }
+
+    const activeAccountMap = IndexByUUID(accounts);
+    const rawBlocks: SchedulingProjectedBlock[] = [];
+    const projectedAccountIds = new UUIDSet();
+    for (const p of projections) {
+      const acct = activeAccountMap.Get(p.AvailabilityAccountID);
+      if (!acct) {
+        continue;
+      }
+      projectedAccountIds.Add(acct.ID);
+      rawBlocks.push({
+        StartMs: p.StartAt.getTime(),
+        EndMs: p.EndAt.getTime(),
+        Status: p.BusyStatus,
+        Scope: acct.AvailabilityScope,
+        AccountID: options.Audience === 'Owner' ? acct.ID : undefined,
+      });
+    }
+
+    const liveVerifiedIds = new UUIDSet();
+    if (options.AllowLiveFreeBusyFallback) {
+      const unprojectedAccounts = accounts.filter(
+        (acct) => !projectedAccountIds.Has(acct.ID) && !acct.LastSyncedAt,
+      );
+      if (unprojectedAccounts.length > 0) {
+        await this.hydrateLiveFreeBusyForUnprojectedAccounts({
+          UserID: options.UserID,
+          Audience: options.Audience,
+          RangeStart: options.RangeStart,
+          RangeEnd: options.RangeEnd,
+          TimeZone: options.FallbackTimeZone ?? 'America/Chicago',
+          ContextUser: options.ContextUser,
+          ReadUser: readUser,
+          UnprojectedAccounts: unprojectedAccounts,
+          PersistedAccountIds: persistedAccountIds,
+          RawBlocks: rawBlocks,
+          LiveVerifiedIds: liveVerifiedIds,
+        });
+      }
+    }
+
     let hasUnverifiedSource = false;
     for (const acct of accounts) {
-      activeAccountMap.set(acct.ID.toLowerCase(), acct);
       const scopeApplies =
         options.Audience === 'Owner' ||
         (options.Audience === 'Colleague' && acct.AvailabilityScope === 'Both') ||
         (options.Audience === 'Public' && acct.AvailabilityScope !== 'OwnerOnly');
-      const isNeverSyncedExternal = acct.ProviderKey !== 'LocalJson' && !acct.LastSyncedAt;
+      const isNeverSyncedExternal = acct.ProviderKey !== 'LocalJson' && !acct.LastSyncedAt && !liveVerifiedIds.Has(acct.ID);
       if (
         scopeApplies &&
         (acct.HealthStatus === 'TokenExpired' ||
@@ -427,21 +511,6 @@ export class AvailabilityProjectionService {
       ) {
         hasUnverifiedSource = true;
       }
-    }
-
-    const rawBlocks: SchedulingProjectedBlock[] = [];
-    for (const p of projections) {
-      const acct = activeAccountMap.get(p.AvailabilityAccountID.toLowerCase());
-      if (!acct) {
-        continue;
-      }
-      rawBlocks.push({
-        StartMs: p.StartAt.getTime(),
-        EndMs: p.EndAt.getTime(),
-        Status: p.BusyStatus,
-        Scope: acct.AvailabilityScope,
-        AccountID: options.Audience === 'Owner' ? acct.ID : undefined,
-      });
     }
 
     const nowMs = Date.now();
@@ -554,6 +623,7 @@ export class AvailabilityProjectionService {
         ConsentedPolicyRevision: 1,
         RequiredPolicyRevision: 1,
         FallbackTimeZone: options.TimeZone ?? 'America/Chicago',
+        AllowLiveFreeBusyFallback: true,
         ContextUser: options.ContextUser,
       });
       hostInputs.push(host);
@@ -706,5 +776,112 @@ export class AvailabilityProjectionService {
     ).length;
 
     return { Slots: slots, Pool: pool, ConsentedHostCount: consentedCount };
+  }
+
+  private async hydrateLiveFreeBusyForUnprojectedAccounts(params: {
+    UserID: string;
+    Audience: SchedulingAudience;
+    RangeStart: Date;
+    RangeEnd: Date;
+    TimeZone: string;
+    ContextUser: UserInfo;
+    ReadUser: UserInfo;
+    UnprojectedAccounts: readonly MJCalendarAvailabilityAccountEntity[];
+    PersistedAccountIds: UUIDSet;
+    RawBlocks: SchedulingProjectedBlock[];
+    LiveVerifiedIds: UUIDSet;
+  }): Promise<void> {
+    const targetUser = await ResolveTargetUserInfoForFreeBusy(
+      this.provider,
+      params.UserID,
+      params.ContextUser,
+      params.ReadUser,
+    );
+    const liveRes = await this.liveFreeBusyFetcher({
+      Provider: this.provider,
+      TargetUser: targetUser,
+      Accounts: params.UnprojectedAccounts,
+      RangeStart: params.RangeStart,
+      RangeEnd: params.RangeEnd,
+      TimeZone: params.TimeZone,
+    });
+    if (!liveRes.Success) {
+      return;
+    }
+
+    const accountById = IndexByUUID(params.UnprojectedAccounts);
+    const accountByInboxId = new UUIDMap<MJCalendarAvailabilityAccountEntity>();
+    for (const acct of params.UnprojectedAccounts) {
+      if (acct.InboxAccountID) {
+        accountByInboxId.Set(acct.InboxAccountID, acct);
+      }
+    }
+
+    const perAccountRawEvents = new UUIDMap<RawProviderBusyEvent[]>();
+    for (const block of liveRes.Blocks) {
+      const acct = this.matchLiveBlockToAccount(block, accountById, accountByInboxId, params.UnprojectedAccounts);
+      if (!acct) {
+        continue;
+      }
+      if (block.Status === 'Tentative' && !acct.BlockTentative) {
+        continue;
+      }
+      params.RawBlocks.push({
+        StartMs: block.StartAt.getTime(),
+        EndMs: block.EndAt.getTime(),
+        Status: block.Status,
+        Scope: acct.AvailabilityScope,
+        AccountID: params.Audience === 'Owner' ? acct.ID : undefined,
+      });
+      const list = perAccountRawEvents.Get(acct.ID) ?? [];
+      list.push({
+        SourceKey: block.SourceKey,
+        StartAt: block.StartAt,
+        EndAt: block.EndAt,
+        Status: block.Status,
+      });
+      perAccountRawEvents.Set(acct.ID, list);
+    }
+
+    for (const acct of params.UnprojectedAccounts) {
+      if (liveRes.IsComplete) {
+        params.LiveVerifiedIds.Add(acct.ID);
+      }
+      if (!params.PersistedAccountIds.Has(acct.ID)) {
+        continue;
+      }
+      try {
+        await this.RefreshAccountProjection(
+          acct.ID,
+          params.RangeStart,
+          params.RangeEnd,
+          perAccountRawEvents.Get(acct.ID) ?? [],
+          targetUser,
+        );
+      } catch {
+        // Best-effort projection persistence; live stripped blocks are already included in memory.
+      }
+    }
+  }
+
+  private matchLiveBlockToAccount(
+    block: LiveCalendarFreeBusyBlock,
+    accountById: UUIDMap<MJCalendarAvailabilityAccountEntity>,
+    accountByInboxId: UUIDMap<MJCalendarAvailabilityAccountEntity>,
+    unprojectedAccounts: readonly MJCalendarAvailabilityAccountEntity[],
+  ): MJCalendarAvailabilityAccountEntity | null {
+    if (block.AccountID) {
+      const byId = accountById.Get(block.AccountID);
+      if (byId) {
+        return byId;
+      }
+    }
+    if (block.InboxAccountID) {
+      const byInbox = accountByInboxId.Get(block.InboxAccountID);
+      if (byInbox) {
+        return byInbox;
+      }
+    }
+    return unprojectedAccounts.length === 1 ? unprojectedAccounts[0]! : null;
   }
 }

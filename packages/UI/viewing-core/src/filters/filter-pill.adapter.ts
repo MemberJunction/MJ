@@ -136,7 +136,7 @@ export interface FilterPillAdapterOptions {
   User?: UserInfo | null;
   /** Explicit allowlist of readable field names (case-insensitive). When provided, fields outside this set are omitted. */
   AllowedFields?: ReadonlySet<string>;
-  /** Explicit set of FLS-denied field names (case-insensitive) merged with `EntityInfo.GetDeniedReadFields(User)`. */
+  /** Explicit set of FLS-denied field names (case-insensitive) merged with `EntityInfo.GetEffectiveDeniedReadFields(User)`. */
   DeniedFields?: ReadonlySet<string>;
   /** Optional callback resolving a list UUID to its display name; falls back to `#<shortId>`. */
   ResolveListName?: (listId: string) => string | undefined;
@@ -553,7 +553,7 @@ export class FilterPillAdapter {
       }
     }
     if (options?.EntityInfo && options?.User) {
-      for (const f of options.EntityInfo.GetDeniedReadFields(options.User)) {
+      for (const f of options.EntityInfo.GetEffectiveDeniedReadFields(options.User)) {
         denied.add(f.trim().toLowerCase());
       }
     }

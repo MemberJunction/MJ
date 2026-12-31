@@ -114,7 +114,7 @@ const makeEntityInfo = (id: string, name: string): EntityInfo =>
         GetUserPermisions: () => ({ CanRead: true }),
         UserExemptFromRowLevelSecurity: () => true,
         GetEffectiveRowFilterWhereClause: () => '',
-        GetDeniedReadFields: () => [],
+        GetEffectiveDeniedReadFields: () => [],
         IsFieldReadableByUser: () => true,
     }) as unknown as EntityInfo;
 

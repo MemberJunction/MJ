@@ -330,6 +330,30 @@ describe('MJ-5 Invite-Only External User Config (userHandling)', () => {
       expect(ReadTokenEmailVerifiedStatus({ sub: '1', email_verified: 0, xms_edov: true })).toBe(false);
     });
 
+    it.each([null, '', '   '])('treats a present claim of %j as omitted', (blank) => {
+      expect(ReadTokenEmailVerifiedStatus({ sub: '1', email_verified: blank })).toBeUndefined();
+      expect(ReadTokenEmailVerifiedStatus({ sub: '1', xms_edov: blank })).toBeUndefined();
+      expect(ReadTokenEmailVerifiedStatus({ sub: '1', email_verified: true, xms_edov: blank })).toBe(true);
+      expect(ReadTokenEmailVerifiedStatus({ sub: '1', email_verified: blank, xms_edov: true })).toBe(true);
+      expect(ReadTokenEmailVerifiedStatus({ sub: '1', email_verified: false, xms_edov: blank })).toBe(false);
+      expect(ReadTokenEmailVerifiedStatus({ sub: '1', email_verified: blank, xms_edov: false })).toBe(false);
+    });
+
+    it.each([null, '', '   '])('applies the omitted-claim rules to email_verified=%j', (blank) => {
+      const allowed = (userHandling: { inviteOnly?: boolean; requireVerifiedEmail?: boolean; verifiedEmailOptionalProviders?: string[] }) =>
+        EvaluateExternalEmailVerification({
+          Payload: { iss: 'https://issuer.test/', sub: '1', email_verified: blank },
+          UserHandling: userHandling,
+          ProviderName: 'azure',
+          Issuer: 'https://issuer.test/',
+        }).Allowed;
+
+      expect(allowed({ inviteOnly: false, requireVerifiedEmail: false })).toBe(true);
+      expect(allowed({ requireVerifiedEmail: true })).toBe(false);
+      expect(allowed({ inviteOnly: true })).toBe(false);
+      expect(allowed({ requireVerifiedEmail: true, verifiedEmailOptionalProviders: ['azure'] })).toBe(true);
+    });
+
     it('allows tokens without email_verified when neither inviteOnly nor requireVerifiedEmail is enabled', () => {
       expect(
         EvaluateExternalEmailVerification({

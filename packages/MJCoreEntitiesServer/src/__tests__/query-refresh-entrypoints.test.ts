@@ -166,6 +166,16 @@ describe('RebindQueriesForChangedEntities', () => {
         expect(saved[0].Message).toContain('"Salary"');
     });
 
+    it('warns when the gained column is one whose reading can be restricted, with field security off on its entity', async () => {
+        vi.spyOn(EntityInfo.prototype, 'IsReadRestrictable').mockImplementation(field => field.Name === 'Name');
+        vi.spyOn(QueryExtractionService.prototype, 'RefreshQueries').mockResolvedValue(run([
+            report({ Added: [{ Collection: 'Fields', Action: 'Added', Name: 'Name', ChangedColumns: [], SourceEntityFieldID: 'EF000000-0000-0000-0000-000000000002' }] }),
+        ]));
+        const result = await RebindQueriesForChangedEntities({ Provider: rebindProvider([{ QueryID: 'Q1' }]), User: USER }, ['C0000000-0000-0000-0000-0000000000C1']);
+
+        expect(result.Drift.map(d => d.Fields)).toEqual([['Name']]);
+    });
+
     it('raises no warning for a gained column whose source field is unrestricted', async () => {
         vi.spyOn(QueryExtractionService.prototype, 'RefreshQueries').mockResolvedValue(run([
             report({ Added: [{ Collection: 'Fields', Action: 'Added', Name: 'Name', ChangedColumns: [], SourceEntityFieldID: 'EF000000-0000-0000-0000-000000000002' }] }),

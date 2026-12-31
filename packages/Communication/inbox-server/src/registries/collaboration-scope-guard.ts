@@ -251,16 +251,16 @@ export function HasReadableConversationScopeFields(
   if (!convEntity) {
     return false;
   }
-  if (convEntity.FieldLevelSecurityApplies === false) {
+  if (convEntity.EffectiveReadFieldSecurityApplies === false) {
     return true;
   }
-  if (convEntity.FieldLevelSecurityApplies !== true) {
+  if (convEntity.EffectiveReadFieldSecurityApplies !== true) {
     return false;
   }
-  if (typeof convEntity.GetDeniedReadFields !== 'function') {
+  if (typeof convEntity.GetEffectiveDeniedReadFields !== 'function') {
     return false;
   }
-  const denied = convEntity.GetDeniedReadFields(user);
+  const denied = convEntity.GetEffectiveDeniedReadFields(user);
   if (!denied || typeof denied.has !== 'function') {
     return false;
   }

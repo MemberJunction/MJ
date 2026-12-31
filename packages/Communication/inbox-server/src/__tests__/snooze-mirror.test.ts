@@ -1,3 +1,4 @@
+import { AllowInMemoryAccountSyncLeaseForTestProvider } from '../engine/inbox-account-sync-lease.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -345,6 +346,7 @@ function createInMemoryProvider(
     GetEntityObject: async (entityName: string) => wrapEntity(entityName, { ID: `rec-${seq++}` }),
   } as unknown as IMetadataProvider;
 
+  AllowInMemoryAccountSyncLeaseForTestProvider(provider);
   return { Provider: provider, Tables: tables };
 }
 

@@ -48,6 +48,7 @@ import {
   type InboxUserSettings,
   type InboxUserViewModel,
   type InboxViewKey,
+  type InboxAccountModel,
   type InboxWorkspaceData,
   type InboxWorkspaceLayoutPrefs,
   type InboxWorkspaceViewCounts,
@@ -98,85 +99,7 @@ import {
     'data-mj-ui-name': 'mj-inbox-connected-workspace',
     style: 'display:flex;flex-direction:column;width:100%;height:100%;min-height:0;',
   },
-  styles: [
-    `
-      .mj-inbox-mode-strip {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        padding: 6px 14px;
-        border-bottom: 1px solid var(--mj-border-default);
-        background: var(--mj-bg-surface);
-        flex: 0 0 auto;
-      }
-      .mj-inbox-mode-pills {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-      }
-      .mj-inbox-mode-pill {
-        border: 1px solid transparent;
-        background: transparent;
-        color: var(--mj-text-secondary);
-        font-size: 12px;
-        font-weight: 600;
-        padding: 5px 12px;
-        border-radius: 8px;
-        cursor: pointer;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-      }
-      .mj-inbox-mode-pill.active {
-        background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
-        border-color: color-mix(in srgb, var(--mj-brand-primary) 30%, transparent);
-        color: var(--mj-brand-primary);
-      }
-      .mj-inbox-workspace-body {
-        flex: 1 1 auto;
-        min-height: 0;
-        display: flex;
-        flex-direction: column;
-      }
-    `,
-  ],
   template: `
-    <div class="mj-inbox-mode-strip" data-mj-inbox-mode-strip="true">
-      <div class="mj-inbox-mode-pills" role="tablist" aria-label="Unified Inbox mode">
-        <button
-          type="button"
-          role="tab"
-          class="mj-inbox-mode-pill"
-          [class.active]="!SchedulingOpen"
-          [attr.aria-selected]="!SchedulingOpen"
-          (click)="SetSchedulingOpen(false)"
-        >
-          <i class="fa-solid fa-inbox" aria-hidden="true"></i>
-          Messages
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class="mj-inbox-mode-pill"
-          [class.active]="SchedulingOpen"
-          [attr.aria-selected]="SchedulingOpen"
-          (click)="SetSchedulingOpen(true)"
-        >
-          <i class="fa-solid fa-calendar-week" aria-hidden="true"></i>
-          Scheduling &amp; Booking
-        </button>
-      </div>
-    </div>
-    <div class="mj-inbox-workspace-body">
-    @if (SchedulingOpen) {
-      <mj-inbox-scheduling-panel
-        [Provider]="ProviderToUse"
-        [ActiveSubView]="SchedulingSubView"
-        (SubViewChanged)="OnSchedulingSubViewChanged($event)"
-        (Notification)="Notification.emit($event)"
-      />
-    } @else {
     <mj-inbox-workspace
       #workspace
       [LayoutPrefs]="LayoutPrefs"
@@ -185,6 +108,8 @@ import {
       [CurrentUserAddress]="CurrentUserEmail"
       [CurrentUserID]="CurrentUserID"
       [OutboxSettlementRetryDelayMs]="OutboxSettlementRetryDelayMs"
+      [ShowSchedulingTab]="true"
+      [SchedulingActive]="SchedulingOpen"
       (RecordOpenRequested)="RecordOpenRequested.emit($event)"
       (OpenConnectedAccountsRequested)="OpenConnectedAccountsRequested.emit($event)"
       (ConnectAccountRequested)="OpenConnectAccountDialog()"
@@ -192,9 +117,18 @@ import {
       (MultiSelectChanged)="MultiSelectChanged.emit($event)"
       (BeforeBulkThreadAction)="BeforeBulkThreadAction.emit($event)"
       (AfterBulkThreadAction)="AfterBulkThreadAction.emit($event)"
-    />
-    }
-    </div>
+    >
+      @if (SchedulingOpen) {
+        <mj-inbox-scheduling-panel
+          mjInboxSchedulingContent
+          [Provider]="ProviderToUse"
+          [ActiveSubView]="SchedulingSubView"
+          (SubViewChanged)="OnSchedulingSubViewChanged($event)"
+          (OpenConnectedAccountsRequested)="OpenConnectedAccountsRequested.emit($event)"
+          (Notification)="Notification.emit($event)"
+        />
+      }
+    </mj-inbox-workspace>
     <mj-connect-account-dialog
       [Visible]="ConnectAccountDialogVisible"
       [Provider]="ProviderToUse"
@@ -218,17 +152,29 @@ export class MJInboxConnectedWorkspaceComponent
 
   private initialView: InboxViewKey = 'inbox';
   private initialChannelID: string | null = null;
+  private initialAccountID: string | null = null;
   private initialThreadID: string | null = null;
   private activeView: InboxViewKey = 'inbox';
   private activeUserViewID: string | null = null;
   private activeChannelID: string | null = null;
+  private activeAccountID: string | null = null;
   private activeHasAttachmentsOnly = false;
   private activeSelectedThreadID: string | null = null;
   private isLoaded = false;
   private hasStartedInitialRefresh = false;
   private hasEmittedWorkspaceLoaded = false;
   private isDestroyed = false;
+  private static readonly QUIET_BACKGROUND_REFRESH_DEBOUNCE_MS = 800; // coalesces bursty BaseEntity remote-invalidate sync events into one zero-flash refresh
   private isSyncingAll = false;
+  private isRefreshingFromBackground = false;
+  private pendingQuietRefresh = false;
+  private pendingQuietForceRefresh = false;
+  private dragDrainTimer: ReturnType<typeof setTimeout> | null = null;
+  private quietRefreshRetryCount = 0;
+  private static readonly MAX_FORCED_QUIET_REFRESH_RETRIES = 3; // bounds transient forced-refresh retry attempts on network blips before yielding to next poll
+  private static readonly DRAG_DRAIN_POLL_MS = 200; // polls splitter drag release every 200ms to flush deferred quiet refreshes cleanly
+  private quietRefreshSeq = 0;
+  private backgroundRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private autoSyncTimer: ReturnType<typeof setInterval> | null = null;
   private autoSyncTimerIntervalSec = -1;
   private lastPersistedSettingsJson: string | null = null;
@@ -249,6 +195,7 @@ export class MJInboxConnectedWorkspaceComponent
   private slotContributionsThreadID: string | null | undefined = undefined;
   private viewQuerySeq = 0;
   private loadedRowCount = 0;
+  private lastNonCalendarView: InboxViewKey = 'inbox';
   private readonly outboxThreadByMessageId = new UUIDMap<string>();
   private readonly discardedThreadIds = new UUIDSet();
   private readonly readStateGuardByThread = new UUIDMap<{
@@ -311,7 +258,7 @@ export class MJInboxConnectedWorkspaceComponent
   public set InitialView(value: InboxViewKey) {
     if (value === this.initialView) return;
     this.initialView = value;
-    this.activeView = value;
+    this.setActiveView(value);
     if (this.isLoaded) {
       this.ApplyNavigationState({ View: value });
     }
@@ -331,6 +278,20 @@ export class MJInboxConnectedWorkspaceComponent
   }
   public get InitialChannelID(): string | null {
     return this.initialChannelID;
+  }
+
+  @Input()
+  public set InitialAccountID(value: string | null) {
+    if (value === this.initialAccountID) return;
+    this.initialAccountID = value;
+    if (this.isLoaded) {
+      this.ApplyNavigationState({ AccountID: value });
+    } else {
+      this.activeAccountID = value;
+    }
+  }
+  public get InitialAccountID(): string | null {
+    return this.initialAccountID;
   }
 
   @Input()
@@ -356,7 +317,20 @@ export class MJInboxConnectedWorkspaceComponent
   @Output() public readonly AfterBulkThreadAction = new EventEmitter<AfterBulkThreadActionEventArgs>();
   @Output() public readonly WorkspaceLoaded = new EventEmitter<InboxWorkspaceData>();
   @Output() public readonly Notification = new EventEmitter<InboxWorkspaceNotificationEvent>();
-  @Input() public SchedulingOpen = false;
+  private schedulingOpen = false;
+
+  @Input()
+  public set SchedulingOpen(value: boolean) {
+    const next = Boolean(value);
+    if (next === this.schedulingOpen) return;
+    this.schedulingOpen = next;
+    this.workspaceComp?.UpdateSchedulingActive(next);
+    this.cdr.markForCheck();
+  }
+  public get SchedulingOpen(): boolean {
+    return this.schedulingOpen;
+  }
+
   @Input() public SchedulingSubView: InboxSchedulingSubView = 'team';
   /** Flags indicating which navigation parameters came explicitly from URL deep links (so they override saved prefs). */
   @Input() public ExplicitQueryParams: {
@@ -365,27 +339,145 @@ export class MJInboxConnectedWorkspaceComponent
     Thread?: boolean;
     Scheduling?: boolean;
   } | null = null;
-  @Output() public readonly SchedulingModeChanged = new EventEmitter<{ Open: boolean; SubView: InboxSchedulingSubView }>();
+  @Output() public readonly SchedulingModeChanged = new EventEmitter<{
+    Open: boolean;
+    SubView: InboxSchedulingSubView;
+    TargetView?: InboxViewKey;
+    TargetChannelID?: string | null;
+    TargetThreadID?: string | null;
+  }>();
 
-  public SetSchedulingOpen(open: boolean): void {
-    if (this.SchedulingOpen === open) return;
-    this.SchedulingOpen = open;
-    if (!open && this.isLoaded) {
-      this.WorkspaceData = {
-        ...this.WorkspaceData,
-        InitialView: this.activeView,
-        InitialUserViewID: this.activeView === 'calendar' ? null : this.activeUserViewID,
-        InitialChannelID: this.activeChannelID,
-        InitialThreadID: this.activeView === 'calendar' ? null : this.activeSelectedThreadID,
-      };
+  /** Synchronize host-driven Scheduling state (deep link / popstate) without emitting redundant events or overwriting prefs. */
+  public SyncSchedulingStateFromHost(open: boolean, subView: InboxSchedulingSubView): void {
+    const nextOpen = Boolean(open);
+    const changed = nextOpen !== this.schedulingOpen || subView !== this.SchedulingSubView;
+    this.schedulingOpen = nextOpen;
+    this.SchedulingSubView = subView;
+    this.workspaceComp?.UpdateSchedulingActive(nextOpen);
+    if (changed) {
+      this.cdr.markForCheck();
     }
-    this.SchedulingModeChanged.emit({ Open: open, SubView: this.SchedulingSubView });
+  }
+
+  public SetSchedulingOpen(open: boolean, targetView?: InboxViewKey): void {
+    const prevView = this.activeView;
+    const prevUserViewID = this.activeUserViewID;
+    const capturedSubView = this.SchedulingSubView;
+    const resolvedTargetView = !open ? (targetView ?? this.activeView) : undefined;
+    const viewChanged = Boolean(resolvedTargetView && resolvedTargetView !== prevView);
+    if (this.schedulingOpen === open && !viewChanged) return;
+    this.schedulingOpen = open;
+    this.workspaceComp?.UpdateSchedulingActive(open);
+
+    // Note: UpdateSchedulingActive(false) may already have restored the underlying view via
+    // applyInboxViewTransition -> OnViewStateChanged -> loadThreadsForActiveView; capture
+    // post-sync state so we avoid issuing a duplicate thread request (Astra R6-M4).
+    const viewAfterSync = this.activeView;
+    const userViewAfterSync = this.activeUserViewID;
+
+    let needsInboxLoad = false;
+    let restoredSelectedThreadId: string | null = null;
+    if (!open && resolvedTargetView) {
+      const liveStream = this.workspaceComp?.GetStreamState();
+      this.setActiveView(resolvedTargetView);
+      this.initialView = resolvedTargetView;
+      if (resolvedTargetView === 'calendar') {
+        this.activeUserViewID = null;
+        this.activeSelectedThreadID = null;
+        this.initialThreadID = null;
+      } else {
+        this.activeUserViewID = this.isLoaded
+          ? (liveStream?.ActiveUserViewID ?? this.activeUserViewID)
+          : this.activeUserViewID;
+        restoredSelectedThreadId = this.isLoaded
+          ? (liveStream?.SelectedThreadID ?? this.activeSelectedThreadID ?? this.initialThreadID)
+          : (this.activeSelectedThreadID ?? this.initialThreadID);
+        this.activeSelectedThreadID = restoredSelectedThreadId;
+        this.initialThreadID = restoredSelectedThreadId;
+        const alreadyLoadedBySync =
+          viewAfterSync === resolvedTargetView &&
+          UUIDsEqual(userViewAfterSync, this.activeUserViewID) &&
+          (prevView === 'calendar' || prevView !== resolvedTargetView);
+        needsInboxLoad =
+          this.isLoaded &&
+          !alreadyLoadedBySync &&
+          (prevView === 'calendar' ||
+            prevView !== resolvedTargetView ||
+            !UUIDsEqual(this.activeUserViewID, prevUserViewID));
+      }
+      const liveView = liveStream?.ActiveView;
+      if (this.isLoaded && liveView && liveView !== resolvedTargetView) {
+        this.workspaceComp?.ApplyNavigationState({
+          View: resolvedTargetView,
+          ChannelTypeID: this.activeChannelID,
+          SelectedThreadID: resolvedTargetView === 'calendar' ? null : restoredSelectedThreadId,
+        });
+      }
+    }
+
+    // Persist preferences using capturedSubView BEFORE emitting SchedulingModeChanged so a
+    // synchronous URL echo from the host cannot reset SchedulingSubView before save (Astra M1).
     this.saveLayoutPrefsToUserSettings({
       ...this.LayoutPrefs,
       SchedulingOpen: open,
-      SchedulingSubView: this.SchedulingSubView,
+      SchedulingSubView: capturedSubView,
+      ...(resolvedTargetView ? { ActiveView: resolvedTargetView } : {}),
     });
+
+    // If cold hydration is still in flight when exiting Scheduling, explicitly buffer the user's
+    // target view even if it equals the pre-hydration default ('inbox') so saved preferences
+    // (e.g. ActiveView='calendar') cannot overwrite the explicit exit intent (Astra R5-M4).
+    if (this.isHydratingSettings && !open && resolvedTargetView) {
+      this.pendingLayoutDeltaBeforeHydration = {
+        ...(this.pendingLayoutDeltaBeforeHydration ?? {}),
+        SchedulingOpen: false,
+        ActiveView: resolvedTargetView,
+        ...(resolvedTargetView === 'calendar' ? { ActiveUserViewID: null } : {}),
+      };
+    }
+
+    this.SchedulingModeChanged.emit({
+      Open: open,
+      SubView: capturedSubView,
+      ...(resolvedTargetView
+        ? {
+            TargetView: resolvedTargetView,
+            TargetChannelID: this.activeChannelID,
+            TargetThreadID: resolvedTargetView === 'calendar' ? null : restoredSelectedThreadId,
+          }
+        : {}),
+    });
+
+    if (needsInboxLoad) {
+      if (this.activeUserViewID) {
+        void this.loadThreadsForUserView(this.activeUserViewID);
+      } else {
+        void this.loadThreadsForActiveView(false);
+      }
+    }
+    if (!open && this.isLoaded && resolvedTargetView && resolvedTargetView !== 'calendar' && restoredSelectedThreadId) {
+      void this.ensureThreadHydratedAndSlotsLoaded(restoredSelectedThreadId, false);
+    }
+
     this.cdr.markForCheck();
+  }
+
+  private setActiveView(view: InboxViewKey): void {
+    this.activeView = view;
+    if (view !== 'calendar') {
+      this.lastNonCalendarView = view;
+    }
+  }
+
+  private resolveInboxTargetViewOnSchedulingExit(): InboxViewKey {
+    if (!this.isLoaded) {
+      return this.activeView !== 'calendar' ? this.activeView : this.lastNonCalendarView;
+    }
+    const liveView = this.workspaceComp?.GetStreamState()?.ActiveView;
+    if (liveView && liveView !== 'calendar') {
+      return liveView;
+    }
+    return this.activeView !== 'calendar' ? this.activeView : this.lastNonCalendarView;
   }
 
   public OnSchedulingSubViewChanged(subView: InboxSchedulingSubView): void {
@@ -496,8 +588,14 @@ export class MJInboxConnectedWorkspaceComponent
           return;
         }
         const entityName = beEvent.baseEntity?.EntityInfo?.Name?.trim().toLowerCase() ?? '';
+        const isQuietSyncInvalidation =
+          beEvent.type === 'remote-invalidate' &&
+          (entityName === 'mj: inbox accounts' || entityName === 'mj: inbox threads');
         if (entityName && MJInboxConnectedWorkspaceComponent.REVOCATION_GRANT_ENTITY_NAMES.has(entityName)) {
-          this.InvalidatePreviewCache();
+          this.InvalidatePreviewCache(undefined, isQuietSyncInvalidation);
+        }
+        if (isQuietSyncInvalidation) {
+          this.scheduleQuietBackgroundRefresh();
         }
       }
     });
@@ -880,10 +978,20 @@ export class MJInboxConnectedWorkspaceComponent
   private applyHydratedNavigationPreferences(settings: InboxUserSettings): void {
     const explicit = this.ExplicitQueryParams;
     const pending = this.pendingLayoutDeltaBeforeHydration;
-    const hasExplicitView = Boolean(explicit?.View) || (explicit == null && this.initialView !== 'inbox');
+    // Distinguish a locally initiated Scheduling click (plus its ?view=scheduling URL echo)
+    // from a genuine explicit non-scheduling deep link like ?view=snoozed (Astra R3-H1).
+    const isLocalSchedulingEcho =
+      pending?.SchedulingOpen === true &&
+      Boolean(explicit?.Scheduling) &&
+      this.initialView === 'inbox';
+    const hasExplicitView =
+      (!isLocalSchedulingEcho && Boolean(explicit?.View)) ||
+      (explicit == null && this.initialView !== 'inbox');
     const hasExplicitChannel = Boolean(explicit?.Channel) || (explicit == null && this.initialChannelID !== null);
     const hasExplicitThread = Boolean(explicit?.Thread) || (explicit == null && this.initialThreadID !== null);
-    const hasExplicitScheduling = Boolean(explicit?.Scheduling) || (explicit == null && this.SchedulingOpen);
+    const hasExplicitScheduling =
+      pending?.SchedulingOpen === undefined &&
+      (Boolean(explicit?.Scheduling) || (explicit == null && this.SchedulingOpen));
     const hasAnyExplicitNav =
       hasExplicitView || hasExplicitChannel || hasExplicitThread || hasExplicitScheduling;
 
@@ -892,7 +1000,7 @@ export class MJInboxConnectedWorkspaceComponent
       const prevSchedulingSubView = this.SchedulingSubView;
       if (pending?.ActiveView === undefined) {
         this.initialView = settings.Stream.ActiveView;
-        this.activeView = settings.Stream.ActiveView;
+        this.setActiveView(settings.Stream.ActiveView);
       }
       if (pending?.SchedulingOpen === undefined) {
         this.SchedulingOpen = settings.Calendar.SchedulingOpen;
@@ -921,6 +1029,20 @@ export class MJInboxConnectedWorkspaceComponent
     if (pending?.HasAttachmentsOnly === undefined) {
       this.activeHasAttachmentsOnly =
         this.activeView === 'attachments' ? false : Boolean(settings.Stream.HasAttachmentsOnly);
+    }
+    // Push hydrated underlying stream view/channel into the mounted controller whenever Scheduling
+    // is active during cold hydration so exiting Scheduling preserves the hydrated channel & view (Astra R3-H1/H2).
+    if (this.SchedulingOpen && (!hasExplicitView || !hasExplicitChannel)) {
+      this.WorkspaceData = {
+        ...this.WorkspaceData,
+        InitialView: this.activeView,
+        InitialUserViewID: this.activeView === 'calendar' ? null : this.activeUserViewID,
+        InitialChannelID: this.activeChannelID,
+      };
+      this.workspaceComp?.ApplyNavigationState({
+        View: this.activeView,
+        ChannelTypeID: this.activeChannelID,
+      });
     }
   }
 
@@ -982,6 +1104,10 @@ export class MJInboxConnectedWorkspaceComponent
         }
         if (!normalized.HasAttachmentsOnly) {
           bufferedDelta.HasAttachmentsOnly = false;
+        }
+        // Explicitly switching to Inbox/Calendar during cold hydration overrides any persisted SchedulingOpen=true (Astra H3).
+        if (!normalized.SchedulingOpen) {
+          bufferedDelta.SchedulingOpen = false;
         }
       }
       this.pendingLayoutDeltaBeforeHydration = {
@@ -1065,7 +1191,152 @@ export class MJInboxConnectedWorkspaceComponent
     this.isDestroyed = true;
     this.revocationSub?.unsubscribe();
     this.revocationSub = null;
+    this.clearBackgroundRefreshTimer();
     this.clearAutoSyncTimer();
+  }
+
+  private clearBackgroundRefreshTimer(): void {
+    if (this.backgroundRefreshTimer !== null) {
+      clearTimeout(this.backgroundRefreshTimer);
+      this.backgroundRefreshTimer = null;
+    }
+    if (this.dragDrainTimer !== null) {
+      clearTimeout(this.dragDrainTimer);
+      this.dragDrainTimer = null;
+    }
+  }
+
+  /** R3-M13: Guarantees queued quiet refreshes drain promptly once splitter dragging completes, even with auto-sync off. */
+  private scheduleDragCompletionDrain(): void {
+    if (this.isDestroyed || this.dragDrainTimer !== null) return;
+    this.dragDrainTimer = setTimeout(() => {
+      this.dragDrainTimer = null;
+      if (this.isDestroyed || !this.pendingQuietRefresh) return;
+      if (this.workspaceComp?.IsDraggingSplitter()) {
+        this.scheduleDragCompletionDrain();
+        return;
+      }
+      if (!this.isSyncingAll && !this.isRefreshingFromBackground) {
+        const trailingForce = this.pendingQuietForceRefresh;
+        this.pendingQuietRefresh = false;
+        this.pendingQuietForceRefresh = false;
+        void this.refreshAccountsAndWorkspaceQuietly(trailingForce);
+      }
+    }, MJInboxConnectedWorkspaceComponent.DRAG_DRAIN_POLL_MS);
+  }
+
+  private scheduleQuietBackgroundRefresh(): void {
+    if (this.isDestroyed || !this.isLoaded) return;
+    if (this.isSyncingAll || this.workspaceComp?.IsDraggingSplitter()) {
+      this.pendingQuietRefresh = true;
+      this.pendingQuietForceRefresh = true;
+      if (this.workspaceComp?.IsDraggingSplitter()) {
+        this.scheduleDragCompletionDrain();
+      }
+      return;
+    }
+    this.clearBackgroundRefreshTimer();
+    this.backgroundRefreshTimer = setTimeout(() => {
+      this.backgroundRefreshTimer = null;
+      void this.refreshAccountsAndWorkspaceQuietly(true);
+    }, MJInboxConnectedWorkspaceComponent.QUIET_BACKGROUND_REFRESH_DEBOUNCE_MS);
+  }
+
+  private computeAccountsSyncFingerprint(accounts: ReadonlyArray<InboxAccountModel>): string {
+    // M11 / R3-M13: Include channel identity, driver class, display label, and all scheduling policy/ownership fields
+    return accounts
+      .map(
+        (a) =>
+          `${a.ID}|${a.ChannelTypeID ?? ''}|${a.DriverClass ?? ''}|${a.DisplayLabel ?? ''}|${a.LastSyncedAt ?? ''}|${a.LastBackgroundSyncAt ?? ''}|${a.NextBackgroundSyncAt ?? ''}|${a.HealthStatus}|${a.LastSyncError ?? ''}|${a.IsActive}|${Boolean(a.BackgroundSyncJobEnabled)}|${a.BackgroundSyncIntervalMinutes ?? ''}|${a.BackgroundSyncDefaultIntervalMinutes ?? ''}|${a.BackgroundSyncMinIntervalMinutes ?? ''}|${Boolean(a.BackgroundSyncAllowUserOverride)}`,
+      )
+      .sort()
+      .join('||');
+  }
+
+  private async refreshAccountsAndWorkspaceQuietly(forceWorkspaceRefresh: boolean = false): Promise<void> {
+    if (this.isDestroyed || !this.isLoaded) return;
+    if (this.isSyncingAll || this.workspaceComp?.IsDraggingSplitter()) {
+      this.pendingQuietRefresh = true;
+      if (forceWorkspaceRefresh) this.pendingQuietForceRefresh = true;
+      if (this.workspaceComp?.IsDraggingSplitter()) {
+        this.scheduleDragCompletionDrain();
+      }
+      return;
+    }
+    // R2-M11: Coalesce events arriving during an in-flight quiet refresh into a single trailing refresh
+    if (this.isRefreshingFromBackground) {
+      this.pendingQuietRefresh = true;
+      if (forceWorkspaceRefresh) this.pendingQuietForceRefresh = true;
+      return;
+    }
+    const provider = this.resolveProvider();
+    if (!provider) return;
+    const capturedProvider = provider;
+    const capturedUserId = provider.CurrentUser?.ID ?? null;
+    const capturedEpoch = this.hydrationRevocationEpoch;
+    const capturedSeq = ++this.quietRefreshSeq;
+    this.isRefreshingFromBackground = true;
+    try {
+      const adapter = new InboxRemoteDataAdapter(provider);
+      const prevFingerprint = this.computeAccountsSyncFingerprint(this.WorkspaceData.Accounts);
+      const channels = await adapter.ListChannels(true);
+      // R2-M11: Drop stale completions after destruction, provider swap, user switch, sequence advance, or revocation
+      if (
+        this.isDestroyed ||
+        this.hydrationRevocationEpoch !== capturedEpoch ||
+        this.quietRefreshSeq !== capturedSeq ||
+        this.resolveProvider() !== capturedProvider
+      ) {
+        return;
+      }
+      const liveUserId = this.resolveProvider()?.CurrentUser?.ID ?? null;
+      if (capturedUserId && liveUserId && !UUIDsEqual(capturedUserId, liveUserId)) return;
+
+      const nextFingerprint = this.computeAccountsSyncFingerprint(channels.Accounts);
+      const accountsChanged = nextFingerprint !== prevFingerprint;
+      if (accountsChanged) {
+        this.WorkspaceData = {
+          ...this.WorkspaceData,
+          ChannelTypes: channels.ChannelTypes,
+          Accounts: channels.Accounts,
+        };
+        this.cdr.markForCheck();
+      }
+      if (accountsChanged || forceWorkspaceRefresh) {
+        // R3-M13 / R4-M08: Forward selected-thread rehydration intent and verify workspace refresh succeeded
+        // BEFORE clearing the retry counter so transient thread-list errors trigger bounded retry!
+        const refreshed = await this.refreshWorkspaceInPlace(
+          true,
+          forceWorkspaceRefresh && Boolean(this.activeSelectedThreadID),
+        );
+        if (!refreshed) {
+          throw new Error('Inbox workspace in-place thread refresh failed.');
+        }
+      }
+      this.quietRefreshRetryCount = 0;
+    } catch {
+      // R3-M13: Retain failed forced-refresh intent for bounded retry so invalidation never leaves scrubbed/stale state
+      if (
+        forceWorkspaceRefresh &&
+        !this.isDestroyed &&
+        this.quietRefreshRetryCount < MJInboxConnectedWorkspaceComponent.MAX_FORCED_QUIET_REFRESH_RETRIES
+      ) {
+        this.quietRefreshRetryCount++;
+        const retryDelayMs = 1500 * this.quietRefreshRetryCount;
+        this.backgroundRefreshTimer = setTimeout(() => {
+          this.backgroundRefreshTimer = null;
+          void this.refreshAccountsAndWorkspaceQuietly(true);
+        }, retryDelayMs);
+      }
+    } finally {
+      this.isRefreshingFromBackground = false;
+      if (this.pendingQuietRefresh && !this.isDestroyed) {
+        const trailingForce = this.pendingQuietForceRefresh;
+        this.pendingQuietRefresh = false;
+        this.pendingQuietForceRefresh = false;
+        void this.refreshAccountsAndWorkspaceQuietly(trailingForce);
+      }
+    }
   }
 
   private clearAutoSyncTimer(): void {
@@ -1095,23 +1366,61 @@ export class MJInboxConnectedWorkspaceComponent
     }, intervalSec * 1000);
   }
 
+  private isEligibleForAutomaticForegroundPoll(account: InboxAccountModel): boolean {
+    if (!account.IsActive) return false;
+    if (account.BackgroundSyncJobEnabled) return false;
+    if ((account.DriverClass ?? '').trim().toLowerCase() === 'slack') return false;
+    if (account.HealthStatus === 'ReauthRequired') return false;
+    // R3-H09: Honor scheduled cooldown/backoff deadlines on Throttled and Disconnected accounts,
+    // and permit automatic recovery as soon as NextBackgroundSyncAt expires (or is null).
+    if (account.HealthStatus === 'Throttled' || account.HealthStatus === 'Disconnected') {
+      const nextMs = account.NextBackgroundSyncAt ? Date.parse(account.NextBackgroundSyncAt) : Number.NaN;
+      if (Number.isFinite(nextMs) && nextMs > Date.now()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private onAutoSyncTick(): void {
     if (this.isDestroyed || !this.isLoaded || this.isSyncingAll) return;
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-    if (this.workspaceComp?.IsDraggingSplitter()) return;
-    if (!this.WorkspaceData.Accounts.some((a) => a.IsActive)) return;
+    if (this.workspaceComp?.IsDraggingSplitter()) {
+      this.pendingQuietRefresh = true;
+      this.scheduleDragCompletionDrain();
+      return;
+    }
+    const activeAccounts = this.WorkspaceData.Accounts.filter((a) => a.IsActive);
+    // R2-M10: Keep probing empty workspaces quietly so newly connected or recovered accounts are discovered automatically.
+    if (activeAccounts.length === 0) {
+      void this.refreshAccountsAndWorkspaceQuietly(false);
+      return;
+    }
+    // H11 & R2-M15: Evaluate coverage, inbound capability, and pause state PER ACCOUNT.
+    const autoPollAccounts = activeAccounts.filter((a) => this.isEligibleForAutomaticForegroundPoll(a));
+    if (autoPollAccounts.length === 0) {
+      void this.refreshAccountsAndWorkspaceQuietly(false);
+      return;
+    }
+    if (autoPollAccounts.length < activeAccounts.length) {
+      void this.SyncAllActiveAccounts({ Silent: true, AccountIDs: autoPollAccounts.map((a) => a.ID) });
+      return;
+    }
     void this.SyncAllActiveAccounts({ Silent: true });
   }
 
   /**
-   * Sync all active accounts sequentially, then refresh workspace data ONCE in place
+   * Sync all active (or specified) accounts sequentially, then refresh workspace data ONCE in place
    * (zero `IsLoading` flashing, zero scroll jumps, zero success toasts).
    */
-  public async SyncAllActiveAccounts(options?: { Silent?: boolean }): Promise<void> {
+  public async SyncAllActiveAccounts(options?: { Silent?: boolean; AccountIDs?: ReadonlyArray<string> }): Promise<void> {
     if (this.isDestroyed || this.isSyncingAll) return;
     const provider = this.resolveProvider();
     if (!provider) return;
-    const activeAccounts = this.WorkspaceData.Accounts.filter((a) => a.IsActive);
+    const filterIds = options?.AccountIDs ? new Set(options.AccountIDs.map((id) => id.toLowerCase())) : null;
+    const activeAccounts = this.WorkspaceData.Accounts.filter(
+      (a) => a.IsActive && (!filterIds || filterIds.has(a.ID.toLowerCase())),
+    );
     if (activeAccounts.length === 0) return;
 
     this.isSyncingAll = true;
@@ -1121,7 +1430,7 @@ export class MJInboxConnectedWorkspaceComponent
       for (const acct of activeAccounts) {
         if (this.isDestroyed) break;
         try {
-          const res = await adapter.SyncAccount(acct.ID);
+          const res = await adapter.SyncAccount(acct.ID, false, Boolean(options?.Silent));
           if (!res.Success) {
             const label = acct.DisplayLabel || acct.AddressOrHandle || 'Account';
             errors.push(res.ErrorMessage || `Failed to sync ${label}.`);
@@ -1132,6 +1441,30 @@ export class MJInboxConnectedWorkspaceComponent
         }
       }
       if (!this.isDestroyed) {
+        // R2-M10: Refresh account coverage & scheduling telemetry on every sync pass so enabling
+        // the admin scheduled background sync switch stops future browser foreground polling without tab reload!
+        try {
+          const capturedEpoch = this.hydrationRevocationEpoch;
+          const capturedSeq = ++this.quietRefreshSeq;
+          const prevAcctFp = this.computeAccountsSyncFingerprint(this.WorkspaceData.Accounts);
+          const freshChannels = await adapter.ListChannels(true);
+          if (
+            !this.isDestroyed &&
+            this.hydrationRevocationEpoch === capturedEpoch &&
+            this.quietRefreshSeq === capturedSeq &&
+            this.resolveProvider() === provider &&
+            this.computeAccountsSyncFingerprint(freshChannels.Accounts) !== prevAcctFp
+          ) {
+            this.WorkspaceData = {
+              ...this.WorkspaceData,
+              ChannelTypes: freshChannels.ChannelTypes,
+              Accounts: freshChannels.Accounts,
+            };
+            this.cdr.markForCheck();
+          }
+        } catch {
+          // Keep last-known accounts if coverage probe transiently fails
+        }
         this.workspaceComp?.InvalidateCalendarCache();
         await this.refreshWorkspaceInPlace();
         if (this.activeView === 'calendar' && !this.isDestroyed) {
@@ -1146,6 +1479,12 @@ export class MJInboxConnectedWorkspaceComponent
       }
     } finally {
       this.isSyncingAll = false;
+      if (this.pendingQuietRefresh && !this.isDestroyed) {
+        const trailingForce = this.pendingQuietForceRefresh;
+        this.pendingQuietRefresh = false;
+        this.pendingQuietForceRefresh = false;
+        void this.refreshAccountsAndWorkspaceQuietly(trailingForce);
+      }
     }
   }
 
@@ -1159,9 +1498,9 @@ export class MJInboxConnectedWorkspaceComponent
   private async refreshWorkspaceInPlace(
     replaceCurrentPage = false,
     forceRehydrateSelected = false,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const provider = this.resolveProvider();
-    if (!provider || this.isDestroyed) return;
+    if (!provider || this.isDestroyed) return true;
     const seq = ++this.viewQuerySeq;
     const revEpoch = this.hydrationRevocationEpoch;
     const readSeqAtStart = this.readStateMutationSeq;
@@ -1191,13 +1530,14 @@ export class MJInboxConnectedWorkspaceComponent
             this.WorkspaceData.ChannelTypes,
             0,
             refreshLimit,
-            true,
+            !this.activeAccountID,
             this.activeHasAttachmentsOnly,
+            this.activeAccountID,
           );
-      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
+      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return true;
 
       this.loadedRowCount = page.Threads.length;
-      if (page.ViewCounts) {
+      if (page.ViewCounts && !this.activeAccountID) {
         InboxEngine.SetCachedViewCounts(provider, this.activeChannelID, page.ViewCounts);
         this.WorkspaceData = { ...this.WorkspaceData, ViewCounts: page.ViewCounts };
       }
@@ -1220,7 +1560,7 @@ export class MJInboxConnectedWorkspaceComponent
             forceRehydrateSelected,
           )
         : { Kind: 'none' as const };
-      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
+      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return true;
 
       if (hydratedSelection.Kind === 'missing') {
         const scrubbedMissing = mergedThreads.map((t) =>
@@ -1229,7 +1569,7 @@ export class MJInboxConnectedWorkspaceComponent
         this.commitThreadsIfChanged(scrubbedMissing, page.TotalCount);
         this.recoverFromMissingDeepLinkThread(selectedId!);
         this.settlePendingInitializationIfNeeded(seq, revEpoch);
-        return;
+        return true;
       }
 
       const freshMerged =
@@ -1249,6 +1589,7 @@ export class MJInboxConnectedWorkspaceComponent
       }
       // R8-M1: Settle pending initialization and clear any stuck loading state once authorized rows commit!
       this.settlePendingInitializationIfNeeded(seq, revEpoch);
+      return true;
     } catch (err) {
       // R8-M1: Never leave IsLoading stranded true if a replacement refresh after invalidation fails!
       if (!this.isDestroyed && seq === this.viewQuerySeq && this.hydrationRevocationEpoch === revEpoch && this.WorkspaceData.IsLoading) {
@@ -1257,6 +1598,7 @@ export class MJInboxConnectedWorkspaceComponent
         this.WorkspaceData = { ...this.WorkspaceData, IsLoading: false, LoadError: message };
         this.cdr.markForCheck();
       }
+      return false;
     }
   }
 
@@ -1454,10 +1796,12 @@ export class MJInboxConnectedWorkspaceComponent
 
     try {
       const adapter = new InboxRemoteDataAdapter(provider);
-      this.activeView = this.initialView;
+      this.setActiveView(this.initialView);
       this.activeChannelID = this.initialChannelID;
+      this.activeAccountID = this.initialAccountID;
       const requestedView = this.activeView;
       const requestedChannelID = this.activeChannelID;
+      const requestedAccountID = this.activeAccountID;
       const requestedUserViewID = this.activeUserViewID;
       const targetHasAttachmentsOnly =
         requestedView === 'attachments' ? false : this.activeHasAttachmentsOnly;
@@ -1466,10 +1810,15 @@ export class MJInboxConnectedWorkspaceComponent
       const loaded = await adapter.LoadWorkspaceData({
         View: requestedView,
         ChannelTypeID: requestedChannelID,
+        AccountID: requestedAccountID,
         Limit: DEFAULT_INBOX_PAGE_SIZE,
         HasAttachmentsOnly: targetHasAttachmentsOnly,
       });
       if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) {
+        return;
+      }
+      if (!UUIDsEqual(this.initialAccountID, requestedAccountID)) {
+        void this.Refresh();
         return;
       }
 
@@ -1591,6 +1940,7 @@ export class MJInboxConnectedWorkspaceComponent
         InitialUserViewID:
           this.activeView === 'calendar' ? null : (matchedSavedCustomView?.ID ?? null),
         InitialChannelID: this.activeChannelID,
+        InitialAccountID: this.activeAccountID,
         InitialThreadID: this.activeView === 'calendar' ? null : this.initialThreadID,
         IsLoading: false,
         LoadError: null,
@@ -1599,32 +1949,34 @@ export class MJInboxConnectedWorkspaceComponent
       this.loadedRowCount = effectiveThreads.length;
       this.cdr.markForCheck();
 
-      InboxEngine.SetCachedView(
-        provider,
-        effectiveView,
-        effectiveUserViewID,
-        effectiveChannelID,
-        {
-          Threads: effectiveThreads,
-          TotalCount: effectiveTotalCount,
-          LoadedOffset: effectiveThreads.length,
-        },
-        Date.now(),
-        undefined,
-        effectiveHasAttachmentsOnly,
-      );
-      if (effectiveViewCounts) {
-        InboxEngine.SetCachedViewCounts(provider, effectiveChannelID, effectiveViewCounts);
+      if (!requestedAccountID) {
+        InboxEngine.SetCachedView(
+          provider,
+          effectiveView,
+          effectiveUserViewID,
+          effectiveChannelID,
+          {
+            Threads: effectiveThreads,
+            TotalCount: effectiveTotalCount,
+            LoadedOffset: effectiveThreads.length,
+          },
+          Date.now(),
+          undefined,
+          effectiveHasAttachmentsOnly,
+        );
+        if (effectiveViewCounts) {
+          InboxEngine.SetCachedViewCounts(provider, effectiveChannelID, effectiveViewCounts);
+        }
+        this.scheduleNextPagePrefetch(
+          provider,
+          effectiveView,
+          effectiveUserViewID,
+          effectiveChannelID,
+          effectiveThreads.length,
+          effectiveTotalCount,
+          effectiveHasAttachmentsOnly,
+        );
       }
-      this.scheduleNextPagePrefetch(
-        provider,
-        effectiveView,
-        effectiveUserViewID,
-        effectiveChannelID,
-        effectiveThreads.length,
-        effectiveTotalCount,
-        effectiveHasAttachmentsOnly,
-      );
 
       const navChangedDuringFallback =
         this.activeView !== effectiveView ||
@@ -1667,15 +2019,20 @@ export class MJInboxConnectedWorkspaceComponent
   public ApplyNavigationState(state: {
     View?: InboxViewKey;
     ChannelTypeID?: string | null;
+    AccountID?: string | null;
     SelectedThreadID?: string | null;
   }): void {
     const nextView = state.View ?? this.activeView;
     const nextChannel =
       state.ChannelTypeID !== undefined ? state.ChannelTypeID : this.activeChannelID;
+    const nextAccount =
+      state.AccountID !== undefined ? state.AccountID : this.activeAccountID;
     const viewChanged = nextView !== this.activeView;
     const channelChanged =
       state.ChannelTypeID !== undefined && !UUIDsEqual(nextChannel, this.activeChannelID);
-    const viewOrChannelChanged = viewChanged || channelChanged;
+    const accountChanged =
+      state.AccountID !== undefined && !UUIDsEqual(nextAccount, this.activeAccountID);
+    const viewOrChannelChanged = viewChanged || channelChanged || accountChanged;
 
     if (viewOrChannelChanged) {
       this.activeUserViewID = null;
@@ -1692,10 +2049,12 @@ export class MJInboxConnectedWorkspaceComponent
     ) {
       this.activeUserViewID = null;
     }
-    this.activeView = nextView;
+    this.setActiveView(nextView);
     this.activeChannelID = nextChannel;
+    this.activeAccountID = nextAccount;
     this.initialView = nextView;
     this.initialChannelID = nextChannel;
+    this.initialAccountID = nextAccount;
     if (nextView === 'calendar') {
       this.initialThreadID = null;
       this.activeSelectedThreadID = null;
@@ -1762,9 +2121,11 @@ export class MJInboxConnectedWorkspaceComponent
 
   public OnWorkspaceViewStateChanged(args: InboxViewStateChangedEventArgs): void {
     const nextHasAttachmentsOnly = args.View === 'attachments' ? false : Boolean(args.HasAttachmentsOnly);
+    const nextAccountID = args.AccountID ?? null;
     const baseViewOrChannelChanged =
       args.View !== this.activeView ||
       !UUIDsEqual(args.ChannelID, this.activeChannelID) ||
+      !UUIDsEqual(nextAccountID, this.activeAccountID) ||
       nextHasAttachmentsOnly !== this.activeHasAttachmentsOnly;
     const streamState = this.workspaceComp?.GetStreamState();
     const liveUserViewID =
@@ -1776,9 +2137,10 @@ export class MJInboxConnectedWorkspaceComponent
     const userViewChanged = !UUIDsEqual(liveUserViewID, this.activeUserViewID);
     const viewOrChannelChanged = baseViewOrChannelChanged || userViewChanged;
     const threadChanged = !UUIDsEqual(args.SelectedThreadID, this.activeSelectedThreadID);
-    this.activeView = args.View;
+    this.setActiveView(args.View);
     this.activeUserViewID = liveUserViewID;
     this.activeChannelID = args.ChannelID;
+    this.activeAccountID = nextAccountID;
     this.activeHasAttachmentsOnly = nextHasAttachmentsOnly;
     this.activeSelectedThreadID = args.SelectedThreadID;
     // Keep Initial* input trackers aligned with the controller's emitted state so a parent
@@ -1920,10 +2282,11 @@ export class MJInboxConnectedWorkspaceComponent
     const targetView = this.activeView;
     const targetUserViewID = this.activeUserViewID;
     const targetChannelID = this.activeChannelID;
+    const targetAccountID = this.activeAccountID;
     const targetHasAttachmentsOnly = targetView === 'attachments' ? false : this.activeHasAttachmentsOnly;
 
     // 1. Instant user-scoped cached view switch (0ms!) followed by silent background delta refresh.
-    if (!append) {
+    if (!append && !targetAccountID) {
       const cachedView = InboxEngine.GetCachedView(
         provider,
         targetView,
@@ -1958,16 +2321,18 @@ export class MJInboxConnectedWorkspaceComponent
       };
 
       if (append) {
-        // 2. Seamless infinite scroll: consume prefetched next batch in 0ms; show spinner ONLY if user outruns prefetch!
-        const prefetched = await InboxEngine.ConsumePrefetchedPage(
-          provider,
-          targetView,
-          targetUserViewID,
-          targetChannelID,
-          startRow,
-          undefined,
-          targetHasAttachmentsOnly,
-        );
+        // 2. Seamless infinite scroll: consume prefetched next batch in 0ms; bypass personal prefetch when scoped to an Agent account!
+        const prefetched = targetAccountID
+          ? null
+          : await InboxEngine.ConsumePrefetchedPage(
+              provider,
+              targetView,
+              targetUserViewID,
+              targetChannelID,
+              startRow,
+              undefined,
+              targetHasAttachmentsOnly,
+            );
         if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
         if (prefetched) {
           page = { Threads: prefetched.Threads, TotalCount: prefetched.TotalCount };
@@ -1992,6 +2357,7 @@ export class MJInboxConnectedWorkspaceComponent
                 pageLimit,
                 false,
                 targetHasAttachmentsOnly,
+                targetAccountID,
               );
         }
       } else {
@@ -2011,21 +2377,23 @@ export class MJInboxConnectedWorkspaceComponent
               this.WorkspaceData.ChannelTypes,
               0,
               pageLimit,
-              true,
+              !targetAccountID,
               targetHasAttachmentsOnly,
+              targetAccountID,
             );
       }
 
       if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
 
-      // Authoritative independent per-view counts: use returned counts or cached/fetched counts for custom views!
-      let authoritativeCounts =
-        page.ViewCounts ?? InboxEngine.GetCachedViewCounts(provider, targetChannelID);
-      if (!append && targetUserViewID && !authoritativeCounts) {
+      // Authoritative independent per-view counts: keep personal Combined View counts intact when viewing an Agent Inbox.
+      let authoritativeCounts = targetAccountID
+        ? this.WorkspaceData.ViewCounts ?? InboxEngine.GetCachedViewCounts(provider, null)
+        : (page.ViewCounts ?? InboxEngine.GetCachedViewCounts(provider, targetChannelID));
+      if (!append && !targetAccountID && targetUserViewID && !authoritativeCounts) {
         authoritativeCounts = await adapter.GetViewCounts(targetChannelID);
         if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
       }
-      if (authoritativeCounts) {
+      if (authoritativeCounts && !targetAccountID) {
         InboxEngine.SetCachedViewCounts(provider, targetChannelID, authoritativeCounts);
       }
 
@@ -2043,35 +2411,41 @@ export class MJInboxConnectedWorkspaceComponent
         : this.mergeThreadLists(this.WorkspaceData.Threads, guardedPageThreads, readSeqAtStart);
       this.commitThreadsIfChanged(nextThreads, page.TotalCount, authoritativeCounts);
 
-      InboxEngine.SetCachedView(
-        provider,
-        targetView,
-        targetUserViewID,
-        targetChannelID,
-        {
-          Threads: targetUserViewID
-            ? nextThreads
-            : append
-              ? nextThreads
-              : guardedPageThreads,
-          TotalCount: page.TotalCount,
-          LoadedOffset: nextLoadedCount,
-        },
-        Date.now(),
-        undefined,
-        targetHasAttachmentsOnly,
-      );
+      if (!targetAccountID) {
+        const agentAcctIds = new Set(
+          this.WorkspaceData.Accounts
+            .filter((a) => Boolean(a.AgentID?.trim()))
+            .map((a) => a.ID.trim().toLowerCase()),
+        );
+        const cacheableThreads = (targetUserViewID ? nextThreads : append ? nextThreads : guardedPageThreads).filter(
+          (t) => !agentAcctIds.has(t.AccountID.trim().toLowerCase()),
+        );
+        InboxEngine.SetCachedView(
+          provider,
+          targetView,
+          targetUserViewID,
+          targetChannelID,
+          {
+            Threads: cacheableThreads,
+            TotalCount: page.TotalCount,
+            LoadedOffset: nextLoadedCount,
+          },
+          Date.now(),
+          undefined,
+          targetHasAttachmentsOnly,
+        );
 
-      // Automatically prefetch the next 20 threads in the background for seamless infinite scroll!
-      this.scheduleNextPagePrefetch(
-        provider,
-        targetView,
-        targetUserViewID,
-        targetChannelID,
-        nextLoadedCount,
-        page.TotalCount,
-        targetHasAttachmentsOnly,
-      );
+        // Automatically prefetch the next 20 threads in the background for seamless infinite scroll!
+        this.scheduleNextPagePrefetch(
+          provider,
+          targetView,
+          targetUserViewID,
+          targetChannelID,
+          nextLoadedCount,
+          page.TotalCount,
+          targetHasAttachmentsOnly,
+        );
+      }
 
       if (!skipAutoHydrate) {
         const effectiveSelected = this.getCurrentSelectedThreadID();
@@ -2517,11 +2891,16 @@ export class MJInboxConnectedWorkspaceComponent
     });
 
     const provider = this.resolveProvider();
-    if (provider && prevThread && nextThread) {
+    const isAgentThread =
+      prevThread !== null &&
+      this.WorkspaceData.Accounts.some(
+        (a) => UUIDsEqual(a.ID, (prevThread as InboxThreadModel).AccountID) && Boolean(a.AgentID?.trim()),
+      );
+    if (provider && prevThread && nextThread && !isAgentThread) {
       InboxEngine.ApplyThreadMutationToCachedCounts(provider, prevThread, nextThread);
     }
     const nextViewCounts =
-      this.WorkspaceData.ViewCounts && prevThread && nextThread
+      !isAgentThread && this.WorkspaceData.ViewCounts && prevThread && nextThread
         ? ApplyThreadMutationToViewCounts(this.WorkspaceData.ViewCounts, prevThread, nextThread)
         : this.WorkspaceData.ViewCounts;
 
@@ -2964,7 +3343,7 @@ export class MJInboxConnectedWorkspaceComponent
         const label = acct?.DisplayLabel || acct?.AddressOrHandle || 'Account';
         const res = await getAdapter().SyncAccount(accountID);
         if (res.Success) {
-          await this.refreshWorkspaceInPlace();
+          await this.refreshAccountsAndWorkspaceQuietly(true);
         } else {
           this.Notification.emit({
             Message: res.ErrorMessage || `Failed to sync ${label}.`,
@@ -2989,10 +3368,14 @@ export class MJInboxConnectedWorkspaceComponent
         let totalThreads = 0;
         let totalMessages = 0;
         let firstError: string | null = null;
+        const busyLabels: string[] = [];
         for (const acct of targets) {
           if (this.isDestroyed) break;
           const res = await getAdapter().SyncAccount(acct.ID, true);
-          if (res.Success) {
+          // M13: Incremental background sync holding the lease does NOT satisfy a ForceFullSync backfill!
+          if (res.AlreadyInProgress) {
+            busyLabels.push(acct.DisplayLabel || acct.AddressOrHandle || 'Account');
+          } else if (res.Success) {
             totalThreads += res.SyncedThreads;
             totalMessages += res.SyncedMessages;
           } else if (!firstError) {
@@ -3002,12 +3385,20 @@ export class MJInboxConnectedWorkspaceComponent
         if (!this.isDestroyed) {
           await this.refreshWorkspaceInPlace();
         }
+        const busyMessage =
+          busyLabels.length > 0
+            ? `Background sync is currently running for ${busyLabels.join(', ')} — please retry loading older history in a moment.`
+            : null;
+        if (busyMessage && !firstError) {
+          this.Notification.emit({ Message: busyMessage, Style: 'info' });
+        }
         return {
-          Success: !firstError,
+          Success: !firstError && busyLabels.length === 0,
           AccountID: accountID ?? targets[0]!.ID,
           SyncedThreads: totalThreads,
           SyncedMessages: totalMessages,
-          ErrorMessage: firstError,
+          ...(busyLabels.length > 0 ? { AlreadyInProgress: true } : {}),
+          ErrorMessage: firstError ?? busyMessage,
         };
       },
       OnGetAttachmentContent: async (messageID, attachmentID) => {
@@ -3051,6 +3442,20 @@ export class MJInboxConnectedWorkspaceComponent
                       : {}),
                   ...(typeof res.MaxSyncLookbackDays === 'number'
                     ? { MaxSyncLookbackDays: res.MaxSyncLookbackDays }
+                    : {}),
+                  ...(res.BackgroundSyncIntervalMinutes !== undefined
+                    ? { BackgroundSyncIntervalMinutes: res.BackgroundSyncIntervalMinutes }
+                    : request.BackgroundSyncIntervalMinutes !== undefined
+                      ? { BackgroundSyncIntervalMinutes: request.BackgroundSyncIntervalMinutes }
+                      : {}),
+                  ...(typeof res.BackgroundSyncMinIntervalMinutes === 'number'
+                    ? { BackgroundSyncMinIntervalMinutes: res.BackgroundSyncMinIntervalMinutes }
+                    : {}),
+                  ...(typeof res.BackgroundSyncDefaultIntervalMinutes === 'number'
+                    ? { BackgroundSyncDefaultIntervalMinutes: res.BackgroundSyncDefaultIntervalMinutes }
+                    : {}),
+                  ...(typeof res.BackgroundSyncAllowUserOverride === 'boolean'
+                    ? { BackgroundSyncAllowUserOverride: res.BackgroundSyncAllowUserOverride }
                     : {}),
                 }
               : a,
@@ -3579,7 +3984,7 @@ export class MJInboxConnectedWorkspaceComponent
         getAdapter().GetParticipantAvatar(accountID, userIdentifier),
       OnSaveTriageSteering: (steering) => this.saveTriageSteeringToUserSettings(steering),
       OnLayoutChange: (prefs) => this.saveLayoutPrefsToUserSettings(prefs),
-      OnRemoteSearch: (query) => getAdapter().SearchThreads(query),
+      OnRemoteSearch: (query) => getAdapter().SearchThreads(query, this.activeAccountID),
       OnLoadMoreThreads: () => this.loadThreadsForActiveView(true),
       OnRetryLoad: () => this.Refresh(),
       OnRetryHydrateThread: (threadID) => this.ensureThreadHydratedAndSlotsLoaded(threadID, true),
@@ -3642,6 +4047,17 @@ export class MJInboxConnectedWorkspaceComponent
         return res;
       },
       OnConnectAccountRequested: () => this.OpenConnectAccountDialog(),
+      OnSchedulingActiveChange: (active, targetMode) => {
+        if (active) {
+          this.SetSchedulingOpen(true);
+          return;
+        }
+        const resolvedTarget: InboxViewKey =
+          targetMode === 'calendar'
+            ? 'calendar'
+            : this.resolveInboxTargetViewOnSchedulingExit();
+        this.SetSchedulingOpen(false, resolvedTarget);
+      },
       // Intentionally omit OnRegisterDownstreamPlugin so the Channel Registry hides the unpersisted registration tab (F-16).
     };
   }
@@ -3652,12 +4068,16 @@ export class MJInboxConnectedWorkspaceComponent
    * `link.Preview` snapshots on every thread so reopening a previously hydrated thread ALWAYS
    * hits the server for live authorization, and immediately re-hydrates the open thread.
    */
-  public InvalidatePreviewCache(recordKey?: string): void {
+  public InvalidatePreviewCache(recordKey?: string, deferThreadRefresh: boolean = false): void {
     const provider = this.resolveProvider();
     if (provider) {
       InboxEngine.Invalidate(provider);
     }
     this.hydrationRevocationEpoch++;
+    this.quietRefreshSeq++;
+    this.pendingQuietRefresh = false;
+    this.pendingQuietForceRefresh = false;
+    this.clearBackgroundRefreshTimer();
     // R2-H10: Invalidate ALL outstanding list/refresh AND slot queries so late pre-revocation responses can never restore scrubbed state!
     this.viewQuerySeq++;
     this.slotSeq++;
@@ -3682,9 +4102,10 @@ export class MJInboxConnectedWorkspaceComponent
       void this.Refresh();
       return;
     }
-    // R6-M2: Single-flight authorized visible-page refresh + forced selected-thread rehydration & slot reload
-    // (eliminates parallel GetThread races while restoring all still-authorized non-selected rows!).
-    void this.refreshWorkspaceInPlace(true, Boolean(this.activeSelectedThreadID));
+    // R6-M2 & R2-M11: Single-flight authorized visible-page refresh (skipped when caller immediately delegates to coalesced quiet refresh)
+    if (!deferThreadRefresh) {
+      void this.refreshWorkspaceInPlace(true, Boolean(this.activeSelectedThreadID));
+    }
     if (!recordKey && this.activeView === 'calendar') {
       void this.workspaceComp?.RefreshCalendar();
     }

@@ -12,7 +12,7 @@ import type { MJAIAgentTypeEntity } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AgentArchitectAgent } from '../agents/architect-agent';
 import { PlanningDesignerAgent, type PlanningDesignerPayload } from '../agents/planning-designer-agent';
-import { FLOW_AGENT_TYPE_ID, LOOP_AGENT_TYPE_ID } from '../agent-spec-diagnostics';
+import { FLOW_AGENT_TYPE_ID, LOOP_AGENT_TYPE_ID } from '../agent-kind';
 
 const VALID_ACTION_ID = '11111111-1111-4111-8111-111111111111';
 const VALID_SUBAGENT_ID = '22222222-2222-4222-8222-222222222222';

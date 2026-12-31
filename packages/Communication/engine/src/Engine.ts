@@ -514,6 +514,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
                 Success: false,
                 Error: `Failed to process message: ${processResult.Message}`,
                 Message: processedMessage,
+                ProcessingFailed: true,
             };
         }
 

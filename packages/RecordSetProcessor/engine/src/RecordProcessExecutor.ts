@@ -226,6 +226,17 @@ export class RecordProcessExecutor {
 
     /** Runs an already-loaded Record Process. */
     public async Run(rp: MJRecordProcessEntity, options: RunRecordProcessOptions): Promise<ProcessRunResult> {
+        if (rp.Status !== undefined && rp.Status !== 'Active') {
+            throw new Error(
+                `Record Process '${rp.Name || rp.ID}' cannot run because its Status is '${rp.Status}'.`,
+            );
+        }
+        const triggeredBy = options.TriggeredBy ?? 'OnDemand';
+        if (triggeredBy === 'OnDemand' && rp.OnDemandEnabled === false) {
+            throw new Error(
+                `Record Process '${rp.Name || rp.ID}' is not enabled for on-demand execution (OnDemandEnabled is false).`,
+            );
+        }
         const provider = options.Provider ?? Metadata.Provider;
         const runtimeConfig = this.resolveRuntimeConfig(rp, provider);
         // `??`: false is a deliberate override of the Record Process's setting

@@ -74,7 +74,9 @@ describe('CreateGuestShareLinkServerOperation restricted-data guard (F-1)', () =
                   ? { Name: 'ID', CodeName: 'ID' }
                   : undefined,
         FieldLevelSecurityApplies: true,
+        get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
         GetUserPermisions: () => ({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }),
+        get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
         GetDeniedReadFields: (u: UserInfo) =>
             u.UserRoles.some((r) => r.Role === 'ICF HR Analyst') ? new Set<string>() : new Set<string>(['salary'])
     } as unknown as EntityInfo;

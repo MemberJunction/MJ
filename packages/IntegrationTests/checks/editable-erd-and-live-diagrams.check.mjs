@@ -14,9 +14,9 @@ import {
     ReconcileLiveDataBinding,
 } from '../../UI/diagram-core/dist/index.js';
 import {
-    PopulateDiagramCrdt,
+    PopulateErdLiveDiagramCrdt,
     ProjectDiagramJsonForFreeze,
-    ValidateDiagramCrdt,
+    ValidateErdLiveDiagramCrdt,
     ValidateFrozenDiagramScenePayload,
 } from '../../UI/artifacts-core/dist/index.js';
 import { DiagramLiveDataService } from '../../MJServer/dist/services/DiagramLiveDataService.js';
@@ -197,7 +197,9 @@ export async function runEditableErdAndLiveDiagramsCheck(platform = 'sqlserver')
             { ID: 'fp-comp', Name: 'CompensationBand', Type: 'nvarchar', Sequence: 5, IsPrimaryKey: false, AllowsNull: true },
         ],
         FieldLevelSecurityApplies: true,
+        get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
         GetUserPermisions: () => ({ CanRead: true }),
+        get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
         GetDeniedReadFields: (u) => (u?.ID === restrictedUser.ID ? new Set(['CompensationBand']) : new Set()),
     };
 
@@ -330,7 +332,7 @@ export async function runEditableErdAndLiveDiagramsCheck(platform = 'sqlserver')
                 TargetNodeID: CreateBoundRecordHandleId('page_org', ownerId, analystKey),
                 Label: 'Jury Rubric Advisor',
                 LineStyle: 'dotted',
-                Origin: 'manual',
+                Origin: 'user',
                 PageID: 'page_org',
                 LayerID: 'layer_org',
             },
@@ -371,13 +373,13 @@ export async function runEditableErdAndLiveDiagramsCheck(platform = 'sqlserver')
     // 3. Yjs CRDT Smuggling Guard + Frozen Snapshot Projection
     // -------------------------------------------------------------------------
     const ydoc = new Y.Doc();
-    const populated = PopulateDiagramCrdt(ydoc, JSON.stringify(orgDoc)); assert.equal(populated, true);
-    const crdtCheck = ValidateDiagramCrdt(ydoc); assert.equal(crdtCheck.Valid, true, JSON.stringify(crdtCheck.Errors));
+    const populated = PopulateErdLiveDiagramCrdt(ydoc, JSON.stringify(orgDoc)); assert.equal(populated, true);
+    const crdtCheck = ValidateErdLiveDiagramCrdt(ydoc); assert.equal(crdtCheck.Valid, true, JSON.stringify(crdtCheck.Errors));
     // Attempt to smuggle live rows into CRDT map -> must be rejected
     const smuggled = { ...orgDoc, LiveRecords: [{ Secret: 'EXEC-SECRET-999' }] };
-    assert.equal(PopulateDiagramCrdt(new Y.Doc(), JSON.stringify(smuggled)), false);
+    assert.equal(PopulateErdLiveDiagramCrdt(new Y.Doc(), JSON.stringify(smuggled)), false);
     ydoc.getMap('nodes').set('smuggle', JSON.stringify({ ID: 'smuggle', Kind: 'card', Label: 'Smuggle', PageID: 'page_org', LayerID: 'layer_org', Position: { X: 0, Y: 0 }, Size: { Width: 100, Height: 60 }, Ports: [], Data: { LiveRecords: [{ Secret: 'EXEC-SECRET-999' }] } }));
-    assert.equal(ValidateDiagramCrdt(ydoc).Valid, false);
+    assert.equal(ValidateErdLiveDiagramCrdt(ydoc).Valid, false);
     assertionsPassed += 2;
 
     const freezeIdentity = {
