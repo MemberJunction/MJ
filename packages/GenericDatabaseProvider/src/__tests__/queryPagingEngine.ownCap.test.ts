@@ -284,19 +284,40 @@ describe('#3778 — a set operation’s ORDER BY moved outside a derived table s
         expect(QueryPagingEngine.WrapWithPaging(own, 0, 10, 'sqlserver').CountSQL).toContain(`WITH [__count] AS (\n${wrappedCountBody}\n)`);
     });
 
-    it('maps aliased UNION source column names to output aliases in OuterOrderBy and uses neutral ORDER BY in CountSQL', () => {
+    it('maps aliased UNION source column names to output aliases on SQL Server, skips star-expansion/PostgreSQL remapping, and preserves PostgreSQL WITH TIES ORDER BY in CountSQL', () => {
         const aliasedUnion =
             'SELECT ID AS X, Name FROM T UNION ALL SELECT ID, Name FROM T ' +
             'ORDER BY ID, Name OFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY';
         const paged = QueryPagingEngine.WrapWithPaging(aliasedUnion, 0, 500, 'sqlserver');
-        // CountSQL must use ORDER BY (SELECT NULL) so SQL Server never rejects original column name `ID` outside `_mj_set`
+        // CountSQL uses ORDER BY (SELECT NULL) so SQL Server never rejects original column name `ID` outside `_mj_set`
         expect(paged.CountSQL).toContain(') AS [_mj_set]\nORDER BY (SELECT NULL)\nOFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY');
-        // PostgreSQL CountSQL omits ORDER BY entirely on `_mj_set`
-        const pgAliased =
-            'SELECT "ID" AS "X", "Name" FROM "T" UNION ALL SELECT "ID", "Name" FROM "T" ' +
-            'ORDER BY "X", "Name" LIMIT 6 OFFSET 1';
-        const pgPaged = QueryPagingEngine.WrapWithPaging(pgAliased, 0, 500, 'postgresql');
-        expect(pgPaged.CountSQL).toContain(') AS "_mj_set"\nLIMIT 6 OFFSET 1');
+
+        // SQL Server with `a.*` + aliased column of the same name (`p.Name AS ParentName`) must NOT rewrite unqualified `Name`
+        const starUnion =
+            'SELECT a.*, p.Name AS ParentName FROM T a JOIN T p ON a.ParentID = p.ID ' +
+            'UNION ALL ' +
+            'SELECT a.*, p.Name FROM T a JOIN T p ON a.ParentID = p.ID WHERE a.ID < 5 ' +
+            'ORDER BY Name, ID OFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY';
+        const starPaged = QueryPagingEngine.WrapWithPaging(starUnion, 0, 500, 'sqlserver', [{ Field: 'ID', Direction: 'ASC' }]);
+        expect(starPaged.DataSQL).toContain(') AS [_mj_set]\nORDER BY Name, ID\nOFFSET 1 ROWS FETCH NEXT 6 ROWS ONLY');
+        expect(starPaged.DataSQL).not.toContain('ORDER BY ParentName');
+
+        // PostgreSQL UNION with unaliased cast (`a."Name"::text`) + aliased column (`p."Name" AS "ParentName"`) must NOT remap output name `"Name"`
+        const pgCastUnion =
+            'SELECT a."Name"::text, p."Name" AS "ParentName", a."ID" FROM "T" a JOIN "T" p ON a."ParentID" = p."ID" ' +
+            'UNION ALL ' +
+            'SELECT a."Name"::text, p."Name", a."ID" FROM "T" a JOIN "T" p ON a."ParentID" = p."ID" ' +
+            'ORDER BY "Name", "ID" LIMIT 6 OFFSET 1';
+        const pgCastPaged = QueryPagingEngine.WrapWithPaging(pgCastUnion, 0, 500, 'postgresql', [{ Field: 'ID', Direction: 'ASC' }]);
+        expect(pgCastPaged.DataSQL).toContain(') AS "_mj_set"\nORDER BY "Name", "ID"\nLIMIT 6 OFFSET 1');
+        expect(pgCastPaged.DataSQL).not.toContain('ORDER BY "ParentName"');
+
+        // PostgreSQL UNION ending in `FETCH FIRST N ROWS WITH TIES` must keep its written ORDER BY in CountSQL
+        const pgWithTies =
+            'SELECT "Cat", "ID" FROM "T" UNION ALL SELECT "Cat", "ID" FROM "T" ' +
+            'ORDER BY "Cat" FETCH FIRST 3 ROWS WITH TIES';
+        const pgTiesPaged = QueryPagingEngine.WrapWithPaging(pgWithTies, 0, 10, 'postgresql');
+        expect(pgTiesPaged.CountSQL).toContain(') AS "_mj_set"\nORDER BY "Cat"\nFETCH FIRST 3 ROWS WITH TIES');
     });
 
     // Fixed (was pinned): #5592, a qualifier written with spaces or comments around the dot is dropped like `a.Name`;

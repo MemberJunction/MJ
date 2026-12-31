@@ -594,15 +594,20 @@ export class QueryPagingEngine {
     private static countBody(shape: PagingLayout, dialect: SQLDialect): string {
         const statement = shape.Statement;
         if (QueryPagingEngine.hasSetOperationOwnClauseCap(shape)) {
-            // Row count does not depend on row ordering, and on SQL Server a UNION's ORDER BY can
-            // reference source column names that are aliased out of scope once wrapped in `_mj_set`.
-            // Use the dialect's neutral paging ORDER BY (e.g. `ORDER BY (SELECT NULL)` on SQL Server)
-            // or omit ORDER BY when the dialect allows LIMIT/OFFSET without it (PostgreSQL).
             const orderBy = shape.OrderBy!;
             const body = statement.substring(shape.MainStart, orderBy.Start).trim();
             const ownClauseCap = statement.substring(orderBy.End, shape.TailStart).trim();
-            const neutralOrderBy = dialect.PagingRequiresOrderBy ? `\nORDER BY ${dialect.DefaultPagingOrderBy}` : '';
-            return `SELECT * FROM (\n${body}\n) AS ${dialect.QuoteIdentifier('_mj_set')}${neutralOrderBy}\n${ownClauseCap}`;
+            if (dialect.PagingRequiresOrderBy) {
+                // On SQL Server, OFFSET … FETCH has no WITH TIES so the count does not depend on order,
+                // and using the neutral paging ORDER BY (`ORDER BY (SELECT NULL)`) avoids scoping issues
+                // when the UNION's ORDER BY references pre-alias source columns.
+                return `SELECT * FROM (\n${body}\n) AS ${dialect.QuoteIdentifier('_mj_set')}\nORDER BY ${dialect.DefaultPagingOrderBy}\n${ownClauseCap}`;
+            }
+            // On PostgreSQL, a trailing cap may be `FETCH FIRST N ROWS WITH TIES`, which requires the
+            // written ORDER BY and whose row count depends on it; PostgreSQL UNION ORDER BY already
+            // references output column names directly.
+            const writtenOrderBy = OuterOrderByText(shape, dialect) ?? statement.substring(orderBy.Start, orderBy.End).trim();
+            return `SELECT * FROM (\n${body}\n) AS ${dialect.QuoteIdentifier('_mj_set')}\n${writtenOrderBy}\n${ownClauseCap}`;
         }
         const capped = shape.OwnCaps.length > 0;
         const keepsOrderBy = capped && !(shape.IsSetOperation && shape.OwnCaps.every(c => c.Form === 'top'));

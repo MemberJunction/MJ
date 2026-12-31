@@ -67,6 +67,13 @@ export function OuterOrderByText(layout: PagingLayout, dialect?: SQLDialect): st
     if (parsed === null || parsed.Body.OrderBy === null) return null;
     const { Document: doc, Body: body } = parsed;
     const orderBy = parsed.Body.OrderBy;
+    // Dialects whose paging does not require an ORDER BY (PostgreSQL / ANSI) only allow a set
+    // operation's ORDER BY to reference output column names or positions — never pre-alias source
+    // column names — so remapping source names to aliases would rewrite valid output references
+    // (e.g. `SELECT a."Name"::text, p."Name" AS "ParentName" ... ORDER BY "Name"`).
+    if (dialect && !dialect.PagingRequiresOrderBy) {
+        return OutputOrderBy(doc, orderBy).trim();
+    }
     const firstSelect = firstSelectCore(body);
     if (firstSelect === null) {
         return OutputOrderBy(doc, orderBy).trim();
@@ -120,9 +127,13 @@ function buildSourceToOutputAliasMaps(
     const outputNamesLower = new Set<string>();
     const qualifiedToAlias = new Map<string, string>();
     const unqualifiedToAlias = new Map<string, string | null>();
+    let hasStar = false;
 
     for (const item of select.SelectList) {
-        if (item.IsStar) continue;
+        if (item.IsStar) {
+            hasStar = true;
+            continue;
+        }
         if (item.Alias !== null) {
             outputNamesLower.add(item.Alias.Value.toLowerCase());
         } else {
@@ -155,7 +166,9 @@ function buildSourceToOutputAliasMaps(
             }
         }
 
-        if (!outputNamesLower.has(colLower)) {
+        // When the SELECT list contains `*` / `a.*`, its expanded output column names are unknown,
+        // so never rewrite an unqualified column reference (it may refer to a column brought in by `*`).
+        if (!hasStar && !outputNamesLower.has(colLower)) {
             if (!unqualifiedToAlias.has(colLower)) {
                 unqualifiedToAlias.set(colLower, aliasText);
             } else if (unqualifiedToAlias.get(colLower) !== aliasText) {

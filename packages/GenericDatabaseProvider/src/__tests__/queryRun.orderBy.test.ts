@@ -521,5 +521,46 @@ describe('GenericDatabaseProvider — RunQuery OrderBy validation, FLS parity, c
         });
         expect(sortExternal(forwardRows, pgCharVaryingQuery, [{ Field: 'Code', Direction: 'ASC' }]).map(r => r['Code'])).toEqual(expectedTextOrder);
         expect(sortExternal(reverseRows, pgCharVaryingQuery, [{ Field: 'Code', Direction: 'ASC' }]).map(r => r['Code'])).toEqual(expectedTextOrder);
+
+        // PostgreSQL float8 NaN / ±Infinity and timestamp ±infinity sort with a strict total order
+        // matching PostgreSQL (-Infinity < finite < +Infinity < NaN; nulls last) regardless of row order
+        const pgFloatQuery = makeQuery('q-ext-pg-f8', 'ExtPgFloat', 'SELECT Score FROM ext_scores', {
+            QueryFields: [{ Name: 'Score', SQLBaseType: 'float8' }],
+        });
+        const floatInputs = [3, Number.NaN, -1, Number.POSITIVE_INFINITY, 1, 2, Number.NaN, Number.NEGATIVE_INFINITY, 0, 5, null];
+        const floatAsc = sortExternal(
+            floatInputs.map(Score => ({ Score })),
+            pgFloatQuery,
+            [{ Field: 'Score', Direction: 'ASC' }],
+        ).map(r => r['Score']);
+        const floatAscRev = sortExternal(
+            [...floatInputs].reverse().map(Score => ({ Score })),
+            pgFloatQuery,
+            [{ Field: 'Score', Direction: 'ASC' }],
+        ).map(r => r['Score']);
+        expect(floatAsc).toEqual([Number.NEGATIVE_INFINITY, -1, 0, 1, 2, 3, 5, Number.POSITIVE_INFINITY, Number.NaN, Number.NaN, null]);
+        expect(floatAscRev).toEqual(floatAsc);
+
+        const pgTimestampQuery = makeQuery('q-ext-pg-ts', 'ExtPgTS', 'SELECT CreatedAt FROM ext_events', {
+            QueryFields: [{ Name: 'CreatedAt', SQLBaseType: 'timestamp' }],
+        });
+        const d1 = new Date('2025-01-01T00:00:00Z');
+        const d2 = new Date('2026-06-15T12:00:00Z');
+        const tsInputs = [d2, Number.POSITIVE_INFINITY, d1, Number.NEGATIVE_INFINITY, 'infinity', '-infinity', null];
+        const tsAsc = sortExternal(
+            tsInputs.map(CreatedAt => ({ CreatedAt })),
+            pgTimestampQuery,
+            [{ Field: 'CreatedAt', Direction: 'ASC' }],
+        ).map(r => r['CreatedAt']);
+        const tsDesc = sortExternal(
+            tsInputs.map(CreatedAt => ({ CreatedAt })),
+            pgTimestampQuery,
+            [{ Field: 'CreatedAt', Direction: 'DESC' }],
+        ).map(r => r['CreatedAt']);
+        // -Infinity / '-infinity' first, then d1, d2, then +Infinity / 'infinity', then null last
+        expect(tsAsc.slice(2, 4)).toEqual([d1, d2]);
+        expect(tsAsc[6]).toBeNull();
+        expect(tsDesc.slice(2, 4)).toEqual([d2, d1]);
+        expect(tsDesc[6]).toBeNull();
     });
 });

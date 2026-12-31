@@ -12076,17 +12076,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     private static assertOrderByShape(orderBy: ReadonlyArray<RunQueryOrderBy>): RunQueryOrderBy[] {
         if (!Array.isArray(orderBy)) {
-            throw new Error('OrderBy must be an array of { Field, Direction } entries.');
+            throw MarkClientSafeRefusal(new Error('OrderBy must be an array of { Field, Direction } entries.'));
         }
         return orderBy.map(item => {
             const field = typeof item?.Field === 'string' ? item.Field.trim() : '';
             if (!field) {
-                throw new Error('OrderBy entry must specify a non-empty Field name.');
+                throw MarkClientSafeRefusal(new Error('OrderBy entry must specify a non-empty Field name.'));
             }
             if (item.Direction !== 'ASC' && item.Direction !== 'DESC') {
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     `OrderBy Direction for '${field}' must be 'ASC' or 'DESC', received '${String(item.Direction)}'.`,
-                );
+                ));
             }
             return { Field: field, Direction: item.Direction };
         });
@@ -12112,7 +12112,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return undefined;
         }
         const normalized = GenericDatabaseProvider.assertOrderByShape(orderBy);
-        QueryPagingEngine.AssertOrderBySupported(renderedSQL, this.PlatformKey as DatabasePlatform);
+        try {
+            QueryPagingEngine.AssertOrderBySupported(renderedSQL, this.PlatformKey as DatabasePlatform);
+        } catch (err) {
+            throw err instanceof Error ? MarkClientSafeRefusal(err) : err;
+        }
 
         let columns: readonly DescribedColumn[];
         if (columnFilter) {
@@ -12124,9 +12128,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     message: `RunQuery: OrderBy refused on '${requestedLabel}' because statement columns could not be described (${described.Diagnostics.join('; ')}).`,
                     verboseOnly: true,
                 });
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     `OrderBy cannot be applied to '${requestedLabel}' because its output columns could not be described.`,
-                );
+                ));
             }
             columns = described.Columns;
         }
@@ -12137,15 +12141,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         for (const col of columns) {
             const trimmedName = (col.Name ?? '').trim();
             if (!trimmedName) {
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     'OrderBy cannot be applied because the query contains an unnamed output column. Alias all selected expressions to support OrderBy.',
-                );
+                ));
             }
             const lower = trimmedName.toLowerCase();
             if (seenLower.has(lower)) {
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     'OrderBy cannot be applied because the query returns duplicate output column names. Alias duplicate columns uniquely to support OrderBy.',
-                );
+                ));
             }
             seenLower.add(lower);
         }
@@ -12174,7 +12178,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     });
                 }
                 // Intentionally identical error for missing and FLS-withheld columns (zero oracle).
-                throw new Error(`OrderBy field '${item.Field}' is not a valid output column for this query.`);
+                throw MarkClientSafeRefusal(new Error(`OrderBy field '${item.Field}' is not a valid output column for this query.`));
             }
             // SQL Server rejects duplicate columns in the same ORDER BY list ("specified more than once");
             // keep the first resolved entry after validating every requested field.
@@ -12864,6 +12868,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         let hasNonNull = false;
         let allNumeric = true;
         let allDates = true;
+        let hasRealDate = false;
         for (const row of rows) {
             const v = row[field];
             if (v === null || v === undefined) continue;
@@ -12872,49 +12877,117 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 const isNum =
                     typeof v === 'number' ||
                     typeof v === 'bigint' ||
-                    (typeof v === 'string' && GenericDatabaseProvider.CANONICAL_NUMERIC_LITERAL_RE.test(v.trim()));
+                    (typeof v === 'string' && GenericDatabaseProvider.isNumericSortLiteral(v.trim()));
                 if (!isNum) allNumeric = false;
             }
-            if (allDates && !(v instanceof Date)) {
-                allDates = false;
+            if (allDates) {
+                if (v instanceof Date) {
+                    hasRealDate = true;
+                } else if (!GenericDatabaseProvider.isInfinityDateValue(v)) {
+                    allDates = false;
+                }
             }
             if (!allNumeric && !allDates) {
                 return 'text';
             }
         }
+        if (hasNonNull && allDates && hasRealDate) return 'date';
         if (hasNonNull && allNumeric) return 'numeric';
-        if (hasNonNull && allDates) return 'date';
         return 'text';
+    }
+
+    private static isNumericSortLiteral(trimmed: string): boolean {
+        return GenericDatabaseProvider.CANONICAL_NUMERIC_LITERAL_RE.test(trimmed) || /^(?:[+-]?infinity|nan)$/i.test(trimmed);
+    }
+
+    private static isInfinityDateValue(v: unknown): boolean {
+        return v === Number.POSITIVE_INFINITY ||
+            v === Number.NEGATIVE_INFINITY ||
+            (typeof v === 'string' && /^[+-]?infinity$/i.test(v.trim()));
+    }
+
+    /**
+     * Classifies a value into a strict total-order numeric rank matching PostgreSQL float8/numeric
+     * semantics: `-Infinity` (rank -1) < finite number (rank 0) < `+Infinity` (rank 1) < `NaN` (rank 2)
+     * < non-numeric fallback (rank 3).
+     */
+    private static classifyNumericSortValue(v: unknown): { Rank: number; Decimal?: string } {
+        if (typeof v === 'number') {
+            if (Number.isNaN(v)) return { Rank: 2 };
+            if (v === Number.NEGATIVE_INFINITY) return { Rank: -1 };
+            if (v === Number.POSITIVE_INFINITY) return { Rank: 1 };
+            return { Rank: 0, Decimal: String(v) };
+        }
+        if (typeof v === 'bigint') {
+            return { Rank: 0, Decimal: v.toString() };
+        }
+        if (typeof v === 'string') {
+            const trimmed = v.trim();
+            if (/^nan$/i.test(trimmed)) return { Rank: 2 };
+            if (/^-infinity$/i.test(trimmed)) return { Rank: -1 };
+            if (/^\+?infinity$/i.test(trimmed)) return { Rank: 1 };
+            if (GenericDatabaseProvider.CANONICAL_NUMERIC_LITERAL_RE.test(trimmed)) {
+                return { Rank: 0, Decimal: trimmed };
+            }
+        }
+        return { Rank: 3 };
+    }
+
+    /**
+     * Classifies a value into a strict total-order date rank matching PostgreSQL date/timestamp
+     * semantics: `-infinity` (-Infinity) < finite epoch ms < `+infinity` (+Infinity) < unparseable.
+     */
+    private static classifyDateSortValue(v: unknown): { Rank: number; TimeMs: number } {
+        if (v instanceof Date) {
+            const t = v.getTime();
+            return Number.isNaN(t) ? { Rank: 2, TimeMs: 0 } : { Rank: 0, TimeMs: t };
+        }
+        if (v === Number.NEGATIVE_INFINITY) return { Rank: -1, TimeMs: 0 };
+        if (v === Number.POSITIVE_INFINITY) return { Rank: 1, TimeMs: 0 };
+        if (typeof v === 'string') {
+            const trimmed = v.trim();
+            if (/^-infinity$/i.test(trimmed)) return { Rank: -1, TimeMs: 0 };
+            if (/^\+?infinity$/i.test(trimmed)) return { Rank: 1, TimeMs: 0 };
+            const parsed = Date.parse(trimmed);
+            if (!Number.isNaN(parsed)) {
+                return { Rank: 0, TimeMs: parsed };
+            }
+        }
+        return { Rank: 2, TimeMs: 0 };
     }
 
     private static compareNonNullSortValues(a: unknown, b: unknown, mode: 'numeric' | 'date' | 'text'): number {
         if (mode === 'numeric') {
-            if (typeof a === 'number' && typeof b === 'number') {
-                return a < b ? -1 : a > b ? 1 : 0;
+            const ca = GenericDatabaseProvider.classifyNumericSortValue(a);
+            const cb = GenericDatabaseProvider.classifyNumericSortValue(b);
+            if (ca.Rank !== cb.Rank) {
+                return ca.Rank - cb.Rank;
             }
-            if (typeof a === 'bigint' && typeof b === 'bigint') {
-                return a < b ? -1 : a > b ? 1 : 0;
+            if (ca.Rank === 0) {
+                if (typeof a === 'number' && typeof b === 'number') {
+                    return a < b ? -1 : a > b ? 1 : 0;
+                }
+                if (typeof a === 'bigint' && typeof b === 'bigint') {
+                    return a < b ? -1 : a > b ? 1 : 0;
+                }
+                return GenericDatabaseProvider.compareExactDecimalStrings(ca.Decimal!, cb.Decimal!);
             }
-            const as = typeof a === 'string' ? a.trim() : typeof a === 'number' || typeof a === 'bigint' ? String(a) : null;
-            const bs = typeof b === 'string' ? b.trim() : typeof b === 'number' || typeof b === 'bigint' ? String(b) : null;
-            if (
-                as !== null &&
-                bs !== null &&
-                GenericDatabaseProvider.CANONICAL_NUMERIC_LITERAL_RE.test(as) &&
-                GenericDatabaseProvider.CANONICAL_NUMERIC_LITERAL_RE.test(bs)
-            ) {
-                return GenericDatabaseProvider.compareExactDecimalStrings(as, bs);
+            if (ca.Rank !== 3) {
+                return 0;
             }
         }
 
         if (mode === 'date') {
-            if (a instanceof Date && b instanceof Date) {
-                return a.getTime() - b.getTime();
+            const ca = GenericDatabaseProvider.classifyDateSortValue(a);
+            const cb = GenericDatabaseProvider.classifyDateSortValue(b);
+            if (ca.Rank !== cb.Rank) {
+                return ca.Rank - cb.Rank;
             }
-            const at = a instanceof Date ? a.getTime() : typeof a === 'string' ? Date.parse(a.trim()) : Number.NaN;
-            const bt = b instanceof Date ? b.getTime() : typeof b === 'string' ? Date.parse(b.trim()) : Number.NaN;
-            if (!Number.isNaN(at) && !Number.isNaN(bt)) {
-                return at < bt ? -1 : at > bt ? 1 : 0;
+            if (ca.Rank === 0) {
+                return ca.TimeMs < cb.TimeMs ? -1 : ca.TimeMs > cb.TimeMs ? 1 : 0;
+            }
+            if (ca.Rank !== 2) {
+                return 0;
             }
         }
 
