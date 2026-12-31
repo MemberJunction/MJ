@@ -10,6 +10,25 @@
     "sync": {
       "lastModified": "2026-07-08T17:58:11.385Z",
       "checksum": "d81f3341552992527137129b3059ad3f80a95a74bd051756438f95b4f97d5cda"
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "30A66BCA-55F5-49EB-8D9C-076E615D7475"
+          }
+        }
+      ]
     }
   }
 ]

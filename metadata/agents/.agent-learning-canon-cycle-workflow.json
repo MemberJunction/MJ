@@ -263,8 +263,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:12.244Z",
-            "checksum": "b5ed6d7d2aea964858a0f686c0440d968f3b31a5d277d790837fcf3afaaeb124"
+            "lastModified": "2026-12-31T08:39:51.853Z",
+            "checksum": "5e3f2b8738996c354a58d16c55a29af74d3a1120514844aee72b67668d1091bc"
           }
         },
         {
@@ -335,8 +335,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:12.264Z",
-            "checksum": "fc9da0225c9d594010259acd356392e0fa2c291c064fba97dd4cf81dd5061e41"
+            "lastModified": "2026-12-31T08:39:51.869Z",
+            "checksum": "fce733af0191ac2acd461b9751707cee744220cbcdb340aeed8026b3c3ad9cc2"
           }
         },
         {
@@ -411,8 +411,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:12.283Z",
-            "checksum": "0afcd17bbb3f1f25529fb2309b31a432937b29cf9576181ef981cbf260f4366d"
+            "lastModified": "2026-12-31T08:39:51.882Z",
+            "checksum": "1a19be918b97a501698e84aaf5a9e219e8a8851c250df23e261a60b8200d115f"
           }
         },
         {
@@ -467,8 +467,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:12.302Z",
-            "checksum": "3ccd0eb0b011cc9c7c899bd08662d0a665d5980f484101bd954ade31070860c8"
+            "lastModified": "2026-12-31T08:39:51.894Z",
+            "checksum": "899840467e714c1a170a869bdf826ad88b0cd96a926797f320da54ab86afd102"
           }
         },
         {
@@ -569,8 +569,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:12.321Z",
-            "checksum": "2753a73095ad82f7cec61c75eb741c02e9ee5efccec50b2e9f3b6c773615f3c9"
+            "lastModified": "2026-12-31T08:39:51.906Z",
+            "checksum": "19dca11474470011a1bc46a88fca60792e0dd5d1162616b5e532122a56c59936"
           }
         },
         {
@@ -612,8 +612,25 @@
             "ID": "0BEB871E-A667-41A5-8923-C3440F474470"
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:12.341Z",
-            "checksum": "2b281cda013998b9fcc47e0e35724709fadb2037d25abe7a7c3fb56ba14f5fbf"
+            "lastModified": "2026-12-31T08:39:51.918Z",
+            "checksum": "bfd6923d02a898cc7e6936a992943b9506a9e6a1c08cd1012b17f532da868b62"
+          }
+        }
+      ],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "461ACEBB-549E-43CC-875F-45D057018903"
           }
         }
       ]
@@ -622,8 +639,8 @@
       "ID": "6BD09614-BA97-4E1D-B6CE-4C110195A4AE"
     },
     "sync": {
-      "lastModified": "2026-12-29T23:38:12.172Z",
-      "checksum": "50c6d388f44d0a37f7dc97a8ab3cfb654b72c21506ddbb14b472e01b93aa313f"
+      "lastModified": "2026-12-31T08:39:51.834Z",
+      "checksum": "e3936ce05b19daa1564be017f21c918aab5336a23f2aaad5c098b53ada43c4fc"
     }
   }
 ]

@@ -58,8 +58,27 @@
       "ID": "94BC04D2-9A3D-4461-AD8D-7D4030520EFE"
     },
     "sync": {
-      "lastModified": "2026-12-29T23:38:14.563Z",
-      "checksum": "465e3225508a4841dedb0ebbdd78f077b600bc283615a208502e6d1025e68676"
+      "lastModified": "2026-12-31T08:39:52.560Z",
+      "checksum": "635b139730529f8f1cf8a54880fd863a4b988c6f5d907709545e860e52901ab6"
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "D16E8551-4CF2-4681-ACD3-826D23E769C7"
+          }
+        }
+      ]
     }
   }
 ]

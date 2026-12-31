@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Personal Context Graph",
-      "Description": "Query, record, and traverse a user's strictly private Personal Context Graph (ScopeEntityID = MJ: Users) with one-way outbound-only edges to live business records and Governed Canon. Requires explicit per-user agent authorization via the Entity-Layer Binding Guard \u2014 having this Skill alone never grants access.",
+      "Description": "Query, record, and traverse a user's strictly private Personal Context Graph (ScopeEntityID = MJ: Users) with one-way outbound-only edges to live business records and Governed Canon. Requires explicit per-user agent authorization via the Entity-Layer Binding Guard — having this Skill alone never grants access.",
       "Instructions": "@file:templates/personal-context-graph.skill.md",
       "Status": "Active",
       "ActivationMode": "Auto",
@@ -50,6 +50,22 @@
           "sync": {
             "lastModified": "2026-12-29T23:38:17.851Z",
             "checksum": "f399f1e555b7697367005f06d07151a914e1fd0ecae16dfbce76a28550ae51e6"
+          }
+        }
+      ],
+      "MJ: AI Skill Permissions": [
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog skill"
+          },
+          "primaryKey": {
+            "ID": "F7E6D512-073E-4DE7-A539-68A8D549EEDF"
           }
         }
       ]

@@ -208,8 +208,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:16.432Z",
-            "checksum": "d7ace4ad9a712166b7f5718d553516cfe539b7c23f6a5f60f0073805261ff22f"
+            "lastModified": "2026-12-31T08:39:53.221Z",
+            "checksum": "b29cc8e8b0165e36da9f39450a50beeb25177f2ef5a95fc008afaea2673689bd"
           }
         },
         {
@@ -279,8 +279,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:16.451Z",
-            "checksum": "31f9b99b0b638cbbb71d2a93fb5c3593e0c9cc6982425b131be89124a42be4cd"
+            "lastModified": "2026-12-31T08:39:53.234Z",
+            "checksum": "13af1bd07ccf0c140a8188c73f80e10e31d00a578815058bc2a461141b867052"
           }
         },
         {
@@ -334,8 +334,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:16.466Z",
-            "checksum": "66242539671a71c828c0498764a6d88fb33425afb9a533e8f0c5330bacf950ca"
+            "lastModified": "2026-12-31T08:39:53.247Z",
+            "checksum": "dfd4723553f814a952e438798964fbcd90faf49937ec63b53d333e02916691ae"
           }
         },
         {
@@ -368,8 +368,25 @@
             "ID": "CCEF19D7-14F9-4649-8AD2-E9F71CFCA979"
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:16.482Z",
-            "checksum": "327eec19173ba9ec546de11f52a6a56a8fd3762a83608bb28da9d0769754d136"
+            "lastModified": "2026-12-31T08:39:53.258Z",
+            "checksum": "0525bec5c3f7f729f7eb8eb1b64d4f61f33ee6dc3b4b68b2e20221a3c0fbd44e"
+          }
+        }
+      ],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "56C7CFC1-BB41-4628-AF98-31A1867A6DE1"
           }
         }
       ]
@@ -378,8 +395,8 @@
       "ID": "3268D65E-7082-4B85-8D75-D90A4EBE5A29"
     },
     "sync": {
-      "lastModified": "2026-12-29T23:38:16.413Z",
-      "checksum": "54f45c4e3a242ec6de0b6a96ecf627615c5130484f6e151e8375b74dd8b34f5b"
+      "lastModified": "2026-12-31T08:39:53.206Z",
+      "checksum": "0f07173d3ba8a9f73d337d8d5fc7431daf0596969411f836962dd98cd4a599f6"
     }
   }
 ]

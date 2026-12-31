@@ -370,5 +370,29 @@
     "primaryKey": {
       "ID": "E5EEC668-2A81-46C2-AB14-D878B8E9A8CC"
     }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own API Key Usage Logs",
+      "Description": "Restricts MJ: API Key Usage Logs reads for the UI role to logs belonging to the current user's own API keys.",
+      "FilterText": "[APIKeyID] IN (SELECT [ak].[ID] FROM [__mj].[APIKey] [ak] WHERE [ak].[UserID] = '{{UserID}}')",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "\"APIKeyID\" IN (SELECT ak.\"ID\" FROM \"__mj\".\"APIKey\" ak WHERE ak.\"UserID\" = '{{UserID}}')"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "55E1BB3F-BB9A-4D76-9F59-B1314585BDAC"
+    },
+    "sync": {
+      "lastModified": "2026-12-31T08:29:47.398Z",
+      "checksum": "cf518369c919211d40804cd475f447b069831ba44be1ddcc571609929a1582e3"
+    }
   }
 ]

@@ -91,6 +91,22 @@
             "deletedAt": "2026-09-22T18:53:11.648Z"
           }
         }
+      ],
+      "MJ: AI Skill Permissions": [
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog skill"
+          },
+          "primaryKey": {
+            "ID": "408185C6-FD05-4AE8-B2AE-C5879F098B8D"
+          }
+        }
       ]
     },
     "primaryKey": {
@@ -219,6 +235,22 @@
           "sync": {
             "lastModified": "2026-07-01T23:25:37.406Z",
             "checksum": "e093e5bff3faeede11e02dd167621002625cd8ee2535b050d11a5e32918ee290"
+          }
+        }
+      ],
+      "MJ: AI Skill Permissions": [
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog skill"
+          },
+          "primaryKey": {
+            "ID": "6EFDB3BE-6838-4D4E-9C12-328A2CEE1487"
           }
         }
       ]
@@ -362,6 +394,22 @@
           "sync": {
             "lastModified": "2026-07-01T23:25:37.492Z",
             "checksum": "aef1700888857619aad272dd0e57e454d841ad37ab154fee95116f0000a497a4"
+          }
+        }
+      ],
+      "MJ: AI Skill Permissions": [
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog skill"
+          },
+          "primaryKey": {
+            "ID": "5CC823DA-B43D-46F9-BD10-264994458756"
           }
         }
       ]

@@ -16,7 +16,11 @@
       }
     },
     "primaryKey": {
-      "ID": "4B631EB4-9161-4758-89FB-19F5E4CE655C"
+      "ID": "4b631eb4-9161-4758-89fb-19f5e4ce655c"
+    },
+    "sync": {
+      "lastModified": "2026-12-31T08:29:47.488Z",
+      "checksum": "fb50c670f5cae24cf534ed833d540f42eba122095b0a430d7179b1653f4b40fd"
     }
   }
 ]
