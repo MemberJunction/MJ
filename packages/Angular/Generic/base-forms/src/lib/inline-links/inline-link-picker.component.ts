@@ -1,0 +1,253 @@
+import {
+    AfterViewInit,
+    ChangeDetectionStrategy,
+    OnInit,
+    ChangeDetectorRef,
+    Component,
+    ElementRef,
+    EventEmitter,
+    Input,
+    OnDestroy,
+    Output,
+    ViewChild,
+    inject,
+} from '@angular/core';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import {
+    BuildTokenFromPickerItem,
+    SearchLinkableApps,
+    SearchLinkableEntities,
+    SearchLinkableRecords,
+    type InAppLinkPickerItem,
+} from './inline-link-search';
+
+/** Which list the picker shows. */
+export type InAppLinkPickerMode = 'records' | 'apps';
+
+/** Viewport-relative anchor point for the popover (e.g. a caret or button rect). */
+export interface InAppLinkPickerAnchor {
+    Top: number;
+    Left: number;
+}
+
+/** Debounce before running a record search while typing. */
+const RECORD_SEARCH_DEBOUNCE_MS = 200; // keystroke debounce before issuing a RunView search
+
+/**
+ * Shared, keyboard-accessible `@` / "+ Link Record / App" picker popover.
+ *
+ * Records: pick an entity, then search its records. Apps: pick an application.
+ * `↑`/`↓` move, `Enter` picks, `Esc` cancels, `Tab` switches Records/Apps, `Backspace` on an
+ * empty query steps back from record search to the entity list. Emits the canonical serialized
+ * token via {@link Picked} (built with `@memberjunction/global` serializers) — never navigates.
+ */
+@Component({
+    standalone: true,
+    selector: 'mj-inline-link-picker',
+    changeDetection: ChangeDetectionStrategy.OnPush,
+    styleUrls: ['./inline-link-picker.component.css'],
+    template: `
+        <div class="mj-ilink-picker" role="dialog" aria-label="Link a record or app"
+            [style.top.px]="Anchor?.Top" [style.left.px]="Anchor?.Left"
+            (mousedown)="$event.preventDefault()">
+            <div class="mj-ilink-picker__tabs" role="tablist">
+                <button type="button" role="tab" class="mj-ilink-picker__tab" [class.mj-ilink-picker__tab--active]="Mode === 'records'"
+                    [attr.aria-selected]="Mode === 'records'" (click)="SetMode('records')">
+                    <i class="fa-solid fa-file-lines" aria-hidden="true"></i> Records
+                </button>
+                <button type="button" role="tab" class="mj-ilink-picker__tab" [class.mj-ilink-picker__tab--active]="Mode === 'apps'"
+                    [attr.aria-selected]="Mode === 'apps'" (click)="SetMode('apps')">
+                    <i class="fa-solid fa-table-cells-large" aria-hidden="true"></i> Apps
+                </button>
+            </div>
+            @if (SelectedEntity) {
+                <div class="mj-ilink-picker__crumb">
+                    <button type="button" class="mj-ilink-picker__back" aria-label="Back to entities" (click)="BackToEntities()">
+                        <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+                    </button>
+                    <span>{{ SelectedEntity.Label }}</span>
+                </div>
+            }
+            <input #searchInput type="text" class="mj-ilink-picker__search"
+                role="combobox" aria-autocomplete="list" aria-controls="mj-ilink-picker-list"
+                [attr.aria-activedescendant]="ActiveIndex >= 0 ? 'mj-ilink-opt-' + ActiveIndex : null"
+                [attr.aria-label]="Placeholder" [placeholder]="Placeholder"
+                [value]="Query" (input)="OnQueryInput($event)" (keydown)="OnKeydown($event)">
+            <ul class="mj-ilink-picker__list" id="mj-ilink-picker-list" role="listbox">
+                @for (item of Items; track item.Key; let i = $index) {
+                    <li [id]="'mj-ilink-opt-' + i" role="option" class="mj-ilink-picker__item"
+                        [class.mj-ilink-picker__item--active]="i === ActiveIndex" [attr.aria-selected]="i === ActiveIndex"
+                        (mouseenter)="ActiveIndex = i" (click)="Choose(item)">
+                        <i class="mj-ilink-picker__icon" [class]="'mj-ilink-picker__icon ' + item.IconClass" aria-hidden="true"></i>
+                        <span class="mj-ilink-picker__text">
+                            <span class="mj-ilink-picker__label">{{ item.Label }}</span>
+                            @if (item.Sublabel) { <span class="mj-ilink-picker__sublabel">{{ item.Sublabel }}</span> }
+                        </span>
+                        @if (item.Kind === 'entity') { <i class="fa-solid fa-chevron-right mj-ilink-picker__drill" aria-hidden="true"></i> }
+                    </li>
+                } @empty {
+                    <li class="mj-ilink-picker__empty" role="presentation">{{ IsLoading ? 'Searching…' : 'No matches' }}</li>
+                }
+            </ul>
+            <div class="mj-ilink-picker__hint" aria-hidden="true">↑↓ move · Enter select · Tab switch · Esc close</div>
+        </div>
+    `,
+})
+export class MjInlineLinkPickerComponent extends BaseAngularComponent implements OnInit, AfterViewInit, OnDestroy {
+    private readonly cdr = inject(ChangeDetectorRef);
+    private searchSeq = 0;
+    private searchTimer: ReturnType<typeof setTimeout> | null = null;
+
+    @ViewChild('searchInput') SearchInputRef?: ElementRef<HTMLInputElement>;
+
+    /** Fixed (viewport) position of the popover. */
+    @Input() Anchor: InAppLinkPickerAnchor | null = null;
+    /** Initial list. */
+    @Input() Mode: InAppLinkPickerMode = 'records';
+
+    /** Canonical serialized token for the picked record / app. */
+    @Output() Picked = new EventEmitter<string>();
+    /** The user dismissed the picker (Esc / outside). */
+    @Output() Cancelled = new EventEmitter<void>();
+
+    public Query = '';
+    public Items: InAppLinkPickerItem[] = [];
+    public ActiveIndex = -1;
+    public IsLoading = false;
+    public SelectedEntity: InAppLinkPickerItem | null = null;
+
+    public get Placeholder(): string {
+        if (this.Mode === 'apps') {
+            return 'Search apps…';
+        }
+        return this.SelectedEntity ? `Search ${this.SelectedEntity.Label}…` : 'Search record types…';
+    }
+
+    ngOnInit(): void {
+        this.refresh();
+    }
+
+    ngAfterViewInit(): void {
+        queueMicrotask(() => this.SearchInputRef?.nativeElement.focus());
+    }
+
+    ngOnDestroy(): void {
+        this.clearTimer();
+        this.searchSeq++;
+    }
+
+    public SetMode(mode: InAppLinkPickerMode): void {
+        this.Mode = mode;
+        this.SelectedEntity = null;
+        this.Query = '';
+        this.refresh();
+        this.SearchInputRef?.nativeElement.focus();
+    }
+
+    public BackToEntities(): void {
+        this.SelectedEntity = null;
+        this.Query = '';
+        this.refresh();
+        this.SearchInputRef?.nativeElement.focus();
+    }
+
+    public OnQueryInput(event: Event): void {
+        this.Query = (event.target as HTMLInputElement).value;
+        this.refresh();
+    }
+
+    public OnKeydown(event: KeyboardEvent): void {
+        switch (event.key) {
+            case 'ArrowDown':
+                event.preventDefault();
+                this.moveActive(1);
+                break;
+            case 'ArrowUp':
+                event.preventDefault();
+                this.moveActive(-1);
+                break;
+            case 'Enter':
+                event.preventDefault();
+                if (this.ActiveIndex >= 0 && this.Items[this.ActiveIndex]) {
+                    this.Choose(this.Items[this.ActiveIndex]);
+                }
+                break;
+            case 'Escape':
+                event.preventDefault();
+                event.stopPropagation();
+                this.Cancelled.emit();
+                break;
+            case 'Tab':
+                event.preventDefault();
+                this.SetMode(this.Mode === 'records' ? 'apps' : 'records');
+                break;
+            case 'Backspace':
+                if (!this.Query && this.SelectedEntity) {
+                    event.preventDefault();
+                    this.BackToEntities();
+                }
+                break;
+        }
+    }
+
+    public Choose(item: InAppLinkPickerItem): void {
+        if (item.Kind === 'entity') {
+            this.SelectedEntity = item;
+            this.Query = '';
+            this.refresh();
+            this.SearchInputRef?.nativeElement.focus();
+            return;
+        }
+        const token = BuildTokenFromPickerItem(item);
+        if (token) {
+            this.Picked.emit(token);
+        }
+    }
+
+    private moveActive(delta: number): void {
+        const n = this.Items.length;
+        if (n === 0) {
+            return;
+        }
+        this.ActiveIndex = (this.ActiveIndex + delta + n) % n;
+        this.cdr.markForCheck();
+    }
+
+    private setItems(items: InAppLinkPickerItem[]): void {
+        this.Items = items;
+        this.ActiveIndex = items.length > 0 ? 0 : -1;
+        this.IsLoading = false;
+        this.cdr.markForCheck();
+    }
+
+    private clearTimer(): void {
+        if (this.searchTimer) {
+            clearTimeout(this.searchTimer);
+            this.searchTimer = null;
+        }
+    }
+
+    private refresh(): void {
+        this.clearTimer();
+        const seq = ++this.searchSeq;
+        const provider = this.ProviderToUse;
+        if (this.Mode === 'apps') {
+            this.setItems(SearchLinkableApps(provider, this.Query));
+            return;
+        }
+        const entity = this.SelectedEntity?.EntityName;
+        if (!entity) {
+            this.setItems(SearchLinkableEntities(provider, this.Query));
+            return;
+        }
+        this.IsLoading = true;
+        this.Items = [];
+        this.cdr.markForCheck();
+        this.searchTimer = setTimeout(async () => {
+            const items = await SearchLinkableRecords(provider, entity, this.Query);
+            if (seq === this.searchSeq) {
+                this.setItems(items);
+            }
+        }, RECORD_SEARCH_DEBOUNCE_MS);
+    }
+}

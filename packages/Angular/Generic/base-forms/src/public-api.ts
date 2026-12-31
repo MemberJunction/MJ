@@ -68,6 +68,14 @@ export * from './lib/comments/record-comments.component';
 export * from './lib/comments/unified-comment-composer/comment-mention-tokens';
 export * from './lib/comments/unified-comment-composer/comment-mention-text.component';
 export * from './lib/comments/unified-comment-composer/comment-composer.component';
+// Shared inline in-app link chips (records / apps / mentions) — token grammar lives in @memberjunction/global
+export * from './lib/inline-links/inline-link-model';
+export * from './lib/inline-links/inline-link-search';
+export * from './lib/inline-links/inline-link-editor-dom';
+export * from './lib/inline-links/inline-link-chip.component';
+export * from './lib/inline-links/inline-link-text.component';
+export * from './lib/inline-links/inline-link-picker.component';
+export * from './lib/inline-links/inline-link-editor.component';
 export * from './lib/metadata-overrides/form-record-metadata-overrides-coordinator.service';
 export * from './lib/metadata-overrides/field-override-badge.component';
 export * from './lib/field/form-field.component';

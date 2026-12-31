@@ -1,13 +1,15 @@
-import { Component, Input, Output, EventEmitter, ChangeDetectionStrategy, ChangeDetectorRef, inject, OnChanges, SimpleChanges, OnDestroy, ElementRef, Renderer2, HostBinding} from '@angular/core';
+import { Component, Input, Output, EventEmitter, ChangeDetectionStrategy, ChangeDetectorRef, inject, OnChanges, SimpleChanges, OnDestroy, ElementRef, Renderer2, HostBinding, ViewChild } from '@angular/core';
 import { Subscription } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { HtmlEditorComponent, HtmlEditorConfig, HtmlEditorContentChangeEvent, HtmlEditorPasteImageEvent } from '@memberjunction/ng-html-editor';
 import { ViewToggleOption } from '@memberjunction/ng-ui-components';
 import { BaseEntity, EntityInfo, EntityFieldInfo, EntityFieldTSType, CompositeKey, KeyValuePair, RunView, LogError, CoerceImageSrc, IsInlineImageDataUri, CoerceRawImageBase64ToDataUri, MaxStoredImageChars, MaxInlineImageBytes, FormatByteSize, ParseCssHexColor, PrettyPrintJson, IsDateOnlySQLType, FormatDateOnly, DocumentNumberingEngine } from '@memberjunction/core';
 import { BaseEngineRegistry } from '@memberjunction/core';
-import { ValidationErrorInfo, HighlightSearchMatches, detectRichTextFormat, RichTextFormat, UUIDsEqual } from '@memberjunction/global';
+import { ValidationErrorInfo, HighlightSearchMatches, detectRichTextFormat, RichTextFormat, UUIDsEqual, HasInAppLinkTokens } from '@memberjunction/global';
 import { FormContext } from '../types/form-types';
 import { FormNavigationEvent } from '../types/navigation-events';
+import { MjInlineLinkEditorComponent } from '../inline-links/inline-link-editor.component';
+import type { AppChipClickedEventArgs, RecordChipClickedEventArgs } from '../inline-links/inline-link-model';
 import { FORM_SECTION_FIELD_HOST, SectionRelevantFormContextChanged } from '../section-indicators/form-section-field-host';
 import { FormFieldEditCoordinator } from '../form-field-edit.coordinator';
 import {
@@ -3673,6 +3675,108 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   // GENERAL PROPERTIES
   // ============================================
 
+  // ============================================
+  // INLINE IN-APP LINK CHIPS (records / apps / mentions)
+  // ============================================
+
+  /**
+   * Inline Record / App chip support for multi-line text fields (same token syntax as Chat).
+   * - `'auto'` (default): read mode renders tokens as chips; edit mode keeps the plain textarea
+   *   (plus a "Link Record / App" button and `@` trigger) and switches to the chip editor when the
+   *   value already holds tokens or the user inserts one.
+   * - `'always'`: always edit multi-line fields with the chip editor.
+   * - `'off'`: plain text everywhere (tokens shown raw).
+   */
+  @Input() InlineLinks: 'auto' | 'always' | 'off' = 'auto';
+
+  @ViewChild('inlineLinkEditor') InlineLinkEditorRef?: MjInlineLinkEditorComponent;
+
+  /** Snapshot (per edit session) of whether the chip editor replaces the textarea; null = not yet decided. */
+  private _useInlineLinkEditor: boolean | null = null;
+  private _inlineLinkCacheValue: string | null = null;
+  private _inlineLinkCacheResult = false;
+
+  /** True when the current value contains at least one in-app link token (memoized per value). */
+  get HasInlineLinkTokens(): boolean {
+    const raw = this.Value;
+    if (typeof raw !== 'string' || !raw) return false;
+    if (raw !== this._inlineLinkCacheValue) {
+      this._inlineLinkCacheValue = raw;
+      this._inlineLinkCacheResult = HasInAppLinkTokens(raw);
+    }
+    return this._inlineLinkCacheResult;
+  }
+
+  /** Read mode: render the plain value through `<mj-inline-link-text>` chips. */
+  get ShowInlineLinkText(): boolean {
+    return this.InlineLinks !== 'off' && this.HasInlineLinkTokens;
+  }
+
+  /**
+   * Edit mode (Type `textarea`): use the atomic chip editor instead of the plain textarea.
+   * Snapshotted when edit mode starts so the control never swaps mid-keystroke.
+   */
+  get UseInlineLinkEditor(): boolean {
+    if (this.InlineLinks === 'off') return false;
+    if (this.InlineLinks === 'always') return true;
+    if (this._useInlineLinkEditor === null) {
+      this._useInlineLinkEditor = this.HasInlineLinkTokens;
+    }
+    return this._useInlineLinkEditor;
+  }
+
+  /** Value change from `<mj-inline-link-editor>` (exact stored text). */
+  OnInlineLinkValueChange(text: string): void {
+    this.imageUploadError = null;
+    this.Value = this.emptyInputToValue(text);
+  }
+
+  /** A record chip was activated: bubble a router-free `record` navigation request to the host. */
+  OnRecordChipClicked(event: RecordChipClickedEventArgs): void {
+    this.Navigate.emit({
+      Kind: 'record',
+      EntityName: event.EntityName,
+      PrimaryKey: event.PrimaryKey,
+      ...(event.OpenInNewTab ? { OpenInNewTab: true } : {}),
+    });
+  }
+
+  /** An app chip was activated: bubble a router-free `app` navigation request to the host. */
+  OnAppChipClicked(event: AppChipClickedEventArgs): void {
+    this.Navigate.emit({
+      Kind: 'app',
+      AppNameOrID: event.AppNameOrID,
+      NavItemName: event.NavItemName,
+      QueryParams: event.QueryParams,
+    });
+  }
+
+  /** `@` typed at a word start in the plain textarea switches to the chip editor and opens the picker. */
+  OnTextareaKeydown(event: KeyboardEvent): void {
+    if (this.InlineLinks === 'off' || event.key !== '@' || event.ctrlKey || event.metaKey || event.isComposing) return;
+    const ta = event.target as HTMLTextAreaElement;
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? start;
+    if (start !== end || (start > 0 && !/\s/.test(ta.value.charAt(start - 1)))) return;
+    event.preventDefault();
+    this.switchToInlineLinkEditor(start, true);
+  }
+
+  /** "+ Link Record / App" under the plain textarea. */
+  OnTextareaLinkButton(textarea: HTMLTextAreaElement): void {
+    this.switchToInlineLinkEditor(textarea.selectionStart ?? textarea.value.length, false);
+  }
+
+  private switchToInlineLinkEditor(atSourceOffset: number, fromAt: boolean): void {
+    this._useInlineLinkEditor = true;
+    this.cdr.detectChanges();
+    const editor = this.InlineLinkEditorRef;
+    if (editor) {
+      editor.Focus(atSourceOffset);
+      editor.OpenPicker('records', null, atSourceOffset, fromAt);
+    }
+  }
+
   /** Whether the field's varchar(max) - long text that gets the wide read-only style */
   get IsLongText(): boolean {
     return this.FieldInfo?.Length === -1;
@@ -4065,6 +4169,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
         this._detectCacheResult = 'plain';
         this._editRichTextMode = null;
         this._htmlEditorMode = null;
+        this._useInlineLinkEditor = null;
         this.closeOriginalValuePopover();
       }
       // Reset validation state when exiting edit mode
@@ -4080,6 +4185,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       if (changes['EditMode']) {
         this._editRichTextMode = null;
         this._htmlEditorMode = null;
+        this._useInlineLinkEditor = null;
       }
       this.cdr.markForCheck();
     }

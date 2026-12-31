@@ -1,0 +1,167 @@
+import { ChangeDetectionStrategy, Component, ElementRef, EventEmitter, Input, OnDestroy, Output, ViewEncapsulation, inject } from '@angular/core';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import type { InAppLinkToken } from '@memberjunction/global';
+import { MjRecordPreviewPopoverService } from '../preview-popover/record-preview-popover.service';
+import type { FormNavigationEvent } from '../types/navigation-events';
+import {
+    AppChipClickedEventArgs,
+    BuildChipActivation,
+    IsOpenInNewTabGesture,
+    RecordChipClickedEventArgs,
+    ResolveInAppLinkChipView,
+    ResolveRecordChipCompositeKey,
+    type InAppLinkChipView,
+} from './inline-link-model';
+
+let chipInstanceCounter = 0;
+
+/**
+ * Shared inline pill for one in-app link token (record / app / agent / user / entity / query).
+ *
+ * L2/L3-safe: never navigates. Activation (click, Enter/Space) emits {@link RecordChipClicked}
+ * or {@link AppChipClicked}; the L4 host maps them onto `NavigationService`. Record chips show
+ * the shared MJ record hover-preview card. The label is text-bound — never `innerHTML`.
+ */
+@Component({
+    standalone: true,
+    selector: 'mj-inline-link-chip',
+    changeDetection: ChangeDetectionStrategy.OnPush,
+    encapsulation: ViewEncapsulation.None,
+    styleUrls: ['./inline-link-chip.css'],
+    template: `
+        @if (Token) {
+            <span
+                class="mj-ilink-chip"
+                [class]="'mj-ilink-chip ' + View.KindClass"
+                [class.mj-ilink-chip--navigable]="View.Navigable"
+                [class.mj-ilink-chip--unavailable]="Token.Kind === 'record' && !View.Navigable"
+                [attr.role]="View.Navigable ? 'link' : null"
+                [attr.tabindex]="View.Navigable ? 0 : null"
+                [attr.title]="View.Title"
+                [attr.aria-label]="View.Title"
+                [attr.data-ilink-kind]="Token.Kind"
+                (click)="OnActivate($event)"
+                (auxclick)="OnAuxClick($event)"
+                (keydown)="OnKeydown($event)"
+                (mouseenter)="OnHoverStart($event)"
+                (mouseleave)="OnHoverEnd()"
+                (focusin)="OnHoverStart($event)"
+                (focusout)="OnHoverEnd()">
+                <i class="mj-ilink-chip__icon" [class]="'mj-ilink-chip__icon ' + View.IconClass" aria-hidden="true"></i>
+                <span class="mj-ilink-chip__label">{{ View.Label }}</span>
+                @if (Removable) {
+                    <button type="button" class="mj-ilink-chip__remove" [attr.aria-label]="'Remove ' + View.Label"
+                        (click)="OnRemove($event)">&times;</button>
+                }
+            </span>
+        }
+    `,
+})
+export class MjInlineLinkChipComponent extends BaseAngularComponent implements OnDestroy {
+    private readonly previewService = inject(MjRecordPreviewPopoverService, { optional: true });
+    private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+    private readonly sourceId = `mj-ilink-chip-${++chipInstanceCounter}`;
+    private _token: InAppLinkToken | null = null;
+    private _view: InAppLinkChipView | null = null;
+
+    /** The parsed token to render (from `ParseInAppLinkTokens` in `@memberjunction/global`). */
+    @Input()
+    public set Token(value: InAppLinkToken | null) {
+        this._token = value;
+        this._view = null;
+    }
+    public get Token(): InAppLinkToken | null {
+        return this._token;
+    }
+
+    /** Shows an `×` button that emits {@link RemoveRequested}. */
+    @Input() Removable = false;
+
+    /** Enables the record hover-preview card (default on). */
+    @Input() EnablePreview = true;
+
+    /** The user activated a record chip. */
+    @Output() RecordChipClicked = new EventEmitter<RecordChipClickedEventArgs>();
+    /** The user activated an app-navigation chip. */
+    @Output() AppChipClicked = new EventEmitter<AppChipClickedEventArgs>();
+    /** The user clicked the chip's `×`. */
+    @Output() RemoveRequested = new EventEmitter<InAppLinkToken>();
+    /** Navigation requested from inside the hover-preview card (e.g. "Open record"). */
+    @Output() Navigate = new EventEmitter<FormNavigationEvent>();
+
+    /** Resolved presentation (memoized per token). */
+    public get View(): InAppLinkChipView {
+        if (!this._view && this._token) {
+            this._view = ResolveInAppLinkChipView(this._token, this.ProviderToUse);
+        }
+        return this._view ?? { KindClass: '', IconClass: '', Label: '', Title: '', Navigable: false };
+    }
+
+    public OnActivate(event: MouseEvent): void {
+        event.preventDefault();
+        event.stopPropagation();
+        this.activate(IsOpenInNewTabGesture(event));
+    }
+
+    public OnAuxClick(event: MouseEvent): void {
+        if (event.button === 1) {
+            event.preventDefault();
+            this.activate(true);
+        }
+    }
+
+    public OnKeydown(event: KeyboardEvent): void {
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            this.activate(IsOpenInNewTabGesture(event));
+        }
+    }
+
+    public OnRemove(event: MouseEvent): void {
+        event.preventDefault();
+        event.stopPropagation();
+        if (this._token) {
+            this.RemoveRequested.emit(this._token);
+        }
+    }
+
+    public OnHoverStart(event: Event): void {
+        const token = this._token;
+        if (!this.EnablePreview || !this.previewService || !token || token.Kind !== 'record' || !token.EntityName) {
+            return;
+        }
+        const key = ResolveRecordChipCompositeKey(token, this.ProviderToUse);
+        if (!key) {
+            return;
+        }
+        this.previewService.RequestOpen({
+            SourceID: this.sourceId,
+            EntityName: token.EntityName,
+            PrimaryKey: key,
+            DisplayName: token.DisplayLabel,
+            AnchorElement: (event.currentTarget as HTMLElement | null) ?? this.host.nativeElement,
+            Provider: this.Provider,
+            OnNavigate: e => this.Navigate.emit(e),
+        });
+    }
+
+    public OnHoverEnd(): void {
+        this.previewService?.RequestClose(this.sourceId);
+    }
+
+    ngOnDestroy(): void {
+        this.previewService?.RequestClose(this.sourceId, 0);
+    }
+
+    private activate(openInNewTab: boolean): void {
+        if (!this._token) {
+            return;
+        }
+        const args = BuildChipActivation(this._token, this.ProviderToUse, openInNewTab);
+        if (args instanceof RecordChipClickedEventArgs) {
+            this.RecordChipClicked.emit(args);
+        } else if (args instanceof AppChipClickedEventArgs) {
+            this.AppChipClicked.emit(args);
+        }
+    }
+}

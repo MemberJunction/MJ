@@ -1,0 +1,428 @@
+import {
+    AfterViewInit,
+    ChangeDetectionStrategy,
+    ChangeDetectorRef,
+    Component,
+    ElementRef,
+    EventEmitter,
+    Input,
+    OnDestroy,
+    Output,
+    ViewChild,
+    ViewEncapsulation,
+    inject,
+} from '@angular/core';
+import { DOCUMENT } from '@angular/common';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import {
+    DeleteBackwardAtSourceOffset,
+    DeleteForwardAtSourceOffset,
+    InsertAtSourceOffset,
+    ParseInAppLinkTokens,
+    ReplaceSourceRange,
+    type InAppLinkEditResult,
+    type InAppLinkToken,
+} from '@memberjunction/global';
+import { MjRecordPreviewPopoverService } from '../preview-popover/record-preview-popover.service';
+import type { FormNavigationEvent } from '../types/navigation-events';
+import {
+    AppChipClickedEventArgs,
+    BuildChipActivation,
+    RecordChipClickedEventArgs,
+    ResolveInAppLinkChipView,
+    ResolveRecordChipCompositeKey,
+} from './inline-link-model';
+import {
+    CHIP_REMOVE_ATTR,
+    ClosestEditorChip,
+    GetSourceSelection,
+    PlaceCaretAtSourceOffset,
+    RenderEditorContent,
+    SerializeEditorNodes,
+} from './inline-link-editor-dom';
+import { MjInlineLinkPickerComponent, type InAppLinkPickerAnchor, type InAppLinkPickerMode } from './inline-link-picker.component';
+
+/** Approximate picker width used to keep the popover inside the viewport. */
+const PICKER_WIDTH_PX = 330; // 320px popover + 10px viewport gutter
+
+/** Gap between the caret / button and the popover. */
+const PICKER_OFFSET_PX = 4; // small visual gap below the anchor
+
+/**
+ * Multi-line text editor with atomic inline Record / App chips, sharing the exact token
+ * grammar of Chat (`@memberjunction/global` `ParseInAppLinkTokens`).
+ *
+ * - `@` (at a word start) or the **+ Link Record / App** button opens the shared picker.
+ * - Chips are atomic: Backspace / Delete / the chip's `×` remove the whole token.
+ * - Ctrl/⌘+click a chip opens it (Shift adds "new tab") — routed out via events, never navigates.
+ * - Copy / cut put the raw tokens on the clipboard, so pasting into Chat, Tasks, Comments or
+ *   another field preserves every chip 1:1; pasted tokens hydrate into chips.
+ *
+ * The emitted {@link ValueChange} is always the exact stored text.
+ */
+@Component({
+    standalone: true,
+    selector: 'mj-inline-link-editor',
+    changeDetection: ChangeDetectionStrategy.OnPush,
+    encapsulation: ViewEncapsulation.None,
+    styleUrls: ['./inline-link-chip.css', './inline-link-editor.component.css'],
+    imports: [MjInlineLinkPickerComponent],
+    template: `
+        <div class="mj-ilink-editor" [class.mj-ilink-editor--disabled]="Disabled">
+            <div #surface class="mj-ilink-editor__surface"
+                role="textbox" aria-multiline="true"
+                [attr.contenteditable]="Disabled ? 'false' : 'true'"
+                [attr.aria-label]="AriaLabel"
+                [attr.aria-disabled]="Disabled ? 'true' : null"
+                [attr.data-testid]="TestId"
+                [attr.data-placeholder]="Placeholder"
+                (input)="OnInput()"
+                (keydown)="OnKeydown($event)"
+                (keyup)="RememberCaret()"
+                (mouseup)="RememberCaret()"
+                (paste)="OnPaste($event)"
+                (copy)="OnCopy($event, false)"
+                (cut)="OnCopy($event, true)"
+                (click)="OnSurfaceClick($event)"
+                (mouseover)="OnSurfaceHover($event)"
+                (mouseout)="OnSurfaceHoverEnd($event)"
+                (blur)="EditorBlurred.emit()"></div>
+            @if (!Disabled) {
+                <div class="mj-ilink-editor__toolbar">
+                    <button #linkButton type="button" class="mj-ilink-editor__link-btn" (mousedown)="$event.preventDefault()"
+                        (click)="OpenPicker('records', linkButton)">
+                        <i class="fa-solid fa-plus" aria-hidden="true"></i> Link Record / App
+                    </button>
+                    <span class="mj-ilink-editor__hint">Type &#64; to link · Ctrl/⌘+click a chip to open</span>
+                </div>
+            }
+            @if (PickerOpen) {
+                <mj-inline-link-picker [Provider]="Provider" [Anchor]="PickerAnchor" [Mode]="PickerMode"
+                    (Picked)="OnPicked($event)" (Cancelled)="OnPickerCancelled()"></mj-inline-link-picker>
+            }
+        </div>
+    `,
+})
+export class MjInlineLinkEditorComponent extends BaseAngularComponent implements AfterViewInit, OnDestroy {
+    private readonly cdr = inject(ChangeDetectorRef);
+    private readonly doc = inject(DOCUMENT);
+    private readonly previewService = inject(MjRecordPreviewPopoverService, { optional: true });
+    private readonly previewSourceId = `mj-ilink-editor-${Math.random().toString(36).slice(2)}`;
+    private _value = '';
+    private chipTokens = new WeakMap<HTMLElement, InAppLinkToken>();
+    private lastCaret: number | null = null;
+    private pendingInsertAt: number | null = null;
+    private pickerFromAt = false;
+    private outsideListener: ((e: MouseEvent) => void) | null = null;
+
+    @ViewChild('surface', { static: true }) SurfaceRef!: ElementRef<HTMLDivElement>;
+
+    /** The exact stored text (may contain in-app link tokens). */
+    @Input()
+    public set Value(value: string | null | undefined) {
+        const next = value ?? '';
+        if (next === this._value) {
+            return;
+        }
+        this._value = next;
+        if (this.SurfaceRef) {
+            this.render();
+        }
+    }
+    public get Value(): string {
+        return this._value;
+    }
+
+    @Input() Placeholder = 'Type @ to link a record or app…';
+    @Input() AriaLabel: string | null = null;
+    @Input() TestId: string | null = null;
+    @Input() Disabled = false;
+
+    /** Emits the exact stored text after every edit. */
+    @Output() ValueChange = new EventEmitter<string>();
+    /** Ctrl/⌘+click on a record chip. */
+    @Output() RecordChipClicked = new EventEmitter<RecordChipClickedEventArgs>();
+    /** Ctrl/⌘+click on an app chip. */
+    @Output() AppChipClicked = new EventEmitter<AppChipClickedEventArgs>();
+    /** Navigation requested from a record hover-preview card. */
+    @Output() Navigate = new EventEmitter<FormNavigationEvent>();
+    @Output() EditorBlurred = new EventEmitter<void>();
+
+    public PickerOpen = false;
+    public PickerMode: InAppLinkPickerMode = 'records';
+    public PickerAnchor: InAppLinkPickerAnchor | null = null;
+
+    private get surface(): HTMLDivElement {
+        return this.SurfaceRef.nativeElement;
+    }
+
+    ngAfterViewInit(): void {
+        this.render();
+    }
+
+    ngOnDestroy(): void {
+        this.detachOutsideListener();
+        this.previewService?.RequestClose(this.previewSourceId, 0);
+    }
+
+    // ── Public API ──────────────────────────────────────────────────────────
+
+    /** Focuses the editor, placing the caret at `sourceOffset` (default: end). */
+    public Focus(sourceOffset?: number): void {
+        this.surface.focus();
+        PlaceCaretAtSourceOffset(this.surface, sourceOffset ?? this._value.length);
+        this.RememberCaret();
+    }
+
+    /**
+     * Opens the shared Record / App picker. The pick is inserted at `atSourceOffset`, else the last
+     * caret position, else the end of the text.
+     */
+    public OpenPicker(mode: InAppLinkPickerMode = 'records', anchorEl?: HTMLElement | null, atSourceOffset?: number, fromAt = false): void {
+        if (this.Disabled) {
+            return;
+        }
+        this.pendingInsertAt = atSourceOffset ?? this.lastCaret ?? this._value.length;
+        this.pickerFromAt = fromAt;
+        this.PickerMode = mode;
+        this.PickerAnchor = this.computeAnchor(anchorEl ?? null);
+        this.PickerOpen = true;
+        this.attachOutsideListener();
+        this.cdr.markForCheck();
+    }
+
+    // ── Event handlers ──────────────────────────────────────────────────────
+
+    public OnInput(): void {
+        this.syncFromDom();
+        this.RememberCaret();
+    }
+
+    public RememberCaret(): void {
+        const sel = GetSourceSelection(this.surface);
+        if (sel) {
+            this.lastCaret = sel.End;
+        }
+    }
+
+    public OnKeydown(event: KeyboardEvent): void {
+        if (this.Disabled || event.isComposing) {
+            return;
+        }
+        const sel = GetSourceSelection(this.surface);
+        if (!sel) {
+            return;
+        }
+        if (event.key === '@' && !event.ctrlKey && !event.metaKey && sel.Start === sel.End && this.isWordStart(sel.Start)) {
+            event.preventDefault();
+            this.OpenPicker('records', null, sel.Start, true);
+        } else if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            event.preventDefault();
+            this.apply(ReplaceSourceRange(this._value, sel.Start, sel.End, '\n'));
+        } else if ((event.key === 'Backspace' || event.key === 'Delete') && sel.Start === sel.End) {
+            this.handleAtomicDelete(event, sel.Start);
+        }
+    }
+
+    public OnPaste(event: ClipboardEvent): void {
+        const text = event.clipboardData?.getData('text/plain');
+        const sel = GetSourceSelection(this.surface);
+        if (this.Disabled || text == null || !sel) {
+            return;
+        }
+        event.preventDefault();
+        this.apply(ReplaceSourceRange(this._value, sel.Start, sel.End, text.replace(/\r\n?/g, '\n')));
+    }
+
+    /** Copy / cut the selection's raw source (tokens intact) so chips survive pasting anywhere. */
+    public OnCopy(event: ClipboardEvent, cut: boolean): void {
+        const sel = GetSourceSelection(this.surface);
+        if (!sel || sel.Start === sel.End || !event.clipboardData) {
+            return;
+        }
+        event.preventDefault();
+        event.clipboardData.setData('text/plain', this._value.slice(sel.Start, sel.End));
+        if (cut && !this.Disabled) {
+            this.apply(ReplaceSourceRange(this._value, sel.Start, sel.End, ''));
+        }
+    }
+
+    public OnSurfaceClick(event: MouseEvent): void {
+        const target = event.target as Node | null;
+        const chip = ClosestEditorChip(target, this.surface);
+        if (!chip) {
+            return;
+        }
+        event.preventDefault();
+        if ((target as HTMLElement).closest?.(`[${CHIP_REMOVE_ATTR}]`)) {
+            this.removeChip(chip);
+        } else if (event.ctrlKey || event.metaKey) {
+            this.activateChip(chip, event.shiftKey);
+        }
+    }
+
+    public OnSurfaceHover(event: MouseEvent): void {
+        const chip = ClosestEditorChip(event.target as Node | null, this.surface);
+        const token = chip ? this.chipTokens.get(chip) : undefined;
+        if (!chip || !token || token.Kind !== 'record' || !token.EntityName || !this.previewService) {
+            return;
+        }
+        const key = ResolveRecordChipCompositeKey(token, this.ProviderToUse);
+        if (key) {
+            this.previewService.RequestOpen({
+                SourceID: this.previewSourceId,
+                EntityName: token.EntityName,
+                PrimaryKey: key,
+                DisplayName: token.DisplayLabel,
+                AnchorElement: chip,
+                Provider: this.Provider,
+                OnNavigate: e => this.Navigate.emit(e),
+            });
+        }
+    }
+
+    public OnSurfaceHoverEnd(event: MouseEvent): void {
+        if (ClosestEditorChip(event.target as Node | null, this.surface)) {
+            this.previewService?.RequestClose(this.previewSourceId);
+        }
+    }
+
+    public OnPicked(token: string): void {
+        const at = this.pendingInsertAt ?? this._value.length;
+        const next = this._value.charAt(at);
+        const suffix = next && /\s/.test(next) ? '' : ' ';
+        this.closePicker();
+        this.apply(InsertAtSourceOffset(this._value, at, token + suffix));
+    }
+
+    public OnPickerCancelled(): void {
+        const at = this.pendingInsertAt;
+        const fromAt = this.pickerFromAt;
+        this.closePicker();
+        if (fromAt && at != null) {
+            this.apply(InsertAtSourceOffset(this._value, at, '@')); // Esc after "@" keeps a literal @
+        } else {
+            this.Focus(at ?? undefined);
+        }
+    }
+
+    // ── Internals ───────────────────────────────────────────────────────────
+
+    private render(): void {
+        this.chipTokens = RenderEditorContent(
+            this.surface,
+            this._value,
+            t => ResolveInAppLinkChipView(t, this.ProviderToUse),
+            !this.Disabled
+        );
+    }
+
+    private syncFromDom(): void {
+        const next = SerializeEditorNodes(this.surface);
+        if (next !== this._value) {
+            this._value = next;
+            this.ValueChange.emit(next);
+        }
+    }
+
+    /** Applies a pure edit result: re-hydrate, restore caret, emit. */
+    private apply(result: InAppLinkEditResult): void {
+        const changed = result.Text !== this._value;
+        this._value = result.Text;
+        this.render();
+        this.surface.focus();
+        PlaceCaretAtSourceOffset(this.surface, result.Cursor);
+        this.lastCaret = result.Cursor;
+        if (changed) {
+            this.ValueChange.emit(result.Text);
+        }
+        this.cdr.markForCheck();
+    }
+
+    private handleAtomicDelete(event: KeyboardEvent, caret: number): void {
+        const parsed = ParseInAppLinkTokens(this._value);
+        const backward = event.key === 'Backspace';
+        const hit = parsed.Tokens.some(t => (backward ? t.SourceEnd === caret : t.SourceStart === caret));
+        if (hit) {
+            event.preventDefault();
+            this.apply(backward ? DeleteBackwardAtSourceOffset(this._value, caret) : DeleteForwardAtSourceOffset(this._value, caret));
+        }
+    }
+
+    private removeChip(chip: HTMLElement): void {
+        const range = this.doc.createRange();
+        range.setStartBefore(chip);
+        const at = SerializeEditorNodes(this.cloneBefore(range)).length;
+        const raw = this._value.slice(at);
+        const token = this.chipTokens.get(chip);
+        const len = token && raw.startsWith(token.RawToken) ? token.RawToken.length : 0;
+        this.apply({ Text: this._value.slice(0, at) + this._value.slice(at + len), Cursor: at });
+    }
+
+    private cloneBefore(range: Range): DocumentFragment {
+        const r = this.doc.createRange();
+        r.setStart(this.surface, 0);
+        r.setEnd(range.startContainer, range.startOffset);
+        return r.cloneContents();
+    }
+
+    private activateChip(chip: HTMLElement, openInNewTab: boolean): void {
+        const token = this.chipTokens.get(chip);
+        const args = token ? BuildChipActivation(token, this.ProviderToUse, openInNewTab) : null;
+        if (args instanceof RecordChipClickedEventArgs) {
+            this.RecordChipClicked.emit(args);
+        } else if (args instanceof AppChipClickedEventArgs) {
+            this.AppChipClicked.emit(args);
+        }
+    }
+
+    private isWordStart(offset: number): boolean {
+        return offset === 0 || /\s/.test(this._value.charAt(offset - 1));
+    }
+
+    private computeAnchor(anchorEl: HTMLElement | null): InAppLinkPickerAnchor {
+        let rect: DOMRect | null = anchorEl?.getBoundingClientRect() ?? null;
+        if (!rect) {
+            const caretRect = this.caretRect();
+            rect = caretRect && (caretRect.width > 0 || caretRect.height > 0) ? caretRect : this.surface.getBoundingClientRect();
+        }
+        const viewportWidth = this.doc.defaultView?.innerWidth ?? PICKER_WIDTH_PX;
+        return {
+            Top: rect.bottom + PICKER_OFFSET_PX,
+            Left: Math.max(PICKER_OFFSET_PX, Math.min(rect.left, viewportWidth - PICKER_WIDTH_PX)),
+        };
+    }
+
+    /** Caret rectangle, or null where `Range.getBoundingClientRect` is unavailable (some embedded hosts / jsdom). */
+    private caretRect(): DOMRect | null {
+        const sel = this.doc.getSelection();
+        const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+        return range && typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null;
+    }
+
+    private closePicker(): void {
+        this.PickerOpen = false;
+        this.pendingInsertAt = null;
+        this.pickerFromAt = false;
+        this.detachOutsideListener();
+        this.cdr.markForCheck();
+    }
+
+    private attachOutsideListener(): void {
+        this.detachOutsideListener();
+        this.outsideListener = (e: MouseEvent) => {
+            const target = e.target as Element | null;
+            if (!target?.closest?.('mj-inline-link-picker')) {
+                this.closePicker();
+            }
+        };
+        this.doc.addEventListener('mousedown', this.outsideListener, true);
+    }
+
+    private detachOutsideListener(): void {
+        if (this.outsideListener) {
+            this.doc.removeEventListener('mousedown', this.outsideListener, true);
+            this.outsideListener = null;
+        }
+    }
+}

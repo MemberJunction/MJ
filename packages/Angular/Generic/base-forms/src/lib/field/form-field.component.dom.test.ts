@@ -10,6 +10,11 @@ import { MjFormFieldComponent } from './form-field.component';
 import { MjRecordLinkDirective } from '../links/record-link.directive';
 import { FORM_SECTION_FIELD_HOST, type FormSectionFieldHost } from '../section-indicators/form-section-field-host';
 import { FormFieldEditCoordinator, type FormFieldEdit } from '../form-field-edit.coordinator';
+import { MjInlineLinkTextComponent } from '../inline-links/inline-link-text.component';
+import { MjInlineLinkEditorComponent } from '../inline-links/inline-link-editor.component';
+import type { FormNavigationEvent } from '../types/navigation-events';
+import { SerializeAppLinkToken, SerializeRecordLinkToken } from '@memberjunction/global';
+import type { IMetadataProvider } from '@memberjunction/core';
 
 /**
  * DOM-level spec for <mj-form-field> — the single most-used component in MJ forms.
@@ -151,7 +156,7 @@ function render(
 ): ComponentFixture<MjFormFieldComponent> {
   return renderComponentFixture(MjFormFieldComponent, {
     declarations: [MjFormFieldComponent, MjRecordLinkDirective],
-    imports: [CommonModule, MJViewToggleComponent, StubMarkdownComponent, StubCodeEditorComponent, StubHtmlEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
+    imports: [CommonModule, MJViewToggleComponent, StubMarkdownComponent, StubCodeEditorComponent, StubHtmlEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent, MjInlineLinkTextComponent, MjInlineLinkEditorComponent],
     inputs,
     setup,
   });
@@ -1455,3 +1460,106 @@ describe('MjFormFieldComponent — deprecated and disabled fields', () => {
   });
 });
 
+describe('MjFormFieldComponent — inline in-app link chips (DOM)', () => {
+  /** Metadata fake: an entity whose PK is NOT named `ID`, plus one application. */
+  function linkProvider(): IMetadataProvider {
+    const accounts = { Name: 'Accounts', DisplayNameOrName: 'Accounts', Icon: 'fa-solid fa-building', PrimaryKeys: [{ Name: 'AccountID' }] };
+    return {
+      EntityByName: (name: string) => (name === 'Accounts' ? accounts : undefined),
+      Entities: [],
+      Applications: [{ ID: 'app-1', Name: 'Inbox', Path: 'inbox', Icon: 'fa-solid fa-inbox' }],
+    } as unknown as IMetadataProvider;
+  }
+  const REC = SerializeRecordLinkToken('Accounts', 'Acme', { AccountID: 'a1' });
+  const APP = SerializeAppLinkToken({ AppNameOrID: 'Inbox', NavItemName: 'Calendar', Label: 'Calendar' })!;
+
+  function renderLinks(value: string, inputs: Record<string, unknown> = {}) {
+    const f = render({ Record: makeWidget({ Description: value }), FieldName: 'Description', Type: 'textarea', Provider: linkProvider(), ...inputs });
+    const nav: FormNavigationEvent[] = [];
+    f.componentInstance.Navigate.subscribe((e: FormNavigationEvent) => nav.push(e));
+    return { f, nav };
+  }
+
+  it('read mode renders tokens as chips and keeps the surrounding text', () => {
+    const { f } = renderLinks(`See ${REC} then ${APP}`);
+    expect(queryAll(f, '.mj-ilink-chip')).toHaveLength(2);
+    expect(text(f, '.mj-forms-field-value--inline-links')?.replace(/\s+/g, ' ').trim()).toBe('See Acme then Calendar');
+  });
+
+  it('record chip activation bubbles a router-free record Navigate event with the real PK', () => {
+    const { f, nav } = renderLinks(`See ${REC}`);
+    (query(f, '.mj-ilink-chip') as HTMLElement).click();
+    expect(nav).toHaveLength(1);
+    expect(nav[0].Kind).toBe('record');
+    if (nav[0].Kind === 'record') {
+      expect(nav[0].EntityName).toBe('Accounts');
+      expect(nav[0].PrimaryKey.KeyValuePairs).toEqual([{ FieldName: 'AccountID', Value: 'a1' }]);
+      expect(nav[0].OpenInNewTab).toBeUndefined();
+    }
+  });
+
+  it('app chip activation bubbles an app Navigate event (host routes via NavigationService)', () => {
+    const { f, nav } = renderLinks(APP);
+    (query(f, '.mj-ilink-chip') as HTMLElement).click();
+    expect(nav).toEqual([{ Kind: 'app', AppNameOrID: 'Inbox', NavItemName: 'Calendar', QueryParams: undefined }]);
+  });
+
+  it('InlineLinks="off" shows the raw stored text', () => {
+    const { f } = renderLinks(`See ${REC}`, { InlineLinks: 'off' });
+    expect(query(f, '.mj-ilink-chip')).toBeNull();
+    expect(text(f, '.mj-forms-field-value')).toContain('"type":"record"');
+  });
+
+  it('edit mode uses the chip editor when the value already holds tokens, and edits write through', () => {
+    const { f } = renderLinks(`See ${REC}`, { EditMode: true });
+    expect(query(f, 'textarea.mj-forms-field-input--textarea')).toBeNull();
+    const surface = query(f, '[data-testid="form-field-Description"]') as HTMLElement;
+    expect(surface.getAttribute('role')).toBe('textbox');
+    expect(surface.querySelectorAll('.mj-ilink-chip')).toHaveLength(1);
+    const editor = f.debugElement.query((d) => d.name === 'mj-inline-link-editor').componentInstance as MjInlineLinkEditorComponent;
+    editor.ValueChange.emit(`Saw ${REC}`);
+    expect(f.componentInstance.Record.Get('Description')).toBe(`Saw ${REC}`);
+  });
+
+  it('edit mode keeps the plain textarea for token-free values and offers a Link Record / App button', () => {
+    const { f } = renderLinks('plain notes', { EditMode: true });
+    expect(query(f, 'textarea.mj-forms-field-input--textarea')).not.toBeNull();
+    expect(query(f, 'mj-inline-link-editor')).toBeNull();
+    (query(f, '[data-testid="form-field-link-Description"]') as HTMLButtonElement).click();
+    f.detectChanges();
+    expect(query(f, 'textarea.mj-forms-field-input--textarea')).toBeNull();
+    expect(query(f, 'mj-inline-link-picker')).not.toBeNull();
+  });
+
+  it('typing @ at a word start in the textarea switches to the chip editor with the picker open', () => {
+    const { f } = renderLinks('hello ', { EditMode: true });
+    const area = query(f, 'textarea.mj-forms-field-input--textarea') as HTMLTextAreaElement;
+    area.setSelectionRange(6, 6);
+    const ev = new KeyboardEvent('keydown', { key: '@', bubbles: true, cancelable: true });
+    area.dispatchEvent(ev);
+    f.detectChanges();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(query(f, 'mj-inline-link-picker')).not.toBeNull();
+  });
+
+  it('@ inside a word (an email) leaves the textarea alone', () => {
+    const { f } = renderLinks('bob', { EditMode: true });
+    const area = query(f, 'textarea.mj-forms-field-input--textarea') as HTMLTextAreaElement;
+    area.setSelectionRange(3, 3);
+    const ev = new KeyboardEvent('keydown', { key: '@', bubbles: true, cancelable: true });
+    area.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(false);
+    expect(query(f, 'mj-inline-link-editor')).toBeNull();
+  });
+
+  it('InlineLinks="off" hides the link button in edit mode', () => {
+    const { f } = renderLinks('plain', { EditMode: true, InlineLinks: 'off' });
+    expect(query(f, '[data-testid="form-field-link-Description"]')).toBeNull();
+    expect(query(f, 'textarea.mj-forms-field-input--textarea')).not.toBeNull();
+  });
+
+  it('InlineLinks="always" uses the chip editor even without tokens', () => {
+    const { f } = renderLinks('plain', { EditMode: true, InlineLinks: 'always' });
+    expect(query(f, 'mj-inline-link-editor')).not.toBeNull();
+  });
+});

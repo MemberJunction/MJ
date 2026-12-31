@@ -20,6 +20,7 @@ import { BaseEntity, CompositeKey, IMetadataProvider } from '@memberjunction/cor
  */
 export type FormNavigationEvent =
   | RecordNavigationEvent
+  | AppNavigationEvent
   | ExternalLinkNavigationEvent
   | EmailLinkNavigationEvent
   | EntityHierarchyNavigationEvent
@@ -40,6 +41,21 @@ export interface RecordNavigationEvent {
   PrimaryKey: CompositeKey;
   /** Whether to force opening in a new tab. When omitted, NavigationService uses its default behavior (shift-key detection). */
   OpenInNewTab?: boolean;
+}
+
+/**
+ * User activated an inline App Navigation chip (`@{"type":"app",...}` / `[[app:...]]`) inside a
+ * multi-line / rich-text field. The host switches applications through its own navigation
+ * service (Explorer: `NavigationService.OpenAppFromChat`) — never a browser URL.
+ */
+export interface AppNavigationEvent {
+  Kind: 'app';
+  /** Target application name, URL path slug, or UUID. */
+  AppNameOrID: string;
+  /** Optional navigation item inside the target application. */
+  NavItemName?: string;
+  /** Optional sanitized query parameters to apply on the target tab. */
+  QueryParams?: Record<string, string>;
 }
 
 /**
