@@ -96,9 +96,12 @@ export type { WorkspacePackageCheck, WorkspacePackageDiscovery } from './install
 export {
     SnapshotExistingCatalogAgentsAndSkills,
     BackfillNewlyAddedCatalogAgentAndSkillPermissions,
+    TrySnapshotExistingCatalogAgentsAndSkills,
+    TryBackfillNewlyAddedCatalogAgentAndSkillPermissions,
 } from './install/catalog-permission-backfill.js';
 export type {
     CatalogAgentAndSkillSnapshot,
+    CatalogPermissionBackfillFailure,
     CatalogPermissionBackfillResult,
 } from './install/catalog-permission-backfill.js';
 

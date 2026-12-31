@@ -32,12 +32,12 @@
  *   PE4  — DENY: an unknown domain fails CLOSED (Allowed=false + self-explaining Reason; `[]` rows)
  *   PE5  — DENY: the AI Agent provider refuses a domain-wide (null-resource) check and denies a
  *          stranger resource id — through a real provider, not a mock
- *   PE6  ★ DIFFERENCE: the agent two-access-path contract — the cached runtime helper is
- *          OPEN-by-default (View+Run for a non-owner) while the unified provider is
- *          CLOSED-by-default (`[]`, Execute denied) over the SAME zero-grant agent. BY DESIGN.
- *   PE7  ★ DIFFERENCE: the identical contract for AI Skills (helper open / provider closed)
- *   PE8  ★ DENY: once ANY grant row exists for a skill, the open default switches OFF — a
- *          non-matching user gets NOTHING; plus the Delete⇒Edit⇒Run⇒View hierarchy collapse.
+ *   PE6  ★ AGREEMENT: the agent two-access-path contract — the cached runtime helper and the
+ *          unified provider both refuse a non-owner on an agent with NO grant rows, and both
+ *          let that non-owner run an agent whose Everyone row grants Run.
+ *   PE7  ★ AGREEMENT: the identical contract for AI Skills
+ *   PE8  ★ DENY: no grant rows → a non-owner gets NOTHING; an Everyone row → View+Run; a row for
+ *          someone else → NOTHING; plus the Delete⇒Edit⇒Run⇒View hierarchy collapse.
  *          Pure, in-memory, zero-mutation (synthetic unsaved rows through the exported pure core).
  *   PE9  ★ DIFFERENCE (two real identities): the seeded role-less user `it-nogrant@integration.test`
  *          has NO Read on the seeded RLS entity while the context user does — the Entity
@@ -66,7 +66,7 @@
  * throwaway `MJ: Permission Domains` rows tagged `(mj-integration-test — safe to delete)`, removed
  * in a best-effort Teardown. No existing record — and no real user's permissions — is ever touched.
  */
-import { RunView, UserInfo, UserRoleInfo, PermissionProviderBase, AuthorizationEvaluator } from '@memberjunction/core';
+import { RunView, UserInfo, UserRoleInfo, PermissionProviderBase, AuthorizationEvaluator, IsOwnerOrSystemUser } from '@memberjunction/core';
 import type {
     IMetadataProvider,
     NormalizedPermission,
@@ -227,8 +227,9 @@ let noGrantUserMemo: { User: UserInfo | undefined } | undefined = undefined;
  * resource's OWNER, so evaluating as the harness's high-privilege context user can mask the
  * default policy entirely on a DB whose agents/skills were all created by that same admin (exactly
  * what happens on a freshly-seeded dev database). A genuinely low-privilege identity makes the
- * open-by-default half meaningful — the helper must grant View+Run to a user with NO roles at all.
- * Falls back to the context user when the seed is absent.
+ * no-rows half meaningful — the helper must refuse a user with NO roles at all.
+ * Falls back to the context user when the seed is absent; the checks skip when that user is an
+ * Owner or the system user, whom every path lets through.
  */
 async function nonOwnerIdentity(ctx: IntegrationCheckContext): Promise<{ User: UserInfo; Label: string; Seeded: boolean }> {
     const seeded = await loadSeededNoGrantUser(ctx);
@@ -265,11 +266,15 @@ function findZeroGrantNonOwnedSkill(engine: AIEngineBase, user: UserInfo): MJAIS
 async function makeUnsavedSkillPermission(
     ctx: IntegrationCheckContext,
     skillId: string,
-    grant: { userId?: string | null; roleId?: string | null; canView?: boolean; canRun?: boolean; canEdit?: boolean; canDelete?: boolean }
+    grant: {
+        type?: MJAISkillPermissionEntity['Type']; userId?: string | null; roleId?: string | null;
+        canView?: boolean; canRun?: boolean; canEdit?: boolean; canDelete?: boolean;
+    }
 ): Promise<MJAISkillPermissionEntity> {
     const p = await ctx.Provider.GetEntityObject<MJAISkillPermissionEntity>('MJ: AI Skill Permissions', ctx.User);
     p.NewRecord();
     p.SkillID = skillId;
+    p.Type = grant.type ?? (grant.userId ? 'User' : 'Role');
     p.UserID = grant.userId ?? null;
     p.RoleID = grant.roleId ?? null;
     p.CanView = grant.canView === true;
@@ -578,26 +583,59 @@ export async function CheckPe5_AgentProviderDenies(ctx: IntegrationCheckContext)
     return CheckPe5AgentProviderDenies(ctx);
 }
 
+/** True when a row is an Everyone grant that lets every signed-in user run its resource. */
+function isEveryoneRunGrant(row: { Type?: string | null; CanRun?: boolean; CanEdit?: boolean; CanDelete?: boolean }): boolean {
+    return row.Type === 'Everyone' && (row.CanRun === true || row.CanEdit === true || row.CanDelete === true);
+}
+
+/** A root agent the user does not own whose Everyone row grants Run, or undefined when none exists. */
+function findEveryoneRunAgent(engine: AIEngineBase, user: UserInfo): MJAIAgentEntity | undefined {
+    const open = new Set(engine.AgentPermissions.filter(isEveryoneRunGrant).map(p => p.AgentID.toLowerCase()));
+    return engine.Agents.find(a => open.has(a.ID.toLowerCase()) && !a.BaseAgentID && !UUIDsEqual(a.OwnerUserID, user.ID));
+}
+
+/** A skill the user did not create whose Everyone row grants Run, or undefined when none exists. */
+function findEveryoneRunSkill(engine: AIEngineBase, user: UserInfo): MJAISkillEntity | undefined {
+    const open = new Set(engine.SkillPermissions.filter(isEveryoneRunGrant).map(p => p.SkillID.toLowerCase()));
+    return engine.Skills.find(s => open.has(s.ID.toLowerCase()) && !UUIDsEqual(s.CreatedByUserID, user.ID));
+}
+
 /**
- * PE6 ★ — the TWO-ACCESS-PATH contract for AI Agents, the headline asymmetry of this domain.
+ * The low-privilege identity the dual-path checks evaluate as. Skips when only an Owner or the
+ * system user is available: every path lets those through, so the checks would prove nothing.
+ */
+async function dualPathIdentity(ctx: IntegrationCheckContext): Promise<{ User: UserInfo; Label: string; Seeded: boolean }> {
+    const identity = await nonOwnerIdentity(ctx);
+    if (IsOwnerOrSystemUser(identity.User)) {
+        SkipCheck(`'${identity.Label}' is an Owner or the system user, whom every permission path lets through — ` +
+            `seed a low-privilege identity with: ${SEED_FIXTURES_COMMAND}`);
+    }
+    return identity;
+}
+
+/** Fails unless the helper result grants nothing at all. */
+function assertHelperGrantsNothing(perms: { canView: boolean; canRun: boolean; canEdit: boolean; canDelete: boolean }, what: string): void {
+    AssertEqual(perms.canView, false, `runtime helper granted View on ${what} with no grant rows — owner-only default broken (SECURITY)`);
+    AssertEqual(perms.canRun, false, `runtime helper granted Run on ${what} with no grant rows — owner-only default broken (SECURITY)`);
+    AssertEqual(perms.canEdit, false, `runtime helper granted Edit on ${what} to a NON-OWNER`);
+    AssertEqual(perms.canDelete, false, `runtime helper granted Delete on ${what} to a NON-OWNER`);
+}
+
+/**
+ * PE6 ★ — the TWO-ACCESS-PATH contract for AI Agents.
  *
- * Both paths read the SAME `MJ: AI Agent Permissions` table, and they DELIBERATELY disagree:
- *   - `AIAgentPermissionHelper` (cached, `@memberjunction/ai-engine-base`) is the hot runtime gate
- *     and is **OPEN by default**: with no grant rows, ANY user may View and Run; only the owner
- *     may Edit or Delete.
+ * Both paths read the SAME `MJ: AI Agent Permissions` table and must give the same answer:
+ *   - `AIAgentPermissionHelper` (cached, `@memberjunction/ai-engine-base`) is the hot runtime gate.
  *   - `AIAgentPermissionProvider` (per-query, `@memberjunction/core-entities`) is the audit /
- *     Sharing-Center view and is **CLOSED by default**: it reports only EXPLICIT grants, so the
- *     same agent yields `[]` and a denied Execute.
- *
- * This is by design (guides/UNIFIED_PERMISSIONS_GUIDE.md §3) and is pinned here so nobody
- * "fixes" one path into agreement with the other. The difference — not either result alone —
- * is the assertion, so a high-privilege context user cannot make this check vacuous.
+ *     Sharing-Center view.
+ * With no grant rows, neither lets a non-owner see or run the agent. With an Everyone row that
+ * grants Run, both let that non-owner run it. Anonymous principals never match Everyone rows.
  */
 export async function CheckPe6AgentDualPathDefault(ctx: IntegrationCheckContext): Promise<void> {
     const ai = await configuredAIEngine(ctx);
     Assert(ai.Agents.length > 0, 'no AI Agents in metadata — cannot exercise the agent permission paths');
 
-    const identity = await nonOwnerIdentity(ctx);
+    const identity = await dualPathIdentity(ctx);
     const agent = findZeroGrantNonOwnedAgent(ai, identity.User);
     if (!agent) {
         SkipCheck(`no agent with zero 'MJ: AI Agent Permissions' rows that '${identity.Label}' does not own ` +
@@ -605,15 +643,12 @@ export async function CheckPe6AgentDualPathDefault(ctx: IntegrationCheckContext)
             (identity.Seeded ? '' : ` — seed a low-privilege identity with: ${SEED_FIXTURES_COMMAND}`));
     }
 
-    // Path 1 — cached runtime helper: OPEN by default for a non-owner.
+    // Path 1 — cached runtime helper: nothing for a non-owner when there are no rows.
     const helper = await AIAgentPermissionHelper.GetEffectivePermissions(agent.ID, identity.User);
     AssertEqual(helper.isOwner, false, `fixture selection failed: helper reports '${identity.Label}' as the owner of '${agent.Name}'`);
-    AssertEqual(helper.canView, true, `runtime helper denied View on zero-grant agent '${agent.Name}' — open-by-default broken`);
-    AssertEqual(helper.canRun, true, `runtime helper denied Run on zero-grant agent '${agent.Name}' — open-by-default broken`);
-    AssertEqual(helper.canEdit, false, `runtime helper granted Edit on '${agent.Name}' to a NON-OWNER — owner-only broken`);
-    AssertEqual(helper.canDelete, false, `runtime helper granted Delete on '${agent.Name}' to a NON-OWNER — owner-only broken`);
+    assertHelperGrantsNothing(helper, `agent '${agent.Name}'`);
 
-    // Path 2 — unified provider over the SAME table: CLOSED by default.
+    // Path 2 — unified provider over the SAME table: the same answer.
     const engine = await configuredEngine(ctx);
     const provider = engine.GetProvider('AI Agent Permissions');
     if (!provider) {
@@ -625,12 +660,17 @@ export async function CheckPe6AgentDualPathDefault(ctx: IntegrationCheckContext)
     const execCheck = await provider.CheckPermission(identity.User, 'AI Agents', agent.ID, 'Execute');
     AssertEqual(execCheck.Allowed, false, 'unified provider ALLOWED Execute on a zero-grant agent — closed-by-default broken');
 
-    // The contract IS the divergence.
-    Assert(
-        helper.canRun !== execCheck.Allowed,
-        'the two access paths agreed on a zero-grant agent — the documented open/closed asymmetry has collapsed'
-    );
-    console.log(`      → agent '${agent.Name}' as '${identity.Label}': helper=open(View+Run) provider=closed([]) — asymmetry intact`);
+    // An Everyone run grant opens the agent on both paths.
+    const everyoneAgent = findEveryoneRunAgent(ai, identity.User);
+    if (!everyoneAgent) {
+        skipNote('PE6', 'no root agent carries an Everyone run grant — only the no-rows half was verified');
+        return;
+    }
+    const helperOpen = await AIAgentPermissionHelper.GetEffectivePermissions(everyoneAgent.ID, identity.User);
+    AssertEqual(helperOpen.canRun, true, `runtime helper refused Run on '${everyoneAgent.Name}' despite its Everyone grant`);
+    const execOpen = await provider.CheckPermission(identity.User, 'AI Agents', everyoneAgent.ID, 'Execute');
+    AssertEqual(execOpen.Allowed, true, `unified provider refused Execute on '${everyoneAgent.Name}' despite its Everyone grant`);
+    console.log(`      → as '${identity.Label}': '${agent.Name}' (no rows) closed on both paths; '${everyoneAgent.Name}' (Everyone) open on both`);
 }
 
 /** @deprecated Use {@link CheckPe6AgentDualPathDefault}. */
@@ -640,9 +680,8 @@ export async function CheckPe6_AgentDualPathDefault(ctx: IntegrationCheckContext
 
 /**
  * PE7 ★ — the identical two-access-path contract for AI Skills. Skills mirror Agents exactly
- * (`AISkillPermissionHelper` open-by-default vs `AISkillPermissionProvider` closed-by-default over
- * `MJ: AI Skill Permissions`), and pinning both means a change to the shared pattern cannot land
- * silently on one resource type.
+ * (`AISkillPermissionHelper` vs `AISkillPermissionProvider` over `MJ: AI Skill Permissions`), and
+ * pinning both means a change to the shared rule cannot land silently on one resource type.
  */
 export async function CheckPe7SkillDualPathDefault(ctx: IntegrationCheckContext): Promise<void> {
     const ai = await configuredAIEngine(ctx);
@@ -650,7 +689,7 @@ export async function CheckPe7SkillDualPathDefault(ctx: IntegrationCheckContext)
         SkipCheck('no AI Skills in metadata — the skill permission paths are unexercised');
     }
 
-    const identity = await nonOwnerIdentity(ctx);
+    const identity = await dualPathIdentity(ctx);
     const skill = findZeroGrantNonOwnedSkill(ai, identity.User);
     if (!skill) {
         SkipCheck(`no skill with zero 'MJ: AI Skill Permissions' rows that '${identity.Label}' does not own ` +
@@ -660,10 +699,7 @@ export async function CheckPe7SkillDualPathDefault(ctx: IntegrationCheckContext)
 
     const helper = await AISkillPermissionHelper.GetEffectivePermissions(skill.ID, identity.User);
     AssertEqual(helper.isOwner, false, `fixture selection failed: helper reports '${identity.Label}' as the owner of skill '${skill.Name}'`);
-    AssertEqual(helper.canView, true, `runtime helper denied View on zero-grant skill '${skill.Name}' — open-by-default broken`);
-    AssertEqual(helper.canRun, true, `runtime helper denied Run on zero-grant skill '${skill.Name}' — open-by-default broken`);
-    AssertEqual(helper.canEdit, false, `runtime helper granted Edit on '${skill.Name}' to a NON-OWNER — owner-only broken`);
-    AssertEqual(helper.canDelete, false, `runtime helper granted Delete on '${skill.Name}' to a NON-OWNER — owner-only broken`);
+    assertHelperGrantsNothing(helper, `skill '${skill.Name}'`);
 
     const engine = await configuredEngine(ctx);
     const provider = engine.GetProvider('AI Skill Permissions');
@@ -676,11 +712,16 @@ export async function CheckPe7SkillDualPathDefault(ctx: IntegrationCheckContext)
     const execCheck = await provider.CheckPermission(identity.User, 'AI Skills', skill.ID, 'Execute');
     AssertEqual(execCheck.Allowed, false, 'unified provider ALLOWED Execute on a zero-grant skill — closed-by-default broken');
 
-    Assert(
-        helper.canRun !== execCheck.Allowed,
-        'the two skill access paths agreed on a zero-grant skill — the documented asymmetry has collapsed'
-    );
-    console.log(`      → skill '${skill.Name}' as '${identity.Label}': helper=open(View+Run) provider=closed([]) — asymmetry intact`);
+    const everyoneSkill = findEveryoneRunSkill(ai, identity.User);
+    if (!everyoneSkill) {
+        skipNote('PE7', 'no skill carries an Everyone run grant — only the no-rows half was verified');
+        return;
+    }
+    const helperOpen = await AISkillPermissionHelper.GetEffectivePermissions(everyoneSkill.ID, identity.User);
+    AssertEqual(helperOpen.canRun, true, `runtime helper refused Run on skill '${everyoneSkill.Name}' despite its Everyone grant`);
+    const execOpen = await provider.CheckPermission(identity.User, 'AI Skills', everyoneSkill.ID, 'Execute');
+    AssertEqual(execOpen.Allowed, true, `unified provider refused Execute on skill '${everyoneSkill.Name}' despite its Everyone grant`);
+    console.log(`      → as '${identity.Label}': '${skill.Name}' (no rows) closed on both paths; '${everyoneSkill.Name}' (Everyone) open on both`);
 }
 
 /** @deprecated Use {@link CheckPe7SkillDualPathDefault}. */
@@ -689,11 +730,10 @@ export async function CheckPe7_SkillDualPathDefault(ctx: IntegrationCheckContext
 }
 
 /**
- * PE8 ★ — the open default SWITCHES OFF once any grant row exists, plus the hierarchy collapse.
+ * PE8 ★ — the runtime helper's grant-row policy, plus the hierarchy collapse.
  *
- * This is the deny half of the runtime helper's policy and the easiest place for a regression to
- * hide: "open by default" must mean "open ONLY while the grant list is empty". The moment a skill
- * has ANY row, a user who matches none of them must get NOTHING — not the open default.
+ * With no rows a non-owner gets NOTHING. An Everyone row gives every signed-in user exactly its
+ * flags. A row that names someone else gives this user NOTHING.
  *
  * Exercised through `AISkillPermissionHelper.ComputeEffectivePermissions`, the exported PURE core
  * over already-loaded arrays, with UNSAVED synthetic rows. Zero mutation, fully deterministic,
@@ -709,17 +749,24 @@ export async function CheckPe8SkillGrantsCloseTheDefault(ctx: IntegrationCheckCo
     }
     const other = STRANGER_RESOURCE_ID; // a grantee id that is definitively not the evaluated user
 
-    // 1. Empty grant list → OPEN (View + Run), owner-only Edit/Delete.
-    const open = AISkillPermissionHelper.ComputeEffectivePermissions(skill, [], identity.User);
-    AssertEqual(open.canView, true, 'empty grant list did not yield the open View default');
-    AssertEqual(open.canRun, true, 'empty grant list did not yield the open Run default');
-    AssertEqual(open.canEdit, false, 'empty grant list granted Edit to a non-owner');
+    // 1. Empty grant list → nothing for a non-owner.
+    const none = AISkillPermissionHelper.ComputeEffectivePermissions(skill, [], identity.User);
+    AssertEqual(none.canView, false, 'empty grant list yielded View to a non-owner — owner-only default broken (SECURITY)');
+    AssertEqual(none.canRun, false, 'empty grant list yielded Run to a non-owner — owner-only default broken (SECURITY)');
+    AssertEqual(none.canEdit, false, 'empty grant list granted Edit to a non-owner');
 
-    // 2. A grant row exists but targets SOMEONE ELSE → the default is off; this user gets NOTHING.
+    // 1b. An Everyone View + Run row → exactly View + Run for any signed-in user.
+    const everyone = await makeUnsavedSkillPermission(ctx, skill.ID, { type: 'Everyone', canView: true, canRun: true });
+    const open = AISkillPermissionHelper.ComputeEffectivePermissions(skill, [everyone], identity.User);
+    AssertEqual(open.canView, true, 'an Everyone row did not yield View');
+    AssertEqual(open.canRun, true, 'an Everyone row did not yield Run');
+    AssertEqual(open.canEdit, false, 'an Everyone View + Run row ESCALATED to Edit (SECURITY)');
+
+    // 2. A grant row exists but targets SOMEONE ELSE → this user gets NOTHING.
     const foreign = await makeUnsavedSkillPermission(ctx, skill.ID, { userId: other, canView: true, canRun: true });
     const closed = AISkillPermissionHelper.ComputeEffectivePermissions(skill, [foreign], identity.User);
-    AssertEqual(closed.canView, false, 'a non-matching grant row still yielded View — the open default did not switch off (SECURITY)');
-    AssertEqual(closed.canRun, false, 'a non-matching grant row still yielded Run — the open default did not switch off (SECURITY)');
+    AssertEqual(closed.canView, false, 'a grant row for someone else yielded View (SECURITY)');
+    AssertEqual(closed.canRun, false, 'a grant row for someone else yielded Run (SECURITY)');
     AssertEqual(closed.canEdit, false, 'a non-matching grant row yielded Edit');
     AssertEqual(closed.canDelete, false, 'a non-matching grant row yielded Delete');
 
@@ -739,7 +786,7 @@ export async function CheckPe8SkillGrantsCloseTheDefault(ctx: IntegrationCheckCo
     AssertEqual(runResult.canEdit, false, 'Run ESCALATED to Edit — the hierarchy is one-directional (SECURITY)');
     AssertEqual(runResult.canDelete, false, 'Run ESCALATED to Delete — the hierarchy is one-directional (SECURITY)');
 
-    console.log('      → grants close the open default for non-matching users; Delete⇒Edit⇒Run⇒View collapses downward only');
+    console.log('      → no rows and foreign rows grant nothing; Everyone grants its flags; Delete⇒Edit⇒Run⇒View collapses downward only');
 }
 
 /** @deprecated Use {@link CheckPe8SkillGrantsCloseTheDefault}. */
@@ -1068,9 +1115,9 @@ export const PermissionEngineChecks: NamedCheck[] = [
     { Id: 'permission-engine.PE3b', Name: 'PE3b: no domain ADVERTISES Deny support its provider does not implement', Fn: CheckPe3bSupportsDenyAgreement },
     { Id: 'permission-engine.PE4', Name: 'PE4: an unknown permission domain fails CLOSED with a self-explaining Reason', Fn: CheckPe4UnknownDomainFailsClosed },
     { Id: 'permission-engine.PE5', Name: 'PE5: the unified agent provider refuses a null resource and denies a stranger id', Fn: CheckPe5AgentProviderDenies },
-    { Id: 'permission-engine.PE6', Name: 'PE6: agent dual-path default — cached helper OPEN vs unified provider CLOSED (by design)', Fn: CheckPe6AgentDualPathDefault },
-    { Id: 'permission-engine.PE7', Name: 'PE7: skill dual-path default — cached helper OPEN vs unified provider CLOSED (by design)', Fn: CheckPe7SkillDualPathDefault },
-    { Id: 'permission-engine.PE8', Name: 'PE8: any grant row closes the open default for non-matching users; hierarchy collapses downward only', Fn: CheckPe8SkillGrantsCloseTheDefault },
+    { Id: 'permission-engine.PE6', Name: 'PE6: agent dual-path agreement — cached helper and unified provider both closed with no rows, both open with an Everyone run grant', Fn: CheckPe6AgentDualPathDefault },
+    { Id: 'permission-engine.PE7', Name: 'PE7: skill dual-path agreement — cached helper and unified provider both closed with no rows, both open with an Everyone run grant', Fn: CheckPe7SkillDualPathDefault },
+    { Id: 'permission-engine.PE8', Name: 'PE8: no rows or foreign rows grant a non-owner nothing; an Everyone row grants its flags; hierarchy collapses downward only', Fn: CheckPe8SkillGrantsCloseTheDefault },
     { Id: 'permission-engine.PE9', Name: 'PE9: a role-less user has NO entity CRUD permission where the context user does', Fn: CheckPe9EntityPermissionsDenyRolelessUser },
     { Id: 'permission-engine.PE10', Name: 'PE10: a role-less user can execute ZERO Authorizations (capability gate fails closed)', Fn: CheckPe10RolelessUserHasNoAuthorizations },
     { Id: 'permission-engine.PE11', Name: 'PE11: a domain naming an unregistered provider class is contained (real domains intact, nothing granted)', Fn: CheckPe11UnresolvableProviderIsContained, RequiresMutation: true },

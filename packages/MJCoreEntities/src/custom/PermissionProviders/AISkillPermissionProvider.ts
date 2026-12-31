@@ -39,9 +39,9 @@ interface AISkillPermissionRow {
  *
  * User+Role grants for the same user are OR-aggregated (any grant of an action suffices).
  *
- * `resourceType` is `"AI Skills"`. `resourceId` is the skill ID. NOTE: this provider reports only
- * explicit grants; the open-by-default runtime behavior (no rows → View+Run for everyone) lives in
- * `AISkillPermissionHelper` — see guides/UNIFIED_PERMISSIONS_GUIDE.md for why the two paths differ.
+ * `resourceType` is `"AI Skills"`. `resourceId` is the skill ID. This provider and the runtime
+ * `AISkillPermissionHelper` apply the same rule: no rows → only the creator, Owners and the system
+ * user; an Everyone row → every signed-in user. See guides/UNIFIED_PERMISSIONS_GUIDE.md.
  */
 @RegisterClass(PermissionProviderBase, 'MJAISkillPermissionProvider')
 export class AISkillPermissionProvider extends PermissionProviderBase {

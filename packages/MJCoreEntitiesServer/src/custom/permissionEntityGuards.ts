@@ -1,5 +1,6 @@
 import {
     BaseEntity,
+    EntityField,
     IEntityDataProvider,
     IMetadataProvider,
     IsOwnerOrSystemUser,
@@ -10,7 +11,7 @@ import {
     ValidationResult,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { RecordOwnerOnlyRefusal } from './ownerOnlyWrites';
 
 export type ThreeWayGranteeType = 'Everyone' | 'Role' | 'User';
@@ -130,70 +131,96 @@ export async function CanManageOwnedParentPermissions(
     return typeof ownerId === 'string' && UUIDsEqual(ownerId, user.ID);
 }
 
-/**
- * Checks whether `user` is allowed to mutate a permission row for a parent record
- * with no owner column (`MCPServerConnection` or `FileStorageAccount`).
- * Owners and the MJ System user always pass; non-Owners must hold an existing grant
- * with the specified privilege flag (`CanModify` or `CanWrite`) on that parent record.
- */
-export async function CanManageGrantBasedParentPermissions(
-    provider: IEntityDataProvider,
-    permissionEntityName: string,
-    parentIdColumn: string,
-    parentId: string | null | undefined,
-    requiredFlagColumn: 'CanModify' | 'CanWrite',
-    user: UserInfo | null | undefined,
-): Promise<boolean> {
-    if (!user) return false;
-    if (IsOwnerOrSystemUser(user)) return true;
-    if (!parentId) return false;
-
-    const md = AsMetadataProvider(provider);
-    if (!md) return false;
-    const systemUser = await WellKnownUserSource.Instance.GetSystemUser(md);
-    if (!systemUser) return false;
-
-    const rv = RunView.FromMetadataProvider(md);
-    const res = await rv.RunView<{
-        Type?: string | null;
-        UserID?: string | null;
-        RoleID?: string | null;
-        CanModify?: boolean;
-        CanWrite?: boolean;
-    }>(
-        {
-            EntityName: permissionEntityName,
-            ExtraFilter: `${parentIdColumn} = '${EscapeSQLString(parentId)}'`,
-            Fields: ['Type', 'UserID', 'RoleID', requiredFlagColumn],
-            IgnoreMaxRows: true,
-            ResultType: 'simple',
-        },
-        systemUser,
-    );
-    if (!res.Success || !res.Results || res.Results.length === 0) {
-        return false;
-    }
-    const roleIds = new UUIDSet(
-        (user.UserRoles ?? [])
-            .map((r) => r.RoleID)
-            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
-    );
-    return res.Results.some((row) => {
-        const hasFlag = row[requiredFlagColumn] === true;
-        if (!hasFlag) return false;
-        return (
-            (row.UserID != null && UUIDsEqual(row.UserID, user.ID)) ||
-            (row.RoleID != null && roleIds.Has(row.RoleID))
-        );
-    });
-}
-
 /** Records a standard access-denied error on the entity when permission mutation is refused. */
 export function RefusePermissionMutation(entity: BaseEntity, op: 'create' | 'update' | 'delete'): boolean {
-    RecordOwnerOnlyRefusal(
+    return RefusePermissionMutationWithMessage(
         entity,
         op,
         'You do not have permission to modify access grants for this resource.',
     );
+}
+
+/** Records a specific refusal message on the entity's result history and returns false. */
+export function RefusePermissionMutationWithMessage(
+    entity: BaseEntity,
+    op: 'create' | 'update' | 'delete',
+    message: string,
+): boolean {
+    RecordOwnerOnlyRefusal(entity, op, message);
     return false;
+}
+
+/**
+ * The members of a permission row that grantee-type derivation and parent-reassignment checks
+ * read. All four three-way permission entities (`AI Agent`, `AI Skill`, `MCP Server Connection`
+ * and `File Storage Account` permissions) satisfy it structurally.
+ */
+export interface ThreeWayGranteeRecord {
+    readonly IsSaved: boolean;
+    Type: ThreeWayGranteeType;
+    readonly UserID: string | null;
+    readonly RoleID: string | null;
+    GetFieldByName(fieldName: string): EntityField | null;
+}
+
+/** True when `value` holds a non-blank identifier. */
+function hasIdentifier(value: string | null | undefined): boolean {
+    return value != null && String(value).trim().length > 0;
+}
+
+/**
+ * Whether the caller left `Type` at what a new record starts with: never written, or still the
+ * column's default. A client builds a new record with the column default and sends every field on
+ * create, so on the server a default value cannot be told apart from one the caller chose.
+ */
+function granteeTypeLeftAtDefault(record: ThreeWayGranteeRecord): boolean {
+    const typeField = record.GetFieldByName('Type');
+    if (!typeField) {
+        return false;
+    }
+    if (typeField.NeverSet) {
+        return true;
+    }
+    const parsedDefault = typeField.EntityFieldInfo?.GetParsedDefaultValue?.();
+    return parsedDefault?.hasValue === true && parsedDefault.value === record.Type;
+}
+
+/**
+ * On a NEW permission row, sets `Type` to `'User'` or `'Role'` when exactly one of `UserID` /
+ * `RoleID` is filled in and the caller left `Type` at its default, so a grant created by naming
+ * only the grantee is saved as that grantee's type instead of being refused for not matching the
+ * column default. Saved rows and rows naming both or neither grantee are left as they are, for
+ * validation to judge. `'Everyone'` is never derived: it has to be chosen explicitly.
+ */
+export function DeriveGranteeTypeForNewRow(record: ThreeWayGranteeRecord): void {
+    if (record.IsSaved) {
+        return;
+    }
+    const hasUser = hasIdentifier(record.UserID);
+    const hasRole = hasIdentifier(record.RoleID);
+    if (hasUser === hasRole) {
+        return;
+    }
+    const derived: ThreeWayGranteeType = hasUser ? 'User' : 'Role';
+    if (record.Type !== derived && granteeTypeLeftAtDefault(record)) {
+        record.Type = derived;
+    }
+}
+
+/**
+ * True when a saved permission row is being pointed at a different parent record than the one it
+ * was loaded with. Authorization is checked against the parent the row names, so moving a row
+ * would let a caller who manages one record take a grant away from another.
+ */
+export function IsPermissionParentReassigned(record: ThreeWayGranteeRecord, parentIdColumn: string): boolean {
+    return record.IsSaved && record.GetFieldByName(parentIdColumn)?.Dirty === true;
+}
+
+/** Refuses a save or delete of a permission row whose parent reference was changed after it was loaded. */
+export function RefusePermissionParentReassignment(entity: BaseEntity, op: 'update' | 'delete'): boolean {
+    return RefusePermissionMutationWithMessage(
+        entity,
+        op,
+        'An access grant cannot be moved to a different record. Delete it and create a new grant on the other record instead.',
+    );
 }

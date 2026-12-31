@@ -2399,6 +2399,8 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
      * 2. Loads all permission rows for the connection in a single query as the MJ System user;
      *    fails closed (`false`) if the system user is unavailable, the query fails, or zero rows exist.
      * 3. Matches `Type = 'Everyone'` (excluding anonymous principals), `UserID`, or `RoleID` in memory.
+     *    Role grants are matched against the user's roles, read from `MJ: User Roles` when the
+     *    `UserInfo` carries none (see {@link resolveCallerRoleIds}).
      */
     private async checkPermission(
         connectionId: string,
@@ -2434,11 +2436,8 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             }
 
             const isAnon = IsAnonymousPrincipal(contextUser);
-            const userRoleIds = new UUIDSet(
-                (contextUser.UserRoles ?? [])
-                    .map(r => r.RoleID)
-                    .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
-            );
+            const hasRoleGrants = allPermissions.Results.some(p => p.RoleID != null);
+            const userRoleIds = hasRoleGrants ? await this.resolveCallerRoleIds(contextUser, rv, systemUser) : new UUIDSet();
 
             for (const perm of allPermissions.Results) {
                 const permType = (perm as MCPConnectionPermission & { Type?: string | null }).Type;
@@ -2467,6 +2466,33 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             LogError(`[MCPClient] Permission check failed: ${error}`);
             return false;
         }
+    }
+
+    /**
+     * The role IDs to match role grants against. A `UserInfo` built by hand or for an API key may
+     * arrive without its `UserRoles` loaded; for those the roles are read from `MJ: User Roles`
+     * (as the system user, since a user may not be able to read role assignments), so role grants
+     * still apply. When that read fails no role grant matches.
+     */
+    private async resolveCallerRoleIds(contextUser: UserInfo, rv: RunView, systemUser: UserInfo): Promise<UUIDSet> {
+        const loadedRoleIds = (contextUser.UserRoles ?? [])
+            .map(r => r.RoleID)
+            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+        if (loadedRoleIds.length > 0 || IsAnonymousPrincipal(contextUser)) {
+            return new UUIDSet(loadedRoleIds);
+        }
+        const roles = await rv.RunView<{ RoleID: string }>({
+            EntityName: 'MJ: User Roles',
+            ExtraFilter: `UserID = '${EscapeSQLString(contextUser.ID)}'`,
+            Fields: ['RoleID'],
+            IgnoreMaxRows: true,
+            ResultType: 'simple'
+        }, systemUser);
+        if (!roles.Success || !Array.isArray(roles.Results)) {
+            LogError(`[MCPClient] Could not read role assignments for user ${contextUser.ID}; role grants are not applied: ${roles.ErrorMessage ?? 'no result'}`);
+            return new UUIDSet();
+        }
+        return new UUIDSet(roles.Results.map(r => r.RoleID).filter((id): id is string => typeof id === 'string' && id.trim().length > 0));
     }
 
     /**

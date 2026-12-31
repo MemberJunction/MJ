@@ -3,21 +3,21 @@
  * read.
  *
  * `MJ: File Storage Account Permissions` rows grant `CanRead` and/or `CanWrite` on a storage account to Everyone, to a
- * Role, or to a single User. Every consumer of that model asks {@link StorageAccessEvaluator}: the storage GraphQL routes
+ * Role, or to a single User. Owners and the MJ system user may always use an account; an account with no rows is closed
+ * to everyone else, and an Everyone row never matches an anonymous or guest session. Every consumer of that model asks {@link StorageAccessEvaluator}: the storage GraphQL routes
  * (MJServer `FileResolver`, `ArtifactFileResolver`), the File Storage core actions and the agent file handler, the
  * search lane (`StorageSearchProvider`), the search engine's late permission filter, and every route that goes from an
  * `MJ: Files` row to its object (through `FileStorageEngine.ResolveFileObject`).
  *
  * **Evaluated per call.** Nothing is snapshotted: each question reads the permission rows for exactly the accounts it
  * names, so a grant or a revocation is seen by the next call, and the answer for one user never depends on which user
- * happened to ask first. Reads set `IgnoreMaxRows`, so the entity's row cap can never drop an account's rows (which the
- * zero-rows rule would read as "open") or a tracked file's row.
+ * happened to ask first. Reads set `IgnoreMaxRows`, so the entity's row cap can never drop an account's rows (which
+ * could drop the one row that grants the caller) or a tracked file's row.
  *
  * **Read with an elevated identity, decided for the caller.** The permission rows are read as the MJ system user
  * (resolved through `WellKnownUserSource`, the same way server-side `BaseEngine`s load). Reading them as the caller
- * would turn "this user may not read the permission rows" into "this account has no rows", which the zero-rows rule
- * below treats as open. When no elevated identity can be resolved, or any read fails, the answer is "no access"
- * (fail closed).
+ * would turn "this user may not read the permission rows" into "this account has no rows". When no elevated identity
+ * can be resolved, or any read fails, the answer is "no access" (fail closed).
  *
  * **The tracked-file rule.** An object that backs an `MJ: Files` row may be read, signed, listed, returned by search,
  * overwritten, moved, copied or deleted only when the caller can read that row ({@link StorageAccessEvaluator.UnreadableTrackedObjectKeys}).
@@ -232,8 +232,7 @@ export class StorageAccessEvaluator extends BaseSingleton<StorageAccessEvaluator
         }
         const inList = accountIDs.map(id => `'${EscapeSQLString(id)}'`).join(', ');
         const [accounts, permissions] = await RunView.FromMetadataProvider(md).RunViews<AccountIDRow | StorageAccountPermissionRow>([
-            // IgnoreMaxRows on both: a truncated read would drop rows, and an account whose rows were all dropped would look
-            // like an account with none — which the zero-rows rule treats as open.
+            // IgnoreMaxRows on both: a truncated read would drop rows, including the one that grants the caller.
             { EntityName: 'MJ: File Storage Accounts', ExtraFilter: `ID IN (${inList})`, Fields: ['ID'], ResultType: 'simple', IgnoreMaxRows: true },
             {
                 EntityName: 'MJ: File Storage Account Permissions',

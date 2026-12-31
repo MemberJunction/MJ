@@ -20,8 +20,8 @@ const CAN_SHARE_SKILLS_AUTH_NAME = 'Can Share Skills';
  *
  * - Manage Permissions opens the dedicated `<mj-skill-permissions-dialog>` (from
  *   `@memberjunction/ng-agents`), which reads/writes the dedicated `MJ: AI Skill Permissions`
- *   table (per-user / per-role View/Run/Edit/Delete) — the same open-by-default, dedicated-table
- *   model AI Agents use. It is gated behind the "Can Share Skills" authorization; authoring/using
+ *   table (Everyone / per-user / per-role View/Run/Edit/Delete; no rows means creator-only) — the
+ *   same dedicated-table model AI Agents use. It is gated behind the "Can Share Skills" authorization; authoring/using
  *   your own skills never requires it.
  * - Export/Import call the `AISkill.ExportMarkdown` / `AISkill.ImportMarkdown` Remote Operations
  *   (typed, provider-routed — see guides/REMOTE_OPERATIONS_GUIDE.md), which wrap

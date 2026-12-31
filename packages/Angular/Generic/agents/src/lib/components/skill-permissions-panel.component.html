@@ -1,6 +1,6 @@
 <div class="ap-panel" [class.ap-loading]="IsLoading">
 
-  <!-- Access banner: a load failure must never read as "no rows", which means open to everyone -->
+  <!-- Access banner: states what the skill's permission rows (or their absence) mean; a load failure never reads as "no rows" -->
   @if (!IsLoading) {
     @if (LoadError) {
       <div class="ap-banner ap-banner-error" role="alert">
@@ -12,6 +12,22 @@
           <p>{{ LoadError }}</p>
           <p class="ap-banner-hint">
             Who can view or run this skill is unknown until its permissions load. Close and reopen this panel to retry.
+          </p>
+        </div>
+      </div>
+    } @else if (IsOpenToEveryone) {
+      <div class="ap-banner ap-open-banner">
+        <div class="ap-banner-icon">
+          <i class="fa-solid fa-lock-open" aria-hidden="true"></i>
+        </div>
+        <div class="ap-banner-content">
+          <h4>Open to Everyone</h4>
+          <p>
+            An <strong>Everyone</strong> permission grant allows all signed-in users to use this skill at the level shown below.
+            Anonymous and guest sessions are not included.
+          </p>
+          <p class="ap-banner-hint">
+            Remove the Everyone grant below to limit access to Owners and the users or roles named here.
           </p>
         </div>
       </div>
@@ -44,6 +60,23 @@
     </div>
   }
 
+  <!-- Confirmation before removing the Everyone grant -->
+  @if (PendingEveryoneRemoval) {
+    <div class="ap-lockdown-banner" role="alert">
+      <div class="ap-lockdown-banner-icon">
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+      </div>
+      <div class="ap-lockdown-banner-content">
+        <h5>Remove access for all signed-in users?</h5>
+        <p>Without the Everyone grant, only Owners and the users and roles listed here can use this skill.</p>
+        <div class="ap-lockdown-actions">
+          <button type="button" mjButton variant="danger" size="sm" (click)="OnConfirmEveryoneRemoval()">Remove Everyone access</button>
+          <button type="button" mjButton variant="outline" size="sm" (click)="OnCancelEveryoneRemoval()">Keep it</button>
+        </div>
+      </div>
+    </div>
+  }
+
   <!-- Existing permissions list -->
   @if (Rows.length > 0) {
     <div class="ap-list">
@@ -52,12 +85,12 @@
           [class.ap-row-editing]="EditingRowId === row.ID">
           <!-- Grantee info -->
           <div class="ap-row-grantee">
-            <div class="ap-avatar" [class.ap-avatar-role]="row.GrantType === 'role'">
-              <i class="fa-solid" [class.fa-user]="row.GrantType === 'user'" [class.fa-users]="row.GrantType === 'role'"></i>
+            <div class="ap-avatar" [class.ap-avatar-role]="row.GrantType === 'role'" [class.ap-avatar-everyone]="row.GrantType === 'everyone'">
+              <i class="fa-solid" [class.fa-user]="row.GrantType === 'user'" [class.fa-users]="row.GrantType === 'role'" [class.fa-globe]="row.GrantType === 'everyone'" aria-hidden="true"></i>
             </div>
             <div class="ap-row-info">
               <span class="ap-row-name">{{ row.GrantedToName }}</span>
-              <span class="ap-row-type">{{ row.GrantType === 'user' ? 'User' : 'Role' }}</span>
+              <span class="ap-row-type">{{ GrantTypeLabel(row.GrantType) }}</span>
             </div>
           </div>
           <!-- Permission pills -->
@@ -116,18 +149,31 @@
       <div class="ap-form-section">
         <label class="ap-form-label">Grant to</label>
         <div class="ap-toggle-group">
-          <button class="ap-toggle-btn"
+          <button type="button" class="ap-toggle-btn"
             [class.ap-toggle-active]="FormGrantType === 'user'"
-            (click)="FormGrantType = 'user'; FormGranteeId = null">
-            <i class="fa-solid fa-user"></i> User
+            (click)="OnSelectGrantType('user')">
+            <i class="fa-solid fa-user" aria-hidden="true"></i> User
           </button>
-          <button class="ap-toggle-btn"
+          <button type="button" class="ap-toggle-btn"
             [class.ap-toggle-active]="FormGrantType === 'role'"
-            (click)="FormGrantType = 'role'; FormGranteeId = null">
-            <i class="fa-solid fa-users"></i> Role
+            (click)="OnSelectGrantType('role')">
+            <i class="fa-solid fa-users" aria-hidden="true"></i> Role
           </button>
+          @if (CanChooseEveryone) {
+            <button type="button" class="ap-toggle-btn ap-toggle-everyone"
+              [class.ap-toggle-active]="FormGrantType === 'everyone'"
+              (click)="OnSelectGrantType('everyone')">
+              <i class="fa-solid fa-globe" aria-hidden="true"></i> Everyone
+            </button>
+          }
         </div>
       </div>
+      @if (FormGrantType === 'everyone') {
+        <p class="ap-form-hint">
+          Every signed-in user gets the access chosen below. Anonymous and guest sessions are never included.
+          An Everyone grant can allow View and Run, but not Edit or Delete.
+        </p>
+      } @else {
       <!-- Grantee selector -->
       <div class="ap-form-section">
         <label class="ap-form-label">{{ FormGrantType === 'user' ? 'User' : 'Role' }}</label>
@@ -152,6 +198,7 @@
           </div>
         }
       </div>
+      }
       <!-- Permission toggles -->
       <div class="ap-form-section">
         <label class="ap-form-label">Permissions</label>
@@ -179,6 +226,7 @@
             <span class="ap-perm-name">Run</span>
             <span class="ap-perm-desc">Execute</span>
           </label>
+          @if (FormGrantType !== 'everyone') {
           <label class="ap-perm-card"
             [class.ap-perm-card-active]="FormCanEdit"
             [class.ap-perm-card-implied]="FormCanDelete">
@@ -201,6 +249,7 @@
             <span class="ap-perm-name">Delete</span>
             <span class="ap-perm-desc">Remove</span>
           </label>
+          }
         </div>
       </div>
       <!-- Comments -->
@@ -211,6 +260,13 @@
           placeholder="Why is this permission being granted?"
         rows="2"></textarea>
       </div>
+      <!-- Save error banner -->
+      @if (ErrorMessage) {
+        <div class="ap-error-banner" role="alert">
+          <i class="fa-solid fa-circle-exclamation ap-error-banner-icon" aria-hidden="true"></i>
+          <span>{{ ErrorMessage }}</span>
+        </div>
+      }
       <!-- Form actions -->
       <div class="ap-form-actions">
         <button class="ap-btn ap-btn-primary"

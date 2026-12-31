@@ -85,6 +85,14 @@ type Row = {
     Configuration?: string;
     TemplateID?: string;
     TemplateText?: string;
+    Type?: 'Everyone' | 'Role' | 'User';
+    UserID?: string | null;
+    RoleID?: string | null;
+    CanView?: boolean;
+    CanRun?: boolean;
+    CanEdit?: boolean;
+    CanDelete?: boolean;
+    CanInstantiate?: boolean;
 };
 
 /** Only the database and its permission boundary are simulated. The operations, hash,
@@ -100,6 +108,16 @@ function storage() {
                     Name: 'Template',
                     Status: 'Active',
                     InstantiationMode: 'Required',
+                },
+            ],
+        ],
+        // The shipped template's Everyone grant: a user may instantiate it only through a grant.
+        [
+            'MJ: AI Agent Permissions',
+            [
+                {
+                    ID: randomUUID(), AgentID: FLOW_WORKFLOW_BASE_TEMPLATE_ID, Type: 'Everyone', UserID: null, RoleID: null,
+                    CanView: true, CanRun: true, CanInstantiate: true, CanEdit: false, CanDelete: false,
                 },
             ],
         ],

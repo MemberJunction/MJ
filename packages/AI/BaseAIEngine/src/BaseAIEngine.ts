@@ -4173,7 +4173,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /** Per-user / per-role skill permission grants ("MJ: AI Skill Permissions"), cached during Config().
-     *  Consumed by {@link AISkillPermissionHelper} (open-by-default runtime gate). */
+     *  Consumed by {@link AISkillPermissionHelper} (the runtime gate). */
     public get SkillPermissions(): MJAISkillPermissionEntity[] {
         return this._skillPermissions;
     }
@@ -4189,7 +4189,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
      * - `AcceptsSkills = 'Limited'` → only `Active` skills with an `Active` `MJ: AI Agent Skills` grant for this agent.
      *
      * When `user` is supplied, the agent-allowed set is additionally **intersected with the user's
-     * run-permission** (open-by-default via {@link AISkillPermissionHelper}) — i.e. only skills the
+     * run-permission** (via {@link AISkillPermissionHelper}) — i.e. only skills the
      * user is permitted to request survive. This is the single call the `/skill` picker and the
      * server-side RequestedSkills intersection guard use. Omit `user` for pure agent-gating (e.g.
      * resolving the full activatable catalog independent of who is asking).
@@ -6458,12 +6458,12 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     // AI Skill Permission Helper Methods
     // ==========================================
 
-    /** Checks if a user can view a skill (open-by-default). */
+    /** Checks if a user can view a skill (creator, Everyone, User or Role grant). */
     public async CanUserViewSkill(skillId: string, user: UserInfo): Promise<boolean> {
         return await AISkillPermissionHelper.HasPermission(skillId, user, 'view');
     }
 
-    /** Checks if a user can run (request/activate) a skill (open-by-default). */
+    /** Checks if a user can run (request/activate) a skill (creator, Everyone, User or Role grant). */
     public async CanUserRunSkill(skillId: string, user: UserInfo): Promise<boolean> {
         return await AISkillPermissionHelper.HasPermission(skillId, user, 'run');
     }

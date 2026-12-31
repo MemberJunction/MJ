@@ -7,10 +7,13 @@
  * has to answer a different question — "what does the absence or presence of permission rows mean
  * for everyone?" — so these functions restate the same rules at the agent level:
  *
- * | Agent kind                               | 0 permission rows        | >= 1 permission rows         |
- * | ---------------------------------------- | ------------------------ | ---------------------------- |
- * | Root (`BaseAgentID` empty)               | Public: all view + run   | Owner + matching rows        |
- * | Derived (`BaseAgentID` set)              | Private to the owner     | Owner + matching rows        |
+ * | Permission rows on the agent           | Who can use it                                       |
+ * | -------------------------------------- | ---------------------------------------------------- |
+ * | None                                   | Owner only (root and derived agents alike)           |
+ * | User / Role rows only                  | Owner + the users and roles those rows name          |
+ * | An `Everyone` row                      | Every signed-in user, at that row's level            |
+ *
+ * Anonymous and guest sessions never match an `Everyone` row.
  *
  * On top of that, running a derived agent requires Run access on every ancestor in its
  * `BaseAgentID` chain (at most {@link MAX_AGENT_ANCESTOR_DEPTH} hops); a missing, cyclic or
@@ -25,9 +28,9 @@ export const MAX_AGENT_ANCESTOR_DEPTH = 5;
 
 /**
  * What an agent's own permission rows (or their absence) mean for users other than its owner.
- * - `public` — root agent with no rows: every user can view and run it.
- * - `owner-only` — derived agent with no rows: private to its owner.
- * - `acl` — at least one row: the owner plus the users and roles those rows name.
+ * - `public` — an `Everyone` row: every signed-in user can use it at that row's level.
+ * - `owner-only` — no rows: private to its owner, whether root or derived.
+ * - `acl` — User / Role rows only: the owner plus the users and roles those rows name.
  */
 export type AgentDefaultAccessKind = 'public' | 'owner-only' | 'acl';
 
@@ -40,7 +43,7 @@ export interface AgentAccessNode {
 
 /**
  * How an agent's ancestors limit who can run it.
- * - `none` — root agent, or every ancestor is public.
+ * - `none` — root agent, or an `Everyone` row on every ancestor lets all signed-in users run it.
  * - `restricted` — the named ancestors limit running to their own owners/grantees.
  * - `unverifiable` — an ancestor could not be read (hidden from the viewer, or not loaded).
  * - `too-deep` — the chain exceeds {@link MAX_AGENT_ANCESTOR_DEPTH}; nobody can run the agent.
@@ -61,10 +64,10 @@ export function IsDerivedAgent(agent: Pick<AgentAccessNode, 'BaseAgentID'>): boo
 }
 
 /**
- * Classifies an agent's default access from its permission-row count and optional explicit
- * `Everyone` grant flag. Zero permission rows always means `owner-only` (default-deny) for both
- * root and derived agents; an explicit `Type = 'Everyone'` grant classifies as `public`.
- * @param _agent - The agent (kept for signature compatibility).
+ * Classifies an agent's default access from its permission-row count and whether it carries an
+ * `Everyone` grant. Zero permission rows always means `owner-only` for both root and derived
+ * agents; an `Everyone` grant classifies as `public`.
+ * @param _agent - The agent; its kind no longer changes the answer.
  * @param permissionRowCount - How many `MJ: AI Agent Permissions` rows name this agent.
  * @param hasEveryoneGrant - True when a `Type = 'Everyone'` row grants view or run access.
  */
@@ -84,16 +87,19 @@ export function ClassifyAgentDefaultAccess(
 
 /**
  * Walks an agent's `BaseAgentID` chain the way the runtime does and reports which ancestors keep
- * some users from running it. An ancestor restricts running unless it is public (root, no rows).
+ * some users from running it. An ancestor restricts running unless an `Everyone` row on it lets
+ * every signed-in user run it.
  * @param agent - The agent whose ancestors are summarized.
  * @param ancestors - Ancestor rows visible to the viewer, in any order.
- * @param ancestorPermissionAgentIds - The `AgentID` of every permission row on those ancestors.
+ * @param everyoneRunAgentIds - The IDs of the ancestors whose `Everyone` row grants Run (directly or
+ *   through Edit / Delete).
  */
 export function SummarizeAncestorRunGate(
     agent: AgentAccessNode,
     ancestors: readonly AgentAccessNode[],
-    ancestorPermissionAgentIds: readonly string[],
+    everyoneRunAgentIds: readonly string[],
 ): AncestorRunGate {
+    const runnableByEveryone = new UUIDSet(everyoneRunAgentIds);
     const visited = new UUIDSet([agent.ID]);
     const restricting: string[] = [];
     let currentId: string | null = IsDerivedAgent(agent) ? agent.BaseAgentID : null;
@@ -107,8 +113,7 @@ export function SummarizeAncestorRunGate(
         if (!ancestor) {
             return { Kind: 'unverifiable' };
         }
-        const rowCount = countRowsFor(ancestor.ID, ancestorPermissionAgentIds);
-        if (ClassifyAgentDefaultAccess(ancestor, rowCount) !== 'public') {
+        if (!runnableByEveryone.Has(ancestor.ID)) {
             restricting.push(ancestor.Name?.trim() || ancestor.ID);
         }
         currentId = IsDerivedAgent(ancestor) ? ancestor.BaseAgentID : null;
@@ -155,8 +160,4 @@ function describeRestrictingAncestors(names: readonly string[]): string {
 
 function findNode(nodes: readonly AgentAccessNode[], id: string): AgentAccessNode | undefined {
     return nodes.find((n) => UUIDsEqual(n.ID, id));
-}
-
-function countRowsFor(agentId: string, permissionAgentIds: readonly string[]): number {
-    return permissionAgentIds.filter((id) => UUIDsEqual(id, agentId)).length;
 }

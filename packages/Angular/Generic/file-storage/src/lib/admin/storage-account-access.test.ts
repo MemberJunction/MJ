@@ -12,10 +12,11 @@ describe('storage account access labels', () => {
         expect(DescribeStorageAccountAccess(CountStorageAccountGrants([{ Type: 'Role' }, { Type: 'Role' }]))).toBe('2 roles');
     });
 
-    it('tells the role editor which grants it leaves in place', () => {
-        expect(DescribeUneditedStorageGrants(CountStorageAccountGrants([{ Type: 'Role' }]))).toBeNull();
+    it('tells the account editor which grants it leaves in place: User grants only', () => {
+        expect(DescribeUneditedStorageGrants(CountStorageAccountGrants([{ Type: 'Role' }, { Type: 'Everyone' }]))).toBeNull();
         const note = DescribeUneditedStorageGrants(CountStorageAccountGrants([{ Type: 'Everyone' }, { Type: 'User' }, { Type: 'User' }]));
-        expect(note).toContain('Everyone and 2 users');
+        expect(note).toContain('2 users');
+        expect(note).toContain('grants access to 2 users.');
         expect(note).toContain('Saving keeps those grants');
     });
 });

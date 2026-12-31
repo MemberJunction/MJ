@@ -145,6 +145,16 @@ const EXTRA_COMPUTED_FIELDS = new Map([
 ]);
 
 /**
+ * Who may see an AI agent — the same rule the TypeScript evaluator applies
+ * (`ComputeDirectAIAgentPermissions`): the agent's owner, a matching explicit grant
+ * (`Everyone` for non-anonymous users, the user, or one of the user's roles), an Owner-type user,
+ * or the System user. An agent with no grant rows is visible to none of the grant branches.
+ * Kept identical to the `UserAccessibleAIAgents` filter in `.agent-instance-rls-filters.json`.
+ */
+const AGENT_ACCESS_FILTER_SS = `([OwnerUserID] = '{{UserID}}' OR [ID] IN (SELECT [ap].[AgentID] FROM [__mj].[AIAgentPermission] [ap] WHERE [ap].[AgentID] IS NOT NULL AND ([ap].[CanView] = 1 OR [ap].[CanRun] = 1 OR [ap].[CanEdit] = 1 OR [ap].[CanDelete] = 1 OR [ap].[CanInstantiate] = 1) AND (([ap].[Type] = N'Everyone' AND '{{UserID}}' <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '{{IsAnonymous}}' <> '1') OR [ap].[UserID] = '{{UserID}}' OR [ap].[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}'))) OR EXISTS (SELECT 1 FROM [__mj].[User] [u] WHERE [u].[ID] = '{{UserID}}' AND '{{IsAnonymous}}' <> '1' AND (LTRIM(RTRIM([u].[Type])) = 'Owner' OR [u].[ID] = 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E')))`;
+const AGENT_ACCESS_FILTER_PG = `("OwnerUserID" = '{{UserID}}' OR "ID" IN (SELECT ap."AgentID" FROM "__mj"."AIAgentPermission" ap WHERE ap."AgentID" IS NOT NULL AND (ap."CanView" = TRUE OR ap."CanRun" = TRUE OR ap."CanEdit" = TRUE OR ap."CanDelete" = TRUE OR ap."CanInstantiate" = TRUE) AND ((ap."Type" = 'Everyone' AND LOWER('{{UserID}}') <> '273910df-28f1-45c1-a8f8-6e9ad8e5f008' AND '{{IsAnonymous}}' <> '1') OR ap."UserID" = '{{UserID}}' OR ap."RoleID" IN (SELECT ur."RoleID" FROM "__mj"."UserRole" ur WHERE ur."UserID" = '{{UserID}}'))) OR EXISTS (SELECT 1 FROM "__mj"."User" u WHERE u."ID" = '{{UserID}}' AND '{{IsAnonymous}}' <> '1' AND (BTRIM(u."Type") = 'Owner' OR u."ID" = 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E')))`;
+
+/**
  * Legacy filters rewritten onto base tables with verified PostgreSQL PlatformVariants
  * so every LegacyRowFilter target classifies Native / Native across SQL Server & PostgreSQL.
  */
@@ -152,8 +162,8 @@ const FILTER_REWRITES = new Map([
   [
     '6fce5955-49d9-4ad8-98e1-595efec85133',
     {
-      SqlServer: `([OwnerUserID] = '{{UserID}}' OR ([BaseAgentID] IS NULL AND [ID] NOT IN (SELECT [ap].[AgentID] FROM [__mj].[AIAgentPermission] [ap] WHERE [ap].[AgentID] IS NOT NULL)) OR [ID] IN (SELECT [ap].[AgentID] FROM [__mj].[AIAgentPermission] [ap] WHERE [ap].[AgentID] IS NOT NULL AND ([ap].[CanView] = 1 OR [ap].[CanRun] = 1 OR [ap].[CanEdit] = 1 OR [ap].[CanDelete] = 1 OR [ap].[CanInstantiate] = 1) AND ([ap].[UserID] = '{{UserID}}' OR [ap].[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}'))) OR EXISTS (SELECT 1 FROM [__mj].[User] [u] LEFT JOIN [__mj].[UserRole] [ur] ON [ur].[UserID] = [u].[ID] LEFT JOIN [__mj].[Role] [r] ON [r].[ID] = [ur].[RoleID] WHERE [u].[ID] = '{{UserID}}' AND (LTRIM(RTRIM([u].[Type])) = 'Owner' OR [r].[Name] IN ('System Administrator', 'Administrator', 'Admin', 'Administration', 'Agent Administrator'))))`,
-      Postgres: `("OwnerUserID" = '{{UserID}}' OR ("BaseAgentID" IS NULL AND "ID" NOT IN (SELECT ap."AgentID" FROM "__mj"."AIAgentPermission" ap WHERE ap."AgentID" IS NOT NULL)) OR "ID" IN (SELECT ap."AgentID" FROM "__mj"."AIAgentPermission" ap WHERE ap."AgentID" IS NOT NULL AND (ap."CanView" = TRUE OR ap."CanRun" = TRUE OR ap."CanEdit" = TRUE OR ap."CanDelete" = TRUE OR ap."CanInstantiate" = TRUE) AND (ap."UserID" = '{{UserID}}' OR ap."RoleID" IN (SELECT ur."RoleID" FROM "__mj"."UserRole" ur WHERE ur."UserID" = '{{UserID}}'))) OR EXISTS (SELECT 1 FROM "__mj"."User" u LEFT JOIN "__mj"."UserRole" ur ON ur."UserID" = u."ID" LEFT JOIN "__mj"."Role" r ON r."ID" = ur."RoleID" WHERE u."ID" = '{{UserID}}' AND (BTRIM(u."Type") = 'Owner' OR r."Name" IN ('System Administrator', 'Administrator', 'Admin', 'Administration', 'Agent Administrator'))))`,
+      SqlServer: AGENT_ACCESS_FILTER_SS,
+      Postgres: AGENT_ACCESS_FILTER_PG,
     },
   ],
   [
@@ -1238,6 +1248,18 @@ export async function BuildSlice4CoreFilterOutputs() {
         })
     ),
   ];
+  // The agent rule embedded above must be the rule the standalone agent filter applies.
+  const agentFilter = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '.agent-instance-rls-filters.json'), 'utf8')
+  ).find((r) => String(r.primaryKey?.ID ?? '').toUpperCase() === '6FCE5955-49D9-4AD8-98E1-595EFEC85133');
+  assert.ok(agentFilter, "Missing 'UserAccessibleAIAgents' in .agent-instance-rls-filters.json");
+  assert.equal(agentFilter.fields.FilterText, AGENT_ACCESS_FILTER_SS, "'UserAccessibleAIAgents' FilterText differs from AGENT_ACCESS_FILTER_SS");
+  assert.equal(
+    JSON.parse(agentFilter.fields.PlatformVariants).FilterText.postgresql,
+    AGENT_ACCESS_FILTER_PG,
+    "'UserAccessibleAIAgents' PostgreSQL variant differs from AGENT_ACCESS_FILTER_PG"
+  );
+
   const tplReport = CheckPolymorphicAttachmentTemplates(compiledFilterInfos);
   assert.equal(
     tplReport.Healthy,

@@ -70,6 +70,26 @@
     </div>
   }
 
+  <!-- Confirmation before removing the Everyone grant -->
+  @if (PendingEveryoneRemoval) {
+    <div class="ap-lockdown-banner" role="alert">
+      <div class="ap-lockdown-banner-icon">
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+      </div>
+      <div class="ap-lockdown-banner-content">
+        <h5>Remove access for all signed-in users?</h5>
+        <p>
+          Without the Everyone grant, only Owners and the users and roles listed here can use this agent.
+          Agents built on this one need <strong>Run</strong> access here too, so they stop running for anyone who loses it.
+        </p>
+        <div class="ap-lockdown-actions">
+          <button type="button" mjButton variant="danger" size="sm" (click)="OnConfirmEveryoneRemoval()">Remove Everyone access</button>
+          <button type="button" mjButton variant="outline" size="sm" (click)="OnCancelEveryoneRemoval()">Keep it</button>
+        </div>
+      </div>
+    </div>
+  }
+
   <!-- Existing permissions list -->
   @if (Rows.length > 0) {
     <div class="ap-list">
@@ -78,12 +98,12 @@
           [class.ap-row-editing]="EditingRowId === row.ID">
           <!-- Grantee info -->
           <div class="ap-row-grantee">
-            <div class="ap-avatar" [class.ap-avatar-role]="row.GrantType === 'role'">
-              <i class="fa-solid" [class.fa-user]="row.GrantType === 'user'" [class.fa-users]="row.GrantType === 'role'"></i>
+            <div class="ap-avatar" [class.ap-avatar-role]="row.GrantType === 'role'" [class.ap-avatar-everyone]="row.GrantType === 'everyone'">
+              <i class="fa-solid" [class.fa-user]="row.GrantType === 'user'" [class.fa-users]="row.GrantType === 'role'" [class.fa-globe]="row.GrantType === 'everyone'" aria-hidden="true"></i>
             </div>
             <div class="ap-row-info">
               <span class="ap-row-name">{{ row.GrantedToName }}</span>
-              <span class="ap-row-type">{{ row.GrantType === 'user' ? 'User' : 'Role' }}</span>
+              <span class="ap-row-type">{{ GrantTypeLabel(row.GrantType) }}</span>
             </div>
           </div>
           <!-- Permission pills -->
@@ -147,18 +167,31 @@
       <div class="ap-form-section">
         <label class="ap-form-label">Grant to</label>
         <div class="ap-toggle-group">
-          <button class="ap-toggle-btn"
+          <button type="button" class="ap-toggle-btn"
             [class.ap-toggle-active]="FormGrantType === 'user'"
-            (click)="FormGrantType = 'user'; FormGranteeId = null">
-            <i class="fa-solid fa-user"></i> User
+            (click)="OnSelectGrantType('user')">
+            <i class="fa-solid fa-user" aria-hidden="true"></i> User
           </button>
-          <button class="ap-toggle-btn"
+          <button type="button" class="ap-toggle-btn"
             [class.ap-toggle-active]="FormGrantType === 'role'"
-            (click)="FormGrantType = 'role'; FormGranteeId = null">
-            <i class="fa-solid fa-users"></i> Role
+            (click)="OnSelectGrantType('role')">
+            <i class="fa-solid fa-users" aria-hidden="true"></i> Role
           </button>
+          @if (CanChooseEveryone) {
+            <button type="button" class="ap-toggle-btn ap-toggle-everyone"
+              [class.ap-toggle-active]="FormGrantType === 'everyone'"
+              (click)="OnSelectGrantType('everyone')">
+              <i class="fa-solid fa-globe" aria-hidden="true"></i> Everyone
+            </button>
+          }
         </div>
       </div>
+      @if (FormGrantType === 'everyone') {
+        <p class="ap-form-hint">
+          Every signed-in user gets the access chosen below. Anonymous and guest sessions are never included.
+          An Everyone grant can allow View, Run and Instantiate, but not Edit or Delete.
+        </p>
+      } @else {
       <!-- Grantee selector -->
       <div class="ap-form-section">
         <label class="ap-form-label">{{ FormGrantType === 'user' ? 'User' : 'Role' }}</label>
@@ -183,6 +216,7 @@
           </div>
         }
       </div>
+      }
       <!-- Permission toggles -->
       <div class="ap-form-section">
         <label class="ap-form-label">Permissions</label>
@@ -222,6 +256,7 @@
             <span class="ap-perm-name">Instantiate</span>
             <span class="ap-perm-desc">Derive child</span>
           </label>
+          @if (FormGrantType !== 'everyone') {
           <label class="ap-perm-card"
             [class.ap-perm-card-active]="FormCanEdit"
             [class.ap-perm-card-implied]="FormCanDelete">
@@ -244,6 +279,7 @@
             <span class="ap-perm-name">Delete</span>
             <span class="ap-perm-desc">Remove</span>
           </label>
+          }
         </div>
       </div>
       <!-- Comments -->
@@ -254,26 +290,6 @@
           placeholder="Why is this permission being granted?"
         rows="2"></textarea>
       </div>
-      <!-- Public-root lockdown safeguard warning (Scenario 7) -->
-      @if (IsLockingDownPublicRoot) {
-        <div class="ap-lockdown-banner" role="alert">
-          <div class="ap-lockdown-banner-icon">
-            <i class="fa-solid fa-triangle-exclamation"></i>
-          </div>
-          <div class="ap-lockdown-banner-content">
-            <h5>Converting Public Root Agent to RBAC-Scoped</h5>
-            <p>
-              Adding the first permission row removes open access for all other users. Derived org templates and personal instances require <strong>Run</strong> permission on every ancestor — users without a grant here will be locked out.
-            </p>
-            @if (HasUIRole) {
-              <label class="ap-lockdown-checkbox">
-                <input type="checkbox" [(ngModel)]="IncludeUIBaselineOnLockdown" />
-                <span>Also add a <strong>UI</strong> role baseline row (<code>View + Run</code>, <code>Instantiate = Off</code>) so existing derived templates and personal instances keep running while blocking direct root instantiation.</span>
-              </label>
-            }
-          </div>
-        </div>
-      }
       <!-- Save error banner -->
       @if (ErrorMessage) {
         <div class="ap-error-banner" role="alert">

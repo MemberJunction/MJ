@@ -32,18 +32,14 @@ export function DescribeStorageAccountAccess(counts: StorageAccountGrantCounts):
 }
 
 /**
- * Note for the account editor, which edits Role grants only: names the Everyone and User grants it
- * leaves in place, or `null` when there are none.
+ * Note for the account editor, which edits the Everyone grant and Role grants only: names the User
+ * grants it leaves in place, or `null` when there are none.
  */
-export function DescribeUneditedStorageGrants(counts: StorageAccountGrantCounts): string | null {
-  const parts = [
-    ...(counts.Everyone ? ['Everyone'] : []),
-    ...(counts.Users > 0 ? [plural(counts.Users, 'user')] : []),
-  ];
-  if (parts.length === 0) {
+export function DescribeUneditedStorageGrants(counts: Pick<StorageAccountGrantCounts, 'Users'>): string | null {
+  if (counts.Users === 0) {
     return null;
   }
-  return `This account also grants access to ${parts.join(' and ')}. Saving keeps those grants; this form changes role access only.`;
+  return `This account also grants access to ${plural(counts.Users, 'user')}. Saving keeps those grants; this form changes Everyone and role access only.`;
 }
 
 function describeNonEveryone(counts: StorageAccountGrantCounts): string[] {

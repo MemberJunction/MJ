@@ -175,7 +175,7 @@
             "Verse",
             "Alloy"
           ],
-          "onboardingGreeting": "Hi! Before we dive in, let's make your Chief of Staff truly yours — pick a name (like Pepper, Atlas, or Cato), a voice and personality vibe, and any standing instructions you want me to remember.",
+          "onboardingGreeting": "Hi! Before we dive in, let's make your Chief of Staff truly yours \u2014 pick a name (like Pepper, Atlas, or Cato), a voice and personality vibe, and any standing instructions you want me to remember.",
           "personalityPresets": [
             {
               "label": "Direct & Witty",
@@ -185,7 +185,7 @@
             {
               "label": "Touch Sarcastic & Funny",
               "tone": "Direct, playful, a touch sarcastic and genuinely funny",
-              "speakingStyle": "Candid banter with dry wit and clever quips — cuts straight to the point while keeping things fun"
+              "speakingStyle": "Candid banter with dry wit and clever quips \u2014 cuts straight to the point while keeping things fun"
             },
             {
               "label": "Crisp Executive",

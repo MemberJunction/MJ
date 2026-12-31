@@ -46,12 +46,19 @@ export default class SyncPush extends SyncPushPlugin {
     ],
   };
 
+  /**
+   * The catalog agents and skills that existed before this push wrote anything, taken by
+   * {@link OnBeforePush}. `undefined` means the hook never ran, which happens only when the push
+   * stopped before writing; `null` means it ran and the catalog could not be read.
+   */
+  private preCatalogSnapshot: CatalogAgentAndSkillSnapshot | null | undefined = undefined;
+
   protected override async Execute(): Promise<MJCLIResult> {
     const isDryRun = Boolean(this.GetFlags<SyncPushCacheFlags>()['dry-run']);
     if (!isDryRun) {
       await this.assertPushLoginExemptFromRLS();
     }
-    const preCatalogSnapshot = isDryRun ? null : await this.capturePrePushCatalogSnapshot();
+    this.preCatalogSnapshot = undefined;
     let result: MJCLIResult;
     try {
       result = await super.Execute();
@@ -72,39 +79,54 @@ export default class SyncPush extends SyncPushPlugin {
     if (result.success && this.successfulPushWroteNothing(result)) {
       return result; // cancelled, or a no-op: nothing in the database changed
     }
-    if (!isDryRun && preCatalogSnapshot) {
-      await this.backfillNewCatalogPermissionsAfterPush(preCatalogSnapshot);
-    }
+    const backfillWarnings = isDryRun ? [] : await this.backfillNewCatalogPermissionsAfterPush();
+    const withBackfill = backfillWarnings.length > 0 ? { ...result, warnings: [...(result.warnings ?? []), ...backfillWarnings] } : result;
     const mutatedEntities = await this.reconcileMetadataOverridesAfterPush();
     const report = await this.clearSharedCache(result.success ? 'mj sync push' : 'mj sync push (failed)', mutatedEntities);
-    return AppendSharedCacheClear(result, report, this.Host);
+    return AppendSharedCacheClear(withBackfill, report, this.Host);
   }
 
-  private async capturePrePushCatalogSnapshot(): Promise<CatalogAgentAndSkillSnapshot | null> {
+  /**
+   * Takes the catalog snapshot once the plugin has connected to the database and right before the
+   * push writes anything; the provider does not exist before the plugin's Execute() creates it.
+   */
+  protected override async OnBeforePush(): Promise<void> {
+    if (this.GetFlags<SyncPushCacheFlags>()['dry-run']) {
+      return;
+    }
     try {
       const provider = GetDataProvider();
-      const systemUser = GetSystemUser();
-      if (!provider || !systemUser) return null;
-      return await SnapshotExistingCatalogAgentsAndSkills(provider, systemUser);
-    } catch {
-      return null;
+      this.preCatalogSnapshot = provider ? await SnapshotExistingCatalogAgentsAndSkills(provider, GetSystemUser()) : null;
+    } catch (err: unknown) {
+      this.Host.Log(`Could not read the catalog agents and skills before the push: ${err instanceof Error ? err.message : String(err)}`, 'warn');
+      this.preCatalogSnapshot = null;
     }
   }
 
-  private async backfillNewCatalogPermissionsAfterPush(snapshot: CatalogAgentAndSkillSnapshot): Promise<void> {
+  /**
+   * Gives newly added catalog agents and skills an Everyone grant (see
+   * `BackfillNewlyAddedCatalogAgentAndSkillPermissions`) and returns the warnings to add to the
+   * result. Every outcome other than "nothing to do" is reported: a snapshot that could not be
+   * taken, an unavailable provider, a grant that failed to save.
+   */
+  private async backfillNewCatalogPermissionsAfterPush(): Promise<string[]> {
+    if (this.preCatalogSnapshot === undefined) {
+      return []; // the push stopped before writing, so it added nothing
+    }
+    const warn = (msg: string): void => this.Host.Log(msg, 'warn');
     try {
       const provider = GetDataProvider();
-      const systemUser = GetSystemUser();
-      if (!provider || !systemUser) return;
-      await BackfillNewlyAddedCatalogAgentAndSkillPermissions(
-        provider,
-        snapshot,
-        systemUser,
-        (msg) => this.Host.Log(msg, 'warn'),
-      );
+      if (!provider) {
+        const msg = 'Catalog permission backfill skipped: the database provider is no longer available.';
+        warn(msg);
+        return [msg];
+      }
+      const outcome = await BackfillNewlyAddedCatalogAgentAndSkillPermissions(provider, this.preCatalogSnapshot, GetSystemUser(), warn);
+      return outcome.Warnings;
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.Host.Log(`Catalog permission backfill skipped: ${msg}`, 'warn');
+      const msg = `Catalog permission backfill failed: ${err instanceof Error ? err.message : String(err)}`;
+      warn(msg);
+      return [msg];
     }
   }
 

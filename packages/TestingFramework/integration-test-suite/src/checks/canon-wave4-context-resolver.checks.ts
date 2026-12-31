@@ -1183,6 +1183,7 @@ export const CanonWave4ContextResolverChecks: NamedCheck[] = [
                 const aPerm = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
                 aPerm.NewRecord();
                 aPerm.AgentID = testAgent.ID;
+                aPerm.Type = 'User';
                 aPerm.UserID = restrictedEntity.ID;
                 aPerm.CanView = true;
                 aPerm.CanRun = true;

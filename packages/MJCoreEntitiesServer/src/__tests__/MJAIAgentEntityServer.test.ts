@@ -176,24 +176,59 @@ describe('ValidateAgentInheritanceAndSandbox & ValidateAgentPersonaOwnership', (
         };
     }
 
-    it('allows a UI-role user to create a valid personal derived instance', () => {
-        const publicPerm = Object.create(MJAIAgentPermissionEntity.prototype) as MJAIAgentPermissionEntity;
-        Object.defineProperties(publicPerm, {
-            AgentID: { value: COS_ID },
-            Type: { value: 'Everyone' },
-            RoleID: { value: null },
-            UserID: { value: null },
-            CanView: { value: true },
-            CanRun: { value: true },
-            CanEdit: { value: false },
-            CanDelete: { value: false },
-            CanInstantiate: { value: true },
+    it('allows a UI-role user to create a valid personal derived instance from a base agent shared with Everyone', async () => {
+        // The permission row is read the way the server reads it: a `simple` RunViews result that
+        // carries only the columns the guard asks for.
+        const storedEveryoneGrant: Record<string, unknown> = {
+            ID: 'c0500000-0000-0000-0000-0000000000e1',
+            AgentID: COS_ID,
+            Type: 'Everyone',
+            RoleID: null,
+            UserID: null,
+            CanView: true,
+            CanRun: true,
+            CanEdit: false,
+            CanDelete: false,
+            CanInstantiate: true,
+            Comments: null,
+        };
+        const project = (row: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> =>
+            Object.fromEntries(fields.filter((f) => f in row).map((f) => [f, row[f]]));
+        const withRequestedFields = (row: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> => ({
+            ...Object.fromEntries(fields.map((f) => [f, null])),
+            ...row,
         });
+        const alice = makeUser(ALICE, 'User', ['UI']);
+        const server = Object.create(MJAIAgentEntityServer.prototype) as MJAIAgentEntityServer;
+        Object.defineProperty(server, 'ContextCurrentUser', { get: () => alice, configurable: true });
+        Object.defineProperty(server, 'RunViewProviderToUse', {
+            get: () => ({
+                RunViews: async (paramsList: Array<{ EntityName: string; Fields?: string[] }>) =>
+                    paramsList.map((p) => {
+                        const fields = p.Fields ?? [];
+                        if (p.EntityName === 'MJ: AI Agent Permissions') {
+                            return { Success: true, Results: [project(storedEveryoneGrant, fields)] };
+                        }
+                        if (p.EntityName === 'MJ: AI Agents') {
+                            return { Success: true, Results: [withRequestedFields(baseAgentRow(), fields)] };
+                        }
+                        return { Success: true, Results: [] };
+                    }),
+            }),
+            configurable: true,
+        });
+        const batch = await (
+            server as unknown as {
+                loadGuardMetadataBatch(): Promise<Pick<AgentSandboxValidationContext, 'AllAgents' | 'AllPermissions'> & { ErrorMessage?: string }>;
+            }
+        ).loadGuardMetadataBatch();
+        expect(batch.ErrorMessage).toBeUndefined();
+
         const errors = ValidateAgentInheritanceAndSandbox({
             Target: makeTarget(),
-            User: makeUser(ALICE, 'User'),
-            AllAgents: [baseAgentRow()],
-            AllPermissions: [publicPerm],
+            User: alice,
+            AllAgents: batch.AllAgents,
+            AllPermissions: batch.AllPermissions,
         });
         expect(errors).toEqual([]);
     });

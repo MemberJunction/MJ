@@ -796,6 +796,7 @@ async function checkAec4HelperPluginsAndCodeOnlySeamGuards(ctx: IntegrationCheck
         const perm = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
         perm.NewRecord();
         perm.AgentID = baseAgentId;
+        perm.Type = 'Role';
         perm.RoleID = runnerRoleId;
         perm.CanView = true;
         perm.CanRun = true;
@@ -873,6 +874,7 @@ async function checkAec5UiRoleRlsAndNonAdminSandbox(ctx: IntegrationCheckContext
         const perm = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
         perm.NewRecord();
         perm.AgentID = baseAgentId;
+        perm.Type = 'Role';
         perm.RoleID = allowedRoleId;
         perm.CanView = true;
         perm.CanRun = true;

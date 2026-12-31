@@ -517,6 +517,7 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                 const aclSkillGrant = await ctx.Provider.GetEntityObject<MJAISkillPermissionEntity>('MJ: AI Skill Permissions', ctx.User);
                 aclSkillGrant.NewRecord();
                 aclSkillGrant.SkillID = aclDeniedSkill.ID;
+                aclSkillGrant.Type = 'User';
                 aclSkillGrant.UserID = ctx.User.ID;
                 aclSkillGrant.RoleID = null;
                 aclSkillGrant.CanView = true;
@@ -548,6 +549,7 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                 const aclAgentGrant = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
                 aclAgentGrant.NewRecord();
                 aclAgentGrant.AgentID = aclDeniedAgent.ID;
+                aclAgentGrant.Type = 'User';
                 aclAgentGrant.UserID = ctx.User.ID;
                 aclAgentGrant.RoleID = null;
                 aclAgentGrant.CanView = true;

@@ -110,9 +110,9 @@
   {
     "fields": {
       "Name": "AI Agent Permissions",
-      "Description": "User- or role-level permissions on AI agents. Actions: View (Read), Run (Execute), Edit (Update), Delete.",
+      "Description": "Everyone-, user- or role-level permissions on AI agents. Actions: View (Read), Run (Execute), Edit (Update), Delete. An agent with no rows is usable only by its owner, Owners and the system user; an Everyone row grants every signed-in (non-anonymous) user.",
       "ProviderClassName": "MJAIAgentPermissionProvider",
-      "SupportedGranteeTypes": "User,Role",
+      "SupportedGranteeTypes": "User,Role,Everyone",
       "SupportedActions": "Read,Execute,Update,Delete",
       "SupportsDeny": false,
       "SupportsExpiration": false,
@@ -128,9 +128,9 @@
   {
     "fields": {
       "Name": "AI Skill Permissions",
-      "Description": "User- or role-level permissions on AI skills. Actions: View (Read), Run (Execute — request/activate at agent runtime), Edit (Update), Delete. Open-by-default at runtime (no rows → View+Run for everyone) via AISkillPermissionHelper; this provider reports explicit grants for the Sharing Center.",
+      "Description": "Everyone-, user- or role-level permissions on AI skills. Actions: View (Read), Run (Execute — request/activate at agent runtime), Edit (Update), Delete. A skill with no rows is usable only by its creator, Owners and the system user; an Everyone row grants every signed-in (non-anonymous) user. AISkillPermissionHelper and this provider apply the same rule.",
       "ProviderClassName": "MJAISkillPermissionProvider",
-      "SupportedGranteeTypes": "User,Role",
+      "SupportedGranteeTypes": "User,Role,Everyone",
       "SupportedActions": "Read,Execute,Update,Delete",
       "SupportsDeny": false,
       "SupportsExpiration": false,

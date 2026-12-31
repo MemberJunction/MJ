@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockAgents: Array<{ ID: string; OwnerUserID: string }> = [];
 const mockAgentPermissions: Array<{
     AgentID: string;
+    Type?: 'Everyone' | 'Role' | 'User';
     UserID: string | null;
     RoleID: string | null;
     CanView: boolean;
@@ -48,7 +49,7 @@ vi.mock('../BaseAIEngine', () => ({
 }));
 
 import { AIAgentPermissionHelper, EffectiveAgentPermissions } from '../AIAgentPermissionHelper';
-import { UserInfo } from '@memberjunction/core';
+import { ANONYMOUS_USER_ID, UserInfo } from '@memberjunction/core';
 import { UUIDSet } from '@memberjunction/global';
 import { EvaluateAIAgentViewAccess, type MJAIAgentEntity } from '@memberjunction/core-entities';
 
@@ -81,17 +82,57 @@ describe('AIAgentPermissionHelper', () => {
             });
         });
 
-        it('should grant view, run, and instantiate by default on root when no permission records exist', async () => {
+        it('should deny everything to a non-owner when a root agent has no permission records', async () => {
             mockAgents.push({ ID: 'agent-1', OwnerUserID: 'owner-1' });
             const user = createUser('user-2');
 
             const perms = await AIAgentPermissionHelper.GetEffectivePermissions('agent-1', user as never);
+            expect(perms).toEqual({
+                canView: false,
+                canRun: false,
+                canEdit: false,
+                canDelete: false,
+                canInstantiate: false,
+                isOwner: false,
+            });
+        });
+
+        it('should grant an Everyone row to any signed-in user, at that row\'s level only', async () => {
+            mockAgents.push({ ID: 'agent-1', OwnerUserID: 'owner-1' });
+            mockAgentPermissions.push({
+                AgentID: 'agent-1',
+                Type: 'Everyone',
+                UserID: null,
+                RoleID: null,
+                CanView: true,
+                CanRun: true,
+                CanEdit: false,
+                CanDelete: false,
+            });
+
+            const perms = await AIAgentPermissionHelper.GetEffectivePermissions('agent-1', createUser('user-2') as never);
             expect(perms.canView).toBe(true);
             expect(perms.canRun).toBe(true);
-            expect(perms.canInstantiate).toBe(true);
             expect(perms.canEdit).toBe(false);
             expect(perms.canDelete).toBe(false);
-            expect(perms.isOwner).toBe(false);
+        });
+
+        it('should never grant an Everyone row to the anonymous user', async () => {
+            mockAgents.push({ ID: 'agent-1', OwnerUserID: 'owner-1' });
+            mockAgentPermissions.push({
+                AgentID: 'agent-1',
+                Type: 'Everyone',
+                UserID: null,
+                RoleID: null,
+                CanView: true,
+                CanRun: true,
+                CanEdit: false,
+                CanDelete: false,
+            });
+
+            const perms = await AIAgentPermissionHelper.GetEffectivePermissions('agent-1', createUser(ANONYMOUS_USER_ID) as never);
+            expect(perms.canView).toBe(false);
+            expect(perms.canRun).toBe(false);
         });
 
         it('should deny all permissions when agent not found', async () => {
@@ -250,13 +291,11 @@ describe('AIAgentPermissionHelper', () => {
             });
             const user = createUser('user-2');
 
-            // Agent-1 has no permissions for user-2, so default behavior applies
+            // Rows for agent-2 never apply to agent-1, which has no rows of its own and so is
+            // closed to everyone but its owner.
             const perms = await AIAgentPermissionHelper.GetEffectivePermissions('agent-1', user as never);
-            // With permission records existing (for agent-2), agent-1 has none matching
-            // But we only filter by agentId, so agent-2 permissions aren't matched
-            // Default behavior: open view/run
-            expect(perms.canView).toBe(true);
-            expect(perms.canRun).toBe(true);
+            expect(perms.canView).toBe(false);
+            expect(perms.canRun).toBe(false);
         });
 
         it('should deny all when no matching user or role permissions exist for the agent', async () => {
@@ -329,6 +368,7 @@ describe('AIAgentPermissionHelper', () => {
         function grant(agentId: string, userId: string, rights: { CanView?: boolean; CanRun?: boolean }): void {
             mockAgentPermissions.push({
                 AgentID: agentId,
+                Type: 'User',
                 UserID: userId,
                 RoleID: null,
                 CanView: rights.CanView ?? false,
@@ -349,6 +389,13 @@ describe('AIAgentPermissionHelper', () => {
             grant('agent-runner', 'user-2', { CanRun: true });
             grant('agent-viewer', 'user-2', { CanView: true });
             grant('agent-other', 'other-user', { CanRun: true });
+            // agent-open and agent-inactive are open to every signed-in user through an Everyone row.
+            for (const agentId of ['agent-open', 'agent-inactive']) {
+                mockAgentPermissions.push({
+                    AgentID: agentId, Type: 'Everyone', UserID: null, RoleID: null,
+                    CanView: true, CanRun: true, CanEdit: false, CanDelete: false,
+                });
+            }
         });
 
         it('keeps the agents the user may run, Active only, in their original order', async () => {
@@ -430,12 +477,17 @@ describe('AIAgentPermissionHelper', () => {
                 {
                     label: 'root agent, user CanRun grant',
                     agent: { ID: 'ag-3', OwnerUserID: 'u-owner', BaseAgentID: null, IsRestricted: false },
-                    perms: [{ AgentID: 'ag-3', UserID: 'u-grantee', RoleID: null, CanView: false, CanRun: true, CanEdit: false, CanDelete: false }],
+                    perms: [{ AgentID: 'ag-3', Type: 'User', UserID: 'u-grantee', RoleID: null, CanView: false, CanRun: true, CanEdit: false, CanDelete: false }],
                 },
                 {
                     label: 'derived agent, role CanEdit grant',
                     agent: { ID: 'ag-4', OwnerUserID: 'u-owner', BaseAgentID: 'ag-root', IsRestricted: false },
-                    perms: [{ AgentID: 'ag-4', UserID: null, RoleID: 'r-team', CanView: false, CanRun: false, CanEdit: true, CanDelete: false }],
+                    perms: [{ AgentID: 'ag-4', Type: 'Role', UserID: null, RoleID: 'r-team', CanView: false, CanRun: false, CanEdit: true, CanDelete: false }],
+                },
+                {
+                    label: 'root agent, Everyone CanView grant',
+                    agent: { ID: 'ag-5', OwnerUserID: 'u-owner', BaseAgentID: null, IsRestricted: false },
+                    perms: [{ AgentID: 'ag-5', Type: 'Everyone', UserID: null, RoleID: null, CanView: true, CanRun: false, CanEdit: false, CanDelete: false }],
                 },
             ];
 

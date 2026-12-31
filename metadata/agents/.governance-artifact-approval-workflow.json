@@ -221,8 +221,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-31T08:39:52.594Z",
-            "checksum": "303427b73e92a6cd8a2c19ec2ee15420d911b034fb8ba414990e9bb4544afa77"
+            "lastModified": "2026-12-29T23:38:14.615Z",
+            "checksum": "e595a9a0915a7ddd15564079cb3aeb6fcc17fe75361e48b6b2fdfa6c5cd92a97"
           }
         },
         {
@@ -274,8 +274,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-31T08:39:52.605Z",
-            "checksum": "bf5a628b9ca275623fbd4d7c920bd7e1d5ee77d1329233c5f454ec0a32c9c349"
+            "lastModified": "2026-12-29T23:38:14.631Z",
+            "checksum": "e256317d0cc3e3272363a6873a560956b5ddfcdf4b0dd3dcd495e050d13b397e"
           }
         },
         {
@@ -331,8 +331,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-31T08:39:52.616Z",
-            "checksum": "8d01cc84eb249410c0ec4705e1f11eb93bcc52da0e510cdd5f525207bb2fba1a"
+            "lastModified": "2026-12-29T23:38:14.648Z",
+            "checksum": "f528baa9a01a3f0754efc88cc0dfe45152d3daacc0bfae64703ddc352e676d99"
           }
         },
         {
@@ -365,8 +365,8 @@
             "ID": "C87FFC25-71FE-4393-B36B-65D1DD719FBA"
           },
           "sync": {
-            "lastModified": "2026-12-31T08:39:52.630Z",
-            "checksum": "6284e2e03e4006b3b27e750376e93a6ad82b1b32b631f086a0baae50d1309ce9"
+            "lastModified": "2026-12-29T23:38:14.663Z",
+            "checksum": "30816db8bf3168c870d4bc31fdd619d451b1fba869b41773bc675f87139c6cf6"
           }
         }
       ],
@@ -392,8 +392,8 @@
       "ID": "CE329B5C-ACCC-401C-A036-C7F6AE2C5C8E"
     },
     "sync": {
-      "lastModified": "2026-12-31T08:39:52.580Z",
-      "checksum": "fb497021eca30d618f8fefef6be645aa56639d8dad80ac0c1f36b9a0e4e9d51b"
+      "lastModified": "2026-12-29T23:38:14.597Z",
+      "checksum": "ada032e6a95b05682e27f5e73de79a50afcdee3b7b70e6427e423a44d4799e9a"
     }
   }
 ]

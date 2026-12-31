@@ -2,7 +2,7 @@
  * Unit tests for AISkillPermissionHelper.
  *
  * Focuses on the PURE static `ComputeEffectivePermissions` core — owner short-circuit,
- * open-by-default (no rows), no-match denial, the Delete → Edit → Run → View hierarchy,
+ * owner-only when there are no rows, Everyone rows, no-match denial, the Delete → Edit → Run → View hierarchy,
  * OR-aggregation across matching rows, and skill-ID isolation. Mirrors the sibling
  * `AIAgentPermissionHelper.test.ts` mocking style (no engine/Config needed for the pure core).
  */
@@ -61,6 +61,7 @@ function createSkill(id: string, createdByUserId: string | null): MJAISkillEntit
 
 function createPermission(row: {
     SkillID: string;
+    Type?: 'Everyone' | 'Role' | 'User';
     UserID?: string | null;
     RoleID?: string | null;
     CanView?: boolean;
@@ -70,6 +71,7 @@ function createPermission(row: {
 }): MJAISkillPermissionEntity {
     return {
         SkillID: row.SkillID,
+        Type: row.Type ?? (row.UserID ? 'User' : 'Role'),
         UserID: row.UserID ?? null,
         RoleID: row.RoleID ?? null,
         CanView: row.CanView ?? false,
@@ -102,16 +104,29 @@ describe('AISkillPermissionHelper', () => {
             });
         });
 
-        it('is open by default: no permission rows → View + Run for everyone, Edit/Delete false', () => {
+        it('is owner-only by default: no permission rows → nothing for a non-owner', () => {
             const skill = createSkill(SKILL_1, OWNER_ID);
             const user = createUser(USER_2);
 
             const perms = AISkillPermissionHelper.ComputeEffectivePermissions(skill, [], user);
+            expect(perms.canView).toBe(false);
+            expect(perms.canRun).toBe(false);
+            expect(perms.canEdit).toBe(false);
+            expect(perms.canDelete).toBe(false);
+            expect(perms.isOwner).toBe(false);
+        });
+
+        it('grants an Everyone row to any signed-in user at that row\'s level only', () => {
+            const skill = createSkill(SKILL_1, OWNER_ID);
+            const perms = AISkillPermissionHelper.ComputeEffectivePermissions(
+                skill,
+                [createPermission({ SkillID: SKILL_1, Type: 'Everyone', CanView: true, CanRun: true })],
+                createUser(USER_2)
+            );
             expect(perms.canView).toBe(true);
             expect(perms.canRun).toBe(true);
             expect(perms.canEdit).toBe(false);
             expect(perms.canDelete).toBe(false);
-            expect(perms.isOwner).toBe(false);
         });
 
         it('denies all when rows exist for the skill but none match the user (by user or role)', () => {
@@ -184,16 +199,16 @@ describe('AISkillPermissionHelper', () => {
             expect(perms.canDelete).toBe(false);
         });
 
-        it('ignores rows for a DIFFERENT skill ID (falls through to open-by-default)', () => {
+        it('ignores rows for a DIFFERENT skill ID (falls through to owner-only)', () => {
             const skill = createSkill(SKILL_1, OWNER_ID);
             const perms = AISkillPermissionHelper.ComputeEffectivePermissions(
                 skill,
                 [createPermission({ SkillID: SKILL_2, UserID: USER_2, CanView: true, CanRun: true, CanEdit: true, CanDelete: true })],
                 createUser(USER_2)
             );
-            // No rows for SKILL_1 → open by default.
-            expect(perms.canView).toBe(true);
-            expect(perms.canRun).toBe(true);
+            // No rows for SKILL_1 → only its owner may use it.
+            expect(perms.canView).toBe(false);
+            expect(perms.canRun).toBe(false);
             expect(perms.canEdit).toBe(false);
             expect(perms.canDelete).toBe(false);
             expect(perms.isOwner).toBe(false);

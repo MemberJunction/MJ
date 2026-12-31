@@ -12,7 +12,7 @@
       "CreatedByUserID": "@lookup:MJ: Users.Name=System"
     },
     "primaryKey": {
-      "ID": "65b995f8-3097-4a0f-89cb-8415208c3df9"
+      "ID": "65B995F8-3097-4A0F-89CB-8415208C3DF9"
     },
     "relatedEntities": {
       "MJ: AI Skill Permissions": [
@@ -27,18 +27,10 @@
             "Comments": "Default Everyone grant for shipped MemberJunction catalog skill"
           },
           "primaryKey": {
-            "ID": "a079c221-0037-413f-927f-2dffb968e303"
-          },
-          "sync": {
-            "lastModified": "2026-12-31T08:39:53.898Z",
-            "checksum": "4dc0ecf0ed4e9a009475691132e21aa84b89ba0b0c2bb083a36431777da1f44b"
+            "ID": "A079C221-0037-413F-927F-2DFFB968E303"
           }
         }
       ]
-    },
-    "sync": {
-      "lastModified": "2026-12-31T08:39:53.857Z",
-      "checksum": "540d3be9b3e18cb7a3b90a8dcabec9f41a5c22f1d4fa860d13ce1e770a7e61bc"
     }
   }
 ]

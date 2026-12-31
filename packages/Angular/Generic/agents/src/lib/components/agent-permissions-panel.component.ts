@@ -4,6 +4,7 @@ import { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { RoleInfo } from '@memberjunction/core';
 import { MJUserEntity } from '@memberjunction/core-entities';
 import { AgentPermissionsService, PermissionRow } from '../services/agent-permissions.service';
+import { DescribeGrantType, GranteeIdOf, HasEveryoneGrant, PermissionGrantType } from '../services/permission-grantee';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
     AgentAccessNode,
@@ -65,14 +66,14 @@ export class AgentPermissionsPanelComponent implements OnInit {
     public OwnerName: string | null = null;
     /** Set when the agent's permission rows could not be read; the access banner then says so. */
     public LoadError: string | null = null;
-    /** The agent fields that decide what "no permission rows" means (root vs derived). */
+    /** The agent fields used to place it in its inheritance chain (root vs derived). */
     public AccessSubject: Pick<AgentAccessNode, 'BaseAgentID'> = { BaseAgentID: null };
     /** How the agent's `BaseAgentID` ancestors limit who can run it. */
     public AncestorGate: AncestorRunGate = { Kind: 'none' };
 
     /** What the agent's own permission rows (or their absence) mean for users other than its owner. */
     public get DefaultAccess(): AgentDefaultAccessKind {
-        return ClassifyAgentDefaultAccess(this.AccessSubject, this.Rows.length);
+        return ClassifyAgentDefaultAccess(this.AccessSubject, this.Rows.length, HasEveryoneGrant(this.Rows));
     }
 
     /** Plain-language note on how ancestors limit running, or `null` when they don't. */
@@ -83,7 +84,7 @@ export class AgentPermissionsPanelComponent implements OnInit {
     // --- Form state ---
     public IsFormOpen = false;
     public EditingRowId: string | null = null;
-    public FormGrantType: 'user' | 'role' = 'user';
+    public FormGrantType: PermissionGrantType = 'user';
     public FormGranteeId: string | null = null;
     public FormCanView = false;
     public FormCanRun = false;
@@ -93,15 +94,13 @@ export class AgentPermissionsPanelComponent implements OnInit {
     public FormComments = '';
     public SearchQuery = '';
     public FilteredGrantees: GranteeOption[] = [];
-    /** Inline error message shown when saving a permission (or UI baseline) fails. */
+    /** Inline error message shown when saving a permission fails. */
     public ErrorMessage: string | null = null;
     /**
-     * Public-root lockdown safeguard: when adding the first ACL row to a currently public root
-     * agent (`BaseAgentID == null && Rows.length === 0`), automatically also create a `UI` role
-     * baseline (`CanView = true, CanRun = true, CanInstantiate = false`) so existing derived
-     * templates and personal instances continue working while blocking direct root instantiation.
+     * The `Everyone` row waiting for the user to confirm its removal. Removing it narrows the agent
+     * to its owner and the users and roles named in the remaining rows, so it takes a second click.
      */
-    public IncludeUIBaselineOnLockdown = true;
+    public PendingEveryoneRemoval: PermissionRow | null = null;
 
     constructor(
         private permsSvc: AgentPermissionsService,
@@ -170,6 +169,11 @@ export class AgentPermissionsPanelComponent implements OnInit {
       return this.TrackById(_index, row);
     }
 
+    /** Label for the grantee type shown under each row's name. */
+    public GrantTypeLabel(grantType: PermissionGrantType): string {
+        return DescribeGrantType(grantType);
+    }
+
     public OnAddNew(): void {
         this.resetForm();
         this.IsFormOpen = true;
@@ -179,9 +183,10 @@ export class AgentPermissionsPanelComponent implements OnInit {
 
     public OnEditRow(row: PermissionRow): void {
         this.ErrorMessage = null;
+        this.PendingEveryoneRemoval = null;
         this.EditingRowId = row.ID;
         this.FormGrantType = row.GrantType;
-        this.FormGranteeId = row.GrantType === 'user' ? row.UserID : row.RoleID;
+        this.FormGranteeId = GranteeIdOf(row);
         this.FormCanView = row.CanView;
         this.FormCanRun = row.CanRun;
         this.FormCanInstantiate = row.CanInstantiate;
@@ -191,19 +196,43 @@ export class AgentPermissionsPanelComponent implements OnInit {
         this.IsFormOpen = true;
 
         // Set search query to the grantee name
-        this.SearchQuery = row.GrantedToName;
+        this.SearchQuery = row.GrantType === 'everyone' ? '' : row.GrantedToName;
         this.updateFilteredGrantees();
         this.cdr.markForCheck();
     }
 
+    /**
+     * Removes a permission row. Removing the `Everyone` row first asks for confirmation through
+     * {@link PendingEveryoneRemoval}; {@link OnConfirmEveryoneRemoval} completes it.
+     */
     public async OnDeleteRow(row: PermissionRow): Promise<void> {
         if (!this._agent) return;
+        if (row.GrantType === 'everyone' && this.PendingEveryoneRemoval !== row) {
+            this.PendingEveryoneRemoval = row;
+            this.cdr.markForCheck();
+            return;
+        }
+        this.PendingEveryoneRemoval = null;
         const deleted = await this.permsSvc.DeletePermission(row.Entity);
         if (deleted) {
             await this.refreshRows(this._agent.ID);
             this.PermissionsChanged.emit();
-            this.cdr.markForCheck();
         }
+        this.cdr.markForCheck();
+    }
+
+    /** Completes the removal of the `Everyone` row the user asked to remove. */
+    public async OnConfirmEveryoneRemoval(): Promise<void> {
+        const row = this.PendingEveryoneRemoval;
+        if (row) {
+            await this.OnDeleteRow(row);
+        }
+    }
+
+    /** Keeps the `Everyone` row the user had asked to remove. */
+    public OnCancelEveryoneRemoval(): void {
+        this.PendingEveryoneRemoval = null;
+        this.cdr.markForCheck();
     }
 
     // =========================================================================
@@ -218,6 +247,30 @@ export class AgentPermissionsPanelComponent implements OnInit {
     public OnSearchChanged(): void {
         this.updateFilteredGrantees();
         this.cdr.markForCheck();
+    }
+
+    /**
+     * Switches who the form grants access to. An `Everyone` grant names no user or role and may
+     * allow View, Run and Instantiate only, so Edit and Delete are cleared.
+     */
+    public OnSelectGrantType(grantType: PermissionGrantType): void {
+        this.FormGrantType = grantType;
+        this.FormGranteeId = null;
+        this.SearchQuery = '';
+        if (grantType === 'everyone') {
+            this.FormCanEdit = false;
+            this.FormCanDelete = false;
+        }
+        this.updateFilteredGrantees();
+        this.cdr.markForCheck();
+    }
+
+    /**
+     * True when the form may offer an `Everyone` grant: an agent holds at most one, so it is
+     * offered only when no other row already is one.
+     */
+    public get CanChooseEveryone(): boolean {
+        return !this.Rows.some((r) => r.GrantType === 'everyone' && !UUIDsEqual(r.ID, this.EditingRowId));
     }
 
     public OnPermToggle(level: 'run' | 'instantiate' | 'edit' | 'delete'): void {
@@ -242,24 +295,11 @@ export class AgentPermissionsPanelComponent implements OnInit {
         }
     }
 
-    /**
-     * True when saving this new permission row will convert a currently public root catalog agent
-     * (`BaseAgentID == null`, 0 existing ACL rows) to RBAC-scoped access without already granting
-     * the baseline `'UI'` role.
-     */
-    public get IsLockingDownPublicRoot(): boolean {
-        if (this.EditingRowId || this.Rows.length > 0 || !this._agent || this._agent.BaseAgentID) {
-            return false;
-        }
-        return !(this.FormGrantType === 'role' && this.isSelectedGranteeUIRole());
-    }
-
-    /** True when the `'UI'` role exists in metadata so a baseline row can be auto-created. */
-    public get HasUIRole(): boolean {
-        return this.permsSvc.FindUIRole() !== null;
-    }
-
     public get CanSave(): boolean {
+        if (this.FormGrantType === 'everyone') {
+            return !this.FormCanEdit && !this.FormCanDelete &&
+                (this.FormCanView || this.FormCanRun || this.FormCanInstantiate);
+        }
         if (!this.FormGranteeId) return false;
         return (
             this.FormCanView ||
@@ -271,70 +311,18 @@ export class AgentPermissionsPanelComponent implements OnInit {
     }
 
     public async OnSave(): Promise<void> {
-        if (!this._agent || !this.FormGranteeId || this.IsSaving) return;
+        if (!this._agent || !this.CanSave || this.IsSaving) return;
 
         this.IsSaving = true;
         this.ErrorMessage = null;
         this.cdr.markForCheck();
 
         try {
-            const shouldAddUIBaseline = this.IsLockingDownPublicRoot && this.IncludeUIBaselineOnLockdown;
-            const existingEntity = this.EditingRowId
-                ? this.Rows.find(r => UUIDsEqual(r.ID, this.EditingRowId))?.Entity
-                : undefined;
-
-            // Public-root lockdown safeguard: save the UI baseline row FIRST so a baseline save
-            // failure NEVER leaves a locked-out root agent with zero UI-role access.
-            let baselineCreated = false;
-            if (shouldAddUIBaseline) {
-                const uiRole = this.permsSvc.FindUIRole();
-                const isAlreadyUIRole =
-                    uiRole != null &&
-                    this.FormGrantType === 'role' &&
-                    UUIDsEqual(this.FormGranteeId, uiRole.ID);
-                if (uiRole && !isAlreadyUIRole) {
-                    const baselineSaved = await this.permsSvc.SavePermission(
-                        this._agent,
-                        'role',
-                        uiRole.ID,
-                        true,
-                        true,
-                        false,
-                        false,
-                        'Baseline View + Run grant for derived templates and personal instances',
-                        undefined,
-                        false
-                    );
-                    if (!baselineSaved) {
-                        this.ErrorMessage =
-                            'Failed to save the UI role baseline permission. Aborted saving to prevent locking out existing users and derived agents.';
-                        return;
-                    }
-                    baselineCreated = true;
-                }
-            }
-
-            const saved = await this.permsSvc.SavePermission(
-                this._agent,
-                this.FormGrantType,
-                this.FormGranteeId,
-                this.FormCanView,
-                this.FormCanRun,
-                this.FormCanEdit,
-                this.FormCanDelete,
-                this.FormComments || null,
-                existingEntity,
-                this.FormCanInstantiate
-            );
-
+            const saved = await this.saveFormRow(this._agent);
             if (!saved) {
-                if (baselineCreated) {
-                    await this.refreshRows(this._agent.ID);
-                }
                 this.ErrorMessage = 'Failed to save permission. Please check your access and try again.';
                 return;
             }
-
             await this.refreshRows(this._agent.ID);
             this.resetForm();
             this.PermissionsChanged.emit();
@@ -351,12 +339,24 @@ export class AgentPermissionsPanelComponent implements OnInit {
     // Helpers
     // =========================================================================
 
-    private isSelectedGranteeUIRole(): boolean {
-        if (!this.FormGranteeId) {
-            return false;
-        }
-        const uiRole = this.permsSvc.FindUIRole();
-        return uiRole != null && UUIDsEqual(this.FormGranteeId, uiRole.ID);
+    /** Saves the row the form describes, updating the row being edited when there is one. */
+    private saveFormRow(agent: MJAIAgentEntityExtended): Promise<boolean> {
+        const existingEntity = this.EditingRowId
+            ? this.Rows.find(r => UUIDsEqual(r.ID, this.EditingRowId))?.Entity
+            : undefined;
+        const isEveryone = this.FormGrantType === 'everyone';
+        return this.permsSvc.SavePermission(
+            agent,
+            this.FormGrantType,
+            isEveryone ? null : this.FormGranteeId,
+            this.FormCanView,
+            this.FormCanRun,
+            isEveryone ? false : this.FormCanEdit,
+            isEveryone ? false : this.FormCanDelete,
+            this.FormComments || null,
+            existingEntity,
+            this.FormCanInstantiate
+        );
     }
 
     private resetForm(): void {
@@ -373,10 +373,14 @@ export class AgentPermissionsPanelComponent implements OnInit {
         this.SearchQuery = '';
         this.FilteredGrantees = [];
         this.ErrorMessage = null;
-        this.IncludeUIBaselineOnLockdown = true;
+        this.PendingEveryoneRemoval = null;
     }
 
     private updateFilteredGrantees(): void {
+        if (this.FormGrantType === 'everyone') {
+            this.FilteredGrantees = [];
+            return;
+        }
         const query = this.SearchQuery.toLowerCase().trim();
         const source: GranteeOption[] = this.FormGrantType === 'user'
             ? this.permsSvc.Users.map((u: MJUserEntity) => ({ ID: u.ID, Name: u.Name }))

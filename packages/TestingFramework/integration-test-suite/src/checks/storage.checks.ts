@@ -35,8 +35,8 @@
  *          access-denied message as a restricted one (`StorageAccessEvaluator`), so the refusal
  *          never reveals whether an account ID is real — and it does so before `GetDriver`.
  *   - ST8  Account permissions are evaluated per call against `MJ: File Storage Account
- *          Permissions` (A12.1/A12.16): on a fixture account, zero rows → open (the current
- *          product rule, pinned); a Role row the seeded no-grant user lacks → that user is refused
+ *          Permissions` (A12.1/A12.16): on a fixture account, zero rows → the no-grant user is
+ *          refused; an Everyone row → that user may read; a Role row the seeded no-grant user lacks → that user is refused
  *          with the access-denied error while the context user passes the gate (the driver's own
  *          credential error proves the gate was passed); CanWrite is decided separately from
  *          CanRead; a grant added mid-check is seen on the next call. Fixture rows are deleted and
@@ -280,9 +280,14 @@ async function assertAccountGate(ctx: IntegrationCheckContext, fixture: AccountF
     const evaluator = StorageAccessEvaluator.Instance;
     const accountID = fixture.Account.ID;
 
-    // Zero rows → open to everyone (the current product rule, pinned).
-    Assert(await evaluator.UserCanAccessAccount(accountID, noGrant, 'Read', ctx.Provider),
-        'a zero-row account must be open (current rule) to the no-grant user');
+    // Zero rows → Owners and the system user only: the no-grant user is refused.
+    await assertRefused(ctx, accountID, noGrant, 'Read', 'no-grant user on a zero-row account');
+
+    // An Everyone row opens it to every signed-in user; removing it closes it again.
+    const everyone = await AddStorageFixturePermission(ctx, fixture, { Type: 'Everyone', CanRead: true, CanWrite: false });
+    Assert(await evaluator.UserCanAccessAccount(accountID, noGrant, 'Read', ctx.Provider), 'an Everyone grant must let the no-grant user read');
+    Assert((await deleteFixtureRow(everyone, 'permission')) === null, 'removing the Everyone grant failed');
+    fixture.Permissions = fixture.Permissions.filter(p => p !== everyone);
 
     // Restrict to a role the no-grant user lacks: refused for them, while the context user (who holds the role) passes the
     // same gate every account-keyed FileResolver route runs before it loads the account or touches a driver.
@@ -298,7 +303,7 @@ async function assertAccountGate(ctx: IntegrationCheckContext, fixture: AccountF
     Assert((await deleteFixtureRow(grant, 'permission')) === null, 'revoking the mid-check User grant failed');
     fixture.Permissions = fixture.Permissions.filter(p => p !== grant);
     await assertRefused(ctx, accountID, noGrant, 'Read', 'a revoked User grant must stop applying on the next call');
-    console.log('      → zero rows open; role-restricted: no-grant refused, context user passed; CanWrite separate; grant/revoke seen per call');
+    console.log('      → zero rows refused; Everyone opens; role-restricted: no-grant refused, context user passed; CanWrite separate; grant/revoke seen per call');
 }
 
 /** Runs a core action in-process as `user`, the way the GraphQL `RunAction` resolver and agents do (no log row). */
@@ -545,7 +550,7 @@ export const StorageChecks: NamedCheck[] = [
     },
     {
         Id: 'storage.ST8',
-        Name: 'ST8: account permissions are evaluated per call — zero rows open, role restriction refuses the no-grant user, grants seen immediately',
+        Name: 'ST8: account permissions are evaluated per call — zero rows refused, an Everyone row opens, role restriction refuses the no-grant user, grants seen immediately',
         Fn: async (ctx: IntegrationCheckContext) => {
             const engine = await configuredEngine(ctx);
             const noGrant = FindUserByEmail(UserCache.Instance.Users, SEEDED_NOGRANT_EMAIL);

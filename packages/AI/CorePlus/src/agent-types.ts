@@ -2111,8 +2111,8 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      * treats these as pre-activation hints: at run start each requested skill is activated
      * (its Instructions appended + bundled Actions/sub-agents surfaced) **only if it survives
      * the guard** — it must be in the set the agent accepts ({@link MJAIAgentEntityExtended.AcceptsSkills}
-     * gate) AND the requesting user must have Run permission on it (open-by-default via
-     * `AISkillPermissionHelper`). Requested skills that fail either check are silently dropped,
+     * gate) AND the requesting user must have Run permission on it (through
+     * `AISkillPermissionHelper`: creator, Everyone, User or Role grant). Requested skills that fail either check are silently dropped,
      * never surfaced to the model — so a client can never smuggle in a skill the user or agent
      * isn't entitled to. Root-agent only (skills don't cascade to sub-agents). Defaults to none.
      *
