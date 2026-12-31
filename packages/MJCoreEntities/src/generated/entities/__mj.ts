@@ -46715,6 +46715,14 @@ export interface MJBrandKitAssetEntity_IBrandWebTokens {
     WordmarkFileID?: string;
     /** `MJ: Files` ID for the browser favicon. */
     FaviconFileID?: string;
+    /** Optional public HTTPS URL for the light-surface logo mark (alternative to LightMarkFileID). */
+    LightMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the dark-surface logo mark (alternative to DarkMarkFileID). */
+    DarkMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the horizontal wordmark (alternative to WordmarkFileID). */
+    WordmarkExternalURL?: string;
+    /** Optional public HTTPS URL for the browser favicon (alternative to FaviconFileID). */
+    FaviconExternalURL?: string;
 }
 
 /** `Brand.Configuration` — brand-level metadata, social profiles, and disclosure defaults. */
@@ -46791,8 +46799,10 @@ export interface MJBrandKitAssetEntity_IBrandKitConfiguration {
 export interface MJBrandKitAssetEntity_IBrandKitAssetSnapshotItem {
     /** Source `MJ: Brand Kit Assets` ID at publish time. */
     AssetID: string;
-    /** Referenced `MJ: Files` ID. */
-    FileID: string;
+    /** Referenced `MJ: Files` ID (nullable when backed solely by ExternalURL). */
+    FileID?: string | null;
+    /** Optional externally hosted HTTPS URL captured at publish time. */
+    ExternalURL?: string | null;
     /** Asset display name. */
     Name: string;
     /** AssetType value (Logo, LogoMark, Font, Image, etc.). */
@@ -46906,10 +46916,10 @@ export class MJBrandKitAssetEntity extends BaseEntity<MJBrandKitAssetEntityType>
     * * Related Entity/Foreign Key: MJ: Files (vwFiles.ID)
     * * Description: The stored file (MJ: Files).
     */
-    get FileID(): string {
+    get FileID(): string | null {
         return this.Get('FileID');
     }
-    set FileID(value: string) {
+    set FileID(value: string | null) {
         this.Set('FileID', value);
     }
 
@@ -47028,6 +47038,19 @@ export class MJBrandKitAssetEntity extends BaseEntity<MJBrandKitAssetEntityType>
     }
     set ConfigurationObject(value: MJBrandKitAssetEntity_IBrandKitAssetConfiguration | null) {
         this.SetJSONFieldObject<MJBrandKitAssetEntity_IBrandKitAssetConfiguration>('Configuration', value);
+    }
+
+    /**
+    * * Field Name: ExternalURL
+    * * Display Name: External URL
+    * * SQL Data Type: nvarchar(2048)
+    * * Description: Optional public HTTPS URL pointing to an externally hosted image asset (for example a CDN-hosted logo). Validated against SSRF/private IP rules and image MIME checks; at least one of FileID or ExternalURL must be populated.
+    */
+    get ExternalURL(): string | null {
+        return this.Get('ExternalURL');
+    }
+    set ExternalURL(value: string | null) {
+        this.Set('ExternalURL', value);
     }
 
     /**
@@ -47192,6 +47215,14 @@ export interface MJBrandKitVersionEntity_IBrandWebTokens {
     WordmarkFileID?: string;
     /** `MJ: Files` ID for the browser favicon. */
     FaviconFileID?: string;
+    /** Optional public HTTPS URL for the light-surface logo mark (alternative to LightMarkFileID). */
+    LightMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the dark-surface logo mark (alternative to DarkMarkFileID). */
+    DarkMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the horizontal wordmark (alternative to WordmarkFileID). */
+    WordmarkExternalURL?: string;
+    /** Optional public HTTPS URL for the browser favicon (alternative to FaviconFileID). */
+    FaviconExternalURL?: string;
 }
 
 /** `Brand.Configuration` — brand-level metadata, social profiles, and disclosure defaults. */
@@ -47268,8 +47299,10 @@ export interface MJBrandKitVersionEntity_IBrandKitConfiguration {
 export interface MJBrandKitVersionEntity_IBrandKitAssetSnapshotItem {
     /** Source `MJ: Brand Kit Assets` ID at publish time. */
     AssetID: string;
-    /** Referenced `MJ: Files` ID. */
-    FileID: string;
+    /** Referenced `MJ: Files` ID (nullable when backed solely by ExternalURL). */
+    FileID?: string | null;
+    /** Optional externally hosted HTTPS URL captured at publish time. */
+    ExternalURL?: string | null;
     /** Asset display name. */
     Name: string;
     /** AssetType value (Logo, LogoMark, Font, Image, etc.). */
@@ -47756,6 +47789,14 @@ export interface MJBrandKitEntity_IBrandWebTokens {
     WordmarkFileID?: string;
     /** `MJ: Files` ID for the browser favicon. */
     FaviconFileID?: string;
+    /** Optional public HTTPS URL for the light-surface logo mark (alternative to LightMarkFileID). */
+    LightMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the dark-surface logo mark (alternative to DarkMarkFileID). */
+    DarkMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the horizontal wordmark (alternative to WordmarkFileID). */
+    WordmarkExternalURL?: string;
+    /** Optional public HTTPS URL for the browser favicon (alternative to FaviconFileID). */
+    FaviconExternalURL?: string;
 }
 
 /** `Brand.Configuration` — brand-level metadata, social profiles, and disclosure defaults. */
@@ -47832,8 +47873,10 @@ export interface MJBrandKitEntity_IBrandKitConfiguration {
 export interface MJBrandKitEntity_IBrandKitAssetSnapshotItem {
     /** Source `MJ: Brand Kit Assets` ID at publish time. */
     AssetID: string;
-    /** Referenced `MJ: Files` ID. */
-    FileID: string;
+    /** Referenced `MJ: Files` ID (nullable when backed solely by ExternalURL). */
+    FileID?: string | null;
+    /** Optional externally hosted HTTPS URL captured at publish time. */
+    ExternalURL?: string | null;
     /** Asset display name. */
     Name: string;
     /** AssetType value (Logo, LogoMark, Font, Image, etc.). */
@@ -48316,6 +48359,14 @@ export interface MJBrandEntity_IBrandWebTokens {
     WordmarkFileID?: string;
     /** `MJ: Files` ID for the browser favicon. */
     FaviconFileID?: string;
+    /** Optional public HTTPS URL for the light-surface logo mark (alternative to LightMarkFileID). */
+    LightMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the dark-surface logo mark (alternative to DarkMarkFileID). */
+    DarkMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the horizontal wordmark (alternative to WordmarkFileID). */
+    WordmarkExternalURL?: string;
+    /** Optional public HTTPS URL for the browser favicon (alternative to FaviconFileID). */
+    FaviconExternalURL?: string;
 }
 
 /** `Brand.Configuration` — brand-level metadata, social profiles, and disclosure defaults. */
@@ -48392,8 +48443,10 @@ export interface MJBrandEntity_IBrandKitConfiguration {
 export interface MJBrandEntity_IBrandKitAssetSnapshotItem {
     /** Source `MJ: Brand Kit Assets` ID at publish time. */
     AssetID: string;
-    /** Referenced `MJ: Files` ID. */
-    FileID: string;
+    /** Referenced `MJ: Files` ID (nullable when backed solely by ExternalURL). */
+    FileID?: string | null;
+    /** Optional externally hosted HTTPS URL captured at publish time. */
+    ExternalURL?: string | null;
     /** Asset display name. */
     Name: string;
     /** AssetType value (Logo, LogoMark, Font, Image, etc.). */
@@ -171897,6 +171950,24 @@ export class MJUserNotificationPreferenceEntity extends BaseEntity<MJUserNotific
     }
 
     /**
+    * * Field Name: UserPriority
+    * * Display Name: User Priority
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * High
+    *   * Low
+    *   * Normal
+    * * Description: Optional per-user priority override (Low, Normal, or High) for this notification type. NULL inherits the notification or type default priority.
+    */
+    get UserPriority(): 'High' | 'Low' | 'Normal' | null {
+        return this.Get('UserPriority');
+    }
+    set UserPriority(value: 'High' | 'Low' | 'Normal' | null) {
+        this.Set('UserPriority', value);
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User Name
     * * SQL Data Type: nvarchar(100)
@@ -172164,6 +172235,80 @@ export class MJUserNotificationTypeEntity extends BaseEntity<MJUserNotificationT
     }
 
     /**
+    * * Field Name: DefaultPriority
+    * * Display Name: Default Priority
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Normal
+    * * Value List Type: List
+    * * Possible Values 
+    *   * High
+    *   * Low
+    *   * Normal
+    * * Description: Default semantic priority level (Low, Normal, or High) applied to newly created notifications of this type unless overridden by user preference or caller.
+    */
+    get DefaultPriority(): 'High' | 'Low' | 'Normal' {
+        return this.Get('DefaultPriority');
+    }
+    set DefaultPriority(value: 'High' | 'Low' | 'Normal') {
+        this.Set('DefaultPriority', value);
+    }
+
+    /**
+    * * Field Name: DefaultNeedsAction
+    * * Display Name: Default Needs Action
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When true, notifications of this type default to NeedsAction = 1 and surface in the Unified Inbox Needs you group.
+    */
+    get DefaultNeedsAction(): boolean {
+        return this.Get('DefaultNeedsAction');
+    }
+    set DefaultNeedsAction(value: boolean) {
+        this.Set('DefaultNeedsAction', value);
+    }
+
+    /**
+    * * Field Name: CardDriverClass
+    * * Display Name: Card Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional @RegisterClass driver key for rendering a custom notification card in Unified Inbox. When NULL, the standard notification card is rendered.
+    */
+    get CardDriverClass(): string | null {
+        return this.Get('CardDriverClass');
+    }
+    set CardDriverClass(value: string | null) {
+        this.Set('CardDriverClass', value);
+    }
+
+    /**
+    * * Field Name: WrapInBrandKit
+    * * Display Name: Wrap In Brand Kit
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: When true, email notifications of this type are wrapped in the resolved Brand Kit HTML chrome (inline CSS, dark-mode safe).
+    */
+    get WrapInBrandKit(): boolean {
+        return this.Get('WrapInBrandKit');
+    }
+    set WrapInBrandKit(value: boolean) {
+        this.Set('WrapInBrandKit', value);
+    }
+
+    /**
+    * * Field Name: BrandKitID
+    * * Display Name: Brand Kit ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Brand Kits (vwBrandKits.ID)
+    * * Description: Optional explicit Brand Kit used when wrapping email notifications of this type. Resolution order: BrandKitID -> company default kit -> org default kit -> neutral fallback.
+    */
+    get BrandKitID(): string | null {
+        return this.Get('BrandKitID');
+    }
+    set BrandKitID(value: string | null) {
+        this.Set('BrandKitID', value);
+    }
+
+    /**
     * * Field Name: EmailTemplate
     * * Display Name: Email Template Name
     * * SQL Data Type: nvarchar(255)
@@ -172179,6 +172324,15 @@ export class MJUserNotificationTypeEntity extends BaseEntity<MJUserNotificationT
     */
     get SMSTemplate(): string | null {
         return this.Get('SMSTemplate');
+    }
+
+    /**
+    * * Field Name: BrandKit
+    * * Display Name: Brand Kit
+    * * SQL Data Type: nvarchar(255)
+    */
+    get BrandKit(): string | null {
+        return this.Get('BrandKit');
     }
 }
 
@@ -172366,6 +172520,108 @@ export class MJUserNotificationEntity extends BaseEntity<MJUserNotificationEntit
     }
 
     /**
+    * * Field Name: Priority
+    * * Display Name: Priority
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Normal
+    * * Value List Type: List
+    * * Possible Values 
+    *   * High
+    *   * Low
+    *   * Normal
+    * * Description: Semantic priority level for this notification (Low, Normal, or High). Stamped at creation from user preference override, caller priority, or notification type default.
+    */
+    get Priority(): 'High' | 'Low' | 'Normal' {
+        return this.Get('Priority');
+    }
+    set Priority(value: 'High' | 'Low' | 'Normal') {
+        this.Set('Priority', value);
+    }
+
+    /**
+    * * Field Name: NeedsAction
+    * * Display Name: Needs Action
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When true, this notification requires an explicit user action (such as answering an Agent Request) and appears in the Unified Inbox Needs you group until ActionCompletedAt is set.
+    */
+    get NeedsAction(): boolean {
+        return this.Get('NeedsAction');
+    }
+    set NeedsAction(value: boolean) {
+        this.Set('NeedsAction', value);
+    }
+
+    /**
+    * * Field Name: ActionCompletedAt
+    * * Display Name: Action Completed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when the user completed the required action or marked the notification done. Clears the item from the Needs you group while preserving history.
+    */
+    get ActionCompletedAt(): Date | null {
+        return this.Get('ActionCompletedAt');
+    }
+    set ActionCompletedAt(value: Date | null) {
+        this.Set('ActionCompletedAt', value);
+    }
+
+    /**
+    * * Field Name: SourceApplicationID
+    * * Display Name: Source Application ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Applications (vwApplications.ID)
+    * * Description: Optional provenance reference to the MJ: Applications record that originated this notification, enabling indexed application filtering in Unified Inbox.
+    */
+    get SourceApplicationID(): string | null {
+        return this.Get('SourceApplicationID');
+    }
+    set SourceApplicationID(value: string | null) {
+        this.Set('SourceApplicationID', value);
+    }
+
+    /**
+    * * Field Name: SourceAgentID
+    * * Display Name: Source Agent ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+    * * Description: Optional provenance reference to the MJ: AI Agents record that originated this notification.
+    */
+    get SourceAgentID(): string | null {
+        return this.Get('SourceAgentID');
+    }
+    set SourceAgentID(value: string | null) {
+        this.Set('SourceAgentID', value);
+    }
+
+    /**
+    * * Field Name: SourceConversationDetailID
+    * * Display Name: Source Conversation Detail ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Conversation Details (vwConversationDetails.ID)
+    * * Description: Optional provenance reference to the MJ: Conversation Details message that originated this notification.
+    */
+    get SourceConversationDetailID(): string | null {
+        return this.Get('SourceConversationDetailID');
+    }
+    set SourceConversationDetailID(value: string | null) {
+        this.Set('SourceConversationDetailID', value);
+    }
+
+    /**
+    * * Field Name: SourceInboxMessageID
+    * * Display Name: Source Inbox Message ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Inbox Messages (vwInboxMessages.ID)
+    * * Description: Optional provenance reference to the MJ: Inbox Messages record associated with or originating this notification.
+    */
+    get SourceInboxMessageID(): string | null {
+        return this.Get('SourceInboxMessageID');
+    }
+    set SourceInboxMessageID(value: string | null) {
+        this.Set('SourceInboxMessageID', value);
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User
     * * SQL Data Type: nvarchar(100)
@@ -172390,6 +172646,33 @@ export class MJUserNotificationEntity extends BaseEntity<MJUserNotificationEntit
     */
     get NotificationType(): string | null {
         return this.Get('NotificationType');
+    }
+
+    /**
+    * * Field Name: SourceApplication
+    * * Display Name: Source Application
+    * * SQL Data Type: nvarchar(100)
+    */
+    get SourceApplication(): string | null {
+        return this.Get('SourceApplication');
+    }
+
+    /**
+    * * Field Name: SourceAgent
+    * * Display Name: Source Agent
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SourceAgent(): string | null {
+        return this.Get('SourceAgent');
+    }
+
+    /**
+    * * Field Name: SourceConversationDetail
+    * * Display Name: Source Conversation Detail
+    * * SQL Data Type: nvarchar(100)
+    */
+    get SourceConversationDetail(): string | null {
+        return this.Get('SourceConversationDetail');
     }
 }
 

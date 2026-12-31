@@ -306,14 +306,16 @@ export class BrandKitOverviewWidgetComponent extends BaseAngularComponent implem
 
     private toAssetCard(asset: MJBrandKitAssetEntity): BrandKitAssetCard {
         const config = SafeAssetConfiguration(asset);
-        const publicUrl = config?.PublicURL;
+        const publicUrl = config?.PublicURL ?? asset.ExternalURL;
         const url = IsSafeAssetUrl(publicUrl) ? publicUrl.trim() : (this.previewUrls.get(previewKeyOf(asset)) ?? null);
         return { Asset: asset, PreviewUrl: url, DarkPreview: NeedsDarkPreview(asset), AltText: config?.AltText || asset.Name };
     }
 
     /** Mints signed preview URLs for stored assets without a safe public URL (GraphQL providers only). */
     private async mintMissingPreviews(): Promise<void> {
-        const pending = this.AssetCards.map((c) => c.Asset).filter((a) => this.needsMint(a));
+        const pending = this.AssetCards
+            .map((c) => c.Asset)
+            .filter((a): a is MJBrandKitAssetEntity & { FileID: string } => this.needsMint(a));
         if (pending.length === 0) return;
         const generation = this.mintGeneration;
         const provider = this.ProviderToUse;
@@ -336,8 +338,8 @@ export class BrandKitOverviewWidgetComponent extends BaseAngularComponent implem
     }
 
     /** True for a stored asset with no public URL whose preview is not cached, failed this refresh, or in flight. */
-    private needsMint(asset: MJBrandKitAssetEntity): boolean {
-        if (!asset.FileID || IsSafeAssetUrl(SafeAssetConfiguration(asset)?.PublicURL)) return false;
+    private needsMint(asset: MJBrandKitAssetEntity): asset is MJBrandKitAssetEntity & { FileID: string } {
+        if (!asset.FileID || IsSafeAssetUrl(SafeAssetConfiguration(asset)?.PublicURL ?? asset.ExternalURL)) return false;
         const key = previewKeyOf(asset);
         return !this.previewUrls.has(key) && !this.failedMints.has(key) && !this.minting.has(key);
     }

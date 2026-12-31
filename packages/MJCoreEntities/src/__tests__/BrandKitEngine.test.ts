@@ -1183,4 +1183,35 @@ describe('BrandKitEngine', () => {
             expect(BrandKitEngine.Instance.BrandKitAssets$).toEqual({ prop: '_brandKitAssets' });
         });
     });
+
+    describe('ExternalURL asset snapshots', () => {
+        it('preserves ExternalURL and populates PublicURL fallback when FileID is null on live kit resolution', async () => {
+            backing._brandKits = [
+                makeKit({ ID: ORG_KIT_ID, Name: 'External Logo Kit', CompanyID: null, IsDefault: true, Status: 'Active' }),
+            ];
+            backing._brandKitAssets = [
+                makeAsset({
+                    ID: 'asset-ext-1',
+                    BrandKitID: ORG_KIT_ID,
+                    FileID: null,
+                    ExternalURL: 'https://cdn.example.com/brand-logo.png',
+                    Name: 'CDN Logo',
+                    AssetType: 'Logo',
+                    IsPrimary: true,
+                    Configuration: null,
+                    ConfigurationObject: null,
+                }),
+            ];
+
+            const resolved = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: ORG_KIT_ID });
+            expect(resolved).not.toBeNull();
+            expect(resolved?.AssetSnapshot).toHaveLength(1);
+            expect(resolved?.AssetSnapshot[0]).toMatchObject({
+                AssetID: 'asset-ext-1',
+                FileID: null,
+                ExternalURL: 'https://cdn.example.com/brand-logo.png',
+                PublicURL: 'https://cdn.example.com/brand-logo.png',
+            });
+        });
+    });
 });

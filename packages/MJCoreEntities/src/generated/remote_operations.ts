@@ -1425,6 +1425,24 @@ export interface InboxGetEffectiveGovernancePolicyOutput {
   AppliedPolicyIDsJSON: string;
 }
 
+/** Input for `Inbox.GetNotification` — owner-only single notification fetch for `?notification=<id>` deep linking. */
+export interface InboxGetNotificationInput {
+  /** UUID of the `MJ: User Notifications` record to fetch under caller RLS. */
+  NotificationID: string;
+}
+
+/** Output of `Inbox.GetNotification` — fail-closed owner-only deep-link payload. */
+export interface InboxGetNotificationOutput {
+  /** True when the notification exists and belongs to the calling user. */
+  Found: boolean;
+  /** Non-identifying failure reason when Found is false (never leaks whether another user owns the UUID). */
+  Reason?: 'not_found_or_forbidden' | null;
+  /** JSON-serialized `InboxNotificationFeedItem` when Found is true. */
+  ItemJSON?: string | null;
+  /** JSON-serialized resolved/expired status metadata (including fallback link) when the underlying resource is already handled. */
+  ResolvedBannerJSON?: string | null;
+}
+
 /** Input for `Inbox.GetThread`. */
 export interface InboxGetThreadInput {
   ThreadID: string;
@@ -1495,6 +1513,62 @@ export interface InboxListChannelsOutput {
   ChannelTypesJSON: string;
   AccountsJSON: string;
   ConnectedAccountsJSON: string;
+}
+
+/** Input for `Inbox.ListFeed` — unified no-copy feed across Inbox Threads and User Notifications. */
+export interface InboxListFeedInput {
+  /** Built-in view key (e.g. 'all', 'needsYou', 'notifications', 'unread', 'sent', 'archived', 'snoozed', 'starred', 'attachments', 'drafts'). */
+  View?: string;
+  /** Narrow feed scope: 'all' (default), 'threads', or 'notifications'. */
+  Scope?: 'all' | 'threads' | 'notifications';
+  /** When true, separates open NeedsAction items into a pinned collapsible top group above chronological FYI items. */
+  GroupByNeedsAction?: boolean;
+  /** Optional filter by Inbox Account ID (thread-only). */
+  AccountID?: string;
+  /** Optional filter by Inbox Channel Type ID (thread-only). */
+  ChannelTypeID?: string;
+  /** Optional filter by User Notification Type IDs. */
+  NotificationTypeIDs?: string[];
+  /** Optional filter by originating Application IDs (SourceApplicationID). */
+  ApplicationIDs?: string[];
+  /** Optional filter by semantic priority levels ('Low', 'Normal', 'High'). */
+  Priorities?: ('Low' | 'Normal' | 'High')[];
+  /** Optional filter to unread items only. */
+  UnreadOnly?: boolean;
+  /** Optional filter by action state ('all', 'open', 'done'). */
+  ActionState?: 'all' | 'open' | 'done';
+  /** Optional free-text search query applied across both threads and notifications. */
+  Query?: string;
+  /** Optional opaque keyset cursor for the main chronological/FYI stream. */
+  Cursor?: string;
+  /** Optional opaque keyset cursor for the pinned NeedsYou stream when GroupByNeedsAction is true. */
+  NeedsYouCursor?: string;
+  /** Maximum items to return in the main stream (default 40, max 100). */
+  Limit?: number;
+  /** Maximum items to return in the pinned NeedsYou stream (default 25, max 100). */
+  NeedsYouLimit?: number;
+}
+
+/** Output of `Inbox.ListFeed` — unified no-copy feed across Inbox Threads and User Notifications. */
+export interface InboxListFeedOutput {
+  /** JSON-serialized array of `InboxFeedItem` entries for the main/FYI stream. */
+  ItemsJSON: string;
+  /** Total matching count in the main/FYI stream. */
+  TotalCount: number;
+  /** Whether more items exist after this page in the main/FYI stream. */
+  HasMore: boolean;
+  /** Opaque keyset cursor for the next page of the main/FYI stream, or null. */
+  NextCursor?: string | null;
+  /** JSON-serialized array of `InboxFeedItem` entries for the pinned Needs you group (when GroupByNeedsAction is true). */
+  NeedsYouItemsJSON?: string;
+  /** Total open Needs you count matching current filters. */
+  NeedsYouTotal?: number;
+  /** Whether more items exist in the pinned Needs you group. */
+  NeedsYouHasMore?: boolean;
+  /** Opaque keyset cursor for the next page of the pinned Needs you group, or null. */
+  NeedsYouNextCursor?: string | null;
+  /** JSON-serialized `InboxFeedViewCounts` object containing authoritative counts including NeedsYou, Notifications, NotificationsUnread, and Unread. */
+  ViewCountsJSON: string;
 }
 
 /** Input for `Inbox.ListRules`. */
@@ -1571,6 +1645,44 @@ export interface InboxPreviewAudienceOutput {
   HasExternalRecipient: boolean;
   AudienceHash?: string;
   ErrorMessage?: string;
+}
+
+/** Input for `Inbox.PreviewNotificationEmail` — admin preview of branded notification email & delivery readiness. */
+export interface InboxPreviewNotificationEmailInput {
+  /** Optional `MJ: User Notification Types` ID or Name to preview. */
+  NotificationTypeIDOrName?: string;
+  /** Optional explicit `MJ: Brand Kits` ID override for preview. */
+  BrandKitID?: string | null;
+  /** Optional sample subject/title override. */
+  SampleTitle?: string;
+  /** Optional sample body message override. */
+  SampleMessage?: string;
+  /** Optional override for whether Brand Kit wrapper is applied. */
+  WrapInBrandKit?: boolean;
+}
+
+/** Output of `Inbox.PreviewNotificationEmail` — rendered HTML/text preview, resolved brand kit metadata, and readiness diagnostics. */
+export interface InboxPreviewNotificationEmailOutput {
+  /** Rendered email subject line. */
+  Subject: string;
+  /** Rendered inline-CSS dark-mode-safe HTML email body. */
+  HtmlBody: string;
+  /** Rendered plain-text fallback email body. */
+  TextBody: string;
+  /** Resolved Brand Kit name (or 'Neutral Fallback' when none configured). */
+  ResolvedBrandKitName: string;
+  /** Resolved Brand Kit ID, or null when using neutral fallback. */
+  ResolvedBrandKitID?: string | null;
+  /** How the Brand Kit was selected ('type' | 'company' | 'org' | 'override' | 'fallback'). */
+  BrandKitResolutionSource: 'type' | 'company' | 'org' | 'override' | 'fallback';
+  /** Non-fatal warnings (for example SVG logo email compatibility warning or missing APP_BASE_URL). */
+  Warnings: string[];
+  /** Resolved public base URL or null when APP_BASE_URL is unset. */
+  ResolvedAppBaseUrl?: string | null;
+  /** Number of active users with a saved Microsoft Teams conversation reference for proactive DMs. */
+  TeamsReachableUserCount: number;
+  /** Total number of active users. */
+  TotalActiveUserCount: number;
 }
 
 /** Input for `Inbox.PreviewPromotion`. */
@@ -1772,6 +1884,36 @@ export interface InboxSendMessageInput {
   ExpectedAudienceHash?: string;
   ExternalAcknowledged?: boolean;
   ComposeTarget?: InboxComposeTargetInput;
+}
+
+/** Input for `Inbox.SendTestNotificationEmail` — sends a test notification to the calling admin user. */
+export interface InboxSendTestNotificationEmailInput {
+  /** `MJ: User Notification Types` ID or Name to test. */
+  NotificationTypeIDOrName: string;
+  /** Delivery channels to test ('inApp' | 'email' | 'messaging'). */
+  Channels: ('inApp' | 'email' | 'messaging')[];
+  /** Optional explicit `MJ: Brand Kits` ID override for email wrapping. */
+  BrandKitID?: string | null;
+  /** Optional `MJ: Inbox Accounts` ID for testing Agent Inbox sender mode. */
+  AgentInboxAccountID?: string | null;
+  /** Optional sample title override. */
+  SampleTitle?: string;
+  /** Optional sample message override. */
+  SampleMessage?: string;
+}
+
+/** Output of `Inbox.SendTestNotificationEmail`. */
+export interface InboxSendTestNotificationEmailOutput {
+  /** True when at least one requested channel succeeded without fatal error. */
+  Success: boolean;
+  /** Created in-app notification ID if in-app channel ran. */
+  InAppNotificationID?: string | null;
+  /** Whether email delivery succeeded. */
+  EmailSent: boolean;
+  /** Whether messaging (Teams/Slack) delivery succeeded. */
+  MessagingSent: boolean;
+  /** Any non-fatal or fatal delivery errors reported by NotificationEngine. */
+  Errors: string[];
 }
 
 /** Input for `Inbox.SetStarred`. */
@@ -5247,6 +5389,22 @@ export class InboxGetEffectiveGovernancePolicyOperation extends BaseRemotableOpe
 }
 
 // ============================================================
+// Inbox.GetNotification — Inbox: Get Notification
+// ============================================================
+/**
+ * Inbox: Get Notification
+ * Fetches a single owner-scoped MJ: User Notifications item by ID for ?notification=<id> deep linking, including resolved/expired fallback metadata.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.GetNotification'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxGetNotificationOperation extends BaseRemotableOperation<InboxGetNotificationInput, InboxGetNotificationOutput> {
+    public readonly OperationKey = "Inbox.GetNotification";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_f4636f13bba83815";
+}
+
+// ============================================================
 // Inbox.GetThread — Inbox: Get Thread
 // ============================================================
 /**
@@ -5292,6 +5450,22 @@ export class InboxListChannelsOperation extends BaseRemotableOperation<InboxList
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_7c3f95ad1b6bc318";
+}
+
+// ============================================================
+// Inbox.ListFeed — Inbox: List Feed
+// ============================================================
+/**
+ * Inbox: List Feed
+ * Returns the unified server-merged feed combining MJ: Inbox Threads and MJ: User Notifications (zero-copy) with keyset pagination, optional Needs you top grouping, and authoritative view counts.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.ListFeed'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxListFeedOperation extends BaseRemotableOperation<InboxListFeedInput, InboxListFeedOutput> {
+    public readonly OperationKey = "Inbox.ListFeed";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_5854a1c2e1c76042";
 }
 
 // ============================================================
@@ -5372,6 +5546,22 @@ export class InboxPreviewAudienceOperation extends BaseRemotableOperation<InboxP
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_89e9964c513fb8f7";
+}
+
+// ============================================================
+// Inbox.PreviewNotificationEmail — Inbox: Preview Notification Email
+// ============================================================
+/**
+ * Inbox: Preview Notification Email
+ * Renders an admin preview of a Brand Kit-wrapped notification email alongside SVG/APP_BASE_URL warnings and Teams proactive DM readiness counts.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.PreviewNotificationEmail'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxPreviewNotificationEmailOperation extends BaseRemotableOperation<InboxPreviewNotificationEmailInput, InboxPreviewNotificationEmailOutput> {
+    public readonly OperationKey = "Inbox.PreviewNotificationEmail";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_10210d4d02f93983";
 }
 
 // ============================================================
@@ -5532,6 +5722,22 @@ export class InboxSendMessageOperation extends BaseRemotableOperation<InboxSendM
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_61eec9825b506b39";
+}
+
+// ============================================================
+// Inbox.SendTestNotificationEmail — Inbox: Send Test Notification Email
+// ============================================================
+/**
+ * Inbox: Send Test Notification Email
+ * Sends an admin test notification (in-app, Brand Kit email, or messaging) to the calling administrator to verify delivery and formatting.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.SendTestNotificationEmail'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxSendTestNotificationEmailOperation extends BaseRemotableOperation<InboxSendTestNotificationEmailInput, InboxSendTestNotificationEmailOutput> {
+    public readonly OperationKey = "Inbox.SendTestNotificationEmail";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_76e715842f3e19ad";
 }
 
 // ============================================================

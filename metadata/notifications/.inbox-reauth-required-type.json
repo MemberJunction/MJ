@@ -9,7 +9,10 @@
     "Icon": "fa-plug-circle-exclamation",
     "Color": "#D97706",
     "AutoExpireDays": 30,
-    "Priority": 10
+    "Priority": 10,
+    "DefaultPriority": "High",
+    "DefaultNeedsAction": true,
+    "WrapInBrandKit": true
   },
   "primaryKey": {
     "ID": "656F1FDC-6D4E-4C3B-ACDA-7A127446A924"

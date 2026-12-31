@@ -81,7 +81,8 @@ export class MJAIAgentFormComponent extends BaseFormComponent {
             { sectionKey: 'mJInboxAgentExtensions', sectionName: 'Inbox Agent Extensions', isExpanded: false },
             { sectionKey: 'mJRecordDigestTypes', sectionName: 'Record Digest Types', isExpanded: false },
             { sectionKey: 'mJInboxAccounts', sectionName: 'Inbox Accounts', isExpanded: false },
-            { sectionKey: 'mJAIAgentChannelRateLedgers', sectionName: 'AI Agent Channel Rate Ledgers', isExpanded: false }
+            { sectionKey: 'mJAIAgentChannelRateLedgers', sectionName: 'AI Agent Channel Rate Ledgers', isExpanded: false },
+            { sectionKey: 'mJUserNotifications', sectionName: 'User Notifications', isExpanded: false }
         ]);
     }
 }

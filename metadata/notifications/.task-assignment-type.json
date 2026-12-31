@@ -9,7 +9,10 @@
     "Icon": "fa-user-check",
     "Color": "#7B1FA2",
     "AutoExpireDays": 30,
-    "Priority": 40
+    "Priority": 40,
+    "DefaultPriority": "High",
+    "DefaultNeedsAction": true,
+    "WrapInBrandKit": true
   },
   "primaryKey": {
     "ID": "027B362D-5D3E-46AC-9BB8-5F7B3903417D"

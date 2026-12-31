@@ -378,5 +378,26 @@ describe('BrandKitAssetsEditorComponent (DOM)', () => {
     expect(okRes.Success).toBe(true);
     expect(order).toEqual(['A-1', 'A-2', 'KIT']);
   });
+
+  it('returns ExternalURL for thumbnail when FileID is null without minting a file preview', async () => {
+    const extAsset = makeStubAsset({
+      ID: 'asset-ext',
+      Name: 'CDN Mark',
+      AssetType: 'LogoMark',
+      FileID: null,
+      ExternalURL: 'https://cdn.example.com/mark.png',
+    });
+    const provider = makeFakeProvider([extAsset]);
+    const fixture = await renderComponentFixture(BrandKitAssetsEditorComponent, {
+      inputs: {
+        BrandKit: makeStubBrandKit('KIT-1'),
+        Provider: provider,
+      },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.GetThumbnailUrl(extAsset)).toBe('https://cdn.example.com/mark.png');
+  });
 });
 

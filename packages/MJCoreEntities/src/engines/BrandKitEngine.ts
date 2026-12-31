@@ -1400,15 +1400,21 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
 
     private static toAssetSnapshotItem(asset: MJBrandKitAssetEntity): IBrandKitAssetSnapshotItem {
         const config = BrandKitEngine.readAssetConfig(asset);
+        const externalUrl = typeof asset.ExternalURL === 'string' && asset.ExternalURL.trim().length > 0
+            ? asset.ExternalURL.trim()
+            : null;
         return {
             AssetID: asset.ID,
-            FileID: asset.FileID,
+            FileID: asset.FileID ?? null,
+            ...(externalUrl ? { ExternalURL: externalUrl } : {}),
             Name: asset.Name,
             AssetType: asset.AssetType,
             IsPrimary: Boolean(asset.IsPrimary),
             ...(typeof config?.PublicURL === 'string' && config.PublicURL.trim().length > 0
                 ? { PublicURL: config.PublicURL.trim() }
-                : {}),
+                : externalUrl
+                    ? { PublicURL: externalUrl }
+                    : {}),
             ...(typeof config?.AltText === 'string' && config.AltText.trim().length > 0
                 ? { AltText: config.AltText.trim() }
                 : {}),
