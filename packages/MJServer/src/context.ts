@@ -7,9 +7,9 @@ import { AuthenticationError, AuthorizationError } from 'type-graphql';
 import sql from 'mssql';
 import { getSigningKeys, getSystemUser, getValidationOptions, verifyUserRecord, extractUserInfoFromPayload } from './auth/index.js';
 import { CloneUserForSessionContext } from './auth/sessionUserClone.js';
-import { IssuerRequiresVerifiedEmail, ReadTokenEmailVerifiedStatus, ScreenTokenEmailClaims } from './auth/tokenEmailScreen.js';
+import { EvaluateTokenEmailPolicy, IssuerRequiresVerifiedEmail, ReadTokenEmailVerifiedStatus, ScreenTokenEmailClaims } from './auth/tokenEmailScreen.js';
 import { GetAPIKeyActingContextResolver } from './auth/actingContextResolver.js';
-import { TokenExpiredError, AuthProviderFactory } from '@memberjunction/auth-providers';
+import { TokenExpiredError, AuthProviderFactory, MagicLinkProvider } from '@memberjunction/auth-providers';
 import { authCache } from './cache.js';
 import { userEmailMap, apiKey, mj_core_schema, configInfo } from './config.js';
 import { BuildPostgreSQLConnectionConfig, PostgreSQLReadOnlyPool, ResolvePostgreSQLEndpoint, ResolvePostgreSQLReadOnlyCredentials } from './postgresqlPoolSettings.js';
@@ -526,9 +526,25 @@ export const getUserPayload = async (
     // Use provider to extract user information
     const userInfo = extractUserInfoFromPayload(payload);
     // Refuses an email the IdP marks as not verified, before the user lookup and auto-create.
-    const screened = ScreenTokenEmailClaims(payload, userInfo, IssuerRequiresVerifiedEmail(payload.iss));
+    const issuer = typeof payload.iss === 'string' ? payload.iss : undefined;
+    const matchedProvider = issuer ? AuthProviderFactory.Instance.getByIssuer(issuer) : undefined;
+    const providerRequired = IssuerRequiresVerifiedEmail(issuer);
+    const globalRequired = configInfo.userHandling?.requireVerifiedEmail === true;
+    const optionalProviders = (configInfo.userHandling?.verifiedEmailOptionalProviders ?? []).map(p => p.trim().toLowerCase());
+    const allowMissingClaim = !providerRequired && optionalProviders.some(entry =>
+      (matchedProvider?.name && entry === matchedProvider.name.trim().toLowerCase()) ||
+      (issuer && entry === issuer.trim().toLowerCase())
+    );
+    const screened = EvaluateTokenEmailPolicy(payload, userInfo, {
+      Required: globalRequired || providerRequired,
+      AllowMissingClaim: allowMissingClaim,
+      VerifiedInternalIdentity: payload['mj_magic_link'] === true && matchedProvider instanceof MagicLinkProvider && !!issuer && AuthProviderFactory.Instance.getAllByIssuer(issuer).every(pr => pr instanceof MagicLinkProvider),
+    });
     if (!screened.Claims) {
-      console.warn(`Token refused: ${screened.Reason}`);
+      const activeSetting = providerRequired
+        ? `authProvider '${matchedProvider?.name ?? 'unknown'}' requireVerifiedEmail`
+        : (globalRequired ? 'userHandling.requireVerifiedEmail' : 'email verification policy');
+      console.warn(`Token refused by ${activeSetting}: ${screened.Reason}`);
       throw new AuthenticationError('Email address not verified');
     }
     const email = screened.Claims.email ? ((userEmailMap ?? {})[screened.Claims.email] ?? screened.Claims.email) : screened.Claims.preferredUsername;

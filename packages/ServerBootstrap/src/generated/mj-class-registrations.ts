@@ -1247,8 +1247,9 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (58 classes)
+// @memberjunction/core-entities-server (72 classes)
 import {
+    MJAIAgentActionEntityServer,
     MJAIAgentCoAgentEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
@@ -1256,21 +1257,28 @@ import {
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
     MJAIAgentSessionEntityServer,
+    MJAIAgentSkillEntityServer,
+    MJAIAgentStepEntityServer,
     MJAIBridgeAgentIdentityEntityServer,
     MJAIBridgeProviderChannelEntityServer,
     MJAIBridgeProviderEntityServer,
     MJAIPromptEntityServer,
     MJAIPromptRunEntityServer,
     MJAIRemoteBrowserProviderEntityServer,
+    MJAISkillActionEntityServer,
     MJAISkillEntityServer,
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
+    MJAPIKeyEntityServer,
     MJAPIKeyScopeEntityServer,
     MJActionAuthorizationEntityServer,
     MJActionEntityServer,
+    MJActionFilterEntityServer,
     MJApplicationEntityServer,
     MJApplicationRoleEntityServer,
+    MJArtifactTypeEntityServer,
     MJArtifactVersionEntityServer,
+    MJAuthenticationProviderEntityServer,
     MJAuthorizationEntityServer,
     MJAuthorizationRoleEntityServer,
     MJCompanyIntegrationEntityServer,
@@ -1280,12 +1288,17 @@ import {
     MJConversationEntityServer,
     MJDataContextItemEntityServer,
     MJDuplicateRunEntityServer,
+    MJEntityActionEntityServer,
+    MJEntityActionFilterEntityServer,
+    MJEntityActionInvocationEntityServer,
+    MJEntityActionParamEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJFileEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
+    MJMCPServerEntityServer,
     MJMLTrainingPipelineEntityServer,
     MJMaterializedResultEntityServer,
     MJQueryEntityServer,
@@ -1294,6 +1307,7 @@ import {
     MJRemoteOperationEntityServer,
     MJRoleEntityServer,
     MJRowLevelSecurityFilterEntityServer,
+    MJScheduledJobEntityServer,
     MJSearchScopeEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
@@ -2361,6 +2375,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MaterializationRefreshScheduledJobDriver,
     RecordProcessScheduledJobDriver,
     UserRoutineDispatcherDriver,
+    MJAIAgentActionEntityServer,
     MJAIAgentCoAgentEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
@@ -2368,21 +2383,28 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
     MJAIAgentSessionEntityServer,
+    MJAIAgentSkillEntityServer,
+    MJAIAgentStepEntityServer,
     MJAIBridgeAgentIdentityEntityServer,
     MJAIBridgeProviderChannelEntityServer,
     MJAIBridgeProviderEntityServer,
     MJAIPromptEntityServer,
     MJAIPromptRunEntityServer,
     MJAIRemoteBrowserProviderEntityServer,
+    MJAISkillActionEntityServer,
     MJAISkillEntityServer,
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
+    MJAPIKeyEntityServer,
     MJAPIKeyScopeEntityServer,
     MJActionAuthorizationEntityServer,
     MJActionEntityServer,
+    MJActionFilterEntityServer,
     MJApplicationEntityServer,
     MJApplicationRoleEntityServer,
+    MJArtifactTypeEntityServer,
     MJArtifactVersionEntityServer,
+    MJAuthenticationProviderEntityServer,
     MJAuthorizationEntityServer,
     MJAuthorizationRoleEntityServer,
     MJCompanyIntegrationEntityServer,
@@ -2392,12 +2414,17 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJConversationEntityServer,
     MJDataContextItemEntityServer,
     MJDuplicateRunEntityServer,
+    MJEntityActionEntityServer,
+    MJEntityActionFilterEntityServer,
+    MJEntityActionInvocationEntityServer,
+    MJEntityActionParamEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJFileEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
+    MJMCPServerEntityServer,
     MJMLTrainingPipelineEntityServer,
     MJMaterializedResultEntityServer,
     MJQueryEntityServer,
@@ -2406,6 +2433,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJRemoteOperationEntityServer,
     MJRoleEntityServer,
     MJRowLevelSecurityFilterEntityServer,
+    MJScheduledJobEntityServer,
     MJSearchScopeEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
@@ -2519,6 +2547,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MoveListMembersAction,
     MoveObjectAction,
     OAuthFlowAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     ObjectExistsAction,
     PDFExtractorAction,
     ParallelExecuteAction,
@@ -2533,10 +2565,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ResolveAudienceAction,
     RetryAction,
     ReverseGeocodeAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     RevertInteractiveFormAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
@@ -2606,7 +2634,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1053;
+export const CLASS_REGISTRATIONS_COUNT = 1067;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

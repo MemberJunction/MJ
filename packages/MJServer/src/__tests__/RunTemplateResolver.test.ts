@@ -29,7 +29,8 @@ vi.mock('type-graphql', () => {
   };
 });
 
-import { EntityInfo, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import { EntityInfo, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import { TemplateEngineServer } from '@memberjunction/templates';
 import { RunTemplateResolver } from '../resolvers/RunTemplateResolver.js';
 import type { AppContext, UserPayload } from '../types.js';
 
@@ -128,5 +129,41 @@ describe('RunTemplate authorization', () => {
 
     expect(result).toMatchObject({ success: false, error: 'reached data access for MJ: Templates' });
     expect(provider.EntityObjectRequests).toEqual(['MJ: Templates']);
+  });
+
+  it('passes ContextUser and Provider through to TemplateEngineServer.RenderTemplate', async () => {
+    const template = { ID: TEMPLATE_ID, Name: 'T', IsSaved: true, Load: vi.fn().mockResolvedValue(true) };
+    const content = { ID: 'content-1', TemplateText: 'Hello' };
+    const provider = {
+      EntityByName: (name: string) => readableEverywhere().find((e) => e.Name.trim().toLowerCase() === name.trim().toLowerCase()),
+      GetEntityObject: vi.fn().mockResolvedValue(template),
+    };
+    const user = makeUser([UI_ROLE_ID]);
+    const runViewSpy = vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue({
+      Success: true,
+      Results: [content],
+    } as never);
+    const configSpy = vi.spyOn(TemplateEngineServer.Instance, 'Config').mockResolvedValue(undefined);
+    const renderSpy = vi.spyOn(TemplateEngineServer.Instance, 'RenderTemplate').mockResolvedValue({
+      Success: true,
+      Output: 'Hello',
+      Message: undefined,
+    });
+    try {
+      const result = await runTemplate(user, provider as unknown as FakeProvider);
+      expect(result).toMatchObject({ success: true, output: 'Hello' });
+      expect(renderSpy).toHaveBeenCalledWith(
+        template,
+        content,
+        {},
+        true,
+        undefined,
+        { ContextUser: user, Provider: provider },
+      );
+    } finally {
+      runViewSpy.mockRestore();
+      configSpy.mockRestore();
+      renderSpy.mockRestore();
+    }
   });
 });

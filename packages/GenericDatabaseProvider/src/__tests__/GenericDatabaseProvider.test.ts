@@ -1825,12 +1825,9 @@ describe('RenderedSQL in ExecuteQueryFromSpec', () => {
         const result = await provider.ExecuteQueryFromSpec(spec, specRunner);
 
         expect(result.Success).toBe(false);
-        expect(result.ErrorMessage).toContain('ORDER BY');
-        // The rendered SQL should still be present even on failure
-        expect(result.RenderedSQL).toBeDefined();
-        expect(result.RenderedSQL).not.toContain('{{');
-        expect(result.RenderedSQL).toContain("'Active'");
-        expect(result.RenderedSQL).toMatch(/\bTOP\s+10\b/i);
+        expect(result.ErrorMessage).toBe('The query failed. Details are in the server log.');
+        // Executed SQL and DB diagnostics must not leak to clients on failure
+        expect(result.RenderedSQL).toBeUndefined();
     });
 
     it('RenderedSQL shows the MaxRows cap applied to unparseable SQL', async () => {
@@ -1855,12 +1852,8 @@ ORDER BY Cnt DESC`,
         const result = await provider.ExecuteQueryFromSpec(spec, specRunner);
 
         expect(result.Success).toBe(false);
-        // RenderedSQL reveals the cap transformation that the error message alone cannot
-        expect(result.RenderedSQL).toBeDefined();
-        expect(result.RenderedSQL).toMatch(/^SELECT TOP 10 t\.ID/);
-        // Nunjucks tokens should be resolved
-        expect(result.RenderedSQL).not.toContain('{{');
-        expect(result.RenderedSQL).toMatch(/2024-01-01/);
+        expect(result.ErrorMessage).toBe('The query failed. Details are in the server log.');
+        expect(result.RenderedSQL).toBeUndefined();
     });
 
     it('RenderedSQL is undefined when rendering itself throws (before SQL is produced)', async () => {

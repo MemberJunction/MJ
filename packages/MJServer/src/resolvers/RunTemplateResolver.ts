@@ -108,7 +108,9 @@ export class RunTemplateResolver extends ResolverBase {
                 templateEntity, 
                 templateContentResult.Results[0], 
                 data, 
-                true // skip validation for execution
+                true, // skip validation for execution
+                undefined,
+                { ContextUser: currentUser, Provider: p }
             );
 
             const executionTime = Date.now() - startTime;

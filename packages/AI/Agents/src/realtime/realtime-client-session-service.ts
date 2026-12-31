@@ -33,7 +33,7 @@
 import { UserInfo, IMetadataProvider, LogError, LogStatus, RunView } from '@memberjunction/core';
 import { MJAIAgentRunStepEntity, MJAIPromptRunEntity, MJArtifactEntity, MJApplicationEntity, MJConversationEntity, MJActionParamEntity } from '@memberjunction/core-entities';
 import { MJGlobal, MJLruCache, UUIDsEqual, EscapeSQLString } from '@memberjunction/global';
-import { ActionEngineServer } from '@memberjunction/actions';
+import { ActionEngineServer, WithExecutingAgent } from '@memberjunction/actions';
 import { ActionParam, MJActionEntityExtended, RunActionParams } from '@memberjunction/actions-base';
 import {
     BaseRealtimeModel,
@@ -296,6 +296,8 @@ export interface CoAgentSystemPromptResolution {
  * target-agent run under the same session.
  */
 export interface ExecuteRelayedToolInput {
+    /** Optional request-scoped metadata provider for action execution. */
+    Provider?: IMetadataProvider;
     /** The shared session id grouping this voice session's runs. */
     AgentSessionID: string;
     /**
@@ -2944,19 +2946,21 @@ export class RealtimeClientSessionService {
             runParams.ContextUser = executingUser;
             runParams.Params = actionParams;
             runParams.Filters = [];
+            runParams.Provider = input?.Provider;
 
+            const controller = new AbortController();
+            runParams.AbortSignal = controller.signal;
             let timerHandle: ReturnType<typeof setTimeout> | undefined;
             const timeoutPromise = new Promise<never>((_, reject) => {
                 timerHandle = setTimeout(() => {
+                    controller.abort();
                     reject(new Error(`Action '${action.Name}' execution timed out after ${timeoutMs}ms`));
                 }, timeoutMs);
-                if (typeof timerHandle.unref === 'function') {
-                    timerHandle.unref();
-                }
+                timerHandle.unref?.();
             });
 
             const result = await Promise.race([
-                ActionEngineServer.Instance.RunAction(runParams),
+                typeof WithExecutingAgent === 'function' ? WithExecutingAgent(target.ID, () => ActionEngineServer.Instance.RunAgentAction(runParams, target.ID)) : ActionEngineServer.Instance.RunAgentAction(runParams, target.ID),
                 timeoutPromise
             ]).finally(() => {
                 if (timerHandle) {

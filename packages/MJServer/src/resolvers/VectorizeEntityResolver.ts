@@ -7,6 +7,7 @@ import { PubSubManager } from '../generic/PubSubManager.js';
 import { PipelineProgressNotification } from './PipelineProgressResolver.js';
 import { v4 as uuidv4 } from 'uuid';
 import { GetReadWriteProvider } from '../util.js';
+import { RequireAdministrativeAccess, ResolveVectorBatchSize } from '../auth/AdministrativeAccess.js';
 
 const PIPELINE_PROGRESS_TOPIC = 'PIPELINE_PROGRESS';
 
@@ -35,10 +36,8 @@ export class VectorizeEntityResolver extends ResolverBase {
         @Ctx() { userPayload, providers }: AppContext = {} as AppContext
     ): Promise<VectorizeEntityResult> {
         try {
-            const currentUser = this.GetUserFromPayload(userPayload);
-            if (!currentUser) {
-                return { Success: false, Status: 'Error', ErrorMessage: 'Unable to determine current user' };
-            }
+            const currentUser = RequireAdministrativeAccess(userPayload);
+            const size = ResolveVectorBatchSize(batchSize);
 
             // Capture the request's provider before returning, so the background run writes through the
             // same connection the caller used. It is also the colocated vector host (#4910).
@@ -48,7 +47,7 @@ export class VectorizeEntityResolver extends ResolverBase {
 
             // Fire-and-forget: start the pipeline in the background and return immediately.
             // Progress is delivered to the client via the PipelineProgress GraphQL subscription.
-            this.runPipelineInBackground(pipelineRunID, entityDocumentID, entityID, batchSize, currentUser, provider);
+            this.runPipelineInBackground(pipelineRunID, entityDocumentID, entityID, size, currentUser, provider);
 
             return {
                 Success: true,
@@ -74,7 +73,7 @@ export class VectorizeEntityResolver extends ResolverBase {
         pipelineRunID: string,
         entityDocumentID: string,
         entityID: string,
-        batchSize: number | undefined,
+        batchSize: number,
         currentUser: UserInfo,
         provider?: IMetadataProvider
     ): Promise<void> {
@@ -85,9 +84,9 @@ export class VectorizeEntityResolver extends ResolverBase {
             const params: VectorizeEntityParams = {
                 entityDocumentID,
                 entityID,
-                listBatchCount: batchSize || 50,
-                VectorizeBatchCount: batchSize || 50,
-                UpsertBatchCount: batchSize || 50,
+                listBatchCount: batchSize,
+                VectorizeBatchCount: batchSize,
+                UpsertBatchCount: batchSize,
                 OnProgress: (update: VectorizeProgressUpdate) => {
                     LogStatus(`VectorizeEntity pipeline ${pipelineRunID}: ${update.Stage} ${update.ProcessedRecords}/${update.TotalRecords} (${update.PercentComplete}%)`);
                     this.publishProgress(pipelineRunID, update);

@@ -9,31 +9,36 @@
  *
  * @module @memberjunction/server
  */
-import { ActionEngineServer } from '@memberjunction/actions';
+import { ActionEngineServer, RunAsActionRoot } from '@memberjunction/actions';
 import { ActionParam } from '@memberjunction/actions-base';
 import { LogError } from '@memberjunction/core';
+import { WithTaskActionDispatch } from './ActionExecutionPolicy.js';
 import { UUIDsEqual } from '@memberjunction/global';
 import type { TaskActionRunner, TaskActionRunParams, TaskActionRunResult } from '@memberjunction/task-graph';
 
 export class TaskGraphActionRunner implements TaskActionRunner {
     public async RunActionForTask(params: TaskActionRunParams): Promise<TaskActionRunResult> {
         try {
-            await ActionEngineServer.Instance.Config(false, params.ContextUser);
+            await ActionEngineServer.Instance.Config(false, params.ContextUser, params.Provider);
             const action = ActionEngineServer.Instance.Actions.find((a) => UUIDsEqual(a.ID, params.ActionID));
             if (!action) {
                 return { Success: false, ErrorMessage: `Action ${params.ActionID} is not in the engine's metadata.` };
             }
 
-            const result = await ActionEngineServer.Instance.RunAction({
-                Action: action,
-                ContextUser: params.ContextUser,
-                Params: this.buildParams(params),
-                // No Filters. A durable node is work that a filter ALREADY let through — the entity
-                // action's gate ran at dispatch time, on the change context that no longer exists by
-                // the time the dispatcher picks the task up. Re-evaluating here would ask a
-                // transition question with nothing to answer it, and fail closed on every retry.
-                Filters: [],
-            });
+            const result = await RunAsActionRoot(() => WithTaskActionDispatch(
+                { TaskID: params.TaskID, ActionID: action.ID, UserID: params.ContextUser.ID, Provider: params.Provider },
+                () => ActionEngineServer.Instance.RunAction({
+                    Action: action,
+                    Provider: params.Provider,
+                    ContextUser: params.ContextUser,
+                    Params: this.buildParams(params),
+                    // No Filters. A durable node is work that a filter ALREADY let through — the entity
+                    // action's gate ran at dispatch time, on the change context that no longer exists by
+                    // the time the dispatcher picks the task up. Re-evaluating here would ask a
+                    // transition question with nothing to answer it, and fail closed on every retry.
+                    Filters: [],
+                })
+            ));
 
             const output = this.buildOutput(result.Params);
             const unstorable = this.findUnstorableOutput(output);

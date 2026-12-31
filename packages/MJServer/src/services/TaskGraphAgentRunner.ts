@@ -14,13 +14,28 @@
  */
 import { AgentRunner } from '@memberjunction/ai-agents';
 import { ChatMessageRole } from '@memberjunction/ai';
-import { LogError } from '@memberjunction/core';
+import { LogError, ServerOperationScopeManager } from '@memberjunction/core';
 import { MJAIAgentEntityExtended, MJAIAgentRunEntityExtended } from '@memberjunction/ai-core-plus';
 import type { AgentExecutionProgressCallback } from '@memberjunction/ai-core-plus';
 import type { TaskAgentRunner, TaskAgentRunParams, TaskAgentRunResult } from '@memberjunction/task-graph';
 
 export class TaskGraphAgentRunner implements TaskAgentRunner {
     public async RunAgentForTask(params: TaskAgentRunParams): Promise<TaskAgentRunResult> {
+        let runAsServerWork: (<T>(fn: () => T) => T) | undefined;
+        try {
+            const scopeMgr = ServerOperationScopeManager?.Instance;
+            if (scopeMgr && typeof scopeMgr.RunAsServerWork === 'function') {
+                runAsServerWork = (fn) => scopeMgr.RunAsServerWork(fn);
+            }
+        } catch {
+            // Partial unit-test mocks of @memberjunction/core may omit ServerOperationScopeManager.
+        }
+        return runAsServerWork
+            ? runAsServerWork(() => this.runAgentForTaskRoot(params))
+            : this.runAgentForTaskRoot(params);
+    }
+
+    private async runAgentForTaskRoot(params: TaskAgentRunParams): Promise<TaskAgentRunResult> {
         try {
             const agent = await params.Provider.GetEntityObject<MJAIAgentEntityExtended>('MJ: AI Agents', params.ContextUser);
             if (!(await agent.Load(params.AgentID))) {

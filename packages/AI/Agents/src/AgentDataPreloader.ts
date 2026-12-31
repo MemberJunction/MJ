@@ -12,10 +12,9 @@
  */
 
 import { AIEngine } from '@memberjunction/aiengine';
-import { LogError, LogStatusEx, IsVerboseLoggingEnabled, RunView, RunQuery, UserInfo } from '@memberjunction/core';
-import { UUIDsEqual, BaseSingleton } from '@memberjunction/global';
-import { RunViewParams, RunQueryParams } from '@memberjunction/core';
-import { MJAIAgentDataSourceEntity } from '@memberjunction/core-entities'; 
+import { CODE_FALLBACK_LIMITS, EntityInfo, EntityPermissionType, BaseEntity, IMetadataProvider, IRunQueryProvider, IRunViewProvider, IsVerboseLoggingEnabled, LimitsConfigResolver, LogError, LogStatusEx, Metadata, ProjectEntityValueRowsForUser, RunQuery, RunQueryParams, RunView, RunViewParams, UserInfo } from '@memberjunction/core';
+import { UUIDsEqual, NormalizeUUID, IsValidUUID, BaseSingleton, UserScopedCacheKey, MJLruCache } from '@memberjunction/global';
+import { MJAIAgentDataSourceEntity, QueryEngine } from '@memberjunction/core-entities'; 
 import _ from 'lodash';
 
 /**
@@ -47,7 +46,7 @@ export interface PreloadedDataResult {
  * Cache entry for preloaded data
  */
 interface CacheEntry {
-    data: unknown;
+    data: object[];
     timestamp: Date;
     timeoutSeconds: number;
 }
@@ -59,7 +58,8 @@ interface CacheEntry {
  * in AIAgentDataSource metadata. Supports three cache policies:
  * - None: No caching, data is loaded fresh every time
  * - PerRun: Data is cached for the duration of a single agent run
- * - PerAgent: Data is cached globally with a TTL, shared across all runs
+ * - PerAgent: Data is cached with a TTL across runs of the agent, separately for each user,
+ *   because the rows were loaded under that user's permissions
  *
  * @class AgentDataPreloader
  * @example
@@ -75,16 +75,35 @@ interface CacheEntry {
  */
 const PRELOAD_CONCURRENCY_LIMIT = 10;
 
+function asRunViewProvider(provider?: IMetadataProvider): IRunViewProvider | null {
+    if (provider && 'RunView' in provider && typeof (provider as IMetadataProvider & IRunViewProvider).RunView === 'function') {
+        return provider as IMetadataProvider & IRunViewProvider;
+    }
+    return null;
+}
+
+function asRunQueryProvider(provider?: IMetadataProvider): IRunQueryProvider | null {
+    if (provider && 'RunQuery' in provider && typeof (provider as IMetadataProvider & IRunQueryProvider).RunQuery === 'function') {
+        return provider as IMetadataProvider & IRunQueryProvider;
+    }
+    return null;
+}
+
 export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
     /**
-     * Per-agent cache (global, TTL-based)
+     * Per-agent cache, keyed by agent, data source and user. Each entry carries its own
+     * data-source-specific TTL (checked on read); the LRU cap bounds total entries so
+     * expired-but-never-re-read keys cannot accumulate (one entry per user x agent x source).
      */
-    private _perAgentCache: Map<string, CacheEntry> = new Map();
+    private agentCaches = new WeakMap<IMetadataProvider, MJLruCache<string, CacheEntry>>();
+
+    /** Upper bound on cached per-agent datasets before least-recently-used eviction. */
+    public static readonly MAX_PER_AGENT_CACHE_ENTRIES = CODE_FALLBACK_LIMITS.Tuning.MaxPerAgentCacheEntries;
 
     /**
      * Per-run cache (scoped to a single run ID)
      */
-    private _perRunCache: Map<string, Map<string, unknown>> = new Map();
+    private _perRunCache = new Map<string, WeakMap<IMetadataProvider, Map<string, object[]>>>();
 
     public constructor() {
         super();
@@ -126,9 +145,13 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
     public async PreloadAgentData(
         agentId: string,
         contextUser: UserInfo,
-        runId?: string
+        runId?: string,
+        provider?: IMetadataProvider
     ): Promise<PreloadedDataResult> {
         try {
+            this.requireUser(contextUser);
+            const executionProvider = provider ?? Metadata.Provider;
+            if (!executionProvider) throw new Error('Missing execution provider');
             LogStatusEx({
                 message: `AgentDataPreloader: Loading data sources for agent ${agentId}`,
                 verboseOnly: true,
@@ -136,7 +159,7 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
             });
 
             // Load data source definitions
-            const dataSources = await this.loadDataSourcesForAgent(agentId, contextUser);
+            const dataSources = await this.loadDataSourcesForAgent(agentId, contextUser, executionProvider);
 
             if (dataSources.length === 0) {
                 LogStatusEx({
@@ -157,7 +180,7 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
 
             // Execute data sources in parallel with a bounded concurrency cap so a
             // long list of sources can't saturate the DB connection pool.
-            const preloadedResults = await this.resolveDataSources(dataSources, contextUser, runId);
+            const preloadedResults = await this.resolveDataSources(dataSources, contextUser, runId, executionProvider);
 
             for (const item of preloadedResults) {
                 if (item.success) {
@@ -218,8 +241,8 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
      *
      * @param {string} runId - The run ID to clear cache for
      */
-    public clearRunCache(runId: string): void {
-        this._perRunCache.delete(runId);
+    public ClearRunCache(runId: string): void {
+        this._perRunCache.delete(this.runKey(runId));
         LogStatusEx({
             message: `AgentDataPreloader: Cleared per-run cache for run ${runId}`,
             verboseOnly: true,
@@ -227,17 +250,27 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
         });
     }
 
+    /** @deprecated Use {@link ClearRunCache}. */
+    public clearRunCache(runId: string): void {
+        return this.ClearRunCache(runId);
+    }
+
     /**
      * Clears all per-agent cached data.
      * Can be called to force refresh of global cached data.
      */
-    public clearAgentCache(): void {
-        this._perAgentCache.clear();
+    public ClearAgentCache(): void {
+        this.agentCaches = new WeakMap();
         LogStatusEx({
             message: `AgentDataPreloader: Cleared all per-agent cache`,
             verboseOnly: true,
             isVerboseEnabled: IsVerboseLoggingEnabled
         });
+    }
+
+    /** @deprecated Use {@link ClearAgentCache}. */
+    public clearAgentCache(): void {
+        return this.ClearAgentCache();
     }
 
     /**
@@ -250,7 +283,8 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
     private async resolveDataSources(
         dataSources: MJAIAgentDataSourceEntity[],
         contextUser: UserInfo,
-        runId?: string
+        runId?: string,
+        provider?: IMetadataProvider
     ): Promise<Array<
         | { success: true; source: MJAIAgentDataSourceEntity; sourceData: unknown; path: string }
         | { success: false; source: MJAIAgentDataSourceEntity; error: unknown }
@@ -270,7 +304,7 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
                     if (idx >= dataSources.length) return;
                     const source = dataSources[idx];
                     try {
-                        const sourceData = await this.executeDataSource(source, contextUser, runId);
+                        const sourceData = await this.executeDataSource(source, contextUser, runId, provider);
                         results[idx] = {
                             success: true as const,
                             source,
@@ -294,10 +328,11 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
      */
     private async loadDataSourcesForAgent(
         agentId: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<MJAIAgentDataSourceEntity[]> {
         // Ensure AIEngine is configured
-        await AIEngine.Instance.Config(false, contextUser);
+        await AIEngine.Instance.Config(false, contextUser, provider);
         const data = AIEngine.Instance.AgentDataSources.filter(ads => UUIDsEqual(ads.AgentID, agentId) && ads.Status === 'Active');
         const sortedData = data.sort((a, b) => {
             if (a.ExecutionOrder === b.ExecutionOrder) {
@@ -318,32 +353,36 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
     private async executeDataSource(
         source: MJAIAgentDataSourceEntity,
         contextUser: UserInfo,
-        runId?: string
-    ): Promise<unknown> {
+        runId?: string,
+        provider?: IMetadataProvider
+    ): Promise<object[]> {
+        this.requireUser(contextUser);
         // Check cache first
-        const cachedData = this.getCachedData(source, runId);
+        const executionProvider = provider ?? Metadata.Provider;
+        const cache = this.cacheFor(source, contextUser, executionProvider, runId);
+        const cachedData = cache?.read() ?? null;
         if (cachedData !== null) {
             LogStatusEx({
                 message: `AgentDataPreloader: Using cached data for '${source.Name}'`,
                 verboseOnly: true,
                 isVerboseEnabled: IsVerboseLoggingEnabled
             });
-            return cachedData;
+            return structuredClone(cachedData);
         }
 
         // Load data based on source type
-        let data: unknown;
+        let data: object[];
 
         if (source.SourceType === 'RunView') {
-            data = await this.executeRunView(source, contextUser);
+            data = await this.executeRunView(source, contextUser, provider);
         } else if (source.SourceType === 'RunQuery') {
-            data = await this.executeRunQuery(source, contextUser);
+            data = await this.executeRunQuery(source, contextUser, provider);
         } else {
             throw new Error(`Unknown source type: ${source.SourceType}`);
         }
 
         // Cache the data if policy dictates
-        this.cacheData(source, data, runId);
+        cache?.write(structuredClone(data));
 
         return data;
     }
@@ -355,37 +394,182 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
      */
     private async executeRunView(
         source: MJAIAgentDataSourceEntity,
-        contextUser: UserInfo
-    ): Promise<unknown> {
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<object[]> {
+        this.requireUser(contextUser);
         if (!source.EntityName) {
             throw new Error(`RunView data source '${source.Name}' missing EntityName`);
         }
+
+        const md = provider ?? new Metadata();
+        const entityInfo = md.EntityByName(source.EntityName);
+        if (!entityInfo) throw new Error('Missing entity metadata for view projection');
 
         const params: RunViewParams = {
             EntityName: source.EntityName,
             ExtraFilter: source.ExtraFilter || undefined,
             OrderBy: source.OrderBy || undefined,
             MaxRows: source.MaxRows || undefined,
-            ResultType: (source.ResultType as 'simple' | 'entity_object') || 'simple'
+            ResultType: 'simple'
         };
 
         // Parse FieldsToRetrieve if provided
+        let fieldsParseFailed = false;
         if (source.FieldsToRetrieve) {
             try {
                 params.Fields = JSON.parse(source.FieldsToRetrieve);
             } catch (error) {
+                fieldsParseFailed = true;
                 LogError(`Failed to parse FieldsToRetrieve JSON for data source '${source.Name}': ${error.message}`);
             }
         }
 
-        const rv = new RunView();
-        const result = await rv.RunView(params, contextUser);
+        if (!fieldsParseFailed) {
+            const cachedRows = this.tryExecuteCachedMetadataView(source, params.Fields, contextUser, provider);
+            if (cachedRows !== null) {
+                return cachedRows;
+            }
+        }
+
+        const rv = new RunView(asRunViewProvider(provider));
+        const result = await rv.RunView<object>(params, contextUser);
 
         if (!result.Success) {
             throw new Error(`RunView failed: ${result.ErrorMessage}`);
         }
 
-        return result.Results || [];
+        const rows = (result.Results ?? []).map(row => this.materialize(row));
+        return ProjectEntityValueRowsForUser(md, entityInfo, rows, contextUser) ?? [];
+    }
+
+    private materialize(row: object): object {
+        // fls-guard: RunView rows are projected together below, query entities individually for the acting user.
+        return row instanceof BaseEntity ? { ...row.GetAll() } : { ...row };
+    }
+
+    private requireUser(user: UserInfo): void {
+        if (!user?.ID?.trim()) throw new Error('Agent preloading requires an acting user');
+    }
+
+    /**
+     * Serves unfiltered, field-scoped `MJ: Entities` and `MJ: Query Categories` simple views
+     * directly from in-memory metadata (`Metadata.Provider.Entities` or `QueryEngine.Instance.Categories`)
+     * when the user has read permission and no RLS filter applies, avoiding SQL round-trips for
+     * metadata already resident in memory. Returns `null` to fall back to standard `RunView`.
+     */
+    private tryExecuteCachedMetadataView(
+        source: MJAIAgentDataSourceEntity,
+        requestedFields: string[] | undefined,
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Record<string, string | number | boolean | Date | null | undefined>[] | null {
+        this.requireUser(contextUser);
+        const entityKey = source.EntityName?.trim().toLowerCase();
+        const isEntities = entityKey === 'mj: entities';
+        const isQueryCategories = entityKey === 'mj: query categories';
+        if (!isEntities && !isQueryCategories) {
+            return null;
+        }
+        if ((source.ResultType && source.ResultType !== 'simple') || source.ExtraFilter || source.MaxRows) {
+            return null;
+        }
+        if (!Array.isArray(requestedFields) || requestedFields.length === 0) {
+            return null;
+        }
+        const orderBy = source.OrderBy?.trim() ?? '';
+        if (orderBy.length > 0 && !/^\[?Name\]?(?:\s+(ASC|DESC))?$/i.test(orderBy)) {
+            return null;
+        }
+        if (!contextUser || !Array.isArray(contextUser.UserRoles)) {
+            return null;
+        }
+
+        const resolvedProvider = provider ?? Metadata.Provider;
+        if (!resolvedProvider) {
+            return null;
+        }
+
+        let targetMeta: EntityInfo | undefined;
+        let records: ReadonlyArray<object> | undefined;
+        if (isEntities) {
+            targetMeta = resolvedProvider.EntityByName('MJ: Entities');
+            records = resolvedProvider.Entities;
+            if (!records || records.length === 0) {
+                return null;
+            }
+        } else {
+            if (!QueryEngine?.Instance?.Loaded || QueryEngine.Instance.ProviderToUse !== resolvedProvider) {
+                return null;
+            }
+            targetMeta = resolvedProvider.EntityByName('MJ: Query Categories');
+            records = QueryEngine.Instance.Categories;
+        }
+
+        if (!targetMeta || !records) {
+            return null;
+        }
+        if (!targetMeta.GetUserPermisions(contextUser).CanRead) {
+            return null;
+        }
+        if (
+            !targetMeta.UserExemptFromRowLevelSecurity(contextUser, EntityPermissionType.Read) &&
+            targetMeta.GetUserRowLevelSecurityInfo(contextUser, EntityPermissionType.Read).length > 0
+        ) {
+            return null;
+        }
+
+        if (Array.isArray(targetMeta.Fields) && targetMeta.Fields.length > 0) {
+            const validFields = new Set(targetMeta.Fields.map((f) => f.Name));
+            if (requestedFields.some((field) => typeof field !== 'string' || !validFields.has(field))) {
+                return null;
+            }
+        }
+
+        if (records.length === 0) {
+            return [];
+        }
+
+        const sampleRecord = records[0];
+        for (const field of requestedFields) {
+            if (typeof field !== 'string' || !Reflect.has(sampleRecord, field)) {
+                return null;
+            }
+            const sampleValue = Reflect.get(sampleRecord, field);
+            if (
+                sampleValue !== null &&
+                sampleValue !== undefined &&
+                typeof sampleValue !== 'string' &&
+                typeof sampleValue !== 'number' &&
+                typeof sampleValue !== 'boolean' &&
+                !(sampleValue instanceof Date)
+            ) {
+                return null;
+            }
+        }
+
+        const sortedRecords = orderBy.length > 0
+            ? [...records].sort((a, b) => {
+                const aName = String(Reflect.get(a, 'Name') ?? '');
+                const bName = String(Reflect.get(b, 'Name') ?? '');
+                const cmp = aName.localeCompare(bName);
+                return /desc$/i.test(orderBy) ? -cmp : cmp;
+            })
+            : records;
+
+        const rows: Record<string, string | number | boolean | Date | null | undefined>[] = [];
+        for (const record of sortedRecords) {
+            const row: Record<string, string | number | boolean | Date | null | undefined> = {};
+            for (const field of requestedFields) {
+                const value = Reflect.get(record, field);
+                if (value != null && typeof value !== 'string' && typeof value !== 'number' &&
+                    typeof value !== 'boolean' && !(value instanceof Date)) return null;
+                row[field] = value;
+            }
+            rows.push(row);
+        }
+
+        return ProjectEntityValueRowsForUser(resolvedProvider, targetMeta, rows, contextUser) ?? rows;
     }
 
     /**
@@ -395,8 +579,10 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
      */
     private async executeRunQuery(
         source: MJAIAgentDataSourceEntity,
-        contextUser: UserInfo
-    ): Promise<unknown> {
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<object[]> {
+        this.requireUser(contextUser);
         if (!source.QueryName) {
             throw new Error(`RunQuery data source '${source.Name}' missing QueryName`);
         }
@@ -416,107 +602,60 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
             }
         }
 
-        const rq = new RunQuery();
+        const rq = new RunQuery(asRunQueryProvider(provider));
         const result = await rq.RunQuery(params, contextUser);
 
         if (!result.Success) {
             throw new Error(`RunQuery failed: ${result.ErrorMessage}`);
         }
 
-        return result.Results || [];
+        // Plain query rows already have the query's authorized column set.
+        return (result.Results ?? []).map((row: object) => {
+            if (!(row instanceof BaseEntity)) return this.materialize(row);
+            const md = provider ?? Metadata.Provider;
+            const entity = md.EntityByName(row.EntityInfo.Name);
+            if (!entity) throw new Error('Missing metadata for query entity');
+            return ProjectEntityValueRowsForUser(md, entity, [this.materialize(row)], contextUser)![0];
+        });
     }
 
-    /**
-     * Gets cached data if available and not expired.
-     *
-     * @private
-     * @returns Cached data or null if not cached/expired
-     */
-    private getCachedData(
-        source: MJAIAgentDataSourceEntity,
-        runId?: string
-    ): unknown | null {
-        if (source.CachePolicy === 'None') {
-            return null;
-        }
-
-        if (source.CachePolicy === 'PerRun' && runId) {
-            const runCache = this._perRunCache.get(runId);
-            if (runCache && runCache.has(source.Name)) {
-                return runCache.get(source.Name);
-            }
-            return null;
-        }
-
-        if (source.CachePolicy === 'PerAgent') {
-            const cacheKey = this.getPerAgentCacheKey(source);
-            const entry = this._perAgentCache.get(cacheKey);
-
-            if (entry) {
-                // Check if expired
-                const now = new Date();
-                const ageSeconds = (now.getTime() - entry.timestamp.getTime()) / 1000;
-
-                if (ageSeconds < entry.timeoutSeconds) {
-                    return entry.data;
-                } else {
-                    // Expired, remove from cache
-                    this._perAgentCache.delete(cacheKey);
-                }
-            }
-            return null;
-        }
-
-        return null;
+    private runKey(id: string): string {
+        return IsValidUUID(id) ? NormalizeUUID(id) : id;
     }
 
-    /**
-     * Caches data based on the source's cache policy.
-     *
-     * @private
-     */
-    private cacheData(
-        source: MJAIAgentDataSourceEntity,
-        data: unknown,
-        runId?: string
-    ): void {
-        if (source.CachePolicy === 'None') {
-            return;
-        }
-
-        if (source.CachePolicy === 'PerRun' && runId) {
-            let runCache = this._perRunCache.get(runId);
-            if (!runCache) {
-                runCache = new Map();
-                this._perRunCache.set(runId, runCache);
-            }
-            runCache.set(source.Name, data);
-            return;
-        }
-
-        if (source.CachePolicy === 'PerAgent') {
-            if (!source.CacheTimeoutSeconds || source.CacheTimeoutSeconds <= 0) {
-                LogError(`PerAgent cache policy requires CacheTimeoutSeconds > 0 for data source '${source.Name}'`);
-                return;
-            }
-
-            const cacheKey = this.getPerAgentCacheKey(source);
-            const entry: CacheEntry = {
-                data,
-                timestamp: new Date(),
-                timeoutSeconds: source.CacheTimeoutSeconds
+    private cacheFor(source: MJAIAgentDataSourceEntity, user: UserInfo, provider: IMetadataProvider, runId?: string) {
+        if (source.CachePolicy === 'None') return;
+        const key = UserScopedCacheKey(user.ID, JSON.stringify([
+            NormalizeUUID(source.AgentID), NormalizeUUID(source.ID), source.Name, source.SourceType,
+            source.EntityName, source.ExtraFilter, source.OrderBy, source.FieldsToRetrieve,
+            source.MaxRows, source.QueryName, source.CategoryPath, source.Parameters, source.CacheTimeoutSeconds,
+        ]));
+        if (!key) return;
+        if (source.CachePolicy === 'PerRun' && runId?.trim()) {
+            const id = this.runKey(runId);
+            const providers = this._perRunCache.get(id) ?? new WeakMap<IMetadataProvider, Map<string, object[]>>();
+            this._perRunCache.set(id, providers);
+            const rows = providers.get(provider) ?? new Map<string, object[]>();
+            providers.set(provider, rows);
+            return {
+                read: () => rows.get(key),
+                write: (data: object[]) => rows.set(key, data),
             };
-            this._perAgentCache.set(cacheKey, entry);
         }
-    }
-
-    /**
-     * Generates a cache key for per-agent caching.
-     *
-     * @private
-     */
-    private getPerAgentCacheKey(source: MJAIAgentDataSourceEntity): string {
-        return `${source.AgentID}:${source.Name}`;
+        const timeoutSeconds = source.CacheTimeoutSeconds;
+        if (source.CachePolicy !== 'PerAgent' || !timeoutSeconds || timeoutSeconds <= 0) return;
+        const cache = this.agentCaches.get(provider) ?? new MJLruCache<string, CacheEntry>({
+            maxSize: LimitsConfigResolver.Resolve().Limits.Tuning.MaxPerAgentCacheEntries
+        });
+        this.agentCaches.set(provider, cache);
+        return {
+            read: () => {
+                const entry = cache.Get(key);
+                if (!entry) return;
+                if (Date.now() - entry.timestamp.getTime() < entry.timeoutSeconds * 1000) return entry.data;
+                cache.Delete(key);
+            },
+            write: (data: object[]) => cache.Set(key, { data, timestamp: new Date(), timeoutSeconds }),
+        };
     }
 }
-

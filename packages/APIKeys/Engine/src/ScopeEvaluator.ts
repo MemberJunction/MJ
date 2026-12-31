@@ -22,6 +22,10 @@ import {
     ScopeRuleMatch
 } from './interfaces';
 
+export type ScopeRequest = Omit<AuthorizationRequest, 'Resource'> & {
+    Resource: string | readonly string[];
+};
+
 /**
  * Internal result from evaluating a single level (app or key)
  */
@@ -72,7 +76,7 @@ export class ScopeEvaluator {
      * @returns Authorization result with detailed evaluation info
      */
     public async EvaluateAccess(
-        request: AuthorizationRequest,
+        request: ScopeRequest,
         _contextUser: UserInfo
     ): Promise<AuthorizationResult> {
         const evaluatedRules: EvaluatedRule[] = [];
@@ -145,7 +149,7 @@ export class ScopeEvaluator {
     private evaluateApplicationCeiling(
         applicationId: string,
         scopePath: string,
-        resource: string
+        resource: ScopeRequest['Resource']
     ): LevelEvaluationResult {
         const rules = this.getApplicationScopeRules(applicationId, scopePath);
         return this.evaluateRules(rules, resource, 'application');
@@ -159,7 +163,7 @@ export class ScopeEvaluator {
     private evaluateKeyScopes(
         apiKeyId: string,
         scopePath: string,
-        resource: string
+        resource: ScopeRequest['Resource']
     ): LevelEvaluationResult {
         const rules = this.getKeyScopeRules(apiKeyId, scopePath);
 
@@ -195,7 +199,7 @@ export class ScopeEvaluator {
      */
     private evaluateRules(
         rules: ScopeRule[],
-        resource: string,
+        resource: ScopeRequest['Resource'],
         level: 'application' | 'key'
     ): LevelEvaluationResult {
         const evaluatedRules: EvaluatedRule[] = [];
@@ -274,20 +278,24 @@ export class ScopeEvaluator {
      */
     private evaluateSingleRule(
         rule: ScopeRule,
-        resource: string,
+        resource: ScopeRequest['Resource'],
         level: 'application' | 'key'
     ): EvaluatedRule {
-        const matchResult = PatternMatcher.match(resource, rule.ResourcePattern);
+        const aliases = typeof resource === 'string' ? [resource] : resource;
+        const matchResult = aliases.map(alias => PatternMatcher.match(alias, rule.ResourcePattern))
+            .find(match => match.matched);
 
         let matched: boolean;
         let result: 'Allowed' | 'Denied' | 'NoMatch';
 
-        if (rule.PatternType === 'Include') {
-            // Include: grant if pattern matches
-            matched = matchResult.matched;
+        if (!aliases.length) {
+            matched = false;
+        } else if (rule.PatternType === 'Include') {
+            // Include (and deny-Include): applies if any alias matches the pattern
+            matched = !!matchResult;
         } else {
-            // Exclude: grant if pattern does NOT match
-            matched = !matchResult.matched;
+            // Exclude (and deny-Exclude): applies only if no alias matches the pattern
+            matched = !matchResult;
         }
 
         if (!matched) {
@@ -302,7 +310,7 @@ export class ScopeEvaluator {
             Level: level,
             Rule: this.toRuleMatch(rule),
             Matched: matched,
-            PatternMatched: matchResult.matchedPattern,
+            PatternMatched: matchResult?.matchedPattern ?? null,
             Result: result
         };
     }

@@ -28,6 +28,8 @@ import { BaseEntity } from '@memberjunction/core';
 import { resolveMappingRef, UUIDsEqual } from '@memberjunction/global';
 import type { RecordRef, RecordProcessorContext, RecordResult } from '@memberjunction/record-set-processor-base';
 
+import { RunPredictiveUnboundedRead } from '../util/unbounded-read';
+
 import { MLModelInferenceProcessor } from '../scoring/ml-model-inference-processor';
 import { RunViewMLModelLoader, MJSidecarPredictor } from '../scoring/seams';
 import type { MLInferenceDeps, IArtifactLoader } from '../scoring/types';
@@ -175,10 +177,10 @@ export class ProductionScoreRecordSetRunner implements IScoreRecordSetRunner {
       throw new Error(`Score Record Set: list '${listId}' targets an unknown entity (id '${entityId}').`);
     }
 
-    const memberResult = await rv.RunView<{ RecordID: string }>(
+    const memberResult = await RunPredictiveUnboundedRead(() => rv.RunView<{ RecordID: string }>(
       { EntityName: 'MJ: List Details', ExtraFilter: `ListID='${listId}'`, Fields: ['RecordID'], OrderBy: 'ID', ResultType: 'simple' },
       contextUser,
-    );
+    ));
     if (!memberResult.Success) {
       throw new Error(`Score Record Set: failed to load members for list '${listId}': ${memberResult.ErrorMessage}`);
     }
@@ -222,7 +224,7 @@ export class ProductionScoreRecordSetRunner implements IScoreRecordSetRunner {
     provider?: IMetadataProvider,
   ): Promise<RecordRef[]> {
     const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
-    const result = await rv.RunView<BaseEntity>(
+    const result = await RunPredictiveUnboundedRead(() => rv.RunView<BaseEntity>(
       {
         EntityName: entityName,
         ExtraFilter: extraFilter,
@@ -230,7 +232,7 @@ export class ProductionScoreRecordSetRunner implements IScoreRecordSetRunner {
         ResultType: 'entity_object',
       },
       contextUser,
-    );
+    ));
     if (!result.Success) {
       throw new Error(`Score Record Set: failed to resolve scope for '${entityName}': ${result.ErrorMessage}`);
     }
@@ -245,10 +247,10 @@ export class ProductionScoreRecordSetRunner implements IScoreRecordSetRunner {
     provider?: IMetadataProvider,
   ): Promise<RecordRef[]> {
     const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
-    const result = await rv.RunView<BaseEntity>(
+    const result = await RunPredictiveUnboundedRead(() => rv.RunView<BaseEntity>(
       { ViewID: params.ViewID, ResultType: 'entity_object' },
       contextUser,
-    );
+    ));
     if (!result.Success) {
       throw new Error(`Score Record Set: failed to resolve view '${params.ViewID}': ${result.ErrorMessage}`);
     }

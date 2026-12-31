@@ -702,7 +702,7 @@ SELECT * FROM Users WHERE Status = {{ status | sqlString }} AND Name = {{ name |
             const result = await provider.testInternalRunQuery({ QueryID: 'q-1' }, mockUser);
 
             expect(result.Success).toBe(false);
-            expect(result.ErrorMessage).toContain('Connection failed');
+            expect(result.ErrorMessage).toBe('The query failed. Details are in the server log.');
         });
 
         it('should produce valid SQL when composition CTEs have comments with apostrophes and paging is applied', async () => {

@@ -93,6 +93,8 @@ export class ActionResultSimple {
     * A string that indicates the strucutred output/results of the action
     */
    public ResultCode: string;
+   /** Set true when pre-dispatch checks (authorization, status, abort) refused the run. */
+   public PreDispatchAborted?: boolean;
 
    /**
     * All parameters including inputs and outputs are provided here for convenience
@@ -131,6 +133,10 @@ export class ActionResult {
     * A code that indicates the outcome of the action. Will be one of the possible ResultCodes enumerated in the MJActionResultCodeEntity
     */
    public Result?: MJActionResultCodeEntity;
+   /** Optional machine-readable result code for pre-dispatch refusals. */
+   public ResultCode?: string;
+   /** Set true when pre-dispatch checks refused the run before executing the action. */
+   public PreDispatchAborted?: boolean;
 
    /**
     * Whenever an action is executed a log entry is created. This log entry is stored in the database and can be used to track the execution of the action. This property contains the log entry object for the action that was run.

@@ -1,5 +1,6 @@
 import { BaseEntity, BaseEntityEvent } from "./baseEntity";
-import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
+import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, IsClientSafeRefusal, MarkClientSafeRefusal, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
+import { CODE_FALLBACK_LIMITS, LimitsConfigResolver } from "./limitsConfig";
 import { IEntityDataProvider, IMetadataProvider, ProviderConfigDataBase, MetadataInfo, ILocalStorageProvider, IFileSystemProvider, DatasetResultType, DatasetStatusResultType, DatasetItemFilterType, EntityRecordNameInput, EntityRecordNameResult, ProviderType, PotentialDuplicateRequest, PotentialDuplicateResponse, EntityMergeOptions, AllMetadata, IRunViewProvider, RunViewResult, IRunQueryProvider, RunQueryResult, RunViewWithCacheCheckParams, RunViewsWithCacheCheckResponse, RunViewCacheStatus, RunViewWithCacheCheckResult, FullTextSearchParams, FullTextSearchResult, FullTextSearchResultItem, SearchEntityParams, SearchEntitiesOptions, EntitySearchResult, IRemoteOperationProvider, RemoteOpInvokeOptions, RemoteOpResult } from "./interfaces";
 import { RecordChangeEntityIDField, RecordChangeFieldSecurityProjector, RecordChangePayloadFields } from "./recordChangeFieldSecurity";
 import { ComputeRRF, ScoredCandidate } from "./scoring/ReciprocalRankFusion";
@@ -1643,6 +1644,24 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         return ProviderBase.UUID_VALUE_REGEX.test(trimmed) ? NormalizeUUID(trimmed) : trimmed;
     }
 
+    /**
+     * Computes the server-side RunView cache fingerprint, including non-default deployment row ceilings.
+     */
+    public ComputeRunViewCacheFingerprint(params: RunViewParams, contextUser?: UserInfo): string {
+        const fingerprint = LocalCacheManager.Instance.GenerateRunViewFingerprint(
+            params,
+            this.InstanceConnectionString,
+            this.ComputeRunViewRLSWhereClause(params, contextUser),
+            undefined,
+            this.ComputeRunViewFLSFingerprintKey(params)
+        );
+        if (!this.TrustLocalCacheCompletely) return fingerprint;
+        // Include non-default deployment row ceilings in the cache slot while retaining canonical default keys.
+        const deploymentLimit = LimitsConfigResolver.Instance.ReadPolicy.MaxViewRows;
+        if (deploymentLimit === CODE_FALLBACK_LIMITS.ResourceGuards.MaxViewRows) return fingerprint;
+        return `${fingerprint}|viewLimit:${deploymentLimit}`;
+    }
+
     private GenerateDedupKey(params: RunViewParams[], contextUser?: UserInfo): string | null {
         const effectiveUser = contextUser ?? this.CurrentUser;
         const contextScope = this.ComputeRunViewDedupContextScope(effectiveUser);
@@ -2313,9 +2332,12 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             const queryAuth = this.ResolveQueryCacheAuthorization(params, contextUser);
             // MaxRows/StartRow shape the result set — they MUST distinguish cache slots,
             // so fold them into the parameters portion of the fingerprint.
+            const serverSideExecution = this.TrustLocalCacheCompletely;
             const fingerprintParams: Record<string, unknown> = {
                 ...(params.Parameters ?? {}),
                 __maxRows: params.MaxRows ?? -1,
+                ...(serverSideExecution && LimitsConfigResolver.Instance.ReadPolicy.MaxQueryRows !== CODE_FALLBACK_LIMITS.ResourceGuards.MaxQueryRows
+                    ? { __queryCeiling: LimitsConfigResolver.Instance.ReadPolicy.MaxQueryRows } : {}),
                 __startRow: params.StartRow ?? 0
             };
             queryFingerprint = LocalCacheManager.Instance.GenerateRunQueryFingerprint(
@@ -3123,9 +3145,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             this.cacheDeniedForViewOnlyRequest(params, contextUser);
 
         if (willCache && !cacheReadDenied && LocalCacheManager.Instance.IsInitialized) {
-            const rlsWhereClause = this.ComputeRunViewRLSWhereClause(params, contextUser);
-            const flsFieldsKey = this.ComputeRunViewFLSFingerprintKey(params);
-            fingerprint = LocalCacheManager.Instance.GenerateRunViewFingerprint(params, this.InstanceConnectionString, rlsWhereClause, undefined, flsFieldsKey);
+            fingerprint = this.ComputeRunViewCacheFingerprint(params, contextUser);
             const cached = await LocalCacheManager.Instance.GetRunViewResult(fingerprint);
             if (cached) {
                 // These rows are the cache's shared, deep-frozen objects — the runtime freeze is
@@ -3327,9 +3347,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 this.cacheDeniedForViewOnlyRequest(param, contextUser);
 
             if (batchWillCache && !batchCacheReadDenied && LocalCacheManager.Instance.IsInitialized) {
-                const rlsWhereClause = this.ComputeRunViewRLSWhereClause(param, contextUser);
-                const flsFieldsKey = this.ComputeRunViewFLSFingerprintKey(param);
-                const fingerprint = LocalCacheManager.Instance.GenerateRunViewFingerprint(param, this.InstanceConnectionString, rlsWhereClause, undefined, flsFieldsKey);
+                const fingerprint = this.ComputeRunViewCacheFingerprint(param, contextUser);
                 fingerprintMap.set(i, fingerprint);
                 const cached = await LocalCacheManager.Instance.GetRunViewResult(fingerprint);
                 if (cached) {
@@ -3744,17 +3762,17 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
             return { result: freshResult, cacheHit: false, cacheMiss: true };
         } else {
-            // Error status
+            const failure: RunViewResult<T> = {
+                Success: false,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 0,
+                ErrorMessage: checkResult.errorMessage || 'Unknown error',
+                UserViewRunID: ''
+            };
             return {
-                result: {
-                    Success: false,
-                    Results: [],
-                    RowCount: 0,
-                    TotalRowCount: 0,
-                    ExecutionTime: 0,
-                    ErrorMessage: checkResult.errorMessage || 'Unknown error',
-                    UserViewRunID: ''
-                },
+                result: IsClientSafeRefusal(checkResult) ? MarkClientSafeRefusal(failure) : failure,
                 cacheHit: false,
                 cacheMiss: false
             };
@@ -3865,7 +3883,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             // Server-side auto-cache: small, unfiltered, unsorted results are
             // automatically cached even without explicit CacheLocal. These are
             // safe for in-place upsert on entity changes (no filter to evaluate).
-            const fingerprint = preResult.fingerprint || LocalCacheManager.Instance.GenerateRunViewFingerprint(params, this.InstanceConnectionString, this.ComputeRunViewRLSWhereClause(params, contextUser), undefined, this.ComputeRunViewFLSFingerprintKey(params));
+            const fingerprint = preResult.fingerprint || this.ComputeRunViewCacheFingerprint(params, contextUser);
             const maxUpdatedAt = this.extractMaxUpdatedAt(result.Results);
             await LocalCacheManager.Instance.SetRunViewResult(
                 fingerprint,
@@ -3967,7 +3985,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             // per item. Compute lazily only for indexes PreRunViews skipped (cache
             // was disabled for them but auto-cache/OnDataChanged may still need it).
             const fingerprint = preResult.fingerprintMap?.get(i)
-                ?? LocalCacheManager.Instance.GenerateRunViewFingerprint(params[i], this.InstanceConnectionString, this.ComputeRunViewRLSWhereClause(params[i], contextUser), undefined, this.ComputeRunViewFLSFingerprintKey(params[i]));
+                ?? this.ComputeRunViewCacheFingerprint(params[i], contextUser);
             // CRITICAL: must be the SAME eligibility predicate PreRunViews used to decide
             // whether to widen Fields. Writing a non-widened (narrow or keyset-paged)
             // result here poisons the Fields-agnostic superset slot — this exact gate
