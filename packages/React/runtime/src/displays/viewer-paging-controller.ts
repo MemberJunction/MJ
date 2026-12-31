@@ -15,6 +15,7 @@
 
 import type { DisplayRecord, SortState } from '@memberjunction/display-core';
 import type { SimpleExecuteQueryParams } from '@memberjunction/interactive-component-types';
+import type { DisplayReactRuntime } from './mj-display-registry.js';
 
 /** Default rows per page for React `<UserViewViewer>` and `<QueryViewer>`. */
 export const DEFAULT_VIEWER_PAGE_SIZE = 25; // Matches standard interactive grid page density
@@ -47,13 +48,10 @@ export interface AdaptivePageFetchResult<TMeta> {
   readonly Metadata?: TMeta;
 }
 
-export interface ViewerReactHooks {
-  useState: <T>(initial: T | (() => T)) => [T, (next: T | ((prev: T) => T)) => void];
-  useEffect: (effect: () => void | (() => void), deps?: readonly unknown[]) => void;
-  useMemo: <T>(factory: () => T, deps: readonly unknown[]) => T;
-  useCallback: <T extends Function>(callback: T, deps: readonly unknown[]) => T;
-  useRef?: <T>(initial: T) => { current: T };
-}
+export type ViewerReactHooks = Pick<
+  DisplayReactRuntime,
+  'useState' | 'useEffect' | 'useMemo' | 'useCallback' | 'useRef'
+>;
 
 /**
  * Provides a ref container using `reactLib.useRef` when available, falling back to `useState`
@@ -84,8 +82,9 @@ export function StableSerializeViewerValue(value: unknown): string {
 }
 
 /**
- * Sorts records in memory with nulls-last ordering (matching SQL/database provider behavior),
- * handling numbers, Dates, numeric strings, and locale strings deterministically.
+ * Sorts records in memory with nulls-last ordering regardless of direction (note: SQL engines may
+ * place nulls first on ascending sorts, e.g. SQL Server), handling numbers, Dates, and locale
+ * strings deterministically.
  */
 export function SortViewerRecordsInMemory(
   records: readonly DisplayRecord[],
@@ -140,24 +139,63 @@ export function StorePageInCache(
 }
 
 /**
- * Formats a {@link ViewerSortSpec} into a SQL `ORDER BY` clause for `ExecuteView`.
+ * Appends unique tiebreak key columns (excluding any column already sorted) so SQL OFFSET/FETCH
+ * pages over repeated sort values remain strictly deterministic and never skip or repeat rows.
  */
-export function BuildViewOrderByClause(sort: ViewerSortSpec | null): string | undefined {
+function normalizeTiebreakFields(primaryField: string, tiebreakFields?: readonly string[]): string[] {
+  if (!tiebreakFields || tiebreakFields.length === 0) {
+    return [];
+  }
+  const seen = new Set<string>([primaryField.trim().toLowerCase()]);
+  const result: string[] = [];
+  for (const raw of tiebreakFields) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+/**
+ * Formats a {@link ViewerSortSpec} into a SQL `ORDER BY` clause for `ExecuteView`, appending
+ * primary-key tiebreak columns when provided so sorted SQL pages never skip or duplicate rows.
+ */
+export function BuildViewOrderByClause(
+  sort: ViewerSortSpec | null,
+  tiebreakFields?: readonly string[],
+): string | undefined {
   if (!sort || !sort.Field.trim()) {
     return undefined;
   }
   const safeField = sort.Field.replace(/\]/g, ']]');
-  return `[${safeField}] ${sort.Direction === 'desc' ? 'DESC' : 'ASC'}`;
+  const clauses = [`[${safeField}] ${sort.Direction === 'desc' ? 'DESC' : 'ASC'}`];
+  for (const tb of normalizeTiebreakFields(sort.Field, tiebreakFields)) {
+    clauses.push(`[${tb.replace(/\]/g, ']]')}] ASC`);
+  }
+  return clauses.join(', ');
 }
 
 /**
- * Formats a {@link ViewerSortSpec} into structured `OrderBy` clauses for `ExecuteQuery` (#8310).
+ * Formats a {@link ViewerSortSpec} into structured `OrderBy` clauses for `ExecuteQuery` (#8310),
+ * appending confirmed key tiebreak columns when available so sorted SQL pages never skip rows.
  */
-export function BuildQueryOrderByClauses(sort: ViewerSortSpec | null): SimpleExecuteQueryParams['orderBy'] {
+export function BuildQueryOrderByClauses(
+  sort: ViewerSortSpec | null,
+  tiebreakFields?: readonly string[],
+): SimpleExecuteQueryParams['orderBy'] {
   if (!sort || !sort.Field.trim()) {
     return undefined;
   }
-  return [{ Field: sort.Field, Direction: sort.Direction === 'desc' ? 'DESC' : 'ASC' }];
+  const clauses: Array<{ Field: string; Direction: 'ASC' | 'DESC' }> = [
+    { Field: sort.Field, Direction: sort.Direction === 'desc' ? 'DESC' : 'ASC' },
+  ];
+  for (const tb of normalizeTiebreakFields(sort.Field, tiebreakFields)) {
+    clauses.push({ Field: tb, Direction: 'ASC' });
+  }
+  return clauses;
 }
 
 /**
@@ -187,6 +225,7 @@ export function FormatPartialResultsNotice(params: {
   PageSize: number;
   TotalRowCount: number;
   PageRowCount: number;
+  NonGridRowCount?: number;
   IsGridView: boolean;
 }): string {
   const totalPages = Math.max(1, Math.ceil(params.TotalRowCount / Math.max(1, params.PageSize)));
@@ -194,7 +233,8 @@ export function FormatPartialResultsNotice(params: {
   if (params.IsGridView) {
     return `Server-paged results: showing page ${params.CurrentPage.toLocaleString('en-US')} of ${totalPages.toLocaleString('en-US')} (${totalStr} total records). Sorting and paging run in SQL.`;
   }
-  return `Partial result: displaying ${params.PageRowCount.toLocaleString('en-US')} of ${totalStr} matching records (page ${params.CurrentPage.toLocaleString('en-US')} of ${totalPages.toLocaleString('en-US')}). Switch to Grid to page through all records.`;
+  const nonGridShown = params.NonGridRowCount ?? params.PageRowCount;
+  return `Partial result: displaying the first ${nonGridShown.toLocaleString('en-US')} of ${totalStr} matching records. Switch to Grid to page through all records.`;
 }
 
 export interface AdaptiveViewerOptions<TMeta> {
@@ -211,7 +251,7 @@ export interface AdaptiveViewerOptions<TMeta> {
   /** Performs one SQL/utility fetch. */
   readonly FetchPage: (request: AdaptivePageFetchRequest) => Promise<AdaptivePageFetchResult<TMeta>>;
   /** Optional callback invoked when a fetch succeeds with metadata (e.g. view/query descriptor). */
-  readonly OnMetadataLoaded?: (metadata: TMeta) => void;
+  readonly OnMetadataLoaded?: (metadata: TMeta, isInitialLoad: boolean) => void;
   /** When true (QueryViewer), automatically clears sort and retries unsorted if server refuses `OrderBy`. */
   readonly RecoverOnOrderByRefusal?: boolean;
 }
@@ -247,6 +287,7 @@ export function UseAdaptivePagedDataset<TMeta>(
 
   const [pageRows, setPageRows] = reactLib.useState<DisplayRecord[]>([]);
   const [allSortedRows, setAllSortedRows] = reactLib.useState<DisplayRecord[]>([]);
+  const [initialWindowRows, setInitialWindowRows] = reactLib.useState<DisplayRecord[]>([]);
   const [currentPage, setCurrentPage] = reactLib.useState<number>(1);
   const [pageSize, setPageSize] = reactLib.useState<number>(safeInitialPageSize);
   const [totalRowCount, setTotalRowCount] = reactLib.useState<number>(0);
@@ -267,6 +308,7 @@ export function UseAdaptivePagedDataset<TMeta>(
   const pageSizeRef = UseCompatibleRef<number>(reactLib, safeInitialPageSize);
   const currentPageRef = UseCompatibleRef<number>(reactLib, 1);
   const totalRowCountRef = UseCompatibleRef<number>(reactLib, 0);
+  const pendingPageAfterInitialRef = UseCompatibleRef<number | null>(reactLib, null);
   const failedTargetRef = UseCompatibleRef<{ Type: 'initial' } | { Type: 'page'; Page: number; PageSize: number; Sort: ViewerSortSpec | null } | null>(reactLib, null);
   const optionsRef = UseCompatibleRef<AdaptiveViewerOptions<TMeta>>(reactLib, options);
   optionsRef.current = options;
@@ -280,107 +322,14 @@ export function UseAdaptivePagedDataset<TMeta>(
     };
   }, []);
 
-  const runInitialLoad = reactLib.useCallback((effectivePageSize: number, sortToApply: ViewerSortSpec | null) => {
-    const opts = optionsRef.current;
-    if (!opts.Enabled) {
-      return;
-    }
-    const seq = ++requestSeqRef.current;
-    const fetchLimit = Math.max(safeCacheLimit, effectivePageSize);
-
-    originalRowsRef.current = null;
-    allSortedRowsRef.current = null;
-    pageCacheRef.current = new Map();
-    cacheModeRef.current = 'loading';
-    currentPageRef.current = 1;
-    failedTargetRef.current = null;
-
-    setCacheMode('loading');
-    setCurrentPage(1);
-    setLoading(true);
-    setErrorMessage(null);
-    setHasFailedPage(false);
-
-    void (async () => {
-      try {
-        const result = await opts.FetchPage({
-          StartRow: 0,
-          MaxRows: fetchLimit,
-          Sort: sortToApply,
-          IsInitialLoad: true,
-        });
-        if (!mountedRef.current || seq !== requestSeqRef.current) return;
-
-        if (!result.Success) {
-          failedTargetRef.current = { Type: 'initial' };
-          setErrorMessage(result.ErrorMessage || 'Failed to load data.');
-          setHasFailedPage(true);
-          setPageRows([]);
-          setAllSortedRows([]);
-          setTotalRowCount(0);
-          totalRowCountRef.current = 0;
-          cacheModeRef.current = 'partial';
-          setCacheMode('partial');
-          return;
-        }
-
-        if (result.Metadata !== undefined) {
-          opts.OnMetadataLoaded?.(result.Metadata);
-        }
-
-        const loadedRows = [...result.Rows];
-        const authoritativeTotal =
-          result.TotalRowCount !== null && result.TotalRowCount !== undefined && result.TotalRowCount >= 0
-            ? Math.max(result.TotalRowCount, loadedRows.length)
-            : loadedRows.length;
-
-        totalRowCountRef.current = authoritativeTotal;
-        setTotalRowCount(authoritativeTotal);
-
-        if (authoritativeTotal <= safeCacheLimit && loadedRows.length >= authoritativeTotal) {
-          // FULL CACHE MODE: hold every row in memory; sort & page client-side
-          originalRowsRef.current = loadedRows;
-          const sorted = SortViewerRecordsInMemory(loadedRows, sortToApply);
-          allSortedRowsRef.current = sorted;
-          cacheModeRef.current = 'full';
-          setCacheMode('full');
-          setAllSortedRows(sorted);
-          setPageRows(sorted.slice(0, effectivePageSize));
-        } else {
-          // PARTIAL CACHE MODE: seed page 1 from initial fetch, fetch other pages via SQL StartRow + MaxRows
-          const firstPage = loadedRows.slice(0, effectivePageSize);
-          const freshCache = new Map<number, DisplayRecord[]>();
-          StorePageInCache(freshCache, 1, firstPage, safeMaxCachedPages);
-          pageCacheRef.current = freshCache;
-          cacheModeRef.current = 'partial';
-          setCacheMode('partial');
-          setAllSortedRows(firstPage);
-          setPageRows(firstPage);
-        }
-        setErrorMessage(null);
-        setHasFailedPage(false);
-        failedTargetRef.current = null;
-      } catch (err) {
-        if (!mountedRef.current || seq !== requestSeqRef.current) return;
-        failedTargetRef.current = { Type: 'initial' };
-        setErrorMessage(err instanceof Error ? err.message : String(err));
-        setHasFailedPage(true);
-        setPageRows([]);
-        setAllSortedRows([]);
-        setTotalRowCount(0);
-        totalRowCountRef.current = 0;
-        cacheModeRef.current = 'partial';
-        setCacheMode('partial');
-      } finally {
-        if (mountedRef.current && seq === requestSeqRef.current) {
-          setLoading(false);
-        }
-      }
-    })();
-  }, [safeCacheLimit, safeMaxCachedPages]);
-
   const fetchServerPage = reactLib.useCallback(
-    (targetPage: number, targetPageSize: number, targetSort: ViewerSortSpec | null, clearCacheFirst: boolean) => {
+    (
+      targetPage: number,
+      targetPageSize: number,
+      targetSort: ViewerSortSpec | null,
+      clearCacheFirst: boolean,
+      allowEmptyLastPageFallback: boolean = true,
+    ) => {
       const opts = optionsRef.current;
       if (!opts.Enabled) return;
 
@@ -472,17 +421,31 @@ export function UseAdaptivePagedDataset<TMeta>(
           }
 
           if (result.Metadata !== undefined) {
-            opts.OnMetadataLoaded?.(result.Metadata);
+            opts.OnMetadataLoaded?.(result.Metadata, false);
           }
 
           const fetchedRows = [...result.Rows];
-          StorePageInCache(pageCacheRef.current, targetPage, fetchedRows, safeMaxCachedPages);
+          const updatedTotal =
+            result.TotalRowCount !== null && result.TotalRowCount !== undefined && result.TotalRowCount >= 0
+              ? result.TotalRowCount
+              : totalRowCountRef.current;
 
           if (result.TotalRowCount !== null && result.TotalRowCount !== undefined && result.TotalRowCount >= 0) {
             totalRowCountRef.current = result.TotalRowCount;
             setTotalRowCount(result.TotalRowCount);
           }
 
+          // If rows were deleted on the server and the requested last page is now empty, automatically
+          // navigate back to the new last page instead of stranding the user on an empty page.
+          if (allowEmptyLastPageFallback && fetchedRows.length === 0 && targetPage > 1 && updatedTotal > 0) {
+            const newLastPage = Math.max(1, Math.ceil(updatedTotal / targetPageSize));
+            if (newLastPage < targetPage) {
+              fetchServerPage(newLastPage, targetPageSize, targetSort, false, false);
+              return;
+            }
+          }
+
+          StorePageInCache(pageCacheRef.current, targetPage, fetchedRows, safeMaxCachedPages);
           currentPageRef.current = targetPage;
           pageSizeRef.current = targetPageSize;
           failedTargetRef.current = null;
@@ -506,6 +469,143 @@ export function UseAdaptivePagedDataset<TMeta>(
       })();
     },
     [safeMaxCachedPages],
+  );
+
+  const runInitialLoad = reactLib.useCallback(
+    (effectivePageSize: number, sortToApply: ViewerSortSpec | null) => {
+      const opts = optionsRef.current;
+      if (!opts.Enabled) {
+        return;
+      }
+      const seq = ++requestSeqRef.current;
+      const fetchLimit = Math.max(safeCacheLimit, effectivePageSize);
+
+      originalRowsRef.current = null;
+      allSortedRowsRef.current = null;
+      pageCacheRef.current = new Map();
+      cacheModeRef.current = 'loading';
+      currentPageRef.current = 1;
+      pageSizeRef.current = effectivePageSize;
+      pendingPageAfterInitialRef.current = null;
+      failedTargetRef.current = null;
+
+      setCacheMode('loading');
+      setCurrentPage(1);
+      setPageSize(effectivePageSize);
+      setLoading(true);
+      setErrorMessage(null);
+      setHasFailedPage(false);
+
+      void (async () => {
+        try {
+          const result = await opts.FetchPage({
+            StartRow: 0,
+            MaxRows: fetchLimit,
+            Sort: sortToApply,
+            IsInitialLoad: true,
+          });
+          if (!mountedRef.current || seq !== requestSeqRef.current) return;
+
+          if (!result.Success) {
+            // QueryViewer OrderBy refusal during initial load while sorted: retry unsorted
+            if (opts.RecoverOnOrderByRefusal && sortToApply && IsQueryOrderByRefusalError(result.ErrorMessage)) {
+              activeSortRef.current = null;
+              setActiveSort(null);
+              setNoticeMessage('Server sorting is not supported for this query; showing unsorted results.');
+              runInitialLoad(effectivePageSize, null);
+              return;
+            }
+            failedTargetRef.current = { Type: 'initial' };
+            setErrorMessage(result.ErrorMessage || 'Failed to load data.');
+            setHasFailedPage(true);
+            setPageRows([]);
+            setAllSortedRows([]);
+            setInitialWindowRows([]);
+            setTotalRowCount(0);
+            totalRowCountRef.current = 0;
+            cacheModeRef.current = 'partial';
+            setCacheMode('partial');
+            return;
+          }
+
+          if (result.Metadata !== undefined) {
+            opts.OnMetadataLoaded?.(result.Metadata, true);
+          }
+
+          const loadedRows = [...result.Rows];
+          const authoritativeTotal =
+            result.TotalRowCount !== null && result.TotalRowCount !== undefined && result.TotalRowCount >= 0
+              ? Math.max(result.TotalRowCount, loadedRows.length)
+              : loadedRows.length;
+
+          totalRowCountRef.current = authoritativeTotal;
+          setTotalRowCount(authoritativeTotal);
+
+          const queuedPage = pendingPageAfterInitialRef.current;
+          pendingPageAfterInitialRef.current = null;
+
+          if (authoritativeTotal <= safeCacheLimit && loadedRows.length >= authoritativeTotal) {
+            // FULL CACHE MODE: hold every row in memory; sort, filter, total & page client-side
+            originalRowsRef.current = loadedRows;
+            const sorted = SortViewerRecordsInMemory(loadedRows, sortToApply);
+            allSortedRowsRef.current = sorted;
+            cacheModeRef.current = 'full';
+            const maxPage = Math.max(1, Math.ceil(sorted.length / effectivePageSize));
+            const targetPage = queuedPage ? Math.min(Math.max(1, queuedPage), maxPage) : 1;
+            const startIdx = (targetPage - 1) * effectivePageSize;
+            currentPageRef.current = targetPage;
+            setCacheMode('full');
+            setCurrentPage(targetPage);
+            setAllSortedRows(sorted);
+            setInitialWindowRows(sorted);
+            setPageRows(sorted.slice(startIdx, startIdx + effectivePageSize));
+          } else {
+            // PARTIAL CACHE MODE: preserve all rows fetched in the initial window (up to MaxCachedRows / MaxRows)
+            // for non-grid displays, seed page 1 for Grid, and fetch subsequent Grid pages via SQL StartRow + MaxRows
+            const firstPage = loadedRows.slice(0, effectivePageSize);
+            const freshCache = new Map<number, DisplayRecord[]>();
+            StorePageInCache(freshCache, 1, firstPage, safeMaxCachedPages);
+            pageCacheRef.current = freshCache;
+            cacheModeRef.current = 'partial';
+            setCacheMode('partial');
+            setInitialWindowRows(loadedRows);
+            setAllSortedRows(firstPage);
+            setPageRows(firstPage);
+            if (queuedPage && queuedPage > 1) {
+              const maxPage = Math.max(1, Math.ceil(authoritativeTotal / effectivePageSize));
+              const clamped = Math.min(queuedPage, maxPage);
+              if (clamped > 1) {
+                setErrorMessage(null);
+                setHasFailedPage(false);
+                failedTargetRef.current = null;
+                fetchServerPage(clamped, effectivePageSize, sortToApply, false);
+                return;
+              }
+            }
+          }
+          setErrorMessage(null);
+          setHasFailedPage(false);
+          failedTargetRef.current = null;
+        } catch (err) {
+          if (!mountedRef.current || seq !== requestSeqRef.current) return;
+          failedTargetRef.current = { Type: 'initial' };
+          setErrorMessage(err instanceof Error ? err.message : String(err));
+          setHasFailedPage(true);
+          setPageRows([]);
+          setAllSortedRows([]);
+          setInitialWindowRows([]);
+          setTotalRowCount(0);
+          totalRowCountRef.current = 0;
+          cacheModeRef.current = 'partial';
+          setCacheMode('partial');
+        } finally {
+          if (mountedRef.current && seq === requestSeqRef.current) {
+            setLoading(false);
+          }
+        }
+      })();
+    },
+    [safeCacheLimit, safeMaxCachedPages, fetchServerPage],
   );
 
   // Sync prop-level PageSize updates cleanly
@@ -532,6 +632,7 @@ export function UseAdaptivePagedDataset<TMeta>(
       requestSeqRef.current += 1;
       setPageRows([]);
       setAllSortedRows([]);
+      setInitialWindowRows([]);
       setTotalRowCount(0);
       totalRowCountRef.current = 0;
       setLoading(false);
@@ -546,6 +647,17 @@ export function UseAdaptivePagedDataset<TMeta>(
     (nextPageRaw: number, nextPageSizeRaw: number) => {
       const nextSize = Math.max(1, Math.floor(nextPageSizeRaw || pageSizeRef.current));
       const sizeChanged = nextSize !== pageSizeRef.current;
+
+      // Never cancel an in-flight initial load with fetchServerPage (would strand cacheMode in 'loading')
+      if (cacheModeRef.current === 'loading') {
+        if (sizeChanged) {
+          runInitialLoad(nextSize, activeSortRef.current);
+        } else {
+          pendingPageAfterInitialRef.current = Math.max(1, Math.floor(nextPageRaw));
+        }
+        return;
+      }
+
       const total = totalRowCountRef.current;
       const maxPage = Math.max(1, Math.ceil(total / nextSize));
       const nextPage = sizeChanged ? 1 : Math.min(Math.max(1, Math.floor(nextPageRaw)), maxPage);
@@ -566,7 +678,7 @@ export function UseAdaptivePagedDataset<TMeta>(
 
       fetchServerPage(nextPage, nextSize, activeSortRef.current, sizeChanged);
     },
-    [fetchServerPage],
+    [fetchServerPage, runInitialLoad],
   );
 
   const handleSortChange = reactLib.useCallback(
@@ -580,6 +692,12 @@ export function UseAdaptivePagedDataset<TMeta>(
       setActiveSort(nextSort);
       setNoticeMessage(null);
 
+      // If initial load is still determining full vs partial mode, restart initial load with the requested sort
+      if (cacheModeRef.current === 'loading') {
+        runInitialLoad(pageSizeRef.current, nextSort);
+        return;
+      }
+
       if (cacheModeRef.current === 'full' && originalRowsRef.current) {
         // FULL CACHE MODE: sort in memory, reset to page 1, zero server round trips
         requestSeqRef.current += 1;
@@ -590,6 +708,7 @@ export function UseAdaptivePagedDataset<TMeta>(
         currentPageRef.current = 1;
         setCurrentPage(1);
         setAllSortedRows(sorted);
+        setInitialWindowRows(sorted);
         setPageRows(sorted.slice(0, pageSizeRef.current));
         setErrorMessage(null);
         setHasFailedPage(false);
@@ -600,7 +719,7 @@ export function UseAdaptivePagedDataset<TMeta>(
       // PARTIAL CACHE MODE: send sort to SQL server, clear cached pages, return to page 1
       fetchServerPage(1, pageSizeRef.current, nextSort, true);
     },
-    [fetchServerPage],
+    [fetchServerPage, runInitialLoad],
   );
 
   const retryLastFailed = reactLib.useCallback(() => {
@@ -614,7 +733,7 @@ export function UseAdaptivePagedDataset<TMeta>(
 
   return {
     PageRows: pageRows,
-    AllRowsForNonGrid: cacheMode === 'full' ? allSortedRows : pageRows,
+    AllRowsForNonGrid: cacheMode === 'full' ? allSortedRows : initialWindowRows,
     CurrentPage: currentPage,
     PageSize: pageSize,
     TotalRowCount: totalRowCount,

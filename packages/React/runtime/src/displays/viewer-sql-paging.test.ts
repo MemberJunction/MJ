@@ -57,10 +57,13 @@ function createInteractiveRegistry() {
         const pageSize = p.PageSize ?? 25;
         const total = p.TotalRowCount ?? p.Data.length;
         const totalPages = Math.max(1, Math.ceil(total / pageSize));
-        const start = total === 0 || p.Data.length === 0 ? 0 : (page - 1) * pageSize + 1;
-        const end = total === 0 || p.Data.length === 0 ? 0 : Math.min(start + p.Data.length - 1, total);
+        const visibleData = p.ExternalPagination
+          ? p.Data
+          : p.Data.slice((page - 1) * pageSize, page * pageSize);
+        const start = total === 0 || visibleData.length === 0 ? 0 : (page - 1) * pageSize + 1;
+        const end = total === 0 || visibleData.length === 0 ? 0 : Math.min(start + visibleData.length - 1, total);
         const summary =
-          total === 0 || p.Data.length === 0
+          total === 0 || visibleData.length === 0
             ? `Showing 0 of ${total.toLocaleString('en-US')}`
             : `Showing ${start.toLocaleString('en-US')}–${end.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}`;
 
@@ -69,7 +72,7 @@ function createInteractiveRegistry() {
           { 'data-testid': 'mock-datagrid' },
           React.createElement('span', { 'data-testid': 'grid-summary' }, summary),
           React.createElement('span', { 'data-testid': 'grid-page-indicator' }, `Page ${page} of ${totalPages}`),
-          React.createElement('span', { 'data-testid': 'grid-row-ids' }, p.Data.map((r) => String(r['ID'])).join(',')),
+          React.createElement('span', { 'data-testid': 'grid-row-ids' }, visibleData.map((r) => String(r['ID'])).join(',')),
           React.createElement(
             'button',
             {
@@ -727,5 +730,328 @@ describe('MJ#8311 — React <UserViewViewer> and <QueryViewer> adaptive caching 
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.querySelector('[data-testid="grid-summary"]')?.textContent).toBe('Showing 1–10 of 200');
     expect(calls.at(-1)?.orderBy).toBeUndefined();
+  });
+
+  it('gives non-grid displays all rows from the initial load (up to MaxCachedRows or explicit MaxRows) in partial mode with accurate notice', async () => {
+    const ds = createVirtualSqlDataset(1500);
+    const { registry } = createInteractiveRegistry();
+    const mockUtilities = {
+      queries: {
+        ExecuteQuery: async (params: SimpleExecuteQueryParams) => {
+          const slice = ds.querySlice({ startRow: params.startRow, maxRows: params.maxRows, desc: false });
+          return {
+            Query: { ID: 'q-chart', Name: 'Big Chart', ViewTypeID: CANONICAL_VIEW_TYPE_IDS.Chart },
+            Schema: null,
+            DisplayConfiguration: null,
+            RunQueryResult: { Success: true, Results: slice.rows, TotalRowCount: slice.total },
+            TotalRowCount: slice.total,
+          };
+        },
+        ListQueries: async () => [],
+      },
+    } as unknown as ComponentUtilities;
+
+    const Comp = registry.QueryViewer as unknown as React.FunctionComponent<Record<string, unknown>>;
+    const mounted = mount(
+      React.createElement(Comp, {
+        QueryID: 'q-chart',
+        ViewType: 'Chart',
+        PageSize: 25,
+        Utilities: mockUtilities,
+      }),
+    );
+
+    // Above 1,000-row limit: Chart gets all 1,000 initial-load rows (NOT 25!), with accurate notice
+    await waitForCondition(() => {
+      const chart = mounted.container.querySelector('[data-widget="ChartDisplay"]');
+      expect(chart?.getAttribute('data-row-count')).toBe('1000');
+    });
+    expect(mounted.container.querySelector('[data-testid="mj-viewer-partial-notice"]')?.textContent).toContain(
+      'first 1,000 of 1,500',
+    );
+
+    // Explicit MaxRows={50} on 200-row query gives Chart 50 rows (NOT 25!)
+    mounted.rerender(
+      React.createElement(Comp, {
+        QueryID: 'q-chart',
+        ViewType: 'Chart',
+        PageSize: 25,
+        MaxRows: 50,
+        Utilities: mockUtilities,
+      }),
+    );
+    await waitForCondition(() => {
+      const chart = mounted.container.querySelector('[data-widget="ChartDisplay"]');
+      expect(chart?.getAttribute('data-row-count')).toBe('50');
+    });
+    expect(mounted.container.querySelector('[data-testid="mj-viewer-partial-notice"]')?.textContent).toContain(
+      'first 50 of 1,500',
+    );
+  });
+
+  it('keeps viewer and DataViewer synchronized when switching saved views after manual tab switches', async () => {
+    const ds = createVirtualSqlDataset(200);
+    const { registry, getLastGridProps } = createInteractiveRegistry();
+    const viewDefs: Record<string, { ID: string; Name: string; Entity: string; ViewTypeID: string }> = {
+      'v-cards': { ID: 'v-cards', Name: 'Cards View', Entity: 'Deals', ViewTypeID: CANONICAL_VIEW_TYPE_IDS.Cards },
+      'v-kanban': { ID: 'v-kanban', Name: 'Kanban View', Entity: 'Deals', ViewTypeID: CANONICAL_VIEW_TYPE_IDS.Kanban },
+      'v-grid': { ID: 'v-grid', Name: 'Grid View', Entity: 'Deals', ViewTypeID: CANONICAL_VIEW_TYPE_IDS.Grid },
+    };
+
+    const mockUtilities = {
+      views: {
+        ExecuteView: async (params: SimpleExecuteViewParams) => {
+          const def = viewDefs[params.viewId ?? 'v-cards']!;
+          const slice = ds.querySlice({ startRow: params.startRow, maxRows: params.maxRows, desc: false });
+          return {
+            View: def,
+            RunViewResult: { Success: true, Results: slice.rows, TotalRowCount: slice.total },
+            TotalRowCount: slice.total,
+          };
+        },
+        ListViewsForEntity: async () => Object.values(viewDefs),
+        BuildFilterPills: () => [],
+      },
+    } as unknown as ComponentUtilities;
+
+    const Comp = registry.UserViewViewer as unknown as React.FunctionComponent<Record<string, unknown>>;
+    const mounted = mount(
+      React.createElement(Comp, {
+        ViewID: 'v-cards',
+        EntityName: 'Deals',
+        PageSize: 25,
+        Utilities: mockUtilities,
+      }),
+    );
+
+    await waitForCondition(() => {
+      expect(mounted.container.querySelector('[data-widget="CardGallery"]')?.getAttribute('data-row-count')).toBe('200');
+    });
+
+    // Click Grid tab manually
+    flushSync(() => mounted.container.querySelector<HTMLButtonElement>('[data-testid="mj-data-viewer-tab-grid"]')!.click());
+    await waitForCondition(() => {
+      expect(mounted.container.querySelector('[data-testid="mock-datagrid"]')).not.toBeNull();
+    });
+
+    // Switch saved view to Kanban: must reset manual Grid tab and pass all 200 rows to Kanban
+    mounted.rerender(
+      React.createElement(Comp, {
+        ViewID: 'v-kanban',
+        EntityName: 'Deals',
+        PageSize: 25,
+        Utilities: mockUtilities,
+      }),
+    );
+    await waitForCondition(() => {
+      expect(mounted.container.querySelector('[data-widget="KanbanBoard"]')?.getAttribute('data-row-count')).toBe('200');
+    });
+
+    // Click Cards tab manually, then switch saved view to Grid: Grid must render and page cleanly
+    flushSync(() => mounted.container.querySelector<HTMLButtonElement>('[data-testid="mj-data-viewer-tab-cards"]')!.click());
+    await waitForCondition(() => {
+      expect(mounted.container.querySelector('[data-widget="CardGallery"]')).not.toBeNull();
+    });
+    mounted.rerender(
+      React.createElement(Comp, {
+        ViewID: 'v-grid',
+        EntityName: 'Deals',
+        PageSize: 25,
+        Utilities: mockUtilities,
+      }),
+    );
+    await waitForCondition(() => {
+      expect(mounted.container.querySelector('[data-testid="grid-summary"]')?.textContent).toBe('Showing 1–25 of 200');
+    });
+    expect(getLastGridProps()?.ExternalPagination).toBe(false);
+    flushSync(() => mounted.container.querySelector<HTMLButtonElement>('[data-testid="btn-next"]')!.click());
+    await waitForCondition(() => {
+      expect(mounted.container.querySelector('[data-testid="grid-summary"]')?.textContent).toBe('Showing 26–50 of 200');
+    });
+  });
+
+  it('appends primary-key / schema-key tiebreakers on SQL sorts, ignores stale slow reloads, recovers empty last page, and fires OnViewChanged/OnQueryChanged once per load', async () => {
+    const ds = createVirtualSqlDataset(150);
+    const { registry, getLastGridProps } = createInteractiveRegistry();
+    const viewCalls: SimpleExecuteViewParams[] = [];
+    const viewChangedCalls: string[] = [];
+    let simulateDeletedLastPage = false;
+
+    // 1. UserViewViewer: entity PK tiebreaker + empty last page auto-recovery + OnViewChanged fires once
+    const viewUtilities = {
+      md: {
+        Entities: [
+          {
+            Name: 'Deals',
+            PrimaryKeys: [{ Name: 'DealUUID', IsPrimaryKey: true }],
+            Fields: [
+              { Name: 'DealUUID', IsPrimaryKey: true },
+              { Name: 'Rank', IsPrimaryKey: false },
+            ],
+          },
+        ],
+      },
+      views: {
+        ExecuteView: async (params: SimpleExecuteViewParams) => {
+          viewCalls.push(params);
+          if (simulateDeletedLastPage && (params.startRow ?? 0) >= 140) {
+            return {
+              View: { ID: 'v-deals', Name: 'Deals View', Entity: 'Deals', ViewTypeID: CANONICAL_VIEW_TYPE_IDS.Grid },
+              RunViewResult: { Success: true, Results: [], TotalRowCount: 140 },
+              TotalRowCount: 140,
+            };
+          }
+          const total = simulateDeletedLastPage ? 140 : 150;
+          const slice = ds.querySlice({
+            startRow: params.startRow,
+            maxRows: params.maxRows,
+            desc: parseDescFromViewOrderBy(params.orderBy),
+            totalOverride: total,
+          });
+          return {
+            View: { ID: 'v-deals', Name: 'Deals View', Entity: 'Deals', ViewTypeID: CANONICAL_VIEW_TYPE_IDS.Grid },
+            RunViewResult: { Success: true, Results: slice.rows, TotalRowCount: slice.total },
+            TotalRowCount: slice.total,
+          };
+        },
+        ListViewsForEntity: async () => [],
+        BuildFilterPills: () => [],
+      },
+    } as unknown as ComponentUtilities;
+
+    const ViewComp = registry.UserViewViewer as unknown as React.FunctionComponent<Record<string, unknown>>;
+    const mounted = mount(
+      React.createElement(ViewComp, {
+        ViewID: 'v-deals',
+        EntityName: 'Deals',
+        PageSize: 10,
+        MaxCachedRows: 50,
+        Utilities: viewUtilities,
+        OnViewChanged: (v: { ID: string }) => viewChangedCalls.push(v.ID),
+      }),
+    );
+
+    await waitForCondition(() => {
+      expect(mounted.container.querySelector('[data-testid="grid-summary"]')?.textContent).toBe('Showing 1–10 of 150');
+    });
+    expect(viewChangedCalls).toEqual(['v-deals']);
+
+    // Click Next twice: OnViewChanged must NOT fire again on page fetches
+    flushSync(() => mounted.container.querySelector<HTMLButtonElement>('[data-testid="btn-next"]')!.click());
+    await waitForCondition(() => {
+      expect(mounted.container.querySelector('[data-testid="grid-summary"]')?.textContent).toBe('Showing 11–20 of 150');
+    });
+    expect(viewChangedCalls).toEqual(['v-deals']);
+
+    // Sort by Rank DESC -> OrderBy MUST append entity PK tiebreaker `[DealUUID] ASC`
+    flushSync(() => mounted.container.querySelector<HTMLButtonElement>('[data-testid="btn-sort-rank-desc"]')!.click());
+    await waitForCondition(() => {
+      expect(viewCalls.some((c) => c.orderBy === '[Rank] DESC, [DealUUID] ASC')).toBe(true);
+    });
+
+    // Rows on last page (page 15) deleted before user clicks Last: viewer auto-recovers to page 14 instead of dead-ending!
+    simulateDeletedLastPage = true;
+    flushSync(() => mounted.container.querySelector<HTMLButtonElement>('[data-testid="btn-last"]')!.click());
+    await waitForCondition(() => {
+      expect(mounted.container.querySelector('[data-testid="grid-page-indicator"]')?.textContent).toBe('Page 14 of 14');
+      expect(mounted.container.querySelector('[data-testid="grid-summary"]')?.textContent).toBe('Showing 131–140 of 140');
+    });
+
+    // 2. QueryViewer: schema key tiebreaker + clicking Next during loading doesn't strand cacheMode in 'loading'
+    const queryCalls: SimpleExecuteQueryParams[] = [];
+    const queryChangedCalls: string[] = [];
+    let releaseReload: (() => void) | null = null;
+    let delayNextInitial = false;
+
+    const queryUtilities = {
+      queries: {
+        ExecuteQuery: async (params: SimpleExecuteQueryParams) => {
+          queryCalls.push(params);
+          if (delayNextInitial) {
+            delayNextInitial = false;
+            await new Promise<void>((resolve) => {
+              releaseReload = resolve;
+            });
+          }
+          const slice = ds.querySlice({
+            startRow: params.startRow,
+            maxRows: params.maxRows,
+            desc: parseDescFromQueryOrderBy(params.orderBy),
+            totalOverride: 150,
+          });
+          return {
+            Query: { ID: 'q-tie', Name: 'Tiebreak Query', ViewTypeID: CANONICAL_VIEW_TYPE_IDS.Grid },
+            Schema: {
+              Name: 'Tiebreak Query',
+              SourceKind: 'query',
+              KeyFields: ['RowKey'],
+              Fields: [
+                { Name: 'RowKey', DisplayName: 'Row Key', DataType: 'string', IsKey: true },
+                { Name: 'Rank', DisplayName: 'Rank', DataType: 'number' },
+              ],
+            },
+            DisplayConfiguration: null,
+            RunQueryResult: { Success: true, Results: slice.rows, TotalRowCount: slice.total },
+            TotalRowCount: slice.total,
+          };
+        },
+        ListQueries: async () => [],
+      },
+    } as unknown as ComponentUtilities;
+
+    const QueryComp = registry.QueryViewer as unknown as React.FunctionComponent<Record<string, unknown>>;
+    const qMounted = mount(
+      React.createElement(QueryComp, {
+        QueryID: 'q-tie',
+        Parameters: { Region: 'East' },
+        PageSize: 10,
+        MaxCachedRows: 50,
+        Utilities: queryUtilities,
+        OnQueryChanged: (q: { ID: string }) => queryChangedCalls.push(q.ID),
+      }),
+    );
+
+    await waitForCondition(() => {
+      expect(qMounted.container.querySelector('[data-testid="grid-summary"]')?.textContent).toBe('Showing 1–10 of 150');
+    });
+    expect(queryChangedCalls).toEqual(['q-tie']);
+
+    // Sort QueryViewer -> structured orderBy includes RowKey tiebreaker
+    flushSync(() => qMounted.container.querySelector<HTMLButtonElement>('[data-testid="btn-sort-rank-desc"]')!.click());
+    await waitForCondition(() => {
+      expect(
+        queryCalls.some(
+          (c) =>
+            c.orderBy?.length === 2 &&
+            c.orderBy[0]?.Field === 'Rank' &&
+            c.orderBy[0]?.Direction === 'DESC' &&
+            c.orderBy[1]?.Field === 'RowKey' &&
+            c.orderBy[1]?.Direction === 'ASC',
+        ),
+      ).toBe(true);
+    });
+    expect(queryChangedCalls).toEqual(['q-tie']);
+
+    // Trigger reload with a new Parameter while clicking Next before it finishes: must NOT get stuck in 'loading'
+    delayNextInitial = true;
+    qMounted.rerender(
+      React.createElement(QueryComp, {
+        QueryID: 'q-tie',
+        Parameters: { Region: 'West' },
+        PageSize: 10,
+        MaxCachedRows: 50,
+        Utilities: queryUtilities,
+        OnQueryChanged: (q: { ID: string }) => queryChangedCalls.push(q.ID),
+      }),
+    );
+    await waitForCondition(() => {
+      expect(releaseReload).not.toBeNull();
+    });
+    flushSync(() => getLastGridProps()!.OnPageChange!({ Page: 2, PageSize: 10 }));
+    releaseReload!();
+    await waitForCondition(() => {
+      expect(qMounted.container.querySelector('[data-testid="mj-query-viewer"]')?.getAttribute('data-cache-mode')).toBe('partial');
+      expect(qMounted.container.querySelector('[data-testid="grid-page-indicator"]')?.textContent).toBe('Page 2 of 15');
+    });
   });
 });

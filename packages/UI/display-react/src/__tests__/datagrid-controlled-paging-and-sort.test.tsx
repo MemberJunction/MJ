@@ -153,4 +153,97 @@ describe('MJ#8311 — React <DataGrid /> controlled page, sort, and total-count 
     );
     expect(container.querySelector('[data-mj-grid-page-indicator="true"]')?.textContent).toBe('Page 4,000 of 4,000');
   });
+
+  it('filters and totals across ALL in-memory rows when !ExternalPagination, and labels page-scoped filter/totals when ExternalPagination is true', () => {
+    // 100 rows where Amount = 1..100 (sum = 5,050; first 25 sum = 325)
+    const hundredRows: DisplayRecord[] = Array.from({ length: 100 }, (_, i) => ({
+      ID: `id-${i + 1}`,
+      Name: `Item ${String(i + 1).padStart(6, '0')}`,
+      Amount: i + 1,
+    }));
+
+    const { container, rerender } = render(
+      <DataGrid
+        Data={hundredRows}
+        Config={{
+          showPager: true,
+          pageSize: 25,
+          showTotalsFooter: true,
+          columnSummaries: { Amount: 'sum' },
+        }}
+      />,
+    );
+
+    // On page 1 (25 rows displayed), footer total covers ALL 100 in-memory rows (5,050), not just 325!
+    expect(container.querySelectorAll('tbody tr').length).toBe(25);
+    const footer = container.querySelector('[data-mj-grid-footer="true"]');
+    expect(footer?.getAttribute('data-mj-footer-scope')).toBe('all');
+    expect(footer?.textContent).toContain('5,050');
+
+    // Quick-filtering for an item on page 4 finds it immediately from page 1
+    const searchInput = container.querySelector<HTMLInputElement>('[data-mj-grid-search="true"]')!;
+    expect(searchInput.placeholder).toBe('Filter rows…');
+    fireEvent.input(searchInput, { target: { value: 'Item 000080' } });
+    expect(container.querySelectorAll('tbody tr').length).toBe(1);
+    expect(container.querySelector('tbody')?.textContent).toContain('Item 000080');
+    expect(container.querySelector('[data-mj-grid-footer="true"]')?.textContent).toContain('80');
+
+    // Clear filter on the live search input, then switch to ExternalPagination (partial) mode: filter & totals clearly indicate page scope
+    const liveSearchInput = container.querySelector<HTMLInputElement>('[data-mj-grid-search="true"]')!;
+    fireEvent.input(liveSearchInput, { target: { value: '' } });
+    rerender(
+      <DataGrid
+        Data={hundredRows.slice(0, 25)}
+        Page={1}
+        PageSize={25}
+        TotalRowCount={1500}
+        ExternalPagination={true}
+        Config={{
+          showPager: true,
+          pageSize: 25,
+          showTotalsFooter: true,
+          columnSummaries: { Amount: 'sum' },
+        }}
+      />,
+    );
+    expect(container.querySelector<HTMLInputElement>('[data-mj-grid-search="true"]')?.placeholder).toBe('Filter this page…');
+    const partialFooter = container.querySelector('[data-mj-grid-footer="true"]');
+    expect(partialFooter?.getAttribute('data-mj-footer-scope')).toBe('page');
+    expect(partialFooter?.textContent).toContain('Page total');
+    expect(partialFooter?.textContent).toContain('325');
+  });
+
+  it('preserves keyboard focus on the pager Next button across page changes and moves focus to Previous at the last page', () => {
+    const { container } = render(
+      <DataGrid Data={makeRows(75)} Config={{ showPager: true, pageSize: 25 }} />,
+    );
+
+    const nextBtn1 = container.querySelector<HTMLButtonElement>('[data-mj-grid-page-next="true"]')!;
+    nextBtn1.focus();
+    expect(document.activeElement).toBe(nextBtn1);
+
+    // Page 1 -> Page 2: focus stays on Next button
+    fireEvent.click(nextBtn1);
+    expect(container.querySelector('[data-mj-grid-page-indicator="true"]')?.textContent).toBe('Page 2 of 3');
+    const nextBtn2 = container.querySelector<HTMLButtonElement>('[data-mj-grid-page-next="true"]')!;
+    expect(document.activeElement).toBe(nextBtn2);
+
+    // Page 2 -> Page 3 (last page): Next becomes disabled, so focus moves smoothly to Previous button (not body)
+    fireEvent.click(nextBtn2);
+    expect(container.querySelector('[data-mj-grid-page-indicator="true"]')?.textContent).toBe('Page 3 of 3');
+    const prevBtn3 = container.querySelector<HTMLButtonElement>('[data-mj-grid-page-prev="true"]')!;
+    expect(document.activeElement).toBe(prevBtn3);
+  });
+
+  it('refreshes displayed rows when <DataGrid Page={1} OnPageChange={...}> has uncontrolled PageSize and user picks 10 / page', () => {
+    const onPageChange = vi.fn();
+    const { container } = render(
+      <DataGrid Data={makeRows(50)} Page={1} OnPageChange={onPageChange} />,
+    );
+    expect(container.querySelectorAll('tbody tr').length).toBe(25);
+    const sizeSelect = container.querySelector<HTMLSelectElement>('[data-mj-grid-page-size="true"]')!;
+    fireEvent.change(sizeSelect, { target: { value: '10' } });
+    expect(onPageChange).toHaveBeenCalledWith(expect.objectContaining({ Page: 1, PageSize: 10 }));
+    expect(container.querySelectorAll('tbody tr').length).toBe(10);
+  });
 });

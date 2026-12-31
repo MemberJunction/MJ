@@ -1356,6 +1356,10 @@
   font-size: 12px;
 }
 
+.mj-grid-pager[hidden] {
+  display: none;
+}
+
 .mj-grid-pager-summary {
   color: var(--mj-text-secondary);
   font-variant-numeric: tabular-nums;
