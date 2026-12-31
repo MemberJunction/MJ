@@ -115,14 +115,15 @@ interface PrefixBucket {
 type OwnershipConfigShape = { Ownership?: string[] };
 
 /**
- * Fields the user may not read or may not supply on create, for entities with field-level security.
+ * Fields the user may not read or may not supply on create, for entities with field-level security
+ * or declared columns.
  * The mapper leaves them out, so a clone never copies a value its user couldn't see or set.
  */
 function fieldLevelDenials(entity: EntityInfo, user: UserInfo): { DeniedReadFields: string[]; DeniedCreateFields: string[] } | undefined {
-    if (!entity.FieldLevelSecurityApplies) return undefined;
+    if (!entity.EffectiveReadFieldSecurityApplies) return undefined;
     const names = (denied: Set<string>) => entity.Fields.filter((f) => denied.has(f.Name.toLowerCase())).map((f) => f.Name);
     return {
-        DeniedReadFields: names(entity.GetDeniedReadFields(user)),
+        DeniedReadFields: names(entity.GetEffectiveDeniedReadFields(user)),
         DeniedCreateFields: names(entity.GetDeniedCreateFields(user)),
     };
 }

@@ -21,6 +21,9 @@ import {
     type MJAIAgentRunStepEntityExtended,
     type SkillAvailabilityPurpose,
     SystemPlaceholderManager,
+    IsActionAllowedByCapabilityEnvelope,
+    IsSkillAllowedByCapabilityEnvelope,
+    IsSubAgentAllowedByCapabilityEnvelope,
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { LogErrorEx, RunView, type UserInfo } from '@memberjunction/core';
@@ -219,7 +222,10 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
         contextUser?: UserInfo
     ): Promise<MJAISkillEntity[]> {
         try {
-            return await ctx.Hooks.FilterAvailableSkills(gated, purpose, agent, contextUser);
+            const envFiltered = ctx.ActiveCapabilityEnvelope
+                ? gated.filter((s) => IsSkillAllowedByCapabilityEnvelope(ctx.ActiveCapabilityEnvelope, s.ID))
+                : gated;
+            return await ctx.Hooks.FilterAvailableSkills(envFiltered, purpose, agent, contextUser);
         } catch (error) {
             ctx.Hooks.LogError(
                 `filterAvailableSkills threw for '${purpose}' — treating every skill as unavailable: ${error instanceof Error ? error.message : String(error)}`,
@@ -631,7 +637,14 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
     ): void {
         const activatingAgentIds = [params.agent.ID];
 
-        const actionIds = AIEngine.Instance.GetSkillExposedActionIDs(skill.ID);
+        const activeEnv = _ctx.ActiveCapabilityEnvelope ?? params.CapabilityEnvelope ?? null;
+        const rawActionIds = AIEngine.Instance.GetSkillExposedActionIDs(skill.ID);
+        const actionIds = activeEnv
+            ? rawActionIds.filter((id) => {
+                  const actionMeta = AIEngine.Instance.Actions?.find((a) => a.ID.toLowerCase() === id.toLowerCase());
+                  return IsActionAllowedByCapabilityEnvelope(activeEnv, id, actionMeta?.Name);
+              })
+            : rawActionIds;
         if (actionIds.length > 0) {
             if (!params.actionChanges) {
                 params.actionChanges = [];
@@ -644,7 +657,10 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
             });
         }
 
-        const subAgentIds = AIEngine.Instance.GetSkillSubAgentIDs(skill.ID);
+        const rawSubAgentIds = AIEngine.Instance.GetSkillSubAgentIDs(skill.ID);
+        const subAgentIds = activeEnv
+            ? rawSubAgentIds.filter((id) => IsSubAgentAllowedByCapabilityEnvelope(activeEnv, id))
+            : rawSubAgentIds;
         if (subAgentIds.length > 0) {
             if (!params.subAgentChanges) {
                 params.subAgentChanges = [];

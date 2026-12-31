@@ -95,6 +95,8 @@ describe('DocumentLiveBlockEngine — Diagram Freeze & Redacted Denial Security 
         const deniedEntity = {
             Name: 'Common: People',
             FieldLevelSecurityApplies: true,
+            get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
+            get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
             GetDeniedReadFields: () => new Set(['annualduesamount']),
         } as unknown as EntityInfo;
 

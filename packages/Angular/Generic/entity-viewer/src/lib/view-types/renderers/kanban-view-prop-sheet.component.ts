@@ -700,8 +700,8 @@ export class KanbanViewPropSheetComponent
         });
 
         const denied =
-            user && this._entity.FieldLevelSecurityApplies
-                ? new Set(Array.from(this._entity.GetDeniedReadFields(user)).map((n) => n.toLowerCase()))
+            user && this._entity.EffectiveReadFieldSecurityApplies
+                ? new Set(Array.from(this._entity.GetEffectiveDeniedReadFields(user)).map((n) => n.toLowerCase()))
                 : new Set<string>();
         this.DisplayFields = this._entity.Fields.filter(
             (f) => !f.Name.startsWith('__mj_') && !f.IsPrimaryKey && !denied.has(f.Name.toLowerCase()),

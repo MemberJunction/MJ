@@ -9,7 +9,8 @@
 
 import path from 'path';
 import { GraphQLServerGeneratorBase } from './Misc/graphql_server_codegen';
-import { SQLCodeGenBase, EntitiesNotInExcludedSchemas } from './Database/sql_codegen';
+import { SQLCodeGenBase } from './Database/sql_codegen';
+import { EntitiesNotInExcludedSchemas } from './Database/schema-filters';
 import { SQLPassFailureSummary, UnhealedSQLPassFailures } from './Database/sqlPassFailures';
 import { EntitySubClassGeneratorBase } from './Misc/entity_subclasses_codegen';
 import { ManageMetadataBase } from './Database/manage-metadata';

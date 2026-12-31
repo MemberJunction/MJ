@@ -1309,10 +1309,10 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
     }
 
     private getReadableFields(entity: EntityInfo, user: this['ContextCurrentUser']): EntityInfo['Fields'] {
-        if (!user || typeof entity.GetDeniedReadFields !== 'function') {
+        if (!user || !entity.EffectiveReadFieldSecurityApplies) {
             return entity.Fields;
         }
-        const deniedRaw = entity.GetDeniedReadFields(user);
+        const deniedRaw = entity.GetEffectiveDeniedReadFields(user);
         if (!deniedRaw || deniedRaw.size === 0) {
             return entity.Fields;
         }

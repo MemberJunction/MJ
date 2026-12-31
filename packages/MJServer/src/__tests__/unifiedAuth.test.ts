@@ -241,7 +241,8 @@ describe('createUnifiedAuthMiddleware', () => {
       expect(next).toHaveBeenCalledTimes(1);
       expect(req.userPayload).toBeDefined();
       expect(req.userPayload!.email).toBe('test@example.com');
-      expect(req.userPayload!.userRecord).toBe(mockUserRecord);
+      expect(req.userPayload!.userRecord).toMatchObject(mockUserRecord);
+      expect(req.userPayload!.userRecord.AuthMethod).toBe('UserJWT');
     });
 
     it('should set req.user for backward compatibility', async () => {
@@ -268,7 +269,8 @@ describe('createUnifiedAuthMiddleware', () => {
       await middleware(req, res, next);
 
       const reqRecord = req as unknown as Record<string, unknown>;
-      expect(reqRecord['mjUser']).toBe(mockUserRecord);
+      expect(reqRecord['mjUser']).toMatchObject(mockUserRecord);
+      expect(reqRecord['mjUser']).toBe(req.userPayload!.userRecord);
     });
   });
 

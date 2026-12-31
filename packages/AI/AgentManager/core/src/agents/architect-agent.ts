@@ -13,7 +13,8 @@ import { RegisterClass, UUIDsEqual, UUIDSet, IsValidUUID, NormalizeUUID } from '
 import { AIEngine } from '@memberjunction/aiengine';
 import { ValidateLoopStep, ValidateFlowGraph } from '../flow-step-validation';
 import { CollectAgentActionRefs, ValidateAgentActions } from '../agent-spec-actions';
-import { DiagnoseAgentSpec, ComputeAgentSpecDiff, FormatAgentSpecDiffMarkdown, LOOP_AGENT_TYPE_ID, FLOW_AGENT_TYPE_ID } from '../agent-spec-diagnostics';
+import { FLOW_AGENT_TYPE_ID, LOOP_AGENT_TYPE_ID } from '../agent-kind';
+import { DiagnoseAgentSpec, ComputeAgentSpecDiff, FormatAgentSpecDiffMarkdown } from '../agent-spec-diagnostics';
 
 /**
  * The model type a Decision step's prompt runs on: the name of an `MJ: AI Model Types` row, and what

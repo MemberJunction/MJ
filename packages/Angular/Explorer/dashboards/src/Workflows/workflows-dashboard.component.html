@@ -51,6 +51,7 @@
                       [LinkedEntityId]="ArtifactEntityID" [LinkedRecordId]="Context!.ArtifactID"
                       [EmptyStateGreeting]="NewDraft?.Description ? 'Review your brief, then send it to Agent Manager.' : 'What should we change in this workflow?'"
                       (ConversationCreated)="ChatCreated($event)" (PendingMessageConsumed)="ClearPending()"
+                      (OpenEntityRecord)="OnChatOpenEntityRecord($event)" (OpenApp)="OnChatOpenApp($event)"
                       (AfterAgentTurn)="RefreshDraft()" />
                   } @else { <mj-loading text="Opening Agent Manager…" /> }
                 </aside>

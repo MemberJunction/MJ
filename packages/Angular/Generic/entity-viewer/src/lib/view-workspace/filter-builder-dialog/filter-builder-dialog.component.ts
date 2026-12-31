@@ -72,8 +72,8 @@ export class FilterBuilderDialogComponent extends BaseAngularComponent implement
       return [];
     }
     const user = this.ProviderToUse?.CurrentUser ?? null;
-    const denied = user && this.Entity.FieldLevelSecurityApplies
-      ? this.Entity.GetDeniedReadFields(user)
+    const denied = user && this.Entity.EffectiveReadFieldSecurityApplies
+      ? this.Entity.GetEffectiveDeniedReadFields(user)
       : new Set<string>();
 
     return this.Entity.Fields

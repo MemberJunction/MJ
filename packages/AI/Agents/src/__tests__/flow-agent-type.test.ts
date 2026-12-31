@@ -5,6 +5,7 @@
  * - InitializeAgentTypeState
  * - InjectLoopResultsAsMessage (getter)
  * - RequiresAgentLevelPrompts (getter)
+ * - InjectPayload (what a Prompt step's template can read)
  *
  * DetermineNextStep, getValidPaths, createStepForFlowNode require AIEngine.Instance
  * and entity lookups which are too heavy to mock in unit tests. Those need integration tests.
@@ -17,7 +18,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { FlowAgentType, FlowExecutionState } from '../agent-types/flow-agent-type';
-import { ExecuteAgentParams } from '@memberjunction/ai-core-plus';
+import { AIPromptParams, ExecuteAgentParams } from '@memberjunction/ai-core-plus';
 
 // Partial mock: FlowAgentType now imports the shared traversal engine and its adapters, which pull
 // @memberjunction/core-entities — and therefore BaseEntity — into the module graph. A total mock
@@ -86,6 +87,47 @@ describe('FlowAgentType', () => {
             const state = await agent.InitializeAgentTypeState(params);
             expect(state).toBeInstanceOf(FlowExecutionState);
             expect((state as FlowExecutionState).agentId).toBe('agent-abc-123');
+        });
+    });
+
+    describe('InjectPayload', () => {
+        const PAYLOAD = { lead: { name: 'Ada' }, score: 3 };
+
+        async function inject(prompt: AIPromptParams, state = new FlowExecutionState('agent-123')): Promise<Record<string, unknown>> {
+            await agent.InjectPayload(PAYLOAD, state, prompt, { agentId: 'agent-123', agentRunId: 'run-1' });
+            return prompt.data as Record<string, unknown>;
+        }
+
+        // The names and shapes TaskGraphPromptRunner gives a dispatched step.
+        it('gives the payload under both names, readable by field and printable as JSON', async () => {
+            const data = await inject(new AIPromptParams());
+
+            for (const name of ['payload', '_CURRENT_PAYLOAD']) {
+                expect(data[name]).toEqual(PAYLOAD);
+                expect(String(data[name])).toBe(JSON.stringify(PAYLOAD, null, 2));
+            }
+            expect(data['payload']).toBe(data['_CURRENT_PAYLOAD']);
+        });
+
+        it("keeps a caller's own 'payload' value", async () => {
+            const prompt = new AIPromptParams();
+            prompt.data = { payload: 'mine' };
+            const data = await inject(prompt);
+
+            expect(data['payload']).toBe('mine');
+            expect(data['_CURRENT_PAYLOAD']).toEqual(PAYLOAD);
+        });
+
+        it('gives where the flow is as a readable flowContext', async () => {
+            const state = new FlowExecutionState('agent-123');
+            state.currentStepId = 'step-2';
+            state.completedStepIds.add('step-1');
+            state.executionPath.push('step-1');
+            const data = await inject(new AIPromptParams(), state);
+
+            const expected = { currentStepId: 'step-2', completedSteps: ['step-1'], executionPath: ['step-1'], stepCount: 1 };
+            expect(data['flowContext']).toEqual(expected);
+            expect(JSON.parse(String(data['flowContext']))).toEqual(expected);
         });
     });
 

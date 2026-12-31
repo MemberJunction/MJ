@@ -393,6 +393,9 @@ export function createMarketingCoreWorldProvider(options = {}) {
 
   /** Parameterized `INSERT INTO [schema].[table] ([col], ...) VALUES (@p0, ...)` — the only SQL supported. */
   const executeSQL = async (sql, params = []) => {
+    if (/sp_getapplock|pg_advisory_xact_lock/i.test(sql)) {
+      return [{ LockResult: 0 }];
+    }
     const m = sql.match(/^INSERT INTO \[([A-Za-z0-9_]+)\]\.\[([A-Za-z0-9_]+)\] \(([^)]*)\) VALUES \(([^)]*)\)$/);
     if (!m) throw new Error(`Unsupported SQL for the in-memory provider: ${sql}`);
     const info = entities.find((e) => e.SchemaName === m[1] && e.BaseTable === m[2]);

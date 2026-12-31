@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT271 - Flow Agents As DAGs",
+    "Description": "Deterministic, zero-LLM proof that a Flow agent is a graph run with data, not a chat agent. FD1: one Flow, run inside an agent run and on the task-graph dispatcher with the same payload, renders its prompt identically (the payload by field, by list position, and whole as JSON, as payload and as _CURRENT_PAYLOAD, and the run's data by name) and returns the same result. FD2: a dispatched ForEach over records gives its prompt each record. FD3: the prompt run records a Flow step's inputs without the payload, under either name. FD4: a Loop agent gathers the inputs, runs the Flow as a sub-agent inside its own run, and answers with its result. FD5: a Flow saved without an InvocationMode gets Sub-Agent, is not offered for direct use and still runs; an author's explicit Any survives a later save. FD6: the Flows MJ ships are kept out of chat.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "A Flow's prompts read the same data however it runs, a Loop agent can front it for chat, and Flows themselves stay out of the chat picker, all with no model call."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "flow-agents-as-dags"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "6aee58aa-8243-4d75-9779-be2115d8cd6d"
+  }
+}

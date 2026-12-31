@@ -1262,6 +1262,16 @@ export abstract class BaseChiefOfStaffPage extends BaseResourceComponent impleme
         );
     }
 
+    /** Handles inline App Navigation chip clicks inside the Chief of Staff briefing reader. */
+    public OnBriefingOpenApp(event: { AppNameOrID: string; NavItemName?: string; QueryParams?: Record<string, string> }): void {
+        void this.navigationService.OpenAppFromChat(event);
+    }
+
+    /** Handles inline record citation clicks inside the Chief of Staff briefing reader. */
+    public OnBriefingOpenEntityRecord(event: { entityName: string; compositeKey: CompositeKey }): void {
+        this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey, { Provider: this.ProviderToUse });
+    }
+
     // =========================================================================
     // Approvals & Requests Actions
     // =========================================================================
@@ -1476,6 +1486,10 @@ export abstract class BaseChiefOfStaffPage extends BaseResourceComponent impleme
     // Agent Context & Client Tools
     // =========================================================================
 
+    protected get SuppressChatOverlayForSurface(): boolean {
+        return false;
+    }
+
     protected publishAgentContext(): void {
         if (this.navigationService.IsResourceDetached(this)) {
             return;
@@ -1495,7 +1509,10 @@ export abstract class BaseChiefOfStaffPage extends BaseResourceComponent impleme
             Routines: this.Routines.map((r) => this.toRoutineSummary(r)),
             PendingRequests: this.PendingRequests.map((r) => this.toRequestSummary(r)),
         });
-        this.navigationService.SetAgentContext(this, context);
+        this.navigationService.SetAgentContext(this, {
+            ...context,
+            ...(this.SuppressChatOverlayForSurface ? { SuppressChatOverlay: true } : {}),
+        });
     }
 
     private coreAgentTools(): ChiefOfStaffClientTool[] {

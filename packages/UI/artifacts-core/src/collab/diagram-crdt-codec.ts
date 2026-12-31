@@ -74,7 +74,7 @@ const UNDO_DELETED_ROWS_META_KEY = 'mjDiagramDeletedRows';
 const DIAGRAM_UNDO_REPAIR_ORIGIN = 'diagram-undo-repair';
 /** Exhaustive list of mutable `diagramMeta` keys accepted by `set-meta` and tracked in target hashes (§2.4.1, §2.6). */
 export const DIAGRAM_META_MUTABLE_KEYS = [
-    'Title', 'Description', 'Direction', 'DefaultRouting', 'GridSize', 'Theme', 'Preset', 'SemanticModel', 'Metadata',
+    'Title', 'Description', 'Direction', 'DefaultRouting', 'GridSize', 'ShowGrid', 'Theme', 'Preset', 'InitialViewport', 'SemanticModel', 'Metadata',
 ] as const;
 
 const UNSAFE_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
@@ -139,7 +139,7 @@ export interface PopulateDiagramCrdtOptions {
 }
 
 export type DiagramCrdtOperation =
-    | { Kind: 'set-meta'; Changes: Partial<Pick<DiagramDocument, 'Title' | 'Description' | 'Direction' | 'DefaultRouting' | 'GridSize' | 'Theme' | 'Preset' | 'SemanticModel' | 'Metadata'>> }
+    | { Kind: 'set-meta'; Changes: Partial<Pick<DiagramDocument, 'Title' | 'Description' | 'Direction' | 'DefaultRouting' | 'GridSize' | 'ShowGrid' | 'Theme' | 'Preset' | 'InitialViewport' | 'SemanticModel' | 'Metadata'>> }
     | { Kind: 'upsert-page'; Page: DiagramPage }
     | { Kind: 'delete-page'; PageID: string }
     | { Kind: 'upsert-layer'; Layer: DiagramLayer }
@@ -399,6 +399,9 @@ export function ReadRawDiagramFromCrdt(doc: Y.Doc): { Found: boolean; Raw: RawDi
     if (typeof meta['ID'] !== 'string' || !meta['ID'].trim()) errors.push('diagramMeta.ID: required non-empty diagram identifier.');
     if (meta['SchemaVersion'] !== undefined && meta['SchemaVersion'] !== DIAGRAM_SCHEMA_VERSION) {
         errors.push(`diagramMeta.SchemaVersion: unsupported schema version '${String(meta['SchemaVersion'])}'.`);
+    }
+    if (meta['ShowGrid'] !== undefined && typeof meta['ShowGrid'] !== 'boolean') {
+        errors.push('diagramMeta.ShowGrid: expected boolean.');
     }
     const raw: RawDiagramCrdtSnapshot = {
         Meta: meta,
@@ -819,6 +822,7 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
         diagnostics
     );
 
+    const parsedInitialViewport = parseValidInitialViewport(raw.Meta['InitialViewport']);
     const doc: DiagramDocument = {
         SchemaVersion: DIAGRAM_SCHEMA_VERSION,
         ID: docId,
@@ -829,10 +833,12 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
             ? { DefaultRouting: raw.Meta['DefaultRouting'] }
             : {}),
         ...(typeof raw.Meta['GridSize'] === 'number' && Number.isFinite(raw.Meta['GridSize']) ? { GridSize: raw.Meta['GridSize'] } : {}),
+        ...(typeof raw.Meta['ShowGrid'] === 'boolean' ? { ShowGrid: raw.Meta['ShowGrid'] } : {}),
         ...(isPlainRecord(raw.Meta['Theme']) ? { Theme: CloneDiagramValue(raw.Meta['Theme']) as unknown as DiagramThemeBinding } : {}),
-        ...(raw.Meta['Preset'] === 'workflow' || raw.Meta['Preset'] === 'lifecycle' || raw.Meta['Preset'] === 'sequence' || raw.Meta['Preset'] === 'dataflow'
+        ...(raw.Meta['Preset'] === 'workflow' || raw.Meta['Preset'] === 'lifecycle' || raw.Meta['Preset'] === 'sequence' || raw.Meta['Preset'] === 'dataflow' || raw.Meta['Preset'] === 'erd'
             ? { Preset: raw.Meta['Preset'] }
             : {}),
+        ...(parsedInitialViewport ? { InitialViewport: parsedInitialViewport } : {}),
         ...(semanticModel ? { SemanticModel: semanticModel } : {}),
         ...(isPlainRecord(raw.Meta['Metadata']) ? { Metadata: CloneDiagramValue(raw.Meta['Metadata']) } : {}),
         Pages: pages,
@@ -843,6 +849,22 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
         ...(annotations.length > 0 ? { Annotations: annotations } : {}),
     };
     return { Document: doc, Diagnostics: diagnostics, NeedsCompactionCleanup: diagnostics.length > 0 };
+}
+
+function parseValidInitialViewport(raw: unknown): DiagramDocument['InitialViewport'] | undefined {
+    if (!isPlainRecord(raw)) return undefined;
+    const pageId = raw['PageID'];
+    const center = raw['Center'];
+    const zoom = raw['Zoom'];
+    if (typeof pageId !== 'string' || pageId.trim().length === 0) return undefined;
+    if (!isPlainRecord(center)) return undefined;
+    const x = center['X'];
+    const y = center['Y'];
+    if (typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) {
+        return undefined;
+    }
+    if (typeof zoom !== 'number' || !Number.isFinite(zoom) || zoom <= 0) return undefined;
+    return { PageID: pageId, Center: { X: x, Y: y }, Zoom: zoom };
 }
 
 /** Pure read + deterministic repair of a Diagram `Y.Doc`. Returns `null` when empty or corrupt. */
@@ -987,6 +1009,9 @@ export function ValidateDiagramCrdtOperationShape(value: unknown): { Valid: bool
             for (const ck of Object.keys(value['Changes'])) {
                 if (UNSAFE_KEYS.has(ck) || !ALLOWED_SET_META_KEYS.has(ck)) {
                     return { Valid: false, Error: `Diagram operation 'set-meta' has unsupported metadata field '${ck}'.` };
+                }
+                if (ck === 'ShowGrid' && value['Changes'][ck] !== undefined && typeof value['Changes'][ck] !== 'boolean') {
+                    return { Valid: false, Error: "Diagram operation 'set-meta' field 'ShowGrid' must be a boolean." };
                 }
             }
             return { Valid: true };

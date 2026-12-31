@@ -229,8 +229,8 @@ function resolveEntityDisplayName(
     entityInfo: EntityInfo,
     user: UserInfo,
 ): string | undefined {
-    const denied = typeof entityInfo.GetDeniedReadFields === 'function'
-        ? entityInfo.GetDeniedReadFields(user)
+    const denied = typeof entityInfo.GetEffectiveDeniedReadFields === 'function'
+        ? entityInfo.GetEffectiveDeniedReadFields(user)
         : new Set<string>();
     const readSafe = (fieldName: string): string | null => {
         if (denied.has(fieldName.toLowerCase())) return null;

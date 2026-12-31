@@ -61,6 +61,12 @@ import {
 } from './search.types';
 import { BaseSearchProvider, SearchProviderConfig } from './ISearchProvider';
 import { SearchFusion, LabeledResultList, ApplySemanticFloor, StampOriginatingScope } from './SearchFusion';
+import {
+    ApplyEntityAffinity,
+    EMPTY_AFFINITY_PROFILE,
+    UserEntityAffinityProfile,
+    UserEntityAffinityService,
+} from './UserEntityAffinity';
 import { SearchEnricher } from './SearchEnricher';
 import { ProjectSearchResultForReader } from './ResultFieldProjection';
 import { FullTextSearchProvider } from './FullTextSearchProvider';
@@ -328,6 +334,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     private _providerEntries: ProviderEntry[] = [];
     private _fusion = new SearchFusion();
     private _enricher = new SearchEnricher();
+    private _affinityService = new UserEntityAffinityService();
     private _defaultMaxResults = 20;
     private _defaultOverfetchFactor = 2;
 
@@ -600,8 +607,15 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 : undefined;
 
             // ──────────────────────────────────────────────────────────
-            // Execute providers — either unscoped (original path) or per-scope
-            // ──────────────────────────────────────────────────────────
+            // Execute providers — either unscoped (original path) or per-scope — concurrently
+            // with loading the signed-in user's entity affinity profile (cached per user+provider).
+            // Skip personal affinity on shared-audience searches so one participant's private
+            // MRU/favorites never influence or leak into room-wide ranking.
+            const hasSharedAudience = this.distinctReaders(params.Audience, contextUser).length > 0;
+            const affinityPromise: Promise<UserEntityAffinityProfile> = hasSharedAudience
+                ? Promise.resolve(EMPTY_AFFINITY_PROFILE)
+                : this._affinityService.GetProfileForUser(contextUser, this.ProviderToUse);
+
             let sourceCounts: { Vector: number; FullText: number; Entity: number; Storage: number; Tag?: number; Graph?: number };
             let fusedResults: SearchResultItem[];
             // Per-scope decisions, captured for SearchExecutionLog.ScopeDecisionJSON. Empty on
@@ -727,6 +741,10 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
 
             // MinScore was applied to the semantic lane before fusion (ApplySemanticFloor). The
             // fused Score is rank-based RRF, so it is deliberately not compared to MinScore here.
+
+            // Apply soft, bounded per-user entity affinity boost (up to +10%, never beats exact matches).
+            const affinityProfile = await affinityPromise;
+            results = ApplyEntityAffinity(results, affinityProfile);
 
             // Trim to caller's requested topK (we overfetched earlier)
             if (results.length > topK) results = results.slice(0, topK);
@@ -1335,6 +1353,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     public ClearResultCache(): void {
         this._globalCacheGeneration++;
         this._cache.clear();
+        this._affinityService.ClearCache(this.ProviderToUse);
     }
 
     /**
@@ -1348,9 +1367,11 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             this._globalCacheGeneration++;
             const count = this._cache.size;
             this._cache.clear();
+            this._affinityService.ClearCache(this.ProviderToUse);
             return count;
         }
         this._userCacheGeneration.set(cleanUserId, (this._userCacheGeneration.get(cleanUserId) ?? 0) + 1);
+        this._affinityService.InvalidateForUser(userId, this.ProviderToUse);
         let evicted = 0;
         for (const key of Array.from(this._cache.keys())) {
             if (key.toLowerCase().includes(cleanUserId)) {
@@ -3907,7 +3928,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
      * `EntityName` and `RecordID` are never changed (see {@link FilterForAudience}'s identity contract).
      */
     private projectEntityResultsForReader(entity: EntityInfo, results: SearchResultItem[], contextUser: UserInfo): SearchResultItem[] {
-        const denied = entity.GetDeniedReadFields(contextUser);
+        const denied = entity.GetEffectiveDeniedReadFields(contextUser);
         if (denied.size === 0) return results;
         return results.map(item => ProjectSearchResultForReader(item, denied, { TextAlreadyProjected: this.isSelfEvidentRow(item) }));
     }
