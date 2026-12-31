@@ -104,6 +104,17 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: conversation details',
 ]);
 
+/** Scalar or structured entity field value carried in a save-conflict diagnostic entry. */
+type ConflictFieldValue = string | number | boolean | Date | object | null | undefined;
+
+/** One field's values in a save-conflict diagnostic. */
+interface ConflictDiagnosticEntry<TValue = ConflictFieldValue> {
+  FieldName: string;
+  ClientOldValue?: TValue;
+  ClientNewValue?: TValue;
+  DBValue?: TValue;
+}
+
 export class ResolverBase {
   private static _emit = process.env.CLOUDEVENTS_HTTP_TRANSPORT ? emitterFor(httpTransport(process.env.CLOUDEVENTS_HTTP_TRANSPORT)) : null;
   private static _cloudeventsHeaders = process.env.CLOUDEVENTS_HTTP_HEADERS ? JSON.parse(process.env.CLOUDEVENTS_HTTP_HEADERS) : {};
@@ -2050,6 +2061,27 @@ export class ResolverBase {
   }
 
   /**
+   * Copies save-conflict diagnostic entries with every encrypted field's values replaced by
+   * the sentinel, so the console, the error log, and `MJ: Error Logs` never hold a secret.
+   */
+  private redactEncryptedConflictValues<TValue>(
+    entityInfo: EntityInfo,
+    entries: ReadonlyArray<ConflictDiagnosticEntry<TValue>>,
+  ): ConflictDiagnosticEntry<TValue | string>[] {
+    return entries.map((entry) => {
+      const field = entityInfo.Fields.find((f) => f.CodeName === entry.FieldName || f.Name === entry.FieldName);
+      if (!field?.Encrypt) {
+        return entry;
+      }
+      const redacted: ConflictDiagnosticEntry<TValue | string> = { FieldName: entry.FieldName };
+      if ('ClientOldValue' in entry) redacted.ClientOldValue = ENCRYPTED_SENTINEL;
+      if ('ClientNewValue' in entry) redacted.ClientNewValue = ENCRYPTED_SENTINEL;
+      if ('DBValue' in entry) redacted.DBValue = ENCRYPTED_SENTINEL;
+      return redacted;
+    });
+  }
+
+  /**
    * This routine compares the OldValues property in the input object to the values in the DB that we just loaded. If there are differences, we need to check to see if the client
    * is trying to update any of those fields (e.g. overlap). If there is overlap, we throw an error. If there is no overlap, we can proceed with the update even if the DB Values
    * and the ClientOldValues are not 100% the same, so long as there is no overlap in the specific FIELDS that are different.
@@ -2117,7 +2149,7 @@ export class ResolverBase {
     const dbValues = entityObject.GetAll();
 
     // now we need to compare clientOldValues and dbValues and have a new array that has entries for any differences and have FieldName, clientOldValue and dbValue as properties
-    const dbDifferences = [];
+    const dbDifferences: ConflictDiagnosticEntry[] = [];
     Object.keys(clientOldValues).forEach((key) => {
       const f = entityObject.EntityInfo.Fields.find((f) => f.CodeName === key);
       let different = false;
@@ -2169,7 +2201,7 @@ export class ResolverBase {
     if (dbDifferences.length > 0) {
       // now we have an array of any dbDifferences with length > 0, between the clientOldValues and the dbValues, we need to check to see if any of the differences are on fields that the client is trying to update
       // first step is to get clientNewValues into an object that is like clientOldValues, get the diff and then compare that diff to the differences array that shows diff between DB and ClientOld
-      const clientDifferences = [];
+      const clientDifferences: ConflictDiagnosticEntry[] = [];
       Object.keys(clientOldValues).forEach((key) => {
         const f = entityObject.EntityInfo.Fields.find((f) => f.CodeName === key);
         if (clientOldValues[key] !== clientNewValues[key] && f && f.AllowUpdateAPI && !f.IsPrimaryKey) {
@@ -2186,12 +2218,16 @@ export class ResolverBase {
       // if there is ANY overlap in the FIELDS that appear in both arrays, we need to log a warning but allow the save to continue
       const overlap = clientDifferences.filter((cd) => dbDifferences.find((dd) => dd.FieldName === cd.FieldName));
       if (overlap.length > 0) {
+        const entityInfo = entityObject.EntityInfo;
+        const shownClientDifferences = this.redactEncryptedConflictValues(entityInfo, clientDifferences);
+        const shownDBDifferences = this.redactEncryptedConflictValues(entityInfo, dbDifferences);
+        const shownOverlap = this.redactEncryptedConflictValues(entityInfo, overlap);
         const msg = {
           Message:
             'Inconsistency between old values provided for changed fields, and the values of one or more of those fields in the database. Save operation continued with warning.',
-          ClientDifferences: clientDifferences,
-          DBDifferences: dbDifferences,
-          Overlap: overlap,
+          ClientDifferences: shownClientDifferences,
+          DBDifferences: shownDBDifferences,
+          Overlap: shownOverlap,
         };
         
         // Log as warning to console and ErrorLog table instead of throwing error
@@ -2201,10 +2237,10 @@ export class ResolverBase {
           operation: 'TestAndSetClientOldValuesToDBValues',
           error: `Entity save inconsistency detected: ${JSON.stringify(msg)}`,
           details: {
-            entityName: entityObject.EntityInfo.Name,
-            clientDifferences: clientDifferences,
-            dbDifferences: dbDifferences,
-            overlap: overlap
+            entityName: entityInfo.Name,
+            clientDifferences: shownClientDifferences,
+            dbDifferences: shownDBDifferences,
+            overlap: shownOverlap
           }
         });
 
@@ -2214,7 +2250,7 @@ export class ResolverBase {
           const md = entityObject.ProviderToUse as unknown as IMetadataProvider;
           const errorLogEntity = await md.GetEntityObject<MJErrorLogEntity>('MJ: Error Logs', contextUser);
           errorLogEntity.Code = 'ENTITY_SAVE_INCONSISTENCY';
-          errorLogEntity.Message = `Entity save inconsistency detected for ${entityObject.EntityInfo.Name}: ${JSON.stringify(msg)}`;
+          errorLogEntity.Message = `Entity save inconsistency detected for ${entityInfo.Name}: ${JSON.stringify(msg)}`;
           errorLogEntity.Status = 'Warning';
           errorLogEntity.Category = 'Entity Save';
           errorLogEntity.CreatedBy = contextUser.Email || contextUser.Name;
