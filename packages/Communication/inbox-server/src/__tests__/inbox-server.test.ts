@@ -325,6 +325,7 @@ function createStrictInMemoryProvider(opts: {
       FirstPrimaryKey: { Name: 'ID' },
       PrimaryKeys: [{ Name: 'ID' }],
       FieldLevelSecurityApplies: false,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
       Fields: [{ Name: 'ID' }, { Name: 'UserID' }, { Name: 'ApplicationScope' }, { Name: 'ApplicationID' }],
       CheckPermissions: () => true,
     } as FakeEntityDef,
@@ -11388,6 +11389,8 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
             FirstPrimaryKey: { Name: 'ID' },
             PrimaryKeys: [{ Name: 'ID' }],
             FieldLevelSecurityApplies: opts.denyBodyPlainText,
+            get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
+            get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
             GetDeniedReadFields: () => msgDenied,
             Fields: [
               { Name: 'ID' },
@@ -11410,6 +11413,8 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
             FirstPrimaryKey: { Name: 'ID' },
             PrimaryKeys: [{ Name: 'ID' }],
             FieldLevelSecurityApplies: opts.denyTextQuoteAnchor,
+            get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
+            get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
             GetDeniedReadFields: () => linkDenied,
             Fields: [
               { Name: 'ID' },
@@ -12210,6 +12215,8 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
           PrimaryKeys: [{ Name: 'ID' }],
           NameField: { Name: 'Name' },
           FieldLevelSecurityApplies: true,
+          get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
+          get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
           GetDeniedReadFields: () => new Set(['name']),
           Fields: [
             { Name: 'ID' },
@@ -12845,8 +12852,10 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
         FirstPrimaryKey: { Name: 'ID' },
         PrimaryKeys: [{ Name: 'ID' }],
         FieldLevelSecurityApplies: true,
+        get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
         CheckPermissions: () => true,
         GetDeniedUpdateFields: () => new Set<string>([deniedField.toLowerCase()]),
+        get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
         GetDeniedReadFields: () => new Set<string>(),
         Fields: [
           {

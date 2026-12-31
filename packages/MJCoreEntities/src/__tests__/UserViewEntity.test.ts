@@ -1943,6 +1943,8 @@ describe('MJUserViewEntityExtended.GenerateWhereClauseFromFilterState FLS enforc
         ]) as unknown as Record<string, unknown>;
         entityInfo.FieldLevelSecurityApplies = true;
         entityInfo.GetDeniedReadFields = () => new Set(['salary']);
+        entityInfo.EffectiveReadFieldSecurityApplies = true;
+        entityInfo.GetEffectiveDeniedReadFields = () => new Set(['salary']);
 
         const filterState = JSON.stringify({
             logic: 'and',

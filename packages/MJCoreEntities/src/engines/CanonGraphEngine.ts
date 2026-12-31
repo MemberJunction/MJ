@@ -604,7 +604,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
 
         const rlsCoveredByGraphPermissions =
             !HasCustomGraphPermissionProvider() &&
-            !graphsEntity.FieldLevelSecurityApplies &&
+            !graphsEntity.EffectiveReadFieldSecurityApplies &&
             GraphAccessPolicyRegistry.GetNodePolicy(GRAPHS_ENTITY) == null &&
             !HasRegisteredVisibilityRule(graphsEntity, provider) &&
             principals.every((p) => EntityReadRLSExemptOrMatchesFilterOnly(graphsEntity, p, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID));
@@ -1186,7 +1186,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         const rlsCoveredByGraphPermissions =
             !HasCustomGraphPermissionProvider() &&
             !options.AuditCollector &&
-            !graphsEntity.FieldLevelSecurityApplies &&
+            !graphsEntity.EffectiveReadFieldSecurityApplies &&
             GraphAccessPolicyRegistry.GetNodePolicy('MJ: Graphs') == null &&
             !HasRegisteredVisibilityRule(graphsEntity, provider) &&
             principals.every((p) => EntityReadRLSExemptOrMatchesFilterOnly(graphsEntity, p, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID));

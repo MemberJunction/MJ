@@ -119,6 +119,8 @@ Key accounting semantics:
 - **In-flight overshoot tolerance**: Bounded `AllowedInFlightOvershootUsd` and `AllowedInFlightOvershootMs` tolerances (`EffectiveLimit = Limit + OvershootAllowed`) prevent interrupting already-dispatched billable LLM/tool calls mid-flight while still halting before the next turn.
 - **Human-approved extensions**: `ApplyBudgetExtensionToBudgets()` applies incremental (`AdditionalCostUsd`, `AdditionalWallClockMs`, `AdditionalTokens`) or explicit replacement ceilings upon human approval.
 
+> **`PerUserPerDay.MaxCostUsd` and `usage.DailyCostUsd`:** direct AI calls (simple and stored prompts, embeddings, template AI tags, user routines) are limited by the **lower** of the two. `usage.DailyCostUsd` defaults to `$10`, so to allow more than that, raise both. Agent runs only use `limits.Budgets`. See [Usage and read limits](../packages/MJServer/README.md#usage-and-read-limits-usage-limits) for all the limits that are on by default and the message each one shows.
+
 ---
 
 ## 5. Deterministic Progress Detection & Sub-200ms Fast Convergence Judge

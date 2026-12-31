@@ -57,6 +57,7 @@ vi.mock('@memberjunction/core', () => ({
   LogStatusEx: vi.fn()
 }));
 
+import { LogError } from '@memberjunction/core';
 import { AuthProviderEngine } from '../auth/AuthProviderEngine.js';
 
 /** Minimal stand-in for a generated MJAuthenticationProviderEntity row. */
@@ -274,5 +275,32 @@ describe('AuthProviderEngine.RegisterAll', () => {
   it('does not touch CredentialEngine when no credential is linked', async () => {
     await engineWith([row({ Name: 'Public JWKS', DriverClass: 'okta' })]).RegisterAll();
     expect(getCredentialMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('provider name ownership', () => {
+  it('rejects collisions before resolving credentials and preserves distinct names sharing an issuer', async () => {
+    const engine = engineWith(['RESERVED', 'duplicate', ' Duplicate ', 'one', 'two'].map(Name =>
+      row({ Name, DriverClass: 'oidc', Issuer: 'shared', ClientVisible: Name !== 'duplicate',
+        CredentialID: Name === 'RESERVED' ? 'id' : null, Credential: 'private' })));
+    const configured = [' Reserved '];
+    engine.SetConfiguredProviderNames(() => configured);
+    expect(await engine.RegisterAll()).toBe(2);
+    expect(getCredentialMock).not.toHaveBeenCalled();
+    expect(engine.GetPublicCatalog().map(p => p.name)).toEqual(['one', 'two']);
+    expect(await engine.RegisterAll()).toBe(2);
+
+    // A provider added after startup reserves its name on the next catalog read and refresh.
+    configured.push(' ONE ');
+    expect(engine.GetPublicCatalog().map(p => p.name)).toEqual(['two']);
+    expect(await engine.RegisterAll()).toBe(1);
+  });
+
+  it('keeps parsing and registration errors out of logs', async () => {
+    createProviderMock.mockImplementationOnce(() => { throw new Error('private-value'); });
+    const engine = engineWith([row({ Name: 'test', DriverClass: 'oidc', AdditionalConfiguration: 'private-value' })]);
+    expect(await engine.RegisterAll()).toBe(0);
+    expect(LogError).toHaveBeenCalled();
+    expect(vi.mocked(LogError).mock.calls.flat().join(' ')).not.toContain('private-value');
   });
 });

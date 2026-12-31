@@ -418,6 +418,9 @@ LANGUAGE plpgsql AS $func$
 DECLARE
   v_is_scoped BOOLEAN := FALSE;
   v_has_include BOOLEAN := FALSE;
+  v_field RECORD;
+  v_declared UUID[] := '{}';
+  v_copied UUID[] := '{}';
 BEGIN
   -- [Large Schema Series] Force hash/merge joins for the catalog-introspection
   -- reconciliation below. In the scoped Pass-2 codegen path this SP runs AFTER
@@ -467,6 +470,27 @@ BEGIN
     FROM unnest(string_to_array(COALESCE(p_EntityIDs, ''), ',')) AS v
     WHERE TRIM(v) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
   v_is_scoped := EXISTS (SELECT 1 FROM _uef_scope);
+
+  -- A view-only field keeps the type and nullability of its row, because a view column does not report
+  -- them reliably. CodeGen composes a declared column itself and its expression can change type, so its
+  -- field follows the view, and so does the type of a foreign-key name that copies it. The
+  -- nullability of such a name comes from the key.
+  -- Text that is not JSON holds no record. Whether it is can only be learned by trying the cast.
+  FOR v_field IN SELECT ef."ID", ef."Configuration" FROM __mj."EntityField" ef WHERE ef."Configuration" LIKE '%"DeclaredColumn"%' LOOP
+    BEGIN
+      IF json_typeof(v_field."Configuration"::json #> '{DeclaredColumn,Declaration}') = 'object' THEN
+        v_declared := v_declared || v_field."ID";
+      ELSIF json_typeof(v_field."Configuration"::json #> '{DeclaredColumn,Sources}') = 'array' THEN
+        v_copied := v_copied || v_field."ID";
+      END IF;
+    EXCEPTION
+      WHEN invalid_text_representation THEN
+        NULL;
+      WHEN untranslatable_character THEN
+        -- JSON with an escaped NUL in it, which PostgreSQL cannot look into. It may hold a declaration, so it counts as one.
+        v_declared := v_declared || v_field."ID";
+    END;
+  END LOOP;
 
   -- [Large Schema Series] Materialize the catalog-introspection views into
   -- ANALYZE'd temp tables BEFORE the reconciliation join below. These views are
@@ -603,7 +627,9 @@ BEGIN
     is_isa_inherited          BOOLEAN,
     is_material_change        BOOLEAN,
     change_reasons            TEXT,
-    is_sequence_change        BOOLEAN
+    is_sequence_change        BOOLEAN,
+    takes_type                BOOLEAN,
+    takes_nullability         BOOLEAN
   );
   TRUNCATE _uef_filtered;
   INSERT INTO _uef_filtered
@@ -647,13 +673,13 @@ BEGIN
     (
          COALESCE(TRIM(ef."Description"), '') <>
            COALESCE(TRIM(CASE WHEN ef."AutoUpdateDescription" THEN sq."Description" ELSE ef."Description" END), '')
-      OR ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND (
+      OR (shape.takes_type AND (
               (ef."Type" <> sq."Type" AND NOT (ef."Type" = 'numeric' AND sq."Type" = 'decimal'))
            OR ef."Length" <> sq."Length"
            OR ef."Precision" <> sq."Precision"
            OR ef."Scale" <> sq."Scale"
-           OR ef."AllowsNull" <> sq."AllowsNull"
          ))
+      OR (shape.takes_nullability AND ef."AllowsNull" <> sq."AllowsNull")
       OR __mj."fnNormalizeDefaultValue"(ef."DefaultValue") IS DISTINCT FROM __mj."fnNormalizeDefaultValue"(sq."DefaultValue")
       OR ef."AutoIncrement" <> (sq."AutoIncrement" <> 0)
       OR ef."IsVirtual" <> (sq."IsVirtual" <> 0)
@@ -676,11 +702,11 @@ BEGIN
     ) AS is_material_change,
     concat_ws(',',
       CASE WHEN COALESCE(TRIM(ef."Description"), '') <> COALESCE(TRIM(CASE WHEN ef."AutoUpdateDescription" THEN sq."Description" ELSE ef."Description" END), '') THEN 'Description' END,
-      CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND (ef."Type" <> sq."Type" AND NOT (ef."Type" = 'numeric' AND sq."Type" = 'decimal'))) THEN 'Type' END,
-      CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND ef."Length" <> sq."Length") THEN 'Length' END,
-      CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND ef."Precision" <> sq."Precision") THEN 'Precision' END,
-      CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND ef."Scale" <> sq."Scale") THEN 'Scale' END,
-      CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND ef."AllowsNull" <> sq."AllowsNull") THEN 'AllowsNull' END,
+      CASE WHEN (shape.takes_type AND (ef."Type" <> sq."Type" AND NOT (ef."Type" = 'numeric' AND sq."Type" = 'decimal'))) THEN 'Type' END,
+      CASE WHEN (shape.takes_type AND ef."Length" <> sq."Length") THEN 'Length' END,
+      CASE WHEN (shape.takes_type AND ef."Precision" <> sq."Precision") THEN 'Precision' END,
+      CASE WHEN (shape.takes_type AND ef."Scale" <> sq."Scale") THEN 'Scale' END,
+      CASE WHEN (shape.takes_nullability AND ef."AllowsNull" <> sq."AllowsNull") THEN 'AllowsNull' END,
       CASE WHEN __mj."fnNormalizeDefaultValue"(ef."DefaultValue") IS DISTINCT FROM __mj."fnNormalizeDefaultValue"(sq."DefaultValue") THEN 'DefaultValue' END,
       CASE WHEN ef."AutoIncrement" <> (sq."AutoIncrement" <> 0) THEN 'AutoIncrement' END,
       CASE WHEN ef."IsVirtual" <> (sq."IsVirtual" <> 0) THEN 'IsVirtual' END,
@@ -697,12 +723,18 @@ BEGIN
     -- A pure Sequence renumber: persisted by the UPDATE below (renumbering is real) but NOT
     -- material for regeneration. Tracked as its own flag so the row filter is "material OR
     -- sequence" while the modified-entity RETURN stays material-only.
-    (ef."Sequence" <> sq."Sequence") AS is_sequence_change
+    (ef."Sequence" <> sq."Sequence") AS is_sequence_change,
+    shape.takes_type AS takes_type,
+    shape.takes_nullability AS takes_nullability
   FROM __mj."EntityField" ef
   -- [Large Schema Series] joins repointed from the catalog views to the ANALYZE'd
   -- temp tables materialized above (identical column sets via SELECT *).
   INNER JOIN _uef_cols sq
     ON ef."EntityID" = sq."EntityID" AND ef."Name"::text = sq."FieldName"::text
+  CROSS JOIN LATERAL (SELECT
+    (sq."IsVirtual" = 0 OR sq."IsComputed" <> 0 OR ef."ID" = ANY (v_declared || v_copied)),
+    (sq."IsVirtual" = 0 OR sq."IsComputed" <> 0 OR ef."ID" = ANY (v_declared))
+  ) shape(takes_type, takes_nullability)
   INNER JOIN __mj."Entity" e ON ef."EntityID" = e."ID"
   LEFT JOIN _uef_fk fk
     ON ef."Name"::text = fk."column"::text AND e."BaseTable"::text = fk."table"::text AND e."SchemaName"::text = fk."schema_name"::text
@@ -740,12 +772,12 @@ BEGIN
 
   UPDATE __mj."EntityField" tgt SET
     "Description"   = CASE WHEN fr.auto_update_description THEN fr.sql_description ELSE tgt."Description" END,
-    -- physical attributes frozen for view-only virtual fields; generated columns still sync
-    "Type"          = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Type"       ELSE fr.new_type       END,
-    "Length"        = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Length"     ELSE fr.new_length     END,
-    "Precision"     = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Precision"  ELSE fr.new_precision  END,
-    "Scale"         = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Scale"      ELSE fr.new_scale      END,
-    "AllowsNull"    = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."AllowsNull" ELSE fr.new_allows_null END,
+    -- physical attributes frozen for view-only virtual fields, except those of declared columns
+    "Type"          = CASE WHEN fr.takes_type THEN fr.new_type ELSE tgt."Type" END,
+    "Length"        = CASE WHEN fr.takes_type THEN fr.new_length ELSE tgt."Length" END,
+    "Precision"     = CASE WHEN fr.takes_type THEN fr.new_precision ELSE tgt."Precision" END,
+    "Scale"         = CASE WHEN fr.takes_type THEN fr.new_scale ELSE tgt."Scale" END,
+    "AllowsNull"    = CASE WHEN fr.takes_nullability THEN fr.new_allows_null ELSE tgt."AllowsNull" END,
     "DefaultValue"  = fr.new_default_value,
     "AutoIncrement" = fr.new_auto_increment,
     "IsVirtual"     = fr.new_is_virtual,
@@ -985,6 +1017,9 @@ LANGUAGE plpgsql AS $func$
 DECLARE
   v_is_scoped BOOLEAN := FALSE;
   v_has_include BOOLEAN := FALSE;
+  v_field RECORD;
+  v_declared UUID[] := '{}';
+  v_copied UUID[] := '{}';
 BEGIN
   -- [Large Schema Series] Force hash/merge joins for this reconciliation.
   -- This SP runs in codegen Pass 2, immediately AFTER the SQL-generation phase
@@ -1066,6 +1101,25 @@ BEGIN
       SELECT e."ID" FROM __mj."vwEntities" e WHERE e."ExternalDataSourceID" IS NOT NULL;
   END IF;
 
+  -- The fields of declared columns stay until CodeGen has finished removing the column and clears
+  -- the declaration from their record, whatever the view has.
+  -- Text that is not JSON holds no record. Whether it is can only be learned by trying the cast.
+  FOR v_field IN SELECT ef."ID", ef."Configuration" FROM __mj."EntityField" ef WHERE ef."Configuration" LIKE '%"DeclaredColumn"%' LOOP
+    BEGIN
+      IF json_typeof(v_field."Configuration"::json #> '{DeclaredColumn,Declaration}') = 'object' THEN
+        v_declared := v_declared || v_field."ID";
+      ELSIF json_typeof(v_field."Configuration"::json #> '{DeclaredColumn,Sources}') = 'array' THEN
+        v_copied := v_copied || v_field."ID";
+      END IF;
+    EXCEPTION
+      WHEN invalid_text_representation THEN
+        NULL;
+      WHEN untranslatable_character THEN
+        -- JSON with an escaped NUL in it, which PostgreSQL cannot look into. It may hold a declaration, so it counts as one.
+        v_declared := v_declared || v_field."ID";
+    END;
+  END LOOP;
+
   -- metadata-side fields for in-scope, non-virtual entities
   CREATE TEMP TABLE IF NOT EXISTS _del_ef (field_id UUID, entity_id UUID, entity_name TEXT, field_name TEXT, is_virtual BOOLEAN, is_computed BOOLEAN);
   TRUNCATE _del_ef;
@@ -1084,7 +1138,8 @@ BEGIN
     AND ex.v IS NULL
     AND LOWER(TRIM(ef."Name"::text)) NOT IN (SELECT pr.field_name FROM _del_protected pr) -- see _del_protected
     AND (NOT v_has_include OR e."SchemaName"::text IN (SELECT i.schema_name FROM _del_included i))
-    AND (NOT v_is_scoped OR ef."EntityID" IN (SELECT s.entity_id FROM _del_scope s));
+    AND (NOT v_is_scoped OR ef."EntityID" IN (SELECT s.entity_id FROM _del_scope s))
+    AND ef."ID" <> ALL (v_declared);
   -- [Large Schema Series] ANALYZE so the planner has real cardinalities for the
   -- orphan join below. Without stats it estimates rows=1 and nested-loops.
   ANALYZE _del_ef;

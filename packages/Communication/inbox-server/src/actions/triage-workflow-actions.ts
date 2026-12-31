@@ -852,6 +852,7 @@ export abstract class InboxTriageWorkflowBaseAction extends BaseAction {
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.LoadContext)
 export class InboxLoadTriageContextAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {
@@ -962,6 +963,7 @@ export class InboxLoadTriageContextAction extends InboxTriageWorkflowBaseAction 
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.EvaluateRules)
 export class InboxEvaluateDeterministicRulesAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {
@@ -1065,6 +1067,7 @@ export class InboxEvaluateDeterministicRulesAction extends InboxTriageWorkflowBa
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.FastDecision)
 export class InboxFastDecisionTriageAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {
@@ -1399,6 +1402,7 @@ export class InboxFastDecisionTriageAction extends InboxTriageWorkflowBaseAction
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.AIClassify)
 export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {
@@ -1584,6 +1588,7 @@ export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.ApplyOutcomes)
 export class InboxApplyTriageOutcomesAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {
@@ -1793,6 +1798,7 @@ export class InboxApplyTriageOutcomesAction extends InboxTriageWorkflowBaseActio
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.HandleUrgentEscalation)
 export class InboxHandleUrgentEscalationAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {

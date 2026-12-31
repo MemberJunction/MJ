@@ -8,7 +8,10 @@
  * submits. These tests drive the resolver's item handling against a real `BaseEntity`.
  */
 import 'reflect-metadata';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+
+vi.mock('../config.js', () => ({ configInfo: { multiTenancy: { enabled: false, contextSource: 'header' } } }));
+
 import { BaseEntity, BaseEntityResult, EntityInfo, EntitySaveOptions, UserInfo } from '@memberjunction/core';
 import {
     TransactionResolver,

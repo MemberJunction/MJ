@@ -103,6 +103,12 @@ export class InboxDashboardResourceComponent
   public SelectedThreadID: string | null = null;
   public SchedulingOpen = false;
   public SchedulingSubView: InboxSchedulingSubView = 'team';
+  /** Underlying Inbox navigation snapshot preserved across Scheduling URL round-trips (Astra H1). */
+  private savedInboxNav: {
+    View: InboxViewKey;
+    ChannelID: string | null;
+    ThreadID: string | null;
+  } = { View: 'inbox', ChannelID: null, ThreadID: null };
   public ExplicitQueryParams: {
     View: boolean;
     Channel: boolean;
@@ -110,6 +116,7 @@ export class InboxDashboardResourceComponent
     Scheduling: boolean;
   } = { View: false, Channel: false, Thread: false, Scheduling: false };
   private lastWorkspaceData: InboxWorkspaceData | null = null;
+  private lastSchedulingUrlHadChannel = false;
 
   public override async GetResourceDisplayName(_data: ResourceData): Promise<string> {
     return 'Inbox';
@@ -132,14 +139,24 @@ export class InboxDashboardResourceComponent
 
   protected override OnQueryParamsChanged(
     params: Record<string, string>,
-    _source: 'popstate' | 'deeplink',
+    source: 'popstate' | 'deeplink',
   ): void {
-    this.applyQueryParams(params);
-    this.workspace?.ApplyNavigationState({
-      View: this.ActiveView,
-      ChannelTypeID: this.ActiveChannelID,
-      SelectedThreadID: this.SelectedThreadID,
-    });
+    const prevChannel = this.ActiveChannelID;
+    this.applyQueryParams(params, source);
+    this.workspace?.SyncSchedulingStateFromHost?.(this.SchedulingOpen, this.SchedulingSubView);
+    if (!this.SchedulingOpen) {
+      this.workspace?.ApplyNavigationState({
+        View: this.ActiveView,
+        ChannelTypeID: this.ActiveChannelID,
+        SelectedThreadID: this.SelectedThreadID,
+      });
+    } else if (this.ActiveChannelID !== prevChannel) {
+      // Propagate channel changes carried on Scheduling deep links / popstate so underlying
+      // Inbox state & threads stay synchronized without leaving Scheduling (Astra R6-M2, R6-M3).
+      this.workspace?.ApplyNavigationState({
+        ChannelTypeID: this.ActiveChannelID,
+      });
+    }
     this.publishAgentContext();
     this.cdr.markForCheck();
   }
@@ -157,13 +174,72 @@ export class InboxDashboardResourceComponent
     MJNotificationService.Instance.CreateSimpleNotification(event.Message, event.Style, 4500);
   }
 
-  public OnSchedulingModeChanged(event: { Open: boolean; SubView: InboxSchedulingSubView }): void {
+  public OnSchedulingModeChanged(event: {
+    Open: boolean;
+    SubView: InboxSchedulingSubView;
+    TargetView?: InboxViewKey;
+    TargetChannelID?: string | null;
+    TargetThreadID?: string | null;
+  }): void {
+    const wasScheduling = this.SchedulingOpen;
+    if (event.Open && !wasScheduling && this.ActiveView !== 'calendar') {
+      this.savedInboxNav = {
+        View: this.ActiveView,
+        ChannelID: this.ActiveChannelID,
+        ThreadID: this.SelectedThreadID,
+      };
+    }
     this.SchedulingOpen = event.Open;
     this.SchedulingSubView = event.SubView;
-    this.UpdateQueryParams({
-      view: event.Open ? 'scheduling' : (this.ActiveView === 'inbox' ? null : this.ActiveView),
-      schedView: event.Open && event.SubView !== 'team' ? event.SubView : null,
-    });
+    if (!event.Open) {
+      const targetView = event.TargetView ?? this.ActiveView;
+      this.ActiveView = targetView;
+      if (event.TargetChannelID !== undefined) {
+        this.ActiveChannelID = event.TargetChannelID;
+      } else if (
+        targetView !== 'calendar' &&
+        this.ActiveChannelID === null &&
+        this.savedInboxNav.ChannelID !== null
+      ) {
+        this.ActiveChannelID = this.savedInboxNav.ChannelID;
+      }
+      if (targetView === 'calendar') {
+        this.SelectedThreadID = null;
+      } else if (event.TargetThreadID !== undefined) {
+        this.SelectedThreadID = event.TargetThreadID;
+      } else if (this.SelectedThreadID === null && this.savedInboxNav.ThreadID !== null) {
+        this.SelectedThreadID = this.savedInboxNav.ThreadID;
+      }
+      if (targetView !== 'calendar') {
+        this.savedInboxNav = {
+          View: this.ActiveView,
+          ChannelID: this.ActiveChannelID,
+          ThreadID: this.SelectedThreadID,
+        };
+      }
+    }
+    if (event.Open) {
+      this.UpdateQueryParams({
+        view: 'scheduling',
+        schedView: event.SubView !== 'team' ? event.SubView : null,
+        thread: null,
+      });
+    } else if (this.ActiveView === 'calendar') {
+      this.UpdateQueryParams({
+        view: 'calendar',
+        channel: this.ActiveChannelID ?? null,
+        schedView: null,
+        thread: null,
+      });
+    } else {
+      this.UpdateQueryParams({
+        view: this.ActiveView === 'inbox' ? null : this.ActiveView,
+        channel: this.ActiveChannelID ?? null,
+        thread: this.SelectedThreadID ?? null,
+        schedView: null,
+      });
+    }
+    this.publishAgentContext();
     this.cdr.markForCheck();
   }
 
@@ -171,11 +247,21 @@ export class InboxDashboardResourceComponent
     this.ActiveView = args.View;
     this.ActiveChannelID = args.ChannelID;
     this.SelectedThreadID = args.View === 'calendar' ? null : args.SelectedThreadID;
-    this.UpdateQueryParams({
-      view: args.View === 'inbox' ? null : args.View,
-      channel: args.ChannelID ?? null,
-      thread: args.View === 'calendar' ? null : (args.SelectedThreadID ?? null),
-    });
+    if (args.View !== 'calendar') {
+      this.savedInboxNav = {
+        View: args.View,
+        ChannelID: args.ChannelID,
+        ThreadID: args.SelectedThreadID,
+      };
+    }
+    if (!this.SchedulingOpen) {
+      this.UpdateQueryParams({
+        view: args.View === 'inbox' ? null : args.View,
+        channel: args.ChannelID ?? null,
+        thread: args.View === 'calendar' ? null : (args.SelectedThreadID ?? null),
+        schedView: null,
+      });
+    }
     this.publishAgentContext();
   }
 
@@ -207,25 +293,70 @@ export class InboxDashboardResourceComponent
     );
   }
 
-  private applyQueryParams(params: Record<string, string>): void {
+  private applyQueryParams(
+    params: Record<string, string>,
+    source?: 'popstate' | 'deeplink',
+  ): void {
     const rawView = params['view']?.trim().toLowerCase();
     const rawSchedView = params['schedView']?.trim().toLowerCase();
     const rawChannel = params['channel']?.trim() || null;
     const rawThread = params['thread']?.trim() || null;
-    this.ExplicitQueryParams = {
-      View: Boolean(rawView),
-      Channel: Boolean(rawChannel),
-      Thread: Boolean(rawThread),
-      Scheduling: rawView === 'scheduling' || Boolean(rawSchedView),
-    };
-    this.SchedulingOpen = rawView === 'scheduling';
-    this.SchedulingSubView = rawSchedView === 'booking' ? 'booking' : 'team';
-    this.ActiveView = this.SchedulingOpen ? 'inbox' : ParseInboxViewKey(params['view']);
+    const isSchedulingUrl = rawView === 'scheduling';
+    // Classify as a local Scheduling echo ONLY when no explicit channel change occurred and
+    // we are not popping back from a channel-bearing Scheduling URL (Astra H3, R6-M2).
+    const isPopstateClearingSchedulingChannel =
+      isSchedulingUrl && source === 'popstate' && rawChannel === null && this.lastSchedulingUrlHadChannel;
+    const isSchedulingEcho =
+      isSchedulingUrl &&
+      this.SchedulingOpen &&
+      !isPopstateClearingSchedulingChannel &&
+      (rawChannel === null || rawChannel === this.ActiveChannelID);
+    if (!isSchedulingEcho) {
+      this.ExplicitQueryParams = {
+        View: Boolean(rawView),
+        Channel: Boolean(rawChannel),
+        Thread: Boolean(rawThread),
+        Scheduling: isSchedulingUrl || Boolean(rawSchedView),
+      };
+    }
+    this.SchedulingOpen = isSchedulingUrl;
+    if (isSchedulingUrl) {
+      this.SchedulingSubView = rawSchedView === 'booking' ? 'booking' : 'team';
+      // Honor explicitly supplied channel on fresh Scheduling deep links / Scheduling->Scheduling
+      // navigation and popstate clearing a prior Scheduling channel, while preserving existing
+      // navigation on local Scheduling URL echoes (Astra H1, R5-M5, R6-M2).
+      if (rawChannel !== null) {
+        this.ActiveChannelID = rawChannel;
+        this.savedInboxNav = {
+          ...this.savedInboxNav,
+          ChannelID: rawChannel,
+        };
+        this.lastSchedulingUrlHadChannel = true;
+      } else if (isPopstateClearingSchedulingChannel) {
+        this.ActiveChannelID = null;
+        this.savedInboxNav = {
+          ...this.savedInboxNav,
+          ChannelID: null,
+        };
+        this.lastSchedulingUrlHadChannel = false;
+      }
+      return;
+    }
+    this.lastSchedulingUrlHadChannel = false;
+    // Preserve last Scheduling subview when handling non-Scheduling URLs (Astra M1).
+    if (rawSchedView === 'booking' || rawSchedView === 'team') {
+      this.SchedulingSubView = rawSchedView;
+    }
+    this.ActiveView = ParseInboxViewKey(params['view']);
     this.ActiveChannelID = rawChannel;
-    this.SelectedThreadID =
-      this.SchedulingOpen || this.ActiveView === 'calendar'
-        ? null
-        : rawThread;
+    this.SelectedThreadID = this.ActiveView === 'calendar' ? null : rawThread;
+    if (this.ActiveView !== 'calendar') {
+      this.savedInboxNav = {
+        View: this.ActiveView,
+        ChannelID: this.ActiveChannelID,
+        ThreadID: this.SelectedThreadID,
+      };
+    }
   }
 
   private publishAgentContext(): void {
@@ -235,6 +366,7 @@ export class InboxDashboardResourceComponent
       this.ActiveChannelID,
       this.SelectedThreadID,
       this.lastWorkspaceData,
+      { Open: this.SchedulingOpen, SubView: this.SchedulingSubView },
     );
     this.navigationService.SetAgentContext(this, { ...snapshot });
   }
@@ -257,9 +389,14 @@ export class InboxDashboardResourceComponent
         },
         Handler: async (params: Record<string, unknown>) => {
           const nextView = ParseInboxViewKey(typeof params['view'] === 'string' ? params['view'] : null);
+          this.SchedulingOpen = false;
           this.ActiveView = nextView;
+          this.workspace?.SyncSchedulingStateFromHost?.(false, this.SchedulingSubView);
           this.workspace?.ApplyNavigationState({ View: nextView });
-          this.UpdateQueryParams({ view: nextView === 'inbox' ? null : nextView });
+          this.UpdateQueryParams({
+            view: nextView === 'inbox' ? null : nextView,
+            schedView: null,
+          });
           this.publishAgentContext();
           return { Success: true, Data: { ActiveView: nextView } };
         },

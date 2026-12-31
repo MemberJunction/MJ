@@ -28,6 +28,9 @@
  */
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('../config.js', () => ({ configInfo: { multiTenancy: { enabled: false, contextSource: 'header' } } }));
+
 import { BaseEntityResult, EntityInfo } from '@memberjunction/core';
 
 const logErrorCalls: string[] = [];
@@ -166,7 +169,7 @@ function buildContext(entities: FakeEntity[]): { context: AppContext; group: Fak
     };
     const context = {
         providers: [{ type: 'Read-Write', provider }],
-        userPayload: { userRecord: { Email: 'tester@example.test' } },
+        userPayload: { userRecord: { ID: 'user-1', Email: 'tester@example.test' } },
     } as unknown as AppContext;
     return { context, group };
 }

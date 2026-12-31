@@ -14,6 +14,7 @@
  *   MJAPI_BEARER_TOKEN     Valid JWT bearer token
  *   MJAPI_USER_API_KEY     User API key (x-api-key header, mj_sk_* format)
  *   MJAPI_GRAPHQL_PATH     GraphQL endpoint path (default: /)
+ *   MJAPI_REQUIRE_TENANT   Set to 1 when the remote server enforces header-based tenancy
  *   MJAPI_TENANT_HEADER    Tenant header name (default: x-tenant-id)
  *
  * Tests are organized into tiers:
@@ -33,6 +34,8 @@ const BEARER_TOKEN = process.env.MJAPI_BEARER_TOKEN ?? '';
 const USER_API_KEY = process.env.MJAPI_USER_API_KEY ?? '';
 const GRAPHQL_PATH = process.env.MJAPI_GRAPHQL_PATH ?? '/';
 const TENANT_HEADER = process.env.MJAPI_TENANT_HEADER ?? 'x-tenant-id';
+const REQUIRE_TENANT = process.env.MJAPI_REQUIRE_TENANT === '1';
+const TENANT_HEADERS = REQUIRE_TENANT ? { [TENANT_HEADER]: 'test-tenant-001' } : {};
 
 const GRAPHQL_URL = `${BASE_URL}${GRAPHQL_PATH}`;
 const HAS_SERVER = !!BASE_URL;
@@ -456,6 +459,7 @@ describe.skipIf(!HAS_SERVER || !HAS_BEARER)(
   'Tier 3: JWT Bearer Token Authentication',
   () => {
     const bearerHeaders = {
+      ...TENANT_HEADERS,
       'Content-Type': 'application/json',
       Authorization: `Bearer ${BEARER_TOKEN}`,
     };
@@ -510,15 +514,13 @@ describe.skipIf(!HAS_SERVER || !HAS_BEARER)(
         expect(body.data).toBeDefined();
       });
 
-      it('should work without tenant header', async () => {
-        const { status, body } = await fetchJson(GRAPHQL_URL, {
+      it('enforces the configured tenant requirement for bearer authentication', async () => {
+        const { status } = await fetchJson(GRAPHQL_URL, {
           method: 'POST',
-          headers: bearerHeaders,
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${BEARER_TOKEN}` },
           body: INTROSPECTION_QUERY,
         });
-
-        expect(status).toBe(200);
-        expect(body.data).toBeDefined();
+        expect(status).toBe(REQUIRE_TENANT ? 400 : 200);
       });
     });
 
@@ -545,6 +547,7 @@ describe.skipIf(!HAS_SERVER || !HAS_USER_KEY)(
   'Tier 4: User API Key Authentication (x-api-key)',
   () => {
     const userKeyHeaders = {
+      ...TENANT_HEADERS,
       'Content-Type': 'application/json',
       'x-api-key': USER_API_KEY,
     };
@@ -627,7 +630,7 @@ describe.skipIf(!HAS_SERVER || !HAS_AUTH)(
       assertRunViewResult(status, body, 'Entities (with tenant header)');
     });
 
-    it('should return same results with and without tenant header when MT disabled', async () => {
+    it.skipIf(REQUIRE_TENANT)('should return same results with and without tenant header when MT disabled', async () => {
       const headers = getAuthHeaders();
 
       const [withTenant, withoutTenant] = await Promise.all([
@@ -703,33 +706,29 @@ describe.skipIf(!HAS_SERVER || !HAS_AUTH)(
         assertRunViewResult(status, body, 'Roles (non-scoped, with tenant header)');
       });
 
-      it('should authenticate without tenant header on scoped entity', async () => {
+      it.skipIf(!HAS_SYSTEM_KEY)('allows the system user without a tenant header', async () => {
         const { status, body } = await fetchJson(GRAPHQL_URL, {
           method: 'POST',
           headers: getAuthHeaders(),
           body: makeRunViewQuery('Employees', 3),
         });
-
-        // No tenant header → no TenantContext → no filtering
-        assertRunViewResult(status, body, 'Employees (scoped, no tenant header)');
+        assertRunViewResult(status, body, 'Employees (system user)');
       });
     });
 
     describe('Tenant header edge cases at HTTP level', () => {
-      it('should handle empty tenant header value gracefully', async () => {
-        const { status, body } = await fetchJson(GRAPHQL_URL, {
-          method: 'POST',
-          headers: {
-            ...getAuthHeaders(),
-            [TENANT_HEADER]: '',
-          },
-          body: INTROSPECTION_QUERY,
-        });
-
-        // Empty header → falsy → no TenantContext set → request proceeds normally
-        expect(status).toBe(200);
-        expect(body.data).toBeDefined();
-      });
+      it.skipIf(!HAS_BEARER && !HAS_USER_KEY).each(['missing', 'empty'])(
+        'enforces the tenant requirement for a non-system user with a %s tenant header', async kind => {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (HAS_BEARER) headers.Authorization = `Bearer ${BEARER_TOKEN}`;
+          else headers['x-api-key'] = USER_API_KEY;
+          if (kind === 'empty') headers[TENANT_HEADER] = '';
+          const { status, body } = await fetchJson(GRAPHQL_URL, { method: 'POST', headers, body: INTROSPECTION_QUERY });
+          expect(status).toBe(REQUIRE_TENANT ? 400 : 200);
+          if (REQUIRE_TENANT) expect(body.error).toContain(TENANT_HEADER);
+          else expect(body.data).toBeDefined();
+        }
+      );
 
       it('should handle SQL injection attempt in tenant header', async () => {
         const { status, body } = await fetchJson(GRAPHQL_URL, {
@@ -741,10 +740,9 @@ describe.skipIf(!HAS_SERVER || !HAS_AUTH)(
           body: INTROSPECTION_QUERY,
         });
 
-        // The tenant header is processed but introspection queries don't trigger
-        // RunView hooks, so this should just succeed at the auth level.
-        expect(status).toBe(200);
-        expect(body.data).toBeDefined();
+        expect(status).toBe(REQUIRE_TENANT ? 400 : 200);
+        if (REQUIRE_TENANT) expect(body.error).toContain('Invalid tenant identifier');
+        else expect(body.data).toBeDefined();
       });
 
       it('should handle UUID tenant header value', async () => {
@@ -771,19 +769,19 @@ describe.skipIf(!HAS_SERVER || !HAS_AUTH)(
           body: INTROSPECTION_QUERY,
         });
 
-        // Should not crash the server — just process normally
-        expect(status).toBe(200);
-        expect(body.data).toBeDefined();
+        expect(status).toBe(REQUIRE_TENANT ? 400 : 200);
+        if (REQUIRE_TENANT) expect(body.error).toContain('Invalid tenant identifier');
+        else expect(body.data).toBeDefined();
       });
     });
 
     describe('Core entity exclusion (autoExcludeCoreEntities)', () => {
       it('should not filter core __mj entity (Entities) even with tenant header', async () => {
         // When autoExcludeCoreEntities is true, __mj entities are never filtered.
-        // Querying Entities with a tenant header should return the same as without.
+        // Two valid tenants should see the same core data.
         const headers = getAuthHeaders();
 
-        const [withTenant, withoutTenant] = await Promise.all([
+        const [withTenant, otherTenant] = await Promise.all([
           fetchJson(GRAPHQL_URL, {
             method: 'POST',
             headers: { ...headers, [TENANT_HEADER]: 'any-tenant-id' },
@@ -791,20 +789,21 @@ describe.skipIf(!HAS_SERVER || !HAS_AUTH)(
           }),
           fetchJson(GRAPHQL_URL, {
             method: 'POST',
-            headers,
+            headers: { ...headers, [TENANT_HEADER]: 'other-tenant-id' },
             body: makeRunViewQuery('Entities', 5),
           }),
         ]);
 
         expect(withTenant.status).toBe(200);
-        expect(withoutTenant.status).toBe(200);
+        expect(otherTenant.status).toBe(200);
 
-        const withData = withTenant.body.data as Record<string, Record<string, unknown>> | null | undefined;
-        const withoutData = withoutTenant.body.data as Record<string, Record<string, unknown>> | null | undefined;
+        type ViewData = { RunDynamicView?: { RowCount: number } | null };
+        const withData = withTenant.body.data as ViewData | null | undefined;
+        const otherData = otherTenant.body.data as ViewData | null | undefined;
 
         // If RunView works, row counts should match (core entity not filtered)
-        if (withData?.RunDynamicView && withoutData?.RunDynamicView) {
-          expect(withData.RunDynamicView.RowCount).toBe(withoutData.RunDynamicView.RowCount);
+        if (withData?.RunDynamicView && otherData?.RunDynamicView) {
+          expect(withData.RunDynamicView.RowCount).toBe(otherData.RunDynamicView.RowCount);
         }
       });
     });

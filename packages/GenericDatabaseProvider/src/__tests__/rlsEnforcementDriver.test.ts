@@ -62,6 +62,8 @@ function makeEntity(init: {
     Object.defineProperty(entity, 'Fields', {
         value: init.Fields.map(f => ({
             Name: f.Name,
+            // A plain column: no declared-column record.
+            DeclaredColumnRecord: { Kind: 'None' },
             IsVirtual: Boolean(f.IsVirtual),
             IsComputed: Boolean(f.IsComputed),
             IsPrimaryKey: Boolean(f.IsPrimaryKey),

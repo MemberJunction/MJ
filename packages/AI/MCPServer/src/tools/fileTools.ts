@@ -21,6 +21,7 @@ import {
 import type { CompositeKey, EntityInfo } from "@memberjunction/core";
 import type { MJFileEntity, MJFileEntityRecordLinkEntity } from "@memberjunction/core-entities";
 import { ParsePdf, ParseSpreadsheet, ParseWord, SheetsToText } from "@memberjunction/document-parsing";
+import { RunWithReadLimitsBudget } from "@memberjunction/generic-database-provider";
 import { EscapeSQLString, IsValidUUID } from "@memberjunction/global";
 import { IsPdfContentType, IsSpreadsheetContentType, IsTextContentType, IsWordContentType } from "@memberjunction/network-utils";
 import { FileStorageEngine, StorageAccountAccessDeniedError, TrackedFileAccessDeniedError } from "@memberjunction/storage";
@@ -144,30 +145,32 @@ function canonicalEntityName(entityName: string): string {
 async function listRecordFiles(
     entityName: string, recordID: string, settings: MCPServerFileToolInfo, user: UserInfo
 ): Promise<Record<string, unknown>[]> {
-    const md = new Metadata(); // global-provider-ok: MCP server bootstrap
-    const { entityID, key } = await readableRecord(md, entityName, recordID, user);
-    const fileIDs = await linkedFileIDs(entityID, key, user);
-    if (fileIDs.length === 0) {
-        return [];
-    }
-    const result = await new RunView().RunView<ListedFile>({
-        EntityName: FILES_ENTITY,
-        ExtraFilter: `ID IN (${fileIDs.map(quoted).join(', ')}) AND Status = 'Uploaded'`,
-        OrderBy: 'Name',
-        Fields: LISTED_FIELDS,
-        ResultType: 'simple',
-        IgnoreMaxRows: true,
-        BypassCache: true,
-    }, user);
-    if (!result.Success) {
-        throw new Error(`reading files: ${result.ErrorMessage}`);
-    }
-    const files = result.Results.filter((file) => categoryAllowed(file.Category, settings));
-    const entity = md.EntityByName(FILES_ENTITY);
-    if (!entity) {
-        throw new Error(`${FILES_ENTITY} is not in metadata`);
-    }
-    return ProjectEntityValueRowsForUser(md, entity, files, user);
+    return RunWithReadLimitsBudget(async () => {
+        const md = new Metadata(); // global-provider-ok: MCP server bootstrap
+        const { entityID, key } = await readableRecord(md, entityName, recordID, user);
+        const fileIDs = await linkedFileIDs(entityID, key, user);
+        if (fileIDs.length === 0) {
+            return [];
+        }
+        const result = await new RunView().RunView<ListedFile>({
+            EntityName: FILES_ENTITY,
+            ExtraFilter: `ID IN (${fileIDs.map(quoted).join(', ')}) AND Status = 'Uploaded'`,
+            OrderBy: 'Name',
+            Fields: LISTED_FIELDS,
+            ResultType: 'simple',
+            IgnoreMaxRows: true,
+            BypassCache: true,
+        }, user);
+        if (!result.Success) {
+            throw new Error(`reading files: ${result.ErrorMessage}`);
+        }
+        const files = result.Results.filter((file) => categoryAllowed(file.Category, settings));
+        const entity = md.EntityByName(FILES_ENTITY);
+        if (!entity) {
+            throw new Error(`${FILES_ENTITY} is not in metadata`);
+        }
+        return ProjectEntityValueRowsForUser(md, entity, files, user);
+    });
 }
 
 /**

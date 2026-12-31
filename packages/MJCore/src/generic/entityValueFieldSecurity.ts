@@ -1,5 +1,6 @@
 import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER } from '@memberjunction/global';
 import { CurrentFieldSecurityGeneration, EntityInfo, EntityFieldInfo, FieldSecurityError, ReadableFieldsTransportKey } from './entityInfo';
+import { RestrictedEncryptedFieldsFor } from './encryptedFieldAccess';
 import { UserInfo } from './securityInfo';
 import { RecordChangeFieldSecurityProjector, RecordChangeMetadataSource } from './recordChangeFieldSecurity';
 
@@ -82,14 +83,15 @@ export function OmitFieldsUnreadableByActiveUser<T extends object>(entity: Activ
 }
 
 /**
- * The denied-READ set for `user` on `entityInfo`, or null when field security does not apply:
- * it applies to neither the entity nor an IS-A ancestor, there is no user, or the user is denied nothing.
+ * The effective denied-READ set for `user` on `entityInfo` (field-security denials plus hidden
+ * declared columns, {@link EntityInfo.GetEffectiveDeniedReadFields}), or null when
+ * neither applies to the entity or the user is denied nothing.
  */
 function deniedReadFieldsFor(entityInfo: EntityInfo, user: UserInfo): Set<string> | null {
-    if (!entityInfo.FieldLevelSecurityApplies) {
+    if (!entityInfo.EffectiveReadFieldSecurityApplies) {
         return null;
     }
-    const denied = entityInfo.GetDeniedReadFields(user);
+    const denied = entityInfo.GetEffectiveDeniedReadFields(user);
     return denied.size > 0 ? denied : null;
 }
 
@@ -111,50 +113,6 @@ function narrowRow<T extends object>(row: T, denied: ReadonlySet<string>, readab
         : (narrowed as Record<string, unknown>);
     withMarker[ReadableFieldsTransportKey] = readable;
     return withMarker as T;
-}
-
-/**
- * Lowercased map of encrypted fields on `entityInfo` (and its IS-A chain) where
- * `AllowDecryptInAPI` is false, mapping both `Name` and `CodeName` to `SendEncryptedValue`.
- * Returns null when the entity has no such fields.
- */
-function restrictedEncryptedFieldsFor(entityInfo: EntityInfo): Map<string, boolean> | null {
-    let restricted: Map<string, boolean> | null = null;
-    const entities = [entityInfo, ...(entityInfo.ParentChain ?? [])];
-    for (const entity of entities) {
-        const encrypted = entity.EncryptedFields ?? entity.Fields?.filter((f) => f.Encrypt) ?? [];
-        for (const field of encrypted) {
-            if (!field.Encrypt || field.AllowDecryptInAPI) {
-                continue;
-            }
-            restricted ??= new Map<string, boolean>();
-            const sendEncryptedValue = Boolean(field.SendEncryptedValue);
-            restricted.set(field.Name.trim().toLowerCase(), sendEncryptedValue);
-            if (field.CodeName) {
-                restricted.set(field.CodeName.trim().toLowerCase(), sendEncryptedValue);
-            }
-        }
-    }
-    return restricted;
-}
-
-/**
- * True when the entity, or one it extends, has an encrypted field the API may not decrypt.
- *
- * An entity object or in-process view row of such an entity holds that field decrypted, so it may
- * only leave the server through {@link ProjectEntityValuesForUser}. A sink with no reader to project
- * for (a broadcast, an event feed) must not carry the row at all.
- */
-export function HidesEncryptedFieldsFromAPI(entityInfo: EntityInfo | null | undefined): boolean {
-    return entityInfo ? restrictedEncryptedFieldsFor(entityInfo) !== null : false;
-}
-
-/**
- * True when `fieldName` is an encrypted field the API may not decrypt, on the entity or one it
- * extends. Takes the field's `Name` or `CodeName`, trimmed and ignoring case.
- */
-export function IsEncryptedFieldHiddenFromAPI(entityInfo: EntityInfo | null | undefined, fieldName: string): boolean {
-    return entityInfo ? restrictedEncryptedFieldsFor(entityInfo)?.has(fieldName.trim().toLowerCase()) ?? false : false;
 }
 
 /**
@@ -257,7 +215,7 @@ export function ProjectEntityValueRowsForUser<T extends object>(
         return rows;
     }
     const denied = deniedReadFieldsFor(entityInfo, user);
-    const restrictedEncrypted = restrictedEncryptedFieldsFor(entityInfo);
+    const restrictedEncrypted = RestrictedEncryptedFieldsFor(entityInfo);
     const isRecordChanges = RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entityInfo);
     if (!denied && !restrictedEncrypted && !isRecordChanges) {
         return rows;

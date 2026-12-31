@@ -19,6 +19,7 @@ import {
     RunViewParams,
     RunViewResult,
     UserInfo,
+    UserRoleInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
 import sql from 'mssql';
@@ -161,6 +162,8 @@ interface MetadataScopedConfigEntry {
     };
 }
 
+const TEMPLATE_READER_ROLE_ID = '0b9b7b55-0000-4000-8000-0000000000a1';
+
 function makeUserInfo(id: string, name: string, email: string, type = 'User'): UserInfo {
     return new UserInfo(undefined, {
         ID: id,
@@ -168,7 +171,7 @@ function makeUserInfo(id: string, name: string, email: string, type = 'User'): U
         Email: email,
         Type: type,
         IsActive: true,
-        UserRoles: [],
+        UserRoles: [new UserRoleInfo({ UserID: id, RoleID: TEMPLATE_READER_ROLE_ID })],
     });
 }
 
@@ -187,7 +190,10 @@ function buildEntityInfo(name: string, fieldNames: string[]): EntityInfo {
             Type: fName === 'ID' || fName.endsWith('ID') ? 'uniqueidentifier' : fName.startsWith('Can') || fName === 'Unread' ? 'bit' : 'nvarchar',
             Status: 'Active',
         })),
-        EntityPermissions: [],
+        EntityPermissions: ['MJ: Templates', 'MJ: Template Contents'].includes(name) ? [{
+            ID: `read-${name}`, RoleID: TEMPLATE_READER_ROLE_ID, Type: 'Allow',
+            CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false,
+        }] : [],
     });
 }
 

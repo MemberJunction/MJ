@@ -22,6 +22,8 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+const owner = vi.hoisted(() => ({ ID: 'a1111111-1111-4111-8111-111111111111', IsActive: true }));
+
 // ---------------------------------------------------------------------------
 // The simulated database and engine surroundings
 // ---------------------------------------------------------------------------
@@ -31,6 +33,7 @@ interface JobRow {
     ID: string;
     Name: string;
     Status: string;
+    OwnerUserID: string;
     JobTypeID: string;
     CronExpression: string;
     Timezone: string;
@@ -112,6 +115,7 @@ const sim = vi.hoisted(() => {
         ID: source.ID,
         Name: source.Name,
         Status: source.Status,
+        OwnerUserID: source.OwnerUserID,
         JobTypeID: source.JobTypeID,
         CronExpression: source.CronExpression,
         Timezone: source.Timezone,
@@ -138,7 +142,7 @@ const sim = vi.hoisted(() => {
         ScheduledJobTypes: [{ ID: 'type-1', DriverClass: 'TestDriver' }],
         ScheduledJobRuns: [] as RunEntity[],
         ActivePollingInterval: 60_000 as number | null,
-        ContextUser: { ID: 'user-1' },
+        ContextUser: owner,
         RunViewProviderToUse: {},
         ProviderToUse: {
             GetEntityObject: async (): Promise<RunEntity> => newRun(),
@@ -320,7 +324,7 @@ vi.mock('os', () => ({
 }));
 
 vi.mock('@memberjunction/core', () => ({
-    UserInfo: class UserInfo { ID = 'user-1'; },
+    UserInfo: class UserInfo { ID = owner.ID; IsActive = owner.IsActive; },
     IMetadataProvider: class {},
     Metadata: class {},
     RunView: class {
@@ -373,7 +377,7 @@ vi.mock('@memberjunction/core-entities', () => ({
 }));
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
-    const { ToEpochMs, UUIDSet, UUIDMap, RequiresSubclass } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { IsValidUUID, ToEpochMs, UUIDSet, UUIDMap, RequiresSubclass } = await importOriginal<typeof import('@memberjunction/global')>();
     const { FakeClassFactory } = await import('./fakeClassFactory');
     const singletons: Record<string, unknown> = {};
     class BaseSingleton<T> {
@@ -386,6 +390,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     }
     return {
         BaseSingleton,
+        IsValidUUID,
         ToEpochMs,
         UUIDSet,
         UUIDMap,
@@ -424,7 +429,7 @@ interface EngineInternals {
 }
 
 const HOUR_MS = 60 * 60 * 1000;
-const user = { ID: 'user-1' } as unknown as UserInfo;
+const user = owner as UserInfo;
 const engine = (): SchedulingEngine => SchedulingEngine.Instance;
 const internals = (): EngineInternals => SchedulingEngine.Instance as unknown as EngineInternals;
 
@@ -435,6 +440,7 @@ async function seedJob(overrides: Partial<JobRow> = {}): Promise<string> {
         ID: id,
         Name: `Nightly sync ${id}`,
         Status: 'Active',
+        OwnerUserID: owner.ID,
         JobTypeID: 'type-1',
         CronExpression: '0 * * * *',
         Timezone: 'UTC',

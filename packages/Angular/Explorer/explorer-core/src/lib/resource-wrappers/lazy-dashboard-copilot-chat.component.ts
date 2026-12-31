@@ -18,6 +18,7 @@ import type { CompositeKey, IMetadataProvider, UserInfo } from '@memberjunction/
 import type { MJConversationEntity } from '@memberjunction/core-entities';
 import type { NavigationRequest } from '@memberjunction/ng-artifacts';
 import type { PendingAttachment } from '@memberjunction/ng-composer';
+import type { OpenAppNavigationEvent } from '@memberjunction/ng-conversations';
 import { Subscription } from 'rxjs';
 import type { DashboardCopilotChatHostComponent } from './dashboard-copilot-chat-host.component';
 
@@ -69,6 +70,7 @@ export class LazyDashboardCopilotChatComponent implements OnInit, OnChanges, OnD
   @Output() PendingMessageConsumed = new EventEmitter<void>();
   @Output() NavigationRequest = new EventEmitter<NavigationRequest>();
   @Output() OpenEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
+  @Output() OpenApp = new EventEmitter<OpenAppNavigationEvent>();
 
   private readonly envInjector = inject(EnvironmentInjector);
   private componentRef: ComponentRef<DashboardCopilotChatHostComponent> | null = null;
@@ -93,6 +95,7 @@ export class LazyDashboardCopilotChatComponent implements OnInit, OnChanges, OnD
       ref.instance.PendingMessageConsumed.subscribe(() => this.PendingMessageConsumed.emit()),
       ref.instance.NavigationRequest.subscribe((e) => this.NavigationRequest.emit(e)),
       ref.instance.OpenEntityRecord.subscribe((e) => this.OpenEntityRecord.emit(e)),
+      ref.instance.OpenApp.subscribe((e) => this.OpenApp.emit(e)),
     );
     ref.changeDetectorRef.detectChanges();
   }

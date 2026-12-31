@@ -14,6 +14,7 @@ import {
   FormatCalendarDateKey,
   LayoutTimedEventsForDay,
   RecordItemToCalendarEventModel,
+  ResolveCalendarEventCardDensity,
   ResolveCalendarFeatureVisibility,
   ValidateSafeMeetingJoinUrl,
   type CalendarDatasetSchemaLike,
@@ -110,5 +111,33 @@ describe('@memberjunction/calendar-core L0 engines', () => {
     expect(CalendarIdsEqual('ABC-123', 'abc-123')).toBe(true);
     expect(ValidateSafeMeetingJoinUrl('https://teams.microsoft.com/l/meetup-join/123')).toBeDefined();
     expect(ValidateSafeMeetingJoinUrl('javascript:alert(1)')).toBeUndefined();
+  });
+
+  it('resolves adaptive calendar card density for <=40m short, 41-59m compact, >=60m standard, and grid-clamped events', () => {
+    expect(ResolveCalendarEventCardDensity(15)).toBe('short');
+    expect(ResolveCalendarEventCardDensity(30)).toBe('short');
+    expect(ResolveCalendarEventCardDensity(40)).toBe('short');
+    expect(ResolveCalendarEventCardDensity(41)).toBe('compact');
+    expect(ResolveCalendarEventCardDensity(45)).toBe('compact');
+    expect(ResolveCalendarEventCardDensity(59)).toBe('compact');
+    expect(ResolveCalendarEventCardDensity(60)).toBe('standard');
+    expect(ResolveCalendarEventCardDensity(90)).toBe('standard');
+
+    const baseDate = new Date(2026, 9, 15, 0, 0, 0, 0);
+    const dayKey = FormatCalendarDateKey(baseDate);
+    const mkIso = (h: number, m: number) => new Date(2026, 9, 15, h, m, 0, 0).toISOString();
+    const baseEvent = { ...CreateIcfCalendarFixtureEvents(dayKey)[0]!, IsAllDay: false, IsCancelled: false };
+    const events = [
+      { ...baseEvent, ID: 'ev-30', ExternalEventID: 'ev-30', Subject: 'Quick 30m Standup', StartIso: mkIso(9, 0), EndIso: mkIso(9, 30) },
+      { ...baseEvent, ID: 'ev-45', ExternalEventID: 'ev-45', Subject: '45m Product Review', StartIso: mkIso(10, 0), EndIso: mkIso(10, 45) },
+      { ...baseEvent, ID: 'ev-60', ExternalEventID: 'ev-60', Subject: '60m Architecture Sync', StartIso: mkIso(11, 0), EndIso: mkIso(12, 0) },
+      { ...baseEvent, ID: 'ev-clamped', ExternalEventID: 'ev-clamped', Subject: 'Late 60m Clamped to 30m', StartIso: mkIso(18, 30), EndIso: mkIso(19, 30) },
+    ];
+    const laidOut = LayoutTimedEventsForDay(events, dayKey, 7, 19);
+    const byId = new Map(laidOut.map((item) => [item.Event.ID, item]));
+    expect(byId.get('ev-30')?.CardDensity).toBe('short');
+    expect(byId.get('ev-45')?.CardDensity).toBe('compact');
+    expect(byId.get('ev-60')?.CardDensity).toBe('standard');
+    expect(byId.get('ev-clamped')?.CardDensity).toBe('short');
   });
 });

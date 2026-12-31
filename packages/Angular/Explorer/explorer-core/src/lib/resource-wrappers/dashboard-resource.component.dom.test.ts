@@ -79,6 +79,7 @@ class ChatAreaStub {
   @Output() PendingMessageConsumed = new EventEmitter<void>();
   @Output() NavigationRequest = new EventEmitter<NavigationRequest>();
   @Output() OpenEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
+  @Output() OpenApp = new EventEmitter<{ AppNameOrID: string; NavItemName?: string; QueryParams?: Record<string, string> }>();
 }
 
 /** Stands in for <mj-loading> from @memberjunction/ng-shared-generic. */
@@ -398,7 +399,8 @@ function createNavigation() {
     ResourceReattached$: new Subject<never>(),
     ObserveTabQueryParams: () => of({}),
     OpenDashboard: vi.fn(),
-    OpenEntityRecord: vi.fn((_entityName: string, _recordPkey: CompositeKey): string => 'record-tab'),
+    OpenEntityRecord: vi.fn((_entityName: string, _recordPkey: CompositeKey, _options?: unknown): string => 'record-tab'),
+    OpenAppFromChat: vi.fn(async () => true),
     OpenNavItemByName: vi.fn(
       async (_navItemName: string, _configuration?: Record<string, unknown>, _appId?: string, _options?: { queryParams?: Record<string, string | null> }): Promise<string | null> =>
         'nav-tab',
@@ -1685,11 +1687,17 @@ describe('DashboardResource AI pane (DOM)', () => {
     const userKey = CompositeKey.FromID('user-7');
 
     chat?.OpenEntityRecord.emit({ entityName: 'MJ: Users', compositeKey: userKey });
+    chat?.OpenApp.emit({ AppNameOrID: 'Inbox', NavItemName: 'Inbox', QueryParams: { view: 'calendar' } });
     chat?.NavigationRequest.emit({ appName: ' data explorer ', navItemName: 'Queries', queryParams: { queryId: 'q-1' } });
     chat?.NavigationRequest.emit({ appName: 'No Such App', navItemName: 'Collections' });
     chat?.NavigationRequest.emit({ navItemName: 'Conversations' });
 
-    expect(navigation.OpenEntityRecord).toHaveBeenCalledExactlyOnceWith('MJ: Users', userKey);
+    expect(navigation.OpenEntityRecord).toHaveBeenCalledExactlyOnceWith('MJ: Users', userKey, { Provider: provider });
+    expect(navigation.OpenAppFromChat).toHaveBeenCalledExactlyOnceWith({
+      AppNameOrID: 'Inbox',
+      NavItemName: 'Inbox',
+      QueryParams: { view: 'calendar' },
+    });
     expect(navigation.OpenNavItemByName.mock.calls).toEqual([
       ['Queries', undefined, 'app-data-explorer', { queryParams: { queryId: 'q-1' } }],
       ['Collections', undefined, undefined, { queryParams: undefined }],

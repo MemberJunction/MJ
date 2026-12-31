@@ -250,8 +250,8 @@ export function DiscoverEmailTargetsFromMetadata(
     if (!entity.FirstPrimaryKey) continue; // first-pk-ok: T0 candidate lookup resolves single-column entity PKs
     if (!canPrincipalReadEntity(entity, principal)) continue;
 
-    const deniedReadFields = entity.FieldLevelSecurityApplies
-      ? entity.GetDeniedReadFields(principal.ContextUser)
+    const deniedReadFields = entity.EffectiveReadFieldSecurityApplies
+      ? entity.GetEffectiveDeniedReadFields(principal.ContextUser)
       : new Set<string>();
 
     const emailFields = (entity.Fields ?? [])
@@ -485,7 +485,11 @@ export function NormalizeDomainValue(raw: string | null | undefined): string | n
   if (queryIdx >= 0) cleaned = cleaned.slice(0, queryIdx);
   const portIdx = cleaned.indexOf(':');
   if (portIdx >= 0) cleaned = cleaned.slice(0, portIdx);
-  cleaned = cleaned.replace(/^www\./, '').replace(/\.+$/, '');
+  cleaned = cleaned.replace(/^www\./, '');
+  // A loop, because `/\.+$/` backtracks quadratically on a long run of dots.
+  while (cleaned.endsWith('.')) {
+    cleaned = cleaned.slice(0, -1);
+  }
   return cleaned.includes('.') && !/\s/.test(cleaned) ? cleaned : null;
 }
 
@@ -1017,11 +1021,11 @@ export class DeterministicT0Resolver extends BaseInboxEntityResolver {
     }
 
     const rawRow = res.Results[0];
-    const row = entityInfo.FieldLevelSecurityApplies
+    const row = entityInfo.EffectiveReadFieldSecurityApplies
       ? (ProjectEntityValuesForUser(provider, entityInfo, rawRow, principal.ContextUser) ?? rawRow)
       : rawRow;
-    const deniedReadFields = entityInfo.FieldLevelSecurityApplies
-      ? entityInfo.GetDeniedReadFields(principal.ContextUser)
+    const deniedReadFields = entityInfo.EffectiveReadFieldSecurityApplies
+      ? entityInfo.GetEffectiveDeniedReadFields(principal.ContextUser)
       : new Set<string>();
     const nameFieldName = entityInfo.NameField?.Name ?? null;
     const canReadNameField =
@@ -1268,8 +1272,8 @@ function resolveAccessibleTargetFields(
   const pkName = primaryKeyNames[0] ?? entityInfo.FirstPrimaryKey?.Name; // first-pk-ok: fallback when PrimaryKeys array is omitted in minimal mocks
   if (!pkName) return null;
   const effectivePkNames = primaryKeyNames.length > 0 ? primaryKeyNames : [pkName];
-  const deniedReadFields = entityInfo.FieldLevelSecurityApplies
-    ? entityInfo.GetDeniedReadFields(principal.ContextUser)
+  const deniedReadFields = entityInfo.EffectiveReadFieldSecurityApplies
+    ? entityInfo.GetEffectiveDeniedReadFields(principal.ContextUser)
     : new Set<string>();
   const displayField = resolveValidatedFieldName(entityInfo, target.DisplayField, deniedReadFields);
   if (!displayField) {
@@ -1495,7 +1499,7 @@ function projectRowsForPrincipal(
   rawRows: ReadonlyArray<Record<string, unknown>>,
   principal: InboxPrincipalContext,
 ): Record<string, unknown>[] {
-  if (!entityInfo.FieldLevelSecurityApplies) {
+  if (!entityInfo.EffectiveReadFieldSecurityApplies) {
     return [...rawRows];
   }
   return rawRows.map(
