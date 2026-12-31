@@ -27,7 +27,6 @@ export interface NotificationCardCallbacks extends AgentRequestFormCallbacks {
  * (Unified Inbox detail pane, Angular wrapper, React wrapper, or Desktop/Mobile webview).
  * Zero MJ runtime or framework dependencies; semantic `--mj-*` CSS classes only.
  */
-// mj-ui-layers-allow: Mounted by Unified Inbox Angular host in stacked Wave 2 PR (feat/notifications-inbox-wave2-3-ui-cutover)
 export class MJAgentRequestFormController {
   private values: Record<string, unknown> = {};
   private comment = '';
@@ -348,7 +347,6 @@ export class MJAgentRequestFormController {
  * Pure L1 Vanilla DOM controller rendering any declarative {@link NotificationCardModel}
  * (Standard, Share, Agent Request, or BizApp custom declarative card).
  */
-// mj-ui-layers-allow: Mounted by Unified Inbox Angular host in stacked Wave 2 PR (feat/notifications-inbox-wave2-3-ui-cutover)
 export class MJNotificationCardController {
   private agentFormController: MJAgentRequestFormController | null = null;
 

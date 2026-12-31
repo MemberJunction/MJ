@@ -117,6 +117,14 @@ export interface InboxViewCounts {
   Inbox: number;
   /** Unread open thread count in the Inbox view (drives the Inbox left-rail badge). */
   InboxUnread?: number;
+  /** Open Needs you count across notifications and threads. */
+  NeedsYou?: number;
+  /** Total notification count for the Notifications view. */
+  Notifications?: number;
+  /** Unread notification count (drives Notifications rail badge). */
+  NotificationsUnread?: number;
+  /** Combined unread count across threads and notifications. */
+  Unread?: number;
   NeedsReply: number;
   Starred: number;
   Snoozed: number;
@@ -138,6 +146,9 @@ export interface InboxRailViewBadge {
 /** Human-readable display labels for every Inbox view. */
 export const INBOX_VIEW_LABELS: Readonly<Record<InboxViewKey, string>> = {
   inbox: 'Inbox',
+  needsYou: 'Needs you',
+  notifications: 'Notifications',
+  unread: 'Unread',
   needsReply: 'Needs Reply',
   starred: 'Starred',
   snoozed: 'Snoozed',
@@ -150,6 +161,9 @@ export const INBOX_VIEW_LABELS: Readonly<Record<InboxViewKey, string>> = {
 /** Ordered list of views displayed in the left navigation rail. */
 export const INBOX_VIEW_ORDER: ReadonlyArray<InboxViewKey> = [
   'inbox',
+  'needsYou',
+  'notifications',
+  'unread',
   'needsReply',
   'starred',
   'snoozed',
@@ -214,8 +228,13 @@ export function ThreadMatchesView(thread: InboxThreadModel, view: InboxViewKey):
   switch (view) {
     case 'inbox':
       return thread.Status === 'Open';
+    case 'needsYou':
     case 'needsReply':
       return thread.Status === 'Open' && thread.NeedsReply;
+    case 'unread':
+      return thread.Status === 'Open' && !thread.IsRead;
+    case 'notifications':
+      return false;
     case 'starred':
       return thread.IsStarred && thread.Status !== 'Trash';
     case 'snoozed':
@@ -368,6 +387,23 @@ export function ResolveRailViewBadge(
         Emphasize: unread > 0,
         Title: `${unread} unread · ${total} total`,
       };
+    }
+    case 'needsYou': {
+      const count = Math.max(0, counts.NeedsYou ?? counts.NeedsReply);
+      return { BadgeCount: count > 0 ? count : null, Emphasize: count > 0, Title: null };
+    }
+    case 'notifications': {
+      const unread = Math.max(0, counts.NotificationsUnread ?? 0);
+      const total = Math.max(0, counts.Notifications ?? 0);
+      return {
+        BadgeCount: unread > 0 ? unread : null,
+        Emphasize: unread > 0,
+        Title: total > 0 ? `${unread} unread · ${total} total` : null,
+      };
+    }
+    case 'unread': {
+      const count = Math.max(0, counts.Unread ?? counts.InboxUnread ?? 0);
+      return { BadgeCount: count > 0 ? count : null, Emphasize: count > 0, Title: null };
     }
     case 'needsReply': {
       const count = Math.max(0, counts.NeedsReply);
@@ -552,6 +588,9 @@ export function ResolveThreadPreviewAttribution(
 /** Validate an incoming query-param string into a safe {@link InboxViewKey}. */
 export function ParseInboxViewKey(raw: string | null | undefined): InboxViewKey {
   switch (raw) {
+    case 'needsYou':
+    case 'notifications':
+    case 'unread':
     case 'needsReply':
     case 'starred':
     case 'snoozed':
@@ -561,6 +600,9 @@ export function ParseInboxViewKey(raw: string | null | undefined): InboxViewKey 
     case 'calendar':
       return raw;
     default:
+      if (raw?.trim().toLowerCase() === 'needsyou') return 'needsYou';
+      if (raw?.trim().toLowerCase() === 'notifications') return 'notifications';
+      if (raw?.trim().toLowerCase() === 'unread') return 'unread';
       return 'inbox';
   }
 }

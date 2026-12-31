@@ -23,7 +23,7 @@
  */
 
 /** The navigation tabs the Communication dashboard exposes. */
-export const COMMUNICATION_TABS = ['new-message', 'monitor', 'logs', 'providers', 'templates', 'runs', 'compliance', 'settings'] as const;
+export const COMMUNICATION_TABS = ['new-message', 'monitor', 'logs', 'providers', 'templates', 'notification-preview', 'runs', 'compliance', 'settings'] as const;
 
 /** A Communication-dashboard tab id. */
 export type CommunicationTab = (typeof COMMUNICATION_TABS)[number];
@@ -35,6 +35,7 @@ export const COMMUNICATION_TAB_LABELS: Record<CommunicationTab, string> = {
     logs: 'Logs',
     providers: 'Providers',
     templates: 'Templates',
+    'notification-preview': 'Notification Preview',
     runs: 'Runs',
     compliance: 'Compliance & Admin',
     settings: 'Settings',

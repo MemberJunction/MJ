@@ -315,6 +315,7 @@ export async function MarkNotificationAsRead(
     notificationEntity = notification;
   } else {
     const md = provider ?? Metadata.Provider;
+    // notification-writer-ok: client-side read-state toggle on caller's own notification
     notificationEntity = await md.GetEntityObject<MJUserNotificationEntity>('MJ: User Notifications');
     await notificationEntity.Load(notificationId);
     notificationEntity.Unread = !bRead;

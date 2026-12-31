@@ -243,7 +243,7 @@
 
 .mj-notif-btn-primary {
   background: var(--mj-brand-primary);
-  color: var(--mj-text-inverse);
+  color: var(--mj-brand-on-primary);
 }
 
 .mj-notif-btn-primary:hover:not(:disabled) {
@@ -262,7 +262,7 @@
 
 .mj-notif-btn-danger {
   background: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
 }
 
 .mj-notif-btn-ghost {

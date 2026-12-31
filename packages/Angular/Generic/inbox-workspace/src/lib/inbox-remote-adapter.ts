@@ -4297,15 +4297,20 @@ export class InboxRemoteDataAdapter {
           ? 'Archived'
           : view === 'snoozed'
             ? 'Snoozed'
-            : view === 'inbox' || view === 'needsReply'
+            : view === 'inbox' ||
+                view === 'needsReply' ||
+                view === 'needsYou' ||
+                view === 'unread' ||
+                view === 'notifications'
               ? 'Open'
               : undefined,
-      NeedsReplyOnly: view === 'needsReply' ? true : undefined,
+      NeedsReplyOnly: view === 'needsReply' || view === 'needsYou' ? true : undefined,
+      UnreadOnly: view === 'unread' ? true : undefined,
       StarredOnly: view === 'starred' ? true : undefined,
       HasSentOnly: view === 'sent' ? true : undefined,
       HasAttachmentsOnly: view === 'attachments' || hasAttachmentsOnly ? true : undefined,
       StartRow: startRow > 0 ? startRow : undefined,
-      Limit: limit,
+      Limit: view === 'notifications' ? 1 : limit,
     };
   }
 

@@ -1,0 +1,237 @@
+<div class="mj-nep-shell" data-testid="notification-email-preview">
+  <div class="mj-nep-header">
+    <div>
+      <h2 class="mj-nep-title">Notification Email &amp; Brand Kit Preview</h2>
+      <p class="mj-nep-subtitle">
+        Preview Brand Kit email wrapping, verify delivery readiness, and send a test notification to your own account.
+      </p>
+    </div>
+    <button
+      type="button"
+      class="mj-nep-btn mj-nep-btn-primary"
+      data-testid="nep-refresh-preview-btn"
+      [disabled]="IsLoadingPreview"
+      (click)="LoadPreview()">
+      <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+      {{ IsLoadingPreview ? 'Rendering...' : 'Refresh Preview' }}
+    </button>
+  </div>
+
+  @if (ErrorMessage) {
+    <div class="mj-nep-error" role="alert" data-testid="nep-error">{{ ErrorMessage }}</div>
+  }
+
+  <div class="mj-nep-grid">
+    <!-- Controls + Test Send Column -->
+    <div class="mj-nep-card">
+      <h3 class="mj-nep-card-title">Preview Configuration</h3>
+
+      <div class="mj-nep-field">
+        <label class="mj-nep-label" for="nep-type">Notification Type</label>
+        <select
+          id="nep-type"
+          class="mj-nep-select"
+          data-testid="nep-type-select"
+          [value]="SelectedNotificationTypeId"
+          (change)="OnNotificationTypeChange($event)">
+          @for (t of NotificationTypes; track t.ID) {
+            <option [value]="t.ID">{{ t.Name }}</option>
+          }
+        </select>
+      </div>
+
+      <div class="mj-nep-field">
+        <label class="mj-nep-label" for="nep-brandkit">Brand Kit Override</label>
+        <select
+          id="nep-brandkit"
+          class="mj-nep-select"
+          data-testid="nep-brandkit-select"
+          [value]="SelectedBrandKitId"
+          (change)="OnBrandKitChange($event)">
+          <option value="">Automatic (Type → Company → Org → Neutral)</option>
+          @for (bk of BrandKits; track bk.ID) {
+            <option [value]="bk.ID">{{ bk.Name }}</option>
+          }
+        </select>
+      </div>
+
+      <label class="mj-nep-checkbox">
+        <input
+          type="checkbox"
+          data-testid="nep-wrap-toggle"
+          [checked]="WrapInBrandKit"
+          (change)="OnWrapToggle($event)" />
+        <span>Wrap email body in Brand Kit shell</span>
+      </label>
+
+      <div class="mj-nep-field">
+        <label class="mj-nep-label" for="nep-title">Sample Title</label>
+        <input
+          id="nep-title"
+          type="text"
+          class="mj-nep-input"
+          data-testid="nep-sample-title"
+          [value]="SampleTitle"
+          (input)="OnSampleTitleInput($event)" />
+      </div>
+
+      <div class="mj-nep-field">
+        <label class="mj-nep-label" for="nep-message">Sample Message</label>
+        <textarea
+          id="nep-message"
+          rows="3"
+          class="mj-nep-textarea"
+          data-testid="nep-sample-message"
+          [value]="SampleMessage"
+          (input)="OnSampleMessageInput($event)"></textarea>
+      </div>
+
+      <hr />
+
+      <h3 class="mj-nep-card-title">Send Test to Me</h3>
+
+      <div class="mj-nep-checkbox-group">
+        <label class="mj-nep-checkbox">
+          <input type="checkbox" [checked]="ChannelInApp" (change)="ChannelInApp = !ChannelInApp" />
+          <span>In-App</span>
+        </label>
+        <label class="mj-nep-checkbox">
+          <input type="checkbox" [checked]="ChannelEmail" (change)="ChannelEmail = !ChannelEmail" />
+          <span>Email</span>
+        </label>
+        <label class="mj-nep-checkbox">
+          <input type="checkbox" [checked]="ChannelMessaging" (change)="ChannelMessaging = !ChannelMessaging" />
+          <span>Teams / Slack</span>
+        </label>
+      </div>
+
+      <div class="mj-nep-field">
+        <label class="mj-nep-label" for="nep-agent-sender">Agent Inbox Sender (optional)</label>
+        <select
+          id="nep-agent-sender"
+          class="mj-nep-select"
+          data-testid="nep-agent-sender-select"
+          [value]="SelectedAgentInboxAccountId"
+          (change)="OnAgentSenderChange($event)">
+          <option value="">Default System Email Provider</option>
+          @for (acct of AgentInboxAccounts; track acct.ID) {
+            <option [value]="acct.ID">{{ acct.DisplayLabel }} ({{ acct.AddressOrHandle }})</option>
+          }
+        </select>
+      </div>
+
+      <button
+        type="button"
+        class="mj-nep-btn mj-nep-btn-primary"
+        data-testid="nep-send-test-btn"
+        [disabled]="IsSendingTest || !HasSelectedChannel"
+        (click)="SendTestToMe()">
+        <i class="fa-solid fa-paper-plane" aria-hidden="true"></i>
+        {{ IsSendingTest ? 'Sending...' : 'Send Test to Me' }}
+      </button>
+
+      @if (LastSendResult) {
+        <div class="mj-nep-result" data-testid="nep-send-result" role="status">
+          <strong>{{ LastSendResult.Success ? 'Test notification sent' : 'Test send reported errors' }}</strong>
+          <span>In-App ID: {{ LastSendResult.InAppNotificationID || 'Not requested' }}</span>
+          <span>Email Sent: {{ LastSendResult.EmailSent ? 'Yes' : 'No' }}</span>
+          <span>Messaging Sent: {{ LastSendResult.MessagingSent ? 'Yes' : 'No' }}</span>
+          @for (err of LastSendResult.Errors; track err) {
+            <span>Error: {{ err }}</span>
+          }
+        </div>
+      }
+    </div>
+
+    <!-- Rendered Email Preview & Diagnostics Column -->
+    <div class="mj-nep-card">
+      <div class="mj-nep-preview-toolbar">
+        <h3 class="mj-nep-card-title">Rendered Output &amp; Delivery Diagnostics</h3>
+        <div class="mj-nep-mode-tabs" role="tablist" aria-label="Email preview mode">
+          <button
+            type="button"
+            role="tab"
+            [attr.aria-selected]="PreviewMode === 'light'"
+            class="mj-nep-btn"
+            [class.is-active]="PreviewMode === 'light'"
+            data-testid="nep-mode-light"
+            (click)="SetPreviewMode('light')">
+            Light HTML
+          </button>
+          <button
+            type="button"
+            role="tab"
+            [attr.aria-selected]="PreviewMode === 'dark'"
+            class="mj-nep-btn"
+            [class.is-active]="PreviewMode === 'dark'"
+            data-testid="nep-mode-dark"
+            (click)="SetPreviewMode('dark')">
+            Dark HTML
+          </button>
+          <button
+            type="button"
+            role="tab"
+            [attr.aria-selected]="PreviewMode === 'text'"
+            class="mj-nep-btn"
+            [class.is-active]="PreviewMode === 'text'"
+            data-testid="nep-mode-text"
+            (click)="SetPreviewMode('text')">
+            Plain Text
+          </button>
+        </div>
+      </div>
+
+      @if (Preview) {
+        <div class="mj-nep-diag-bar" data-testid="nep-diagnostics">
+          <span class="mj-nep-badge mj-nep-badge-info" data-testid="nep-brandkit-badge">
+            Brand Kit: {{ Preview.ResolvedBrandKitName }} ({{ Preview.BrandKitResolutionSource }})
+          </span>
+          <span
+            class="mj-nep-badge"
+            [class.mj-nep-badge-ok]="Preview.TeamsReachableUserCount > 0"
+            [class.mj-nep-badge-warn]="Preview.TeamsReachableUserCount === 0"
+            data-testid="nep-teams-reachability">
+            Teams DMs: {{ Preview.TeamsReachableUserCount }} / {{ Preview.TotalActiveUserCount }} active users reachable
+          </span>
+          <span
+            class="mj-nep-badge"
+            [class.mj-nep-badge-ok]="!!Preview.ResolvedAppBaseUrl"
+            [class.mj-nep-badge-warn]="!Preview.ResolvedAppBaseUrl"
+            data-testid="nep-base-url-badge">
+            Base URL: {{ Preview.ResolvedAppBaseUrl || 'Unset (APP_BASE_URL missing)' }}
+          </span>
+        </div>
+
+        @if (Preview.Warnings.length > 0) {
+          <div class="mj-nep-warning-list" data-testid="nep-warnings">
+            @for (warn of Preview.Warnings; track warn) {
+              <div class="mj-nep-warning-item" role="status">
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                <span>{{ warn }}</span>
+              </div>
+            }
+          </div>
+        }
+
+        <div class="mj-nep-subject" data-testid="nep-subject">
+          <strong>Subject:</strong> {{ Preview.Subject }}
+        </div>
+
+        @if (PreviewMode === 'text') {
+          <pre class="mj-nep-text-preview" data-testid="nep-text-body">{{ Preview.TextBody }}</pre>
+        } @else {
+          <iframe
+            class="mj-nep-iframe"
+            [class.is-dark]="PreviewMode === 'dark'"
+            data-testid="nep-html-iframe"
+            title="Notification email HTML preview"
+            sandbox=""
+            [srcdoc]="EffectiveHtmlSrcDoc">
+          </iframe>
+        }
+      } @else if (IsLoadingPreview) {
+        <p>Rendering preview...</p>
+      }
+    </div>
+  </div>
+</div>

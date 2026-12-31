@@ -75,6 +75,14 @@ import {
   MJInboxSchedulingPanelComponent,
   type InboxSchedulingSubView,
 } from './mj-inbox-scheduling-panel.component';
+import {
+  MJInboxNotificationPanelComponent,
+  type InboxNotificationPanelToastEvent,
+} from './mj-inbox-notification-panel.component';
+import type {
+  InboxFeedViewCounts,
+  NotificationNavigationIntent,
+} from '@memberjunction/notifications-core';
 import { INBOX_PREFETCH_PAGE_SIZE, InboxEngine } from './inbox-engine';
 import {
   DEFAULT_INBOX_PAGE_SIZE,
@@ -93,15 +101,52 @@ import {
 @Component({
   standalone: true,
   selector: 'mj-inbox-connected-workspace',
-  imports: [MJInboxWorkspaceComponent, MJConnectAccountDialogComponent, MJInboxSchedulingPanelComponent],
+  imports: [
+    MJInboxWorkspaceComponent,
+    MJConnectAccountDialogComponent,
+    MJInboxSchedulingPanelComponent,
+    MJInboxNotificationPanelComponent,
+  ],
   host: {
     'data-mj-ui-layer': 'L3A',
     'data-mj-ui-name': 'mj-inbox-connected-workspace',
     style: 'display:flex;flex-direction:column;width:100%;height:100%;min-height:0;',
   },
   template: `
+    @if (ShowFullNotificationPanel) {
+      <mj-inbox-notification-panel
+        [Provider]="ProviderToUse"
+        [ActiveView]="NotificationPanelView"
+        [SelectedNotificationID]="ActiveNotificationID"
+        [HasConnectedAccounts]="HasConnectedAccounts"
+        [CompactPinnedStrip]="false"
+        (ViewChanged)="OnNotificationPanelViewChanged($event)"
+        (NotificationSelected)="OnNotificationSelected($event)"
+        (ThreadSelected)="OnNotificationPanelThreadSelected($event)"
+        (NavigateIntent)="NotificationNavigateRequested.emit($event)"
+        (ConnectAccountRequested)="OpenConnectAccountDialog()"
+        (StartConnectTourRequested)="StartConnectTourRequested.emit()"
+        (PreferencesRequested)="NotificationPreferencesRequested.emit()"
+        (ViewCountsUpdated)="OnNotificationViewCountsUpdated($event)"
+        (Toast)="OnNotificationPanelToast($event)"
+        (CloseNotificationMode)="OnCloseNotificationMode()"
+      />
+    } @else if (ShowCompactNeedsYouStrip) {
+      <mj-inbox-notification-panel
+        [Provider]="ProviderToUse"
+        [ActiveView]="'inbox'"
+        [HasConnectedAccounts]="HasConnectedAccounts"
+        [CompactPinnedStrip]="true"
+        (ViewChanged)="OnNotificationPanelViewChanged($event)"
+        (NotificationSelected)="OnNotificationSelected($event)"
+        (NavigateIntent)="NotificationNavigateRequested.emit($event)"
+        (ViewCountsUpdated)="OnNotificationViewCountsUpdated($event)"
+        (Toast)="OnNotificationPanelToast($event)"
+      />
+    }
     <mj-inbox-workspace
       #workspace
+      [style.display]="ShowFullNotificationPanel ? 'none' : 'flex'"
       [LayoutPrefs]="LayoutPrefs"
       [Data]="WorkspaceData"
       [Callbacks]="WorkspaceCallbacks"
@@ -154,6 +199,7 @@ export class MJInboxConnectedWorkspaceComponent
   private initialChannelID: string | null = null;
   private initialAccountID: string | null = null;
   private initialThreadID: string | null = null;
+  public ActiveNotificationID: string | null = null;
   private activeView: InboxViewKey = 'inbox';
   private activeUserViewID: string | null = null;
   private activeChannelID: string | null = null;
@@ -306,11 +352,186 @@ export class MJInboxConnectedWorkspaceComponent
     return this.initialThreadID;
   }
 
+  @Input()
+  public set InitialNotificationID(value: string | null) {
+    if (this.sameSelectedThread(value, this.ActiveNotificationID)) return;
+    this.ActiveNotificationID = value;
+    this.cdr.markForCheck();
+  }
+  public get InitialNotificationID(): string | null {
+    return this.ActiveNotificationID;
+  }
+
+  public get HasConnectedAccounts(): boolean {
+    return this.WorkspaceData.Accounts.length > 0;
+  }
+
+  public get NotificationPanelView(): 'inbox' | 'needsYou' | 'notifications' | 'unread' {
+    if (
+      this.activeView === 'inbox' ||
+      this.activeView === 'needsYou' ||
+      this.activeView === 'notifications' ||
+      this.activeView === 'unread'
+    ) {
+      return this.activeView;
+    }
+    return 'notifications';
+  }
+
+  private notificationFeedTotalCount = 0;
+
+  public get ShowFullNotificationPanel(): boolean {
+    if (this.SchedulingOpen) return false;
+    if (this.ActiveNotificationID) return true;
+    // Decision A2: Unified feed panel owns `notifications`, `needsYou`, and `unread` views
+    // (returning merged threads + notifications for `needsYou`/`unread` and notifications-only for `notifications`).
+    if (
+      this.activeView === 'notifications' ||
+      this.activeView === 'needsYou' ||
+      this.activeView === 'unread'
+    ) {
+      return true;
+    }
+    if (
+      !this.HasConnectedAccounts &&
+      this.WorkspaceData.Threads.length === 0 &&
+      !this.WorkspaceData.IsLoading &&
+      !this.WorkspaceData.LoadError &&
+      this.activeView === 'inbox' &&
+      this.notificationFeedTotalCount > 0
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  public get ShowCompactNeedsYouStrip(): boolean {
+    return (
+      !this.ShowFullNotificationPanel &&
+      !this.SchedulingOpen &&
+      this.activeView === 'inbox' &&
+      !this.WorkspaceData.IsLoading &&
+      !this.WorkspaceData.LoadError
+    );
+  }
+
+  public OnNotificationPanelViewChanged(
+    view: 'inbox' | 'needsYou' | 'notifications' | 'unread',
+  ): void {
+    const hadNotification = this.ActiveNotificationID !== null;
+    if (hadNotification && view !== 'notifications') {
+      this.ActiveNotificationID = null;
+      this.NotificationSelected.emit(null);
+    }
+    this.setActiveView(view);
+    this.initialView = view;
+    if (view === 'inbox' && this.HasConnectedAccounts) {
+      this.ApplyNavigationState({ View: 'inbox', SelectedThreadID: this.activeSelectedThreadID });
+      void this.loadThreadsForActiveView(false);
+    }
+    this.ViewStateChanged.emit(
+      new InboxViewStateChangedEventArgs(
+        view,
+        this.activeChannelID,
+        this.activeSelectedThreadID,
+        this.activeHasAttachmentsOnly,
+        this.activeAccountID,
+      ),
+    );
+    this.cdr.markForCheck();
+  }
+
+  public OnNotificationPanelThreadSelected(threadId: string): void {
+    this.ActiveNotificationID = null;
+    this.NotificationSelected.emit(null);
+    this.setActiveView('inbox');
+    this.initialView = 'inbox';
+    this.activeSelectedThreadID = threadId;
+    this.initialThreadID = threadId;
+    this.ApplyNavigationState({ View: 'inbox', SelectedThreadID: threadId });
+    void this.loadThreadsForActiveView(false);
+    this.ViewStateChanged.emit(
+      new InboxViewStateChangedEventArgs(
+        'inbox',
+        this.activeChannelID,
+        threadId,
+        this.activeHasAttachmentsOnly,
+        this.activeAccountID,
+      ),
+    );
+    this.cdr.markForCheck();
+  }
+
+  public OnNotificationSelected(notificationId: string | null): void {
+    this.ActiveNotificationID = notificationId;
+    this.NotificationSelected.emit(notificationId);
+    this.cdr.markForCheck();
+  }
+
+  public OnNotificationViewCountsUpdated(counts: InboxFeedViewCounts): void {
+    this.notificationFeedTotalCount = counts.Notifications;
+    const existing = this.WorkspaceData.ViewCounts;
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      ViewCounts: {
+        Inbox: existing?.Inbox ?? counts.Inbox,
+        InboxUnread: existing?.InboxUnread ?? counts.InboxUnread,
+        NeedsReply: existing?.NeedsReply ?? counts.NeedsReply,
+        Starred: existing?.Starred ?? counts.Starred,
+        Snoozed: existing?.Snoozed ?? counts.Snoozed,
+        Archive: existing?.Archive ?? counts.Archive,
+        Sent: existing?.Sent ?? counts.Sent,
+        Attachments: existing?.Attachments ?? counts.Attachments,
+        CustomViews: existing?.CustomViews,
+        NeedsYou: counts.NeedsYou,
+        Notifications: counts.Notifications,
+        NotificationsUnread: counts.NotificationsUnread,
+        Unread: counts.Unread,
+      },
+    };
+    this.cdr.markForCheck();
+  }
+
+  public OnNotificationPanelToast(event: InboxNotificationPanelToastEvent): void {
+    this.Notification.emit(event);
+  }
+
+  public OnCloseNotificationMode(): void {
+    this.ActiveNotificationID = null;
+    this.NotificationSelected.emit(null);
+    const wasNonThreadView =
+      this.activeView === 'notifications' ||
+      this.activeView === 'needsYou' ||
+      this.activeView === 'unread';
+    if (wasNonThreadView) {
+      this.setActiveView('inbox');
+      this.initialView = 'inbox';
+      // Always synchronize hidden workspace controller state and reload threads immediately (Opus H1).
+      this.ApplyNavigationState({ View: 'inbox', SelectedThreadID: this.activeSelectedThreadID });
+      void this.loadThreadsForActiveView(false);
+      this.ViewStateChanged.emit(
+        new InboxViewStateChangedEventArgs(
+          'inbox',
+          this.activeChannelID,
+          this.activeSelectedThreadID,
+          this.activeHasAttachmentsOnly,
+          this.activeAccountID,
+        ),
+      );
+    }
+    this.cdr.markForCheck();
+  }
+
   @Input() public DocumentUrls?: InboxDocumentUrlProvider;
   @Output() public readonly SemanticDocumentOpenRequested = new EventEmitter<InboxEntityLinkModel>();
   @Output() public readonly RecordOpenRequested = new EventEmitter<RecordOpenRequestedEventArgs>();
   @Output() public readonly OpenConnectedAccountsRequested =
     new EventEmitter<OpenConnectedAccountsRequestedEventArgs>();
+  @Output() public readonly NotificationSelected = new EventEmitter<string | null>();
+  @Output() public readonly NotificationNavigateRequested =
+    new EventEmitter<NotificationNavigationIntent>();
+  @Output() public readonly StartConnectTourRequested = new EventEmitter<void>();
+  @Output() public readonly NotificationPreferencesRequested = new EventEmitter<void>();
   @Output() public readonly ViewStateChanged = new EventEmitter<InboxViewStateChangedEventArgs>();
   @Output() public readonly MultiSelectChanged = new EventEmitter<InboxMultiSelectChangedEventArgs>();
   @Output() public readonly BeforeBulkThreadAction = new EventEmitter<BeforeBulkThreadActionEventArgs>();
@@ -2273,7 +2494,7 @@ export class MJInboxConnectedWorkspaceComponent
     append: boolean,
     skipAutoHydrate = false,
   ): Promise<void> {
-    if (!this.isLoaded) return;
+    if (!this.isLoaded || this.activeView === 'notifications') return;
     const provider = this.resolveProvider();
     if (!provider) return;
     const seq = ++this.viewQuerySeq;

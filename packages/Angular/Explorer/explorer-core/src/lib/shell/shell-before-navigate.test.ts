@@ -286,7 +286,7 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
     expect(openTabForcedSpy).not.toHaveBeenCalled();
   });
 
-  it('guards desktop notification popover View All and region OpenNotifications', () => {
+  it('guards desktop notification bell click and region OpenNotifications', () => {
     const app1 = createApp('app-1', 'Portal');
     const { nav, manager, appManager } = createNavigationService([app1]);
     const shell = createShell(nav, manager, appManager);
@@ -296,8 +296,7 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
       e.Cancel = true;
     });
 
-    shell.OnNotificationPopoverViewAll();
-    expect(shell.CloseNotificationsPopover).not.toHaveBeenCalled();
+    shell.OnNotificationsBellClick();
     expect(shell.showNotifications).not.toHaveBeenCalled();
 
     const buildRegionContext = Reflect.get(shell, 'buildRegionContext') as (app: MockShellApp) => AppShellContext;

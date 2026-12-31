@@ -5665,6 +5665,9 @@ importers:
       '@memberjunction/ng-workflow-studio':
         specifier: 6.3.0-edge.8
         version: link:../../Generic/workflow-studio
+      '@memberjunction/notifications-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/notifications-core
       '@memberjunction/predictive-studio-core':
         specifier: 6.3.0-edge.8
         version: link:../../../AI/PredictiveStudio/Core
@@ -6146,6 +6149,9 @@ importers:
       '@memberjunction/ng-word-cloud':
         specifier: 6.3.0-edge.8
         version: link:../../Generic/word-cloud
+      '@memberjunction/notifications-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/notifications-core
       '@memberjunction/templates-base-types':
         specifier: 6.3.0-edge.8
         version: link:../../../Templates/base-types
@@ -9866,6 +9872,12 @@ importers:
       '@memberjunction/ng-inbox':
         specifier: 6.3.0-edge.8
         version: link:../inbox
+      '@memberjunction/ng-notifications':
+        specifier: 6.3.0-edge.8
+        version: link:../notifications
+      '@memberjunction/notifications-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/notifications-core
       '@memberjunction/record-preview-core':
         specifier: 6.3.0-edge.8
         version: link:../../../UI/record-preview-core
@@ -17349,6 +17361,9 @@ importers:
       '@memberjunction/mj-livekit-core':
         specifier: 6.3.0-edge.8
         version: link:../MJLiveKitCore
+      '@memberjunction/notifications-core':
+        specifier: 6.3.0-edge.8
+        version: link:../UI/notifications-core
       '@memberjunction/react-runtime':
         specifier: 6.3.0-edge.8
         version: link:../React/runtime

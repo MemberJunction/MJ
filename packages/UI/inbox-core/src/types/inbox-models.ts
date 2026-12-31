@@ -5,7 +5,7 @@ import type { RecordPreviewData } from '@memberjunction/record-preview-core';
  */
 
 /** Built-in Inbox navigation views. */
-export type InboxViewKey = 'inbox' | 'needsReply' | 'starred' | 'snoozed' | 'archive' | 'sent' | 'attachments' | 'calendar';
+export type InboxViewKey = 'inbox' | 'needsYou' | 'notifications' | 'unread' | 'needsReply' | 'starred' | 'snoozed' | 'archive' | 'sent' | 'attachments' | 'calendar';
 
 /** Stream list row density. */
 export type InboxDensity = 'comfortable' | 'compact';
@@ -832,6 +832,9 @@ export function NormalizeInboxLayoutPrefs(
 function isInboxViewKey(value: unknown): value is InboxViewKey {
   return (
     value === 'inbox' ||
+    value === 'needsYou' ||
+    value === 'notifications' ||
+    value === 'unread' ||
     value === 'needsReply' ||
     value === 'starred' ||
     value === 'snoozed' ||
@@ -2431,6 +2434,14 @@ export interface InboxWorkspaceViewCounts {
   Inbox: number;
   /** Authoritative unread open thread count in the Inbox view (drives the Inbox left-rail badge). */
   InboxUnread?: number;
+  /** Authoritative open Needs you count across threads and notifications. */
+  NeedsYou?: number;
+  /** Authoritative total notification count. */
+  Notifications?: number;
+  /** Authoritative unread notification count (drives Notifications left-rail badge). */
+  NotificationsUnread?: number;
+  /** Authoritative combined unread count across threads and notifications. */
+  Unread?: number;
   NeedsReply: number;
   Starred: number;
   Snoozed: number;
