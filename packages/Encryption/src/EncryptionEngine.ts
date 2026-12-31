@@ -55,7 +55,8 @@
 import * as crypto from 'crypto';
 import { MJGlobal, ENCRYPTION_MARKER, IsValueEncrypted } from '@memberjunction/global';
 import { BaseSingleton } from '@memberjunction/global';
-import { IMetadataProvider, LogError, Metadata, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, LogErrorEx, Metadata, UserInfo } from '@memberjunction/core';
+import { ENCRYPTION_KEY_UNAVAILABLE_PUBLIC_MESSAGE, EncryptionKeyUnavailableError, ReportEncryptionKeyUnavailable, ResetEncryptionKeyUnavailableDiagnostic } from './EncryptionKeyUnavailableError';
 import { EncryptionEngineBase, EncryptionKeyConfiguration } from '@memberjunction/core-entities';
 import { MJEncryptionKeyEntity, MJEncryptionAlgorithmEntity, MJEncryptionKeySourceEntity } from '@memberjunction/core-entities';
 import { EncryptionKeySourceBase } from './EncryptionKeySourceBase';
@@ -326,7 +327,7 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
         const keyConfig = this.buildKeyConfiguration(encryptionKeyId);
 
         // Get the key material
-        const keyMaterial = await this.getKeyMaterial(keyConfig);
+        const keyMaterial = await this.getKeyMaterial(keyConfig, 'Write');
 
         // Perform encryption
         return this.performEncryption(plaintext, keyConfig, keyMaterial);
@@ -485,18 +486,13 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
         // Get or create the key source
         const source = await this.getOrCreateKeySource(keyConfig.source.driverClass);
 
-        // Try to retrieve the key from the new lookup value
-        const keyMaterial = await source.GetKey(lookupValue);
-
-        // Validate key length matches algorithm requirements
-        const expectedBytes = keyConfig.algorithm.keyLengthBits / 8;
-        if (keyMaterial.length !== expectedBytes) {
-            throw new Error(
-                `Key length mismatch: expected ${expectedBytes} bytes for ${keyConfig.algorithm.name}, ` +
-                `got ${keyMaterial.length} bytes. ` +
-                `Generate a key with: openssl rand -base64 ${expectedBytes}`
-            );
-        }
+        // Try to retrieve and validate the key from the new lookup value without leaking lookup metadata
+        await this.loadMaterial(
+            { ...keyConfig, source: { ...keyConfig.source, lookupValue } },
+            keyConfig.keyVersion,
+            'Write',
+            () => source.GetKey(lookupValue, keyConfig.keyVersion)
+        );
     }
 
     /**
@@ -803,7 +799,49 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
      *
      * @private
      */
-    private async getKeyMaterial(config: KeyConfiguration): Promise<Buffer> {
+    private async loadMaterial(
+        config: KeyConfiguration,
+        version: string | undefined,
+        operation: 'Read' | 'Write',
+        load: () => Promise<Buffer>
+    ): Promise<Buffer> {
+        const diagnostic = new EncryptionKeyUnavailableError(
+            config.keyId,
+            this.GetKeyConfiguration(config.keyId)?.key.Name ?? config.keyId,
+            config.source.driverClass,
+            config.source.lookupValue,
+            version ?? null,
+            operation
+        );
+        let reason: 'Missing' | 'InvalidLength' | 'SourceError' = 'SourceError';
+        try {
+            const material = await load();
+            reason = material?.length ? 'InvalidLength' : 'Missing';
+            try {
+                this.validateKeyLength(material, config);
+            } catch (error) {
+                this.zeroBuffer(material);
+                throw error;
+            }
+            ResetEncryptionKeyUnavailableDiagnostic(diagnostic);
+            return material;
+        } catch (error) {
+            if (
+                reason === 'SourceError' &&
+                error instanceof Error &&
+                (error.message === ENCRYPTION_KEY_UNAVAILABLE_PUBLIC_MESSAGE || /not found|missing|does not exist/i.test(error.message))
+            ) {
+                reason = 'Missing';
+            }
+            ReportEncryptionKeyUnavailable(diagnostic, {
+                Reason: reason,
+                ErrorClass: error instanceof Error ? error.constructor.name : 'Unknown',
+            });
+            throw diagnostic;
+        }
+    }
+
+    private async getKeyMaterial(config: KeyConfiguration, operation: 'Read' | 'Write' = 'Read'): Promise<Buffer> {
         const cacheKey = `${config.keyId}:${config.keyVersion}`;
 
         // Check cache
@@ -820,14 +858,13 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
         // Get or create the key source
         const source = await this.getOrCreateKeySource(config.source.driverClass);
 
-        // Get key from source
-        const keyMaterial = await source.GetKey(
-            config.source.lookupValue,
-            config.keyVersion
+        // Get key from source via redacted loader
+        const keyMaterial = await this.loadMaterial(
+            config,
+            config.keyVersion,
+            operation,
+            () => source.GetKey(config.source.lookupValue, config.keyVersion)
         );
-
-        // Validate key length
-        this.validateKeyLength(keyMaterial, config);
 
         // Cache it
         this._keyMaterialCache.set(cacheKey, {
@@ -850,11 +887,12 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
         // Don't cache - this is for rotation with temporary lookup values
         const source = await this.getOrCreateKeySource(config.source.driverClass);
 
-        const keyMaterial = await source.GetKey(lookupValue, config.keyVersion);
-
-        this.validateKeyLength(keyMaterial, config);
-
-        return keyMaterial;
+        return this.loadMaterial(
+            { ...config, source: { ...config.source, lookupValue } },
+            config.keyVersion,
+            'Write',
+            () => source.GetKey(lookupValue, config.keyVersion)
+        );
     }
 
     /**
@@ -969,6 +1007,7 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
         KeyName: string;
         KeyId: string;
         SourceType: string;
+        KeyVersion: string | null;
         LookupValue: string;
         IsAccessible: boolean;
         Error?: string;
@@ -986,10 +1025,11 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
      *
      * @private
      */
-    private async validateSingleKey(key: { ID: string; Name: string; KeyLookupValue?: string }): Promise<{
+    private async validateSingleKey(key: { ID: string; Name: string; KeyLookupValue?: string; KeyVersion?: string }): Promise<{
         KeyName: string;
         KeyId: string;
         SourceType: string;
+        KeyVersion: string | null;
         LookupValue: string;
         IsAccessible: boolean;
         Error?: string;
@@ -998,6 +1038,7 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
             KeyName: key.Name,
             KeyId: key.ID,
             SourceType: '',
+            KeyVersion: key.KeyVersion || '1',
             LookupValue: key.KeyLookupValue || '',
             IsAccessible: false,
             Error: undefined as string | undefined
@@ -1023,10 +1064,9 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
             );
 
             result.IsAccessible = validation.IsAccessible;
-            result.Error = validation.Error;
-        } catch (err) {
-            const message = err instanceof Error ? err.message : String(err);
-            result.Error = message;
+            result.Error = validation.IsAccessible ? undefined : ENCRYPTION_KEY_UNAVAILABLE_PUBLIC_MESSAGE;
+        } catch {
+            result.Error = ENCRYPTION_KEY_UNAVAILABLE_PUBLIC_MESSAGE;
         }
 
         return result;

@@ -29,25 +29,25 @@ function entityInfo(name: string, fieldNames: string[]): EntityInfo {
         ID: entityId, Name: name, SchemaName: '__mj', BaseTable: name, BaseView: `vw${name}`,
         Fields: fieldNames.map((field, index) => ({
             ID: `${entityId}-${field}`, EntityID: entityId, Sequence: index + 1, Name: field, Entity: name,
-            Type: field.endsWith('ID') ? 'uniqueidentifier' : 'nvarchar', IsPrimaryKey: field === 'ID',
+            Type: field === 'IsActive' ? 'bit' : field.endsWith('ID') ? 'uniqueidentifier' : 'nvarchar', IsPrimaryKey: field === 'ID',
         })),
     });
 }
 
-const TEMPLATE_ENTITY = entityInfo('MJ: Templates', ['ID', 'Name']);
-const CONTENT_ENTITY = entityInfo('MJ: Template Contents', ['ID', 'TemplateID', 'TemplateText']);
+const TEMPLATE_ENTITY = entityInfo('MJ: Templates', ['ID', 'Name', 'IsActive']);
+const CONTENT_ENTITY = entityInfo('MJ: Template Contents', ['ID', 'TemplateID', 'TemplateText', 'IsActive']);
 
-function makeTemplate(): MJTemplateEntityExtended {
+function makeTemplate(active = true): MJTemplateEntityExtended {
     const template = new MJTemplateEntityExtended(TEMPLATE_ENTITY);
-    template.Hydrate({ ID: 'template-1', Name: 'Sandbox Test' });
+    template.Hydrate({ IsActive: active, ID: 'template-1', Name: 'Sandbox Test' });
     return template;
 }
 
 let contentCounter = 0;
 /** A fresh content row per render, so the engine's compiled-template cache never serves an older one. */
-function makeContent(templateText: string): MJTemplateContentEntity {
+function makeContent(templateText: string, active = true): MJTemplateContentEntity {
     const content = new MJTemplateContentEntity(CONTENT_ENTITY);
-    content.Hydrate({ ID: `content-${++contentCounter}`, TemplateID: 'template-1', TemplateText: templateText });
+    content.Hydrate({ IsActive: active, ID: `content-${++contentCounter}`, TemplateID: 'template-1', TemplateText: templateText });
     return content;
 }
 
@@ -263,5 +263,49 @@ describe('TemplateEngineServer sandbox: ordinary templates still render', () => 
         const result = await render('[{{ nothingHere }}]');
         expect(result.Success).toBe(true);
         expect(result.Output).toBe('[]');
+    });
+});
+
+describe('TemplateEngineServer sandbox: stored templates rendered without escaping', () => {
+    async function renderRaw(templateText: string, data: Record<string, unknown> = {}) {
+        return engine.RenderTemplate(makeTemplate(), makeContent(templateText), data, true, true, { autoescape: false });
+    }
+
+    it('refuses a dictionary key that every object inherits before compiling it', async () => {
+        const result = await renderRaw('{% set d = {__proto__: {a: "MJ-MARKER"} } %}[{{ d.a }}]');
+
+        expect(result.Success).toBe(false);
+        expect(result.Message).toContain('TemplateSandboxError');
+        expect(result.Output ?? '').not.toContain('MJ-MARKER');
+    });
+
+    it('still renders ordinary text raw', async () => {
+        const result = await renderRaw('{{ title }} <b>', { title: 'Affineur & Owner' });
+
+        expect(result.Output).toBe('Affineur & Owner <b>');
+    });
+});
+
+describe('consistent render policy', () => {
+    it.each([true, false])('checks cached, stored and ad-hoc source with escaping %s', async autoescape => {
+        const content = makeContent('{{ title }}');
+        const template = makeTemplate();
+        const options = { autoescape };
+        const stored = () => engine.RenderTemplate(template, content, { title: 'ok' }, true, true, options);
+        expect((await stored()).Output).toBe('ok');
+        for (const text of ['{% for callback in items %}{% endfor %}', '{% include "x" %}', '{% asyncAll x in xs %}{% endall %}']) {
+            content.Hydrate({ ID: content.ID, TemplateID: template.ID, TemplateText: text, IsActive: true });
+            expect((await stored()).Success).toBe(false);
+            expect((await engine.RenderTemplateSimple(text, {}, options)).Success).toBe(false);
+        }
+    });
+
+    it('rejects inactive stored rows and oversized output', async () => {
+        const template = makeTemplate();
+        const content = makeContent('text', false);
+        expect((await engine.RenderTemplate(template, content, {}, true, true)).Message).toMatch(/inactive/i);
+        expect((await engine.RenderTemplate(makeTemplate(false), makeContent('text'), {}, true, true)).Message).toMatch(/inactive/i);
+        const result = await engine.RenderTemplateSimple('{{ name }}', { name: 'é' }, { Limits: { MaxOutputBytes: 1 } });
+        expect(result.Message).toMatch(/output limit/);
     });
 });

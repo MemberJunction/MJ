@@ -3,6 +3,7 @@ import { AppContext } from '../types.js';
 import { IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { MJContentProcessRunEntity } from '@memberjunction/core-entities';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import type { MJActionEntityExtended } from '@memberjunction/actions-base';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { PubSubManager } from '../generic/PubSubManager.js';
 import { PipelineProgressNotification } from './PipelineProgressResolver.js';
@@ -50,7 +51,8 @@ export class AutotagPipelineResolver extends ResolverBase {
                 ?? (new Metadata() as unknown as IMetadataProvider);
 
             // Fire-and-forget: start the pipeline in the background and return immediately
-            this.runPipelineInBackground(pipelineRunID, currentUser, provider, contentSourceIDs, forceReprocess);
+            const action = await this.authorizedAction(currentUser, provider);
+            this.runPipelineInBackground(action, pipelineRunID, currentUser, provider, contentSourceIDs, forceReprocess);
 
             return {
                 Success: true,
@@ -72,7 +74,18 @@ export class AutotagPipelineResolver extends ResolverBase {
      * Runs the autotag + vectorize pipeline in the background, publishing progress
      * updates via PubSub so the client can subscribe via PipelineProgress.
      */
+    private async authorizedAction(user: UserInfo, provider: IMetadataProvider): Promise<MJActionEntityExtended> {
+        const engine = ActionEngineServer.Instance;
+        await engine.Config(false, user, provider);
+        const action = engine.Actions.find(a => a.Name === 'Autotag and Vectorize Content');
+        if (!action || await engine.CheckRunAuthorization(action, { User: user, Provider: provider })) {
+            throw new Error('Action execution is not permitted.');
+        }
+        return action;
+    }
+
     private async runPipelineInBackground(
+        action: MJActionEntityExtended,
         pipelineRunID: string,
         currentUser: UserInfo,
         provider: IMetadataProvider,
@@ -85,17 +98,6 @@ export class AutotagPipelineResolver extends ResolverBase {
         try {
             this.publishProgress(pipelineRunID, 'autotag', 0, 0, startTime, 'Initializing pipeline...');
 
-            await ActionEngineServer.Instance.Config(false, currentUser);
-            const action = ActionEngineServer.Instance.Actions.find(
-                a => a.Name === 'Autotag and Vectorize Content'
-            );
-
-            if (!action) {
-                LogError(`RunAutotagPipeline: Action 'Autotag and Vectorize Content' not found`);
-                this.publishProgress(pipelineRunID, 'error', 0, 0, startTime, 'Autotag action not found');
-                await this.completeProcessRun(processRun, 'Failed', 'Autotag action not found', currentUser);
-                return;
-            }
 
             // Stage: autotagging — provide a progress callback that publishes per-item updates
             // and keeps the process run record in sync
@@ -321,7 +323,8 @@ export class AutotagPipelineResolver extends ResolverBase {
             const pipelineRunID = uuidv4();
             LogStatus(`ResumeClassificationPipeline: Resuming run ${processRunID} from offset ${run.LastProcessedOffset}`);
 
-            this.runPipelineInBackground(pipelineRunID, currentUser, md as unknown as IMetadataProvider, undefined, undefined);
+            const action = await this.authorizedAction(currentUser, md as unknown as IMetadataProvider);
+            this.runPipelineInBackground(action, pipelineRunID, currentUser, md as unknown as IMetadataProvider, undefined, undefined);
 
             return { Success: true, Status: 'Resumed', PipelineRunID: pipelineRunID };
         } catch (error) {

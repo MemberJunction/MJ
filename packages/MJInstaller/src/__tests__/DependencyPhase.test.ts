@@ -29,7 +29,7 @@ vi.mock('../adapters/FileSystemAdapter.js', () => ({
 // Import the phase under test AFTER mocks are set up
 // ---------------------------------------------------------------------------
 
-import { DependencyPhase, tagToNpmVersion, type DependencyContext } from '../phases/DependencyPhase.js';
+import { ResolveDependencyVersion, DependencyPhase, tagToNpmVersion, type DependencyContext } from '../phases/DependencyPhase.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -602,6 +602,7 @@ describe('DependencyPhase package-manager awareness', () => {
         JSON.stringify(data).includes('@memberjunction/ng-auth-services')
       );
       expect(hoistWrite).toBeUndefined();
+      expect(mockFs.WriteJSON.mock.calls.some(([, data]) => JSON.stringify(data).includes('nunjucks'))).toBe(false);
     });
 
     it('keeps the ng-auth-services hoist for npm distribution installs', async () => {
@@ -613,7 +614,22 @@ describe('DependencyPhase package-manager awareness', () => {
       const hoistWrite = mockFs.WriteJSON.mock.calls.find(([, data]) =>
         JSON.stringify(data).includes('@memberjunction/ng-auth-services')
       );
-      expect(hoistWrite).toBeDefined();
+      expect(hoistWrite?.[1]).toMatchObject({
+        dependencies: { nunjucks: '3.2.4', '@memberjunction/ng-auth-services': '5.9.0' },
+      });
     });
+  });
+});
+
+describe('dependency version selection', () => {
+  const pinned = { Name: 'nunjucks', Section: 'dependencies', VersionSource: 'Pinned', Version: '3.2.4' } as const;
+  it('uses release tags only for release dependencies', () => {
+    expect(ResolveDependencyVersion(pinned, 'v7.2.1')).toBe('3.2.4');
+    expect(ResolveDependencyVersion({
+      Name: '@memberjunction/ng-auth-services', VersionSource: 'Release', Section: 'dependencies',
+    }, 'v7.2.1')).toBe('7.2.1');
+  });
+  it.each(['latest', '^3.2.4', 'v3.2.4', '', '03.2.4'])('rejects invalid pin %s', Version => {
+    expect(() => ResolveDependencyVersion({ ...pinned, Version }, 'v7.2.1')).toThrow(/exact/);
   });
 });

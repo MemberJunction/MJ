@@ -1,5 +1,7 @@
-import { BaseEntity, EntityInfo, IMetadataProvider, LoadRecordPassingReadHooks, LogError, Metadata, ProjectEntityValueRowsForUser, ProjectEntityValuesForUser, RunView, RunQuery, UserInfo, CompositeKey} from "@memberjunction/core";
-import { ClientClauseScreen, UserCache } from "@memberjunction/generic-database-provider";
+import {
+    ResolvePublicOperationError,
+    MarkClientSafeRefusal, BaseEntity, EntityInfo, IMetadataProvider, LoadRecordPassingReadHooks, LogError, Metadata, ProjectEntityValueRowsForUser, ProjectEntityValuesForUser, RunView, RunQuery, UserInfo, CompositeKey} from "@memberjunction/core";
+import { ClientClauseScreen, RunWithReadLimitsBudget, UserCache } from "@memberjunction/generic-database-provider";
 import { a2aServerSettings } from './config.js';
 import { RunViewForClient } from './viewQueryFailure.js';
 
@@ -11,6 +13,11 @@ export interface OperationResult {
 
 export interface OperationParameters {
     [key: string]: any;
+}
+
+function entityFailure<T>(error: T): OperationResult {
+    const message = ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message;
+    return MarkClientSafeRefusal({ success: false, errorMessage: message });
 }
 
 export class EntityOperations {
@@ -123,10 +130,7 @@ export class EntityOperations {
                 return { success: false, errorMessage: "Record not found" };
             }
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return entityFailure(error);
         }
     }
 
@@ -157,10 +161,7 @@ export class EntityOperations {
                 return { success: false, errorMessage: "Failed to create record" };
             }
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return entityFailure(error);
         }
     }
 
@@ -204,10 +205,7 @@ export class EntityOperations {
                 return { success: false, errorMessage: "Record not found" };
             }
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return entityFailure(error);
         }
     }
 
@@ -243,10 +241,7 @@ export class EntityOperations {
                 return { success: false, errorMessage: "Record not found" };
             }
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return entityFailure(error);
         }
     }
 
@@ -275,20 +270,18 @@ export class EntityOperations {
                 entity,
             );
             const rv = new RunView();
-            const queryResult = await RunViewForClient(rv.RunView({
+            const queryResult = await RunWithReadLimitsBudget(() => RunViewForClient(rv.RunView({
                 EntityName: entity.Name,
                 ExtraFilter: parameters.extraFilter,
                 OrderBy: parameters.orderBy,
                 Fields: parameters.fields,
-            }, this.contextUser), entity.Name);
+            }, this.contextUser), entity.Name));
+            if (!queryResult.Success) return { success: false, errorMessage: queryResult.ErrorMessage };
             const rows = ProjectEntityValueRowsForUser(this.provider, entity, queryResult.Results, this.contextUser) ?? queryResult.Results;
             
             return { success: true, result: rows === queryResult.Results ? queryResult : { ...queryResult, Results: rows } };
         } catch (error) {
-            return { 
-                success: false, 
-                errorMessage: error instanceof Error ? error.message : String(error) 
-            };
+            return entityFailure(error);
         }
     }
 

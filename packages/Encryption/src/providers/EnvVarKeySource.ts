@@ -44,6 +44,7 @@
  * @module @memberjunction/encryption
  */
 
+import { ENCRYPTION_KEY_UNAVAILABLE_PUBLIC_MESSAGE } from '../EncryptionKeyUnavailableError';
 import { RegisterClass } from '@memberjunction/global';
 import { EncryptionKeySourceBase } from '../EncryptionKeySourceBase';
 import { KeyValidationResult } from '../interfaces';
@@ -157,7 +158,7 @@ export class EnvVarKeySource extends EncryptionKeySourceBase {
         // Validate env var name format to prevent injection
         if (!this.isValidEnvVarName(lookupValue)) {
             throw new Error(
-                `Invalid environment variable name: "${lookupValue}". ` +
+                `Invalid environment variable name. ` +
                 'Names must start with a letter or underscore and contain only ' +
                 'letters, numbers, and underscores.'
             );
@@ -170,19 +171,8 @@ export class EnvVarKeySource extends EncryptionKeySourceBase {
         // Retrieve the value
         const keyValue = process.env[envVarName];
 
-        if (keyValue === undefined || keyValue === null) {
-            throw new Error(
-                `Encryption key not found in environment variable: "${envVarName}". ` +
-                'Ensure the environment variable is set with a base64-encoded key value. ' +
-                'Generate a key with: openssl rand -base64 32'
-            );
-        }
-
-        if (keyValue.trim() === '') {
-            throw new Error(
-                `Encryption key in environment variable "${envVarName}" is empty. ` +
-                'The variable must contain a non-empty base64-encoded key value.'
-            );
+        if (!keyValue?.trim()) {
+            throw new Error(ENCRYPTION_KEY_UNAVAILABLE_PUBLIC_MESSAGE);
         }
 
         // Decode from base64
@@ -230,7 +220,7 @@ export class EnvVarKeySource extends EncryptionKeySourceBase {
             if (!lookupValue || !this.isValidEnvVarName(lookupValue)) {
                 return {
                     IsAccessible: false,
-                    Error: `Invalid environment variable name: "${lookupValue}". ` +
+                    Error: `Invalid environment variable name. ` +
                         'Names must start with a letter or underscore and contain only letters, numbers, and underscores.'
                 };
             }
@@ -241,17 +231,17 @@ export class EnvVarKeySource extends EncryptionKeySourceBase {
             if (keyValue === undefined || keyValue === null) {
                 return {
                     IsAccessible: false,
-                    Error: `Environment variable "${envVarName}" is not set. ` +
+                    Error: `Environment variable is not set. ` +
                         `Set it with a base64-encoded key value:\n` +
-                        `  export ${envVarName}=$(openssl rand -base64 ${expectedKeyLengthBytes || 32})`
+                        `  export KEY=$(openssl rand -base64 ${expectedKeyLengthBytes || 32})`
                 };
             }
 
             if (keyValue.trim() === '') {
                 return {
                     IsAccessible: false,
-                    Error: `Environment variable "${envVarName}" is empty. ` +
-                        `Set it with: export ${envVarName}=$(openssl rand -base64 ${expectedKeyLengthBytes || 32})`
+                    Error: `Environment variable is empty. ` +
+                        `Set it with: export KEY=$(openssl rand -base64 ${expectedKeyLengthBytes || 32})`
                 };
             }
 
@@ -260,7 +250,7 @@ export class EnvVarKeySource extends EncryptionKeySourceBase {
             if (keyBytes.length === 0) {
                 return {
                     IsAccessible: false,
-                    Error: `Environment variable "${envVarName}" does not contain valid base64 data. ` +
+                    Error: `Environment variable does not contain valid base64 data. ` +
                         `Generate a key with: openssl rand -base64 ${expectedKeyLengthBytes || 32}`
                 };
             }
@@ -272,7 +262,7 @@ export class EnvVarKeySource extends EncryptionKeySourceBase {
             if (roundTrip !== normalized && roundTrip + '=' !== normalized && roundTrip + '==' !== normalized) {
                 return {
                     IsAccessible: false,
-                    Error: `Environment variable "${envVarName}" does not contain valid base64 encoding. ` +
+                    Error: `Environment variable does not contain valid base64 encoding. ` +
                         `Generate a key with: openssl rand -base64 ${expectedKeyLengthBytes || 32}`
                 };
             }

@@ -64,6 +64,16 @@ import { GetAPIKeyEngine } from '@memberjunction/api-keys';
 import { RedisLocalStorageProvider } from '@memberjunction/redis-provider';
 import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import { ActionEngineServer } from '@memberjunction/actions';
+import { SetPromptUsagePolicy } from '@memberjunction/ai-agents';
+import { SetMessageSendPolicy } from '@memberjunction/core-actions';
+import { SetTemplatePromptUsagePolicy } from '@memberjunction/templates';
+import { CredentialEngine } from '@memberjunction/credentials';
+import { EncryptionEngine, ReportEncryptionKeyUnavailable, ENCRYPTION_KEY_UNAVAILABLE } from '@memberjunction/encryption';
+import { RuntimeSchemaManager } from '@memberjunction/schema-engine';
+import { PrepareSubscriptionOperation, RefuseWebSocketExecute } from './SubscriptionOperation.js';
+import { CreateServerActionExecutionPolicy } from './services/ActionExecutionPolicy.js';
+import { ResolveSchemaPoolCredentials } from './services/PoolVerification.js';
+import { UsageReservations } from './services/UsageReservations.js';
 import { CreateAdhocSQLAuthorizer } from './resolvers/AdhocQueryResolver.js';
 import { PubSubManager } from './generic/PubSubManager.js';
 import { IntegrationProgressEmitter } from '@memberjunction/integration-progress-artifacts';
@@ -139,7 +149,15 @@ export {
 } from './auth/index.js';
 export * from './auth/APIKeyScopeAuth.js';
 export * from './auth/actingContextResolver.js';
-export { ScreenTokenEmailClaims, IssuerRequiresVerifiedEmail, type TokenEmailScreenResult } from './auth/tokenEmailScreen.js';
+export {
+    ScreenTokenEmailClaims,
+    IssuerRequiresVerifiedEmail,
+    EvaluateServerExternalEmailVerification,
+    type TokenEmailScreenResult,
+    type VerifiedEmailUserHandling,
+    type ServerExternalEmailVerificationInput,
+    type ServerExternalEmailVerificationResult,
+} from './auth/tokenEmailScreen.js';
 // The context-user ladder (#4209). Public because `auth/exampleNewUserSubClass.ts` — the template
 // integrators are told to copy into their OWN package — resolves through it, and `package.json`
 // publishes only "."; without this the example compiles here and cannot be reused anywhere else.
@@ -421,8 +439,9 @@ export const serve = async (resolverPaths: Array<string>, app: Application = cre
     // Running in-process keeps CodeGen inside the MJAPI event loop where it is observable and
     // bounded by advanced_generation's per-call timeout + circuit breaker. Mirrors the SQL
     // Server path below (the runner is required for BOTH platforms).
-    const pgCodegenUser = process.env.CODEGEN_DB_USERNAME;
-    const pgCodegenPass = process.env.CODEGEN_DB_PASSWORD;
+    const pgSchemaCreds = ResolveSchemaPoolCredentials(RuntimeSchemaManager.Instance.IsEnabled);
+    const pgCodegenUser = pgSchemaCreds?.User;
+    const pgCodegenPass = pgSchemaCreds?.Password;
     if (pgCodegenUser && pgCodegenPass) {
       try {
         // CodeGen and DDL work runs long statements across every entity, so this pool gets the
@@ -567,8 +586,9 @@ export const serve = async (resolverPaths: Array<string>, app: Application = cre
     startupLog.SetDatabaseInfo('SQL Server', `${dbHost}:${dbPort}/${dbDatabase}`, entityCount);
 
     // Set up CodeGen-credentialed provider for RSU DDL operations (CREATE TABLE, CREATE SCHEMA, etc.)
-    const codegenUser = process.env.CODEGEN_DB_USERNAME;
-    const codegenPass = process.env.CODEGEN_DB_PASSWORD;
+    const schemaCreds = ResolveSchemaPoolCredentials(RuntimeSchemaManager.Instance.IsEnabled);
+    const codegenUser = schemaCreds?.User;
+    const codegenPass = schemaCreds?.Password;
     if (codegenUser && codegenPass) {
       try {
         const codegenPool = new sql.ConnectionPool({
@@ -683,8 +703,9 @@ export const serve = async (resolverPaths: Array<string>, app: Application = cre
   }
 
   // Optionally inject Redis as the shared storage provider for cross-server cache invalidation
+  let redisProvider: RedisLocalStorageProvider | undefined;
   if (process.env.REDIS_URL) {
-    const redisProvider = new RedisLocalStorageProvider({
+    redisProvider = new RedisLocalStorageProvider({
       url: process.env.REDIS_URL,
       keyPrefix: process.env.REDIS_KEY_PREFIX || 'mj',
       enablePubSub: true,
@@ -754,6 +775,30 @@ export const serve = async (resolverPaths: Array<string>, app: Application = cre
   // ExecuteAdhocQuery's table check and timeout limit.
   ActionEngineServer.Instance.SetReadOnlyProviderFactory(() => CreateReadOnlyProvider(dataSources));
   ActionEngineServer.Instance.SetAdhocSQLAuthorizer(CreateAdhocSQLAuthorizer(configInfo.databaseSettings.requestTimeout));
+  ActionEngineServer.Instance.SetExecutionPolicy(CreateServerActionExecutionPolicy());
+  const usage = new UsageReservations(redisProvider?.Client, {
+    DailyRecipients: configInfo.usage.DailyRecipients,
+    DailyCostUsd: configInfo.usage.DailyCostUsd,
+    EstimatedCostUsd: configInfo.usage.EstimatedCostUsd,
+    AllowedDomains: configInfo.usage.AllowedDomains,
+    AllowedRecipients: configInfo.usage.AllowedRecipients,
+    RequireRedis: configInfo.usage.RequireRedis || !!process.env.REDIS_URL,
+  });
+  SetPromptUsagePolicy(usage);
+  SetMessageSendPolicy(usage);
+  SetTemplatePromptUsagePolicy(usage);
+  CredentialEngine.Instance.SetEncryptionDiagnosticResolver({
+    ReportUnavailable(encryptedValue) {
+      const { keyId } = EncryptionEngine.Instance.ParseEncryptedValue(encryptedValue);
+      const config = EncryptionEngine.Instance.GetKeyConfiguration(keyId);
+      if (!config) return;
+      ReportEncryptionKeyUnavailable({
+        Code: ENCRYPTION_KEY_UNAVAILABLE, KeyID: config.key.ID, KeyName: config.key.Name,
+        SourceName: config.source.DriverClass, LookupName: config.key.KeyLookupValue,
+        KeyVersion: null, Operation: 'Read',
+      });
+    },
+  });
 
   setupComplete$.next(true);
   raiseEvent('setupComplete', dataSources, null,  this);
@@ -1128,6 +1173,17 @@ export const serve = async (resolverPaths: Array<string>, app: Application = cre
           return false;
         }
       },
+      onSubscribe: async (ctx, msg) => {
+        return PrepareSubscriptionOperation({
+          Schema: schema,
+          UserPayload: ctx.extra.userPayload,
+          Query: msg.payload.query,
+          OperationName: msg.payload.operationName,
+          Variables: msg.payload.variables,
+          Limits: configInfo.graphqlQueryLimits,
+        });
+      },
+      execute: () => RefuseWebSocketExecute(),
       // context() now just reads the already-validated payload — no I/O, no logging
       context: async (ctx) => {
         return { userPayload: ctx.extra.userPayload as UserPayload };
@@ -1776,9 +1832,8 @@ function validateProvisioningPrincipals(): void {
 }
 
 async function processRSUPendingWork(): Promise<void> {
-  // Dynamic import — schema-engine is not yet published to npm, only exists as a workspace package
-  const { RuntimeSchemaManager } = await import('@memberjunction/schema-engine');
   const rsm = RuntimeSchemaManager.Instance;
+  if (!rsm.IsEnabled) return;
 
   // Get system user for server-side operations — needed to read the queue itself
   const systemUser = ResolveServerPrincipal('RSU pending work');

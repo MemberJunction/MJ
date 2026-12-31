@@ -60,6 +60,7 @@ vi.mock('@memberjunction/aiengine', () => ({
 }));
 
 vi.mock('@memberjunction/actions', () => ({
+  WithExecutingAgent: <T>(_id: string, fn: () => Promise<T>) => fn(),
     ActionEngineServer: {
         get Instance() {
             return { Config: async (): Promise<void> => undefined, Actions: [] };

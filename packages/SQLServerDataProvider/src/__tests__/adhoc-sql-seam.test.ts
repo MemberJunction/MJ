@@ -144,7 +144,7 @@ describe('SQLServerDataProvider ad-hoc SQL seam (real InternalRunQuery → Execu
     expect(mssqlState.Queries[0].sql).toBe(sqlText);
   });
 
-  it('returns an "Ad-hoc query execution failed" error result when the request throws', async () => {
+  it('redacts the driver message when the request throws', async () => {
     const provider = makeProvider();
     // NOTE: deliberately NOT a stale-connection-shaped message — those trigger the
     // provider's one-shot retry (covered by the next test).
@@ -153,8 +153,8 @@ describe('SQLServerDataProvider ad-hoc SQL seam (real InternalRunQuery → Execu
     const result = await provider.RunQueryDirect({ SQL: 'SELECT Bogus FROM __mj.vwUsers' }, SYSTEM_USER);
 
     expect(result.Success).toBe(false);
-    expect(result.ErrorMessage).toContain('Ad-hoc query execution failed');
-    expect(result.ErrorMessage).toContain("Invalid column name 'Bogus'");
+    expect(result.ErrorMessage).toBe('The query failed. Details are in the server log.');
+    expect(result.ErrorMessage).not.toContain("Invalid column name 'Bogus'");
     expect(result.Results).toEqual([]);
     // The query WAS attempted — the failure came from the request, not the gate.
     expect(mssqlState.Queries).toHaveLength(1);

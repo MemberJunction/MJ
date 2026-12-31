@@ -7,7 +7,7 @@ import {
     Metadata,
     UserInfo
 } from "@memberjunction/core";
-import { UUIDsEqual } from "@memberjunction/global";
+import { IsValueEncrypted, UUIDsEqual } from "@memberjunction/global";
 
 import {
     MJAuditLogEntity,
@@ -63,7 +63,34 @@ const CREDENTIAL_ACCESS_AUDIT_LOG_TYPE_ID = '9375C9F9-1A58-44D6-9B09-8C6AF071438
  * openai.setApiKey(cred.values.apiKey);
  * ```
  */
+export interface CredentialEncryptionDiagnosticResolver {
+    ReportUnavailable(encryptedValue: string, credentialID: string): void;
+}
+
+export class CredentialValuesUnreadableError extends Error {
+    public readonly CredentialName: string;
+    public readonly CredentialID: string;
+    public readonly StillEncrypted: boolean;
+
+    constructor(credentialName: string, credentialId: string, stillEncrypted: boolean) {
+        super(
+            stillEncrypted
+                ? 'Encryption key unavailable — contact administrator'
+                : `Credential '${credentialName}' (${credentialId}) has values that are not a JSON object.`
+        );
+        this.name = 'CredentialValuesUnreadableError';
+        this.CredentialName = credentialName;
+        this.CredentialID = credentialId;
+        this.StillEncrypted = stillEncrypted;
+    }
+}
+
 export class CredentialEngine extends BaseEngine<CredentialEngine> {
+    private encryptionDiagnosticResolver?: CredentialEncryptionDiagnosticResolver;
+
+    public SetEncryptionDiagnosticResolver(resolver: CredentialEncryptionDiagnosticResolver): void {
+        this.encryptionDiagnosticResolver = resolver;
+    }
     // Cached entity data
     private _credentials: MJCredentialEntity[] = [];
     private _credentialTypes: MJCredentialTypeEntity[] = [];
@@ -259,7 +286,7 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 credential = this.resolveCredential(credentialName, options);
                 if (credential) {
                     // Values field is already decrypted by BaseEntity via field-level encryption
-                    values = this.parseCredentialValues(credential.Values) as T;
+                    values = this.parseCredentialValues(credential.Values, credential) as T;
                     source = 'database';
                 } else {
                     throw new Error(`Credential not found: ${credentialName}`);
@@ -292,7 +319,9 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 operation: 'Decrypt',
                 subsystem: options.subsystem,
                 success: false,
-                errorMessage: error instanceof Error ? error.message : String(error),
+                errorMessage: error instanceof CredentialValuesUnreadableError
+                    ? (error.StillEncrypted ? 'ENCRYPTION_KEY_UNAVAILABLE' : 'CREDENTIAL_VALUES_UNREADABLE')
+                    : error instanceof Error ? error.message : String(error),
                 durationMs: Date.now() - startTime
             });
             throw error;
@@ -514,18 +543,35 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     /**
      * Parses JSON credential values, handling already-parsed objects.
      */
-    private parseCredentialValues(valuesField: string): Record<string, string> {
+    private parseCredentialValues(valuesField: string, credential?: MJCredentialEntity): Record<string, string> {
         if (!valuesField) return {};
 
-        try {
-            // Handle case where it's already an object
-            if (typeof valuesField === 'object') {
-                return valuesField as Record<string, string>;
+        if (typeof valuesField === 'object') {
+            return valuesField as Record<string, string>;
+        }
+        const stillEncrypted = IsValueEncrypted(valuesField);
+        if (stillEncrypted) {
+            if (credential) {
+                try {
+                    this.encryptionDiagnosticResolver?.ReportUnavailable(valuesField, credential.ID);
+                } catch {
+                    // Diagnostic failures must never replace the safe credential error.
+                }
             }
-            return JSON.parse(valuesField);
+            throw new CredentialValuesUnreadableError(credential?.Name ?? 'unknown', credential?.ID ?? '', true);
+        }
+        try {
+            const parsed = JSON.parse(valuesField);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                throw new CredentialValuesUnreadableError(credential?.Name ?? 'unknown', credential?.ID ?? '', false);
+            }
+            return parsed as Record<string, string>;
         } catch (e) {
+            if (e instanceof CredentialValuesUnreadableError) {
+                throw e;
+            }
             LogError(`Failed to parse credential values: ${e}`);
-            return {};
+            throw new CredentialValuesUnreadableError(credential?.Name ?? 'unknown', credential?.ID ?? '', false);
         }
     }
 

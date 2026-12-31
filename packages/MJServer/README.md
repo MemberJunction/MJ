@@ -188,6 +188,12 @@ module.exports = {
     enabled: true,
   },
 
+  // Daily AI and message limits per user — see "Usage and read limits" below
+  usage: {
+    DailyCostUsd: 10,
+    DailyRecipients: 100,
+  },
+
   // Debugging — see "Debugging GraphQL requests" below
   loggingSettings: {
     graphql: {
@@ -196,6 +202,64 @@ module.exports = {
   },
 };
 ```
+
+### Usage and read limits (`usage`, `limits`)
+
+These limits are on by default. Raise them in `mj.config.cjs`, then restart MJAPI:
+
+```javascript
+module.exports = {
+  usage: {
+    DailyCostUsd: 10,      // US dollars of direct AI use per user per day
+    DailyRecipients: 100,  // message recipients per user per day
+  },
+  limits: {
+    ResourceGuards: {
+      MaxViewRows: 10_000,
+      MaxQueryRows: 10_000,
+    },
+  },
+};
+```
+
+There is no "off" value: each setting takes a positive number. To effectively remove a limit, set a very high one. The `usage` names are case-sensitive, and MJServer ignores names that it doesn't recognize.
+
+#### A user hit a limit: which setting to raise
+
+| What the user or server log shows | Setting | Default |
+|---|---|---|
+| `Usage limit exceeded: daily AI cost budget.` | `usage.DailyCostUsd` (see the note below) | `10` |
+| `Message could not be authorized` from **Send Single Message** (result code `MESSAGE_REFUSED`). The server log gives the reason: `Usage limit exceeded: daily message recipient limit.` | `usage.DailyRecipients` | `100` |
+| The same message, with `Recipient policy refused this message.` in the server log | Not a limit. `usage.AllowedDomains` or `usage.AllowedRecipients` doesn't allow the address. | n/a |
+| The same message, with no reason in the server log | Not a limit. An address isn't valid, or the action ran without a user. | n/a |
+| `Resource limit exceeded.` or `Read limit exceeded. Request a smaller page or batch.` | The matching `limits.ResourceGuards` value in the next table | see below |
+| `Embedding batch limit exceeded.` | `limits.ResourceGuards.MaxVectorBatchSize` | `500` |
+| `Usage limit exceeded: maximum concurrent AI requests (10).` | None. Each user can have 10 direct AI calls running at once. | `10` |
+| `Usage accounting is unavailable.` in the server log | Not a limit. Redis is configured or required (`usage.RequireRedis`) but can't be reached. | n/a |
+
+> **The daily AI limit is the lower of two settings.** `limits.Budgets.PerUserPerDay.MaxCostUsd` also applies to these calls when it is set (it is unset by default). Setting it to `250` changes nothing while `usage.DailyCostUsd` is still `10`, so raise both.
+
+#### What counts toward the daily limits
+
+- **`usage.DailyCostUsd`** limits direct AI calls: `ExecuteSimplePrompt`, `RunAIPrompt`, `EmbedText`, `{% AIPrompt %}` tags in templates, and scheduled user routines.
+  - The cost is estimated before the call and replaced with the actual cost afterwards, so a call is refused when its estimate is more than the user has left.
+  - `ExecuteSimplePrompt`, `RunAIPrompt` and `EmbedText` calls made with the system API key (`x-mj-api-key`) are exempt.
+- **`usage.DailyRecipients`** counts every recipient of the Send Single Message action. A message that the provider rejects is not counted. One whose delivery ends in an error still is, because it may have been sent.
+- **Reset:** both start again at midnight UTC. Set `limits.Budgets.PerUserPerDay.DayBoundaryTimezone` to use another time zone.
+- **More than one server:** without Redis, each MJAPI process keeps its own counts and loses them on restart. Configure Redis to share them.
+
+#### Read limits
+
+These apply to reads that a client requests through GraphQL, REST, MCP or A2A. The system user and MJ's own server reads are not limited.
+
+| `limits.ResourceGuards` setting | Default | Limits |
+|---|---|---|
+| `MaxViewRows` | `10_000` | Rows from one view. Asking for more is refused. So is a view that has more rows, unless the request sets `MaxRows` or the entity sets `UserViewMaxRows`; those return one page. |
+| `MaxQueryRows` | `10_000` | Rows from one query |
+| `MaxResultBytes` | `16 * 1024 * 1024` | Size of one result |
+| `MaxBatchItems` | `100` | Views or queries in one request |
+| `MaxBatchBytes` | `32 * 1024 * 1024` | Combined size of the results of one request |
+| `MaxVectorBatchSize` | `500` | Texts in one `EmbedText` call |
 
 ### Debugging GraphQL requests
 
@@ -462,10 +526,12 @@ The server finds the MJ user by the email address in the token. Email-verificati
 - Missing, `null`, or blank string means **omitted** (`undefined`).
 - If **either** `email_verified` or `xms_edov` normalizes to `false`, the token is **always refused**, even when `requireVerifiedEmail` is off. This check runs before user lookup and before automatic user creation.
 
-Each provider entry accepts `requireVerifiedEmail` (default `false`). It also applies to MCP bearer and OAuth proxy validation for that provider. When it is on:
+Each provider entry accepts `requireVerifiedEmail` (default `false`), and `userHandling.requireVerifiedEmail` provides an opt-in server-wide default (also `false` by default, so existing Entra ID and local deployments retain their existing behavior). Both also apply to MCP bearer and OAuth proxy validation. When either is enabled (and not exempted via `userHandling.verifiedEmailOptionalProviders`):
 
 - The token must carry a verified claim (`email_verified` or `xms_edov` normalizing to `true`), or be an MJ magic-link token when claims are omitted.
 - Only the token's `email` claim is used to find the user. Fallback claims such as `preferred_username`, `cognito:username`, `unique_name`, or `upn` are not used.
+
+For enterprise IdPs (such as Microsoft Entra ID tenants) whose tokens omit both `email_verified` and `xms_edov` (and may supply only `preferred_username`), add the provider name (e.g. `'azure'`) or issuer URL to `userHandling.verifiedEmailOptionalProviders` when enabling global `userHandling.requireVerifiedEmail: true`. Even for listed providers, an explicit `email_verified: false` or `xms_edov: false` claim is always refused, and a per-provider `requireVerifiedEmail: true` setting still requires a verified `email` claim.
 
 ```javascript
 authProviders: [
@@ -482,13 +548,13 @@ authProviders: [
 ]
 ```
 
-Turn `requireVerifiedEmail` on for providers that let people sign up with an unverified address (for example Auth0 database connections, Okta self-service registration, Cognito). When it is off, a token that omits both `email_verified` and `xms_edov` is accepted.
+Turn `requireVerifiedEmail` on for providers that let people sign up with an unverified address (for example Auth0 database connections, Okta self-service registration, Cognito). When both global and per-provider `requireVerifiedEmail` are off, a token that omits both `email_verified` and `xms_edov` is accepted.
 
-**Where to set `requireVerifiedEmail`.** In `mj.config.cjs` the value must be a boolean; any other value stops the server at startup. In `AdditionalConfiguration`, `true` turns the strict rule on; any other value except `false` (for example the text `"true"`) also turns it on and logs an error. A missing value leaves it off.
+**Where to set per-provider `requireVerifiedEmail`.** In `mj.config.cjs` the value must be a boolean; any other value stops the server at startup. In `AdditionalConfiguration`, `true` turns the strict rule on; any other value except `false` (for example the text `"true"`) also turns it on and logs an error. A missing value leaves it off.
 
 - **`mj.config.cjs`:** add `requireVerifiedEmail: true` to the provider entry, as in the example above.
-- **Environment variables only:** providers that are configured only through environment variables (for example `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`) cannot turn the option on. To turn it on, declare the provider in the `authProviders` array of `mj.config.cjs` or add a row to the `MJ: Authentication Providers` table. An `authProviders` array in the config file replaces the providers from environment variables.
-- **`MJ: Authentication Providers` table:** put `{"requireVerifiedEmail": true}` in `AdditionalConfiguration`. A row with the same `Name` as a provider from the config file replaces that provider, so the option then follows the row, not the config file.
+- **Environment variables only:** providers that are configured only through environment variables (for example `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`) cannot turn the per-provider option on, and a metadata row in `MJ: Authentication Providers` sharing the env-discovered `Name` (such as `'auth0'`) is skipped so database writes cannot override server-configured providers. To turn it on, declare the provider in the `authProviders` array of `mj.config.cjs`, or enable global `userHandling.requireVerifiedEmail: true` (or remove the env variables if you manage the provider purely via `MJ: Authentication Providers`). An `authProviders` array in the config file replaces the providers from environment variables.
+- **`MJ: Authentication Providers` table:** put `{"requireVerifiedEmail": true}` in `AdditionalConfiguration`. Providers declared in the config file take precedence over database rows sharing the same `Name` (a metadata row with a duplicate `Name` is ignored so database writes cannot override configured providers).
 
 **Which claim gives the address.** The values below come from each provider class's `extractUserInfo`.
 

@@ -33,7 +33,7 @@
  */
 import { Resolver, Mutation, Arg, Ctx, Int, Float, ObjectType, Field, PubSub, PubSubEngine } from 'type-graphql';
 import { AppContext, UserPayload } from '../types.js';
-import { AuthorizationEvaluator, UserInfo, IMetadataProvider, LogError, LogStatus, RunView, BaseEntity } from '@memberjunction/core';
+import { MarkClientSafeRefusal, AuthorizationEvaluator, UserInfo, IMetadataProvider, LogError, LogStatus, RunView, BaseEntity } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual, IsValidUUID } from '@memberjunction/global';
 import {
     MJAIAgentEntity,
@@ -588,7 +588,7 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         const conversation = await provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', contextUser);
         const loaded = await conversation.Load(trimmed);
         if (!loaded) {
-            throw new Error('Not authorized to start a session on this conversation.');
+            throw MarkClientSafeRefusal(new Error('Not authorized to start a session on this conversation.'));
         }
         const access = AuthorizeSessionAccess(
             {
@@ -599,7 +599,7 @@ export class RealtimeClientSessionResolver extends ResolverBase {
             contextUser,
         );
         if (!access.Allowed) {
-            throw new Error('Access denied: you do not have access to the requested conversation');
+            throw MarkClientSafeRefusal(new Error('Access denied: you do not have access to the requested conversation'));
         }
         return trimmed;
     }

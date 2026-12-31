@@ -4,7 +4,8 @@ import 'reflect-metadata';
  * The delete mutation and transaction groups send the record back to the caller. Those values
  * go out with the encrypted-field rule: a field the API may not decrypt comes back masked.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+vi.mock('../config.js', () => ({ configInfo: { multiTenancy: { enabled: false, contextSource: 'header' } } }));
 import { BaseEntity, CompositeKey, EntityInfo, UserInfo, UserRoleInfo } from '@memberjunction/core';
 import type { IEntityDataProvider } from '@memberjunction/core';
 import { ENCRYPTED_SENTINEL } from '@memberjunction/global';

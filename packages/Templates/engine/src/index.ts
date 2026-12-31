@@ -1,4 +1,6 @@
 export * from './TemplateEngine';
+export * from './TemplateRenderUser';
+export * from './TemplateRenderPolicy';
 export * from './NunjucksSandbox';
 export * from './NunjucksCompileGuard';
 export * from './TemplateSandboxError';

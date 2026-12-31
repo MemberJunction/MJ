@@ -19,6 +19,7 @@ import { looksLikeLoopEnvelope } from './native-tools/dual-channel';
 import { MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended, MJAIPromptEntityExtended, MJAIAgentEntityExtended, MJAIModelEntityExtended, MJAIPromptRunEntityExtended } from "@memberjunction/ai-core-plus";
 import { UserInfo, Metadata, RunView, LogStatus, LogStatusEx, LogError, LogErrorEx, IsVerboseLoggingEnabled, IMetadataProvider, DatabaseProviderBase } from '@memberjunction/core';
 import { AgentRunWatchdog } from './agent-run-watchdog';
+import { IsRuntimeAddedAction } from './runtime-action-changes';
 import { AIPromptRunner, GetToolCallingDecision } from '@memberjunction/ai-prompts';
 import { ChatMessage, ChatMessageContent, ChatMessageContentBlock, AIErrorType, BaseRealtimeModel, GetAIAPIKey, CredentialScopeAllows, IRealtimeSession, JSONObject, RealtimeSessionParams, RealtimeTranscript, RealtimeToolCall, RealtimeUsage, ChatToolChoice } from '@memberjunction/ai';
 import { BaseAgentType } from './agent-types/base-agent-type';
@@ -53,7 +54,7 @@ import { BuildRealtimeAgentFraming } from './realtime/realtime-tool-broker';
 import { RealtimeRecordingController, RealtimeRecordingMedia } from './realtime/realtime-recording-capture';
 import { resolveRecordingStorageAccountID, storeRealtimeRecording } from './realtime/realtime-recording-store';
 import { AIEngine } from '@memberjunction/aiengine';
-import { ActionEngineServer } from '@memberjunction/actions';
+import { ActionEngineServer, WithExecutingAgent } from '@memberjunction/actions';
 import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import { AgentMemoryContextBuilder } from './agent-memory-context-builder';
 import { ConversationCompactionManager, CompactionOutcome, EffectiveContextBudget } from './ConversationCompactionManager';
@@ -1431,6 +1432,11 @@ export class BaseAgent {
     }
 
     public async Execute<C = any, R = any>(params: ExecuteAgentParams<C>): Promise<ExecuteAgentResult<R>> {
+        const run = () => this.executeInAgentScope<C, R>(params);
+        return typeof WithExecutingAgent === 'function' && params.agent?.ID ? WithExecutingAgent(params.agent.ID, run) : run();
+    }
+
+    private async executeInAgentScope<C = any, R = any>(params: ExecuteAgentParams<C>): Promise<ExecuteAgentResult<R>> {
         // Capture per-request provider for the duration of this execution so all entity
         // saves go through the isolated provider, never the global singleton's transaction.
         this._activeProvider = params.provider ?? Metadata.Provider;
@@ -7454,18 +7460,22 @@ The context is now within limits. Please retry your request with the recovered c
                 (actionContext as Record<string, unknown>).__resolvedStorageAccountId = this._resolvedStorageAccountId;
             }
 
-            // Execute the action and return the full ActionResult
-            const result = await actionEngine.RunAction({
+            // Execute the action and return the full ActionResult via server-bound agent dispatch
+            const runParams = {
                 Action: actionEntity,
                 Params: actionParams,
-                ContextUser: contextUser,
+                ContextUser: contextUser ?? params.contextUser,
+                Provider: this.ProviderToUse,
                 Filters: [],
                 SkipActionLog: false,
                 Context: actionContext,
                 // AICredentialScope → actions-base's RuntimeCredentialScope mirror: a value added to the
                 // former and not the latter fails to compile here, so the two cannot drift apart.
                 CredentialScope: params.CredentialScope
-            });
+            };
+            const result = typeof actionEngine.RunAgentAction === 'function'
+                ? await actionEngine.RunAgentAction(runParams, params.agent?.ID ?? '', IsRuntimeAddedAction(params, actionEntity.ID))
+                : await actionEngine.RunAction(runParams);
             
             if (result.Success) {
                 this.logStatus(`   ✅ Action '${action.name}' completed successfully`, true, params);

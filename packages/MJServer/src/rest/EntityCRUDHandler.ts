@@ -1,4 +1,4 @@
-import { 
+import { MarkClientSafeRefusal, IsClientSafeRefusal, FieldSecurityError, 
     BaseEntity, CompositeKey, EntityDeleteOptions, EntityPermissionType, 
     EntitySaveOptions, LogError, LoadRecordPassingReadHooks, Metadata, ProjectEntityValuesForUser, UserInfo 
 } from '@memberjunction/core';
@@ -70,9 +70,12 @@ export class EntityCRUDHandler {
             }
             
             return { success: true, entity: await this.projectedDataObject(entity, user, md) };
-        } catch (error: any) {
+        } catch (error: unknown) {
             LogError(error);
-            return { success: false, error: error?.message || 'Unknown error' };
+            if (error instanceof Error && (error.name === FieldSecurityError.ErrorName || IsClientSafeRefusal(error))) {
+                return MarkClientSafeRefusal({ success: false, error: error.message });
+            }
+            return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
         }
     }
     
@@ -116,9 +119,12 @@ export class EntityCRUDHandler {
             }
             
             return { success: true, entity: await this.projectedDataObject(entity, user, md) };
-        } catch (error: any) {
+        } catch (error: unknown) {
             LogError(error);
-            return { success: false, error: error?.message || 'Unknown error' };
+            if (error instanceof Error && (error.name === FieldSecurityError.ErrorName || IsClientSafeRefusal(error))) {
+                return MarkClientSafeRefusal({ success: false, error: error.message });
+            }
+            return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
         }
     }
     
@@ -200,9 +206,12 @@ export class EntityCRUDHandler {
             }
             
             return { success: true, entity: await this.projectedDataObject(entity, user, md) };
-        } catch (error: any) {
+        } catch (error: unknown) {
             LogError(error);
-            return { success: false, error: error?.message || 'Unknown error' };
+            if (error instanceof Error && (error.name === FieldSecurityError.ErrorName || IsClientSafeRefusal(error))) {
+                return MarkClientSafeRefusal({ success: false, error: error.message });
+            }
+            return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
         }
     }
     
@@ -249,9 +258,12 @@ export class EntityCRUDHandler {
             }
             
             return { success: true };
-        } catch (error: any) {
+        } catch (error: unknown) {
             LogError(error);
-            return { success: false, error: error?.message || 'Unknown error' };
+            if (error instanceof Error && (error.name === FieldSecurityError.ErrorName || IsClientSafeRefusal(error))) {
+                return MarkClientSafeRefusal({ success: false, error: error.message });
+            }
+            return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
         }
     }
     

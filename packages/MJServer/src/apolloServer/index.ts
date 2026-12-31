@@ -2,7 +2,9 @@ import { ApolloServer, ApolloServerOptions, ApolloServerPlugin } from '@apollo/s
 import { ApolloServerPluginDrainHttpServer } from '@apollo/server/plugin/drainHttpServer';
 import { Disposable } from 'graphql-ws';
 import { Server } from 'http';
-import { enableIntrospection } from '../config.js';
+import { configInfo, enableIntrospection } from '../config.js';
+import { CreateOperationLimitRules } from './OperationLimits.js';
+import { CreateReadLimitsBudgetPlugin } from './ReadLimitsBudgetPlugin.js';
 import { AppContext } from '../types.js';
 import { Metadata } from '@memberjunction/core';
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
@@ -80,6 +82,7 @@ const buildApolloServer = (
 ) => {
   const builtInPlugins: ApolloServerPlugin[] = [
     ApolloServerPluginDrainHttpServer({ httpServer }),
+    CreateReadLimitsBudgetPlugin(),
     integrationOperationTracer,
     {
       async serverWillStart() {
@@ -112,6 +115,7 @@ const buildApolloServer = (
     // replaces this one and takes on that job.
     formatError: StripSQLFromGraphQLError,
     ...configOverride,
+    validationRules: [...CreateOperationLimitRules(configInfo.graphqlQueryLimits), ...(configOverride.validationRules ?? [])],
   });
 };
 
