@@ -42,7 +42,7 @@
  * already been answered.
  */
 
-import { BaseEntity, BaseEntityResult, EntityDeleteOptions, EntitySaveOptions, LogError, LogStatus, Metadata, IMetadataProvider, RunInEntityTransaction, ServerOperationScopeManager, UserInfo, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
+import { BaseEntity, BaseEntityResult, EntityDeleteOptions, EntitySaveOptions, IsOwnerOrSystemUser, LogError, LogStatus, Metadata, IMetadataProvider, RunInEntityTransaction, ServerOperationScopeManager, UserInfo, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import {
     AGENT_REQUESTS_ENTITY,
@@ -79,7 +79,6 @@ import {
     IsInAutoPromotionCloseRequestScope,
     IsInCanonWithdrawScope,
     IsInHumanTaskProviderClearScope,
-    IsOwnerOrSystemUser,
     ParseOwnerConflictDecision,
     type ProviderAnswerMark,
     ResolveCanonGovernanceResponderUser,

@@ -30,6 +30,8 @@ import {
     CompositeKey,
     EntityPermissionType,
     IMetadataProvider,
+    IsAnonymousPrincipal,
+    IsOwnerOrSystemUser,
     IsPostRunViewProtectedEntity,
     LogError,
     Metadata,
@@ -124,18 +126,6 @@ type TrackedFileRow = Pick<MJFileEntity, 'ID' | 'Name' | 'ProviderKey'>;
  * ```
  */
 export class StorageAccessEvaluator extends BaseSingleton<StorageAccessEvaluator> {
-    /**
-     * **The current product rule: a storage account with NO `MJ: File Storage Account Permissions` rows is open to every
-     * authenticated user, for both Read and Write.** The admin UI documents it ("If no roles are selected, all authorized
-     * users have access"), and every account created before account permissions existed relies on it. Entity-level
-     * permissions on `MJ: Files` still apply on top.
-     *
-     * This is the ONLY place the rule lives. Flipping it to "no rows means closed" is a product decision that needs a data
-     * migration writing an explicit `Everyone` row (CanRead, and CanWrite where wanted) for every existing account without
-     * rows — otherwise every such account goes dark at deploy time.
-     */
-    private static readonly ACCOUNT_WITHOUT_PERMISSION_ROWS_IS_OPEN = true;
-
     /** Returns the global singleton instance. */
     public static get Instance(): StorageAccessEvaluator {
         return super.getInstance<StorageAccessEvaluator>();
@@ -206,17 +196,20 @@ export class StorageAccessEvaluator extends BaseSingleton<StorageAccessEvaluator
     }
 
     /**
-     * The decision for ONE account, given all of its permission rows: open when it has none (the current product rule —
-     * see {@link ACCOUNT_WITHOUT_PERMISSION_ROWS_IS_OPEN}), otherwise granted when any row both allows `access`
-     * (`CanRead` / `CanWrite`) and applies to `user` (an `Everyone` row, a `Role` row for one of `user.UserRoles`, or a
-     * `User` row naming `user.ID`). A user that cannot be evaluated (no ID, or no `UserRoles` array) is refused.
+     * The decision for ONE account, given all of its permission rows: Owners and the MJ System user always have access;
+     * otherwise an account with zero permission rows is closed (default-deny), and access is granted only when a row
+     * both allows `access` (`CanRead` / `CanWrite`) and applies to `user` (an `Everyone` row for a non-anonymous user,
+     * a `Role` row for one of `user.UserRoles`, or a `User` row naming `user.ID`).
      */
     public GrantsAccess(rows: StorageAccountPermissionRow[], user: UserInfo, access: StorageAccountAccess): boolean {
         if (!this.canEvaluate(user)) {
             return false;
         }
+        if (IsOwnerOrSystemUser(user)) {
+            return true;
+        }
         if (rows.length === 0) {
-            return StorageAccessEvaluator.ACCOUNT_WITHOUT_PERMISSION_ROWS_IS_OPEN;
+            return false;
         }
         const roleIDs = new Set(user.UserRoles.map(r => NormalizeUUID(r.RoleID)));
         return rows.some(row => this.rowGrants(row, user, roleIDs, access));
@@ -398,7 +391,7 @@ export class StorageAccessEvaluator extends BaseSingleton<StorageAccessEvaluator
         }
         switch (row.Type) {
             case 'Everyone':
-                return true;
+                return !IsAnonymousPrincipal(user);
             case 'User':
                 return row.UserID != null && UUIDsEqual(row.UserID, user.ID);
             case 'Role':

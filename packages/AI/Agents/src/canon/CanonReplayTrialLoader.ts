@@ -16,7 +16,7 @@ import {
 } from '@memberjunction/core';
 import { ReadKnowledgeHubSettingsWithSystemAuthority } from '@memberjunction/core-entities';
 import { CleanAndParseJSON, EscapeSQLString, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
-import { IsOwnerOrSystemUser } from './CanonGovernanceRequestHelpers';
+import { IsOwnerOrSystemUser } from '@memberjunction/core';
 import {
     DEFAULT_MAX_REPLAY_TRIALS,
     MIN_REPLAY_TRIALS,

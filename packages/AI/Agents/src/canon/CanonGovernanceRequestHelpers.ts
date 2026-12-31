@@ -9,6 +9,7 @@
  */
 
 import {
+    IsOwnerOrSystemUser,
     LogError,
     RunInEntityTransaction,
     RunView,
@@ -153,15 +154,6 @@ export function ConsumeAgentRequestProviderAnswer(request: MJAIAgentRequestEntit
     const mark = providerAnswersByRequest.get(request) ?? null;
     providerAnswersByRequest.delete(request);
     return mark;
-}
-
-/**
- * True when `user` is an `Owner` (`MJUserSchema.shape.Type === 'Owner'`) or the server system user
- * (`WellKnownUserSource.Instance.IsSystemUser(user)`, Finding 518).
- */
-export function IsOwnerOrSystemUser(user: UserInfo | null | undefined): boolean {
-    if (!user) return false;
-    return user.Type?.trim().toLowerCase() === 'owner' || WellKnownUserSource.Instance.IsSystemUser(user);
 }
 
 /** Parses an owner's decision from a D62 `Canon Instance Constraint Conflict` `ResponseData` payload. */

@@ -57,6 +57,7 @@ const ACCOUNTS = [
     { ID: ACCOUNT_RESTRICTED, Name: 'Finance S3', ProviderID: PROVIDER_RESTRICTED },
 ];
 const PERMISSIONS = [
+    { FileStorageAccountID: ACCOUNT_OPEN, Type: 'Everyone', RoleID: null, UserID: null, CanRead: true, CanWrite: true },
     { FileStorageAccountID: ACCOUNT_RESTRICTED, Type: 'Role', RoleID: ROLE_FINANCE, UserID: null, CanRead: true, CanWrite: true },
 ];
 /** HR's row tracks hr/secret.pdf; plainUser created an alias row pointing at the same object. plainUser reads only the alias. */
