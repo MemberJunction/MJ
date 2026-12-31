@@ -18,7 +18,7 @@ import {
     LogError,
     ProjectEntityValueRowsForUser,
     ProjectEntityValuesForUser,
-    PublicOperationError,
+    PublicRemoteOperationError,
     REMOTE_OP_RESULT_CODES,
     RemoteOperationError,
     RemoteOpPrincipalClass,
@@ -121,14 +121,14 @@ export class UserSettingsGetMineServerOperation extends UserSettingsGetMineOpera
         user: UserInfo,
     ): Promise<UserSettingsGetMineOutput> {
         if (!isAuthenticatedNamedUser(user)) {
-            throw new PublicOperationError('UNAUTHENTICATED', 'Authentication is required.');
+            throw new PublicRemoteOperationError('UNAUTHENTICATED', 'Authentication is required.');
         }
 
         const filters: string[] = [`UserID = '${EscapeSQLString(user.ID)}'`];
 
         if (Array.isArray(input?.Keys) && input.Keys.length > 0) {
             if (input.Keys.length > MAX_USER_SETTINGS_KEYS) {
-                throw new PublicOperationError(
+                throw new PublicRemoteOperationError(
                     'INVALID_INPUT',
                     `Keys cannot contain more than ${MAX_USER_SETTINGS_KEYS} entries.`,
                 );
@@ -136,7 +136,7 @@ export class UserSettingsGetMineServerOperation extends UserSettingsGetMineOpera
             const cleanKeys: string[] = [];
             for (const rawKey of input.Keys) {
                 if (typeof rawKey !== 'string' || !VALID_USER_SETTING_KEY_PATTERN.test(rawKey.trim())) {
-                    throw new PublicOperationError('INVALID_INPUT', 'Each setting key must be a valid setting identifier.');
+                    throw new PublicRemoteOperationError('INVALID_INPUT', 'Each setting key must be a valid setting identifier.');
                 }
                 cleanKeys.push(`'${EscapeSQLString(rawKey.trim())}'`);
             }
@@ -146,7 +146,7 @@ export class UserSettingsGetMineServerOperation extends UserSettingsGetMineOpera
         if (typeof input?.KeyPrefix === 'string' && input.KeyPrefix.trim().length > 0) {
             const prefix = input.KeyPrefix.trim();
             if (prefix.length > MAX_USER_SETTING_PREFIX_LENGTH || !VALID_USER_SETTING_KEY_PATTERN.test(prefix)) {
-                throw new PublicOperationError(
+                throw new PublicRemoteOperationError(
                     'INVALID_INPUT',
                     `KeyPrefix must be a valid setting prefix of at most ${MAX_USER_SETTING_PREFIX_LENGTH} characters.`,
                 );
@@ -218,21 +218,21 @@ export class UserSettingsSetMineServerOperation extends UserSettingsSetMineOpera
         user: UserInfo,
     ): Promise<UserSettingsSetMineOutput> {
         if (!isAuthenticatedNamedUser(user)) {
-            throw new PublicOperationError('UNAUTHENTICATED', 'Authentication is required.');
+            throw new PublicRemoteOperationError('UNAUTHENTICATED', 'Authentication is required.');
         }
 
         const setting = typeof input?.Setting === 'string' ? input.Setting.trim() : '';
         if (!VALID_USER_SETTING_KEY_PATTERN.test(setting)) {
-            throw new PublicOperationError(
+            throw new PublicRemoteOperationError(
                 'INVALID_INPUT',
                 'Setting must be 1-255 characters containing only letters, digits, _, ., :, /, or -.',
             );
         }
         if (input?.Value !== null && typeof input?.Value !== 'string') {
-            throw new PublicOperationError('INVALID_INPUT', 'Value must be a string or null.');
+            throw new PublicRemoteOperationError('INVALID_INPUT', 'Value must be a string or null.');
         }
         if (typeof input.Value === 'string' && Buffer.byteLength(input.Value, 'utf8') > MAX_USER_SETTING_VALUE_BYTES) {
-            throw new PublicOperationError(
+            throw new PublicRemoteOperationError(
                 'INPUT_TOO_LARGE',
                 `Setting value exceeds maximum allowed size of ${MAX_USER_SETTING_VALUE_BYTES} bytes.`,
             );
@@ -322,7 +322,7 @@ export class UserProfileGetMeServerOperation extends UserProfileGetMeOperation {
         user: UserInfo,
     ): Promise<UserProfileGetMeOutput> {
         if (!isAuthenticatedNamedUser(user)) {
-            throw new PublicOperationError('UNAUTHENTICATED', 'Authentication is required.');
+            throw new PublicRemoteOperationError('UNAUTHENTICATED', 'Authentication is required.');
         }
 
         const rv = RunView.FromMetadataProvider(provider);
@@ -340,13 +340,13 @@ export class UserProfileGetMeServerOperation extends UserProfileGetMeOperation {
 
         if (!result.Success) {
             LogError(`UserProfile.GetMe failed to query MJ: Users for user '${user.ID}': ${result.ErrorMessage ?? 'Unknown error'}`);
-            throw new PublicOperationError(
+            throw new PublicRemoteOperationError(
                 REMOTE_OP_RESULT_CODES.SERVICE_UNAVAILABLE,
                 'Unable to load user profile at this time.',
             );
         }
         if (!result.Results || result.Results.length === 0) {
-            throw new PublicOperationError(
+            throw new PublicRemoteOperationError(
                 REMOTE_OP_RESULT_CODES.NOT_FOUND,
                 'User profile was not found.',
             );
@@ -358,7 +358,7 @@ export class UserProfileGetMeServerOperation extends UserProfileGetMeOperation {
             ? ProjectEntityValuesForUser(provider, usersEntity, raw, user)
             : raw;
         if (!projected) {
-            throw new PublicOperationError(
+            throw new PublicRemoteOperationError(
                 REMOTE_OP_RESULT_CODES.FORBIDDEN,
                 'Not authorized to view user profile.',
             );

@@ -363,14 +363,14 @@ export interface IRemoteOperationAuditSink {
  * Subclasses `Error` directly so `@memberjunction/core` has no circular dependency between
  * `baseRemotableOperation.ts` and `remoteOperationGovernance.ts`.
  */
-export class PublicOperationError extends Error {
+export class PublicRemoteOperationError extends Error {
     public readonly ResultCode: string;
     public readonly HttpStatus?: number;
     public readonly IsPublicSafe = true as const;
 
     constructor(resultCode: string, message: string, httpStatus?: number) {
         super(message);
-        this.name = 'PublicOperationError';
+        this.name = 'PublicRemoteOperationError';
         this.ResultCode = resultCode;
         this.HttpStatus = httpStatus;
     }
@@ -618,7 +618,7 @@ export function ResolveRemoteOpPrincipalClass(
  */
 export function SanitizeRemoteOpInput<T>(value: T, depth = 0): T {
     if (depth > MAX_INPUT_SANITIZE_DEPTH) {
-        throw new PublicOperationError('INVALID_INPUT', 'Input payload exceeds maximum allowed nesting depth.', 400);
+        throw new PublicRemoteOperationError('INVALID_INPUT', 'Input payload exceeds maximum allowed nesting depth.', 400);
     }
     if (value === null || value === undefined || typeof value !== 'object') {
         return value;
@@ -652,7 +652,7 @@ const RAW_SQL_OR_DRIVER_LEAK_PATTERN =
 
 export function RedactRemoteOperationErrorMessage(error: unknown, isExternalChannel = false): string {
     const rawMessage = error instanceof Error ? error.message : String(error ?? 'Operation failed');
-    const isExplicitPublicError = error instanceof PublicOperationError;
+    const isExplicitPublicError = error instanceof PublicRemoteOperationError;
     if (isExplicitPublicError) {
         return rawMessage.trim() || 'Operation failed.';
     }

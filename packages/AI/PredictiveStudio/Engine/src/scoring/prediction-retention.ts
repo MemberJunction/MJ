@@ -14,6 +14,7 @@
  * row through `BaseEntity.Delete()`, so Record Changes records every delete.
  */
 import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { RunPredictiveUnboundedRead } from '../util/unbounded-read';
 import type { MJFeatureValueEntity, MJMLModelScoringBindingEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString } from '@memberjunction/global';
 import { PredictionViewAuthorization, UtcDay } from '@memberjunction/predictive-studio-core';
@@ -233,20 +234,20 @@ export class ProviderPredictionRetentionStore implements IPredictionRetentionSto
 
   /** @inheritdoc */
   public async ReadRetainedBindings(): Promise<RetentionBindingRow[]> {
-    const r = await RunView.FromMetadataProvider(this.provider).RunView<RetentionBindingRow>({
+    const r = await RunPredictiveUnboundedRead(() => RunView.FromMetadataProvider(this.provider).RunView<RetentionBindingRow>({
       EntityName: 'MJ: ML Model Scoring Bindings', ExtraFilter: 'RetentionDays IS NOT NULL',
       Fields: ['ID', 'FeatureName', 'Status', 'RetentionDays'], OrderBy: 'ID', ResultType: 'simple', IgnoreMaxRows: true, BypassCache: true,
-    }, this.user);
+    }, this.user));
     if (!r.Success) throw new Error(`PredictionRetention: reading the scoring bindings with a retention failed: ${r.ErrorMessage || 'unknown error'}`);
     return r.Results;
   }
 
   /** @inheritdoc */
   public async ReadBindingsWithoutViewAuthorization(): Promise<UnauthorizedBinding[]> {
-    const r = await RunView.FromMetadataProvider(this.provider).RunView<MJMLModelScoringBindingEntity>({
+    const r = await RunPredictiveUnboundedRead(() => RunView.FromMetadataProvider(this.provider).RunView<MJMLModelScoringBindingEntity>({
       EntityName: 'MJ: ML Model Scoring Bindings', ExtraFilter: 'ViewAuthorizationID IS NULL', OrderBy: 'ID',
       ResultType: 'entity_object', IgnoreMaxRows: true, BypassCache: true,
-    }, this.user);
+    }, this.user));
     if (!r.Success) throw new Error(`PredictionRetention: reading the scoring bindings without a view authorization failed: ${r.ErrorMessage || 'unknown error'}`);
     return r.Results.map((binding) => ({
       ID: binding.ID,

@@ -6,6 +6,8 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+const owner = vi.hoisted(() => ({ ID: 'a1111111-1111-4111-8111-111111111111', IsActive: true }));
+
 vi.mock('os', () => ({
     default: { hostname: () => 'test-host' },
     hostname: () => 'test-host',
@@ -15,6 +17,7 @@ interface JobRow {
     ID: string;
     Name: string;
     Status: string;
+    OwnerUserID: string;
     JobTypeID: string;
     CronExpression: string;
     Timezone: string;
@@ -283,7 +286,7 @@ vi.mock('@memberjunction/core', () => ({
             return {};
         }
         public get ContextUser(): { ID: string } {
-            return { ID: 'user-1' };
+            return owner;
         }
         static getInstance<T>(): T {
             const ctor = this as unknown as { __instance?: T } & (new () => T);
@@ -293,7 +296,7 @@ vi.mock('@memberjunction/core', () => ({
             return ctor.__instance;
         }
     },
-    UserInfo: class UserInfo { ID = 'user-1'; },
+    UserInfo: class UserInfo { ID = owner.ID; IsActive = owner.IsActive; },
     RLSSessionContext: {
         Instance: {
             RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
@@ -365,6 +368,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     }
     return {
         BaseSingleton,
+        IsValidUUID: actual.IsValidUUID,
         ToEpochMs: actual.ToEpochMs,
         UUIDSet: actual.UUIDSet,
         UUIDMap: actual.UUIDMap,
@@ -411,6 +415,7 @@ function makeJobRow(overrides: Partial<JobRow> = {}): JobRow {
         ID: 'job-1',
         Name: 'Quarter-Hour Sync',
         Status: 'Active',
+        OwnerUserID: owner.ID,
         JobTypeID: 'type-1',
         CronExpression: '0 */15 * * * *',
         Timezone: 'UTC',

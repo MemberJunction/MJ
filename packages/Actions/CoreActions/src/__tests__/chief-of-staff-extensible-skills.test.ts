@@ -293,7 +293,7 @@ describe('Chief of Staff Extensible Skills — Typed Core Actions, Rhythms, Sugg
             { ID: 'act-tasks-brief', Name: 'Get My Tasks Briefing' } as never,
             { ID: 'act-plan-brief', Name: 'Get My Planning Briefing' } as never,
         ]);
-        vi.spyOn(ActionEngineServer.Instance, 'RunAction').mockImplementation(async (p) => {
+        vi.spyOn(ActionEngineServer.Instance, 'RunNestedAction').mockImplementation(async (p) => {
             if (p.Action.ID === 'act-tasks-brief') {
                 return {
                     Success: true,
@@ -343,7 +343,7 @@ describe('Chief of Staff Extensible Skills — Typed Core Actions, Rhythms, Sugg
         vi.spyOn(ActionEngineServer.Instance, 'Actions', 'get').mockReturnValue([
             { ID: 'act-tasks-brief', Name: 'Get My Tasks Briefing' } as never,
         ]);
-        vi.spyOn(ActionEngineServer.Instance, 'RunAction').mockResolvedValue({
+        vi.spyOn(ActionEngineServer.Instance, 'RunNestedAction').mockResolvedValue({
             Success: true,
             Message: 'Tasks briefing: 1 overdue.',
             Result: { Success: true, ResultCode: 'SUCCESS' },
@@ -385,7 +385,7 @@ describe('Chief of Staff Extensible Skills — Typed Core Actions, Rhythms, Sugg
             { ID: 'act-slow', Name: 'Slow Briefing' } as never,
             { ID: 'act-big', Name: 'Verbose Briefing' } as never,
         ]);
-        vi.spyOn(ActionEngineServer.Instance, 'RunAction').mockImplementation(async (p) => {
+        vi.spyOn(ActionEngineServer.Instance, 'RunNestedAction').mockImplementation(async (p) => {
             if (p.Action.ID === 'act-slow') {
                 return await new Promise((resolve) =>
                     setTimeout(

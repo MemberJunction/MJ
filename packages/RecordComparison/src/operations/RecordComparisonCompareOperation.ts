@@ -11,7 +11,7 @@
  * @module @memberjunction/record-comparison
  */
 import { RegisterClass } from '@memberjunction/global';
-import { BaseRemotableOperation, CompositeKey, IMetadataProvider, KeyValuePair, PublicOperationError, UserInfo } from '@memberjunction/core';
+import { BaseRemotableOperation, CompositeKey, IMetadataProvider, KeyValuePair, PublicRemoteOperationError, UserInfo } from '@memberjunction/core';
 import {
     RecordComparisonCompareOperation,
     type RecordComparisonCompareInput,
@@ -29,7 +29,7 @@ export class RecordComparisonCompareServerOperation extends RecordComparisonComp
 
     public override GetScopeResourceIds(input: RecordComparisonCompareInput): string[] {
         if (input?.EntityName !== undefined && input?.EntityName !== null && typeof input.EntityName !== 'string') {
-            throw new PublicOperationError('INVALID_INPUT', 'EntityName must be a string.');
+            throw new PublicRemoteOperationError('INVALID_INPUT', 'EntityName must be a string.');
         }
         const entityName = typeof input?.EntityName === 'string' ? input.EntityName.trim() : '';
         return entityName ? [entityName] : [];
@@ -40,10 +40,10 @@ export class RecordComparisonCompareServerOperation extends RecordComparisonComp
         user: UserInfo,
     ): Promise<RecordComparisonCompareOutput> {
         if (typeof input?.EntityName !== 'string' || input.EntityName.trim().length === 0) {
-            throw new PublicOperationError('INVALID_INPUT', 'EntityName is required');
+            throw new PublicRemoteOperationError('INVALID_INPUT', 'EntityName is required');
         }
         if (Array.isArray(input.Keys) && input.Keys.length > MAX_RECORD_COMPARISON_KEYS) {
-            throw new PublicOperationError(
+            throw new PublicRemoteOperationError(
                 'INVALID_INPUT',
                 `Cannot compare more than ${MAX_RECORD_COMPARISON_KEYS} records in a single request.`,
             );

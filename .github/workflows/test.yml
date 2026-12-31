@@ -95,6 +95,7 @@ jobs:
           cat > "$RUNNER_TEMP/unit-test-paths.txt" <<'PATHS'
             package.json
             scripts/run-class-manifests.mjs
+            scripts/security/**
             pnpm-lock.yaml
             packages/**
             # Guide-only changes (e.g. guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md) must run unit tests

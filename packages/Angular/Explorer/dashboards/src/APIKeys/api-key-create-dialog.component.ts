@@ -49,6 +49,12 @@ export class APIKeyCreateDialogComponent extends BaseAngularComponent implements
     public Description = '';
     public ExpiresAt: Date | null = null;
     public NeverExpires = true;
+    public ResourcePattern = '';
+    public AvailableEntities: string[] = [];
+
+    public get IsOwner(): boolean {
+        return this.ProviderToUse?.CurrentUser?.Type?.trim().toLowerCase() === 'owner';
+    }
 
     // Expiration presets
     public ExpirationPresets = [
@@ -80,14 +86,25 @@ export class APIKeyCreateDialogComponent extends BaseAngularComponent implements
     private readonly cdr = inject(ChangeDetectorRef);
 
     ngOnInit(): void {
+        this.refreshAvailableEntities();
         void this.loadScopes();
     }
 
     /** Re-reads the scopes each time the dialog opens, so scopes added since page load are offered. */
     ngOnChanges(changes: SimpleChanges): void {
         if (changes['Visible'] && this.Visible && !changes['Visible'].isFirstChange()) {
+            this.refreshAvailableEntities();
             void this.loadScopes();
         }
+    }
+
+    private refreshAvailableEntities(): void {
+        const currentUser = this.ProviderToUse?.CurrentUser;
+        this.AvailableEntities = (this.ProviderToUse?.Entities ?? [])
+            .filter((e) => this.IsOwner || (Boolean(currentUser) && e.GetUserPermisions(currentUser)?.CanRead === true))
+            .map((e) => e.Name)
+            .filter((name): name is string => Boolean(name))
+            .sort((a, b) => a.localeCompare(b));
     }
 
     /**
@@ -110,12 +127,12 @@ export class APIKeyCreateDialogComponent extends BaseAngularComponent implements
             // The engine loads in the background after sign-in in the browser; wait for it before reading its cache.
             await APIKeysEngineBase.Instance.EnsureLoaded(undefined, this.ProviderToUse);
             const base = APIKeysEngineBase.Instance;
-            const scopes = base.Scopes;
+            const nonOwnerAllowedScopes = new Set(['entity:read', 'view:run']);
 
-            // Build a map of category -> root scope UIConfig
+            // Build a map of category -> root scope UIConfig from all root scopes
             // Root scopes (ParentID is null) define the UI appearance for their category
             const categoryUIConfigs = new Map<string, { icon: string; color: string }>();
-            for (const scope of scopes) {
+            for (const scope of base.Scopes) {
                 if (!scope.ParentID) {
                     // This is a root scope - use its UIConfig for the category
                     const uiConfig = parseAPIScopeUIConfig(scope);
@@ -126,7 +143,12 @@ export class APIKeyCreateDialogComponent extends BaseAngularComponent implements
                 }
             }
 
-            // Group scopes by category
+            // Non-Owners may only delegate narrow leaf scopes (entity:read, view:run), never root/wildcard scopes
+            const scopes = this.IsOwner
+                ? base.Scopes
+                : base.Scopes.filter(sc => Boolean(sc.ParentID) && nonOwnerAllowedScopes.has(sc.FullPath?.trim().toLowerCase() ?? ''));
+
+            // Group scopes by category (empty categories are automatically excluded)
             const categoryMap = new Map<string, ScopeItem[]>();
             for (const scope of scopes) {
                 const category = scope.Category || 'Other';
@@ -296,12 +318,19 @@ export class APIKeyCreateDialogComponent extends BaseAngularComponent implements
             const provider = this.ProviderToUse as GraphQLDataProvider;
             const encryptionClient = new GraphQLEncryptionClient(provider);
 
+            const resourcePattern = this.ResourcePattern.trim();
+            if (!this.IsOwner && (selectedScopeIds.length === 0 || !resourcePattern || /[*?,]/.test(resourcePattern) || !this.AvailableEntities.includes(resourcePattern))) {
+                this.Error = 'Please select at least one allowed scope and a readable exact entity name.';
+                return;
+            }
+
             // Call the server to create the API key with proper crypto hashing
             const result = await encryptionClient.CreateAPIKey({
                 Label: this.Label.trim(),
                 Description: this.Description.trim() || undefined,
                 ExpiresAt: this.NeverExpires ? undefined : (this.ExpiresAt || undefined),
-                ScopeIDs: selectedScopeIds.length > 0 ? selectedScopeIds : undefined
+                ScopeIDs: selectedScopeIds.length > 0 ? selectedScopeIds : undefined,
+                ResourcePattern: resourcePattern || undefined
             });
 
             if (result.Success && result.RawKey) {
@@ -378,6 +407,7 @@ export class APIKeyCreateDialogComponent extends BaseAngularComponent implements
         this.Description = '';
         this.ExpiresAt = null;
         this.NeverExpires = true;
+        this.ResourcePattern = '';
         this.SelectedPreset = null;
         this.Step = 'configure';
         this.RawApiKey = '';

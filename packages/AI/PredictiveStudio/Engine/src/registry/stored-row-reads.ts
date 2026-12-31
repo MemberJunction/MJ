@@ -11,6 +11,7 @@
  * changed by SQL, a cached read still returned the old value and the publish went through on it.
  */
 import { RunView, type RunViewParams, type RunViewResult } from '@memberjunction/core';
+import { RunPredictiveUnboundedRead } from '../util/unbounded-read';
 
 import type { RegistryContext } from './registry-context';
 
@@ -22,6 +23,7 @@ export class StoredRowReads {
    * @returns the provider's result (a failed read is `Success: false`, never thrown, as `RunView`)
    */
   public static async Run<T>(params: RunViewParams, ctx: RegistryContext): Promise<RunViewResult<T>> {
-    return RunView.FromMetadataProvider(ctx.Provider).RunView<T>({ ...params, BypassCache: true }, ctx.ContextUser);
+    const exec = () => RunView.FromMetadataProvider(ctx.Provider).RunView<T>({ ...params, BypassCache: true }, ctx.ContextUser);
+    return params.IgnoreMaxRows === true ? RunPredictiveUnboundedRead(exec) : exec();
   }
 }

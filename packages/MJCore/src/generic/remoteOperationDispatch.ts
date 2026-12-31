@@ -31,7 +31,7 @@ import {
     GetProviderIsolationKey,
     IsExternalRemoteOpChannel,
     IsValidRemoteOpInvokeMode,
-    PublicOperationError,
+    PublicRemoteOperationError,
     REMOTE_OP_RATE_LIMIT_WINDOW_MS,
     REMOTE_OP_RESULT_CODES,
     RedactRemoteOperationErrorMessage,
@@ -190,7 +190,7 @@ function enforceChannelAndInputGates<TInput, TOutput>(
     try {
         return { SanitizedInput: SanitizeRemoteOpInput(input) };
     } catch (err) {
-        if (err instanceof PublicOperationError) {
+        if (err instanceof PublicRemoteOperationError) {
             return { Failure: failResult<TOutput>(err.ResultCode, err.message) };
         }
         return { Failure: failResult<TOutput>('INVALID_INPUT', RedactRemoteOperationErrorMessage(err, isExternal)) };
@@ -729,7 +729,7 @@ export async function DispatchRemoteOperationInProcess<TInput = unknown, TOutput
         if (!slotBoundToWork) {
             releaseSlotOnce();
         }
-        if (err instanceof PublicOperationError) {
+        if (err instanceof PublicRemoteOperationError) {
             return finalize(failResult<TOutput>(err.ResultCode, err.message), auditUser);
         }
         return finalize(

@@ -107,6 +107,12 @@ export const CLIENT_DIRECT_CRUD_BOUNDARY_KEY = '__MJ_CLIENT_DIRECT_CRUD__';
  * around it, so the work inside does not read as the client's own request.
  */
 export const SERVER_WORK_OPERATION_KEY = '__MJ_SERVER_WORK__';
+/**
+ * The frame {@link ServerOperationScopeManager.RunWithUnboundedRead} enters. It grants no write
+ * authority and is masked by {@link RunInClientCrudBoundary}; it opts trusted server-side reads
+ * out of external client row ceilings when reading as an end user.
+ */
+export const UNBOUNDED_SERVER_READ_OPERATION_KEY = '__MJ_UNBOUNDED_SERVER_READ__';
 export const DOCUMENT_SEQUENCE_SQL_STORE_OPERATION_KEY = '__MJ_INTERNAL_DOCUMENT_SEQUENCE_SQL_STORE__';
 
 export interface ServerOperationScopeFrame {
@@ -208,6 +214,7 @@ export class StackServerOperationScopeTracker implements IServerOperationScopeTr
  */
 export class ServerOperationScopeManager extends BaseSingleton<ServerOperationScopeManager> {
     private _tracker: IServerOperationScopeTracker = new StackServerOperationScopeTracker();
+    private _serverWorkWrappers: Array<<T>(fn: () => T) => T> = [];
 
     protected constructor() {
         super();
@@ -215,6 +222,17 @@ export class ServerOperationScopeManager extends BaseSingleton<ServerOperationSc
 
     public static get Instance(): ServerOperationScopeManager {
         return super.getInstance<ServerOperationScopeManager>();
+    }
+
+    /**
+     * Registers a wrapper applied around every {@link RunAsServerWork} callback (for example,
+     * detaching an outer `ActionExecutionContext` `AsyncLocalStorage` scope when a scheduler tick
+     * or task-graph pass starts). Duplicate function references are ignored.
+     */
+    public RegisterServerWorkWrapper(wrapper: <T>(fn: () => T) => T): void {
+        if (!this._serverWorkWrappers.includes(wrapper)) {
+            this._serverWorkWrappers.push(wrapper);
+        }
     }
 
     public SetTracker(tracker: IServerOperationScopeTracker): void {
@@ -293,10 +311,37 @@ export class ServerOperationScopeManager extends BaseSingleton<ServerOperationSc
      * Elsewhere `fn` runs as is.
      */
     public RunAsServerWork<T>(fn: () => T): T {
+        const wrapped = this._serverWorkWrappers.reduceRight<() => T>(
+            (next, wrap) => () => wrap(next),
+            fn,
+        );
         if (!this.IsInDirectClientCrud()) {
-            return fn();
+            return wrapped();
         }
-        return this._tracker.RunInScope({ operationKey: SERVER_WORK_OPERATION_KEY, source: 'ServerEngine', allowedEntities: [] }, fn);
+        return this._tracker.RunInScope({ operationKey: SERVER_WORK_OPERATION_KEY, source: 'ServerEngine', allowedEntities: [] }, wrapped);
+    }
+
+    /**
+     * Opts trusted server-side code out of client read-limit row ceilings for the duration of `fn`
+     * (for example duplicate detection, list materialization, or server-side data context loading
+     * that must read every matching row for an end user). Grants no write authority and is masked
+     * by {@link RunInClientCrudBoundary}.
+     */
+    public RunWithUnboundedRead<T>(fn: () => T): T {
+        return this._tracker.RunInScope(
+            { operationKey: UNBOUNDED_SERVER_READ_OPERATION_KEY, source: 'ServerEngine', allowedEntities: [] },
+            fn,
+        );
+    }
+
+    /**
+     * True when running inside {@link RunWithUnboundedRead} with no intervening
+     * {@link RunInClientCrudBoundary}.
+     */
+    public IsUnboundedServerRead(): boolean {
+        return this.GetEffectiveAuthorityFrames().some(
+            (frame) => frame.operationKey === UNBOUNDED_SERVER_READ_OPERATION_KEY,
+        );
     }
 
     public GetActiveOperationFrame(

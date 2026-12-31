@@ -16,7 +16,7 @@
 import type { RequestHandler, ErrorRequestHandler, Application } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
 import type { GraphQLSchema } from 'graphql';
-import type { RunViewParams, UserInfo, BaseEntity, RunViewResult } from '@memberjunction/core';
+import type { IMetadataProvider, RunViewParams, UserInfo, BaseEntity, RunViewResult } from '@memberjunction/core';
 
 /**
  * What the server hands each middleware at startup.
@@ -136,7 +136,7 @@ export abstract class BaseServerMiddleware {
      * Hook that runs before a RunView operation. Can modify the RunViewParams
      * (e.g., injecting tenant filters) before execution.
      */
-    PreRunView(params: RunViewParams, contextUser: UserInfo | undefined): RunViewParams | Promise<RunViewParams> {
+    PreRunView(params: RunViewParams, contextUser: UserInfo | undefined, provider?: IMetadataProvider): RunViewParams | Promise<RunViewParams> {
         return params;
     }
 
@@ -157,7 +157,11 @@ export abstract class BaseServerMiddleware {
      * Hook that runs before a Save operation on a BaseEntity.
      * Return true to allow, false to reject silently, or a string to reject with that error message.
      */
-    PreSave(entity: BaseEntity, contextUser: UserInfo | undefined): boolean | string | Promise<boolean | string> {
+    PreSave(entity: BaseEntity, contextUser: UserInfo | undefined, provider?: IMetadataProvider): boolean | string | Promise<boolean | string> {
+        return true;
+    }
+
+    public async PreDelete(_entity: BaseEntity, _contextUser?: UserInfo, _provider?: IMetadataProvider): Promise<boolean> {
         return true;
     }
 }

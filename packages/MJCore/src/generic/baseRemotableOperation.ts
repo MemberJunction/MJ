@@ -17,7 +17,7 @@ import {
 } from "./interfaces";
 import {
     IsExternalRemoteOpChannel,
-    PublicOperationError,
+    PublicRemoteOperationError,
     RedactRemoteOperationErrorMessage,
 } from "./remoteOperationGovernance";
 
@@ -425,7 +425,7 @@ export abstract class BaseRemotableOperation<TInput = unknown, TOutput = unknown
             const output = await this.InternalExecute(input, context.provider, context.user, context);
             return { Success: true, ResultCode: 'SUCCESS', Output: output };
         } catch (e) {
-            if (e instanceof PublicOperationError) {
+            if (e instanceof PublicRemoteOperationError) {
                 return {
                     Success: false,
                     ResultCode: e.ResultCode,

@@ -4,11 +4,11 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ENCRYPTED_SENTINEL } from '@memberjunction/global';
-import { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { BaseEntity, EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
 
 const ROW = { ID: 'row-1', Name: 'Primary', SecretValue: 'sample-plain-secret' };
 
-const { state } = vi.hoisted(() => ({ state: { entity: null as EntityInfo | null, resultTypes: [] as unknown[] } }));
+const { state } = vi.hoisted(() => ({ state: { row: null as BaseEntity | null, entity: null as EntityInfo | null, resultTypes: [] as string[] } }));
 
 vi.mock('@memberjunction/aiengine', () => ({ AIEngine: {} }));
 vi.mock('@memberjunction/core-entities', () => ({}));
@@ -26,9 +26,9 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
             }
         },
         RunView: class {
-            async RunView(params: { ResultType?: unknown }) {
+            async RunView(params: { ResultType: string }) {
                 state.resultTypes.push(params.ResultType);
-                return { Success: true, Results: [{ ...ROW }] };
+                return { Success: true, Results: [state.row ?? { ...ROW }] };
             }
         },
     };
@@ -66,6 +66,7 @@ function executeRunView(source: RunViewSource, provider?: IMetadataProvider): Pr
 
 describe('agent data preloading and encrypted fields', () => {
     beforeEach(() => {
+        state.row = null;
         state.entity = encryptedEntity();
         state.resultTypes.length = 0;
     });
@@ -77,13 +78,13 @@ describe('agent data preloading and encrypted fields', () => {
         expect(rows[0].Name).toBe('Primary');
     });
 
-    it('a RunView source set to entity objects still gets them when the entity hides no encrypted field', async () => {
+    it('a RunView source set to entity objects returns plain projected rows even without encrypted fields', async () => {
         const entity = encryptedEntity();
         entity.Fields.forEach((f) => (f.Encrypt = false));
         state.entity = entity;
         const rows = await executeRunView({ Name: 'Connections', EntityName: ENTITY_NAME, ResultType: 'entity_object' });
 
-        expect(state.resultTypes).toEqual(['entity_object']);
+        expect(state.resultTypes).toEqual(['simple']);
         expect(rows).toEqual([ROW]);
     });
 
@@ -92,6 +93,18 @@ describe('agent data preloading and encrypted fields', () => {
 
         expect(state.resultTypes).toEqual(['simple']);
         expect(rows[0].SecretValue).toBe(ENCRYPTED_SENTINEL);
+    });
+
+    it('materializes unexpected entity instances before projection without exposing methods', async () => {
+        class Connection extends BaseEntity {}
+        const entity = new Connection(state.entity!);
+        vi.spyOn(entity, 'GetAll').mockReturnValue({ ...ROW });
+        state.row = entity;
+        const rows = await executeRunView({ Name: 'Connections', EntityName: ENTITY_NAME, ResultType: 'entity_object' });
+        expect(entity.GetAll).toHaveBeenCalledOnce();
+        expect(Object.getPrototypeOf(rows[0])).toBe(Object.prototype);
+        expect(rows[0]).toEqual({ ...ROW, SecretValue: ENCRYPTED_SENTINEL });
+        expect(rows[0]).not.toHaveProperty('GetAll');
     });
 
     it('reads entity metadata from the provider the caller passes', async () => {

@@ -264,7 +264,7 @@ Four core external operations allow thin external portals to bootstrap and manag
 
 - Never declare `EntityName`, `ExtraFilter`, `SQL`, `RawSQL`, `OrderBy`, `WhereClause`, `FilterClause`, or `QuerySQL` input parameters on any operation with `ExposureTier !== 'Internal'` (enforced statically by `RemoteOperationSurfaceCompliance` in `npm run check:guards`).
 - Never mark generic internal operations (`MJ.SaveEntityGraph`, `RecordComparison.Compare`, `Graph.FindPath`, `ExcelAddin.EvaluateCustomFunction`) as external.
-- Always derive caller identity strictly from `user` (never accept `UserID` from client input), apply `ProjectEntityValuesForUser` / `ProjectEntityValueRowsForUser` on entity outputs, and throw `PublicOperationError` only for explicitly safe caller-facing errors.
+- Always derive caller identity strictly from `user` (never accept `UserID` from client input), apply `ProjectEntityValuesForUser` / `ProjectEntityValueRowsForUser` on entity outputs, and throw `PublicRemoteOperationError` only for explicitly safe caller-facing errors.
 
 ## Reference implementations
 

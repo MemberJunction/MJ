@@ -253,7 +253,7 @@ export async function ResolveSystemExecutionUser(
     }
 }
 
-const STRICT_FINITE_NUMBER_PATTERN = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/;
+const STRICT_FINITE_NUMBER_PATTERN = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/;
 
 /** Optional domain constraints validated by {@link ParseStrictOptionalNumber}. */
 export interface StrictNumberBounds {

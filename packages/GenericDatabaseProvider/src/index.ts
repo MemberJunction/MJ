@@ -187,3 +187,11 @@ export type {
     ConflictDiagnosticEntry,
     FieldConcurrencyCheckResult,
 } from './concurrency/fieldConflictDetector.js';
+export {
+    ReadLimits,
+    ReadLimitError,
+    RunWithReadLimitsBudget,
+    GetOrCreateReadLimits,
+    GetEnforcedReadLimits,
+    GetInternalQueryFailureMessage,
+} from './ReadLimits.js';

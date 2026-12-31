@@ -1,7 +1,7 @@
-import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
+import { ChildActionRequest, RunChildAction } from './ChildActionRequest';
+import { type ActionParam, ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
-import { ActionEngineServer } from "@memberjunction/actions";
 import { RefuseWorkflowInAgentRun } from "./workflow-run-scope";
 import { JSONParamHelper } from "../utilities/json-param-helper";
 
@@ -112,27 +112,22 @@ export class ParallelExecuteAction extends BaseAction {
                 }
             }
 
-            // Prepare actions with context
-            const preparedActions = actions.map(action => 
-                this.prepareActionConfig(action, includeContext)
-            );
-
             // Execute based on mode
             if (waitForAll) {
                 return await this.executeAllActions(
-                    preparedActions, 
+                    actions,
                     continueOnError, 
                     maxConcurrent, 
                     timeout, 
-                    params.ContextUser,
+                    includeContext,
                     params
                 );
             } else {
                 return await this.executeFirstAction(
-                    preparedActions, 
+                    actions,
                     maxConcurrent, 
                     timeout, 
-                    params.ContextUser,
+                    includeContext,
                     params
                 );
             }
@@ -154,10 +149,9 @@ export class ParallelExecuteAction extends BaseAction {
         continueOnError: boolean, 
         maxConcurrent: number,
         timeout: number,
-        contextUser: any,
+        includeContext: Record<string, ActionParam['Value']>,
         params: RunActionParams
     ): Promise<ActionResultSimple> {
-        const engine = ActionEngineServer.Instance;
         const results: any[] = [];
         const startTime = Date.now();
         let successCount = 0;
@@ -171,7 +165,7 @@ export class ParallelExecuteAction extends BaseAction {
                     throw new Error('Timeout exceeded');
                 }
 
-                const result = await engine.RunAction(action);
+                const result = await RunChildAction(await ChildActionRequest(params, action, () => this.prepareActionConfig(action, includeContext)));
                 results[index] = {
                     actionName: action.ActionName,
                     success: result.Success,
@@ -282,10 +276,9 @@ export class ParallelExecuteAction extends BaseAction {
         actions: any[], 
         maxConcurrent: number,
         timeout: number,
-        contextUser: any,
+        includeContext: Record<string, ActionParam['Value']>,
         params: RunActionParams
     ): Promise<ActionResultSimple> {
-        const engine = ActionEngineServer.Instance;
         const startTime = Date.now();
 
         let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
@@ -305,7 +298,7 @@ export class ParallelExecuteAction extends BaseAction {
                         throw new Error('Timeout exceeded');
                     }
 
-                    const result = await engine.RunAction(action);
+                    const result = await RunChildAction(await ChildActionRequest(params, action, () => this.prepareActionConfig(action, includeContext)));
                     
                     if (!resolved) {
                         if (result.Success) {

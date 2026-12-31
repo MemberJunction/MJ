@@ -20,7 +20,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         RunView: class {
             async RunView() {
                 if (state.mode === 'thrown') throw new Error(PROVIDER_DETAIL);
-                return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ErrorMessage: PROVIDER_DETAIL };
+                return { Success: false, Results: [{ detail: PROVIDER_DETAIL }], RenderedSQL: PROVIDER_DETAIL, RowCount: 0, TotalRowCount: 0, ErrorMessage: PROVIDER_DETAIL };
             }
         },
     };

@@ -1,3 +1,8 @@
+import { GetPromptUsagePolicy } from '@memberjunction/ai-agents';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
+import { ActionEngineServer } from '@memberjunction/actions';
+import type { MJActionEntityExtended } from '@memberjunction/actions-base';
+import type { IMetadataProvider } from '@memberjunction/core';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EntityInfo, UserInfo } from '@memberjunction/core';
 import {
@@ -84,6 +89,7 @@ function createTemplateContentEntity(
     content.TemplateID = 'template-1';
     content.TemplateText = templateText;
     content.Priority = priority;
+    content.IsActive = true;
     // Type is a read-only joined field on MJTemplateContentEntity; set via FieldByName.
     const typeField = content.GetFieldByName('Type');
     if (typeField) {
@@ -96,10 +102,11 @@ function createTemplateEntity(contents: MJTemplateContentEntity[]): MJTemplateEn
     const info = new EntityInfo({
         Name: 'MJ: Templates',
         Status: 'Active',
-        Fields: makeFieldDefinitions(['ID', 'Name']),
+        Fields: makeFieldDefinitions(['ID', 'Name', 'IsActive']),
     });
     const template = new MJTemplateEntityExtended(info);
     template.ID = 'template-1';
+    template.IsActive = true;
     template.Name = 'User Routine Notification - Default';
     template.Content = contents;
     return template;
@@ -114,6 +121,9 @@ const TEST_USER = new UserInfo(null, {
 
 describe('UserRoutineDispatcherDriver notification rendering', () => {
     beforeEach(() => {
+        const readable = { GetUserPermisions: () => ({ CanRead: true }) } as EntityInfo;
+        const provider = { EntityByName: () => readable } as IMetadataProvider;
+        vi.spyOn(TemplateEngineServer.Instance['base'], 'ProviderToUse', 'get').mockReturnValue(provider);
         TemplateEngineServer.Instance.SetupNunjucks();
         TemplateEngineServer.Instance.ClearTemplateCache();
         vi.spyOn(TemplateEngineServer.Instance, 'Config').mockResolvedValue(undefined);
@@ -274,5 +284,55 @@ describe('UserRoutineDispatcherDriver notification rendering', () => {
         expect(output).toContain('Checked Northwind');
         expect(output).not.toContain('Northwind Northwind');
         expect(output).not.toContain('@{"_mode"');
+    });
+});
+
+it('checks the current routine target again and refuses before reading its payload', async () => {
+    const action = { ID: 'changed-target', Status: 'Active' } as MJActionEntityExtended;
+    const routine = { TargetID: action.ID, UserID: TEST_USER.ID } as MJUserRoutineEntity;
+    const engine = ActionEngineServer.Instance;
+    vi.spyOn(engine, 'Config').mockResolvedValue();
+    vi.spyOn(engine, 'Actions', 'get').mockReturnValue([action]);
+    const check = vi.spyOn(engine, 'CheckRunAuthorization').mockResolvedValue({ ActionID: action.ID, Reason: 'revoked' });
+    const run = vi.spyOn(engine, 'RunAction');
+    const prepare = vi.fn();
+    const driver = new UserRoutineDispatcherDriver();
+    Object.defineProperty(driver, 'buildActionParams', { value: prepare });
+    const provider = {} as IMetadataProvider;
+    await expect(driver['executeActionTarget'](routine, TEST_USER, provider)).rejects.toThrow(/not permitted/);
+    expect(check).toHaveBeenCalledWith(action, { User: TEST_USER, Provider: provider });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+});
+
+describe('routine prompt accounting', () => {
+    const routine = { ID: 'routine', TargetID: 'prompt', UserID: TEST_USER.ID } as MJUserRoutineEntity;
+    const provider = {} as IMetadataProvider;
+    const execute = () => new UserRoutineDispatcherDriver()['executePromptTarget'](routine, TEST_USER, provider);
+
+    beforeEach(() => {
+        Object.assign(provider, { GetEntityObject: async () => ({ Load: async () => true }) });
+    });
+
+    it('never starts the model call after a budget refusal', async () => {
+        const run = vi.spyOn(AIPromptRunner.prototype, 'ExecutePrompt');
+        vi.spyOn(GetPromptUsagePolicy(), 'Reserve').mockRejectedValue(new Error('budget refused'));
+        await expect(execute()).rejects.toThrow('budget refused');
+        expect(run).not.toHaveBeenCalled();
+    });
+
+    it('releases on a thrown failure and reconciles metered results exactly once', async () => {
+        const Complete = vi.fn();
+        const Release = vi.fn();
+        const reserve = vi.spyOn(GetPromptUsagePolicy(), 'Reserve').mockResolvedValue({ Complete, Release });
+        vi.spyOn(AIPromptRunner.prototype, 'ExecutePrompt').mockRejectedValueOnce(new Error('failed'))
+            .mockResolvedValueOnce({ success: true, tokensUsed: 18, cost: 0.01, chatResult: null });
+        await expect(execute()).rejects.toThrow('failed');
+        expect(Release).toHaveBeenCalledOnce();
+        expect(Complete).not.toHaveBeenCalled();
+        await execute();
+        expect(reserve).toHaveBeenCalledWith({ Kind: 'RoutinePrompt', User: TEST_USER, Provider: provider, RoutineID: routine.ID });
+        expect(Complete).toHaveBeenCalledWith(expect.objectContaining({ TokensUsed: 18, CostUsd: 0.01 }));
+        expect(Release).toHaveBeenCalledOnce();
     });
 });

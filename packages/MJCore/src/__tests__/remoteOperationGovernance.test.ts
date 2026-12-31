@@ -8,7 +8,7 @@ import {
     EvaluateRemoteOpInvokability,
     GetProviderIsolationKey,
     IsValidRemoteOpInvokeMode,
-    PublicOperationError,
+    PublicRemoteOperationError,
     REMOTE_OP_RESULT_CODES,
     RemoteOperationGovernanceRegistry,
     SanitizeRemoteOpInput,
@@ -101,7 +101,7 @@ class TestSlowSqlFailOp extends BaseRemotableOperation<{ delayMs?: number; failS
             throw new Error("SELECT SecretHash FROM [__mj].[User] WHERE ID='abc' -- invalid column SecretHash");
         }
         if (input?.failPublic) {
-            throw new PublicOperationError('VALIDATION_FAILED', 'Please provide a valid display name.');
+            throw new PublicRemoteOperationError('VALIDATION_FAILED', 'Please provide a valid display name.');
         }
         if (input?.delayMs) {
             await new Promise((r) => setTimeout(r, input.delayMs));
@@ -365,7 +365,7 @@ describe('Remote Operation Governance (Phase 0 & Phase 1)', () => {
             expect(sqlFail.ErrorMessage).not.toContain('SELECT SecretHash');
             expect(auditEvents.length).toBeGreaterThanOrEqual(1);
 
-            // PublicOperationError passes clean user-facing message through
+            // PublicRemoteOperationError passes clean user-facing message through
             const pubFail = await dispatch(
                 makeProvider(),
                 'GovTest.SlowOrFail',

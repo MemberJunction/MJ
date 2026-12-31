@@ -1,7 +1,7 @@
 /**
  * Regression tests for #4774:
- * - Global default entity permissions MUST keep the UI role read-only so core/system
- *   entities and unconfigured schemas never gain unintended write access.
+ * - Global default entity permissions omit the UI role so core/system
+ *   entities and unconfigured schemas never gain implicit access.
  * - `newEntityDefaults.PermissionDefaultsBySchema` lets an app schema declare its own
  *   default role permissions (e.g. UI CanCreate/CanUpdate) without widening other schemas
  *   or requiring hand-authored EntityPermission rows for every new entity.
@@ -155,7 +155,6 @@ describe('default entity permissions & PermissionDefaultsBySchema (#4774)', () =
          PermissionDefaults: {
             AutoAddPermissionsForNewEntities: true,
             Permissions: [
-               { RoleName: 'UI', CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false },
                { RoleName: 'Developer', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true },
                { RoleName: 'Integration', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true },
             ],
@@ -173,17 +172,11 @@ describe('default entity permissions & PermissionDefaultsBySchema (#4774)', () =
       vi.restoreAllMocks();
    });
 
-   it('keeps the global UI role default read-only', () => {
+   it('omits the global UI grant', () => {
       const uiDefault = DEFAULT_CODEGEN_CONFIG.newEntityDefaults.PermissionDefaults.Permissions.find(
          (p) => p.RoleName === 'UI',
       );
-      expect(uiDefault).toEqual({
-         RoleName: 'UI',
-         CanRead: true,
-         CanCreate: false,
-         CanUpdate: false,
-         CanDelete: false,
-      });
+      expect(uiDefault).toBeUndefined();
 
       const devDefault = DEFAULT_CODEGEN_CONFIG.newEntityDefaults.PermissionDefaults.Permissions.find(
          (p) => p.RoleName === 'Developer',
@@ -216,7 +209,7 @@ describe('default entity permissions & PermissionDefaultsBySchema (#4774)', () =
       }
    });
 
-   it('applies PermissionDefaultsBySchema to the matching app schema while keeping core and unconfigured schemas read-only for UI', async () => {
+   it('applies PermissionDefaultsBySchema to the matching app schema without granting UI access elsewhere', async () => {
       Object.assign(configInfo.newEntityDefaults, {
          PermissionDefaultsBySchema: [
             {
@@ -244,29 +237,17 @@ describe('default entity permissions & PermissionDefaultsBySchema (#4774)', () =
          CanDelete: false,
       });
 
-      // Core schema stays read-only for UI
+      // Core schema omits UI
       captured.executed.length = 0;
       await mm.CreateEntity(MjCoreSchema(), 'SystemSetting', md);
       const coreGrants = parsePermissionInserts(captured.executed);
-      expect(coreGrants.find((g) => g.RoleName === 'UI')).toEqual({
-         RoleName: 'UI',
-         CanRead: true,
-         CanCreate: false,
-         CanUpdate: false,
-         CanDelete: false,
-      });
+      expect(coreGrants.find((g) => g.RoleName === 'UI')).toBeUndefined();
 
-      // Unconfigured schema stays read-only for UI
+      // Unconfigured schema omits UI
       captured.executed.length = 0;
       await mm.CreateEntity('dbo', 'LegacyItem', md);
       const dboGrants = parsePermissionInserts(captured.executed);
-      expect(dboGrants.find((g) => g.RoleName === 'UI')).toEqual({
-         RoleName: 'UI',
-         CanRead: true,
-         CanCreate: false,
-         CanUpdate: false,
-         CanDelete: false,
-      });
+      expect(dboGrants.find((g) => g.RoleName === 'UI')).toBeUndefined();
    });
 
    it('matches schema names case-insensitively with whitespace trimmed and expands ${mj_core_schema}', async () => {
@@ -320,13 +301,7 @@ describe('default entity permissions & PermissionDefaultsBySchema (#4774)', () =
 
       captured.executed.length = 0;
       await mm.CreateEntity('orders', 'OrderHeader', md);
-      expect(parsePermissionInserts(captured.executed).find((g) => g.RoleName === 'UI')).toEqual({
-         RoleName: 'UI',
-         CanRead: true,
-         CanCreate: false,
-         CanUpdate: false,
-         CanDelete: false,
-      });
+      expect(parsePermissionInserts(captured.executed).find((g) => g.RoleName === 'UI')).toBeUndefined();
    });
 
    it('keeps per-table AutoAddPermissions: false ahead of PermissionDefaultsBySchema', async () => {

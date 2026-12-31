@@ -45,7 +45,7 @@
 
 import { RegisterClass, SerializeValidationErrors, type SerializedValidationError } from '@memberjunction/global';
 import { BaseRemotableOperation } from './baseRemotableOperation';
-import { PublicOperationError } from './remoteOperationGovernance';
+import { PublicRemoteOperationError } from './remoteOperationGovernance';
 import type { RemoteOpServerContext } from './baseRemotableOperation';
 import { BaseEntity } from './baseEntity';
 import { CompositeKey, KeyValuePair } from './compositeKey';
@@ -281,7 +281,7 @@ export class SaveEntityGraphOperation extends BaseRemotableOperation<SaveEntityG
                 for (const item of wire.Items ?? []) {
                     const childEntityName = item?.EntityName?.trim() || declaredChildEntity;
                     if (!childEntityName) {
-                        throw new PublicOperationError(
+                        throw new PublicRemoteOperationError(
                             'INVALID_INPUT',
                             `Cannot determine target entity for companion '${companionPayload.Name}' on '${ownerEntityName}'.`,
                         );
@@ -294,14 +294,14 @@ export class SaveEntityGraphOperation extends BaseRemotableOperation<SaveEntityG
                 if (Array.isArray(wire.Removed) && wire.Removed.length > 0) {
                     const validOnRemove = companionObj?.OnRemove === 'delete' || companionObj?.OnRemove === 'orphan';
                     if (ownerEntity && (!companionObj || !declaredChildEntity || !validOnRemove)) {
-                        throw new PublicOperationError(
+                        throw new PublicRemoteOperationError(
                             'INVALID_INPUT',
                             `Authoritative companion descriptor '${companionPayload.Name}' with RelatedEntityName and OnRemove semantics is required on '${ownerEntityName}' to authorize child removals.`,
                         );
                     }
                     const removedEntityName = declaredChildEntity || wire.Items?.[0]?.EntityName?.trim();
                     if (!removedEntityName) {
-                        throw new PublicOperationError(
+                        throw new PublicRemoteOperationError(
                             'INVALID_INPUT',
                             `Cannot determine target entity for removals in companion '${companionPayload.Name}' on '${ownerEntityName}'.`,
                         );
@@ -315,7 +315,7 @@ export class SaveEntityGraphOperation extends BaseRemotableOperation<SaveEntityG
             if (wire.Cleared === true) {
                 const validOnClear = companionObj?.OnClear === 'delete' || companionObj?.OnClear === 'orphan';
                 if (ownerEntity && (!companionObj || !declaredChildEntity || !validOnClear)) {
-                    throw new PublicOperationError(
+                    throw new PublicRemoteOperationError(
                         'INVALID_INPUT',
                         `Authoritative companion descriptor '${companionPayload.Name}' with RelatedEntityName and OnClear semantics is required on '${ownerEntityName}' to authorize clearing embedded companion.`,
                     );
@@ -323,7 +323,7 @@ export class SaveEntityGraphOperation extends BaseRemotableOperation<SaveEntityG
             }
             const embeddedEntityName = declaredChildEntity || wire.EntityName?.trim();
             if (!embeddedEntityName) {
-                throw new PublicOperationError(
+                throw new PublicRemoteOperationError(
                     'INVALID_INPUT',
                     `Cannot determine target entity for embedded companion '${companionPayload.Name}' on '${ownerEntityName}'.`,
                 );

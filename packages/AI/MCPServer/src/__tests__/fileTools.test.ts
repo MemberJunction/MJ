@@ -4,6 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EntityInfo, UserInfo } from '@memberjunction/core';
+import { GetOrCreateReadLimits, ReadLimits } from '@memberjunction/generic-database-provider';
 import type { MCPServerFileToolInfo } from '../config.js';
 import type { MCPSessionContext, ToolConfig } from '../Server.js';
 
@@ -12,7 +13,7 @@ const FILE_ID = 'F0000000-0000-4000-8000-000000000001';
 const RECORD_ID = 'A0000000-0000-4000-8000-000000000001';
 
 interface FakeFile { ID: string; Name: string; Description: string | null; Category: string | null; ContentType: string | null; Status: string; ProviderKey?: string }
-interface ViewCall { EntityName: string; ExtraFilter: string; Fields: string[]; IgnoreMaxRows?: boolean; BypassCache?: boolean; user?: UserInfo }
+interface ViewCall { EntityName: string; ExtraFilter: string; Fields: string[]; IgnoreMaxRows?: boolean; BypassCache?: boolean; user?: UserInfo; limits?: ReadLimits }
 
 const { state, StorageAccountAccessDeniedError, TrackedFileAccessDeniedError } = vi.hoisted(() => ({
     state: {
@@ -70,7 +71,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         },
         RunView: class {
             async RunView(params: ViewCall, user?: UserInfo) {
-                state.views.push({ ...params, user });
+                state.views.push({ ...params, user, limits: GetOrCreateReadLimits() });
                 if (state.viewError) return { Success: false, Results: [], ErrorMessage: state.viewError };
                 return { Success: true, Results: params.EntityName === 'MJ: Files' ? state.files : state.links };
             }
@@ -196,6 +197,8 @@ describe('List_Record_Files', () => {
         expect(state.views.map((v) => v.user)).toEqual([caller, caller]);
         expect(state.views.every((v) => v.IgnoreMaxRows)).toBe(true);
         expect(state.views.every((v) => v.BypassCache)).toBe(true);
+        expect(state.views.every((v) => v.limits !== ReadLimits.Unbounded)).toBe(true);
+        expect(state.views[0].limits).toBe(state.views[1].limits);
         expect(state.loadUsers).toEqual([caller]);
     });
 

@@ -10,6 +10,14 @@ import {
     EntityActionInvocationSingleRecord,
 } from '../entity-actions/EntityActionInvocationTypes';
 
+function authorizedEngine(): ActionEngineServer {
+    const engine = new ActionEngineServer();
+    engine.SetExecutionPolicy({ Check: async () => null });
+    // These tests supply the trusted action fixture directly and exercise the subsequent gates.
+    Object.defineProperty(engine, 'resolveExecutionAction', { configurable: true, value: async (action: MJActionEntityExtended) => action });
+    return engine;
+}
+
 const CLAIRE_USER = {
     ID: 'ac120000-0000-4000-8000-000000000001',
     Name: 'Claire Dubois',
@@ -35,6 +43,7 @@ describe('Round 12/13 Actions/Engine Active-only & pre-dispatch abort hardening 
 
         const res = await ActionEngineServer.Instance.RunAction({
             Action: pendingAction,
+            Provider: {} as RunActionParams['Provider'],
             ContextUser: CLAIRE_USER,
             Filters: [],
             Params: [],
@@ -69,6 +78,7 @@ describe('Round 12/13 Actions/Engine Active-only & pre-dispatch abort hardening 
 
         const res = await ActionEngineServer.Instance.RunAction({
             Action: badAction,
+            Provider: {} as RunActionParams['Provider'],
             ContextUser: CLAIRE_USER,
             Filters: [],
             Params: [],
@@ -165,7 +175,7 @@ describe('Round 12/13 Actions/Engine Active-only & pre-dispatch abort hardening 
             }
         }
 
-        const engine = new ActionEngineServer();
+        const engine = authorizedEngine();
         let logEntered!: () => void;
         const logEnteredPromise = new Promise<void>((resolve) => {
             logEntered = resolve;
@@ -195,6 +205,7 @@ describe('Round 12/13 Actions/Engine Active-only & pre-dispatch abort hardening 
                 Type: 'Custom',
                 Status: 'Active',
             } as unknown as MJActionEntityExtended,
+            Provider: {} as RunActionParams['Provider'],
             ContextUser: CLAIRE_USER,
             Filters: [],
             Params: [],
@@ -226,7 +237,7 @@ describe('Round 12/13 Actions/Engine Active-only & pre-dispatch abort hardening 
             }
         }
 
-        const engine = new ActionEngineServer();
+        const engine = authorizedEngine();
         let releaseLog!: () => void;
         const logGate = new Promise<void>((resolve) => {
             releaseLog = resolve;
@@ -251,6 +262,7 @@ describe('Round 12/13 Actions/Engine Active-only & pre-dispatch abort hardening 
                 Status: 'Active',
                 MaxExecutionTimeMS: 25,
             } as unknown as MJActionEntityExtended,
+            Provider: {} as RunActionParams['Provider'],
             ContextUser: CLAIRE_USER,
             Filters: [],
             Params: [],
@@ -284,7 +296,7 @@ describe('Round 12/13 Actions/Engine Active-only & pre-dispatch abort hardening 
             }
         }
 
-        const engine = new ActionEngineServer();
+        const engine = authorizedEngine();
         vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValue(new InFlightAction());
 
         const ac = new AbortController();
@@ -296,6 +308,7 @@ describe('Round 12/13 Actions/Engine Active-only & pre-dispatch abort hardening 
                 Type: 'Custom',
                 Status: 'Active',
             } as unknown as MJActionEntityExtended,
+            Provider: {} as RunActionParams['Provider'],
             ContextUser: CLAIRE_USER,
             Filters: [],
             Params: [],
@@ -338,7 +351,7 @@ describe('Round 12/13 Actions/Engine Active-only & pre-dispatch abort hardening 
             }
         }
 
-        const engine = new ActionEngineServer();
+        const engine = authorizedEngine();
         vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValue(new DelayedPrepAction());
 
         const callerParams: RunActionParams = {
@@ -350,6 +363,7 @@ describe('Round 12/13 Actions/Engine Active-only & pre-dispatch abort hardening 
                 Status: 'Active',
                 MaxExecutionTimeMS: 25,
             } as unknown as MJActionEntityExtended,
+            Provider: {} as RunActionParams['Provider'],
             ContextUser: CLAIRE_USER,
             Filters: [],
             Params: [],
@@ -381,7 +395,7 @@ describe('Round 12/13 Actions/Engine Active-only & pre-dispatch abort hardening 
             }
         }
 
-        const engine = new ActionEngineServer();
+        const engine = authorizedEngine();
         const createSpy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValue(new ProgressProbeAction());
 
         const res = await engine.RunAction({
@@ -393,6 +407,7 @@ describe('Round 12/13 Actions/Engine Active-only & pre-dispatch abort hardening 
                 Status: 'Active',
                 MaxExecutionTimeMS: null,
             } as unknown as MJActionEntityExtended,
+            Provider: {} as RunActionParams['Provider'],
             ContextUser: CLAIRE_USER,
             Filters: [],
             Params: [],
@@ -446,7 +461,7 @@ describe('Round 12/13 Actions/Engine Active-only & pre-dispatch abort hardening 
             }
         }
 
-        const engine = new ActionEngineServer();
+        const engine = authorizedEngine();
         vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValue(new ExplicitLaunchAction());
 
         // Case 1: Abort while suspended BEFORE MarkLaunchStarted -> PreDispatchAborted=true!
@@ -459,6 +474,7 @@ describe('Round 12/13 Actions/Engine Active-only & pre-dispatch abort hardening 
                 Type: 'Custom',
                 Status: 'Active',
             } as unknown as MJActionEntityExtended,
+            Provider: {} as RunActionParams['Provider'],
             ContextUser: CLAIRE_USER,
             Filters: [],
             Params: [{ Name: 'Mode', Type: 'Input', Value: 'pre-launch' }],
@@ -485,6 +501,7 @@ describe('Round 12/13 Actions/Engine Active-only & pre-dispatch abort hardening 
                 Type: 'Custom',
                 Status: 'Active',
             } as unknown as MJActionEntityExtended,
+            Provider: {} as RunActionParams['Provider'],
             ContextUser: CLAIRE_USER,
             Filters: [],
             Params: [{ Name: 'Mode', Type: 'Input', Value: 'post-launch' }],
