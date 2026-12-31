@@ -1202,7 +1202,7 @@ import {
     PDLEnrichPeopleAction,
 } from '@memberjunction/actions-peopledatalabs';
 
-// @memberjunction/encryption (6 classes)
+// @memberjunction/encryption (7 classes)
 import {
     AWSKMSKeySource,
     AzureKeyVaultKeySource,
@@ -1210,6 +1210,7 @@ import {
     EnableFieldEncryptionAction,
     EnvVarKeySource,
     RotateEncryptionKeyAction,
+    ScrubEncryptedRecordChangesAction,
 } from '@memberjunction/encryption';
 
 // @memberjunction/feature-pipelines (2 classes)
@@ -3368,6 +3369,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     EnableFieldEncryptionAction,
     EnvVarKeySource,
     RotateEncryptionKeyAction,
+    ScrubEncryptedRecordChangesAction,
     MJFeaturePipelineVersionEntityExtended,
     MJRecordProcessEntityExtended,
     GeocodioGeocodingProvider,
@@ -3390,11 +3392,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     QueueWorkerHeartbeatProbe,
     SchemaMigrationParityProbe,
     TelemetryGetConsentServerOperation,
-    TelemetrySetConsentServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    TelemetrySetConsentServerOperation,
     ConnectorRunsTelemetryProvider,
     MemberJunctionConnector,
     CreateBusinessCentralJournalEntryAction,
@@ -3594,11 +3596,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     HarnessAgentType,
     OpenCodeAdapter,
     PiAdapter,
-    StdioJsonAdapter,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    StdioJsonAdapter,
     AgentArchitectAgent,
     AgentBuilderAgent,
     PlanningDesignerAgent,
@@ -3798,11 +3800,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphMetricTriggerEntityServer,
     MJGraphMetricTriggerEventEntityServer,
     MJGraphPermissionEntityServer,
-    MJGraphScorecardMeasureEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
     MJJurisdictionMemberEntityServer,
@@ -4002,11 +4004,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetMeetingTranscriptAction,
     GetMetadataAction,
     GetMyAgentContextAction,
-    GetMyCalendarAndAvailabilityAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
     GetQueryDisplaySchemaAction,
     GetRecordAction,
@@ -4206,11 +4208,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxCheckAgentEmailAvailabilityServerOperation,
     InboxCheckInviteConflictsServerOperation,
     InboxConfirmSenderCandidateServerOperation,
-    InboxDeleteUserViewServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    InboxDeleteUserViewServerOperation,
     InboxDiscardDraftServerOperation,
     InboxDispatchTeamBookingServerOperation,
     InboxDraftReplyServerOperation,
@@ -4402,7 +4404,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1971;
+export const CLASS_REGISTRATIONS_COUNT = 1972;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

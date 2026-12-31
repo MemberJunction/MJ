@@ -408,4 +408,18 @@ describe('RestorePreviewPanelComponent — masked encrypted fields', () => {
     expect(emitted[0].FieldValues.find((fv) => fv.FieldName === 'RestorableCipher')?.Value).toBe(ciphertext);
     fixture.destroy();
   });
+
+  it('treats the placeholder as non-restorable even when the field is no longer marked Encrypt', () => {
+    // Name is not marked Encrypt (encryption may have been turned off since the snapshot was taken).
+    const plainPlaceholder = renderEncrypted('undelete', { ID: 'rec-2', Name: ENCRYPTED_SENTINEL });
+    const plainComp = plainPlaceholder.componentInstance;
+    const nameRow = plainComp.Rows.find((r) => r.FieldName === 'Name');
+    expect(nameRow?.IsEncryptedMasked).toBe(true);
+    expect(nameRow?.Selected).toBe(false);
+
+    const emitted = capture<RestoreCommitEvent>(plainComp.RestoreConfirmed);
+    plainComp.ConfirmRestore();
+    expect(emitted.flatMap((e) => e.FieldValues.map((fv) => fv.FieldName))).not.toContain('Name');
+    plainPlaceholder.destroy();
+  });
 });

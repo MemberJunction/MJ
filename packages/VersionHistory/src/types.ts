@@ -297,4 +297,8 @@ export interface RestoreItemResult {
     RecordID: string;
     Status: 'Restored' | 'Failed' | 'Skipped';
     ErrorMessage?: string;
+    /** Encrypted fields that held only the masked sentinel in history and were not overwritten. */
+    FieldsNotRestored?: string[];
+    /** Human-readable warning when some encrypted fields could not be restored from masked history. */
+    Warning?: string;
 }
