@@ -290,7 +290,7 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
 
     try {
       const pkNames = entityInfo.PrimaryKeys.map((pk) => pk.Name);
-      const nameField = entityInfo.NameField?.Name;
+      const nameField = entityInfo.ReadableNameField(this.ProviderToUse.CurrentUser)?.Name;
       const fields = Array.from(new Set([...pkNames, ...(nameField ? [nameField] : [])]));
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
       const res = await rv.RunView<Record<string, unknown>>({

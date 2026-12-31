@@ -87,11 +87,50 @@ export class AuthProviderEngine extends BaseEngine<AuthProviderEngine> {
     await this.RegisterAll(contextUser);
   }
 
+  private configuredNames: () => string[] = () => [];
+
+  /** Read the live configuration on each catalog pass, including providers added after startup. */
+  public SetConfiguredProviderNames(readNames: () => string[]): void {
+    this.configuredNames = readNames;
+  }
+
+  private normalizeName(name: string): string {
+    return name?.trim().toLowerCase() ?? '';
+  }
+
+  // Recompute on refresh and catalog reads. Count hidden rows as well so
+  // registration and client selection agree on which names are unambiguous.
+  private eligibleProviders(report: boolean): MJAuthenticationProviderEntity[] {
+    const rows = this.Providers;
+    const configured = new Set(this.configuredNames().map(name => this.normalizeName(name)));
+    const duplicates = new Set<string>();
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const name = this.normalizeName(row.Name);
+      if (seen.has(name)) duplicates.add(name);
+      seen.add(name);
+    }
+    return rows.filter(row => {
+      const name = this.normalizeName(row.Name);
+      if (name && !configured.has(name) && !duplicates.has(name)) return true;
+      if (report) {
+        const reason = !name
+          ? 'missing provider name'
+          : configured.has(name)
+            ? 'name is already declared in server configuration'
+            : 'duplicate metadata provider name';
+        const label = row.Name?.trim() || '<unnamed>';
+        LogError(`[Auth] Skipped metadata provider '${label}' (${reason}).`);
+      }
+      return false;
+    });
+  }
+
   /**
    * Instantiates and registers every catalog row with the {@link AuthProviderFactory}.
    *
    * One bad row must not cost the deployment its other providers, so each registration is
-   * isolated: a failure is logged with the offending provider's name and the loop continues.
+   * isolated: failures are logged without driver errors or configuration values.
    *
    * @returns the number of providers successfully registered.
    */
@@ -99,16 +138,19 @@ export class AuthProviderEngine extends BaseEngine<AuthProviderEngine> {
     const factory = AuthProviderFactory.Instance;
     let registered = 0;
 
-    for (const row of this.Providers) {
+    for (const row of this.eligibleProviders(true)) {
       try {
         const config = await this.buildProviderConfig(row, contextUser);
         const provider = AuthProviderFactory.createProvider(config);
+        if (provider.name != null && this.normalizeName(provider.name) !== this.normalizeName(row.Name)) {
+          LogError('[Auth] Skipped a provider whose driver returned a different registration name.');
+          continue;
+        }
         RecordRequireVerifiedEmailSetting(provider, config);
         factory.register(provider);
         registered++;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        LogError(`[Auth] Could not register metadata provider '${row.Name}' (DriverClass '${row.DriverClass}'): ${message}`);
+      } catch {
+        LogError('[Auth] Could not register a metadata provider.');
       }
     }
 
@@ -126,7 +168,7 @@ export class AuthProviderEngine extends BaseEngine<AuthProviderEngine> {
    * and a JSON blob must not be able to silently redefine the issuer a token is validated against.
    */
   private async buildProviderConfig(row: MJAuthenticationProviderEntity, contextUser?: UserInfo): Promise<AuthProviderConfig> {
-    const additional = this.parseJsonColumn(row.AdditionalConfiguration, row.Name, 'AdditionalConfiguration');
+    const additional = this.parseJsonColumn(row.AdditionalConfiguration, 'AdditionalConfiguration');
     const secrets = await this.resolveCredential(row, contextUser);
 
     const config: AuthProviderConfig = {
@@ -182,7 +224,7 @@ export class AuthProviderEngine extends BaseEngine<AuthProviderEngine> {
    * Throwing here would take down an otherwise-valid provider over a stray character in an
    * optional extras blob, so the row is registered without the extras and the problem is logged.
    */
-  private parseJsonColumn(raw: string | null, providerName: string, columnName: string): Record<string, unknown> {
+  private parseJsonColumn(raw: string | null, columnName: string): Record<string, unknown> {
     if (!raw?.trim()) {
       return {};
     }
@@ -191,10 +233,9 @@ export class AuthProviderEngine extends BaseEngine<AuthProviderEngine> {
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         return parsed as Record<string, unknown>;
       }
-      LogError(`[Auth] ${columnName} on provider '${providerName}' is not a JSON object; ignoring it.`);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      LogError(`[Auth] ${columnName} on provider '${providerName}' is not valid JSON (${message}); ignoring it.`);
+      LogError(`[Auth] ${columnName} is not a JSON object; ignoring it.`);
+    } catch {
+      LogError(`[Auth] ${columnName} is not valid JSON. Ignoring it.`);
     }
     return {};
   }
@@ -208,7 +249,7 @@ export class AuthProviderEngine extends BaseEngine<AuthProviderEngine> {
    * omitted at serialization time.
    */
   public GetPublicCatalog(): PublicAuthProviderInfo[] {
-    return this.Providers.filter((row) => row.ClientVisible).map((row) => {
+    return this.eligibleProviders(false).filter((row) => row.ClientVisible).map((row) => {
       const info: PublicAuthProviderInfo = {
         name: row.Name,
         driverClass: row.DriverClass,
@@ -227,9 +268,9 @@ export class AuthProviderEngine extends BaseEngine<AuthProviderEngine> {
       const scopes = this.parseScopes(row.Scopes);
       if (scopes.length > 0) info.scopes = scopes;
 
-      const clientConfig = this.parseJsonColumn(row.ClientConfiguration, row.Name, 'ClientConfiguration');
+      const clientConfig = this.parseJsonColumn(row.ClientConfiguration, 'ClientConfiguration');
       if (Object.keys(clientConfig).length > 0) {
-        info.clientConfiguration = this.toPublicClientConfig(clientConfig, row.Name);
+        info.clientConfiguration = this.toPublicClientConfig(clientConfig);
       }
 
       return info;
@@ -242,13 +283,13 @@ export class AuthProviderEngine extends BaseEngine<AuthProviderEngine> {
    * through, so a structured blob (the shape a credential would take) cannot ride along to an
    * anonymous caller.
    */
-  private toPublicClientConfig(parsed: Record<string, unknown>, providerName: string): Record<string, string | number | boolean | null> {
+  private toPublicClientConfig(parsed: Record<string, unknown>): Record<string, string | number | boolean | null> {
     const result: Record<string, string | number | boolean | null> = {};
     for (const [key, value] of Object.entries(parsed)) {
       if (value === null || ['string', 'number', 'boolean'].includes(typeof value)) {
         result[key] = value as string | number | boolean | null;
       } else {
-        LogError(`[Auth] ClientConfiguration key '${key}' on provider '${providerName}' is not a primitive value; it was NOT published to the public catalog.`);
+        LogError(`[Auth] ClientConfiguration value is not a primitive value; it was NOT published to the public catalog.`);
       }
     }
     return result;

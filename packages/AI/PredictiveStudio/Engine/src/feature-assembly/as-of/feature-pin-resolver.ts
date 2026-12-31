@@ -10,6 +10,7 @@
  * feature the binding does not carry is refused `unresolved-column`. Reads run as the caller (`contextUser`).
  */
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { RunPredictiveUnboundedRead } from '../../util/unbounded-read';
 import type { MJFeaturePipelineVersionEntity, MJMLModelEntity, MJMLModelScoringBindingEntity, MJRecordProcessEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID } from '@memberjunction/global';
 import type { AssemblyRefusal, FeatureStep, FeatureStepBase, FeatureValuePin, FeatureVersionPin, PredictionFeaturePin } from '@memberjunction/predictive-studio-core';
@@ -87,7 +88,7 @@ export class FeaturePinResolver {
 
   /** One read as the caller; a failed read throws (an infrastructure failure, not a refusal). */
   private static async read<T>(provider: IMetadataProvider, contextUser: UserInfo, entityName: string, filter: string, fields: string[]): Promise<T[]> {
-    const r = await RunView.FromMetadataProvider(provider).RunView<T>({ EntityName: entityName, ExtraFilter: filter, Fields: fields, ResultType: 'simple', IgnoreMaxRows: true }, contextUser);
+    const r = await RunPredictiveUnboundedRead(() => RunView.FromMetadataProvider(provider).RunView<T>({ EntityName: entityName, ExtraFilter: filter, Fields: fields, ResultType: 'simple', IgnoreMaxRows: true }, contextUser));
     if (!r.Success) throw new Error(`FeaturePinResolver: reading ${entityName} failed: ${r.ErrorMessage || 'unknown error'}`);
     return r.Results || [];
   }

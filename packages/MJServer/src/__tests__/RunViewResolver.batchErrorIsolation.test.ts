@@ -1,5 +1,6 @@
 // ResolverBase transitively pulls in type-graphql decorators, which need Reflect.metadata at import time.
 import 'reflect-metadata';
+import { VIEW_QUERY_FAILED_MESSAGE } from '../generic/viewQueryFailure.js';
 import { describe, it, expect } from 'vitest';
 import {
   FieldSecurityError,
@@ -148,7 +149,7 @@ describe('RunViewResolver.RunViews — per-item error isolation in coalesced bat
 
     expect(results).toHaveLength(2);
     expect(results[0].Success).toBe(false);
-    expect(results[0].ErrorMessage).toMatch(/Entity Does Not Exist not found in metadata/);
+    expect(results[0].ErrorMessage).toBe(VIEW_QUERY_FAILED_MESSAGE);
     expect(results[0].Results).toEqual([]);
 
     expect(results[1].Success).toBe(true);
@@ -255,7 +256,7 @@ describe('RunViewResolver.RunViewsSystemUser — positional slot preservation on
     expect(results).toHaveLength(2);
     expect(results[0].Success).toBe(false);
     expect(results[0].Results).toEqual([]);
-    expect(results[0].ErrorMessage).toMatch(/Entity Does Not Exist not found in metadata/);
+    expect(results[0].ErrorMessage).toBe(VIEW_QUERY_FAILED_MESSAGE);
 
     expect(results[1].Success).toBe(true);
     expect(results[1].Results).toHaveLength(1);

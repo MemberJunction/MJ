@@ -21,11 +21,11 @@ export function PublicScalar(value: object | PageJsonPrimitive | undefined): Pag
 function security(entity: EntityInfo, user: UserInfo) {
     if (!entity.GetUserPermisions(user)?.CanRead) throw new SnapshotDenial('Source access denied.');
     return { EntityID: entity.ID, RLS: entity.GetEffectiveRowFilterWhereClause(user, 'Read', ''),
-        Denied: [...entity.GetDeniedReadFields(user)].sort(), Restricted: [...GetIndexRestrictedFieldNames(entity)].sort() };
+        Denied: [...entity.GetEffectiveDeniedReadFields(user)].sort(), Restricted: [...GetIndexRestrictedFieldNames(entity)].sort() };
 }
 
 export function PublicFields(entity: EntityInfo, user: UserInfo, requested: string[]): string[] {
-    const denied = new Set([...entity.GetDeniedReadFields(user), ...GetIndexRestrictedFieldNames(entity)].map(name => name.toLowerCase()));
+    const denied = new Set([...entity.GetEffectiveDeniedReadFields(user), ...GetIndexRestrictedFieldNames(entity)].map(name => name.toLowerCase()));
     const selected = new Set(requested.map(key => key.toLowerCase()));
     return entity.Fields.filter(field => {
         const names = [field.Name, field.CodeName].filter(Boolean).map(name => name.toLowerCase());
@@ -37,7 +37,7 @@ export function ResolveQueryEntities(provider: IMetadataProvider, ids: readonly 
     if (!ids.length) throw new SnapshotDenial('Missing query provenance.');
     return ids.map(id => {
         const entity = provider.EntityByID(id);
-        if (!entity || entity.FieldLevelSecurityApplies !== false) throw new SnapshotDenial('Unapproved query source.');
+        if (!entity || entity.EffectiveReadFieldSecurityApplies !== false) throw new SnapshotDenial('Unapproved query source.');
         return entity;
     });
 }

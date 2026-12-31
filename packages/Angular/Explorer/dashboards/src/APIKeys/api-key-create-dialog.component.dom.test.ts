@@ -68,7 +68,8 @@ describe('APIKeyCreateDialogComponent (DOM)', () => {
     expect(fixture.componentInstance.Step).toBe('scopes');
     // Step-2 panel is now rendered and the Configure label field is gone.
     expect(query(fixture, '.scopes-step')).not.toBeNull();
-    expect(query(fixture, 'input.form-input')).toBeNull();
+    expect(query(fixture, 'textarea.form-textarea')).toBeNull();
+    expect(query(fixture, 'input.form-input:not([list="api-key-resource-entities"])')).toBeNull();
   });
 
   it('emits VisibleChange(false) and Closed when the close button is clicked', () => {

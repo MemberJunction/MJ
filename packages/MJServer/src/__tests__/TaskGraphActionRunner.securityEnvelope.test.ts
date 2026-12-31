@@ -20,6 +20,7 @@ vi.mock('@memberjunction/generic-database-provider', () => ({
 
 vi.mock('@memberjunction/actions', () => ({
     BaseAction: class BaseAction {},
+    RunAsActionRoot: <T>(fn: () => T) => fn(),
     ActionEngineServer: { Instance: { Config: vi.fn(), get Actions() { return mockActions; }, RunAction: runAction } },
 }));
 

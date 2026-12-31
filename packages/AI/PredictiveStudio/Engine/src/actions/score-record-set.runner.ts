@@ -12,6 +12,7 @@
  */
 
 import { CompositeKey, RunView, type EntityInfo, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
+import { RunPredictiveUnboundedRead } from '../util/unbounded-read';
 import type { MJMLModelEntity, MJMLModelScoringBindingEntity, MJMLTrainingPipelineEntity, PredictiveStudioScoredPrediction } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { JsonParse, type ScoredRow, type ScoringResult, type ScoringScope } from '@memberjunction/predictive-studio-core';
@@ -220,7 +221,7 @@ export class ProductionScoreRecordSetRunner implements IScoreRecordSetRunner {
     const params: RunViewParams = scope.kind === 'filter'
       ? { EntityName: info.Name, ExtraFilter: scope.extraFilter, Fields: [key], MaxRows: cap, ResultType: 'simple', BypassCache: true }
       : { ViewID: scope.userViewId, Fields: [key], MaxRows: cap, ResultType: 'simple', BypassCache: true };
-    const read = await RunView.FromMetadataProvider(ctx.Provider).RunView<Record<string, string>>(params, ctx.ContextUser);
+    const read = await RunPredictiveUnboundedRead(() => RunView.FromMetadataProvider(ctx.Provider).RunView<Record<string, string>>(params, ctx.ContextUser));
     if (!read.Success) throw new Error(`Score Record Set: counting the scope of ${info.Name} failed: ${read.ErrorMessage}`);
     return read.Results.length;
   }
@@ -232,8 +233,8 @@ export class ProductionScoreRecordSetRunner implements IScoreRecordSetRunner {
     const cap = typeof filter.maxRows === 'number' && filter.maxRows > 0 ? filter.maxRows : null;
     if (cap !== null) {
       const key = info.FirstPrimaryKey.Name; // first-pk-ok: a count read of the scope's keys only
-      const read = await RunView.FromMetadataProvider(ctx.Provider).RunView<Record<string, string>>(
-        { EntityName: info.Name, ExtraFilter: extraFilter, Fields: [key], MaxRows: cap + 1, ResultType: 'simple', BypassCache: true }, ctx.ContextUser);
+      const read = await RunPredictiveUnboundedRead(() => RunView.FromMetadataProvider(ctx.Provider).RunView<Record<string, string>>(
+        { EntityName: info.Name, ExtraFilter: extraFilter, Fields: [key], MaxRows: cap + 1, ResultType: 'simple', BypassCache: true }, ctx.ContextUser));
       if (!read.Success) throw new Error(`Score Record Set: reading the scope of ${info.Name} failed: ${read.ErrorMessage}`);
       if (read.Results.length > cap) throw ReadCapExceededError.ForScoring(info.Name, cap, cap, Math.max(read.TotalRowCount || 0, read.Results.length));
     }
@@ -260,8 +261,8 @@ export class ProductionScoreRecordSetRunner implements IScoreRecordSetRunner {
     if (!list.Success) throw new Error(`Score Record Set: failed to load list '${listId}': ${list.ErrorMessage}`);
     const entity = list.Results[0] ? ctx.Provider.EntityByID(list.Results[0].EntityID) : undefined;
     if (!entity) throw PredictiveStudioRefusals.InvalidInput(OPERATION_KEY, 'scope.listId', `names no list of a known entity ('${listId}')`);
-    const members = await rv.RunView<{ RecordID: string }>(
-      { EntityName: 'MJ: List Details', ExtraFilter: `ListID='${EscapeSQLString(listId)}'`, Fields: ['RecordID'], OrderBy: 'ID', IgnoreMaxRows: true, ResultType: 'simple' }, ctx.ContextUser);
+    const members = await RunPredictiveUnboundedRead(() => rv.RunView<{ RecordID: string }>(
+      { EntityName: 'MJ: List Details', ExtraFilter: `ListID='${EscapeSQLString(listId)}'`, Fields: ['RecordID'], OrderBy: 'ID', IgnoreMaxRows: true, ResultType: 'simple' }, ctx.ContextUser));
     if (!members.Success) throw new Error(`Score Record Set: failed to load members for list '${listId}': ${members.ErrorMessage}`);
     const ids = members.Results.map((m) => String(m.RecordID)).filter((id) => id.length > 0).map((id) => this.bareKey(entity, id));
     return { kind: 'record-ids', entity: entity.Name, ids };

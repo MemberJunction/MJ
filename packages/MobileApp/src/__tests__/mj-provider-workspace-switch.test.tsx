@@ -1296,6 +1296,19 @@ describe('MJProviderRoot Tier 1 workspace & user switching with real SetupGraphQ
             });
         }
 
+        /**
+         * Waits for a save that is expected. It starts on a timer and then serializes the snapshot, which
+         * on a loaded machine can outlast any fixed wait, so this waits until `saved` passes. A second
+         * window then lets a write that should not happen arrive before the assertions run.
+         */
+        async function waitForSave(saved: () => void | Promise<void>): Promise<void> {
+            await waitForDelayedSave();
+            await TestRenderer.act(async () => {
+                await vi.waitFor(saved, { timeout: 3000 });
+            });
+            await waitForDelayedSave();
+        }
+
         async function signOutAndWait(stateRef: { current: MJContextSnapshot | null }): Promise<void> {
             await TestRenderer.act(async () => {
                 await stateRef.current!.signOut();
@@ -1371,7 +1384,7 @@ describe('MJProviderRoot Tier 1 workspace & user switching with real SetupGraphQ
                 await flushAsyncWork();
             });
             await waitForStatus(stateRef, 'ready');
-            await waitForDelayedSave();
+            await waitForSave(async () => expect(await storedSnapshots()).toHaveLength(1));
             expect(await storedSnapshots()).toHaveLength(1);
             await TestRenderer.act(async () => renderer.unmount());
         });
@@ -1385,7 +1398,7 @@ describe('MJProviderRoot Tier 1 workspace & user switching with real SetupGraphQ
                 await stateRef.current!.setDevToken('token-a');
             });
             await waitForStatus(stateRef, 'ready');
-            await waitForDelayedSave();
+            await waitForSave(async () => expect(await storedSnapshots()).toHaveLength(1));
             expect(await storedSnapshots()).toHaveLength(1);
             await TestRenderer.act(async () => renderer.unmount());
         });
@@ -1450,7 +1463,7 @@ describe('MJProviderRoot Tier 1 workspace & user switching with real SetupGraphQ
                         await stateRef.current!.setDevToken('token-b');
                     });
                     await waitForStatus(stateRef, 'ready');
-                    await waitForDelayedSave();
+                    await waitForSave(() => expect(writes.workspaces).toContain('B'));
                 } finally {
                     writes.restore();
                 }
@@ -1469,7 +1482,7 @@ describe('MJProviderRoot Tier 1 workspace & user switching with real SetupGraphQ
                         await Promise.all([abandonedBoot, nextBoot]);
                     });
                     await waitForStatus(stateRef, 'ready');
-                    await waitForDelayedSave();
+                    await waitForSave(() => expect(writes.workspaces).toContain('B'));
                 } finally {
                     writes.restore();
                 }

@@ -35,7 +35,8 @@ vi.mock('@memberjunction/aiengine', () => ({ AIEngine: class {} }));
 
 import { ManageMetadataBase } from '../Database/manage-metadata';
 import { SQLUtilityBase } from '../Database/sql';
-import { EntitiesNotInExcludedSchemas, OutOfScopeISAChildrenWithInScopeParent } from '../Database/sql_codegen';
+import { EntitiesNotInExcludedSchemas } from '../Database/schema-filters';
+import { OutOfScopeISAChildrenWithInScopeParent } from '../Database/sql_codegen';
 import { EntityInCustomBaseViewRefreshScope } from '../Database/schema-filters';
 import { PostgreSQLCodeGenProvider } from '../Database/providers/postgresql/PostgreSQLCodeGenProvider';
 import { BuildMetadataSupportObjectsSQL } from '../Database/providers/postgresql/metadataSupportObjects';

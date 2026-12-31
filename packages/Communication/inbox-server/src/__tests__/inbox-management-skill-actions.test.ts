@@ -72,6 +72,8 @@ function makeProvider(tables: Record<string, FakeRow[]>): IMetadataProvider {
       Fields: [{ Name: 'ID' }, { Name: 'Subject' }, { Name: 'Snippet' }],
       CheckPermissions: () => true,
       FieldLevelSecurityApplies: false,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetDeniedReadFields: () => new Set<string>(),
     },
     {
@@ -82,6 +84,8 @@ function makeProvider(tables: Record<string, FakeRow[]>): IMetadataProvider {
       Fields: [{ Name: 'ID' }, { Name: 'Subject' }, { Name: 'BodyPlainText' }, { Name: 'SenderName' }, { Name: 'SenderAddress' }],
       CheckPermissions: () => true,
       FieldLevelSecurityApplies: false,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetDeniedReadFields: () => new Set<string>(),
     },
   ];

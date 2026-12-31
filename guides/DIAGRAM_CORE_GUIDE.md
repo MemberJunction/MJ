@@ -168,6 +168,7 @@ For **MJ Whiteboard** native `Diagram` / `Workflow` embedded widgets (`Whiteboar
 
 ## 9. Related Guides
 
+- **[MJ Diagrams Guide](MJ_DIAGRAMS_GUIDE.md)** — Flagship end-to-end guide to MJ Diagrams inside Library: sovereign `MJ: Artifacts` JSON + CRDT storage, geometric stencils, Canvas Grid toggle, Edit/Suggest/Clean Preview modes, Live Data-Bound ERDs & FLS Org Charts, AI two-way diagramming, and Angular + React 19 parity.
 - **[Docs, Sheets, Slides, Diagrams & Library Architecture Guide](DOCS_SLIDES_SHEETS_ARCHITECTURE.md)** — Full 4-pillar (+ Media) collaborative office suite, Yjs collaboration rooms, `DiagramToolLibrary`, frozen FLS embeds, and Library transfer.
 - **[Workflows for Business Users](WORKFLOWS_FOR_BUSINESS_USERS.md)** — Unified Workflow Studio authoring, decorative annotation palette, and the permanent Shipped Workflow Visual Quality SOP.
 - **[Editable Custom ERDs & Live Data-Bound Diagrams Guide](EDITABLE_ERD_AND_LIVE_DATA_DIAGRAMS_GUIDE.md)** — Editable custom ERDs, live data-bound entity/org-chart diagrams, React parity, and ICF examples.

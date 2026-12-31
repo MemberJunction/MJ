@@ -23,6 +23,7 @@ import { BaseFileStorageAction } from "./base-file-storage.action";
  */
 @RegisterClass(BaseAction, "File Storage: Get Upload URL")
 export class GetUploadUrlAction extends BaseFileStorageAction {
+    public static readonly AuthorizesCaller = true;
 
     /** {@inheritDoc BaseFileStorageAction.AccountAccess} — this action WRITES to the account. */
     protected override get AccountAccess(): StorageAccountAccess {

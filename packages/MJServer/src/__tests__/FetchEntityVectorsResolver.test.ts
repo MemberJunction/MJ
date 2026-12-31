@@ -80,6 +80,8 @@ const membersEntity = {
     NameField: undefined,
     GetUserPermisions: (user: UserInfo) => ({ CanRead: user === contextUser && access.canRead }),
     GetDeniedReadFields: (user: UserInfo) => (user === contextUser ? access.deniedReadFields : new Set<string>()),
+    EffectiveReadFieldSecurityApplies: true,
+    GetEffectiveDeniedReadFields: (user: UserInfo) => (user === contextUser ? access.deniedReadFields : new Set<string>()),
 } as unknown as EntityInfo;
 
 const orderLinesEntity = {
@@ -88,6 +90,8 @@ const orderLinesEntity = {
     FirstPrimaryKey: { Name: 'OrderID' },
     GetUserPermisions: (user: UserInfo) => ({ CanRead: user === contextUser && access.canRead }),
     GetDeniedReadFields: () => new Set<string>(),
+    EffectiveReadFieldSecurityApplies: true,
+    GetEffectiveDeniedReadFields: () => new Set<string>(),
     Fields: [
         { Name: 'OrderID', IsNameField: false },
         { Name: 'LineNo', IsNameField: false },

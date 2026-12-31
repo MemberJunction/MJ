@@ -1,9 +1,9 @@
 ---
-title: MJ Docs, Sheets & Slides
-description: Collaborative documents, formula spreadsheets, and fixed-coordinate presentations grounded in live governed MemberJunction data, Brand Kits, and AI co-editing.
+title: MJ Docs, Sheets, Slides & Diagrams
+description: Collaborative documents, formula spreadsheets, fixed-coordinate presentations, and live data-bound diagrams grounded in sovereign MemberJunction data, Brand Kits, and AI co-editing.
 ---
 
-MemberJunction ships native **MJ Docs**, **MJ Sheets**, and **MJ Slides** workspaces unified inside the **Library** application and available inline inside **Chat**, **Explorer Split Drawers**, and **Collaboration Spaces**. Every artifact inherits MemberJunction's entity permissions, row-level security, real-time Yjs CRDT co-editing, and Brand Kit design system.
+MemberJunction ships native **MJ Docs**, **MJ Sheets**, **MJ Slides**, and **MJ Diagrams** workspaces unified inside the **Library** application and available inline inside **Chat**, **Explorer Split Drawers**, and **Collaboration Spaces**. Every artifact inherits MemberJunction's entity permissions, row- and field-level security, real-time Yjs CRDT co-editing, `MJ: Record Changes` audit history, and Brand Kit design system.
 
 ## Core L0/L1 Charts & Pivot Tables Everywhere
 
@@ -22,12 +22,21 @@ MemberJunction's analytical visualization engines (`@memberjunction/display-core
 ## MJ Slides & Brand Kits
 
 - **Fixed-Coordinate Logical Canvas (`1280×720` 16:9 / `960×720` 4:3)** — Uniform `transform: scale(s)` stage across full Studio, Split Drawer (auto-collapsing filmstrip below `900px`), Presenter View, Audience Window, and Print/PDF with deterministic 3-tier fit checks (`0 Overflow`).
-- **Paired Brand Kits** — Surface-matched logo variants (`ForLightSurface` + `ForDarkSurface`), curated light/dark palettes, typography tokens, and versioned Brand Kit snapshots applied automatically across Docs, Sheets, and Slides.
+- **Paired Brand Kits** — Surface-matched logo variants (`ForLightSurface` + `ForDarkSurface`), curated light/dark palettes, typography tokens, and versioned Brand Kit snapshots applied automatically across Docs, Sheets, Slides, and Diagrams.
 - **Presenter View & 1:1 Office Export** — Live Presenter View with Frozen Presentation Snapshot mode, next-slide miniature preview, elapsed timer, and speaker notes — plus high-fidelity round-trip `.pptx`, `.docx`, `.xlsx`, and PDF export.
+
+## MJ Diagrams & Live Data-Bound Visuals
+
+- **Sovereign JSON + Yjs CRDT in `MJ: Artifacts`** — Structured `SchemaVersion: 2` `DiagramDocument` JSON (`application/vnd.mj.diagram+json`) synced over keyed `Y.Map` CRDT rooms (`RoomKind: 'diagram'`) with RBAC, Collection ACL, FLS/RLS enforcement, `MJ: Record Changes`, and HMAC-signed frozen embeds (`ProjectDiagramForFreeze`) — zero extra database tables.
+- **Distinct Geometric Stencils, Canvas Grid & Review Modes** — Dedicated geometric shapes (`start-end`, `process`, `decision`, `subprocess`, `database`, `document`, `swimlane`, `group`, `sticky`, `callout`), A\* obstacle-avoiding orthogonal routing, per-document **Canvas Grid** toggle (`Visible` / `Hidden`), and **Edit / Suggest / Clean Preview** modes.
+- **Live Data-Bound Diagrams (`+ Add Live Data`)** — Promote schema views into **Editable Custom ERDs** (with Incremental Layout Protection and non-blocking schema drift refresh) or bind live **FLS-Enforced Org Charts** & entity groups with server-masked `Restricted` fields, **`Live (RunView)` ↔ `Frozen Snapshot`** switching, and durable user decoration layers.
+- **AI-Native Two-Way Diagramming & Angular + React 19 Parity** — Governed `DiagramToolLibrary` agent tools, `@Agent` review comments, `.vsdx`/`.drawio`/`.lucid`/Mermaid/SVG/PDF/PNG interop, and shared L0/L1 `@memberjunction/diagram-core` rendering across Angular (`<mj-diagram-studio>`) and React 19 (`<MJDiagramStudio />`).
 
 ## Deep-Dive Guides
 
-- **[MJ Docs, Slides, Sheets & Library Architecture](../../guides/docs-slides-sheets-architecture/)** — Full system architecture, Yjs collaboration server, live/frozen HMAC security, and export pipeline.
+- **[MJ Diagrams Guide](../../guides/mj-diagrams/)** — Complete guide to sovereign `MJ: Artifacts` diagrams, geometric stencils, Canvas Grid, Live Data-Bound ERDs & FLS Org Charts, AI co-editing, and Angular + React 19 parity with live screenshots.
+- **[MJ Docs, Sheets, Slides, Diagrams & Library Architecture](../../guides/docs-slides-sheets-architecture/)** — Full system architecture, Yjs collaboration server, live/frozen HMAC security, and export pipeline.
+- **[Editable Custom ERDs & Live Data-Bound Diagrams](../../guides/editable-erd-and-live-data-diagrams/)** — Deep dive into Editable ERDs, Live FLS-Enforced Org Charts, and React 19 parity.
 - **[Docs, Comments & Record Notes](../../guides/mj-docs-comments-and-notes/)** — Embedded document panels, record-linked artifacts, and anchored suggestions.
 - **[Brand Kits & Brands](../../guides/brand-kits-and-brands/)** — Paired light/dark logos, palette tokens, and versioned publishing.
 - **[Viewing Components API](../../guides/viewing-components-api/)** — Consuming L0/L1 Charts, Pivot Tables, and Data Viewers across Angular and React.

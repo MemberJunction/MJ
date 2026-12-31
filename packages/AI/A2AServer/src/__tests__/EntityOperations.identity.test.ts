@@ -29,6 +29,7 @@ vi.mock('@memberjunction/core', () => ({
 vi.mock('@memberjunction/generic-database-provider', () => ({
   // The clause screen has its own tests; identity tests send no clauses.
   ClientClauseScreen: { ScreenViewClauses: () => undefined, DialectFor: () => undefined },
+  RunWithReadLimitsBudget: <T>(work: () => T) => work(),
   UserCache: { Instance: { Users: cachedUsers } },
 }));
 

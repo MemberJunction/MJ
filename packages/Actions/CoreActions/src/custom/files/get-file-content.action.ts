@@ -48,6 +48,7 @@ import { IsImageContentType, IsPdfContentType, IsSpreadsheetContentType, IsTextC
  */
 @RegisterClass(BaseAction, "File Storage: Get File Content")
 export class GetFileContentAction extends BaseFileStorageAction {
+    public static readonly AuthorizesCaller = true;
 
     /**
      * Retrieve file content with automatic extraction based on file type

@@ -51,6 +51,31 @@
         <button type="button" mjButton variant="flat" size="sm" data-testid="studio-zoom-fit" (click)="OnFitToView()">{{ ZoomPercent }}%</button>
         <button type="button" mjButton variant="icon" size="sm" aria-label="Zoom in" data-testid="studio-zoom-in" (click)="OnZoomIn()"><i class="fa-solid fa-plus"></i></button>
       </div>
+      @if (!IsDrawerOrCompact) {
+        <button
+          type="button"
+          class="mj-ds__grid-toggle"
+          [class.mj-ds__grid-toggle--active]="ShowGrid"
+          [attr.aria-pressed]="ShowGrid"
+          aria-label="Grid"
+          [title]="ShowGrid ? 'Hide grid' : 'Show grid'"
+          data-testid="studio-grid-toggle"
+          (click)="ToggleGrid()"
+        >
+          <svg class="mj-ds__grid-toggle-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <circle cx="3.5" cy="3.5" r="1.15" fill="currentColor" />
+            <circle cx="8" cy="3.5" r="1.15" fill="currentColor" />
+            <circle cx="12.5" cy="3.5" r="1.15" fill="currentColor" />
+            <circle cx="3.5" cy="8" r="1.15" fill="currentColor" />
+            <circle cx="8" cy="8" r="1.15" fill="currentColor" />
+            <circle cx="12.5" cy="8" r="1.15" fill="currentColor" />
+            <circle cx="3.5" cy="12.5" r="1.15" fill="currentColor" />
+            <circle cx="8" cy="12.5" r="1.15" fill="currentColor" />
+            <circle cx="12.5" cy="12.5" r="1.15" fill="currentColor" />
+          </svg>
+          <span>Grid</span>
+        </button>
+      }
       <button type="button" mjButton variant="outline" size="sm" data-testid="studio-export-btn" (click)="OnExport('png')">
         <i class="fa-solid fa-download"></i><span>Export</span>
       </button>
@@ -374,17 +399,43 @@
           }
         </div>
         <div class="mj-ds__stencil-list">
-          @for (stencil of Stencils; track stencil.ID ?? stencil.Kind) {
+          @for (stencil of PaletteStencils; track stencil.ID ?? stencil.Kind) {
+            @let icon = GetStencilIcon(stencil.Kind);
             <button type="button" class="mj-ds__stencil-item" [attr.data-stencil-kind]="stencil.Kind" [disabled]="IsMutationBlocked" (click)="OnStencilAdd(stencil)">
-              <i class="fa-solid fa-shapes"></i><span>{{ stencil.Label }}</span>
+              <svg class="mj-ds__stencil-icon" [attr.viewBox]="icon.ViewBox" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                @for (prim of icon.Primitives; track $index) {
+                  @switch (prim.Tag) {
+                    @case ('path') { <svg:path [attr.d]="prim.D" [attr.stroke-dasharray]="prim.Dasharray ?? null" /> }
+                    @case ('rect') { <svg:rect [attr.x]="prim.X" [attr.y]="prim.Y" [attr.width]="prim.Width" [attr.height]="prim.Height" [attr.rx]="prim.Rx ?? null" [attr.stroke-dasharray]="prim.Dasharray ?? null" /> }
+                    @case ('circle') { <svg:circle [attr.cx]="prim.Cx" [attr.cy]="prim.Cy" [attr.r]="prim.R" /> }
+                    @case ('ellipse') { <svg:ellipse [attr.cx]="prim.Cx" [attr.cy]="prim.Cy" [attr.rx]="prim.Rx" [attr.ry]="prim.Ry" /> }
+                    @case ('line') { <svg:line [attr.x1]="prim.X1" [attr.y1]="prim.Y1" [attr.x2]="prim.X2" [attr.y2]="prim.Y2" [attr.stroke-dasharray]="prim.Dasharray ?? null" /> }
+                  }
+                }
+              </svg>
+              <span>{{ stencil.Label }}</span>
             </button>
           }
         </div>
         <div class="mj-ds__panel-header mj-ds__panel-header--sub"><span>Annotations</span></div>
         <div class="mj-ds__stencil-list">
-          <button type="button" class="mj-ds__stencil-item" [disabled]="IsMutationBlocked" (click)="OnAddAnnotation('sticky')"><i class="fa-solid fa-note-sticky"></i><span>Sticky Note</span></button>
-          <button type="button" class="mj-ds__stencil-item" [disabled]="IsMutationBlocked" (click)="OnAddAnnotation('callout')"><i class="fa-solid fa-comment-medical"></i><span>Callout</span></button>
-          <button type="button" class="mj-ds__stencil-item" [disabled]="IsMutationBlocked" (click)="OnAddAnnotation('label')"><i class="fa-solid fa-tag"></i><span>Label</span></button>
+          @for (ann of AnnotationPaletteItems; track ann.Kind) {
+            @let annIcon = GetStencilIcon(ann.Kind);
+            <button type="button" class="mj-ds__stencil-item" [attr.data-annotation-kind]="ann.Kind" [disabled]="IsMutationBlocked" (click)="OnAddAnnotation(ann.Kind)">
+              <svg class="mj-ds__stencil-icon" [attr.viewBox]="annIcon.ViewBox" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                @for (prim of annIcon.Primitives; track $index) {
+                  @switch (prim.Tag) {
+                    @case ('path') { <svg:path [attr.d]="prim.D" [attr.stroke-dasharray]="prim.Dasharray ?? null" /> }
+                    @case ('rect') { <svg:rect [attr.x]="prim.X" [attr.y]="prim.Y" [attr.width]="prim.Width" [attr.height]="prim.Height" [attr.rx]="prim.Rx ?? null" [attr.stroke-dasharray]="prim.Dasharray ?? null" /> }
+                    @case ('circle') { <svg:circle [attr.cx]="prim.Cx" [attr.cy]="prim.Cy" [attr.r]="prim.R" /> }
+                    @case ('ellipse') { <svg:ellipse [attr.cx]="prim.Cx" [attr.cy]="prim.Cy" [attr.rx]="prim.Rx" [attr.ry]="prim.Ry" /> }
+                    @case ('line') { <svg:line [attr.x1]="prim.X1" [attr.y1]="prim.Y1" [attr.x2]="prim.X2" [attr.y2]="prim.Y2" [attr.stroke-dasharray]="prim.Dasharray ?? null" /> }
+                  }
+                }
+              </svg>
+              <span>{{ ann.Label }}</span>
+            </button>
+          }
         </div>
       </aside>
     }
@@ -553,6 +604,7 @@
           <button type="button" mjButton variant="flat" size="sm" (click)="SelectRailTab('layers')"><i class="fa-solid fa-layer-group"></i> Layers</button>
           <button type="button" mjButton variant="flat" size="sm" (click)="SelectRailTab('outline')"><i class="fa-solid fa-list"></i> Accessible Outline</button>
           <button type="button" mjButton variant="flat" size="sm" (click)="SelectRailTab('review')"><i class="fa-solid fa-comments"></i> Review &amp; Threads</button>
+          <button type="button" mjButton variant="flat" size="sm" data-testid="studio-overflow-grid-toggle" [Toggleable]="true" [Selected]="ShowGrid" aria-label="Grid" [title]="ShowGrid ? 'Hide grid' : 'Show grid'" (click)="ToggleGrid(); CloseOverlay()"><i class="fa-solid fa-border-all"></i> Grid</button>
           <button type="button" mjButton variant="flat" size="sm" (click)="ToggleMinimap(); CloseOverlay()"><i class="fa-solid fa-map"></i> {{ ShowMinimap ? 'Hide Minimap' : 'Show Minimap' }}</button>
         </div>
       }
@@ -576,8 +628,10 @@
               [Selection]="Selection"
               [ReadOnly]="IsMutationBlocked"
               [Appearance]="Appearance"
+              [ShowGrid]="ShowGrid"
               (OperationsRequested)="OnInspectorOperations($event)"
               (AppearanceChanged)="OnAppearanceChange($event)"
+              (ShowGridChanged)="SetShowGrid($event)"
               (DuplicateRequested)="OnDuplicateSelected()"
               (AlignRequested)="OnAlignSelected($event)"
               (DistributeRequested)="OnDistributeSelected($event)"

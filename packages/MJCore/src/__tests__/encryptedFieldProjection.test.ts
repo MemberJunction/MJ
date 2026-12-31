@@ -5,11 +5,10 @@ import { UserInfo } from '../generic/securityInfo';
 import type { IMetadataProvider } from '../generic/interfaces';
 import { Metadata } from '../generic/metadata';
 import {
-    HidesEncryptedFieldsFromAPI,
-    IsEncryptedFieldHiddenFromAPI,
     ProjectEntityValueRowsForUser,
     ProjectEntityValuesForUser,
 } from '../generic/entityValueFieldSecurity';
+import { HidesEncryptedFieldsFromAPI, IsEncryptedFieldHiddenFromAPI } from '../generic/encryptedFieldAccess';
 
 const ENTITY_ID = 'entity-encrypted-projection';
 const SAMPLE_CIPHERTEXT = `${ENCRYPTION_MARKER}key-1$AES-256-GCM$ivdata$cipherdata$tagdata`;

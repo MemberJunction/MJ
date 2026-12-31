@@ -1,11 +1,13 @@
 import { Arg, Ctx, Field, InputType, Int, Mutation, ObjectType, registerEnumType } from 'type-graphql';
 import { AppContext } from '../types.js';
-import { AssertClientInputWritableForUser, BaseEntityResult, CompositeKey, EntityFieldInfo, EntityInfo, EntitySaveOptions, IMetadataProvider, KeyValuePair, LogError, Metadata, RecordChangeMetadataSource, ServerOperationScopeManager, TransactionVariable, TransactionGroupBase, BaseEntity, UserInfo } from '@memberjunction/core';
+import { AssertClientInputWritableForUser, BaseEntityResult, CompositeKey, EntityFieldInfo, EntityInfo, EntitySaveOptions, FieldSecurityError, IsClientSafeRefusal, DatabaseProviderBase, KeyValuePair, LogError, RecordChangeMetadataSource, ServerOperationScopeManager, TransactionVariable, TransactionGroupBase, BaseEntity, UserInfo } from '@memberjunction/core';
 import { SafeJSONParse, UUIDsEqual, ValuesEqual } from '@memberjunction/global';
 import { FieldMapper } from '@memberjunction/graphql-dataprovider';
 import { GraphQLError } from 'graphql';
 import { FindEntityFieldByCodeNameOrName } from '@memberjunction/generic-database-provider';
 import { KeyValuePairInput } from '../generic/KeyValuePairInput.js';
+import { configInfo } from '../config.js';
+import { HasValidTenantContext } from '../multiTenancy/index.js';
 import { GetReadWriteProvider } from '../util.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { ProjectValuesForCaller } from '../generic/fieldSecurityTransport.js';
@@ -105,6 +107,29 @@ function describeRefusedItem(index: number, item: TransactionItemInputType, enti
     return `  [${index}] ${item.OperationType} '${item.EntityName}': ${reason || 'refused without a reported reason'}`;
 }
 
+/** Field names and value types depend on each item's entity metadata. */
+type TransactionValues = Record<string, unknown>;
+
+interface TransactionExecutionContext {
+    readonly User: UserInfo;
+    readonly Provider: DatabaseProviderBase;
+}
+
+function requireTransactionContext(context: AppContext): TransactionExecutionContext {
+    const user: UserInfo | undefined = context?.userPayload?.userRecord;
+    if (typeof user?.ID !== 'string' || !user.ID.trim()) {
+        throw new GraphQLError('An authenticated user is required for transactions.');
+    }
+    const provider = GetReadWriteProvider(context.providers, { allowFallbackToReadOnly: false });
+    if (!provider) {
+        throw new GraphQLError('A read-write request provider is required for transactions.');
+    }
+    if (configInfo.multiTenancy?.enabled && !HasValidTenantContext(user, configInfo.multiTenancy)) {
+        throw new GraphQLError('A valid tenant context is required for transactions.');
+    }
+    return { User: user, Provider: provider };
+}
+
 export class TransactionResolver extends ResolverBase {
     /**
      * Maps a TransactionGroup item's operation type onto the SAME API-key scope path the singular
@@ -128,15 +153,8 @@ export class TransactionResolver extends ResolverBase {
     @Ctx() context: AppContext
     ) {
         return ServerOperationScopeManager.Instance.RunInClientCrudBoundary(async () => {
-        // SECURITY (bug-register B1 / catalog SEC1): route every transaction item through the same
-        // API-key scope gate the singular CRUD resolvers use, BEFORE any entity work happens.
-        // Without this pre-pass, a restricted API key (e.g. view:run-only) could Create/Update/
-        // Delete over the wire by wrapping the mutation in a TransactionGroup — the scope ceiling
-        // was simply never consulted on this path. No-op for OAuth/JWT sessions (no apiKeyHash),
-        // and full_access keys short-circuit inside CheckAPIKeyScopeAuthorization, so legitimate
-        // callers are unaffected; only keys that would already be denied on the singular CRUD
-        // mutations are now equally denied here. Deliberately OUTSIDE the try below so the
-        // AuthorizationError propagates to the client unwrapped.
+        const { User: user, Provider: md } = requireTransactionContext(context);
+        // Authorize the entire batch before allocating a group. Preserve scope errors for the caller.
         for (const item of group.Items) {
             await this.CheckAPIKeyScopeAuthorization(
                 this.GetScopePathForOperation(item.OperationType),
@@ -146,26 +164,23 @@ export class TransactionResolver extends ResolverBase {
         }
 
         try {
-            // we have received the transaction group information via the network, now we need to reconstruct our TransactionGroup object and run it
-            const md = (GetReadWriteProvider(context.providers, { allowFallbackToReadOnly: true }) as unknown as IMetadataProvider) ?? new Metadata();
             const tg = await md.CreateTransactionGroup();
             const entityObjects: BaseEntity[] = [];
-            const objectValues: any[] = [];
+            const objectValues: TransactionValues[] = [];
             // #4309: Save()/Delete() report a LOGICAL refusal by returning false — they do not throw —
             // and a refused row is never enrolled, because TransactionGroup.AddTransaction() is reached
             // only from inside ProviderToUse.Save()/Delete(). Discarding that boolean let a group whose
             // rows were all refused arrive at Submit() empty, take its legitimate "nothing to do"
             // branch, and report success for writes that never happened.
             const refusals: string[] = [];
-            const preUpdateValues = new Map<number, Record<string, unknown>>();
+            const preUpdateValues = new Map<number, TransactionValues>();
 
             // instantiate an entity object for every item first, so the group's variables are known
             // BEFORE any Save()/Delete() runs below: a 'Use' variable sets its field at Submit(), after
             // every server-side write check has passed, so an entity whose check depends on a field's
             // final value must be able to see that a variable will set it.
-            const user: UserInfo = context.userPayload.userRecord;
             for (const item of group.Items) {
-                entityObjects.push(await md.GetEntityObject(item.EntityName, user));
+                entityObjects.push(await md.GetEntityObject<BaseEntity>(item.EntityName, user));
             }
             this.AssertNetworkInputWritable(group, entityObjects, user);
             this.AssertNetworkVariablesLinkNewRecords(group, entityObjects);
@@ -176,7 +191,7 @@ export class TransactionResolver extends ResolverBase {
                 const entity = entityObjects[index];
 
                 // get the values from the payload
-                const itemValues = SafeJSONParse<Record<string, unknown>>(item.EntityObjectJSON) ?? {};
+                const itemValues = SafeJSONParse<TransactionValues>(item.EntityObjectJSON) ?? {};
                 // build a primary key for the item
                 const pkey = new CompositeKey(entity.PrimaryKeys.map(pk => {
                     const kv = new KeyValuePair();
@@ -198,7 +213,7 @@ export class TransactionResolver extends ResolverBase {
                                 preUpdateValues.set(index, await entity.GetDataObject());
                             } else if (typeof entity.GetAll === 'function') {
                                 // fls-guard: pre-update snapshot; projected before the delta is built
-                                preUpdateValues.set(index, { ...(entity.GetAll() as Record<string, unknown>) });
+                                preUpdateValues.set(index, { ...(entity.GetAll() as TransactionValues) });
                             }
                         }
                         objectValues.push(itemValues);
@@ -219,18 +234,8 @@ export class TransactionResolver extends ResolverBase {
                             refusals.push(describeRefusedItem(index, item, entity));
                             break;
                         }
-                        // AWAITED: GetDataObject() is async, and pushing the un-awaited Promise put
-                        // one into `objectValues` — which is `any[]`, so neither tsc nor a
-                        // floating-promise lint could see it. PrepareReturnValue's Delete branch
-                        // then stringified that Promise, and JSON.stringify(Promise) is "{}", so
-                        // EVERY Delete in a transaction group reported an empty payload, successful
-                        // ones included. Worse than losing the payload: GraphQLDataProvider's Delete
-                        // transaction callback validates the commit with
-                        // `pk.Value !== results[pk.FieldName]`, so "{}" made every key mismatch and
-                        // reported 'Transaction failed to commit' for a delete that DID commit.
-                        // Awaiting costs nothing here — DataObjectParams defaults
-                        // includeRelatedEntityData to false, which guards the method's only awaited
-                        // work, so with no params this is GetAll() plus a filter loop.
+                        // The client checks returned keys to confirm a delete committed. Await the
+                        // snapshot before Delete resets the entity, or the client receives an empty object.
                         // fls-guard: projected in PrepareReturnValue
                         objectValues.push(await entity.GetDataObject());
                         entity.TransactionGroup = tg;
@@ -272,6 +277,9 @@ export class TransactionResolver extends ResolverBase {
         } 
         catch (err) {
             LogError(err);
+            if (err instanceof Error && (err.name === FieldSecurityError.ErrorName || IsClientSafeRefusal(err))) {
+                throw err;
+            }
             throw new Error('TransactionResolver::ExecuteTransactionGroup --- Error\n\n' + err);
         }
         });
@@ -290,7 +298,7 @@ export class TransactionResolver extends ResolverBase {
     protected async ApplyItemValues(
         item: TransactionItemInputType,
         entity: BaseEntity,
-        itemValues: Record<string, unknown>,
+        itemValues: TransactionValues,
         user: UserInfo,
     ): Promise<EntitySaveOptions | null> {
         const saveOptions = new EntitySaveOptions();
@@ -327,8 +335,8 @@ export class TransactionResolver extends ResolverBase {
      * The entries of a client payload that name a field of the entity. The group path has always
      * ignored any other key, which a single-record update's typed input cannot carry.
      */
-    protected OnlyEntityFieldValues(entityInfo: EntityInfo, values: Record<string, unknown>): Record<string, unknown> {
-        const fieldValues: Record<string, unknown> = {};
+    protected OnlyEntityFieldValues(entityInfo: EntityInfo, values: TransactionValues): TransactionValues {
+        const fieldValues: TransactionValues = {};
         for (const [key, value] of Object.entries(values)) {
             if (FindEntityFieldByCodeNameOrName(entityInfo, key)) {
                 fieldValues[key] = value;
@@ -391,10 +399,10 @@ export class TransactionResolver extends ResolverBase {
             if (item.OperationType === TransactionOperationType.Delete) {
                 continue;
             }
-            const values = SafeJSONParse<Record<string, unknown>>(item.EntityObjectJSON);
+            const values = SafeJSONParse<TransactionValues>(item.EntityObjectJSON);
             AssertClientInputWritableForUser(entityObjects[index]?.EntityInfo, values, user);
             if (item.OldValues?.length) {
-                const oldValueKeys: Record<string, unknown> = {};
+                const oldValueKeys: TransactionValues = {};
                 for (const kv of this.MapOldValues(item.OldValues)) {
                     oldValueKeys[kv.Key] = null;
                 }
@@ -528,7 +536,7 @@ export class TransactionResolver extends ResolverBase {
         if (siblingOverwrittenByUse) {
             return false;
         }
-        const payload = SafeJSONParse<Record<string, unknown>>(group.Items[useVar.ItemIndex]?.EntityObjectJSON);
+        const payload = SafeJSONParse<TransactionValues>(group.Items[useVar.ItemIndex]?.EntityObjectJSON);
         if (!payload || typeof payload !== 'object') {
             return false;
         }
@@ -584,18 +592,18 @@ export class TransactionResolver extends ResolverBase {
         entityObjects: BaseEntity[],
         objectValues: unknown[],
         group: TransactionInputType,
-        preUpdateValues?: Map<number, Record<string, unknown>>,
+        preUpdateValues?: Map<number, TransactionValues>,
         provider?: RecordChangeMetadataSource,
         user?: UserInfo
     ): Promise<TransactionOutputType> {
         const jsonResults = [];
         for (let i = 0; i < group.Items.length; i++) {
             const item = group.Items[i];
-            const project = (values: Record<string, unknown>) =>
+            const project = (values: TransactionValues) =>
                 ProjectValuesForCaller(entityObjects[i]?.EntityInfo, values, user, provider);
             if (item.OperationType === 'Delete') {
                 const deleted = objectValues[i];
-                jsonResults.push(JSON.stringify(deleted && typeof deleted === 'object' ? project(deleted as Record<string, unknown>) : deleted));
+                jsonResults.push(JSON.stringify(deleted && typeof deleted === 'object' ? project(deleted as TransactionValues) : deleted));
             }
             else if (item.OperationType === 'Update') {
                 jsonResults.push(
@@ -641,16 +649,16 @@ export class TransactionResolver extends ResolverBase {
     private async serializeUpdateReturnValue(
         entity: BaseEntity,
         sentValues: unknown,
-        preSaveValues: Record<string, unknown> | undefined,
+        preSaveValues: TransactionValues | undefined,
         group: TransactionInputType,
         itemIndex: number,
-        project: (values: Record<string, unknown>) => Record<string, unknown>
+        project: (values: TransactionValues) => TransactionValues
     ): Promise<string> {
-        const rawDataObj: Record<string, unknown> | null = typeof entity.GetDataObject === 'function'
+        const rawDataObj: TransactionValues | null = typeof entity.GetDataObject === 'function'
             // fls-guard: projected by project() below
-            ? (await entity.GetDataObject() as Record<string, unknown>)
+            ? (await entity.GetDataObject() as TransactionValues)
             // fls-guard: projected by project() below
-            : SafeJSONParse<Record<string, unknown>>(await entity.GetDataObjectJSON());
+            : SafeJSONParse<TransactionValues>(await entity.GetDataObjectJSON());
         if (!rawDataObj || typeof rawDataObj !== 'object') {
             return JSON.stringify(rawDataObj);
         }
@@ -660,7 +668,7 @@ export class TransactionResolver extends ResolverBase {
         }
         preSaveValues = preSaveValues ? project(preSaveValues) : preSaveValues;
 
-        const sentRecord = sentValues as Record<string, unknown>;
+        const sentRecord = sentValues as TransactionValues;
         const includeKeys = new Set<string>([
             EntityInfo.CreatedAtFieldName,
             EntityInfo.UpdatedAtFieldName,
@@ -699,7 +707,7 @@ export class TransactionResolver extends ResolverBase {
             }
         }
 
-        const deltaObj: Record<string, unknown> = {};
+        const deltaObj: TransactionValues = {};
         for (const key of Object.keys(fullDataObj)) {
             if (includeKeys.has(key)) {
                 deltaObj[key] = fullDataObj[key];

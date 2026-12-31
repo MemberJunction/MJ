@@ -27,7 +27,7 @@ import { ConversationsRuntime, MentionAutocomplete } from '@memberjunction/conve
  */
 export function MentionsToPlainText(text: string | null | undefined): string {
     if (!text) return '';
-    if (!text.includes('@{')) return text;   // the overwhelmingly common case — no work to do
+    if (!text.includes('@{') && !text.includes('[[')) return text;   // the overwhelmingly common case — no work to do
     try {
         // The agent/user lists are optional: the runtime reads `name` straight off each token, and
         // only needs the rosters to resolve LEGACY `@Name` text, which is already display-ready.

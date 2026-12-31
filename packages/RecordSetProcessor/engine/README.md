@@ -52,11 +52,13 @@ or your own `IProcessRunTracker` to persist into domain-specific tables.
 
 ## Output-mapping write-back
 
-`ApplyOutputMapping` writes a result's `fields` onto the processed record and its child rows through an
-`OutputMappingWriter`, in one entity transaction, children first, on its own provider instance
-(`MetadataProviderCapabilities.RunIsolated`), or as a savepoint of the caller's transaction when one is open. A field is
-saved only when its value differs by the field's type (`OutputMappingWriter.ValuesEqual`). A lookup row created by
-`onLookupMiss: 'create'` and tag links are written outside the transaction.
+`ApplyOutputMapping` executes output-mapping write-back in four phases: (1) resolve mapped record fields (including
+foreign-key lookups and withheld-target handling), (2) resolve child record mappings (with array fan-out or
+reconciliation), (3) persist unit work, children, and record fields inside one isolated entity transaction via
+`OutputMappingWriter` (`MetadataProviderCapabilities.RunIsolated`, or as a savepoint of an active caller transaction),
+and (4) resolve and link taxonomy tags via `TagEngine`. A field is saved only when its value differs by the field's
+type (`OutputMappingWriter.ValuesEqual`). Lookup rows created by `onLookupMiss: 'create'` and tag links are written
+outside the transaction.
 
 A child mapping with `reconcile` is matched to the parent's existing rows on its key, so a re-run is idempotent:
 
@@ -87,6 +89,13 @@ Keys match as a case-insensitive unique index would (`OutputMappingWriter.Normal
 | `FunctionRecordProcessor` | a processor backed by a function |
 | `ApplyOutputMapping` / `OutputMappingWriter` | the output-mapping write-back (see above) |
 | `RateLimiter` | the token-bucket limiter used when `rateLimit` is configured |
+
+## Architecture: async orchestration vs. pure state transitions
+
+`RecordSetProcessor` separates async I/O orchestration from pure, deterministic state transitions:
+
+- **`RecordSetProcessor`** (`src/RecordSetProcessor.ts`) — owns the async execution shell: reading waves from `IRecordSetSource`, enforcing rate limits, dispatching `ProcessBatch` / bounded-concurrency `ProcessRecord` workers, reading/writing watermarks via `WatermarkService`, and persisting checkpoints and results through `IProcessRunTracker`.
+- **`RecordSetStateTransitions`** (`src/RecordSetStateTransitions.ts`) — pure, zero-I/O transition functions (`ApplyBatchOutcome`, `EvaluateCircuitBreaker`, `EvaluateStopDecision`, `ShouldAdvanceWatermark`, `ShouldReadWatermarks`, `ComputeBatchRequestSize`, `ComputeWaveSize`, `NormalizeRunOptions`, `ResolveFinalRunOutcome`, `BuildProcessRunSummary`, `ResolveWriteBackFields`) governing outcome accounting, error-rate circuit breaking, stop/pause cursor-hold decisions, watermark eligibility, and bounded batch sizing.
 
 Source adapters, the seam interfaces, and all shared types are re-exported from
 `@memberjunction/record-set-processor-base`.

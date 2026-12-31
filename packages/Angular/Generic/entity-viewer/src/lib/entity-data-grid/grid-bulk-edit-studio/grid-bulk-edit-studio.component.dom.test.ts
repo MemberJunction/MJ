@@ -31,7 +31,7 @@ function makeEntity(): EntityInfo {
     { Name: 'ID', DisplayName: 'ID', DisplayNameOrName: 'ID', CodeName: 'ID', IsPrimaryKey: true, ReadOnly: false, Encrypt: false, AutoIncrement: false, IsVirtual: false, AllowUpdateAPI: true, AllowsNull: false, Length: 36, Type: 'uniqueidentifier', TSType: EntityFieldTSType.String, EntityFieldValues: [] },
     { Name: 'Status', DisplayName: 'Status', DisplayNameOrName: 'Status', CodeName: 'Status', IsPrimaryKey: false, ReadOnly: false, Encrypt: false, AutoIncrement: false, IsVirtual: false, AllowUpdateAPI: true, AllowsNull: false, Length: 50, Type: 'nvarchar', TSType: EntityFieldTSType.String, EntityFieldValues: [{ Value: 'Lead' }, { Value: 'Active' }] },
     { Name: 'LastName', DisplayName: 'Last Name', DisplayNameOrName: 'Last Name', CodeName: 'LastName', IsPrimaryKey: false, ReadOnly: false, Encrypt: false, AutoIncrement: false, IsVirtual: false, AllowUpdateAPI: true, AllowsNull: true, Length: 100, Type: 'nvarchar', TSType: EntityFieldTSType.String, EntityFieldValues: [] },
-  ] as unknown as EntityFieldInfo[];
+  ].map((field) => ({ ...field, DeclaredColumnRecord: { Kind: 'None' } })) as unknown as EntityFieldInfo[];
 
   const entity = new EntityInfo({ ID: 'ent-contacts', Name: 'Contacts', AllowUpdateAPI: true });
   Object.defineProperty(entity, 'Fields', { value: fields, configurable: true });

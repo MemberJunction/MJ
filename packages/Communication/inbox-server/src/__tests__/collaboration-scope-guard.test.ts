@@ -350,7 +350,9 @@ function createInMemoryScopeProvider(options: {
           Name: 'MJ: Conversations',
           FirstPrimaryKey: { Name: 'ID' },
           FieldLevelSecurityApplies: true,
+          get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
           CheckPermissions: () => true,
+          get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
           GetDeniedReadFields: () => deniedConvFields,
           GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
         };
@@ -360,7 +362,9 @@ function createInMemoryScopeProvider(options: {
         Name: name,
         FirstPrimaryKey: { Name: 'ID' },
         FieldLevelSecurityApplies: false,
+        get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
         CheckPermissions: () => true,
+        get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
         GetDeniedReadFields: () => new Set<string>(),
         GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
       };

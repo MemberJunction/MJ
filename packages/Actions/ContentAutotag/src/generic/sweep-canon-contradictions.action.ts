@@ -1,3 +1,4 @@
+import { GetPromptUsagePolicy } from '@memberjunction/ai-agents';
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -8,7 +9,7 @@ import {
     RunCanonContradictionSweep,
     type CanonContradictionSweepResult,
 } from '@memberjunction/content-pipeline';
-import { IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { CanonGraphEngine, GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 
@@ -51,6 +52,8 @@ export interface SweepCanonContradictionsActionResult extends ActionResultSimple
  */
 @RegisterClass(BaseAction, 'Sweep Canon Contradictions')
 export class SweepCanonContradictionsAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
+
     protected async InternalRunAction(params: RunActionParams): Promise<SweepCanonContradictionsActionResult> {
         try {
             if (!params.ContextUser) {
@@ -62,28 +65,34 @@ export class SweepCanonContradictionsAction extends BaseAction {
             }
 
             const graphName = getStringParam(params, 'GraphName');
-            const explicitConfigName = getStringParam(params, 'AIConfigurationName');
+            const requestedConfigName = getStringParam(params, 'AIConfigurationName');
+            const explicitConfigName = params.ContextUser.IsOwner ? requestedConfigName : null;
             const aiConfigName = explicitConfigName ?? DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME;
-            const maxTotalCostOverride = getNumberParam(params, 'MaxTotalCostUSD');
+            const maxTotalCostOverride = params.ContextUser.IsOwner ? getNumberParam(params, 'MaxTotalCostUSD') : undefined;
 
             await CanonGraphEngine.Instance.EnsureConfigured(params.ContextUser, provider);
             const targetGraphs = await resolveUsableTargetGraphs(graphName, params.ContextUser, provider);
             if ('ErrorResult' in targetGraphs) return targetGraphs.ErrorResult;
 
-            const aiConfigID = await resolveAIConfigurationID(aiConfigName, params.ContextUser, provider);
-            if (explicitConfigName && !aiConfigID) {
-                return {
-                    Success: false,
-                    ResultCode: 'INVALID_CONFIGURATION',
-                    Message: `AI Configuration '${explicitConfigName}' was not found.`,
-                };
+            if (requestedConfigName) {
+                const requestedConfigID = await resolveAIConfigurationID(requestedConfigName, params.ContextUser, provider);
+                if (!requestedConfigID) {
+                    return {
+                        Success: false,
+                        ResultCode: 'INVALID_CONFIGURATION',
+                        Message: `AI Configuration '${requestedConfigName}' was not found.`,
+                    };
+                }
             }
+            const aiConfigID = await resolveAIConfigurationID(aiConfigName, params.ContextUser, provider);
 
-            const [perGraphSettings, runCap] = await Promise.all([
+            const [perGraphSettings, configuredCap] = await Promise.all([
                 ResolveCanonContradictionSweepSettings({}, params.ContextUser, provider),
                 ResolveCanonContradictionSweepRunMaxTotalCostUSD(maxTotalCostOverride, params.ContextUser, provider),
             ]);
 
+            const runCap = params.ContextUser.IsOwner ? configuredCap :
+                { MaxTotalCostUSD: Math.min(5, configuredCap.MaxTotalCostUSD) };
             const graphResults: CanonContradictionSweepResult[] = [];
             const failedGraphs: SweepCanonContradictionsFailedGraph[] = [];
             let totalJudged = 0;
@@ -108,6 +117,11 @@ export class SweepCanonContradictionsAction extends BaseAction {
                     break;
                 }
                 const effectivePerGraphCap = Math.min(perGraphSettings.MaxCostUSD, remainingRunBudget);
+                const reservation = WellKnownUserSource.Instance.IsSystemUser(params.ContextUser) ? null :
+                    await GetPromptUsagePolicy().Reserve({
+                        Kind: 'SimplePrompt', User: params.ContextUser, Provider: provider, EstimatedCostUsd: effectivePerGraphCap,
+                    });
+                const started = Date.now();
                 try {
                     const res = await RunCanonContradictionSweep({
                         GraphID: graph.ID,
@@ -115,6 +129,13 @@ export class SweepCanonContradictionsAction extends BaseAction {
                         MaxCostUSD: effectivePerGraphCap,
                         ContextUser: params.ContextUser,
                         Provider: provider,
+                    }).catch(async error => {
+                        await reservation?.Release();
+                        throw error;
+                    });
+                    await reservation?.Complete({
+                        TokensUsed: 0, CostUsd: res.TotalCostUSD, DurationMs: Date.now() - started,
+                        UnpricedUnits: res.StoppedByUnknownCost ? 1 : 0,
                     });
                     graphResults.push(res);
                     totalJudged += res.CandidatePairsEvaluated;

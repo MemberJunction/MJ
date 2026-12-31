@@ -1,0 +1,85 @@
+import { LimitsConfigResolver } from '@memberjunction/core';
+import { GraphQLError, Kind, type DocumentNode, type SelectionSetNode, type ValidationRule } from 'graphql';
+import { CountDocumentAliases, MeasureDocumentDepth } from './graphqlDosTelemetryPlugin.js';
+
+/** Shared document limits for HTTP operations and WebSocket subscriptions. */
+export interface OperationLimits {
+    readonly MaxDepth: number;
+    readonly MaxAliases: number;
+}
+
+// Allow three more field levels beyond the telemetry warning to accommodate nested relationship selections.
+export const DEFAULT_GRAPHQL_MAX_DEPTH = 15;
+// Allow twice the alias warning threshold for clients batching related fields in one document.
+export const DEFAULT_GRAPHQL_MAX_ALIASES = 50;
+
+/** Enforce the same fragment-aware measurements on both transports, even when telemetry is disabled. */
+export function CreateOperationLimitRules(limits?: Partial<OperationLimits>): ValidationRule[] {
+    const maxDepth = limits?.MaxDepth ?? DEFAULT_GRAPHQL_MAX_DEPTH;
+    const maxAliases = limits?.MaxAliases ?? DEFAULT_GRAPHQL_MAX_ALIASES;
+
+    return [context => ({
+        Document(document) {
+            if (MeasureDocumentDepth(document, { ExcludeIntrospection: false }) > maxDepth) {
+                context.reportError(limitError(`GraphQL document exceeds maximum depth of ${maxDepth}.`));
+            }
+            if (CountDocumentAliases(document) > maxAliases) {
+                context.reportError(limitError(`GraphQL document exceeds maximum alias count of ${maxAliases}.`));
+            }
+            const items = maximumReadItems(document);
+            if (!items) return;
+            const maxItems = LimitsConfigResolver.Instance.ReadPolicy.MaxBatchItems;
+            if (items > maxItems) {
+                context.reportError(limitError(`GraphQL document exceeds maximum read batch size of ${maxItems}.`));
+            }
+        },
+    })];
+}
+
+export const CreateGraphQLOperationLimitRules = CreateOperationLimitRules;
+
+function limitError(message: string): GraphQLError {
+    return new GraphQLError(message, { extensions: { code: 'OPERATION_LIMIT_EXCEEDED' } });
+}
+
+export const READ_ROOT_FIELDS: ReadonlySet<string> = new Set([
+    'RunView', 'RunViewByName', 'RunViewByID', 'RunDynamicView', 'RunDynamicViews', 'RunViews', 'RunViewsWithCacheCheck',
+    'RunViewByNameSystemUser', 'RunViewByIDSystemUser', 'RunDynamicViewSystemUser', 'RunViewsSystemUser',
+    'GetQueryDataSystemUser', 'GetQueryDataByNameSystemUser', 'RunQueriesSystemUser', 'RunQueriesWithCacheCheckSystemUser',
+    'RunQuery', 'RunQueries', 'GetQueryData', 'GetQueryDataByName', 'RunQueriesByName', 'RunQueriesWithCacheCheck',
+]);
+
+/** Only root selections count. Memoize fragment weights so repeated references take constant time. */
+function maximumReadItems(document: DocumentNode): number {
+    const fragments = new Map<string, SelectionSetNode>();
+    for (const def of document.definitions) {
+        if (def.kind === Kind.FRAGMENT_DEFINITION) fragments.set(def.name.value, def.selectionSet);
+    }
+    const weights = new Map<SelectionSetNode, number>();
+    function weight(set: SelectionSetNode): number {
+        const cached = weights.get(set);
+        if (cached != null) return cached;
+        weights.set(set, 0); // GraphQL validates fragment cycles separately.
+        let count = 0;
+        for (const selection of set.selections) {
+            if (selection.kind === Kind.FIELD) {
+                if (!READ_ROOT_FIELDS.has(selection.name.value)) continue;
+                let items = 0;
+                for (const arg of selection.arguments ?? []) {
+                    if (arg.value.kind === Kind.LIST) items += arg.value.values.length;
+                }
+                count += Math.max(1, items);
+            } else {
+                const nested = selection.kind === Kind.INLINE_FRAGMENT ? selection.selectionSet : fragments.get(selection.name.value);
+                if (nested) count += weight(nested);
+            }
+        }
+        weights.set(set, count);
+        return count;
+    }
+    let maximum = 0;
+    for (const def of document.definitions) {
+        if (def.kind === Kind.OPERATION_DEFINITION && def.operation === 'query') maximum = Math.max(maximum, weight(def.selectionSet));
+    }
+    return maximum;
+}
