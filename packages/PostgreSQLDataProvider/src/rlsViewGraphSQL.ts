@@ -59,6 +59,18 @@ const PG_POLICY_STAMP_SQL = `
             INNER JOIN pg_catalog.pg_namespace n ON n.oid = fn.pronamespace
             WHERE fn.proname LIKE 'fn\\_rls\\_%\\_check' ESCAPE '\\'
               AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+        ) || '|cf:' || (
+            SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(
+                n.nspname || '.' || fn.proname || ':' || fn.xmin::text,
+                '|' ORDER BY n.nspname, fn.proname, fn.oid
+            )), 'none')
+            FROM pg_catalog.pg_proc fn
+            INNER JOIN pg_catalog.pg_namespace n ON n.oid = fn.pronamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg_toast%'
+              AND fn.proname NOT LIKE 'fn\\_rls\\_%' ESCAPE '\\'
+              AND fn.proname NOT LIKE 'fn\\_%\\_get\\_hierarchy\\_meta' ESCAPE '\\'
+              AND fn.prokind = 'f'
         )`;
 
 /**
@@ -170,6 +182,27 @@ annotations AS (
        OR lower(COALESCE(v.view_def, '')) LIKE '%current_timestamp%'
        OR lower(COALESCE(v.view_def, '')) LIKE '%current_date%'
 ),
+custom_fns AS (
+    SELECT DISTINCT
+        lower(fn.proname) AS "FuncName",
+        (
+            fn.pronargs >= 1
+            AND (fn.pronargs - fn.pronargdefaults) <= 1
+            AND EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_type t
+                WHERE t.oid = fn.proargtypes[0]
+                  AND t.typtype = 'c'
+            )
+        ) AS "TakesSingleCompositeArg"
+    FROM pg_catalog.pg_proc fn
+    INNER JOIN pg_catalog.pg_namespace n ON n.oid = fn.pronamespace
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND n.nspname NOT LIKE 'pg_toast%'
+      AND fn.proname NOT LIKE 'fn\\_rls\\_%' ESCAPE '\\'
+      AND fn.proname NOT LIKE 'fn\\_%\\_get\\_hierarchy\\_meta' ESCAPE '\\'
+      AND fn.prokind = 'f'
+),
 stamp AS (
     SELECT
         'v:' || (${PG_VIEW_STAMP_SQL}
@@ -180,5 +213,6 @@ SELECT
     (SELECT "CatalogStamp" FROM stamp) AS "CatalogStamp",
     COALESCE((SELECT json_agg(edges)::text FROM edges), '[]') AS "EdgesJson",
     COALESCE((SELECT json_agg(policies)::text FROM policies), '[]') AS "PoliciesJson",
-    COALESCE((SELECT json_agg(annotations)::text FROM annotations), '[]') AS "AnnotationsJson";`;
+    COALESCE((SELECT json_agg(annotations)::text FROM annotations), '[]') AS "AnnotationsJson",
+    COALESCE((SELECT json_agg(custom_fns)::text FROM custom_fns), '[]') AS "CustomFunctionsJson";`;
 }

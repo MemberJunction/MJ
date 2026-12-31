@@ -154,55 +154,64 @@ const SQL_NON_FUNCTION_PAREN_KEYWORDS = new Set([
     'partition', 'range', 'rows', 'groups', 'filter', 'within', 'escape', 'collate',
 ]);
 
-/**
- * Deterministic SQL built-in functions and SQL type specifiers (used in `CAST`/`CONVERT`)
- * that cannot read session state or user-defined functions via `search_path`. Any unqualified
- * or system-schema function call outside this allowlist fails closed to per-user.
- */
-const SAFE_BUILTIN_FUNCTIONS = new Set([
-    // Aggregates & window functions
-    'count', 'sum', 'avg', 'min', 'max', 'string_agg', 'array_agg', 'bool_and', 'bool_or',
-    'every', 'json_agg', 'jsonb_agg', 'json_object_agg', 'jsonb_object_agg',
+const COMMON_SAFE_BUILTIN_FUNCTIONS: readonly string[] = [
+    // Standard aggregates & window functions
+    'count', 'sum', 'avg', 'min', 'max', 'string_agg',
     'row_number', 'rank', 'dense_rank', 'ntile', 'lag', 'lead', 'first_value', 'last_value',
-    'nth_value', 'percent_rank', 'cume_dist', 'grouping', 'grouping_id', 'stddev', 'stddev_pop',
-    'stddev_samp', 'variance', 'var_pop', 'var_samp', 'stdev', 'stdevp', 'var', 'varp',
+    'nth_value', 'percent_rank', 'cume_dist', 'grouping', 'grouping_id',
     // Null & conditional
-    'coalesce', 'nullif', 'isnull', 'iif', 'greatest', 'least', 'choose',
+    'coalesce', 'nullif', 'greatest', 'least',
     // Conversion & casting
-    'cast', 'try_cast', 'convert', 'try_convert', 'parse', 'try_parse', 'format',
-    'to_char', 'to_number', 'to_date', 'to_timestamp',
-    // String functions
-    'lower', 'upper', 'trim', 'ltrim', 'rtrim', 'btrim', 'len', 'length', 'char_length',
-    'character_length', 'octet_length', 'datalength', 'substring', 'substr', 'left', 'right',
-    'charindex', 'patindex', 'strpos', 'position', 'replace', 'translate', 'concat', 'concat_ws',
-    'reverse', 'replicate', 'repeat', 'space', 'stuff', 'split_part', 'string_split',
-    'regexp_replace', 'regexp_match', 'regexp_matches', 'initcap', 'lpad', 'rpad', 'ascii',
-    'char', 'nchar', 'unicode', 'chr', 'quote_ident', 'quote_literal', 'quotename', 'md5',
-    'hashbytes', 'encode', 'decode',
+    'cast',
+    // String functions common to both SQL Server & PostgreSQL
+    'lower', 'upper', 'trim', 'ltrim', 'rtrim', 'substring', 'left', 'right',
+    'replace', 'translate', 'concat', 'concat_ws', 'reverse', 'ascii', 'char',
     // Numeric & math
-    'abs', 'ceil', 'ceiling', 'floor', 'round', 'trunc', 'sign', 'power', 'pow', 'sqrt',
+    'abs', 'ceil', 'ceiling', 'floor', 'round', 'sign', 'power', 'sqrt',
     'exp', 'ln', 'log', 'log10', 'mod', 'pi', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan',
-    'atan2', 'degrees', 'radians', 'div', 'width_bucket', 'isfinite', 'isnumeric',
-    // Deterministic date/time manipulation (no current clock reads)
-    'dateadd', 'datediff', 'datediff_big', 'datepart', 'datename', 'datetrunc', 'date_trunc',
-    'date_part', 'extract', 'year', 'month', 'day', 'eomonth', 'datefromparts',
-    'datetimefromparts', 'datetime2fromparts', 'make_date', 'make_time', 'make_timestamp',
-    'make_timestamptz', 'make_interval', 'isdate', 'switchoffset', 'todatetimeoffset', 'age',
-    // JSON & array functions
-    'json_value', 'json_query', 'json_modify', 'isjson', 'openjson', 'json_build_object',
-    'jsonb_build_object', 'json_build_array', 'jsonb_build_array', 'json_extract_path',
-    'json_extract_path_text', 'jsonb_extract_path', 'jsonb_extract_path_text',
-    'json_array_length', 'jsonb_array_length', 'json_typeof', 'jsonb_typeof',
-    'json_array_elements', 'jsonb_array_elements', 'json_array_elements_text',
-    'jsonb_array_elements_text', 'json_each', 'jsonb_each', 'json_each_text', 'jsonb_each_text',
-    'unnest', 'array_length', 'cardinality', 'array_position', 'array_to_string', 'string_to_array',
-    // SQL type specifiers appearing in CAST/CONVERT
-    'varchar', 'nvarchar', 'varbinary', 'binary', 'decimal', 'numeric', 'float', 'real',
-    'int', 'integer', 'bigint', 'smallint', 'tinyint', 'bit', 'boolean', 'bool', 'text',
-    'ntext', 'date', 'time', 'datetime', 'datetime2', 'smalldatetime', 'datetimeoffset',
-    'timestamp', 'timestamptz', 'interval', 'money', 'smallmoney', 'uniqueidentifier', 'uuid',
-    'json', 'jsonb', 'character', 'varying', 'double', 'precision', 'xml', 'bytea',
+    'atan2', 'degrees', 'radians',
+    // Standard SQL type specifiers appearing in CAST
+    'varchar', 'char', 'binary', 'decimal', 'numeric', 'float', 'real',
+    'int', 'integer', 'bigint', 'smallint', 'date', 'time', 'timestamp',
+];
+
+const SQLSERVER_SAFE_BUILTIN_FUNCTIONS = new Set<string>([
+    ...COMMON_SAFE_BUILTIN_FUNCTIONS,
+    'isnull', 'iif', 'choose', 'try_cast', 'convert', 'try_convert', 'parse', 'try_parse', 'format',
+    'len', 'datalength', 'charindex', 'patindex', 'replicate', 'space', 'stuff', 'string_split',
+    'nchar', 'unicode', 'quotename', 'hashbytes', 'stdev', 'stdevp', 'var', 'varp', 'isnumeric',
+    'dateadd', 'datediff', 'datediff_big', 'datepart', 'datename', 'datetrunc',
+    'year', 'month', 'day', 'eomonth', 'datefromparts', 'datetimefromparts', 'datetime2fromparts',
+    'isdate', 'switchoffset', 'todatetimeoffset',
+    'json_value', 'json_query', 'json_modify', 'isjson', 'openjson',
+    'nvarchar', 'varbinary', 'tinyint', 'bit', 'ntext', 'datetime', 'datetime2', 'smalldatetime',
+    'datetimeoffset', 'money', 'smallmoney', 'uniqueidentifier', 'xml',
 ]);
+
+const POSTGRESQL_SAFE_BUILTIN_FUNCTIONS = new Set<string>([
+    ...COMMON_SAFE_BUILTIN_FUNCTIONS,
+    'array_agg', 'bool_and', 'bool_or', 'every', 'json_agg', 'jsonb_agg', 'json_object_agg', 'jsonb_object_agg',
+    'stddev', 'stddev_pop', 'stddev_samp', 'variance', 'var_pop', 'var_samp',
+    'to_char', 'to_number', 'to_date', 'to_timestamp',
+    'btrim', 'length', 'char_length', 'character_length', 'octet_length', 'substr', 'strpos', 'position',
+    'repeat', 'split_part', 'regexp_replace', 'regexp_match', 'regexp_matches', 'initcap',
+    'lpad', 'rpad', 'chr', 'quote_ident', 'quote_literal', 'md5', 'encode', 'decode',
+    'trunc', 'pow', 'div', 'width_bucket', 'isfinite',
+    'date_trunc', 'date_part', 'extract', 'make_date', 'make_time', 'make_timestamp',
+    'make_timestamptz', 'make_interval', 'age',
+    'json_build_object', 'jsonb_build_object', 'json_build_array', 'jsonb_build_array',
+    'json_extract_path', 'json_extract_path_text', 'jsonb_extract_path', 'jsonb_extract_path_text',
+    'json_array_length', 'jsonb_array_length', 'json_typeof', 'jsonb_typeof',
+    'json_array_elements', 'jsonb_array_elements', 'json_array_elements_text', 'jsonb_array_elements_text',
+    'json_each', 'jsonb_each', 'json_each_text', 'jsonb_each_text',
+    'unnest', 'array_length', 'cardinality', 'array_position', 'array_to_string', 'string_to_array',
+    'text', 'boolean', 'bool', 'uuid', 'json', 'jsonb', 'timestamptz', 'interval', 'bytea',
+    'character', 'varying', 'double', 'precision',
+]);
+
+function safeBuiltinsForPlatform(platform: DatabasePlatform): ReadonlySet<string> {
+    return platform === 'postgresql' ? POSTGRESQL_SAFE_BUILTIN_FUNCTIONS : SQLSERVER_SAFE_BUILTIN_FUNCTIONS;
+}
 
 function isCteColumnList(tokens: readonly SQLLexToken[], identIdx: number): boolean {
     const openTok = tokens[identIdx + 1];
@@ -236,13 +245,21 @@ interface SQLFunctionInspection {
  * - Unqualified calls (`fn(` or `"fn"(`) and system-schema calls (`pg_catalog.fn(`) must appear
  *   in {@link SAFE_BUILTIN_FUNCTIONS}; any other call fails closed via `UnrecognizedCall`.
  */
-function inspectSQLFunctionCalls(sql: string, dialect: SQLParserDialect): SQLFunctionInspection {
+function inspectSQLFunctionCalls(
+    sql: string,
+    dialect: SQLParserDialect,
+    platform: DatabasePlatform,
+    viewGraph?: RLSViewGraph | null
+): SQLFunctionInspection {
     const rawTokens = LexSQL(sql, dialect);
     for (const token of rawTokens) {
         if (token.Unterminated) {
             return { SchemaQualifiedCalls: [], UnrecognizedCall: '<unterminated>' };
         }
     }
+    const safeBuiltins = safeBuiltinsForPlatform(platform);
+    const customFunctions = viewGraph?.CustomFunctionNames;
+    const compositeArgFunctions = viewGraph?.CompositeArgFunctionNames;
     const tokens = SignificantTokens(rawTokens);
     const schemaQualified = new Set<string>();
     for (let i = 0; i < tokens.length; i++) {
@@ -255,10 +272,23 @@ function inspectSQLFunctionCalls(sql: string, dialect: SQLParserDialect): SQLFun
         ) {
             return { SchemaQualifiedCalls: [], UnrecognizedCall: 'unicode-escaped-identifier' };
         }
-        if ((token.Kind !== 'word' && token.Kind !== 'identifier') || tokens[i + 1]?.Kind !== 'open') {
+        if (token.Kind !== 'word' && token.Kind !== 'identifier') {
             continue;
         }
-        const fnName = (token.Kind === 'identifier' ? UnquoteSQLIdentifier(token.Text) : token.Text).toLowerCase();
+        const identLower = (token.Kind === 'identifier' ? UnquoteSQLIdentifier(token.Text) : token.Text).toLowerCase();
+        // PostgreSQL dot-notation function call (`r.my_fn` invokes `my_fn(r)` without parentheses).
+        if (
+            platform === 'postgresql' &&
+            tokens[i - 1]?.Kind === 'dot' &&
+            tokens[i + 1]?.Kind !== 'open' &&
+            compositeArgFunctions?.has(identLower)
+        ) {
+            return { SchemaQualifiedCalls: [], UnrecognizedCall: `.${identLower}` };
+        }
+        if (tokens[i + 1]?.Kind !== 'open') {
+            continue;
+        }
+        const fnName = identLower;
         if (tokens[i - 1]?.Kind === 'dot') {
             const schemaTok = tokens[i - 2];
             if (!schemaTok || (schemaTok.Kind !== 'word' && schemaTok.Kind !== 'identifier')) {
@@ -266,7 +296,7 @@ function inspectSQLFunctionCalls(sql: string, dialect: SQLParserDialect): SQLFun
             }
             const schema = (schemaTok.Kind === 'identifier' ? UnquoteSQLIdentifier(schemaTok.Text) : schemaTok.Text).toLowerCase();
             if (SYSTEM_FUNCTION_SCHEMAS.has(schema)) {
-                if (!SAFE_BUILTIN_FUNCTIONS.has(fnName)) {
+                if (!safeBuiltins.has(fnName)) {
                     return { SchemaQualifiedCalls: [], UnrecognizedCall: `${schema}.${fnName}` };
                 }
             } else {
@@ -280,7 +310,7 @@ function inspectSQLFunctionCalls(sql: string, dialect: SQLParserDialect): SQLFun
         if (isCteColumnList(tokens, i)) {
             continue;
         }
-        if (!SAFE_BUILTIN_FUNCTIONS.has(fnName)) {
+        if (customFunctions?.has(fnName) || !safeBuiltins.has(fnName)) {
             return { SchemaQualifiedCalls: [], UnrecognizedCall: fnName };
         }
     }
@@ -326,8 +356,10 @@ function neutralizeFilterTokens(filterText: string): string {
 function collectSQLRoots(
     renderedSQL: string,
     entities: readonly EntityInfo[],
+    platform: DatabasePlatform,
     dialect: SQLParserDialect,
     defaultSchema: string,
+    viewGraph: RLSViewGraph,
     declaredRefs?: DeclaredRelationReferenceLookup
 ): string[] | null {
     let resolvedEntities: EntityInfo[];
@@ -369,7 +401,7 @@ function collectSQLRoots(
         const schema = rel.SchemaName && rel.SchemaName.trim().length > 0 ? rel.SchemaName : defaultSchema;
         roots.add(NormalizeCatalogObjectKey(schema, objName));
     }
-    const fnInspection = inspectSQLFunctionCalls(renderedSQL, dialect);
+    const fnInspection = inspectSQLFunctionCalls(renderedSQL, dialect, platform, viewGraph);
     if (fnInspection.UnrecognizedCall !== null) {
         return null;
     }
@@ -383,7 +415,8 @@ function collectFilterReferencedRoots(
     entity: EntityInfo,
     platform: DatabasePlatform,
     dialect: SQLParserDialect,
-    defaultSchema: string
+    defaultSchema: string,
+    viewGraph: RLSViewGraph
 ): string[] | null {
     const roots = new Set<string>();
     for (const perm of entity.Permissions ?? []) {
@@ -417,7 +450,7 @@ function collectFilterReferencedRoots(
             const schema = rel.SchemaName && rel.SchemaName.trim().length > 0 ? rel.SchemaName : defaultSchema;
             filterRoots.add(NormalizeCatalogObjectKey(schema, objName));
         }
-        const filterFnInspection = inspectSQLFunctionCalls(neutralized, dialect);
+        const filterFnInspection = inspectSQLFunctionCalls(neutralized, dialect, platform, viewGraph);
         if (filterFnInspection.UnrecognizedCall !== null) {
             return null;
         }
@@ -517,8 +550,10 @@ export function ComputeRLSCachePosture(input: ComputeRLSCachePostureInput): RLSC
         const sqlRoots = collectSQLRoots(
             input.RenderedSQL,
             Entities,
+            Platform,
             Dialect,
             defaultSchema,
+            ViewGraph,
             input.DeclaredRelationReferences
         );
         if (sqlRoots === null) {
@@ -558,7 +593,7 @@ export function ComputeRLSCachePosture(input: ComputeRLSCachePostureInput): RLSC
                 continue;
             }
             expanded.add(current.Name);
-            const filterRoots = collectFilterReferencedRoots(current, Platform, Dialect, defaultSchema);
+            const filterRoots = collectFilterReferencedRoots(current, Platform, Dialect, defaultSchema, ViewGraph);
             if (filterRoots === null) {
                 return perUser('pg-cascade:unparseable-filter');
             }

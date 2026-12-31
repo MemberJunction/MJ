@@ -60,6 +60,12 @@ export interface RLSViewGraphRawData {
      * visibility is incomplete and cross-user query cache sharing must fail closed to per-user.
      */
     UnreadablePolicySchemas?: readonly string[];
+    /**
+     * Non-system custom functions present in the database (PostgreSQL). Used to fail closed when
+     * a query invokes a custom function shadowing a built-in name or uses PostgreSQL dot-notation
+     * (`r.my_fn`) to invoke a function taking a single composite/table/view row argument.
+     */
+    CustomFunctions?: readonly { FuncName: string; TakesSingleCompositeArg?: boolean | number }[];
 }
 
 /**
@@ -316,6 +322,8 @@ export class RLSViewGraph {
     public readonly TablesWithAnyPolicy: ReadonlySet<string>;
     public readonly ReadableSchemas: ReadonlySet<string> | null;
     public readonly UnreadablePolicySchemas: ReadonlySet<string>;
+    public readonly CustomFunctionNames: ReadonlySet<string>;
+    public readonly CompositeArgFunctionNames: ReadonlySet<string>;
 
     public get HasIncompletePolicyVisibility(): boolean {
         return this.UnreadablePolicySchemas.size > 0;
@@ -334,6 +342,8 @@ export class RLSViewGraph {
         TablesWithAnyPolicy: ReadonlySet<string>;
         ReadableSchemas: ReadonlySet<string> | null;
         UnreadablePolicySchemas: ReadonlySet<string>;
+        CustomFunctionNames: ReadonlySet<string>;
+        CompositeArgFunctionNames: ReadonlySet<string>;
     }) {
         this.Platform = init.Platform;
         this.CatalogStamp = init.CatalogStamp;
@@ -347,6 +357,8 @@ export class RLSViewGraph {
         this.TablesWithAnyPolicy = init.TablesWithAnyPolicy;
         this.ReadableSchemas = init.ReadableSchemas;
         this.UnreadablePolicySchemas = init.UnreadablePolicySchemas;
+        this.CustomFunctionNames = init.CustomFunctionNames;
+        this.CompositeArgFunctionNames = init.CompositeArgFunctionNames;
     }
 
     /**
@@ -553,6 +565,16 @@ export function BuildRLSViewGraph(
     const unreadablePolicySchemas = new Set(
         (raw.UnreadablePolicySchemas ?? []).map(s => s.trim().toLowerCase()).filter(s => s.length > 0)
     );
+    const customFunctionNames = new Set<string>();
+    const compositeArgFunctionNames = new Set<string>();
+    for (const fn of raw.CustomFunctions ?? []) {
+        const lower = fn.FuncName?.trim().toLowerCase();
+        if (!lower) continue;
+        customFunctionNames.add(lower);
+        if (isTruthyFlag(fn.TakesSingleCompositeArg)) {
+            compositeArgFunctionNames.add(lower);
+        }
+    }
 
     return new RLSViewGraph({
         Platform: raw.Platform,
@@ -567,5 +589,7 @@ export function BuildRLSViewGraph(
         TablesWithAnyPolicy: tablesWithAnyPolicy,
         ReadableSchemas: readableSchemas,
         UnreadablePolicySchemas: unreadablePolicySchemas,
+        CustomFunctionNames: customFunctionNames,
+        CompositeArgFunctionNames: compositeArgFunctionNames,
     });
 }

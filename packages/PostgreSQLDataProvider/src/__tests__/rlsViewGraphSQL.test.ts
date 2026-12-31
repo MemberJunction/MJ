@@ -91,4 +91,12 @@ describe('PostgreSQL RLS view graph & catalog stamp SQL', () => {
         expect(errExecuted).toContain('ROLLBACK');
         expect(errRelease).toHaveBeenCalledTimes(1);
     });
+
+    it('emits CustomFunctionsJson (including composite-arg functions for dot-notation calls) and tracks custom functions in CatalogStamp', () => {
+        const graphSQL = BuildPostgreSQLRLSViewGraphSQL().toLowerCase();
+        const stampSQL = BuildPostgreSQLRLSCatalogStampSQL().toLowerCase();
+        expect(graphSQL).toContain('customfunctionsjson');
+        expect(graphSQL).toContain("t.typtype = 'c'");
+        expect(stampSQL).toContain('|cf:');
+    });
 });

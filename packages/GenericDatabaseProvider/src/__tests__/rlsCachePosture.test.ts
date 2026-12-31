@@ -903,4 +903,104 @@ describe('ComputeRLSCachePosture', () => {
         expect(posture.Kind).toBe('per-user');
         expect(posture.PerUserReason).toBe('incomplete-policy-visibility');
     });
+
+    it('Follow-up 1 (PostgreSQL): SQL-Server-only built-in names like isnull/len/iif/year/datediff fail closed on PostgreSQL', () => {
+        const pgGraph = BuildRLSViewGraph(
+            {
+                Platform: 'postgresql',
+                CatalogStamp: 'pg-stamp-followup1',
+                Edges: [
+                    { SrcSchema: '__mj', SrcObject: 'vwPublicItems', SrcType: 'v', RefSchema: '__mj', RefObject: 'PublicItem', RefType: 'r' },
+                ],
+                Policies: [],
+                Annotations: [],
+            },
+            entities
+        );
+        for (const sql of [
+            `SELECT "Name", isnull("Name", '') AS "Me" FROM "__mj"."vwPublicItems"`,
+            `SELECT "Name", len("Name") AS "Me" FROM "__mj"."vwPublicItems"`,
+            `SELECT "Name", iif(1=1, 'a', 'b') AS "Me" FROM "__mj"."vwPublicItems"`,
+            `SELECT "Name", year("CreatedAt") AS "Me" FROM "__mj"."vwPublicItems"`,
+            `SELECT "Name", datediff('day', "CreatedAt", "CreatedAt") AS "Me" FROM "__mj"."vwPublicItems"`,
+        ]) {
+            const posture = ComputeRLSCachePosture({
+                Platform: 'postgresql',
+                Dialect: pgDialect,
+                Entities: entities,
+                User: uiAlice,
+                ViewGraph: pgGraph,
+                VerifiedNativeReadEntities: verifiedAll,
+                VerifiedViewReadEntities: new Set(),
+                DriftEntities: new Set(),
+                RenderedSQL: sql,
+                IsCallerNarrowed: false,
+            });
+            expect(posture.Kind, `Expected per-user on PG for: ${sql}`).toBe('per-user');
+        }
+    });
+
+    it('Follow-up 2 (PostgreSQL): dot-notation composite-arg function calls and custom functions shadowing built-ins fail closed to per-user', () => {
+        const pgGraphWithCustomFns = BuildRLSViewGraph(
+            {
+                Platform: 'postgresql',
+                CatalogStamp: 'pg-stamp-followup2',
+                Edges: [
+                    { SrcSchema: '__mj', SrcObject: 'vwPublicItems', SrcType: 'v', RefSchema: '__mj', RefObject: 'PublicItem', RefType: 'r' },
+                ],
+                Policies: [],
+                Annotations: [],
+                CustomFunctions: [
+                    { FuncName: 'n5_who', TakesSingleCompositeArg: true },
+                    { FuncName: 'lower', TakesSingleCompositeArg: false },
+                ],
+            },
+            entities
+        );
+
+        // Dot-notation function call (`r.n5_who` without parentheses)
+        const dotCall = ComputeRLSCachePosture({
+            Platform: 'postgresql',
+            Dialect: pgDialect,
+            Entities: entities,
+            User: uiAlice,
+            ViewGraph: pgGraphWithCustomFns,
+            VerifiedNativeReadEntities: verifiedAll,
+            VerifiedViewReadEntities: new Set(),
+            DriftEntities: new Set(),
+            RenderedSQL: `SELECT r."Name", r.n5_who AS "Me" FROM "__mj"."vwPublicItems" r`,
+            IsCallerNarrowed: false,
+        });
+        expect(dotCall.Kind).toBe('per-user');
+
+        // Custom function shadowing a real PostgreSQL built-in (`lower`)
+        const shadowedBuiltin = ComputeRLSCachePosture({
+            Platform: 'postgresql',
+            Dialect: pgDialect,
+            Entities: entities,
+            User: uiAlice,
+            ViewGraph: pgGraphWithCustomFns,
+            VerifiedNativeReadEntities: verifiedAll,
+            VerifiedViewReadEntities: new Set(),
+            DriftEntities: new Set(),
+            RenderedSQL: `SELECT lower("Name") AS "Me" FROM "__mj"."vwPublicItems"`,
+            IsCallerNarrowed: false,
+        });
+        expect(shadowedBuiltin.Kind).toBe('per-user');
+
+        // Normal column access on alias `r` still shares cleanly
+        const normalColumn = ComputeRLSCachePosture({
+            Platform: 'postgresql',
+            Dialect: pgDialect,
+            Entities: entities,
+            User: uiAlice,
+            ViewGraph: pgGraphWithCustomFns,
+            VerifiedNativeReadEntities: verifiedAll,
+            VerifiedViewReadEntities: new Set(),
+            DriftEntities: new Set(),
+            RenderedSQL: `SELECT r."Name" FROM "__mj"."vwPublicItems" r`,
+            IsCallerNarrowed: false,
+        });
+        expect(normalColumn.Kind).toBe('nothing-protected');
+    });
 });

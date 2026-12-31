@@ -713,6 +713,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             EdgesJson?: string;
             PoliciesJson?: string;
             AnnotationsJson?: string;
+            CustomFunctionsJson?: string;
         } | undefined;
         try {
             await client.query('BEGIN READ ONLY');
@@ -724,6 +725,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 EdgesJson?: string;
                 PoliciesJson?: string;
                 AnnotationsJson?: string;
+                CustomFunctionsJson?: string;
             }>(BuildPostgreSQLRLSViewGraphSQL());
             await client.query('COMMIT');
             row = result.rows?.[0];
@@ -742,6 +744,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             Edges: row.EdgesJson ? JSON.parse(row.EdgesJson) : [],
             Policies: row.PoliciesJson ? JSON.parse(row.PoliciesJson) : [],
             Annotations: row.AnnotationsJson ? JSON.parse(row.AnnotationsJson) : [],
+            CustomFunctions: row.CustomFunctionsJson ? JSON.parse(row.CustomFunctionsJson) : [],
         };
     }
 
