@@ -135,6 +135,17 @@ describe('ParseInAppLinkTokens — token recognition (Chat syntax parity)', () =
         expect(ParseInAppLinkTokens(attachment).Tokens).toHaveLength(0);
     });
 
+    it('uses a numeric top-level id as the record ID (integer PKs)', () => {
+        const t = ParseInAppLinkTokens('@{"type":"record","entityName":"Accounts","id":42,"name":"Acme"}').Tokens[0];
+        expect(t.Keys).toEqual({ ID: 42 });
+        expect(t.RecordID).toBe('42');
+    });
+
+    it('in-code app tokens never occupy a range (a wiki citation around them survives)', () => {
+        const r = ParseInAppLinkTokens('@{ broken\n[[Accounts|1|Use `@{type:"app", app:"Inbox"}` here]]');
+        expect(r.Tokens.map(t => t.EntityName)).toEqual(['Accounts']);
+    });
+
     it('lets an @{...} record win over an overlapping [[Entity|ID]] citation (Chat precedence)', () => {
         const inner = '@{"type":"record","entityName":"Contacts","ID":"2","name":"Bob"}';
         const r = ParseInAppLinkTokens(`[[Accounts|1|See ${inner}]]`);

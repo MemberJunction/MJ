@@ -6,7 +6,7 @@ import {
 
 /**
  * Presentation an editor chip needs (structurally identical to the L2
- * `EditorChipView` in `@memberjunction/entity-forms-core`, declared here so this L1 DOM
+ * `InAppLinkChipView` in `@memberjunction/entity-forms-core`, declared here so this L1 DOM
  * controller stays free of MJ core dependencies).
  */
 export interface EditorChipView {
@@ -20,6 +20,14 @@ export interface EditorChipView {
     Title: string;
     /** Whether activating the chip navigates somewhere. */
     Navigable: boolean;
+}
+
+/**
+ * True when a keydown types a character rather than a shortcut. Windows AltGr layouts (DE/FR/ES/IT…)
+ * type `@` with Ctrl+Alt, so Ctrl only counts as a shortcut modifier without Alt; Cmd always does.
+ */
+export function IsPlainCharKey(event: KeyboardEvent): boolean {
+    return !event.metaKey && !(event.ctrlKey && !event.altKey);
 }
 
 /** True when the pointer/keyboard event asks for a new tab (Ctrl/Cmd/Shift-click or middle click). */
@@ -140,13 +148,18 @@ function isTaggedPlaceholder(el: Element): boolean {
 }
 
 /**
- * An untagged `<br>` that is the last child of an element (a browser-inserted block or an emptied
- * surface) and follows nothing / a line break is the browser's own placeholder that keeps an empty
- * line visible — it carries no content. Fragments (cloned ranges) never qualify: their last `<br>`
- * is cut mid-document and is a real line break.
+ * An untagged `<br>` that is the last child of an element carries no content of its own:
+ * - inside a browser-inserted block (`<div>hello<br></div>`, `<div><br></div>`) it is that line's
+ *   own terminator / placeholder — the block boundary already supplies the line break;
+ * - directly under the editor root it is the browser's placeholder for an empty (last) line when
+ *   it follows nothing / a line break.
+ * Fragments (cloned ranges) never qualify: their last `<br>` is cut mid-document and is real.
  */
 function isPlaceholderBreak(index: number, count: number, parent: Node, before: string): boolean {
-    return index === count - 1 && parent.nodeType === 1 && (before === '' || before.endsWith('\n'));
+    if (index !== count - 1 || parent.nodeType !== 1) {
+        return false;
+    }
+    return BLOCK_TAGS.has((parent as Element).tagName) || before === '' || before.endsWith('\n');
 }
 
 /**
@@ -217,6 +230,14 @@ export function SerializeEditorNodes(parent: Node): string {
 export function IsCanonicalEditorContent(root: HTMLElement, isKnownChip: (el: HTMLElement) => boolean = () => true): boolean {
     const nodes = Array.from(root.childNodes);
     const serialized = SerializeEditorNodes(root);
+    // Chips must be exactly the tokens the text parses to: a token typed / pasted as text, or a
+    // chip whose token stopped parsing (e.g. wrapped in backticks), means the DOM and the atomic
+    // edit model disagree — re-render.
+    const chipTokens = nodes.filter(IsEditorChip).map(n => n.getAttribute(CHIP_TOKEN_ATTR) ?? '');
+    const parsedTokens = ParseInAppLinkTokens(serialized).Tokens.map(t => t.RawToken);
+    if (chipTokens.length !== parsedTokens.length || chipTokens.some((raw, i) => raw !== parsedTokens[i])) {
+        return false;
+    }
     const last = nodes[nodes.length - 1];
     if (serialized.endsWith('\n') && !(last && last.nodeType === 1 && isTaggedPlaceholder(last as Element))) {
         return false; // the empty last line needs its placeholder or it collapses (caret jumps up)

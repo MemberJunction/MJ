@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { SerializeAppLinkToken, SerializeRecordLinkToken } from '@memberjunction/global';
 import { MjInlineLinkEditorComponent } from './inline-link-editor.component';
-import { CHIP_TOKEN_ATTR, GetSourceSelection, IsCanonicalEditorContent, PlaceCaretAtSourceOffset, SerializeEditorNodes, SourceOffsetOfPoint } from '@memberjunction/entity-forms-core/inline-links-dom';
+import { CHIP_TOKEN_ATTR, GetSourceSelection, IsCanonicalEditorContent, PlaceCaretAtSourceOffset, SerializeEditorNodes, SourceOffsetOfPoint } from '@memberjunction/inline-links-core';
 import type { RecordChipClickedEventArgs } from '@memberjunction/entity-forms-core';
 
 function fakeProvider(): IMetadataProvider {
@@ -315,6 +315,55 @@ describe('MjInlineLinkEditorComponent (DOM)', () => {
         surface.dispatchEvent(new Event('input'));
         expect(emitted).toEqual([]);
         expect(surface.querySelector('span:not(.mj-ilink-chip):not(.mj-ilink-chip__label)')).toBeNull();
+    });
+
+    it('AltGr+@ (Ctrl+Alt on Windows DE/FR layouts) opens the picker; Ctrl+@ alone does not', () => {
+        const { surface, keydown, cmp } = render('hi ');
+        PlaceCaretAtSourceOffset(surface, 3);
+        keydown('@', { ctrlKey: true });
+        expect(cmp.PickerOpen).toBe(false);
+        keydown('@', { ctrlKey: true, altKey: true });
+        expect(cmp.PickerOpen).toBe(true);
+    });
+
+    it('opening the picker does not emit EditorBlurred; a real blur does', () => {
+        const { surface, keydown, cmp } = render('hi ');
+        const blurs: number[] = [];
+        cmp.EditorBlurred.subscribe(() => blurs.push(1));
+        PlaceCaretAtSourceOffset(surface, 3);
+        keydown('@');
+        surface.dispatchEvent(new FocusEvent('blur'));
+        expect(blurs).toHaveLength(0);
+        cmp.OnPickerCancelled(false);
+        surface.dispatchEvent(new FocusEvent('blur'));
+        expect(blurs).toHaveLength(1);
+    });
+
+    it('clicking back into the text after @ restores the @ and keeps the clicked caret', async () => {
+        const { surface, emitted, keydown, cmp } = render('ab cd');
+        PlaceCaretAtSourceOffset(surface, 3);
+        keydown('@');
+        await new Promise(r => setTimeout(r, 0)); // picker takes focus (as in a real browser)
+        surface.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        expect(cmp.PickerOpen).toBe(true); // not torn down mid-mousedown
+        PlaceCaretAtSourceOffset(surface, 5); // where the browser put the caret
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 0));
+        expect(cmp.PickerOpen).toBe(false);
+        expect(emitted).toEqual(['ab @cd']);
+        expect(GetSourceSelection(surface)).toEqual({ Start: 6, End: 6 });
+    });
+
+    it('a token typed as text hydrates into a chip; backticks around a chip turn it back into text', () => {
+        const { surface, emitted } = render('see ');
+        (surface.firstChild as Text).data = `see ${REC}`;
+        surface.dispatchEvent(new Event('input'));
+        expect(emitted).toEqual([`see ${REC}`]);
+        expect(surface.querySelectorAll('.mj-ilink-chip')).toHaveLength(1);
+        surface.insertBefore(document.createTextNode('`'), surface.querySelector('.mj-ilink-chip'));
+        surface.appendChild(document.createTextNode('`'));
+        surface.dispatchEvent(new Event('input'));
+        expect(surface.querySelectorAll('.mj-ilink-chip')).toHaveLength(0);
     });
 
     it('an external Value change closes the picker and forgets the stale caret', () => {

@@ -99,7 +99,7 @@ export class MjInlineLinkPickerComponent extends BaseAngularComponent implements
     private readonly doc = inject(DOCUMENT);
     private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
     private searchSeq = 0;
-    private dismissListener: ((e: Event) => void) | null = null;
+    private viewportListener: ((e: Event) => void) | null = null;
     private searchTimer: ReturnType<typeof setTimeout> | null = null;
 
     @ViewChild('searchInput') SearchInputRef?: ElementRef<HTMLInputElement>;
@@ -113,8 +113,8 @@ export class MjInlineLinkPickerComponent extends BaseAngularComponent implements
     @Output() Picked = new EventEmitter<string>();
     /** The user dismissed the picker with Esc (focus should return to the editor). */
     @Output() Cancelled = new EventEmitter<void>();
-    /** The page scrolled / resized under the fixed popover — closes without stealing focus. */
-    @Output() Dismissed = new EventEmitter<void>();
+    /** The page scrolled / resized under the fixed popover — the host should reposition it. */
+    @Output() ViewportChanged = new EventEmitter<void>();
 
     public Query = '';
     public Items: InAppLinkPickerItem[] = [];
@@ -133,7 +133,7 @@ export class MjInlineLinkPickerComponent extends BaseAngularComponent implements
         // Portal to <body>: a `position: fixed` popover inside a transformed ancestor (form dialogs,
         // slide-ins) would otherwise be positioned / clipped relative to that ancestor.
         this.doc.body.appendChild(this.host.nativeElement);
-        this.attachDismissListeners();
+        this.attachViewportListeners();
         this.refresh();
     }
 
@@ -145,7 +145,7 @@ export class MjInlineLinkPickerComponent extends BaseAngularComponent implements
     ngOnDestroy(): void {
         this.clearTimer();
         this.searchSeq++;
-        this.detachDismissListeners();
+        this.detachViewportListeners();
         this.host.nativeElement.remove();
     }
 
@@ -154,14 +154,14 @@ export class MjInlineLinkPickerComponent extends BaseAngularComponent implements
         this.SelectedEntity = null;
         this.Query = '';
         this.refresh();
-        this.SearchInputRef?.nativeElement.focus();
+        this.SearchInputRef?.nativeElement.focus({ preventScroll: true });
     }
 
     public BackToEntities(): void {
         this.SelectedEntity = null;
         this.Query = '';
         this.refresh();
-        this.SearchInputRef?.nativeElement.focus();
+        this.SearchInputRef?.nativeElement.focus({ preventScroll: true });
     }
 
     public OnQueryInput(event: Event): void {
@@ -182,6 +182,9 @@ export class MjInlineLinkPickerComponent extends BaseAngularComponent implements
     }
 
     public OnKeydown(event: KeyboardEvent): void {
+        if (event.isComposing || event.keyCode === 229) {
+            return; // IME: Enter / arrows confirm a candidate, they don't drive the list
+        }
         switch (event.key) {
             case 'ArrowDown':
                 event.preventDefault();
@@ -220,7 +223,7 @@ export class MjInlineLinkPickerComponent extends BaseAngularComponent implements
             this.SelectedEntity = item;
             this.Query = '';
             this.refresh();
-            this.SearchInputRef?.nativeElement.focus();
+            this.SearchInputRef?.nativeElement.focus({ preventScroll: true });
             return;
         }
         const token = BuildTokenFromPickerItem(item);
@@ -229,29 +232,30 @@ export class MjInlineLinkPickerComponent extends BaseAngularComponent implements
         }
     }
 
-    private attachDismissListeners(): void {
+    /** Scroll / resize listeners that ask the host to reposition (never dismiss — mobile keyboards resize). */
+    private attachViewportListeners(): void {
         const view = this.doc.defaultView;
         if (!view) {
             return;
         }
-        this.dismissListener = (e: Event) => {
+        this.viewportListener = (e: Event) => {
             const target = e.target;
             if (target instanceof Node && this.host.nativeElement.contains(target)) {
                 return; // scrolling the picker's own list
             }
-            this.Dismissed.emit();
+            this.ViewportChanged.emit();
         };
-        view.addEventListener('scroll', this.dismissListener, true);
-        view.addEventListener('resize', this.dismissListener);
+        view.addEventListener('scroll', this.viewportListener, true);
+        view.addEventListener('resize', this.viewportListener);
     }
 
-    private detachDismissListeners(): void {
+    private detachViewportListeners(): void {
         const view = this.doc.defaultView;
-        if (view && this.dismissListener) {
-            view.removeEventListener('scroll', this.dismissListener, true);
-            view.removeEventListener('resize', this.dismissListener);
+        if (view && this.viewportListener) {
+            view.removeEventListener('scroll', this.viewportListener, true);
+            view.removeEventListener('resize', this.viewportListener);
         }
-        this.dismissListener = null;
+        this.viewportListener = null;
     }
 
     private moveActive(delta: number): void {

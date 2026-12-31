@@ -61,7 +61,8 @@
     "tslib": "^2.8.1",
     "@memberjunction/viewing-core": "6.3.0-edge.8",
     "@memberjunction/entity-forms-core": "6.3.0-edge.8",
-    "@memberjunction/forms-core": "6.3.0-edge.8"
+    "@memberjunction/forms-core": "6.3.0-edge.8",
+    "@memberjunction/inline-links-core": "6.3.0-edge.8"
   },
   "sideEffects": false,
   "repository": {

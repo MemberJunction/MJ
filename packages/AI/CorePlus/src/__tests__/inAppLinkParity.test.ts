@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ParseInAppLinkTokens, SerializeAppLinkToken, SerializeRecordLinkToken } from '@memberjunction/global';
+import { FindMarkdownCodeRanges, IsIndexInCodeRange, ParseInAppLinkTokens, SerializeAppLinkToken, SerializeRecordLinkToken } from '@memberjunction/global';
 import { ConversationUtility, ParseMessageCitations, type MentionContent } from '../index';
 
 /**
@@ -28,6 +28,8 @@ const CORPUS: string[] = [
     '@{"type":"record","entityName":"javascript:alert(1)","ID":"1"}',
     '[[javascript:alert(1)|1|Click]] [[file:///etc/passwd|1|x]] [[Accounts|5|Safe]]',
     'hi @{{"type":"agent","id":"1","name":"Bob"}} there',
+    '@{"type":"record","entityName":"Accounts","id":42,"name":"Integer PK"}',
+    '@{ broken\n[[Accounts|1|Use `@{type:"app", app:"Inbox"}` here]]',
     '@{ broken\n`@{"type":"record","entityName":"Accounts","ID":"1","name":"Acme"}`',
     '@{"type":"app","app":"file:///etc/passwd"} [[app:java script:alert(1)|x]]',
     `emoji 👋🏽 ${SerializeRecordLinkToken('Accounts', 'Café 😀', { ID: 'x' })} ${SerializeAppLinkToken({ AppNameOrID: 'CRM' })}`,
@@ -36,8 +38,11 @@ const CORPUS: string[] = [
 describe('In-app link parity: @memberjunction/global ⇔ Chat (ConversationUtility)', () => {
     it('recognizes the same @{...} chip spans as ParseSpecialContent', () => {
         for (const text of CORPUS) {
+            // Chat's renderer (message-item transformMentionsToHTML) additionally drops app chips that start in code.
+            const code = FindMarkdownCodeRanges(text);
             const chat = ConversationUtility.ParseSpecialContent(text)
                 .filter(t => t.mode === 'mention')
+                .filter(t => !((t.content as MentionContent).type === 'app' && IsIndexInCodeRange(t.startIndex, code)))
                 .map(t => ({ Start: t.startIndex, End: t.endIndex, Type: (t.content as MentionContent).type }));
             const shared = ParseInAppLinkTokens(text).Tokens
                 .filter(t => t.Syntax === 'json')

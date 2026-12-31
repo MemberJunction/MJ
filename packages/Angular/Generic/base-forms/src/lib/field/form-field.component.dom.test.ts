@@ -1525,6 +1525,12 @@ describe('MjFormFieldComponent — inline in-app link chips (DOM)', () => {
     expect(text(f, '.mj-ilink-chip__label')).toContain('<b>Acme</b>');
   });
 
+  it('an auto-detected field with Markdown around chips still renders the chips (not raw tokens)', () => {
+    const { f } = renderLinks(`## Notes\n\n- **bold** item\n\nSee ${REC} and [docs](https://x.example)`);
+    expect(query(f, 'mj-markdown')).toBeNull();
+    expect(queryAll(f, '.mj-ilink-chip')).toHaveLength(1);
+  });
+
   it('code fields never chipify tokens', () => {
     const f = render({ Record: makeWidget({ Description: `x ${REC}` }), FieldName: 'Description', Type: 'code', Provider: linkProvider() });
     expect(query(f, 'mj-inline-link-text')).toBeNull();

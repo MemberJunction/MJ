@@ -451,13 +451,14 @@ export function ParseInAppLinkTokens(text: string | null | undefined, options?: 
     collectJsonCandidates(source, Boolean(options?.IncludeCodeRanges), candidates);
     collectWikiCandidates(source, codeRanges, candidates);
 
+    // JSON openers inside code were already skipped by the brace scanner (exactly like Chat's
+    // ParseSpecialContent); Chat additionally drops app chips that start in code — BEFORE they can
+    // occupy a range (ParseMessageCitations), so filter them ahead of overlap resolution.
+    const live = candidates.filter(c => !(c.Token?.Kind === 'app' && c.Source === 'json' && IsIndexInCodeRange(c.Start, codeRanges)));
     const kinds = options?.Kinds ? new Set<InAppLinkTokenKind>(options.Kinds) : null;
     const drafts: TokenDraft[] = [];
-    for (const c of resolveOverlaps(candidates)) {
-        // JSON openers inside code were already skipped by the brace scanner (exactly like Chat's
-        // ParseSpecialContent); Chat additionally drops app chips that start in code. Wiki scanners
-        // filter code ranges themselves.
-        if (!c.Token || (c.Token.Kind === 'app' && IsIndexInCodeRange(c.Start, codeRanges))) {
+    for (const c of resolveOverlaps(live)) {
+        if (!c.Token) {
             continue;
         }
         if (kinds && !kinds.has(c.Token.Kind)) {

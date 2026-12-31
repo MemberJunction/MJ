@@ -10,6 +10,7 @@ import { FormContext } from '../types/form-types';
 import { FormNavigationEvent } from '../types/navigation-events';
 import { MjInlineLinkEditorComponent } from '../inline-links/inline-link-editor.component';
 import type { AppChipClickedEventArgs, RecordChipClickedEventArgs } from '@memberjunction/entity-forms-core';
+import { IsPlainCharKey } from '@memberjunction/inline-links-core';
 import { FORM_SECTION_FIELD_HOST, SectionRelevantFormContextChanged } from '../section-indicators/form-section-field-host';
 import { FormFieldEditCoordinator } from '../form-field-edit.coordinator';
 import {
@@ -3763,7 +3764,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   /** `@` typed at a word start in the plain textarea switches to the chip editor and opens the picker. */
   OnTextareaKeydown(event: KeyboardEvent): void {
-    if (this.InlineLinks === 'off' || event.key !== '@' || event.ctrlKey || event.metaKey || event.isComposing) return;
+    if (this.InlineLinks === 'off' || event.key !== '@' || !IsPlainCharKey(event) || event.isComposing || event.keyCode === 229) return;
     const ta = event.target as HTMLTextAreaElement;
     const start = ta.selectionStart ?? ta.value.length;
     const end = ta.selectionEnd ?? start;
@@ -3843,6 +3844,11 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
     // ExtendedType is null → auto-detect, but only on eligible long-text fields.
     if (!this.IsRichTextEligible) return 'plain';
+
+    // Auto-detected fields holding in-app link tokens stay plain so they render as chips (the
+    // Markdown / HTML renderers would show raw tokens) — matching the plain chip editor they were
+    // written in.
+    if (this.InlineLinks !== 'off' && this.HasInlineLinkTokens) return 'plain';
 
     return this.detectFormat();
   }

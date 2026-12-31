@@ -67,6 +67,26 @@ describe('inline-link editor DOM controller (L1)', () => {
         expect(IsCanonicalEditorContent(host)).toBe(false);
     });
 
+    it('a block\'s own trailing <br> is its line terminator (no spurious blank line)', () => {
+        const host = document.createElement('div');
+        const a = document.createElement('div');
+        a.append(document.createTextNode('hello'), document.createElement('br'));
+        const b = document.createElement('div');
+        b.textContent = 'bye';
+        host.append(a, b);
+        expect(SerializeEditorNodes(host)).toBe('hello\nbye');
+    });
+
+    it('a token typed as plain text, or a chip whose token no longer parses, is non-canonical', () => {
+        const typed = surface('see ');
+        (typed.firstChild as Text).data = `see ${REC}`;
+        expect(IsCanonicalEditorContent(typed)).toBe(false);
+        const wrapped = surface(REC);
+        wrapped.insertBefore(document.createTextNode('`'), wrapped.firstChild);
+        wrapped.appendChild(document.createTextNode('`'));
+        expect(IsCanonicalEditorContent(wrapped)).toBe(false);
+    });
+
     it('unknown (dragged / cloned) chips are non-canonical', () => {
         const root = surface(`a ${REC}`);
         const known = new Set(Array.from(root.querySelectorAll<HTMLElement>(`[${CHIP_TOKEN_ATTR}]`)));

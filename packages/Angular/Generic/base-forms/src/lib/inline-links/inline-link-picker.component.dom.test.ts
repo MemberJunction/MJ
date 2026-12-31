@@ -48,20 +48,30 @@ describe('MjInlineLinkPickerComponent (DOM)', () => {
         vi.useRealTimers();
     });
 
-    it('portals itself to <body> and dismisses (without Cancelled) when the page scrolls', async () => {
+    it('portals itself to <body> and asks to reposition (never dismisses) when the page scrolls / resizes', async () => {
         const { fixture, root } = await render();
         expect(root.parentElement).toBe(document.body);
-        let dismissed = 0;
+        let moved = 0;
         let cancelled = 0;
-        fixture.componentInstance.Dismissed.subscribe(() => dismissed++);
+        fixture.componentInstance.ViewportChanged.subscribe(() => moved++);
         fixture.componentInstance.Cancelled.subscribe(() => cancelled++);
         root.querySelector('.mj-ilink-picker__list')!.dispatchEvent(new Event('scroll'));
-        expect(dismissed).toBe(0); // scrolling its own list is fine
+        expect(moved).toBe(0); // scrolling its own list is fine
         document.dispatchEvent(new Event('scroll'));
-        expect(dismissed).toBe(1);
+        window.dispatchEvent(new Event('resize')); // e.g. a mobile soft keyboard opening
+        expect(moved).toBe(2);
         expect(cancelled).toBe(0);
         fixture.destroy();
         expect(root.isConnected).toBe(false);
+    });
+
+    it('ignores IME-composition keydowns (Enter confirms a candidate, not a pick)', async () => {
+        const { fixture, input } = await render();
+        const picked: string[] = [];
+        fixture.componentInstance.Picked.subscribe(t => picked.push(t));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true }));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }));
+        expect(picked).toEqual([]);
     });
 
     it('Esc works even when focus is on the list (not the search box)', async () => {

@@ -11,7 +11,7 @@ import {
     ResolveRecordChipCompositeKey,
     type InAppLinkChipView,
 } from '@memberjunction/entity-forms-core';
-import { IsOpenInNewTabGesture } from '@memberjunction/entity-forms-core/inline-links-dom';
+import { IsOpenInNewTabGesture } from '@memberjunction/inline-links-core';
 
 let chipInstanceCounter = 0;
 

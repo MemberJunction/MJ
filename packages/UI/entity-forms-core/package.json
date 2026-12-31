@@ -4,10 +4,6 @@
   "description": "Framework-agnostic L2 MemberJunction entity forms runtime built on @memberjunction/forms-core: MJFormSchemaAdapter (zero-codegen metadata-to-form schema for all 562+ entities), MJFormController, MJFieldController (with FK lookup), MJFormChromeController (with UNION ALL count prefetch), and MJFormContributionEngine.",
   "type": "module",
   "mjUILayer": "L2",
-  "mjUILayerExports": {
-    ".": "L2",
-    "./inline-links-dom": "L1"
-  },
   "sideEffects": false,
   "license": "BUSL-1.1",
   "main": "./dist/index.js",
@@ -16,10 +12,6 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    },
-    "./inline-links-dom": {
-      "types": "./dist/inline-links-dom/index.d.ts",
-      "default": "./dist/inline-links-dom/index.js"
     }
   },
   "files": [
@@ -28,10 +20,10 @@
   ],
   "scripts": {
     "clean": "rimraf dist",
-    "build": "pnpm run clean && tsc && tsc -p tsconfig.dom.json",
+    "build": "pnpm run clean && tsc",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:types": "tsc --noEmit && tsc --noEmit -p tsconfig.dom.json"
+    "test:types": "tsc --noEmit"
   },
   "keywords": [
     "MemberJunction",
@@ -53,7 +45,6 @@
   },
   "devDependencies": {
     "@types/node": "24.10.11",
-    "jsdom": "^26.1.0",
     "rimraf": "^5.0.10",
     "typescript": "5.9.3",
     "vitest": "^4.0.18"

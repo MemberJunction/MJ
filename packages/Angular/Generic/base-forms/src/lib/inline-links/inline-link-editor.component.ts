@@ -36,13 +36,14 @@ import {
 } from '@memberjunction/entity-forms-core';
 import {
     CHIP_REMOVE_ATTR,
+    IsPlainCharKey,
     ClosestEditorChip,
     GetSourceSelection,
     IsCanonicalEditorContent,
     PlaceCaretAtSourceOffset,
     RenderEditorContent,
     SerializeEditorNodes,
-} from '@memberjunction/entity-forms-core/inline-links-dom';
+} from '@memberjunction/inline-links-core';
 import { MjInlineLinkPickerComponent, type InAppLinkPickerAnchor, type InAppLinkPickerMode } from './inline-link-picker.component';
 
 /** Approximate picker width used to keep the popover inside the viewport. */
@@ -50,6 +51,13 @@ const PICKER_WIDTH_PX = 330; // 320px popover + 10px viewport gutter
 
 /** Gap between the caret / button and the popover. */
 const PICKER_OFFSET_PX = 4; // small visual gap below the anchor
+
+/** Viewport rectangle the picker anchors to (a DOMRect or a surface-relative caret position). */
+interface AnchorRect {
+    top: number;
+    bottom: number;
+    left: number;
+}
 
 /** Approximate full picker height (tabs + search + 280px list) — used to flip it above the anchor near the viewport bottom. */
 const PICKER_HEIGHT_PX = 380;
@@ -94,7 +102,7 @@ const PICKER_HEIGHT_PX = 380;
                 (click)="OnSurfaceClick($event)"
                 (mouseover)="OnSurfaceHover($event)"
                 (mouseout)="OnSurfaceHoverEnd($event)"
-                (blur)="EditorBlurred.emit()"></div>
+                (blur)="OnSurfaceBlur()"></div>
             @if (!Disabled) {
                 <div class="mj-ilink-editor__toolbar">
                     <button #linkButton type="button" class="mj-ilink-editor__link-btn" (mousedown)="$event.preventDefault()"
@@ -106,7 +114,7 @@ const PICKER_HEIGHT_PX = 380;
             }
             @if (PickerOpen) {
                 <mj-inline-link-picker [Provider]="Provider" [Anchor]="PickerAnchor" [Mode]="PickerMode"
-                    (Picked)="OnPicked($event)" (Cancelled)="OnPickerCancelled()" (Dismissed)="OnPickerCancelled(false)"></mj-inline-link-picker>
+                    (Picked)="OnPicked($event)" (Cancelled)="OnPickerCancelled()" (ViewportChanged)="RepositionPicker()"></mj-inline-link-picker>
             }
         </div>
     `,
@@ -126,6 +134,7 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     private pendingInsertAt: number | null = null;
     private pickerFromAt = false;
     private outsideListener: ((e: MouseEvent) => void) | null = null;
+    private anchorSource: (() => AnchorRect) | null = null;
 
     @ViewChild('surface', { static: true }) SurfaceRef!: ElementRef<HTMLDivElement>;
 
@@ -261,7 +270,8 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
         this.pendingInsertAt = atSourceOffset ?? this.lastCaret ?? this._value.length;
         this.pickerFromAt = fromAt;
         this.PickerMode = mode;
-        this.PickerAnchor = this.computeAnchor(anchorEl ?? null);
+        this.anchorSource = this.captureAnchorSource(anchorEl ?? null);
+        this.PickerAnchor = this.placePicker(this.anchorSource());
         this.PickerOpen = true;
         this.attachOutsideListener();
         this.cdr.markForCheck();
@@ -313,7 +323,7 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
         if (!sel) {
             return;
         }
-        if (event.key === '@' && !event.ctrlKey && !event.metaKey && sel.Start === sel.End && this.isWordStart(sel.Start)) {
+        if (event.key === '@' && IsPlainCharKey(event) && sel.Start === sel.End && this.isWordStart(sel.Start)) {
             event.preventDefault();
             this.OpenPicker('records', null, sel.Start, true);
         } else if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.altKey) {
@@ -517,12 +527,43 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
         return offset === 0 || /\s/.test(this._value.charAt(offset - 1));
     }
 
-    private computeAnchor(anchorEl: HTMLElement | null): InAppLinkPickerAnchor {
-        let rect: DOMRect | null = anchorEl?.getBoundingClientRect() ?? null;
-        if (!rect) {
-            const caretRect = this.caretRect();
-            rect = caretRect && (caretRect.width > 0 || caretRect.height > 0) ? caretRect : this.surface.getBoundingClientRect();
+    /**
+     * Returns a live source for the anchor rectangle: the anchor element's rect, or the caret's
+     * position captured relative to the editor surface (so it follows the editor when the page
+     * scrolls / resizes — e.g. a mobile soft keyboard opening — instead of dismissing the picker).
+     */
+    private captureAnchorSource(anchorEl: HTMLElement | null): () => AnchorRect {
+        if (anchorEl) {
+            return () => anchorEl.getBoundingClientRect();
         }
+        const caretRect = this.caretRect();
+        const surfaceRect = this.surface.getBoundingClientRect();
+        const rect = caretRect && (caretRect.width > 0 || caretRect.height > 0) ? caretRect : surfaceRect;
+        const dTop = rect.top - surfaceRect.top;
+        const dBottom = rect.bottom - surfaceRect.top;
+        const dLeft = rect.left - surfaceRect.left;
+        return () => {
+            const s = this.surface.getBoundingClientRect();
+            return { top: s.top + dTop, bottom: s.top + dBottom, left: s.left + dLeft };
+        };
+    }
+
+    /** The page scrolled / resized under the fixed picker: keep it attached to its anchor. */
+    public RepositionPicker(): void {
+        if (this.PickerOpen && this.anchorSource) {
+            this.PickerAnchor = this.placePicker(this.anchorSource());
+            this.cdr.markForCheck();
+        }
+    }
+
+    /** Blur that moves focus into our own picker is not a real "editor blurred". */
+    public OnSurfaceBlur(): void {
+        if (!this.PickerOpen) {
+            this.EditorBlurred.emit();
+        }
+    }
+
+    private placePicker(rect: AnchorRect): InAppLinkPickerAnchor {
         const viewportWidth = this.doc.defaultView?.innerWidth ?? PICKER_WIDTH_PX;
         const viewportHeight = this.doc.defaultView?.innerHeight ?? 0;
         const below = rect.bottom + PICKER_OFFSET_PX;
@@ -544,10 +585,29 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
 
     private closePicker(): void {
         this.PickerOpen = false;
+        this.anchorSource = null;
         this.pendingInsertAt = null;
         this.pickerFromAt = false;
         this.detachOutsideListener();
         this.cdr.markForCheck();
+    }
+
+    /** Dismiss after a click back inside the surface, keeping the caret where the user clicked. */
+    private cancelAfterInsideClick(): void {
+        if (!this.PickerOpen) {
+            return;
+        }
+        const clicked = GetSourceSelection(this.surface)?.End ?? null;
+        const at = this.pendingInsertAt;
+        const fromAt = this.pickerFromAt;
+        this.closePicker();
+        if (fromAt && at != null) {
+            const result = InsertAtSourceOffset(this._value, at, '@');
+            const cursor = clicked == null ? result.Cursor : clicked >= at ? clicked + 1 : clicked;
+            this.apply({ Text: result.Text, Cursor: cursor });
+        } else {
+            this.RememberCaret();
+        }
     }
 
     private attachOutsideListener(): void {
@@ -557,6 +617,12 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
             const ownToggle = this.SurfaceRef.nativeElement.parentElement?.querySelector('.mj-ilink-editor__link-btn');
             if (target?.closest?.('mj-inline-link-picker') || (ownToggle && ownToggle.contains(target))) {
                 return; // inside the picker, or the toolbar toggle (its click handles open/close)
+            }
+            if (target && this.surface.contains(target)) {
+                // Clicked back into our own text: let the browser place the caret first, then
+                // dismiss (re-rendering during mousedown would detach the clicked node).
+                this.doc.addEventListener('mouseup', () => setTimeout(() => this.cancelAfterInsideClick()), { once: true });
+                return;
             }
             this.OnPickerCancelled(false);
         };

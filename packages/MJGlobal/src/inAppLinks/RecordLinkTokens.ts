@@ -65,7 +65,8 @@ export function ExtractRecordLinkKeys(content: Readonly<Record<string, unknown>>
         }
     }
     const id = content['id'];
-    if (map['ID'] == null && typeof id === 'string' && id) {
+    // Truthy string or number (integer PKs are often emitted as `"id":42`) — the original Chat rule.
+    if (map['ID'] == null && (typeof id === 'string' || typeof id === 'number') && id) {
         map['ID'] = id;
     }
     return map;
