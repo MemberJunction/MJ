@@ -1087,7 +1087,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (177 classes)
+// @memberjunction/ng-dashboards (179 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -1177,6 +1177,8 @@ import {
     HomePinnedShortcutsWidgetComponent,
     HomeQuickAccessWidgetComponent,
     InboxDashboardResourceComponent,
+    InboxMessageRecordOpener,
+    InboxThreadRecordOpener,
     IntegrationActiveOpsWidgetComponent,
     IntegrationConnectorHealthWidgetComponent,
     IntegrationDriftAlertsWidgetComponent,
@@ -2370,6 +2372,8 @@ const CLASS_REGISTRATIONS_5: any[] = [
     HomePinnedShortcutsWidgetComponent,
     HomeQuickAccessWidgetComponent,
     InboxDashboardResourceComponent,
+    InboxMessageRecordOpener,
+    InboxThreadRecordOpener,
     IntegrationActiveOpsWidgetComponent,
     IntegrationConnectorHealthWidgetComponent,
     IntegrationDriftAlertsWidgetComponent,
@@ -2488,7 +2492,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1158;
+export const CLASS_REGISTRATIONS_COUNT = 1160;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

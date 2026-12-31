@@ -53,6 +53,7 @@ import {
 } from '@memberjunction/ng-artifacts';
 import { PendingAttachment } from '@memberjunction/ng-composer';
 import type { AgentPreviewActionEvent } from '../agent/agent-preview-popover.model';
+import type { OpenAppNavigationEvent } from '../../models/app-navigation-event';
 
 /** Visual state of the overlay panel */
 export type ChatOverlayState = 'collapsed' | 'expanded' | 'maximized';
@@ -277,6 +278,9 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
 
     /** Emitted when an entity record open is requested */
     @Output() OpenEntityRecord = new EventEmitter<{entityName: string; compositeKey: CompositeKey}>();
+
+    /** Emitted when an inline App Navigation chip is activated */
+    @Output() OpenApp = new EventEmitter<OpenAppNavigationEvent>();
 
     /** Emitted when the user clicks "Configure Bindings" in an `@Agent` hover preview card. */
     @Output() ConfigureAgentBindings = new EventEmitter<AgentPreviewActionEvent>();
@@ -668,6 +672,11 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
     /** Handle entity record open requests */
     public OnOpenEntityRecord(event: {entityName: string; compositeKey: CompositeKey}): void {
         this.OpenEntityRecord.emit(event);
+    }
+
+    /** Handle inline App Navigation chip activation */
+    public OnOpenApp(event: OpenAppNavigationEvent): void {
+        this.OpenApp.emit(event);
     }
 
     /** Handle configure bindings requests from inline `@Agent` hover preview cards */

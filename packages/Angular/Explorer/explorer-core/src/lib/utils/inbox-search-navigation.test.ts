@@ -79,7 +79,12 @@ describe('inbox-search-navigation', () => {
             AppManager: makeAppManager('custom-inbox-app-id'),
         });
         expect(handled).toBe(true);
-        expect(switchToApp).toHaveBeenCalledWith('custom-inbox-app-id', 'Inbox', { thread: 'thread-abc' });
+        expect(switchToApp).toHaveBeenCalledWith('custom-inbox-app-id', 'Inbox', {
+            view: null,
+            schedView: null,
+            channel: null,
+            thread: 'thread-abc',
+        });
         expect(mockRunViewFn).not.toHaveBeenCalled();
     });
 
@@ -92,7 +97,12 @@ describe('inbox-search-navigation', () => {
             Navigation: nav,
         });
         expect(handled).toBe(true);
-        expect(switchToApp).toHaveBeenCalledWith(INBOX_APPLICATION_ID, 'Inbox', { thread: 'thread-from-meta' });
+        expect(switchToApp).toHaveBeenCalledWith(INBOX_APPLICATION_ID, 'Inbox', {
+            view: null,
+            schedView: null,
+            channel: null,
+            thread: 'thread-from-meta',
+        });
         expect(mockRunViewFn).not.toHaveBeenCalled();
     });
 
@@ -116,7 +126,12 @@ describe('inbox-search-navigation', () => {
             ExtraFilter: "ID='msg-456'",
             ResultType: 'simple',
         }));
-        expect(switchToApp).toHaveBeenCalledWith(INBOX_APPLICATION_ID, 'Inbox', { thread: 'thread-from-db' });
+        expect(switchToApp).toHaveBeenCalledWith(INBOX_APPLICATION_ID, 'Inbox', {
+            view: null,
+            schedView: null,
+            channel: null,
+            thread: 'thread-from-db',
+        });
     });
 
     it('returns false cleanly when RLS blocks the RunView lookup for an Inbox Message', async () => {
