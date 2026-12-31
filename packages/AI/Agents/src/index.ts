@@ -261,3 +261,9 @@ export * from './artifact-tools/DiagramToolLibrary';
 export * from './artifact-tools/diagram-transfer-tools';
 export * from './artifact-tools/workflow-visual-tools';
 export * from './artifact-tools/MediaToolLibrary';
+
+export * from './AgentChannelSafetyGuard';
+export * from './InboundCommsPolicyAndIsolationHelper';
+
+export * from './helpers/AgentCapabilityEnvelopeHelper';
+export { POLICY_APPROVAL_REQUIRED_RESULT_CODE } from './helpers/base-agent-types';

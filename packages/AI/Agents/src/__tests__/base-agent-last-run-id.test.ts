@@ -110,7 +110,7 @@ describe('BaseAgent.initializeAgentRun — lastRunId', () => {
             .filter(params => params.EntityName === 'MJ: AI Agent Runs');
         expect(reads).toEqual([
             expect.objectContaining({
-                ExtraFilter: `ID='${PRIOR_RUN_ID}'`, Fields: ['LastRunID', 'Status', 'FinalPayload', 'Data'],
+                ExtraFilter: `ID='${PRIOR_RUN_ID}'`, Fields: ['LastRunID', 'Status', 'FinalPayload', 'Data', 'CapabilityEnvelopeJSON'],
                 ResultType: 'simple', BypassCache: true,
             }),
             expect.objectContaining({
@@ -133,7 +133,7 @@ describe('BaseAgent.initializeAgentRun — lastRunId', () => {
             .filter(params => params.EntityName === 'MJ: AI Agent Runs');
         expect(reads).toEqual([
             expect.objectContaining({
-                ExtraFilter: `ID='${PRIOR_RUN_ID}'`, Fields: ['LastRunID', 'Status', 'Data'], ResultType: 'simple', BypassCache: true,
+                ExtraFilter: `ID='${PRIOR_RUN_ID}'`, Fields: ['LastRunID', 'Status', 'Data', 'CapabilityEnvelopeJSON'], ResultType: 'simple', BypassCache: true,
             }),
         ]);
         expect(run.StartingPayload).toBe(JSON.stringify(params.payload));

@@ -1,3 +1,4 @@
+import type { AgentCapabilityEnvelope } from './agent-capability-envelope';
 /**
  * @fileoverview Type definitions for AI Agent execution results.
  *
@@ -2538,7 +2539,15 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      *
      * @since 6.2.0
      */
-    boundActionParams?: BoundActionParams;  // case-violation-ok-legacy-back-compat: named to match its siblings actionChanges and subAgentChanges, which predate the rule, and the plan (#4789 § 2) that names it
+    boundActionParams?: BoundActionParams;
+    /**
+     * First-class persisted capability envelope restricting allowed actions, sub-agents, skills,
+     * bound parameters, taint, and context isolation (`CleanContext` vs `HomeThread`).
+     * Persisted to `MJ: AI Agent Runs.CapabilityEnvelopeJSON` and monotonically narrowed on resume
+     * and sub-agent delegation so capabilities can never widen.
+     */
+    CapabilityEnvelope?: AgentCapabilityEnvelope;
+  // case-violation-ok-legacy-back-compat: named to match its siblings actionChanges and subAgentChanges, which predate the rule, and the plan (#4789 § 2) that names it
 
     /**
      * Optional agent-type-specific execution parameters.

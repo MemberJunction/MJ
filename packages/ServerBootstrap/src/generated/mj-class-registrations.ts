@@ -344,7 +344,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (689 classes)
+// @memberjunction/core-entities (691 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -393,6 +393,8 @@ import {
     MJAIAgentArtifactTypeEntity,
     MJAIAgentCategoryEntity,
     MJAIAgentChannelEntity,
+    MJAIAgentChannelPolicyRuleEntity,
+    MJAIAgentChannelRateLedgerEntity,
     MJAIAgentClientToolEntity,
     MJAIAgentCoAgentEntity,
     MJAIAgentConfigurationEntity,
@@ -1943,7 +1945,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (190 classes)
+// @memberjunction/core-entities-server (191 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1952,6 +1954,7 @@ import {
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
+    MJAIAgentChannelPolicyRuleEntityServer,
     MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
     MJAIAgentContextItemEntityServer,
@@ -2994,6 +2997,8 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentArtifactTypeEntity,
     MJAIAgentCategoryEntity,
     MJAIAgentChannelEntity,
+    MJAIAgentChannelPolicyRuleEntity,
+    MJAIAgentChannelRateLedgerEntity,
     MJAIAgentClientToolEntity,
     MJAIAgentCoAgentEntity,
     MJAIAgentConfigurationEntity,
@@ -3004,12 +3009,12 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentExampleEntity,
     MJAIAgentHarnessEntity,
     MJAIAgentLearningCycleEntity,
-    MJAIAgentLearningCycleProposalEntity,
-    MJAIAgentLearningCycleProposalSourceEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAIAgentLearningCycleProposalEntity,
+    MJAIAgentLearningCycleProposalSourceEntity,
     MJAIAgentModalityEntity,
     MJAIAgentModelEntity,
     MJAIAgentNoteEntity,
@@ -3208,12 +3213,12 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJConversationDetailArtifactEntity,
     MJConversationDetailAttachmentEntity,
     MJConversationDetailEntity,
-    MJConversationDetailEntityExtended,
-    MJConversationDetailRatingEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJConversationDetailEntityExtended,
+    MJConversationDetailRatingEntity,
     MJConversationDetailSourceTypeEntity,
     MJConversationEntity,
     MJConversationSkillEntity,
@@ -3412,12 +3417,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJNotetakerSessionEntity,
     MJNotetakerSessionParticipantEntity,
     MJNotetakerTemplateEntity,
-    MJNotetakerTypeEntity,
-    MJNumberPoolEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJNotetakerTypeEntity,
+    MJNumberPoolEntity,
     MJOAuthAuthServerMetadataCacheEntity,
     MJOAuthAuthorizationStateEntity,
     MJOAuthClientRegistrationEntity,
@@ -3616,12 +3621,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJVectorIndexEntity,
     MJVersionInstallationEntity,
     MJVersionLabelEntity,
-    MJVersionLabelItemEntity,
-    MJVersionLabelRestoreEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    MJVersionLabelItemEntity,
+    MJVersionLabelRestoreEntity,
     MJVideoArchetypeEntity,
     MJViewTypeEntity,
     MJVisitorEntity,
@@ -3820,12 +3825,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     PDLEnrichPeopleAction,
     AWSKMSKeySource,
     AzureKeyVaultKeySource,
-    ConfigFileKeySource,
-    EnableFieldEncryptionAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ConfigFileKeySource,
+    EnableFieldEncryptionAction,
     EnvVarKeySource,
     RotateEncryptionKeyAction,
     MJEntityCommunicationMessageTypeEntityExtended,
@@ -4024,12 +4029,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AISkillImportMarkdownServerOperation,
     ActionsStepHandler,
     AgentActionPolicyHelper,
-    AgentActionsHelper,
-    AgentCompactionHelper,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    AgentActionsHelper,
+    AgentCompactionHelper,
     AgentIterationHelper,
     AgentLimitsHelper,
     AgentMessagingHelper,
@@ -4228,12 +4233,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ActionScheduledJobDriver,
     AgentRunSweepScheduledJobDriver,
     AgentScheduledJobDriver,
-    EvaluateSampledAgentRunsDriver,
-    InboxBackgroundSyncScheduledJobDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    EvaluateSampledAgentRunsDriver,
+    InboxBackgroundSyncScheduledJobDriver,
     IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
     MaterializationRefreshScheduledJobDriver,
@@ -4257,6 +4262,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
+    MJAIAgentChannelPolicyRuleEntityServer,
     MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
     MJAIAgentContextItemEntityServer,
@@ -4431,13 +4437,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJVectorIndexEntityServer,
     MJWorkActivityEntityServer,
     MetadataOverridePostMigrationTask,
-    NotetakerArtifactPermissionDelegate,
-    PortalBootstrapSessionServerOperation,
-    QueryRefreshExtractionServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    NotetakerArtifactPermissionDelegate,
+    PortalBootstrapSessionServerOperation,
+    QueryRefreshExtractionServerOperation,
     UserProfileGetMeServerOperation,
     UserSettingsGetMineServerOperation,
     UserSettingsSetMineServerOperation,
@@ -4635,13 +4641,13 @@ const CLASS_REGISTRATIONS_8: any[] = [
     FindColleagueAction,
     FindGraphPathAction,
     GammaGeneratePresentationAction,
-    GenerateImageAction,
-    GenerateIntegrationActionAction,
-    GenerateVideoAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    GenerateImageAction,
+    GenerateIntegrationActionAction,
+    GenerateVideoAction,
     GeocodeAddressAction,
     GetActiveFormForEntityAction,
     GetAgentChannelAction,
@@ -4839,13 +4845,13 @@ const CLASS_REGISTRATIONS_9: any[] = [
     BizAppsCollaborationSink,
     CalendarAttachEventToRecordServerOperation,
     CalendarCancelEventServerOperation,
-    CalendarCreateEventServerOperation,
-    CalendarGetEventDossierServerOperation,
-    CalendarGetFreeBusyServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    CalendarCreateEventServerOperation,
+    CalendarGetEventDossierServerOperation,
+    CalendarGetFreeBusyServerOperation,
     CalendarListEventsServerOperation,
     CalendarListSourcesServerOperation,
     CalendarRespondToEventServerOperation,
@@ -5042,6 +5048,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     WorkQueueServerExtension,
 ];
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,
@@ -5060,7 +5067,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2194;
+export const CLASS_REGISTRATIONS_COUNT = 2197;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

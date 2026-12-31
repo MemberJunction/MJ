@@ -18,11 +18,19 @@ import {
     UNTRUSTED_EXTERNAL_DETAIL_EXTERNAL_ID_PREFIX,
 } from '@memberjunction/core-entities';
 import {
+    type ChannelPolicyActionMetadata,
+    type ChannelPolicyRuleDefinition,
     COMMUNICATION_BASE_MESSAGE_TYPE_IDS,
     CommunicationChannelPolicyRow,
     LoadAndResolveEffectiveChannelPolicy,
     ResolveUntrustedSendersPolicy,
 } from '@memberjunction/ai-core-plus';
+import {
+    BuildIsolatedInboundWorkstreamKey,
+    type InboundOrgPolicyConfig,
+    type InboundThreadPolicyAttributes,
+    ResolveInboundChannelPolicyAndEnvelope,
+} from './InboundCommsPolicyAndIsolationHelper';
 import { EscapeSQLString, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { WrapUntrustedExternalData } from './client-tool-results';
@@ -77,6 +85,16 @@ export interface InboundCommsMessageWakeInput {
     senderResolver?: IInboundSenderResolver;
     /** Optional pre-loaded `MJ: AI Agent User Policy Communication Channels` rows (for unit tests). */
     channelPolicyRows?: readonly CommunicationChannelPolicyRow[];
+    /** Optional pre-loaded `MJ: AI Agent Channel Policy Rules` rows (avoids DB query in tests). */
+    policyRules?: readonly ChannelPolicyRuleDefinition[];
+    /** Optional action catalog for CleanContext non-owner meta-action stripping. */
+    actionCatalog?: readonly ChannelPolicyActionMetadata[];
+    /** Optional pre-loaded org policy config (`AgentInbox.OrgPoliciesJSON`). */
+    orgSafetyLimits?: InboundOrgPolicyConfig;
+    /** Optional server-observed thread & message policy attributes. */
+    threadAttributes?: InboundThreadPolicyAttributes;
+    /** Optional application ID bucket (owner and external wakes are always isolated even within the same app). */
+    applicationID?: string;
     systemContextUser: UserInfo;
     metadataProvider?: IMetadataProvider;
     identities?: MJAIBridgeAgentIdentityEntity[];
@@ -97,6 +115,7 @@ export interface InboundCommsWakeRouterDeps {
         targetAgentID: string;
         targetAgentName: string | null;
         workstreamKey: string;
+        applicationID?: string;
         wakeReason: string;
         resumeState: AgentWakeResumeState;
         contextUser: UserInfo;
@@ -559,11 +578,43 @@ export async function RouteInboundCommsMessageWakeImpl(
         };
     }
 
-    const workstreamKey =
+    const subjectText = input.subject?.trim() || '';
+
+    // 5b. Evaluate stored MJ: AI Agent Channel Policy Rules + org safety limits and build
+    //     a server-enforced CapabilityEnvelope & safety-limit snapshot.
+    const policyResolution = await ResolveInboundChannelPolicyAndEnvelope({
+        channel,
+        channelPolicyRowID: channelPolicy.ChannelRowID ?? null,
+        senderTrustLevel,
+        senderAddress: input.fromAddress,
+        senderAuthVerified: input.senderAuthVerified === true,
+        subject: subjectText,
+        untrustedSendersPolicy: untrustedPolicy,
+        threadAttributes: input.threadAttributes,
+        policyRules: input.policyRules,
+        actionCatalog: input.actionCatalog,
+        orgSafetyLimits: input.orgSafetyLimits,
+        contextUser: targetUser,
+        metadataProvider: md,
+    });
+    if (policyResolution.AllAgentInboxesPaused) {
+        return deps.notTriggered(
+            'POLICY_DENIED',
+            'All agent inboxes are currently paused by organization policy; inbound message remains stored without waking agent.'
+        );
+    }
+
+    const baseWorkstreamKey =
         input.workstreamKey?.trim() ||
         identityConfig?.defaultWorkstreamKey?.trim() ||
         (channel === 'Email' ? 'inbound-utility-mailbox' : `inbound-${channel.toLowerCase()}`);
-    const subjectText = input.subject?.trim() || '';
+    // Strict wake isolation: owner wakes and outside-sender wakes NEVER share a workstream key or wake batch.
+    const workstreamKey = BuildIsolatedInboundWorkstreamKey(
+        baseWorkstreamKey,
+        senderTrustLevel,
+        policyResolution.MatchedRuleSignatureHash ?? null,
+        policyResolution.Envelope?.IsolationMode
+    );
     // Never interpolate sender-controlled address, subject, or body into untrusted wakeReason instructions.
     const wakeReason =
         senderTrustLevel === 'untrusted_external'
@@ -572,11 +623,30 @@ export async function RouteInboundCommsMessageWakeImpl(
               ? `Inbound utility mailbox email from ${targetUser.Email}: "${subjectText}"`
               : `Inbound ${channel} from verified sender ${input.fromAddress} (${targetUser.Email})`;
 
+    const resolvedThreadKey =
+        input.threadAttributes?.threadId?.trim() ||
+        input.messageID?.trim() ||
+        input.communicationLogID?.trim() ||
+        homeConversationID ||
+        null;
+
     const resumeState: AgentWakeResumeState = {
         triggerType: channel === 'Email' ? 'InboundUtilityMailboxEmail' : 'InboundCommsMessage',
         channel,
+        channelKey: channel.toLowerCase(),
+        ...(channelPolicy.ChannelRowID ? { channelPolicyRowID: channelPolicy.ChannelRowID } : {}),
+        ...(input.applicationID ? { applicationID: input.applicationID } : {}),
+        agentUserPolicyStatus: policy.Status,
         senderTrustLevel,
         ...(senderTrustLevel === 'untrusted_external' ? { untrustedSendersPolicy: untrustedPolicy } : {}),
+        ...(policyResolution.Envelope ? { capabilityEnvelope: JSON.stringify(policyResolution.Envelope) } : {}),
+        ...(policyResolution.MatchedRuleSignatureHash
+            ? { matchedRuleSignatureHash: policyResolution.MatchedRuleSignatureHash }
+            : {}),
+        ...(policyResolution.SafetyLimits
+            ? { channelSafetyLimitsJSON: JSON.stringify(policyResolution.SafetyLimits) }
+            : {}),
+        ...(resolvedThreadKey ? { threadKey: resolvedThreadKey } : {}),
         identityID: identity.ID,
         utilityMailboxAddress: identity.IdentityValue,
         senderUserID: senderTrustLevel === 'verified_owner' ? targetUser.ID : null,
@@ -603,6 +673,7 @@ export async function RouteInboundCommsMessageWakeImpl(
         targetAgentID: resolvedTarget.ID,
         targetAgentName: resolvedTarget.Name ?? policy?.Agent ?? null,
         workstreamKey,
+        ...(input.applicationID ? { applicationID: input.applicationID } : {}),
         wakeReason,
         resumeState,
         contextUser: targetUser,

@@ -35,12 +35,19 @@ import {
     MJAIPromptEntityExtended,
     AIPromptParams,
     ConversationUtility,
+    CAPABILITY_ENVELOPE_VERSION,
+    ComputeCapabilityEnvelopeSignatureHash,
+    ParseCapabilityEnvelopeJSON,
+    ParseWakeCapabilityEnvelope,
     TASK_SECURITY_ENVELOPE_VERSION,
+    type AgentCapabilityEnvelope,
     type TaskSecurityEnvelope,
 } from '@memberjunction/ai-core-plus';
 import {
     GetPromptUsagePolicy,
     AgentRunner,
+    ComputeWakeIsolationPartition,
+    EvaluateAgentChannelActivationGate,
     AgentWakeTriggerService,
     BuildPolicyPairKey,
     BuildUserAppWakeKey,
@@ -58,6 +65,12 @@ import {
     WrapUntrustedExternalData,
 } from '@memberjunction/ai-agents';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
+import {
+    RecordChannelSafetyUsageAfterRun,
+    ReserveChannelSafetySlotBeforeRun,
+    ResolveExecutionCapabilityEnvelope,
+    ResolveLiveAgentPolicyStatus,
+} from './UserRoutineChannelSafetyHelper';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { ActionParam } from '@memberjunction/actions-base';
 import { TemplateEngineServer } from '@memberjunction/templates';
@@ -897,14 +910,35 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         if (routine.RoutineType !== 'AgentWake' || !routine.UserID || !routine.TargetID) {
             return null;
         }
+        const cfg = this.parseRoutineWakeConfig(routine);
+        const resume = (cfg.resumeState ?? {}) as Record<string, unknown>;
+        const rawTrust = typeof resume.senderTrustLevel === 'string' ? resume.senderTrustLevel.trim().toLowerCase() : '';
+        let rawSig =
+            typeof resume.matchedRuleSignatureHash === 'string'
+                ? resume.matchedRuleSignatureHash.trim().toLowerCase()
+                : '';
+        if (!rawSig && resume.capabilityEnvelope !== undefined && resume.capabilityEnvelope !== null) {
+            const parsedWakeEnv = ParseWakeCapabilityEnvelope(resume.capabilityEnvelope);
+            if (parsedWakeEnv.Ok && parsedWakeEnv.Envelope) {
+                rawSig = parsedWakeEnv.Envelope.MatchedRuleSignatureHash.trim().toLowerCase();
+            } else {
+                // Corrupt serialized envelope gets a unique per-routine bucket so it never coalesces with valid wakes.
+                rawSig = `invalid:${NormalizeUUID(routine.ID)}`;
+            }
+        }
+        const partition = ComputeWakeIsolationPartition(resume);
+        const isolationSuffix =
+            rawTrust || rawSig || partition !== 'default::sig:none'
+                ? `::trust:${rawTrust || 'default'}::sig:${rawSig || 'none'}::part:${partition}`
+                : '';
+
         const appID = this.extractRoutineApplicationID(routine);
         if (appID) {
-            return `${NormalizeUUID(routine.UserID)}::${NormalizeUUID(routine.TargetID)}::app:${NormalizeApplicationKey(appID)}`;
+            return `${NormalizeUUID(routine.UserID)}::${NormalizeUUID(routine.TargetID)}::app:${NormalizeApplicationKey(appID)}${isolationSuffix}`;
         }
-        const cfg = this.parseRoutineWakeConfig(routine);
         const ws = typeof cfg.workstreamKey === 'string' ? cfg.workstreamKey.trim().toLowerCase() : '';
         if (ws.length > 0) {
-            return `${NormalizeUUID(routine.UserID)}::${NormalizeUUID(routine.TargetID)}::ws:${ws}`;
+            return `${NormalizeUUID(routine.UserID)}::${NormalizeUUID(routine.TargetID)}::ws:${ws}${isolationSuffix}`;
         }
         return null;
     }
@@ -1576,14 +1610,74 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
             metadataProvider: Metadata.Provider, // global-provider-ok: server-global scheduled task
         });
 
+        // Slice 1C: Pause switch & user-deactivation immediate kill-switch (mail stays stored; replies halt immediately).
+        const resumeObj = (wakeConfig?.resumeState ?? {}) as Record<string, unknown>;
+        const explicitPolicyStatus =
+            typeof resumeObj.agentUserPolicyStatus === 'string' ? resumeObj.agentUserPolicyStatus : undefined;
+        const livePolicyStatus = await ResolveLiveAgentPolicyStatus(
+            agent.ID,
+            contextUser.ID,
+            explicitPolicyStatus,
+            contextUser,
+            Metadata.Provider // global-provider-ok: server-global scheduled task
+        );
+        const effectiveAgentStatus =
+            typeof agent.Status === 'string' && agent.Status.trim().length > 0 ? agent.Status : 'Active';
+        const activationGate = EvaluateAgentChannelActivationGate({
+            AgentStatus: effectiveAgentStatus,
+            PolicyStatus: livePolicyStatus,
+            OwnerUserIsActive: contextUser.IsActive,
+        });
+        if (!activationGate.Allowed) {
+            return {
+                Success: true,
+                ResultContent: '',
+                Summary: activationGate.Message,
+                ErrorMessage: null,
+                AgentRunID: null,
+                PromptRunID: null,
+                ActionExecutionLogID: null,
+            };
+        }
+
+        // Slice 1C: Resolve CapabilityEnvelope from wake resume state (fail-closed on corrupt payload;
+        // preserves AllowDraftForApproval when untrustedSendersPolicy === 'DraftForApproval').
+        const capabilityEnvelope = ResolveExecutionCapabilityEnvelope(resumeObj, isUntrustedWake);
+
+        // Slice 1C: Enforce durable spend caps, thread turn loop limits, and hourly reply caps BEFORE invoking the LLM.
+        const safetyReservation = await ReserveChannelSafetySlotBeforeRun({
+            resumeObj,
+            routineId: routine.ID,
+            agentId: agent.ID,
+            ownerUser: contextUser,
+            provider: Metadata.Provider, // global-provider-ok: server-global scheduled task
+        });
+        if (!safetyReservation.Allowed) {
+            return {
+                Success: true,
+                ResultContent: JSON.stringify({
+                    haltedBySafetyGuard: true,
+                    blockedByBucket: safetyReservation.BlockedByBucket ?? null,
+                    reason: safetyReservation.Reason ?? 'Channel safety cap reached.',
+                }),
+                Summary: safetyReservation.Reason ?? 'Channel safety cap reached.',
+                ErrorMessage: null,
+                AgentRunID: null,
+                PromptRunID: null,
+                ActionExecutionLogID: null,
+            };
+        }
+
+        const isCleanContext = isUntrustedWake || capabilityEnvelope?.IsolationMode === 'CleanContext';
         const conversationId = await this.EnsureRoutineConversation(routine, contextUser);
 
-        // Master Plan §6.4: wake and routine runs receive the compaction summary plus a short tail
-        // (via AssembleContextWindow with a tail limit), never just the isolated wake prompt.
+        // Master Plan §6.4 + Slice 1C CleanContext Isolation:
+        // Trusted owner HomeThread runs receive compaction summary + tail via AssembleContextWindow;
+        // CleanContext / non-owner / untrusted wakes load ZERO prior Home Thread history!
         let conversationMessages: ConversationContextMessage[] = [
             { role: 'user', content: userMessage },
         ];
-        if (conversationId) {
+        if (conversationId && !isCleanContext) {
             try {
                 const windowRows = await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh(
                     conversationId,
@@ -1633,6 +1727,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
             contextUser,
             compactAfterRun: conversationId || routine.RoutineType === 'AgentWake' ? true : undefined,
             ...(configurationId ? { configurationId } : {}),
+            ...(capabilityEnvelope ? { CapabilityEnvelope: capabilityEnvelope } : {}),
             ...(isUntrustedWake
                 ? {
                       UntrustedExternalSender: true,
@@ -1659,6 +1754,13 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         const result = conversationId
             ? (await runner.RunAgentInConversation(baseParams, conversationOptions)).agentResult
             : await runner.RunAgent(baseParams);
+
+        await RecordChannelSafetyUsageAfterRun({
+            safetyContext: safetyReservation.Context,
+            provider: Metadata.Provider, // global-provider-ok: server-global scheduled task
+            ownerUser: contextUser,
+            result,
+        });
 
         return {
             Success: result.success,

@@ -18,6 +18,8 @@ import {
     type MJAIAgentRunEntityExtended,
     type MJAIAgentRunStepEntityExtended,
     type SubAgentChange,
+    IsActionAllowedByCapabilityEnvelope,
+    IsSubAgentAllowedByCapabilityEnvelope,
 } from '@memberjunction/ai-core-plus';
 import { IsReadOnlyAction, type MJActionEntityExtended } from '@memberjunction/actions-base';
 import { ActionEngineServer } from '@memberjunction/actions';
@@ -149,6 +151,18 @@ export class AgentPromptCatalogAndNarrowingHelper {
             }
             if (ctx.ActiveToolPolicy === 'read-only') {
                 activeActions = activeActions.filter((a) => IsReadOnlyAction(a));
+                actionDetails = ctx.ActionsHelper.FormatActionDetails(ctx, activeActions, boundActionParams);
+            }
+            if (ctx.ActiveCapabilityEnvelope) {
+                const capEnv = ctx.ActiveCapabilityEnvelope;
+                activeActions = activeActions.filter((a) =>
+                    IsActionAllowedByCapabilityEnvelope(capEnv, a.ID, a.Name)
+                );
+                uniqueActiveSubAgents = uniqueActiveSubAgents.filter((sa) =>
+                    IsSubAgentAllowedByCapabilityEnvelope(capEnv, sa.ID)
+                );
+                subAgentCount = uniqueActiveSubAgents.length;
+                subAgentDetails = this.FormatSubAgentDetails(ctx, uniqueActiveSubAgents);
                 actionDetails = ctx.ActionsHelper.FormatActionDetails(ctx, activeActions, boundActionParams);
             }
             ctx.EffectiveActions = activeActions;

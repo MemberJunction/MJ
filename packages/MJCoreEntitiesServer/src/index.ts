@@ -288,5 +288,6 @@ LoadWorkSurfaceRemoteOperations();
 LoadExternalPortalRemoteOperations();
 LoadGeneratedRemoteOperationsServer();
 export * from './custom/MJRecordArtifactEntityServer.server';
+export * from './custom/MJAIAgentChannelPolicyRuleEntityServer.server';
 export * from './custom/operations/ExternalPortalOperations.server';
 export { LoadGeneratedRemoteOperationsServer } from '@memberjunction/core-entities/remote-operations-server';

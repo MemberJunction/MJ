@@ -222,7 +222,8 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJSchedulingHostPoolMembers', sectionName: 'Scheduling Host Pool Members', isExpanded: false },
             { sectionKey: 'mJAvailabilitySchedules', sectionName: 'Availability Schedules', isExpanded: false },
             { sectionKey: 'mJRecordProcesses', sectionName: 'Record Processes', isExpanded: false },
-            { sectionKey: 'mJCalendarAvailabilityAccounts', sectionName: 'Calendar Availability Accounts', isExpanded: false }
+            { sectionKey: 'mJCalendarAvailabilityAccounts', sectionName: 'Calendar Availability Accounts', isExpanded: false },
+            { sectionKey: 'mJAIAgentChannelRateLedgers', sectionName: 'AI Agent Channel Rate Ledgers', isExpanded: false }
         ]);
     }
 }
