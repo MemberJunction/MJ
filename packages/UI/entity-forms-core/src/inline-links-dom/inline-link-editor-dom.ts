@@ -209,13 +209,18 @@ export function SerializeEditorNodes(parent: Node): string {
 
 /**
  * True when `root` holds exactly the structure {@link RenderEditorContent} produces: text nodes,
- * chips the editor rendered itself (`isKnownChip`), and — only when the text ends with `\n` — one
- * tagged placeholder `<br>` as the last child. Anything else (browser blocks / `<br>`s / inline
+ * chips the editor rendered itself (`isKnownChip`), and — if and only if the text ends with `\n` —
+ * one tagged placeholder `<br>` as the last child. Anything else (browser blocks / `<br>`s / inline
  * wrappers, a dragged chip clone, a stale placeholder after typing on or deleting the last line)
  * means the editor must re-render to stay byte-faithful.
  */
 export function IsCanonicalEditorContent(root: HTMLElement, isKnownChip: (el: HTMLElement) => boolean = () => true): boolean {
     const nodes = Array.from(root.childNodes);
+    const serialized = SerializeEditorNodes(root);
+    const last = nodes[nodes.length - 1];
+    if (serialized.endsWith('\n') && !(last && last.nodeType === 1 && isTaggedPlaceholder(last as Element))) {
+        return false; // the empty last line needs its placeholder or it collapses (caret jumps up)
+    }
     return nodes.every((n, index) => {
         if (n.nodeType === 3) {
             return true;
@@ -224,7 +229,7 @@ export function IsCanonicalEditorContent(root: HTMLElement, isKnownChip: (el: HT
             return isKnownChip(n);
         }
         if (n.nodeType === 1 && isTaggedPlaceholder(n as Element)) {
-            return index === nodes.length - 1 && SerializeEditorNodes(root).endsWith('\n');
+            return index === nodes.length - 1 && serialized.endsWith('\n');
         }
         return false;
     });

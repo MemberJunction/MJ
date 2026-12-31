@@ -142,7 +142,7 @@ export async function SearchLinkableRecords(
             Fields: fields,
             MaxRows: limit,
             ResultType: 'simple',
-        });
+        }, provider.CurrentUser); // contextUser: required by server / multi-user providers
         if (!result.Success) {
             LogError(`Inline link picker: record search on ${entity.Name} failed: ${result.ErrorMessage}`);
             return [];

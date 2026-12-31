@@ -94,6 +94,7 @@ describe('inline-link picker search (L2)', () => {
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView } as unknown as RunView);
         const items = await SearchLinkableRecords(provider(), 'Accounts', 'ac');
         expect(runView.mock.calls[0][0]).toMatchObject({ OrderBy: '[Account Name]', Fields: ['AccountID', 'Account Name'], UserSearchString: 'ac' });
+        expect(runView.mock.calls[0][1]).toEqual({ ID: 'u1' }); // contextUser passed for server / multi-user providers
         expect(items.map(i => i.Label)).toEqual(['Acme']);
         expect(BuildTokenFromPickerItem(items[0])).toBe(SerializeRecordLinkToken('Accounts', 'Acme', { AccountID: 'a1' }));
     });

@@ -105,7 +105,7 @@ describe('MjInlineLinkPickerComponent (DOM)', () => {
         key('Enter'); // drill into Accounts
         await vi.advanceTimersByTimeAsync(250);
         fixture.detectChanges();
-        expect(runView).toHaveBeenCalledWith(expect.objectContaining({ EntityName: 'Accounts', ResultType: 'simple', Fields: ['AccountID', 'Name'] }));
+        expect(runView).toHaveBeenCalledWith(expect.objectContaining({ EntityName: 'Accounts', ResultType: 'simple', Fields: ['AccountID', 'Name'] }), { ID: 'u1' });
         expect(labels()).toEqual(['Acme', 'Globex']);
 
         key('ArrowDown');

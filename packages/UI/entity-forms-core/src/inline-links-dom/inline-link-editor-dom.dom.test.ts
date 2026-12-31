@@ -42,6 +42,12 @@ describe('inline-link editor DOM controller (L1)', () => {
         expect(IsCanonicalEditorContent(root)).toBe(false);
     });
 
+    it('text ending in \\n without its placeholder is non-canonical (empty last line would collapse)', () => {
+        const root = surface('hello\nworld');
+        (root.firstChild as Text).data = 'hello\n'; // native Backspace emptied the last line
+        expect(IsCanonicalEditorContent(root)).toBe(false);
+    });
+
     it('a point past the trailing placeholder maps to the end (not +1)', () => {
         const root = surface('line\n');
         expect(SourceOffsetOfPoint(root, root, root.childNodes.length)).toBe(5);

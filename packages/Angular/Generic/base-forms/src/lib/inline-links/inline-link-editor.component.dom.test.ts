@@ -297,6 +297,26 @@ describe('MjInlineLinkEditorComponent (DOM)', () => {
         expect(emitted).toEqual(['hi\n', 'hi\nか']);
     });
 
+    it('emptying the last line restores the placeholder so the caret stays on that line', () => {
+        const { surface, emitted } = render('hello\nworld');
+        (surface.firstChild as Text).data = 'hello\n';
+        surface.dispatchEvent(new Event('input'));
+        expect(emitted).toEqual(['hello\n']);
+        expect((surface.lastChild as Element).nodeName).toBe('BR');
+        expect(IsCanonicalEditorContent(surface)).toBe(true);
+    });
+
+    it('ignores Safari\'s composition-confirming keydown (keyCode 229) and no-op canonicalization emits nothing', () => {
+        const { surface, emitted, keydown } = render('hi');
+        PlaceCaretAtSourceOffset(surface, 2);
+        expect(keydown('Enter', { keyCode: 229 }).defaultPrevented).toBe(false);
+        expect(emitted).toEqual([]);
+        surface.appendChild(document.createElement('span')); // empty wrapper: non-canonical, same text
+        surface.dispatchEvent(new Event('input'));
+        expect(emitted).toEqual([]);
+        expect(surface.querySelector('span:not(.mj-ilink-chip):not(.mj-ilink-chip__label)')).toBeNull();
+    });
+
     it('an external Value change closes the picker and forgets the stale caret', () => {
         const { fixture, surface, keydown, cmp, emitted } = render('hello world');
         PlaceCaretAtSourceOffset(surface, 6);

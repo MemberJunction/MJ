@@ -305,7 +305,8 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     }
 
     public OnKeydown(event: KeyboardEvent): void {
-        if (this.Disabled || event.isComposing) {
+        // keyCode 229: Safari's composition-confirming keydown arrives after compositionend.
+        if (this.Disabled || this.composing || event.isComposing || event.keyCode === 229) {
             return;
         }
         const sel = GetSourceSelection(this.surface);
@@ -430,12 +431,19 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     private syncFromDom(): void {
         const next = SerializeEditorNodes(this.surface);
         if (!IsCanonicalEditorContent(this.surface, el => this.chipTokens.has(el))) {
-            // Native editing injected blocks / wrappers — re-render canonically, keeping the caret.
+            // Native editing injected blocks / wrappers — re-render canonically, keeping the caret
+            // (only while focused: never pull the selection back from wherever the user went).
+            const focused = this.doc.activeElement === this.surface;
             const caret = GetSourceSelection(this.surface)?.End ?? next.length;
+            const changed = next !== this._value;
             this._value = next;
             this.render();
-            PlaceCaretAtSourceOffset(this.surface, Math.min(caret, next.length));
-            this.ValueChange.emit(next);
+            if (focused) {
+                PlaceCaretAtSourceOffset(this.surface, Math.min(caret, next.length));
+            }
+            if (changed) {
+                this.ValueChange.emit(next);
+            }
             return;
         }
         if (next !== this._value) {

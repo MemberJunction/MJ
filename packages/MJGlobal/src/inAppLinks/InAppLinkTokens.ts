@@ -651,11 +651,14 @@ export function ReplaceSourceRange(text: string, start: number, end: number, rep
  */
 export function ReplaceRenderedRange(text: string, renderedStart: number, renderedEnd: number, replacement: string): InAppLinkEditResult {
     const parsed = ParseInAppLinkTokens(text);
-    if (renderedStart === renderedEnd) {
-        return InsertAtSourceOffset(text, RenderedToSourceOffset(parsed, renderedStart, 'after'), replacement);
+    const max = parsed.RenderedText.length;
+    const rs = clamp(Math.min(renderedStart, renderedEnd), max);
+    const re = clamp(Math.max(renderedStart, renderedEnd), max);
+    if (rs === re) {
+        return InsertAtSourceOffset(text, RenderedToSourceOffset(parsed, rs, 'after'), replacement);
     }
-    const s = RenderedToSourceOffset(parsed, Math.min(renderedStart, renderedEnd), 'before');
-    const e = RenderedToSourceOffset(parsed, Math.max(renderedStart, renderedEnd), 'after');
+    const s = RenderedToSourceOffset(parsed, rs, 'before');
+    const e = RenderedToSourceOffset(parsed, re, 'after');
     return ReplaceSourceRange(text, s, e, replacement);
 }
 
