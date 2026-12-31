@@ -23,7 +23,7 @@ export class WebSearchQueryServerOperation extends WebSearchQueryOperation {
         user: UserInfo,
         context?: RemoteOpServerContext,
     ): Promise<boolean> {
-        if (!user || !user.ID || user.IsActive === false || IsAnonymousUserIdentity(user)) {
+        if (!user || !user.ID || user.IsActive === false || user.IsMagicLinkAnonymous || IsAnonymousUserIdentity(user)) {
             return false;
         }
         if (IsOwnerOrSystemUser(user)) {

@@ -58,7 +58,7 @@ export class WorkflowDraftServerOperation extends WorkflowDraftOperation {
         user: UserInfo,
         context?: RemoteOpServerContext,
     ): Promise<boolean> {
-        if (!user || !user.ID || user.IsActive === false || IsAnonymousUserIdentity(user) || user.MagicLinkScope) {
+        if (!user || !user.ID || user.IsActive === false || user.IsMagicLinkAnonymous || IsAnonymousUserIdentity(user) || user.MagicLinkScope) {
             return false;
         }
         if (IsOwnerOrSystemUser(user)) {
