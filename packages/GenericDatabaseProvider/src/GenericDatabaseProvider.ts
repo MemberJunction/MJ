@@ -13023,8 +13023,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const dotIdx = body.indexOf('.');
             const intRaw = dotIdx >= 0 ? body.slice(0, dotIdx) : body;
             const fracRaw = dotIdx >= 0 ? body.slice(dotIdx + 1) : '';
-            const intPart = intRaw.replace(/^0+/, '') || '0';
-            const fracPart = fracRaw.replace(/0+$/, '');
+            let intStart = 0;
+            while (intStart < intRaw.length && intRaw[intStart] === '0') {
+                intStart++;
+            }
+            const intPart = intStart < intRaw.length ? intRaw.slice(intStart) : '0';
+            let fracEnd = fracRaw.length;
+            while (fracEnd > 0 && fracRaw[fracEnd - 1] === '0') {
+                fracEnd--;
+            }
+            const fracPart = fracEnd > 0 ? fracRaw.slice(0, fracEnd) : '';
             if (intPart === '0' && fracPart === '') {
                 neg = false;
             }
