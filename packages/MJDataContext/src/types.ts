@@ -1,4 +1,4 @@
-import { BaseEntity, DataObjectRelatedEntityParam, EntityInfo, LogError, Metadata, KeyValuePair, RunQuery, RunView, RunViewParams, RunWithUnboundedServerRead, UserInfo, CompositeKey, IMetadataProvider } from "@memberjunction/core";
+import { BaseEntity, DataObjectRelatedEntityParam, EntityInfo, LogError, Metadata, KeyValuePair, RunQuery, RunView, RunViewParams, UserInfo, CompositeKey, IMetadataProvider } from "@memberjunction/core";
 import { MJDataContextEntity, MJDataContextItemEntity, MJDataContextItemEntityType, MJUserViewEntityExtended, MJQueryEntityExtended, QueryEngine } from "@memberjunction/core-entities";
 import { MJGlobal, RegisterClass, UUIDsEqual } from "@memberjunction/global";
 
@@ -318,7 +318,7 @@ export class DataContextItem {
             const viewParams: RunViewParams = { IgnoreMaxRows: true }; // ignore max rows for both types
             viewParams.Fields = this.ViewEntity.ViewEntityInfo.Fields.map((f) => f.Name); // include all fields
             viewParams.ViewID = this.ViewID;
-            const viewResult = await RunWithUnboundedServerRead(() => rv.RunView(viewParams, contextUser));
+            const viewResult = await rv.RunView(viewParams, contextUser);
             if (viewResult && viewResult.Success) {
                 this.Data = viewResult.Results;
                 return true;
@@ -348,7 +348,7 @@ export class DataContextItem {
             const e = md.Entities.find((e) => UUIDsEqual(e.ID, this.EntityID));
 
             viewParams.EntityName = e.Name;
-            const viewResult = await RunWithUnboundedServerRead(() => rv.RunView(viewParams, contextUser));
+            const viewResult = await rv.RunView(viewParams, contextUser);
             if (viewResult && viewResult.Success) {
                 this.Data = viewResult.Results;
                 return true;
@@ -617,9 +617,7 @@ export class DataContext {
             if (!this.ID)
                 throw new Error(`Data Context ID: ${DataContextID} not found`);
 
-            const result = await RunWithUnboundedServerRead(() =>
-                rv.RunView<MJDataContextItemEntity>({EntityName: 'MJ: Data Context Items', IgnoreMaxRows: true, ExtraFilter: `DataContextID = '${DataContextID}'`}, contextUser)
-            );
+            const result = await rv.RunView<MJDataContextItemEntity>({EntityName: 'MJ: Data Context Items', IgnoreMaxRows: true, ExtraFilter: `DataContextID = '${DataContextID}'`}, contextUser);
             if (!result || !result.Success) 
               throw new Error(`Error running view to retrieve data context items for data context ID: ${DataContextID}`);
             else { 

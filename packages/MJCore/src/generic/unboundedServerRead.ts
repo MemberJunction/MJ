@@ -20,8 +20,8 @@ export function SetUnboundedServerReadRunner(runner: UnboundedServerReadRunner |
 
 /**
  * Runs `work` so that reads it makes as an end user may return every matching row instead of stopping at
- * the external row ceiling. For trusted server code that must read a full set (duplicate detection, list
- * materialization, data context loading). It grants no extra permission: the read still runs as the
+ * the external row ceiling. For trusted server code that must read a full set (engine cache loads, Predictive
+ * Studio scoring). It grants no extra permission: the read still runs as the
  * same user with the same entity and row checks.
  */
 export function RunWithUnboundedServerRead<T>(work: () => T): T {

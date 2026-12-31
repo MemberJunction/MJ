@@ -48,11 +48,7 @@ export function CanWriteTemplateContent(
         });
         if (nonUIRoles.length === 0) return false;
 
-        const nonUIUser = Object.assign(
-            Object.create(Object.getPrototypeOf(user) as object | null),
-            user,
-            { UserRoles: nonUIRoles }
-        ) as UserInfo;
+        const nonUIUser = Object.create(user, { UserRoles: { value: nonUIRoles } }) as UserInfo;
         return permissionAllowsTemplateWrite(entity.GetUserPermisions(nonUIUser), operation);
     }
     const assigned = new UUIDSet((user.UserRoles ?? []).map(role => role.RoleID));

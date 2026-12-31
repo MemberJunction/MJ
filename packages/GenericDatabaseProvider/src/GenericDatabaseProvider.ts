@@ -111,7 +111,7 @@ import { EntityActionEngineServer, LifecycleEntityInvocations } from '@memberjun
 import { ActionResult } from '@memberjunction/actions-base';
 import { EncryptionEngine } from '@memberjunction/encryption';
 import { ClientClauseScreen, type ClientClauseScreeningProvider } from './clientClauseScreen.js';
-import { GetOrCreateReadLimits, ReadLimitError, ReadLimits } from './ReadLimits.js';
+import { GetEnforcedReadLimits, GetOrCreateReadLimits, ReadLimitError, ReadLimits } from './ReadLimits.js';
 import { IsSystemUser } from './systemUser.js';
 import { TransactionAffinity } from './TransactionAffinity.js';
 import { GeoCodeSyncService, GeocodeResult } from '@memberjunction/geo-core';
@@ -3979,7 +3979,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         params: RunQueryParams,
         contextUser?: UserInfo,
     ): Promise<{ rows: Record<string, unknown>[]; totalRowCount: number; executionTime: number }> {
-        const limits = GetOrCreateReadLimits();
+        // Ad-hoc SQL is always bounded for non-system callers (unless inside an explicit unbounded server read scope).
+        const limits = GetEnforcedReadLimits();
         const max = limits.QueryRows(params.MaxRows, contextUser);
         const usePaging = QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
         const startRow = QueryPagingEngine.ResolveStartRow(params.StartRow);
@@ -4246,7 +4247,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     ): Promise<RunQueryResult> {
         let finalSQL: string | undefined;
         try {
-            const limits = GetOrCreateReadLimits();
+            // Ad-hoc SQL is always bounded for non-system callers (unless inside an explicit unbounded server read scope).
+            const limits = GetEnforcedReadLimits();
             if (!IsSystemUser(contextUser)) limits.ChargeBatchItems(1);
             const max = limits.QueryRows(spec.MaxRows, contextUser);
             const resolved = this.resolveSpecParameters(

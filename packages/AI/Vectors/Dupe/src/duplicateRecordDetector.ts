@@ -30,7 +30,6 @@ import {
     PotentialDuplicate,
     DuplicateDetectionOptions,
     DuplicateDetectionProgress,
-    RunWithUnboundedServerRead,
 } from "@memberjunction/core";
 import { BaseResponse, VectorDBBase, VectorDatabaseConfiguration } from "@memberjunction/ai-vectordb";
 import { MJGlobal, UUIDsEqual, NormalizeUUID } from "@memberjunction/global";
@@ -549,15 +548,13 @@ export class DuplicateRecordDetector extends VectorBase {
      */
     protected async LoadRecordIDsFromList(listID: string): Promise<string[]> {
         const sanitizedListID = listID.replace(/'/g, "''");
-        const viewResults = await RunWithUnboundedServerRead(() =>
-            this.RunView.RunView<{ RecordID: string }>({
-                EntityName: 'MJ: List Details',
-                ExtraFilter: `ListID = '${sanitizedListID}'`,
-                Fields: ['RecordID'],
-                ResultType: 'simple',
-                IgnoreMaxRows: true, // every member, not the first UserViewMaxRows (see LoadRecordIDsToCheck)
-            }, this.CurrentUser)
-        );
+        const viewResults = await this.RunView.RunView<{ RecordID: string }>({
+            EntityName: 'MJ: List Details',
+            ExtraFilter: `ListID = '${sanitizedListID}'`,
+            Fields: ['RecordID'],
+            ResultType: 'simple',
+            IgnoreMaxRows: true, // every member, not the first UserViewMaxRows (see LoadRecordIDsToCheck)
+        }, this.CurrentUser);
 
         if (!viewResults.Success) {
             throw new Error(`Failed to load list details: ${viewResults.ErrorMessage}`);
@@ -581,14 +578,12 @@ export class DuplicateRecordDetector extends VectorBase {
         }
 
         // Run the entity with the view's filter to get IDs
-        const viewResults = await RunWithUnboundedServerRead(() =>
-            this.RunView.RunView<Record<string, string>>({
-                ViewID: viewID,
-                Fields: [pkField],
-                ResultType: 'simple',
-                IgnoreMaxRows: true, // every row of the view, not the first UserViewMaxRows (see LoadRecordIDsToCheck)
-            }, this.CurrentUser)
-        );
+        const viewResults = await this.RunView.RunView<Record<string, string>>({
+            ViewID: viewID,
+            Fields: [pkField],
+            ResultType: 'simple',
+            IgnoreMaxRows: true, // every row of the view, not the first UserViewMaxRows (see LoadRecordIDsToCheck)
+        }, this.CurrentUser);
 
         if (!viewResults.Success) {
             throw new Error(`Failed to run view ${viewID}: ${viewResults.ErrorMessage}`);
@@ -602,15 +597,13 @@ export class DuplicateRecordDetector extends VectorBase {
      */
     protected async LoadRecordIDsFromEntity(entityInfo: EntityInfo, extraFilter?: string): Promise<string[]> {
         const pkField = entityInfo.FirstPrimaryKey.Name;
-        const viewResults = await RunWithUnboundedServerRead(() =>
-            this.RunView.RunView<Record<string, string>>({
-                EntityName: entityInfo.Name,
-                ExtraFilter: extraFilter,
-                Fields: [pkField],
-                ResultType: 'simple',
-                IgnoreMaxRows: true, // every matching row, not the first UserViewMaxRows (see LoadRecordIDsToCheck)
-            }, this.CurrentUser)
-        );
+        const viewResults = await this.RunView.RunView<Record<string, string>>({
+            EntityName: entityInfo.Name,
+            ExtraFilter: extraFilter,
+            Fields: [pkField],
+            ResultType: 'simple',
+            IgnoreMaxRows: true, // every matching row, not the first UserViewMaxRows (see LoadRecordIDsToCheck)
+        }, this.CurrentUser);
 
         if (!viewResults.Success) {
             throw new Error(`Failed to load record IDs from ${entityInfo.Name}: ${viewResults.ErrorMessage}`);

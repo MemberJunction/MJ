@@ -39,7 +39,21 @@ export function RunWithReadLimitsBudget<T>(work: () => T, policy?: ReadLimitPoli
     return requestBudget.run(policy instanceof ReadLimits ? policy : new ReadLimits(policy), work);
 }
 
+/**
+ * Returns the active client-request read budget when inside {@link RunWithReadLimitsBudget},
+ * or {@link ReadLimits.Unbounded} for internal server reads outside a client read root.
+ */
 export function GetOrCreateReadLimits(): ReadLimits {
+    const budget = requestBudget.getStore();
+    return budget?.IsActive ? budget : ReadLimits.Unbounded;
+}
+
+/**
+ * Returns the active client-request read budget when inside {@link RunWithReadLimitsBudget},
+ * or a fresh enforced {@link ReadLimits} for standalone client-boundary guards (such as
+ * ad-hoc SQL execution and resolver batch preflight checks).
+ */
+export function GetEnforcedReadLimits(): ReadLimits {
     const budget = requestBudget.getStore();
     return budget?.IsActive ? budget : new ReadLimits();
 }
@@ -48,6 +62,8 @@ export function GetOrCreateReadLimits(): ReadLimits {
 export class ReadLimits {
     // Preserve the historical seek-page size when neither the entity nor the caller sets a page size.
     private static readonly defaultKeysetPageRows = 1_000;
+    /** Shared unenforced instance used for internal server reads outside a client read boundary. */
+    public static readonly Unbounded = new ReadLimits(undefined, false);
     private batchBytes = 0;
     private batchItems = 0;
     private active = true;
@@ -56,26 +72,34 @@ export class ReadLimits {
         return this.active;
     }
 
+    public get IsEnforced(): boolean {
+        return this.enforced;
+    }
+
     /** Detached callbacks may retain the async context long after the response. */
     public Close(): void {
         this.active = false;
     }
 
     public ChargeBatchItems(count: number): void {
-        if (isUnboundedServerRead()) return;
+        if (!this.enforced || isUnboundedServerRead()) return;
         this.AssertBatchSize(count);
         this.batchItems += count;
     }
 
-    public constructor(public readonly Policy: ReadLimitPolicy = LimitsConfigResolver.Instance.ReadPolicy) {}
+    public constructor(
+        public readonly Policy: ReadLimitPolicy = LimitsConfigResolver.Instance.ReadPolicy,
+        private readonly enforced = true,
+    ) {}
 
     public AssertBatchSize(size: number): void {
+        if (!this.enforced) return;
         if (!Number.isSafeInteger(size) || size < 0 || this.batchItems + size > this.Policy.MaxBatchItems) throw new ReadLimitError();
     }
 
-    /** Only the explicitly supplied system principal or a trusted server unbounded-read scope may lift the external row ceiling. */
+    /** Only the explicitly supplied system principal, internal server reads outside a client budget, or trusted unbounded-read scopes may lift the external row ceiling. */
     public ViewRows(params: RunViewParams, user?: UserInfo, entityMax?: number): number {
-        if (IsSystemUser(user) || isUnboundedServerRead()) {
+        if (!this.enforced || IsSystemUser(user) || isUnboundedServerRead()) {
             if (params.IgnoreMaxRows === true) return Infinity;
             if (params.MaxRows != null && params.MaxRows > 0) {
                 if (!Number.isSafeInteger(params.MaxRows)) throw new ReadLimitError();
@@ -97,7 +121,7 @@ export class ReadLimits {
     }
 
     public QueryRows(requested?: number, user?: UserInfo): number {
-        if (IsSystemUser(user) || isUnboundedServerRead()) return this.requestedRows(requested, Infinity);
+        if (!this.enforced || IsSystemUser(user) || isUnboundedServerRead()) return this.requestedRows(requested, Infinity);
         return this.requestedRows(requested, this.Policy.MaxQueryRows);
     }
 
@@ -113,12 +137,13 @@ export class ReadLimits {
     }
 
     public AssertRows(count: number, max: number): void {
+        if (!this.enforced) return;
         if (count > max) throw new ReadLimitError();
     }
 
     /** Count JSON in UTF-8, row by row, so a large batch never needs a second full-size buffer. */
     public Charge<T>(rows: readonly T[], max: number, metadata?: object): void {
-        if (max === Infinity || isUnboundedServerRead()) return;
+        if (!this.enforced || max === Infinity || isUnboundedServerRead()) return;
         this.AssertRows(rows.length, max);
         // JSON arrays have two brackets and a comma between consecutive items.
         let bytes = 2 + Math.max(0, rows.length - 1);

@@ -1,5 +1,6 @@
 import { EntitySaveOptions } from '@memberjunction/core';
 import { describe, expect, it, vi } from 'vitest';
+import { UserInfo } from '@memberjunction/core';
 import { MJTemplateContentEntityServer } from '../custom/MJTemplateContentEntityServer.server.js';
 
 const saveOptions = (overrides: Partial<EntitySaveOptions>): EntitySaveOptions => Object.assign(new EntitySaveOptions(), overrides);
@@ -13,10 +14,19 @@ vi.mock('@memberjunction/core-entities', () => ({
     },
 }));
 
+function makeRealUser(type: string, roles: Array<{ RoleID: string; Role: string }>): UserInfo {
+    return new UserInfo(undefined, {
+        ID: 'author',
+        Type: type,
+        IsActive: true,
+        UserRoles: roles.map(r => ({ UserID: 'author', RoleID: r.RoleID, Role: r.Role })),
+    });
+}
+
 function content(type: string, roleID = '') {
     const record: MJTemplateContentEntityServer = Reflect.construct(MJTemplateContentEntityServer, []);
     return Object.assign(record, {
-        ContextCurrentUser: type ? { ID: 'author', Type: type, UserRoles: [{ RoleID: roleID, Role: 'Developer' }] } : null,
+        ContextCurrentUser: type ? makeRealUser(type, [{ RoleID: roleID, Role: 'Developer' }]) : null,
         ProviderToUse: {
             BeginTransaction: vi.fn(),
             Roles: [{ ID: 'DEV', Name: 'Developer' }, { ID: 'ADMIN', Name: 'Agent Administrator' }],
@@ -43,54 +53,66 @@ describe('template content writes', () => {
         expect(await row.Delete()).toBe(true);
     });
 
-    it('honors MJ: Template Contents entity permission metadata for custom roles while ignoring UI-only grants', async () => {
+    it('honors MJ: Template Contents entity permission metadata for real UserInfo instances while ignoring UI-only grants', async () => {
         const uiRoleId = '11111111-1111-4111-8111-111111111111';
-        const customEditorId = '22222222-2222-4222-8222-222222222222';
-        const customViewerId = '33333333-3333-4333-8333-333333333333';
+        const devRoleId = '22222222-2222-4222-8222-222222222222';
+        const integrationRoleId = '33333333-3333-4333-8333-333333333333';
+        const customEditorId = '44444444-4444-4444-8444-444444444444';
+        const customViewerId = '55555555-5555-4555-8555-555555555555';
 
-        const makePermissions = (user: { UserRoles?: Array<{ RoleID?: string }> }) => {
+        const roles = [
+            { ID: uiRoleId, Name: 'UI' },
+            { ID: devRoleId, Name: 'Developer' },
+            { ID: integrationRoleId, Name: 'Integration' },
+            { ID: customEditorId, Name: 'Template Editor' },
+            { ID: customViewerId, Name: 'Analyst' },
+        ];
+        const makePermissions = (user: UserInfo) => {
             const ids = new Set((user.UserRoles ?? []).map(r => r.RoleID));
             const hasUI = ids.has(uiRoleId);
+            const hasDev = ids.has(devRoleId);
+            const hasIntegration = ids.has(integrationRoleId);
             const hasEditor = ids.has(customEditorId);
             return {
-                CanCreate: hasEditor,
-                CanUpdate: hasUI || hasEditor,
-                CanDelete: hasUI,
+                CanCreate: hasDev || hasIntegration || hasEditor,
+                CanUpdate: hasUI || hasDev || hasIntegration || hasEditor,
+                CanDelete: hasUI || hasDev || hasIntegration,
             };
         };
         const entityStub = { GetUserPermisions: makePermissions };
+        const makeRow = (userRoles: Array<{ RoleID: string; Role: string }>) => {
+            const record = content('User');
+            record.ContextCurrentUser = makeRealUser('User', userRoles);
+            record.ProviderToUse.Roles = roles;
+            record.ProviderToUse.EntityByName = (name: string) => name === 'MJ: Template Contents' ? entityStub : undefined;
+            Object.assign(record, { IsSaved: true });
+            return record;
+        };
 
-        // Default-install ordinary user holding only the shipped UI role (which has Update/Delete on MJ: Template Contents) is refused.
-        const uiOnly = content('User', uiRoleId);
-        uiOnly.ContextCurrentUser.UserRoles = [{ RoleID: uiRoleId, Role: 'UI' }];
-        uiOnly.ProviderToUse.Roles = [{ ID: uiRoleId, Name: 'UI' }, { ID: customEditorId, Name: 'Template Editor' }];
-        uiOnly.ProviderToUse.EntityByName = (name: string) => name === 'MJ: Template Contents' ? entityStub : undefined;
-        Object.assign(uiOnly, { IsSaved: true });
+        // Default-install ordinary user holding only the shipped UI role is refused.
+        const uiOnly = makeRow([{ RoleID: uiRoleId, Role: 'UI' }]);
         expect(uiOnly.Validate().Success).toBe(false);
         expect(await uiOnly.Save()).toBe(false);
         expect(await uiOnly.Delete()).toBe(false);
 
         // User holding UI + a read-only custom role is still refused.
-        const uiPlusViewer = content('User', uiRoleId);
-        uiPlusViewer.ContextCurrentUser.UserRoles = [
-            { RoleID: uiRoleId, Role: 'UI' },
-            { RoleID: customViewerId, Role: 'Analyst' },
-        ];
-        uiPlusViewer.ProviderToUse.Roles = [{ ID: uiRoleId, Name: 'UI' }, { ID: customViewerId, Name: 'Analyst' }];
-        uiPlusViewer.ProviderToUse.EntityByName = (name: string) => name === 'MJ: Template Contents' ? entityStub : undefined;
-        Object.assign(uiPlusViewer, { IsSaved: true });
+        const uiPlusViewer = makeRow([{ RoleID: uiRoleId, Role: 'UI' }, { RoleID: customViewerId, Role: 'Analyst' }]);
         expect(uiPlusViewer.Validate().Success).toBe(false);
         expect(await uiPlusViewer.Delete()).toBe(false);
 
+        // Developer, UI + Developer, and Integration real UserInfo instances succeed without throwing on getter-only UserRoles.
+        for (const roleList of [
+            [{ RoleID: devRoleId, Role: 'Developer' }],
+            [{ RoleID: uiRoleId, Role: 'UI' }, { RoleID: devRoleId, Role: 'Developer' }],
+            [{ RoleID: integrationRoleId, Role: 'Integration' }],
+        ]) {
+            const row = makeRow(roleList);
+            expect(row.Validate().Success).toBe(true);
+            expect(await row.Delete()).toBe(true);
+        }
+
         // User holding UI + a custom role explicitly granted Create/Update (not Delete) may create/update but not delete.
-        const uiPlusEditor = content('User', customEditorId);
-        uiPlusEditor.ContextCurrentUser.UserRoles = [
-            { RoleID: uiRoleId, Role: 'UI' },
-            { RoleID: customEditorId, Role: 'Template Editor' },
-        ];
-        uiPlusEditor.ProviderToUse.Roles = [{ ID: uiRoleId, Name: 'UI' }, { ID: customEditorId, Name: 'Template Editor' }];
-        uiPlusEditor.ProviderToUse.EntityByName = (name: string) => name === 'MJ: Template Contents' ? entityStub : undefined;
-        Object.assign(uiPlusEditor, { IsSaved: true });
+        const uiPlusEditor = makeRow([{ RoleID: uiRoleId, Role: 'UI' }, { RoleID: customEditorId, Role: 'Template Editor' }]);
         expect(uiPlusEditor.Validate().Success).toBe(true);
         expect(await uiPlusEditor.Delete()).toBe(false);
     });

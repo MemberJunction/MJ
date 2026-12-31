@@ -1,4 +1,4 @@
-import { GetOrCreateReadLimits, IsSystemUser, ReadLimitError, type ReadLimits } from '@memberjunction/generic-database-provider';
+import { GetEnforcedReadLimits, IsSystemUser, ReadLimitError, type ReadLimits } from '@memberjunction/generic-database-provider';
 import { type UserInfo, ResolvePublicOperationError, IsClientSafeRefusal, LogError, MarkClientSafeRefusal, type RunViewResult } from '@memberjunction/core';
 
 /** Bound resolver-side authorization and saved-view lookups before starting per-item work. */
@@ -6,7 +6,7 @@ export function AssertReadBatchSize(count: number, user?: UserInfo): void {
   if (IsSystemUser(user)) return;
   // Preflight only. The provider charges the items once, before starting the batch.
   try {
-    const limits: ReadLimits = GetOrCreateReadLimits();
+    const limits: ReadLimits = GetEnforcedReadLimits();
     limits.AssertBatchSize(count);
   } catch (error) {
     if (!(error instanceof ReadLimitError)) throw error;
