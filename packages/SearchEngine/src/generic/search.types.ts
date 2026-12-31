@@ -33,8 +33,10 @@ export type SearchMode = 'full' | 'preview';
  * Per-source score breakdown for a search result.
  */
 export interface SearchScoreBreakdown {
-    /** Score from vector similarity search */
+    /** Score from vector similarity search (baseline-calibrated for anisotropic cosine models) */
     Vector?: number;
+    /** Raw uncalibrated cosine similarity from the vector store when model calibration shifted `Vector` */
+    VectorRaw?: number;
     /** Score from full-text search */
     FullText?: number;
     /** Score from entity LIKE-based search */
@@ -50,6 +52,12 @@ export interface SearchScoreBreakdown {
      * When present, the top-level `Score` has been replaced by this value.
      */
     ReRank?: number;
+    /**
+     * Normalized per-user entity affinity strength in `(0, 1]` derived from
+     * `MJ: User Record Logs` and `MJ: User Favorites`. Present only when a
+     * positive affinity boost was applied for the signed-in user.
+     */
+    EntityAffinity?: number;
 }
 
 /**
