@@ -88,6 +88,13 @@ Keys match as a case-insensitive unique index would (`OutputMappingWriter.Normal
 | `ApplyOutputMapping` / `OutputMappingWriter` | the output-mapping write-back (see above) |
 | `RateLimiter` | the token-bucket limiter used when `rateLimit` is configured |
 
+## Architecture: async orchestration vs. pure state transitions
+
+`RecordSetProcessor` separates async I/O orchestration from pure, deterministic state transitions:
+
+- **`RecordSetProcessor`** (`src/RecordSetProcessor.ts`) — owns the async execution shell: reading waves from `IRecordSetSource`, enforcing rate limits, dispatching `ProcessBatch` / bounded-concurrency `ProcessRecord` workers, reading/writing watermarks via `WatermarkService`, and persisting checkpoints and results through `IProcessRunTracker`.
+- **`RecordSetStateTransitions`** (`src/RecordSetStateTransitions.ts`) — pure, zero-I/O transition functions (`ApplyBatchOutcome`, `EvaluateCircuitBreaker`, `EvaluateStopDecision`, `ShouldAdvanceWatermark`, `ShouldReadWatermarks`, `ComputeBatchRequestSize`, `ComputeWaveSize`, `NormalizeRunOptions`, `ResolveFinalRunOutcome`, `BuildProcessRunSummary`, `ResolveWriteBackFields`) governing outcome accounting, error-rate circuit breaking, stop/pause cursor-hold decisions, watermark eligibility, and bounded batch sizing.
+
 Source adapters, the seam interfaces, and all shared types are re-exported from
 `@memberjunction/record-set-processor-base`.
 
