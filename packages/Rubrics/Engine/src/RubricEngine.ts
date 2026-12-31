@@ -110,6 +110,8 @@ export interface EvaluateRecordResult {
     criteria: { key: string; normalizedScore: number | null; rationale?: string }[];
     /** Score mapped onto the version's display range. Null when the normalized score is null. */
     displayScore: number | null;
+    /** Total judge prompt cost in USD when reported by the evaluator (G-I). */
+    costUSD?: number | null;
 }
 
 /**
@@ -269,6 +271,8 @@ export class RubricEngine {
         }
         const result = done.output?.result;
         const answers = done.output?.answers ?? [];
+        const runCost = done.output?.metadata?.CostUSD;
+        const costUSD = typeof runCost === 'number' && Number.isFinite(runCost) && runCost > 0 ? runCost : undefined;
         return {
             evaluationId: done.evaluation.id,
             score: result?.normalizedScore ?? null,
@@ -280,6 +284,7 @@ export class RubricEngine {
                     : { key: node.key, normalizedScore: node.normalizedScore };
             }),
             displayScore: result?.normalizedScore == null ? null : version.scoreDisplayMin + result.normalizedScore * (version.scoreDisplayMax - version.scoreDisplayMin),
+            ...(costUSD !== undefined ? { costUSD } : {}),
         };
     }
 
