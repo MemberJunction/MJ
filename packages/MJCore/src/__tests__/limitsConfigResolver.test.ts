@@ -650,3 +650,19 @@ describe('LimitsConfigResolver & CODE_FALLBACK_LIMITS', () => {
         expect(ValidateLimitsConfig(resolved.Limits).Valid).toBe(true);
     });
 });
+
+describe('Read resource guards', () => {
+    it('normalizes deployment ceilings and rejects nonpositive overrides', () => {
+        const resolver = new LimitsConfigResolver();
+        resolver.RegisterMjConfigLimits({ resourceGuards: {
+            maxViewRows: 11, maxQueryRows: 12, maxResultBytes: 13,
+            maxBatchItems: 14, maxBatchBytes: 15, maxVectorBatchSize: 16,
+        } });
+        const resolved = resolver.Resolve({ RunOverride: NormalizeLimitsInput({ ResourceGuards: { MaxViewRows: 0 } }) });
+        expect(resolved.Limits.ResourceGuards).toMatchObject({
+            MaxViewRows: 11, MaxQueryRows: 12, MaxResultBytes: 13,
+            MaxBatchItems: 14, MaxBatchBytes: 15, MaxVectorBatchSize: 16,
+        });
+        expect(resolved.Provenance['ResourceGuards.MaxViewRows'].SourceTier).toBe('MjConfig');
+    });
+});

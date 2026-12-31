@@ -1,5 +1,5 @@
 /**
- * @fileoverview Calm Option A collapsible Today / Up Next strip pinned above the
+ * @fileoverview Calm collapsible Today / Up Next strip pinned above the
  * Mobile Unified Inbox feed. Consumes shared L0 `ComputeMyDaySummary` and
  * `ValidateSafeMeetingJoinUrl` from `@memberjunction/calendar-core`.
  * Primary Action Button (`Join`) is ALWAYS leftmost. Zero hardcoded colors.

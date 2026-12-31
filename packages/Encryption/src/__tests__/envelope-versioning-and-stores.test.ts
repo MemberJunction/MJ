@@ -1,6 +1,8 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import * as core from '@memberjunction/core';
 import * as crypto from 'crypto';
 import { EncryptionEngine } from '../EncryptionEngine';
+import { ResolveCurrentVersionKeyName } from '../providers/version-suffixed-key-names';
 import { EnvVarKeySource } from '../providers/EnvVarKeySource';
 import { RotateEncryptionKeyAction } from '../actions/RotateEncryptionKeyAction';
 
@@ -371,6 +373,26 @@ describe('Encryption envelope versioning & out-of-band store governance', () => 
         });
 
         it('RotateEncryptionKeyAction refuses a new lookup value that cannot be resolved at the new version, before touching data or metadata', async () => {
+            const withoutCapture = core.WithoutDiagnosticCapture;
+            let captureDisabled = false;
+            vi.spyOn(core, 'WithoutDiagnosticCapture').mockImplementation(fn => withoutCapture(() => {
+                captureDisabled = true;
+                try {
+                    return fn();
+                } finally {
+                    captureDisabled = false;
+                }
+            }));
+            const loggedNames: string[] = [];
+            vi.spyOn(core, 'LogErrorEx').mockImplementation(entry => {
+                if (!captureDisabled || typeof entry === 'string') return;
+                // Diagnostics store the lookup and version separately. Resolve them as the key source does.
+                const { LookupName, KeyVersion } = entry.metadata ?? {};
+                if (typeof LookupName === 'string' && typeof KeyVersion === 'string') {
+                    loggedNames.push(ResolveCurrentVersionKeyName(LookupName, KeyVersion, '_V'));
+                }
+            });
+            delete process.env.MJ_ROTATION_TEST_NEW_V2;
             // Only the bare MJ_ROTATION_TEST_NEW exists. Re-encrypting at version 2 resolves
             // MJ_ROTATION_TEST_NEW_V2, so validating the bare name alone would let the rotation
             // start, fail on every value, and still move the key's metadata to version 2.
@@ -442,7 +464,8 @@ describe('Encryption envelope versioning & out-of-band store governance', () => 
             } as Parameters<typeof action.Run>[0]);
 
             expect(result.Success).toBe(false);
-            expect(result.Message).toContain('MJ_ROTATION_TEST_NEW_V2');
+            expect(result.Message).toBe('Encryption key unavailable — contact administrator');
+            expect(loggedNames).toContain('MJ_ROTATION_TEST_NEW_V2');
             expect(storeRotate).not.toHaveBeenCalled();
             expect(keyEntityStub.KeyVersion).toBe('1');
             expect(keyEntityStub.KeyLookupValue).toBe('MJ_ROTATION_TEST_KEY');

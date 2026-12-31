@@ -11,7 +11,7 @@ import {
     type RLSEnforcementRolloutConfig,
 } from '@memberjunction/core';
 import { MJRowLevelSecurityFilterEntity } from '@memberjunction/core-entities';
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID } from '@memberjunction/global';
 import { GetDialect } from '@memberjunction/sql-dialect';
 import {
     BuildRLSFilterCatalogFromMetadata,
@@ -34,6 +34,7 @@ import {
 } from './recordAccessTriggerCompiler';
 import { logError, logStatus, LogWarning } from '../Misc/status_logging';
 
+/** Summary of a full {@link ReconcileRLSEnforcement} pass across classification, DDL, and declarative triggers. */
 export interface RLSEnforcementReconciliationResult {
     readonly Success: boolean;
     readonly FiltersClassified: number;
@@ -53,6 +54,7 @@ export interface RLSEnforcementReconciliationResult {
     readonly DeclarativeTriggers?: DeclarativeTriggerApplyResult;
 }
 
+/** Outcome of enforcing the `Entity.RecordAccessModel` invariant across target entities. */
 export interface RecordAccessModelInvariantResult {
     /** Entity names whose `Entity.RecordAccessModel` was transitioned from `'Catalog'` to `'LegacyRowFilter'`. */
     readonly EntitiesTransitioned: readonly string[];
@@ -91,49 +93,27 @@ export async function EnforceRecordAccessModelInvariant(
 ): Promise<RecordAccessModelInvariantResult> {
     const transitioned: string[] = [];
     const warnings: string[] = [];
-    const coreSchema = options.mjSchema ?? MjCoreSchema();
-    const dialect = GetDialect(options.platform);
+    const persistContext: ModelPersistenceContext = {
+        conn: options.conn ?? null,
+        coreSchema: options.mjSchema ?? MjCoreSchema(),
+        dialect: GetDialect(options.platform),
+        persistEntityModel: options.persistEntityModel,
+    };
 
     for (const entity of entities) {
-        if (!EntityHasActiveReadRLSFilter(entity)) {
+        if (!EntityHasActiveReadRLSFilter(entity) || entity.RecordAccessModel !== 'Catalog') {
             continue;
         }
-        if (entity.RecordAccessModel !== 'Catalog') {
-            continue;
-        }
-
-        const nextModel: EntityRecordAccessModel = 'LegacyRowFilter';
-        let persisted = false;
-        if (options.persistEntityModel) {
-            persisted = await options.persistEntityModel(entity, nextModel);
-        } else if (options.conn && entity.ID) {
-            try {
-                const sql =
-                    `UPDATE ${dialect.QuoteSchema(coreSchema, 'Entity')} ` +
-                    `SET ${dialect.QuoteIdentifier('RecordAccessModel')} = ${dialect.QuoteStringLiteral(nextModel)} ` +
-                    `WHERE ${dialect.QuoteIdentifier('ID')} = ${dialect.QuoteStringLiteral(entity.ID)} ` +
-                    `AND ${dialect.QuoteIdentifier('RecordAccessModel')} = ${dialect.QuoteStringLiteral('Catalog')}`;
-                await options.conn.query(sql);
-                persisted = true;
-            } catch (e) {
-                warnings.push(
-                    `Could not persist RecordAccessModel='LegacyRowFilter' for entity '${entity.Name}': ${e instanceof Error ? e.message : String(e)}`
-                );
-            }
-        }
-
-        if (persisted || (!options.conn && !options.persistEntityModel)) {
-            entity.RecordAccessModel = nextModel;
+        if (await persistLegacyRowFilterModel(entity, persistContext, warnings)) {
+            entity.RecordAccessModel = 'LegacyRowFilter';
             transitioned.push(entity.Name);
         }
     }
 
-    return {
-        EntitiesTransitioned: transitioned,
-        Warnings: warnings,
-    };
+    return { EntitiesTransitioned: transitioned, Warnings: warnings };
 }
 
+/** Snapshot of active RLS policies, view wrappers, index signatures, and integrity violations from the live database. */
 export interface LiveRLSEnforcementDBState {
     /** Database login name reported by the target server. */
     readonly LoginName: string;
@@ -151,6 +131,7 @@ export interface LiveRLSEnforcementDBState {
     readonly IntegrityViolationsByTable: ReadonlyMap<string, readonly string[]>;
 }
 
+/** Options controlling {@link CheckDBLoginRLSExemption} catalog inspection behavior. */
 export interface DBLoginRLSExemptionCheckOptions {
     /**
      * When `true` (used when enabling/creating RLS policies for the first time), reports an error
@@ -162,6 +143,7 @@ export interface DBLoginRLSExemptionCheckOptions {
     readonly CoreSchemaName?: string;
 }
 
+/** Options controlling {@link ReconcileRLSEnforcement} drop safety, entity scoping, and trigger passes. */
 export interface ReconcileRLSEnforcementOptions {
     /**
      * Must be `true` to drop live database RLS policies when `mode === 'off'` (or entity override
@@ -183,6 +165,7 @@ export interface ReconcileRLSEnforcementOptions {
     readonly OnlyEntities?: ReadonlyArray<string>;
 }
 
+/** Result returned by {@link CheckDBLoginRLSExemption} summarizing policy presence and bypass status. */
 export interface DBLoginRLSExemptionCheckResult {
     readonly HasActivePolicies: boolean;
     readonly ActivePolicyCount: number;
@@ -192,26 +175,148 @@ export interface DBLoginRLSExemptionCheckResult {
     readonly ErrorMessage?: string;
 }
 
-async function introspectViaProviderMethod(
-    conn: CodeGenConnection,
-    activePlatform: 'sqlserver' | 'postgresql',
-    bypassRoleName: string,
-    includeIndexSignatures: boolean,
-    coreSchemaName = '__mj'
-): Promise<RLSLiveEnforcementState> {
+type ActivePlatform = 'sqlserver' | 'postgresql';
+
+interface ModelPersistenceContext {
+    conn: CodeGenConnection | null;
+    coreSchema: string;
+    dialect: ReturnType<typeof GetDialect>;
+    persistEntityModel?: (entity: EntityInfo, nextModel: EntityRecordAccessModel) => Promise<boolean>;
+}
+
+interface ProviderIntrospectionRequest {
+    conn: CodeGenConnection;
+    platform: ActivePlatform;
+    bypassRoleName: string;
+    includeIndexSignatures: boolean;
+    coreSchemaName: string;
+}
+
+interface ReconciliationContext {
+    provider: IMetadataProvider;
+    currentUser: UserInfo;
+    effectiveConfig: RLSEnforcementConfig;
+    rolloutConfig: RLSEnforcementRolloutConfig;
+    activePlatform: ActivePlatform;
+    coreSchema: string;
+    driver: IRowLevelSecurityEnforcementDriver;
+    entities: EntityInfo[];
+    targetEntities: EntityInfo[];
+    catalog: ReturnType<typeof BuildRLSFilterCatalogFromMetadata>;
+    filtersById: Map<string, RowLevelSecurityFilterInfo>;
+    sqlOutputDir: string | null;
+    conn: CodeGenConnection | null;
+    liveState: LiveRLSEnforcementDBState | null;
+    options?: ReconcileRLSEnforcementOptions;
+}
+
+interface ReconciliationAccumulator {
+    filtersClassified: number;
+    filtersUpdated: number;
+    failures: number;
+    warnings: string[];
+    plansGenerated: RLSEntityDDLPlan[];
+    filesWritten: string[];
+    failedApplyEntities: string[];
+    policiesApplied: string[];
+    policiesSkippedUnchanged: string[];
+    policiesDropped: string[];
+    reconciledNonCoreSchemas: Set<string>;
+}
+
+interface ResolvedEntityPlan {
+    entity: EntityInfo;
+    plan: RLSEntityDDLPlan;
+    baseViewSelectSQL: string | undefined;
+    tableKey: string;
+    viewKey: string;
+    hasLiveNativePolicy: boolean;
+    hasLiveViewWrapper: boolean;
+}
+
+interface DowngradeFiltersInput {
+    provider: IMetadataProvider;
+    currentUser: UserInfo;
+    entity: EntityInfo;
+    filtersById: ReadonlyMap<string, RowLevelSecurityFilterInfo>;
+    activePlatform: ActivePlatform;
+    errorMessage: string;
+}
+
+interface RLSApplyResult {
+    readonly Applied: boolean;
+    readonly ErrorMessage?: string;
+}
+
+const ENTITY_ACCESS_POLICY_COLUMNS = [
+    'ID',
+    'EntityID',
+    'Name',
+    'Description',
+    'PolicyKind',
+    'SourceEntityID',
+    'TargetRecordField',
+    'PrincipalSourceType',
+    'PrincipalIDField',
+    'VisibilityField',
+    'VisibilityTierMapJSON',
+    'DefaultMaxVisibilityTier',
+    'InheritUpHierarchy',
+    'PropagatesToLinked',
+    'CanRead',
+    'CanUpdate',
+    'CanDelete',
+    'CanShare',
+    'ParentEntityField',
+    'ConditionRulesJSON',
+    'IsActive',
+    'Sequence',
+] as const;
+
+function getErrorMessage(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+}
+
+async function persistLegacyRowFilterModel(
+    entity: EntityInfo,
+    ctx: ModelPersistenceContext,
+    warnings: string[]
+): Promise<boolean> {
+    const nextModel: EntityRecordAccessModel = 'LegacyRowFilter';
+    if (ctx.persistEntityModel) {
+        return ctx.persistEntityModel(entity, nextModel);
+    }
+    if (!ctx.conn || !entity.ID) {
+        return !ctx.conn;
+    }
+    try {
+        const sql =
+            `UPDATE ${ctx.dialect.QuoteSchema(ctx.coreSchema, 'Entity')} ` +
+            `SET ${ctx.dialect.QuoteIdentifier('RecordAccessModel')} = ${ctx.dialect.QuoteStringLiteral(nextModel)} ` +
+            `WHERE ${ctx.dialect.QuoteIdentifier('ID')} = ${ctx.dialect.QuoteStringLiteral(entity.ID)} ` +
+            `AND ${ctx.dialect.QuoteIdentifier('RecordAccessModel')} = ${ctx.dialect.QuoteStringLiteral('Catalog')}`;
+        await ctx.conn.query(sql);
+        return true;
+    } catch (e) {
+        warnings.push(`Could not persist RecordAccessModel='LegacyRowFilter' for entity '${entity.Name}': ${getErrorMessage(e)}`);
+        return false;
+    }
+}
+
+async function introspectViaProviderMethod(req: ProviderIntrospectionRequest): Promise<RLSLiveEnforcementState> {
     const queryRunner = async <T extends Record<string, unknown>>(sql: string): Promise<T[]> => {
-        const res = await conn.query(sql);
+        const res = await req.conn.query(sql);
         return (res.recordset ?? []) as T[];
     };
-    return activePlatform === 'postgresql'
-        ? PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(queryRunner, bypassRoleName, {
-              IncludeIndexSignatures: includeIndexSignatures,
+    return req.platform === 'postgresql'
+        ? PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(queryRunner, req.bypassRoleName, {
+              IncludeIndexSignatures: req.includeIndexSignatures,
           })
         : SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
               queryRunner,
-              bypassRoleName,
-              coreSchemaName,
-              { IncludeIndexSignatures: includeIndexSignatures }
+              req.bypassRoleName,
+              req.coreSchemaName,
+              { IncludeIndexSignatures: req.includeIndexSignatures }
           );
 }
 
@@ -226,39 +331,33 @@ export async function CheckDBLoginRLSExemption(
     bypassRoleName = 'mj_rls_bypass',
     options?: DBLoginRLSExemptionCheckOptions
 ): Promise<DBLoginRLSExemptionCheckResult> {
-    const state = await introspectViaProviderMethod(
+    const state = await introspectViaProviderMethod({
         conn,
-        activePlatform,
+        platform: activePlatform,
         bypassRoleName,
-        false,
-        options?.CoreSchemaName ?? '__mj'
-    );
+        includeIndexSignatures: false,
+        coreSchemaName: options?.CoreSchemaName ?? '__mj',
+    });
     if (state.CatalogWarning) {
         throw new Error(`RLS catalog inspection failed: ${state.CatalogWarning}`);
     }
     const hasActivePolicies = state.ActivePolicyCount > 0;
     const requireExemption = hasActivePolicies || options?.RequireExemptionEvenWithoutPolicies === true;
-    if (requireExemption && !state.LoginExempt) {
-        return {
-            HasActivePolicies: hasActivePolicies,
-            ActivePolicyCount: state.ActivePolicyCount,
-            IsLoginExempt: false,
-            CurrentLoginName: state.LoginName,
-            BypassRoleName: bypassRoleName,
-            ErrorMessage: FormatRLSLoginExemptionError(
-                state,
-                activePlatform,
-                bypassRoleName,
-                hasActivePolicies ? 'active-policies' : 'enabling-policies'
-            ),
-        };
-    }
+    const ErrorMessage = requireExemption && !state.LoginExempt
+        ? FormatRLSLoginExemptionError(
+              state,
+              activePlatform,
+              bypassRoleName,
+              hasActivePolicies ? 'active-policies' : 'enabling-policies'
+          )
+        : undefined;
     return {
         HasActivePolicies: hasActivePolicies,
         ActivePolicyCount: state.ActivePolicyCount,
         IsLoginExempt: state.LoginExempt,
         CurrentLoginName: state.LoginName,
         BypassRoleName: bypassRoleName,
+        ...(ErrorMessage ? { ErrorMessage } : {}),
     };
 }
 
@@ -274,17 +373,24 @@ export async function LoadLiveRLSEnforcementState(
     bypassRoleName = 'mj_rls_bypass',
     coreSchemaName = '__mj'
 ): Promise<LiveRLSEnforcementDBState> {
-    const state = await introspectViaProviderMethod(conn, activePlatform, bypassRoleName, true, coreSchemaName);
+    const state = await introspectViaProviderMethod({
+        conn,
+        platform: activePlatform,
+        bypassRoleName,
+        includeIndexSignatures: true,
+        coreSchemaName,
+    });
     if (state.CatalogWarning) {
         throw new Error(`RLS live catalog inspection failed: ${state.CatalogWarning}`);
     }
+    const { LoginName, LoginExempt, ActivePolicyCount, PolicyHashes, ViewHashes, ExistingIndexSignatures } = state;
     return {
-        LoginName: state.LoginName,
-        LoginExempt: state.LoginExempt,
-        ActivePolicyCount: state.ActivePolicyCount,
-        PolicyHashesByTable: state.PolicyHashes,
-        ViewWrapperHashesByView: state.ViewHashes,
-        ExistingIndexSignatures: state.ExistingIndexSignatures,
+        LoginName,
+        LoginExempt,
+        ActivePolicyCount,
+        PolicyHashesByTable: PolicyHashes,
+        ViewWrapperHashesByView: ViewHashes,
+        ExistingIndexSignatures,
         IntegrityViolationsByTable: state.IntegrityViolationsByTable ?? new Map<string, readonly string[]>(),
     };
 }
@@ -311,545 +417,629 @@ export async function ReconcileRLSEnforcement(
     conn?: CodeGenConnection | null,
     options?: ReconcileRLSEnforcementOptions
 ): Promise<RLSEnforcementReconciliationResult> {
-    const effectiveConfig: RLSEnforcementConfig = {
-        mode: config?.mode ?? 'sensitive',
-        entityOverrides: config?.entityOverrides,
-        allowBootstrapEntities: config?.allowBootstrapEntities ?? false,
-        bypassRoleName: config?.bypassRoleName ?? 'mj_rls_bypass',
-        classifyFilters: config?.classifyFilters ?? true,
+    const ctx = buildReconciliationContext({
+        provider,
+        currentUser,
+        config,
+        sqlOutputDir: sqlOutputDir ?? null,
+        conn: conn ?? null,
+        options,
+    });
+    const acc: ReconciliationAccumulator = {
+        filtersClassified: 0,
+        filtersUpdated: 0,
+        failures: 0,
+        warnings: [],
+        plansGenerated: [],
+        filesWritten: [],
+        failedApplyEntities: [],
+        policiesApplied: [],
+        policiesSkippedUnchanged: [],
+        policiesDropped: [],
+        reconciledNonCoreSchemas: new Set<string>(),
     };
 
-    const entities: EntityInfo[] = provider?.Entities ?? [];
-    const filters: RowLevelSecurityFilterInfo[] = provider?.RowLevelSecurityFilters ?? [];
-    const catalog = BuildRLSFilterCatalogFromMetadata(entities);
-    const activePlatform = resolveActivePlatform(provider);
+    await classifyAllRLSFilters(ctx, provider?.RowLevelSecurityFilters ?? [], acc);
 
-    let filtersClassified = 0;
-    let filtersUpdated = 0;
-    let failures = 0;
-    const warnings: string[] = [];
-
-    // 1. Re-classify every RLS filter record deterministically.
-    if (effectiveConfig.classifyFilters && filters.length > 0) {
-        const boundByFilterId = buildBoundEntitiesByFilterMap(entities);
-
-        for (const filterInfo of filters) {
-            try {
-                const boundEntities = boundByFilterId.get(NormalizeUUID(filterInfo.ID)) ?? [];
-                const analysis = ClassifyRLSFilterRecord(filterInfo, boundEntities, catalog);
-                filtersClassified++;
-
-                const newLayer = analysis.Platforms[activePlatform].Layer;
-                if (!hasSemanticAnalysisChanged(filterInfo, newLayer, analysis)) {
-                    continue;
-                }
-
-                const filterEntity = await provider.GetEntityObject<MJRowLevelSecurityFilterEntity>(
-                    'MJ: Row Level Security Filters',
-                    currentUser
-                );
-                const loaded = await filterEntity.Load(filterInfo.ID);
-                if (!loaded) {
-                    warnings.push(`Could not load RLS filter '${filterInfo.Name}' (${filterInfo.ID}) to persist EnforcementAnalysis.`);
-                    continue;
-                }
-
-                filterEntity.EnforcementAnalysis = JSON.stringify(analysis);
-                filterEntity.EnforcementLayer = newLayer;
-                filterEntity.EnforcementAnalyzedAt = new Date(analysis.AnalyzedAt);
-
-                const saved = await filterEntity.Save();
-                if (saved) {
-                    filtersUpdated++;
-                    // Keep in-memory metadata synchronized so step 2 apply-time compile checks observe the persisted analysis.
-                    filterInfo.EnforcementAnalysis = JSON.stringify(analysis);
-                    filterInfo.EnforcementLayer = newLayer;
-                    filterInfo.EnforcementAnalyzedAt = new Date(analysis.AnalyzedAt);
-                } else {
-                    failures++;
-                    const errMsg = filterEntity.LatestResult?.CompleteMessage || filterEntity.LatestResult?.Message || 'unknown save error';
-                    logError(`   RLS classification save failed for filter '${filterInfo.Name}': ${errMsg}`);
-                }
-            } catch (e) {
-                failures++;
-                logError(`   RLS classification failed for filter '${filterInfo.Name}': ${e instanceof Error ? e.message : String(e)}`);
-            }
-        }
-    }
-
-    const onlyEntitySet =
-        options?.OnlyEntities && options.OnlyEntities.length > 0
-            ? new Set(options.OnlyEntities.map(name => name.trim().toLowerCase()))
-            : null;
-    const targetEntities = onlyEntitySet
-        ? entities.filter(e => onlyEntitySet.has(e.Name.trim().toLowerCase()))
-        : entities;
-
-    // 1b. Enforce the Entity.RecordAccessModel invariant when running against a database connection:
-    //     any entity carrying a ReadRLSFilterID never stays 'Catalog' (transitions to 'LegacyRowFilter'
-    //     only; never auto-flips to 'RecordGrant').
-    if (conn && targetEntities.length > 0) {
-        const modelResult = await EnforceRecordAccessModelInvariant(targetEntities, {
-            conn,
-            platform: activePlatform,
+    if (ctx.conn && ctx.targetEntities.length > 0) {
+        const modelResult = await EnforceRecordAccessModelInvariant(ctx.targetEntities, {
+            conn: ctx.conn,
+            platform: ctx.activePlatform,
         });
-        warnings.push(...modelResult.Warnings);
+        acc.warnings.push(...modelResult.Warnings);
     }
 
-    // 2. Evaluate rollout switch and emit platform DDL for enabled entities (0 when mode === 'off' and no 'on' overrides).
-    const rolloutConfig: RLSEnforcementRolloutConfig = {
-        Mode: effectiveConfig.mode,
-        EntityOverrides: effectiveConfig.entityOverrides,
-        AllowBootstrapEntities: effectiveConfig.allowBootstrapEntities,
-    };
-    const driver: IRowLevelSecurityEnforcementDriver =
-        activePlatform === 'postgresql'
-            ? new PostgreSQLRLSEnforcementDriver()
-            : new SQLServerRLSEnforcementDriver();
-
-    const filtersById = new Map<string, RowLevelSecurityFilterInfo>();
-    for (const f of filters) {
-        filtersById.set(NormalizeUUID(f.ID), f);
-    }
-
-    const plansGenerated: RLSEntityDDLPlan[] = [];
-    const filesWritten: string[] = [];
-    const failedApplyEntities: string[] = [];
-    const policiesApplied: string[] = [];
-    const policiesSkippedUnchanged: string[] = [];
-    const policiesDropped: string[] = [];
-    const coreSchema = MjCoreSchema() || '__mj';
-    const reconciledNonCoreSchemas = new Set<string>();
-
-    const liveState: LiveRLSEnforcementDBState | null = conn
-        ? await LoadLiveRLSEnforcementState(conn, activePlatform, effectiveConfig.bypassRoleName)
+    ctx.liveState = ctx.conn
+        ? await LoadLiveRLSEnforcementState(ctx.conn, ctx.activePlatform, ctx.effectiveConfig.bypassRoleName)
         : null;
 
-    const hasAnyEnabledOverride = Object.values(effectiveConfig.entityOverrides ?? {}).some(v => v === 'on');
-    const allowDropPolicies = options?.AllowDropPolicies === true;
+    if (!validatePreReconcileGuards(ctx, acc)) {
+        return toReconciliationResult(acc);
+    }
+
+    await reconcileEnabledOrLiveEntities(ctx, acc);
+    const declarativeResult = await reconcileDeclarativeTriggersPass(ctx, acc);
+    logReconciliationSummaries(ctx, acc);
+
+    return toReconciliationResult(acc, declarativeResult);
+}
+
+function buildReconciliationContext(input: {
+    provider: IMetadataProvider;
+    currentUser: UserInfo;
+    config?: Partial<RLSEnforcementConfig>;
+    sqlOutputDir: string | null;
+    conn: CodeGenConnection | null;
+    options?: ReconcileRLSEnforcementOptions;
+}): ReconciliationContext {
+    const effectiveConfig: RLSEnforcementConfig = {
+        mode: input.config?.mode ?? 'sensitive',
+        entityOverrides: input.config?.entityOverrides,
+        allowBootstrapEntities: input.config?.allowBootstrapEntities ?? false,
+        bypassRoleName: input.config?.bypassRoleName ?? 'mj_rls_bypass',
+        classifyFilters: input.config?.classifyFilters ?? true,
+    };
+    const entities = input.provider?.Entities ?? [];
+    const filters = input.provider?.RowLevelSecurityFilters ?? [];
+    const activePlatform = resolveActivePlatform(input.provider);
+    const onlyList = input.options?.OnlyEntities;
+    const onlySet = onlyList && onlyList.length > 0 ? new Set(onlyList.map((n) => n.trim().toLowerCase())) : null;
+
+    return {
+        provider: input.provider,
+        currentUser: input.currentUser,
+        effectiveConfig,
+        rolloutConfig: {
+            Mode: effectiveConfig.mode,
+            EntityOverrides: effectiveConfig.entityOverrides,
+            AllowBootstrapEntities: effectiveConfig.allowBootstrapEntities,
+        },
+        activePlatform,
+        coreSchema: MjCoreSchema() || '__mj',
+        driver: activePlatform === 'postgresql'
+            ? new PostgreSQLRLSEnforcementDriver()
+            : new SQLServerRLSEnforcementDriver(),
+        entities,
+        targetEntities: onlySet ? entities.filter((e) => onlySet.has(e.Name.trim().toLowerCase())) : entities,
+        catalog: BuildRLSFilterCatalogFromMetadata(entities),
+        filtersById: new Map(filters.map((f) => [NormalizeUUID(f.ID), f])),
+        sqlOutputDir: input.sqlOutputDir,
+        conn: input.conn,
+        liveState: null,
+        options: input.options,
+    };
+}
+
+function toReconciliationResult(
+    acc: ReconciliationAccumulator,
+    declarativeResult?: DeclarativeTriggerApplyResult
+): RLSEnforcementReconciliationResult {
+    return {
+        Success: acc.failures === 0,
+        FiltersClassified: acc.filtersClassified,
+        FiltersUpdated: acc.filtersUpdated,
+        PlansGenerated: acc.plansGenerated,
+        FilesWritten: acc.filesWritten,
+        Warnings: acc.warnings,
+        FailedApplyEntities: acc.failedApplyEntities,
+        PoliciesApplied: acc.policiesApplied,
+        PoliciesSkippedUnchanged: acc.policiesSkippedUnchanged,
+        PoliciesDropped: acc.policiesDropped,
+        ...(declarativeResult ? { DeclarativeTriggers: declarativeResult } : {}),
+    };
+}
+
+async function classifyAllRLSFilters(
+    ctx: ReconciliationContext,
+    filters: readonly RowLevelSecurityFilterInfo[],
+    acc: ReconciliationAccumulator
+): Promise<void> {
+    if (!ctx.effectiveConfig.classifyFilters || filters.length === 0) {
+        return;
+    }
+    const boundByFilterId = buildBoundEntitiesByFilterMap(ctx.entities);
+    for (const filterInfo of filters) {
+        await classifyAndPersistSingleFilter(ctx, filterInfo, boundByFilterId, acc);
+    }
+}
+
+async function classifyAndPersistSingleFilter(
+    ctx: ReconciliationContext,
+    filterInfo: RowLevelSecurityFilterInfo,
+    boundByFilterId: ReadonlyMap<string, EntityInfo[]>,
+    acc: ReconciliationAccumulator
+): Promise<void> {
+    try {
+        const boundEntities = boundByFilterId.get(NormalizeUUID(filterInfo.ID)) ?? [];
+        const analysis = ClassifyRLSFilterRecord(filterInfo, boundEntities, ctx.catalog);
+        acc.filtersClassified++;
+
+        const newLayer = analysis.Platforms[ctx.activePlatform].Layer;
+        if (!hasSemanticAnalysisChanged(filterInfo, newLayer, analysis)) {
+            return;
+        }
+
+        const filterEntity = await ctx.provider.GetEntityObject<MJRowLevelSecurityFilterEntity>(
+            'MJ: Row Level Security Filters',
+            ctx.currentUser
+        );
+        if (!(await filterEntity.Load(filterInfo.ID))) {
+            acc.warnings.push(`Could not load RLS filter '${filterInfo.Name}' (${filterInfo.ID}) to persist EnforcementAnalysis.`);
+            return;
+        }
+
+        const analysisJson = JSON.stringify(analysis);
+        const analyzedAt = new Date(analysis.AnalyzedAt);
+        filterEntity.EnforcementAnalysis = analysisJson;
+        filterEntity.EnforcementLayer = newLayer;
+        filterEntity.EnforcementAnalyzedAt = analyzedAt;
+
+        if (await filterEntity.Save()) {
+            acc.filtersUpdated++;
+            filterInfo.EnforcementAnalysis = analysisJson;
+            filterInfo.EnforcementLayer = newLayer;
+            filterInfo.EnforcementAnalyzedAt = analyzedAt;
+            return;
+        }
+
+        acc.failures++;
+        const errMsg = filterEntity.LatestResult?.CompleteMessage || filterEntity.LatestResult?.Message || 'unknown save error';
+        logError(`   RLS classification save failed for filter '${filterInfo.Name}': ${errMsg}`);
+    } catch (e) {
+        acc.failures++;
+        logError(`   RLS classification failed for filter '${filterInfo.Name}': ${getErrorMessage(e)}`);
+    }
+}
+
+function validatePreReconcileGuards(ctx: ReconciliationContext, acc: ReconciliationAccumulator): boolean {
+    if (!ctx.liveState) {
+        return true;
+    }
+    const hasEnabledOverride = Object.values(ctx.effectiveConfig.entityOverrides ?? {}).some((v) => v === 'on');
+    const modeActive = ctx.effectiveConfig.mode !== 'off' || hasEnabledOverride;
 
     // W2 (first-enable guard): Refuse creating or reconciling RLS policies if the active login
     // is NOT exempt — even when 0 policies currently exist — so we never lock out future runs.
-    if (
-        liveState &&
-        (effectiveConfig.mode !== 'off' || hasAnyEnabledOverride) &&
-        !options?.SkipExemptionCheck &&
-        !liveState.LoginExempt
-    ) {
-        const msg = FormatRLSLoginExemptionError(
-            liveState,
-            activePlatform,
-            effectiveConfig.bypassRoleName,
-            liveState.ActivePolicyCount > 0 ? 'active-policies' : 'enabling-policies'
-        );
+    if (modeActive && !ctx.options?.SkipExemptionCheck && !ctx.liveState.LoginExempt) {
+        const reason = ctx.liveState.ActivePolicyCount > 0 ? 'active-policies' : 'enabling-policies';
+        const msg = FormatRLSLoginExemptionError(ctx.liveState, ctx.activePlatform, ctx.effectiveConfig.bypassRoleName, reason);
+        acc.failures++;
+        acc.warnings.push(msg);
         logError(`   RLS reconciliation refused: ${msg}`);
-        return {
-            Success: false,
-            FiltersClassified: filtersClassified,
-            FiltersUpdated: filtersUpdated,
-            PlansGenerated: plansGenerated,
-            FilesWritten: filesWritten,
-            Warnings: [...warnings, msg],
-            FailedApplyEntities: failedApplyEntities,
-            PoliciesApplied: policiesApplied,
-            PoliciesSkippedUnchanged: policiesSkippedUnchanged,
-            PoliciesDropped: policiesDropped,
-        };
+        return false;
     }
 
+    const hasLivePolicies = ctx.liveState.PolicyHashesByTable.size > 0 || ctx.liveState.ViewWrapperHashesByView.size > 0;
     // W1 (no accidental side-effect drop): `mj codegen` (AllowDropPolicies=false) must NEVER drop
-    // live database RLS policies when `mode === 'off'`. Only explicit `mj rls reconcile --mode off`
-    // removes database-level protection.
-    if (
-        liveState &&
-        effectiveConfig.mode === 'off' &&
-        !hasAnyEnabledOverride &&
-        (liveState.PolicyHashesByTable.size > 0 || liveState.ViewWrapperHashesByView.size > 0) &&
-        !allowDropPolicies
-    ) {
-        const liveTargets = [
-            ...liveState.PolicyHashesByTable.keys(),
-            ...liveState.ViewWrapperHashesByView.keys(),
-        ].sort();
+    // live database RLS policies when `mode === 'off'`.
+    if (!modeActive && hasLivePolicies && ctx.options?.AllowDropPolicies !== true) {
+        const liveTargets = [...ctx.liveState.PolicyHashesByTable.keys(), ...ctx.liveState.ViewWrapperHashesByView.keys()].sort();
         const msg =
             `Live database RLS policies exist (${liveTargets.join(', ')}) while rlsEnforcement.mode='off'. ` +
             `Refusing to drop database RLS protection as a side effect. ` +
             `Run \`mj rls reconcile --mode off\` explicitly to remove protection, or update mj.config.cjs (\`rlsEnforcement: { mode: 'sensitive' }\`) to match the database.`;
+        acc.failures++;
+        acc.warnings.push(msg);
         logError(`   RLS reconciliation refused: ${msg}`);
-        return {
-            Success: false,
-            FiltersClassified: filtersClassified,
-            FiltersUpdated: filtersUpdated,
-            PlansGenerated: plansGenerated,
-            FilesWritten: filesWritten,
-            Warnings: [...warnings, msg],
-            FailedApplyEntities: failedApplyEntities,
-            PoliciesApplied: policiesApplied,
-            PoliciesSkippedUnchanged: policiesSkippedUnchanged,
-            PoliciesDropped: policiesDropped,
-        };
+        return false;
     }
 
-    const shouldInspectEntities =
-        effectiveConfig.mode !== 'off' ||
-        hasAnyEnabledOverride ||
-        (liveState !== null && (liveState.PolicyHashesByTable.size > 0 || liveState.ViewWrapperHashesByView.size > 0));
+    return true;
+}
 
-    if (shouldInspectEntities) {
-        for (const entity of targetEntities) {
-            try {
-                const entityPerms: EntityPermissionInfo[] = entity.Permissions ?? [];
-                let baseViewSelectSQL = sqlOutputDir
-                    ? extractGeneratedBaseViewSelectBody(sqlOutputDir, entity)
-                    : undefined;
-                let plan = GenerateEntityRLSEnforcementPlan(
-                    driver,
-                    entity,
-                    entityPerms,
-                    filtersById,
-                    catalog,
-                    rolloutConfig,
-                    {
-                        BypassRoleName: effectiveConfig.bypassRoleName,
-                        ...(baseViewSelectSQL ? { BaseViewSelectSQL: baseViewSelectSQL } : {}),
-                        ...(liveState ? { ExistingIndexSignatures: liveState.ExistingIndexSignatures } : {}),
-                    },
-                    entities
-                );
+async function reconcileEnabledOrLiveEntities(ctx: ReconciliationContext, acc: ReconciliationAccumulator): Promise<void> {
+    const hasEnabledOverride = Object.values(ctx.effectiveConfig.entityOverrides ?? {}).some((v) => v === 'on');
+    const hasLive = ctx.liveState !== null && (ctx.liveState.PolicyHashesByTable.size > 0 || ctx.liveState.ViewWrapperHashesByView.size > 0);
+    if (ctx.effectiveConfig.mode === 'off' && !hasEnabledOverride && !hasLive) {
+        return;
+    }
 
-                const tableKey = `${entity.SchemaName.toLowerCase()}.${entity.BaseTable.toLowerCase()}`;
-                const viewKey = `${entity.SchemaName.toLowerCase()}.${entity.BaseView.toLowerCase()}`;
-                const hasLiveNativePolicy = liveState?.PolicyHashesByTable.has(tableKey) ?? false;
-                const hasLiveViewWrapper = liveState?.ViewWrapperHashesByView.has(viewKey) ?? false;
+    for (const entity of ctx.targetEntities) {
+        try {
+            await reconcileSingleEntity(ctx, entity, acc);
+        } catch (e) {
+            acc.failures++;
+            logError(`   RLS DDL generation failed for entity '${entity.Name}': ${getErrorMessage(e)}`);
+        }
+    }
+}
 
-                // When running standalone `mj rls reconcile` without generated `.view.generated.sql`
-                // files on disk, fall back to inspecting the live DB catalog (`${BaseView}_Unfiltered`
-                // first, else `${BaseView}`) so View-layer entities wrap AND restore cleanly.
-                if (
-                    !baseViewSelectSQL &&
-                    conn &&
-                    ((plan.Enabled && plan.Rules.Operations.Read.EffectiveLayer === 'View') ||
-                        (!plan.Enabled && hasLiveViewWrapper && allowDropPolicies))
-                ) {
-                    baseViewSelectSQL = await extractLiveBaseViewSelectBody(conn, activePlatform, entity);
-                    if (baseViewSelectSQL && plan.Enabled) {
-                        plan = GenerateEntityRLSEnforcementPlan(
-                            driver,
-                            entity,
-                            entityPerms,
-                            filtersById,
-                            catalog,
-                            rolloutConfig,
-                            {
-                                BypassRoleName: effectiveConfig.bypassRoleName,
-                                BaseViewSelectSQL: baseViewSelectSQL,
-                                ...(liveState ? { ExistingIndexSignatures: liveState.ExistingIndexSignatures } : {}),
-                            },
-                            entities
-                        );
-                    }
-                }
+async function reconcileSingleEntity(
+    ctx: ReconciliationContext,
+    entity: EntityInfo,
+    acc: ReconciliationAccumulator
+): Promise<void> {
+    const resolved = await resolveEntityPlanWithFallback(ctx, entity);
+    if (!resolved.plan.Enabled) {
+        await handleDisabledEntityPlan(ctx, resolved, acc);
+        return;
+    }
 
-                if (!plan.Enabled) {
-                    // W1: Dropping live DB RLS policies / view wrappers requires AllowDropPolicies=true
-                    // (passed only by explicit `mj rls reconcile --mode off` / entity override reconciliation).
-                    if ((hasLiveNativePolicy || hasLiveViewWrapper) && conn && typeof driver.GenerateDropEnforcement === 'function') {
-                        if (!allowDropPolicies) {
-                            failures++;
-                            const msg =
-                                `Entity '${entity.Name}' has live database RLS policies while disabled in config; ` +
-                                `refusing to drop policies as a side effect. Run \`mj rls reconcile\` explicitly to drop.`;
-                            warnings.push(msg);
-                            logError(`   ${msg}`);
-                            continue;
-                        }
-                        const dropDDL = driver.GenerateDropEnforcement(
-                            entity,
-                            { SchemaName: entity.SchemaName, BaseTable: entity.BaseTable, BaseView: entity.BaseView },
-                            hasLiveViewWrapper && baseViewSelectSQL ? { BaseViewSelectSQL: baseViewSelectSQL } : undefined
-                        );
-                        if (dropDDL.trim().length > 0) {
-                            const dropRes = await applyEntityRLSDDLAtomically(conn, dropDDL, activePlatform);
-                            if (dropRes.Applied) {
-                                policiesDropped.push(entity.Name);
-                            } else {
-                                failures++;
-                                logError(
-                                    `   RLS drop failed for entity '${entity.Name}': ${dropRes.ErrorMessage ?? 'unknown database error'}`
-                                );
-                            }
-                        }
-                    }
-                    if (sqlOutputDir) {
-                        const staleFile = path.join(sqlOutputDir, entity.SchemaName, `_rls_enforcement.${entity.BaseTable}.sql`);
-                        if (fs.existsSync(staleFile)) {
-                            try {
-                                fs.unlinkSync(staleFile);
-                            } catch {
-                                // Best-effort cleanup of stale generated SQL file when enforcement is turned off.
-                            }
-                        }
-                    }
-                    continue;
-                }
-                if (plan.Rules.Operations.Read.EffectiveLayer === 'View' && !baseViewSelectSQL) {
-                    const missingViewMsg =
-                        `Entity '${entity.Name}' requires a View-layer RLS wrapper, but its unfiltered base-view SELECT body ` +
-                        `could not be extracted from '${entity.SchemaName}/${entity.BaseView}.view.generated.sql'; skipping wrapper ` +
-                        `emission rather than overwriting joined/virtual columns with SELECT * FROM BaseTable.`;
-                    warnings.push(missingViewMsg);
-                    LogWarning(`   RLS enforcement warning: ${missingViewMsg}`);
-                    continue;
-                }
-                if (plan.Warning) {
-                    warnings.push(plan.Warning);
-                    LogWarning(`   RLS enforcement warning: ${plan.Warning}`);
-                }
+    if (resolved.plan.Rules.Operations.Read.EffectiveLayer === 'View' && !resolved.baseViewSelectSQL) {
+        const missingViewMsg =
+            `Entity '${entity.Name}' requires a View-layer RLS wrapper, but its unfiltered base-view SELECT body ` +
+            `could not be extracted from '${entity.SchemaName}/${entity.BaseView}.view.generated.sql'; skipping wrapper ` +
+            `emission rather than overwriting joined/virtual columns with SELECT * FROM BaseTable.`;
+        acc.warnings.push(missingViewMsg);
+        LogWarning(`   RLS enforcement warning: ${missingViewMsg}`);
+        return;
+    }
 
-                const ddlSeparator = activePlatform === 'sqlserver' ? '\nGO\n' : '\n\n';
-                const combinedDDL = [plan.EnforcementDDL, plan.IndexDDL]
-                    .map(s => s.trim())
-                    .filter(s => s.length > 0)
-                    .join(ddlSeparator);
+    if (resolved.plan.Warning) {
+        acc.warnings.push(resolved.plan.Warning);
+        LogWarning(`   RLS enforcement warning: ${resolved.plan.Warning}`);
+    }
 
-                // W5 warm-twice idempotency: compare compiled RuleHash against the live DB hash AND
-                // verify live DB RLS integrity (relrowsecurity, relforcerowsecurity, policy expression
-                // digest, command coverage, and PostgreSQL dependent-view security_invoker/security_barrier).
-                // Skip re-applying ONLY when the hash matches, integrity is intact, and no indexes are pending.
-                const needsNative = plan.NativeOperations.length > 0;
-                const needsView = plan.Rules.Operations.Read.EffectiveLayer === 'View';
-                const liveNativeHash = liveState?.PolicyHashesByTable.get(tableKey) ?? null;
-                const liveViewHash = liveState?.ViewWrapperHashesByView.get(viewKey) ?? null;
-                const tableIntegrityViolations = liveState?.IntegrityViolationsByTable.get(tableKey) ?? [];
-                const viewIntegrityViolations = liveState?.IntegrityViolationsByTable.get(viewKey) ?? [];
-                const integrityIntact = tableIntegrityViolations.length === 0;
-                const viewIntegrityIntact = viewIntegrityViolations.length === 0;
-                const nativeMatches = !needsNative || (hasLiveNativePolicy && liveNativeHash === plan.RuleHash && integrityIntact);
-                const viewMatches = !needsView || (hasLiveViewWrapper && liveViewHash === plan.RuleHash && viewIntegrityIntact);
-                const indexPending = plan.IndexDDL.trim().length > 0;
+    const combinedDDL = [resolved.plan.EnforcementDDL, resolved.plan.IndexDDL]
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0)
+        .join(ctx.activePlatform === 'sqlserver' ? '\nGO\n' : '\n\n');
 
-                if (combinedDDL.length > 0 && conn) {
-                    if (nativeMatches && viewMatches && !indexPending) {
-                        policiesSkippedUnchanged.push(entity.Name);
-                    } else {
-                        // Compile check at apply time (Wave 3 carry-over #1): apply DDL atomically inside a
-                        // transaction BEFORE updating the generated SQL file on disk. If the database rejects
-                        // the generated policy, predicate function, or wrapper, roll back so the entity stays
-                        // on its previous enforcement, report a warning, and mark its bound filter(s) not Native.
-                        const applyResult = await applyEntityRLSDDLAtomically(conn, combinedDDL, activePlatform);
-                        if (!applyResult.Applied) {
-                            failedApplyEntities.push(entity.Name);
-                            const rejectMsg =
-                                `Database rejected generated ${plan.EffectiveLayer} RLS DDL for entity '${entity.Name}' ` +
-                                `(${entity.SchemaName}.${entity.BaseTable}); rolled back to previous enforcement and ` +
-                                `downgraded bound filter(s) from Native: ${applyResult.ErrorMessage ?? 'unknown database error'}`;
-                            warnings.push(rejectMsg);
-                            LogWarning(`   RLS enforcement apply warning: ${rejectMsg}`);
+    if (combinedDDL.length > 0 && ctx.conn && !(await applyOrSkipEntityDDL(ctx, resolved, combinedDDL, acc))) {
+        return;
+    }
 
-                            const downgraded = await downgradeEntityFiltersOnApplyFailure(
-                                provider,
-                                currentUser,
-                                entity,
-                                filtersById,
-                                activePlatform,
-                                applyResult.ErrorMessage ?? 'unknown database error',
-                                warnings
-                            );
-                            filtersUpdated += downgraded;
-                            continue;
-                        }
-                        policiesApplied.push(entity.Name);
-                    }
-                }
+    acc.plansGenerated.push(resolved.plan);
+    recordAndWriteEntityDDL(ctx, entity, combinedDDL, acc);
+}
 
-                plansGenerated.push(plan);
-                if (combinedDDL.length > 0 && entity.SchemaName.trim().toLowerCase() !== coreSchema.toLowerCase()) {
-                    reconciledNonCoreSchemas.add(entity.SchemaName.trim());
-                }
+async function resolveEntityPlanWithFallback(ctx: ReconciliationContext, entity: EntityInfo): Promise<ResolvedEntityPlan> {
+    let baseViewSelectSQL = ctx.sqlOutputDir ? extractGeneratedBaseViewSelectBody(ctx.sqlOutputDir, entity) : undefined;
+    let plan = buildPlanForEntity(ctx, entity, baseViewSelectSQL);
 
-                if (combinedDDL.length > 0 && sqlOutputDir) {
-                    const schemaDir = path.join(sqlOutputDir, entity.SchemaName);
-                    fs.mkdirSync(schemaDir, { recursive: true });
-                    const filePath = path.join(schemaDir, `_rls_enforcement.${entity.BaseTable}.sql`);
-                    let existing: string | null = null;
-                    try {
-                        existing = fs.readFileSync(filePath, 'utf8');
-                    } catch {
-                        existing = null;
-                    }
-                    if (existing !== combinedDDL) {
-                        fs.writeFileSync(filePath, combinedDDL, 'utf8');
-                        filesWritten.push(filePath);
-                    }
-                }
-            } catch (e) {
-                failures++;
-                logError(`   RLS DDL generation failed for entity '${entity.Name}': ${e instanceof Error ? e.message : String(e)}`);
-            }
+    const tableKey = `${entity.SchemaName.toLowerCase()}.${entity.BaseTable.toLowerCase()}`;
+    const viewKey = `${entity.SchemaName.toLowerCase()}.${entity.BaseView.toLowerCase()}`;
+    const hasLiveNativePolicy = ctx.liveState?.PolicyHashesByTable.has(tableKey) ?? false;
+    const hasLiveViewWrapper = ctx.liveState?.ViewWrapperHashesByView.has(viewKey) ?? false;
+
+    const needsWrap = plan.Enabled && plan.Rules.Operations.Read.EffectiveLayer === 'View';
+    const needsDrop = !plan.Enabled && hasLiveViewWrapper && ctx.options?.AllowDropPolicies === true;
+    if (!baseViewSelectSQL && ctx.conn && (needsWrap || needsDrop)) {
+        baseViewSelectSQL = await extractLiveBaseViewSelectBody(ctx.conn, ctx.activePlatform, entity);
+        if (baseViewSelectSQL && plan.Enabled) {
+            plan = buildPlanForEntity(ctx, entity, baseViewSelectSQL);
         }
     }
 
-    // 3. Reconcile declarative `MaintainClosure` hierarchy triggers and Tier-1 `EntityAccessPolicy`
-    //    projection triggers independently of RLS rollout mode so `RecordAccessGrant` & closures stay hot
-    //    prior to activating `RecordAccessModel = 'RecordGrant'`.
-    let declarativeResult: DeclarativeTriggerApplyResult | undefined;
-    const hasClosureOrPolicyMetadata =
-        options?.AccessPolicies !== undefined ||
-        entities.some(
+    return { entity, plan, baseViewSelectSQL, tableKey, viewKey, hasLiveNativePolicy, hasLiveViewWrapper };
+}
+
+function buildPlanForEntity(ctx: ReconciliationContext, entity: EntityInfo, baseViewSelectSQL?: string): RLSEntityDDLPlan {
+    return GenerateEntityRLSEnforcementPlan(
+        ctx.driver,
+        entity,
+        entity.Permissions ?? [],
+        ctx.filtersById,
+        ctx.catalog,
+        ctx.rolloutConfig,
+        {
+            BypassRoleName: ctx.effectiveConfig.bypassRoleName,
+            ...(baseViewSelectSQL ? { BaseViewSelectSQL: baseViewSelectSQL } : {}),
+            ...(ctx.liveState ? { ExistingIndexSignatures: ctx.liveState.ExistingIndexSignatures } : {}),
+        },
+        ctx.entities
+    );
+}
+
+async function applyDropEnforcementDDL(
+    ctx: ReconciliationContext,
+    entityName: string,
+    dropDDL: string,
+    acc: ReconciliationAccumulator
+): Promise<void> {
+    if (dropDDL.trim().length === 0) {
+        return;
+    }
+    const dropRes = await applyEntityRLSDDLAtomically(ctx.conn!, dropDDL, ctx.activePlatform);
+    if (dropRes.Applied) {
+        acc.policiesDropped.push(entityName);
+        return;
+    }
+    acc.failures++;
+    logError(`   RLS drop failed for entity '${entityName}': ${dropRes.ErrorMessage ?? 'unknown database error'}`);
+}
+
+function cleanupStaleEnforcementFile(sqlOutputDir: string | null, entity: EntityInfo): void {
+    if (!sqlOutputDir) {
+        return;
+    }
+    const staleFile = path.join(sqlOutputDir, entity.SchemaName, `_rls_enforcement.${entity.BaseTable}.sql`);
+    if (fs.existsSync(staleFile)) {
+        try {
+            fs.unlinkSync(staleFile);
+        } catch {
+            // Best-effort cleanup of stale generated SQL file when enforcement is turned off.
+        }
+    }
+}
+
+async function handleDisabledEntityPlan(
+    ctx: ReconciliationContext,
+    resolved: ResolvedEntityPlan,
+    acc: ReconciliationAccumulator
+): Promise<void> {
+    const { entity, hasLiveNativePolicy, hasLiveViewWrapper, baseViewSelectSQL } = resolved;
+    const canDrop =
+        (hasLiveNativePolicy || hasLiveViewWrapper) &&
+        Boolean(ctx.conn) &&
+        typeof ctx.driver.GenerateDropEnforcement === 'function';
+    if (canDrop && ctx.options?.AllowDropPolicies !== true) {
+        acc.failures++;
+        const msg =
+            `Entity '${entity.Name}' has live database RLS policies while disabled in config; ` +
+            `refusing to drop policies as a side effect. Run \`mj rls reconcile\` explicitly to drop.`;
+        acc.warnings.push(msg);
+        logError(`   ${msg}`);
+        return;
+    }
+    if (canDrop) {
+        const dropOptions = hasLiveViewWrapper && baseViewSelectSQL ? { BaseViewSelectSQL: baseViewSelectSQL } : undefined;
+        const dropDDL = ctx.driver.GenerateDropEnforcement!(
+            entity,
+            { SchemaName: entity.SchemaName, BaseTable: entity.BaseTable, BaseView: entity.BaseView },
+            dropOptions
+        );
+        await applyDropEnforcementDDL(ctx, entity.Name, dropDDL, acc);
+    }
+    cleanupStaleEnforcementFile(ctx.sqlOutputDir, entity);
+}
+
+function isLayerValidInLiveState(
+    needed: boolean,
+    hasLive: boolean,
+    liveHash: string | null | undefined,
+    meta: { expectedHash: string; violations: readonly string[] | undefined }
+): boolean {
+    if (!needed) {
+        return true;
+    }
+    return hasLive && liveHash === meta.expectedHash && (meta.violations ?? []).length === 0;
+}
+
+function isLiveEnforcementUpToDate(liveState: LiveRLSEnforcementDBState | null, resolved: ResolvedEntityPlan): boolean {
+    if (!liveState || resolved.plan.IndexDDL.trim().length > 0) {
+        return false;
+    }
+    const { plan, tableKey, viewKey, hasLiveNativePolicy, hasLiveViewWrapper } = resolved;
+    const nativeOk = isLayerValidInLiveState(
+        plan.NativeOperations.length > 0,
+        hasLiveNativePolicy,
+        liveState.PolicyHashesByTable.get(tableKey),
+        { expectedHash: plan.RuleHash, violations: liveState.IntegrityViolationsByTable.get(tableKey) }
+    );
+    const viewOk = isLayerValidInLiveState(
+        plan.Rules.Operations.Read.EffectiveLayer === 'View',
+        hasLiveViewWrapper,
+        liveState.ViewWrapperHashesByView.get(viewKey),
+        { expectedHash: plan.RuleHash, violations: liveState.IntegrityViolationsByTable.get(viewKey) }
+    );
+    return nativeOk && viewOk;
+}
+
+async function applyOrSkipEntityDDL(
+    ctx: ReconciliationContext,
+    resolved: ResolvedEntityPlan,
+    combinedDDL: string,
+    acc: ReconciliationAccumulator
+): Promise<boolean> {
+    if (isLiveEnforcementUpToDate(ctx.liveState, resolved)) {
+        acc.policiesSkippedUnchanged.push(resolved.entity.Name);
+        return true;
+    }
+
+    const applyResult = await applyEntityRLSDDLAtomically(ctx.conn!, combinedDDL, ctx.activePlatform);
+    if (applyResult.Applied) {
+        acc.policiesApplied.push(resolved.entity.Name);
+        return true;
+    }
+
+    const errorMsg = applyResult.ErrorMessage ?? 'unknown database error';
+    acc.failedApplyEntities.push(resolved.entity.Name);
+    const rejectMsg =
+        `Database rejected generated ${resolved.plan.EffectiveLayer} RLS DDL for entity '${resolved.entity.Name}' ` +
+        `(${resolved.entity.SchemaName}.${resolved.entity.BaseTable}); rolled back to previous enforcement and ` +
+        `downgraded bound filter(s) from Native: ${errorMsg}`;
+    acc.warnings.push(rejectMsg);
+    LogWarning(`   RLS enforcement apply warning: ${rejectMsg}`);
+
+    acc.filtersUpdated += await downgradeEntityFiltersOnApplyFailure(
+        {
+            provider: ctx.provider,
+            currentUser: ctx.currentUser,
+            entity: resolved.entity,
+            filtersById: ctx.filtersById,
+            activePlatform: ctx.activePlatform,
+            errorMessage: errorMsg,
+        },
+        acc.warnings
+    );
+    return false;
+}
+
+function recordAndWriteEntityDDL(
+    ctx: ReconciliationContext,
+    entity: EntityInfo,
+    combinedDDL: string,
+    acc: ReconciliationAccumulator
+): void {
+    if (combinedDDL.length === 0) {
+        return;
+    }
+    if (entity.SchemaName.trim().toLowerCase() !== ctx.coreSchema.toLowerCase()) {
+        acc.reconciledNonCoreSchemas.add(entity.SchemaName.trim());
+    }
+    if (!ctx.sqlOutputDir) {
+        return;
+    }
+    const schemaDir = path.join(ctx.sqlOutputDir, entity.SchemaName);
+    fs.mkdirSync(schemaDir, { recursive: true });
+    const filePath = path.join(schemaDir, `_rls_enforcement.${entity.BaseTable}.sql`);
+    let existing: string | null = null;
+    try {
+        existing = fs.readFileSync(filePath, 'utf8');
+    } catch {
+        // File does not exist yet
+    }
+    if (existing !== combinedDDL) {
+        fs.writeFileSync(filePath, combinedDDL, 'utf8');
+        acc.filesWritten.push(filePath);
+    }
+}
+
+async function reconcileDeclarativeTriggersPass(
+    ctx: ReconciliationContext,
+    acc: ReconciliationAccumulator
+): Promise<DeclarativeTriggerApplyResult | undefined> {
+    const hasMetadata =
+        ctx.options?.AccessPolicies !== undefined ||
+        ctx.entities.some(
             (e) =>
                 e.Name === 'MJ: Entity Access Policies' ||
                 e.Name === 'MJ: Record Access Grants' ||
                 (e.Fields ?? []).some((f) => f.ConfigurationObject?.Hierarchy?.MaintainClosure === true)
         );
-    if (effectiveConfig && options?.ReconcileDeclarativeTriggers !== false && hasClosureOrPolicyMetadata) {
-        const { Policies: loadedPolicies, Errors: loadErrors } = await loadActiveEntityAccessPoliciesForReconcile(
-            conn ?? null,
-            activePlatform,
-            coreSchema,
-            options?.AccessPolicies
-        );
-        if (loadErrors.length > 0) {
-            failures += loadErrors.length;
-            for (const err of loadErrors) {
-                warnings.push(err);
-                logError(`   ${err}`);
-            }
-        } else {
-            declarativeResult = await ReconcileDeclarativeRecordAccess({
-                Entities: entities,
-                AccessPolicies: loadedPolicies,
-                Platform: activePlatform,
-                Conn: conn ?? null,
-                SqlOutputDir: sqlOutputDir ?? null,
-                CoreSchema: coreSchema,
-                BypassRoleName: effectiveConfig.bypassRoleName,
-            });
-            filesWritten.push(...declarativeResult.FilesWritten);
-            warnings.push(...declarativeResult.Warnings);
-            if (!declarativeResult.Success) {
-                failures += declarativeResult.Errors.length;
-                for (const err of declarativeResult.Errors) {
-                    warnings.push(err);
-                    logError(`   ${err}`);
-                }
-            }
-            if (
-                declarativeResult.TriggersApplied.length > 0 ||
-                declarativeResult.TriggersDropped.length > 0 ||
-                declarativeResult.TriggersSkippedUnchanged.length > 0 ||
-                declarativeResult.ContainmentEntitiesSynced.length > 0 ||
-                declarativeResult.DriftProbeHelperApplied
-            ) {
-                logStatus(
-                    `   RecordAccess declarative triggers [${activePlatform}]: applied ${declarativeResult.TriggersApplied.length}, ` +
-                    `skipped ${declarativeResult.TriggersSkippedUnchanged.length} unchanged, dropped ${declarativeResult.TriggersDropped.length}` +
-                    `${declarativeResult.ContainmentEntitiesSynced.length > 0 ? `, synced HasContainmentClosure on ${declarativeResult.ContainmentEntitiesSynced.join(', ')}` : ''}` +
-                    `${declarativeResult.DriftProbeHelperApplied ? ', applied count-only drift probe helper' : ''}`
-                );
-            }
-        }
+    if (ctx.options?.ReconcileDeclarativeTriggers === false || !hasMetadata) {
+        return undefined;
     }
 
-    if (activePlatform === 'sqlserver' && reconciledNonCoreSchemas.size > 0) {
-        const schemaGrants = [...reconciledNonCoreSchemas]
+    const { Policies: loadedPolicies, Errors: loadErrors } = await loadActiveEntityAccessPoliciesForReconcile(
+        ctx.conn,
+        ctx.activePlatform,
+        ctx.coreSchema,
+        ctx.options?.AccessPolicies
+    );
+    if (loadErrors.length > 0) {
+        recordErrors(acc, loadErrors);
+        return undefined;
+    }
+
+    const declarativeResult = await ReconcileDeclarativeRecordAccess({
+        Entities: ctx.entities,
+        AccessPolicies: loadedPolicies,
+        Platform: ctx.activePlatform,
+        Conn: ctx.conn,
+        SqlOutputDir: ctx.sqlOutputDir,
+        CoreSchema: ctx.coreSchema,
+        BypassRoleName: ctx.effectiveConfig.bypassRoleName,
+    });
+    acc.filesWritten.push(...declarativeResult.FilesWritten);
+    acc.warnings.push(...declarativeResult.Warnings);
+    if (!declarativeResult.Success) {
+        recordErrors(acc, declarativeResult.Errors);
+    }
+    const triggerActivity =
+        declarativeResult.DriftProbeHelperApplied ||
+        [
+            declarativeResult.TriggersApplied,
+            declarativeResult.TriggersDropped,
+            declarativeResult.TriggersSkippedUnchanged,
+            declarativeResult.ContainmentEntitiesSynced,
+        ].some((items) => items.length > 0);
+    if (triggerActivity) {
+        logStatus(
+            `   RecordAccess declarative triggers [${ctx.activePlatform}]: applied ${declarativeResult.TriggersApplied.length}, ` +
+                `skipped ${declarativeResult.TriggersSkippedUnchanged.length} unchanged, dropped ${declarativeResult.TriggersDropped.length}` +
+                `${declarativeResult.ContainmentEntitiesSynced.length > 0 ? `, synced HasContainmentClosure on ${declarativeResult.ContainmentEntitiesSynced.join(', ')}` : ''}` +
+                `${declarativeResult.DriftProbeHelperApplied ? ', applied count-only drift probe helper' : ''}`
+        );
+    }
+    return declarativeResult;
+}
+
+function recordErrors(acc: ReconciliationAccumulator, errors: readonly string[]): void {
+    acc.failures += errors.length;
+    for (const err of errors) {
+        acc.warnings.push(err);
+        logError(`   ${err}`);
+    }
+}
+
+function logReconciliationSummaries(ctx: ReconciliationContext, acc: ReconciliationAccumulator): void {
+    if (ctx.activePlatform === 'sqlserver' && acc.reconciledNonCoreSchemas.size > 0) {
+        const schemaGrants = [...acc.reconciledNonCoreSchemas]
             .sort()
             .map((schemaName) => `GRANT VIEW DEFINITION ON SCHEMA::[${schemaName}] TO [<runtime-login>];`)
             .join(' ');
         logStatus(
-            `   Note: Applied SQL Server RLS policies outside [${coreSchema}]. Grant catalog visibility to your MJAPI runtime login so startup health checks can inspect them: ${schemaGrants}`
+            `   Note: Applied SQL Server RLS policies outside [${ctx.coreSchema}]. Grant catalog visibility to your MJAPI runtime login so startup health checks can inspect them: ${schemaGrants}`
         );
     }
 
-    if (
-        filtersUpdated > 0 ||
-        policiesApplied.length > 0 ||
-        policiesDropped.length > 0 ||
-        failedApplyEntities.length > 0 ||
-        filesWritten.length > 0
-    ) {
+    const rlsActivity =
+        acc.filtersUpdated > 0 ||
+        acc.failedApplyEntities.length > 0 ||
+        [acc.policiesApplied, acc.policiesDropped, acc.filesWritten].some((items) => items.length > 0);
+    if (rlsActivity) {
         logStatus(
-            `   Row-level security: classified ${filtersClassified} filter(s) (${filtersUpdated} updated), ` +
-            `applied ${policiesApplied.length}, skipped ${policiesSkippedUnchanged.length} unchanged, dropped ${policiesDropped.length}` +
-            `${failedApplyEntities.length > 0 ? `, ${failedApplyEntities.length} entity(ies) rolled back after DB compile rejection` : ''} ` +
-            `[mode=${effectiveConfig.mode}]`
+            `   Row-level security: classified ${acc.filtersClassified} filter(s) (${acc.filtersUpdated} updated), ` +
+                `applied ${acc.policiesApplied.length}, skipped ${acc.policiesSkippedUnchanged.length} unchanged, dropped ${acc.policiesDropped.length}` +
+                `${acc.failedApplyEntities.length > 0 ? `, ${acc.failedApplyEntities.length} entity(ies) rolled back after DB compile rejection` : ''} [mode=${ctx.effectiveConfig.mode}]`
         );
     }
+}
 
+function readOptionalBool(value: unknown, fallback: boolean): boolean {
+    return fallback ? value !== false && value !== 0 : value === true || value === 1;
+}
+
+function readOptionalStr(value: unknown): string | null {
+    return typeof value === 'string' ? value : null;
+}
+
+function mapRowToEntityAccessPolicyInput(r: Record<string, unknown>): EntityAccessPolicyInput {
+    const seq = typeof r.Sequence === 'number' ? r.Sequence : Number(r.Sequence ?? 0);
     return {
-        Success: failures === 0,
-        FiltersClassified: filtersClassified,
-        FiltersUpdated: filtersUpdated,
-        PlansGenerated: plansGenerated,
-        FilesWritten: filesWritten,
-        Warnings: warnings,
-        FailedApplyEntities: failedApplyEntities,
-        PoliciesApplied: policiesApplied,
-        PoliciesSkippedUnchanged: policiesSkippedUnchanged,
-        PoliciesDropped: policiesDropped,
-        ...(declarativeResult ? { DeclarativeTriggers: declarativeResult } : {}),
+        ID: readOptionalStr(r.ID),
+        EntityID: String(r.EntityID ?? ''),
+        Name: readOptionalStr(r.Name),
+        Description: readOptionalStr(r.Description),
+        PolicyKind: String(r.PolicyKind ?? '') as EntityAccessPolicyInput['PolicyKind'],
+        SourceEntityID: readOptionalStr(r.SourceEntityID),
+        TargetRecordField: String(r.TargetRecordField ?? ''),
+        PrincipalSourceType: readOptionalStr(r.PrincipalSourceType) as EntityAccessPolicyInput['PrincipalSourceType'],
+        PrincipalIDField: readOptionalStr(r.PrincipalIDField),
+        VisibilityField: readOptionalStr(r.VisibilityField),
+        VisibilityTierMapJSON: readOptionalStr(r.VisibilityTierMapJSON),
+        DefaultMaxVisibilityTier: Number(r.DefaultMaxVisibilityTier ?? 1) as EntityAccessPolicyInput['DefaultMaxVisibilityTier'],
+        InheritUpHierarchy: readOptionalBool(r.InheritUpHierarchy, false),
+        PropagatesToLinked: readOptionalBool(r.PropagatesToLinked, true),
+        CanRead: readOptionalBool(r.CanRead, false),
+        CanUpdate: readOptionalBool(r.CanUpdate, false),
+        CanDelete: readOptionalBool(r.CanDelete, false),
+        CanShare: readOptionalBool(r.CanShare, false),
+        ParentEntityField: readOptionalStr(r.ParentEntityField),
+        ConditionRulesJSON: readOptionalStr(r.ConditionRulesJSON),
+        IsActive: readOptionalBool(r.IsActive, true),
+        Sequence: seq,
     };
 }
 
 async function loadActiveEntityAccessPoliciesForReconcile(
     conn: CodeGenConnection | null,
-    platform: 'sqlserver' | 'postgresql',
+    platform: ActivePlatform,
     coreSchema: string,
     explicitPolicies?: readonly EntityAccessPolicyInput[]
 ): Promise<{ Policies: EntityAccessPolicyInput[]; Errors: string[] }> {
     if (explicitPolicies !== undefined) {
-        return {
-            Policies: explicitPolicies.filter((p) => p.IsActive !== false),
-            Errors: [],
-        };
+        return { Policies: explicitPolicies.filter((p) => p.IsActive !== false), Errors: [] };
     }
     if (!conn) {
         return { Policies: [], Errors: [] };
     }
+
     const dialect = GetDialect(platform);
-    const q = (c: string): string => dialect.Writer.QuoteIdentifier(c);
+    const quote = (col: string): string => dialect.Writer.QuoteIdentifier(col);
     const tbl = dialect.Writer.QuoteSchema(coreSchema, 'EntityAccessPolicy');
     const activePred = platform === 'postgresql' ? 'TRUE' : '1';
     try {
         const res = await conn.query(
-            `SELECT ${q('ID')}, ${q('EntityID')}, ${q('Name')}, ${q('Description')}, ${q('PolicyKind')}, ` +
-                `${q('SourceEntityID')}, ${q('TargetRecordField')}, ${q('PrincipalSourceType')}, ${q('PrincipalIDField')}, ` +
-                `${q('VisibilityField')}, ${q('VisibilityTierMapJSON')}, ${q('DefaultMaxVisibilityTier')}, ` +
-                `${q('InheritUpHierarchy')}, ${q('PropagatesToLinked')}, ${q('CanRead')}, ${q('CanUpdate')}, ` +
-                `${q('CanDelete')}, ${q('CanShare')}, ${q('ParentEntityField')}, ${q('ConditionRulesJSON')}, ` +
-                `${q('IsActive')}, ${q('Sequence')} FROM ${tbl} WHERE ${q('IsActive')} = ${activePred} ` +
-                `ORDER BY ${q('EntityID')}, ${q('Sequence')}, ${q('Name')}`
+            `SELECT ${ENTITY_ACCESS_POLICY_COLUMNS.map(quote).join(', ')} FROM ${tbl} WHERE ${quote('IsActive')} = ${activePred} ` +
+                `ORDER BY ${quote('EntityID')}, ${quote('Sequence')}, ${quote('Name')}`
         );
         const rows = (res.recordset ?? []) as Array<Record<string, unknown>>;
-        const policies: EntityAccessPolicyInput[] = rows.map((r) => ({
-            ID: typeof r.ID === 'string' ? r.ID : null,
-            EntityID: String(r.EntityID ?? ''),
-            Name: typeof r.Name === 'string' ? r.Name : null,
-            Description: typeof r.Description === 'string' ? r.Description : null,
-            PolicyKind: String(r.PolicyKind ?? '') as EntityAccessPolicyInput['PolicyKind'],
-            SourceEntityID: typeof r.SourceEntityID === 'string' ? r.SourceEntityID : null,
-            TargetRecordField: String(r.TargetRecordField ?? ''),
-            PrincipalSourceType:
-                typeof r.PrincipalSourceType === 'string'
-                    ? (r.PrincipalSourceType as EntityAccessPolicyInput['PrincipalSourceType'])
-                    : null,
-            PrincipalIDField: typeof r.PrincipalIDField === 'string' ? r.PrincipalIDField : null,
-            VisibilityField: typeof r.VisibilityField === 'string' ? r.VisibilityField : null,
-            VisibilityTierMapJSON: typeof r.VisibilityTierMapJSON === 'string' ? r.VisibilityTierMapJSON : null,
-            DefaultMaxVisibilityTier: Number(r.DefaultMaxVisibilityTier ?? 1) as EntityAccessPolicyInput['DefaultMaxVisibilityTier'],
-            InheritUpHierarchy: r.InheritUpHierarchy === true || r.InheritUpHierarchy === 1,
-            PropagatesToLinked: r.PropagatesToLinked !== false && r.PropagatesToLinked !== 0,
-            CanRead: r.CanRead === true || r.CanRead === 1,
-            CanUpdate: r.CanUpdate === true || r.CanUpdate === 1,
-            CanDelete: r.CanDelete === true || r.CanDelete === 1,
-            CanShare: r.CanShare === true || r.CanShare === 1,
-            ParentEntityField: typeof r.ParentEntityField === 'string' ? r.ParentEntityField : null,
-            ConditionRulesJSON: typeof r.ConditionRulesJSON === 'string' ? r.ConditionRulesJSON : null,
-            IsActive: r.IsActive !== false && r.IsActive !== 0,
-            Sequence: typeof r.Sequence === 'number' ? r.Sequence : Number(r.Sequence ?? 0),
-        }));
-        return { Policies: policies, Errors: [] };
+        return { Policies: rows.map(mapRowToEntityAccessPolicyInput), Errors: [] };
     } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = getErrorMessage(err);
         if (/Invalid object name|does not exist|relation .* does not exist/i.test(msg)) {
             return { Policies: [], Errors: [] };
         }
@@ -857,174 +1047,150 @@ async function loadActiveEntityAccessPoliciesForReconcile(
     }
 }
 
-interface RLSApplyResult {
-    readonly Applied: boolean;
-    readonly ErrorMessage?: string;
-}
-
-/**
- * Applies an entity's generated RLS enforcement + index DDL inside a single database transaction so
- * any database compile/bind rejection leaves the entity on its previous enforcement cleanly.
- */
-async function applyEntityRLSDDLAtomically(
-    conn: CodeGenConnection,
-    combinedDDL: string,
-    activePlatform: 'sqlserver' | 'postgresql'
+async function runDDLBatches(
+    runner: { query: (sql: string) => Promise<unknown> },
+    batches: readonly string[],
+    commit?: () => Promise<void>
 ): Promise<RLSApplyResult> {
-    const batches = activePlatform === 'sqlserver'
-        ? combinedDDL.split(/^\s*GO\s*$/gim).map(b => b.trim()).filter(b => b.length > 0)
-        : [combinedDDL];
-
-    if (typeof conn.beginTransaction === 'function') {
-        const tx = await conn.beginTransaction();
-        try {
-            for (const batch of batches) {
-                await tx.query(batch);
-            }
-            await tx.commit();
-            return { Applied: true };
-        } catch (err) {
-            const errorMessage = err instanceof Error ? err.message : String(err);
-            try {
-                await tx.rollback();
-            } catch (rollbackErr) {
-                LogWarning(
-                    `   RLS enforcement rollback warning: ${rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)}`
-                );
-            }
-            return { Applied: false, ErrorMessage: errorMessage };
-        }
-    }
-
     try {
         for (const batch of batches) {
-            await conn.query(batch);
+            await runner.query(batch);
+        }
+        if (commit) {
+            await commit();
         }
         return { Applied: true };
     } catch (err) {
-        return { Applied: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+        return { Applied: false, ErrorMessage: getErrorMessage(err) };
     }
 }
 
-/**
- * When the database rejects generated RLS DDL for `entity`, downgrades every bound filter whose
- * active-platform layer was `'Native'` to `'Application'` and records the database error reason in
- * `EnforcementAnalysis` so the filter badge truthfully reflects that native enforcement did not compile.
- */
+async function applyEntityRLSDDLAtomically(
+    conn: CodeGenConnection,
+    combinedDDL: string,
+    activePlatform: ActivePlatform
+): Promise<RLSApplyResult> {
+    const batches = activePlatform === 'sqlserver'
+        ? combinedDDL.split(/^\s*GO\s*$/gim).map((b) => b.trim()).filter((b) => b.length > 0)
+        : [combinedDDL];
+
+    if (typeof conn.beginTransaction !== 'function') {
+        return runDDLBatches(conn, batches);
+    }
+
+    const tx = await conn.beginTransaction();
+    const result = await runDDLBatches(tx, batches, () => tx.commit());
+    if (result.Applied) {
+        return result;
+    }
+    try {
+        await tx.rollback();
+    } catch (rollbackErr) {
+        LogWarning(`   RLS enforcement rollback warning: ${getErrorMessage(rollbackErr)}`);
+    }
+    return result;
+}
+
 async function downgradeEntityFiltersOnApplyFailure(
-    provider: IMetadataProvider,
-    currentUser: UserInfo,
-    entity: EntityInfo,
-    filtersById: ReadonlyMap<string, RowLevelSecurityFilterInfo>,
-    activePlatform: 'sqlserver' | 'postgresql',
-    errorMessage: string,
+    input: DowngradeFiltersInput,
     warnings: string[]
 ): Promise<number> {
-    const boundFilterIds = new Set<string>();
-    for (const perm of entity.Permissions ?? []) {
-        const ids = [
-            perm.ReadRLSFilterID,
-            perm.CreateRLSFilterID,
-            perm.UpdateRLSFilterID,
-            perm.DeleteRLSFilterID,
-        ];
-        for (const id of ids) {
-            if (id) {
-                boundFilterIds.add(NormalizeUUID(id));
-            }
-        }
-    }
-
-    let updatedCount = 0;
-    const reason = `Database rejected generated RLS DDL for '${entity.Name}' at apply time: ${errorMessage}`;
+    const boundFilterIds = collectNormalizedPermissionFilterIds(input.entity.Permissions ?? []);
+    const reason = `Database rejected generated RLS DDL for '${input.entity.Name}' at apply time: ${input.errorMessage}`;
     const analyzedAt = new Date();
+    let updatedCount = 0;
 
     for (const normId of boundFilterIds) {
-        const filterInfo = filtersById.get(normId);
-        if (!filterInfo) {
-            continue;
-        }
-
-        let parsedAnalysis: IRowLevelSecurityEnforcementAnalysis | null = null;
-        if (filterInfo.EnforcementAnalysis) {
-            try {
-                parsedAnalysis = JSON.parse(filterInfo.EnforcementAnalysis) as IRowLevelSecurityEnforcementAnalysis;
-            } catch {
-                parsedAnalysis = null;
-            }
-        }
-
-        const currentPlatformLayer = parsedAnalysis?.Platforms?.[activePlatform]?.Layer ?? filterInfo.EnforcementLayer;
-        if (currentPlatformLayer === 'Application' && filterInfo.EnforcementLayer === 'Application') {
-            continue;
-        }
-
-        const nextAnalysis: IRowLevelSecurityEnforcementAnalysis | null = parsedAnalysis
-            ? {
-                ...parsedAnalysis,
-                AnalyzedAt: analyzedAt.toISOString(),
-                Platforms: {
-                    ...parsedAnalysis.Platforms,
-                    [activePlatform]: {
-                        ...parsedAnalysis.Platforms[activePlatform],
-                        Layer: 'Application' as const,
-                        Reasons: parsedAnalysis.Platforms[activePlatform].Reasons.includes(reason)
-                            ? parsedAnalysis.Platforms[activePlatform].Reasons
-                            : [...parsedAnalysis.Platforms[activePlatform].Reasons, reason],
-                    },
-                },
-            }
-            : null;
-        const nextAnalysisJSON = nextAnalysis ? JSON.stringify(nextAnalysis) : filterInfo.EnforcementAnalysis;
-
-        // Update in-memory metadata immediately so subsequent entities in the same run observe the downgrade.
-        filterInfo.EnforcementLayer = 'Application';
-        if (nextAnalysisJSON) {
-            filterInfo.EnforcementAnalysis = nextAnalysisJSON;
-        }
-        filterInfo.EnforcementAnalyzedAt = analyzedAt;
-
-        if (typeof provider.GetEntityObject !== 'function') {
-            continue;
-        }
-
-        try {
-            const filterEntity = await provider.GetEntityObject<MJRowLevelSecurityFilterEntity>(
-                'MJ: Row Level Security Filters',
-                currentUser
-            );
-            const loaded = await filterEntity.Load(filterInfo.ID);
-            if (!loaded) {
-                warnings.push(`Could not load RLS filter '${filterInfo.Name}' (${filterInfo.ID}) to downgrade EnforcementLayer after apply failure.`);
-                continue;
-            }
-            filterEntity.EnforcementLayer = 'Application';
-            if (nextAnalysisJSON) {
-                filterEntity.EnforcementAnalysis = nextAnalysisJSON;
-            }
-            filterEntity.EnforcementAnalyzedAt = analyzedAt;
-            const saved = await filterEntity.Save();
-            if (saved) {
-                updatedCount++;
-            } else {
-                const errMsg = filterEntity.LatestResult?.CompleteMessage || filterEntity.LatestResult?.Message || 'unknown save error';
-                warnings.push(`Could not persist downgraded EnforcementLayer for RLS filter '${filterInfo.Name}': ${errMsg}`);
-            }
-        } catch (e) {
-            warnings.push(
-                `Could not persist downgraded EnforcementLayer for RLS filter '${filterInfo.Name}': ${e instanceof Error ? e.message : String(e)}`
-            );
+        const filterInfo = input.filtersById.get(normId);
+        if (filterInfo && (await downgradeSingleFilterRecord(input, filterInfo, { reason, analyzedAt }, warnings))) {
+            updatedCount++;
         }
     }
-
     return updatedCount;
 }
 
-/**
- * Extracts the unfiltered `SELECT ...` body from CodeGen's generated base view script
- * (`<sqlOutputDir>/<SchemaName>/<BaseView>.view.generated.sql`) so `View`-layer RLS wrappers
- * preserve every joined and virtual column in `vwX_Unfiltered`.
- */
+function buildDowngradedAnalysisJson(
+    filterInfo: RowLevelSecurityFilterInfo,
+    activePlatform: ActivePlatform,
+    meta: { reason: string; analyzedAt: Date }
+): { shouldDowngrade: boolean; nextAnalysisJson: string | null | undefined } {
+    let parsed: IRowLevelSecurityEnforcementAnalysis | null = null;
+    if (filterInfo.EnforcementAnalysis) {
+        try {
+            parsed = JSON.parse(filterInfo.EnforcementAnalysis) as IRowLevelSecurityEnforcementAnalysis;
+        } catch {
+            parsed = null;
+        }
+    }
+    const currentLayer = parsed?.Platforms?.[activePlatform]?.Layer ?? filterInfo.EnforcementLayer;
+    if (currentLayer === 'Application' && filterInfo.EnforcementLayer === 'Application') {
+        return { shouldDowngrade: false, nextAnalysisJson: filterInfo.EnforcementAnalysis };
+    }
+    if (!parsed) {
+        return { shouldDowngrade: true, nextAnalysisJson: filterInfo.EnforcementAnalysis };
+    }
+    const prevPlatform = parsed.Platforms[activePlatform];
+    const reasons = prevPlatform.Reasons.includes(meta.reason)
+        ? prevPlatform.Reasons
+        : [...prevPlatform.Reasons, meta.reason];
+    const nextAnalysis: IRowLevelSecurityEnforcementAnalysis = {
+        ...parsed,
+        AnalyzedAt: meta.analyzedAt.toISOString(),
+        Platforms: {
+            ...parsed.Platforms,
+            [activePlatform]: { ...prevPlatform, Layer: 'Application', Reasons: reasons },
+        },
+    };
+    return { shouldDowngrade: true, nextAnalysisJson: JSON.stringify(nextAnalysis) };
+}
+
+async function downgradeSingleFilterRecord(
+    input: DowngradeFiltersInput,
+    filterInfo: RowLevelSecurityFilterInfo,
+    meta: { reason: string; analyzedAt: Date },
+    warnings: string[]
+): Promise<boolean> {
+    const { shouldDowngrade, nextAnalysisJson } = buildDowngradedAnalysisJson(filterInfo, input.activePlatform, meta);
+    if (!shouldDowngrade) {
+        return false;
+    }
+
+    filterInfo.EnforcementLayer = 'Application';
+    if (nextAnalysisJson) {
+        filterInfo.EnforcementAnalysis = nextAnalysisJson;
+    }
+    filterInfo.EnforcementAnalyzedAt = meta.analyzedAt;
+
+    if (typeof input.provider.GetEntityObject !== 'function') {
+        return false;
+    }
+
+    try {
+        const filterEntity = await input.provider.GetEntityObject<MJRowLevelSecurityFilterEntity>(
+            'MJ: Row Level Security Filters',
+            input.currentUser
+        );
+        if (!(await filterEntity.Load(filterInfo.ID))) {
+            warnings.push(`Could not load RLS filter '${filterInfo.Name}' (${filterInfo.ID}) to downgrade EnforcementLayer after apply failure.`);
+            return false;
+        }
+        filterEntity.EnforcementLayer = 'Application';
+        if (nextAnalysisJson) {
+            filterEntity.EnforcementAnalysis = nextAnalysisJson;
+        }
+        filterEntity.EnforcementAnalyzedAt = meta.analyzedAt;
+        if (await filterEntity.Save()) {
+            return true;
+        }
+        const errMsg = filterEntity.LatestResult?.CompleteMessage || filterEntity.LatestResult?.Message || 'unknown save error';
+        warnings.push(`Could not persist downgraded EnforcementLayer for RLS filter '${filterInfo.Name}': ${errMsg}`);
+        return false;
+    } catch (e) {
+        warnings.push(`Could not persist downgraded EnforcementLayer for RLS filter '${filterInfo.Name}': ${getErrorMessage(e)}`);
+        return false;
+    }
+}
+
 function extractGeneratedBaseViewSelectBody(
     sqlOutputDir: string,
     entity: Pick<EntityInfo, 'SchemaName' | 'BaseView'>
@@ -1036,7 +1202,6 @@ function extractGeneratedBaseViewSelectBody(
     } catch {
         return undefined;
     }
-    // Match the CREATE [OR REPLACE|OR ALTER] VIEW ... AS <body up to PG $vsql$, SQL Server GO, or trailing semicolon>
     const createMatch = /CREATE\s+(?:OR\s+(?:ALTER|REPLACE)\s+)?VIEW\s+[\s\S]*?\bAS\b\s*([\s\S]*?)(?:\s*\$vsql\$|\r?\n\s*GO\b|;\s*(?:\r?\n|$)|$)/i.exec(content);
     const body = createMatch?.[1]?.trim();
     if (!body || !/^SELECT\b|^WITH\b/i.test(body)) {
@@ -1048,38 +1213,58 @@ function extractGeneratedBaseViewSelectBody(
         .trim();
 }
 
-/**
- * Strips leading SQL whitespace, `--` single-line comments, and `/* ... *\/` block comments
- * in strict O(n) linear time (avoiding regex backtracking on pathological comment sequences).
- */
-function stripLeadingSQLCommentsAndWhitespace(sql: string): string {
-    let i = 0;
-    const n = sql.length;
-    while (i < n) {
-        const ch = sql[i];
-        if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
-            i++;
-        } else if (ch === '-' && i + 1 < n && sql[i + 1] === '-') {
-            const nl = sql.indexOf('\n', i + 2);
-            i = nl === -1 ? n : nl + 1;
-        } else if (ch === '/' && i + 1 < n && sql[i + 1] === '*') {
-            const close = sql.indexOf('*/', i + 2);
-            i = close === -1 ? n : close + 2;
-        } else {
-            break;
-        }
-    }
-    return sql.slice(i);
+function skipCommentUntil(sql: string, start: number, closeToken: string): number {
+    const idx = sql.indexOf(closeToken, start + 2);
+    return idx === -1 ? sql.length : idx + closeToken.length;
 }
 
-/**
- * Fallback view-body extractor for standalone `mj rls reconcile` (when `sqlOutputDir` is null or
- * `.view.generated.sql` is absent): reads `${BaseView}_Unfiltered` first (preserving the original
- * unfiltered SELECT if already wrapped), else `${BaseView}`, from the live database catalog.
- */
+function stripLeadingSQLCommentsAndWhitespace(sql: string): string {
+    let i = 0;
+    while (i < sql.length) {
+        if (' \t\r\n'.includes(sql[i])) {
+            i++;
+        } else if (sql.startsWith('--', i)) {
+            i = skipCommentUntil(sql, i, '\n');
+        } else if (sql.startsWith('/*', i)) {
+            i = skipCommentUntil(sql, i, '*/');
+        } else {
+            return sql.slice(i);
+        }
+    }
+    return '';
+}
+
+function extractBodyFromViewDefinition(def: string, platform: ActivePlatform): string | undefined {
+    if (platform === 'postgresql') {
+        const body = def.trim().replace(/;\s*$/, '').trim();
+        return body && /^(?:SELECT|WITH)\b/i.test(body) ? body : undefined;
+    }
+    const strippedHeader = stripLeadingSQLCommentsAndWhitespace(def);
+    const headerMatch =
+        /^CREATE\s+(?:OR\s+ALTER\s+)?VIEW\s+(?:\[(?:[^\]]|\]\])+\]|"(?:[^"]|"")+"|[^\s.(]+)(?:\s*\.\s*(?:\[(?:[^\]]|\]\])+\]|"(?:[^"]|"")+"|[^\s.(]+))?(?:\s*\([^)]*\))?/i.exec(
+            strippedHeader
+        );
+    if (!headerMatch) {
+        return undefined;
+    }
+    let pos = headerMatch[0].length;
+    const withMatch = /^\s+WITH\s+(?:ENCRYPTION|SCHEMABINDING|VIEW_METADATA)\b/i.exec(strippedHeader.slice(pos));
+    if (withMatch) {
+        pos += withMatch[0].length;
+        const nextOptRe = /\s*,\s*(?:ENCRYPTION|SCHEMABINDING|VIEW_METADATA)\b/iy;
+        for (nextOptRe.lastIndex = pos; nextOptRe.exec(strippedHeader); nextOptRe.lastIndex = pos) {
+            pos = nextOptRe.lastIndex;
+        }
+    }
+    const asMatch = /^\s+AS\b\s*/i.exec(strippedHeader.slice(pos));
+    const body = asMatch ? strippedHeader.slice(pos + asMatch[0].length).trim().replace(/;\s*$/, '').trim() : '';
+    const strippedBody = body ? stripLeadingSQLCommentsAndWhitespace(body) : '';
+    return body && /^(?:SELECT|WITH)\b/i.test(strippedBody) ? body : undefined;
+}
+
 async function extractLiveBaseViewSelectBody(
     conn: CodeGenConnection,
-    platform: 'sqlserver' | 'postgresql',
+    platform: ActivePlatform,
     entity: Pick<EntityInfo, 'SchemaName' | 'BaseView'>
 ): Promise<string | undefined> {
     if (!entity.BaseView) {
@@ -1089,42 +1274,15 @@ async function extractLiveBaseViewSelectBody(
     const escSchema = entity.SchemaName.replace(/'/g, "''");
     for (const viewName of candidates) {
         const escView = viewName.replace(/'/g, "''");
+        const query = platform === 'sqlserver'
+            ? `SELECT m.definition AS def FROM sys.views v INNER JOIN sys.schemas s ON s.schema_id = v.schema_id INNER JOIN sys.sql_modules m ON m.object_id = v.object_id WHERE s.name = N'${escSchema}' AND v.name = N'${escView}'`
+            : `SELECT pg_catalog.pg_get_viewdef(c.oid, true) AS def FROM pg_catalog.pg_class c INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '${escSchema}' AND c.relname = '${escView}' AND c.relkind = 'v'`;
         try {
-            if (platform === 'sqlserver') {
-                const res = await conn.query(
-                    `SELECT m.definition AS def ` +
-                    `FROM sys.views v ` +
-                    `INNER JOIN sys.schemas s ON s.schema_id = v.schema_id ` +
-                    `INNER JOIN sys.sql_modules m ON m.object_id = v.object_id ` +
-                    `WHERE s.name = N'${escSchema}' AND v.name = N'${escView}'`
-                );
-                const def = res.recordset?.[0]?.def;
-                if (typeof def !== 'string' || !def.trim()) continue;
-                // Strip leading line/block comments in O(n) before matching the CREATE [OR ALTER] VIEW header
-                // so a comment containing the word "AS" or WITH SCHEMABINDING options cannot confuse extraction.
-                const strippedHeader = stripLeadingSQLCommentsAndWhitespace(def);
-                const match =
-                    /^CREATE\s+(?:OR\s+ALTER\s+)?VIEW\s+(?:\[[^\]]+\]|"[^"]+"|[^\s(]+)(?:\s*\.\s*(?:\[[^\]]+\]|"[^"]+"|[^\s(]+))?(?:\s*\([^)]*\))?(?:\s+WITH\s+(?:ENCRYPTION|SCHEMABINDING|VIEW_METADATA)(?:\s*,\s*(?:ENCRYPTION|SCHEMABINDING|VIEW_METADATA))*)?\s+AS\b\s*([\s\S]*)$/i.exec(
-                        strippedHeader
-                    );
-                const body = match?.[1]?.trim().replace(/;\s*$/, '').trim();
-                const strippedBody = body ? stripLeadingSQLCommentsAndWhitespace(body) : '';
-                if (body && /^(?:SELECT|WITH)\b/i.test(strippedBody)) {
-                    return body;
-                }
-            } else {
-                const res = await conn.query(
-                    `SELECT pg_catalog.pg_get_viewdef(c.oid, true) AS def ` +
-                    `FROM pg_catalog.pg_class c ` +
-                    `INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace ` +
-                    `WHERE n.nspname = '${escSchema}' AND c.relname = '${escView}' AND c.relkind = 'v'`
-                );
-                const def = res.recordset?.[0]?.def;
-                if (typeof def !== 'string' || !def.trim()) continue;
-                const body = def.trim().replace(/;\s*$/, '').trim();
-                if (body && /^(?:SELECT|WITH)\b/i.test(body)) {
-                    return body;
-                }
+            const res = await conn.query(query);
+            const def = res.recordset?.[0]?.def;
+            const body = typeof def === 'string' && def.trim() ? extractBodyFromViewDefinition(def, platform) : undefined;
+            if (body) {
+                return body;
             }
         } catch {
             // Try next candidate view name
@@ -1133,73 +1291,59 @@ async function extractLiveBaseViewSelectBody(
     return undefined;
 }
 
-function resolveActivePlatform(provider: IMetadataProvider): 'sqlserver' | 'postgresql' {
+function resolveActivePlatform(provider: IMetadataProvider): ActivePlatform {
     if (provider instanceof DatabaseProviderBase && provider.PlatformKey === 'postgresql') {
         return 'postgresql';
     }
     const platformCarrier = provider as { PlatformKey?: string };
-    if (platformCarrier?.PlatformKey === 'postgresql') {
-        return 'postgresql';
+    return platformCarrier?.PlatformKey === 'postgresql' ? 'postgresql' : 'sqlserver';
+}
+
+function collectNormalizedPermissionFilterIds(perms: readonly EntityPermissionInfo[]): Set<string> {
+    const ids = new Set<string>();
+    for (const perm of perms) {
+        for (const rawId of [
+            perm.ReadRLSFilterID,
+            perm.CreateRLSFilterID,
+            perm.UpdateRLSFilterID,
+            perm.DeleteRLSFilterID,
+        ]) {
+            if (rawId) {
+                ids.add(NormalizeUUID(rawId));
+            }
+        }
     }
-    return 'sqlserver';
+    return ids;
 }
 
 function buildBoundEntitiesByFilterMap(entities: readonly EntityInfo[]): Map<string, EntityInfo[]> {
     const map = new Map<string, EntityInfo[]>();
     for (const entity of entities) {
-        const seenForEntity = new Set<string>();
-        for (const perm of entity.Permissions ?? []) {
-            const ids = [
-                perm.ReadRLSFilterID,
-                perm.CreateRLSFilterID,
-                perm.UpdateRLSFilterID,
-                perm.DeleteRLSFilterID,
-            ];
-            for (const rawId of ids) {
-                if (!rawId) continue;
-                const normId = NormalizeUUID(rawId);
-                if (seenForEntity.has(normId)) continue;
-                seenForEntity.add(normId);
-                let list = map.get(normId);
-                if (!list) {
-                    list = [];
-                    map.set(normId, list);
-                }
+        for (const normId of collectNormalizedPermissionFilterIds(entity.Permissions ?? [])) {
+            const list = map.get(normId);
+            if (list) {
                 list.push(entity);
+            } else {
+                map.set(normId, [entity]);
             }
         }
     }
     return map;
 }
 
-/**
- * Compares the existing stored analysis against the freshly computed analysis ignoring `AnalyzedAt`
- * so repeated CodeGen runs do not rewrite unchanged rows (warm-twice idempotency).
- */
 function hasSemanticAnalysisChanged(
     existing: RowLevelSecurityFilterInfo,
     newLayer: 'Native' | 'View' | 'Application',
     nextAnalysis: IRowLevelSecurityEnforcementAnalysis
 ): boolean {
-    if (existing.EnforcementLayer !== newLayer) {
-        return true;
-    }
-    if (!existing.EnforcementAnalysis) {
+    if (existing.EnforcementLayer !== newLayer || !existing.EnforcementAnalysis) {
         return true;
     }
     try {
         const parsed = JSON.parse(existing.EnforcementAnalysis) as Partial<IRowLevelSecurityEnforcementAnalysis>;
-        const prevCanonical = JSON.stringify({
-            ClassifierVersion: parsed.ClassifierVersion,
-            Platforms: parsed.Platforms,
-            BoundEntities: parsed.BoundEntities,
-        });
-        const nextCanonical = JSON.stringify({
-            ClassifierVersion: nextAnalysis.ClassifierVersion,
-            Platforms: nextAnalysis.Platforms,
-            BoundEntities: nextAnalysis.BoundEntities,
-        });
-        return prevCanonical !== nextCanonical;
+        const canonical = (a: Partial<IRowLevelSecurityEnforcementAnalysis>) =>
+            JSON.stringify({ ClassifierVersion: a.ClassifierVersion, Platforms: a.Platforms, BoundEntities: a.BoundEntities });
+        return canonical(parsed) !== canonical(nextAnalysis);
     } catch {
         return true;
     }

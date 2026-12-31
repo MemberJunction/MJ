@@ -249,8 +249,8 @@ class TestableRetraction extends ManageMetadataBase {
    public Sync(pool: CodeGenConnection, fieldID: string, values: string[], rows: ExistingEntityFieldValueRow[], source: EntityFieldValueSource): Promise<boolean> {
       return this.syncEntityFieldValues(pool, fieldID, values, rows, source);
    }
-   public Retract(pool: CodeGenConnection, before: OrganicKeyStateRow[] | null): Promise<boolean> {
-      return this.retractRemovedConfigDeclarations(pool, before);
+   public Retract(pool: CodeGenConnection, before: OrganicKeyStateRow[] | null, excludeSchemas: string[] = []): Promise<boolean> {
+      return this.retractRemovedConfigDeclarations(pool, before, excludeSchemas);
    }
    public OrganicKeys(pool: CodeGenConnection): Promise<{ success: boolean }> {
       return this.processOrganicKeyConfig(pool);
@@ -412,6 +412,14 @@ describe('ManageMetadataBase — retractRemovedConfigDeclarations', () => {
    afterEach(() => {
       configInfo.retractRemovedSoftKeys = original;
       vi.restoreAllMocks();
+   });
+
+   it('removes nothing of an entity in a schema this run does not manage', async () => {
+      configInfo.retractRemovedSoftKeys = true;
+      const mm = new TestableRetraction(new SQLServerCodeGenProvider());
+      expect(await mm.Retract(connection(answer), organicKeys, ['ns'])).toBe(true);
+      expect(logged).toEqual([]);
+      expect(LogWarning).not.toHaveBeenCalled();
    });
 
    it('by default only reports what it would remove, and writes nothing', async () => {

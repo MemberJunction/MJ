@@ -1262,6 +1262,16 @@ export abstract class BaseChiefOfStaffPage extends BaseResourceComponent impleme
         );
     }
 
+    /** Handles inline App Navigation chip clicks inside the Chief of Staff briefing reader. */
+    public OnBriefingOpenApp(event: { AppNameOrID: string; NavItemName?: string; QueryParams?: Record<string, string> }): void {
+        void this.navigationService.OpenAppFromChat(event);
+    }
+
+    /** Handles inline record citation clicks inside the Chief of Staff briefing reader. */
+    public OnBriefingOpenEntityRecord(event: { entityName: string; compositeKey: CompositeKey }): void {
+        this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey, { Provider: this.ProviderToUse });
+    }
+
     // =========================================================================
     // Approvals & Requests Actions
     // =========================================================================

@@ -125,7 +125,7 @@ const loadNgDashboardsMcpModule = {
   load: () => import('@memberjunction/ng-dashboards/mcp.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./module (14 entries) ---
+// --- @memberjunction/ng-dashboards → ./module (16 entries) ---
 const loadNgDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/module',
   load: () => import('@memberjunction/ng-dashboards/module').then(() => {})
@@ -380,6 +380,8 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseDashboardPart::WebStudioPagesWidget': loadNgDashboardsModule,
   'BaseDashboardPart::WebStudioSplitTestsWidget': loadNgDashboardsModule,
   'BaseDashboardPart::WebStudioVisitorsWidget': loadNgDashboardsModule,
+  'BaseEntityRecordOpener::MJ: Inbox Messages': loadNgDashboardsModule,
+  'BaseEntityRecordOpener::MJ: Inbox Threads': loadNgDashboardsModule,
   'BaseResourceComponent::AgentRelaySlackResource': loadNgDashboardsModule,
   'BaseResourceComponent::AgentRelayTeamsResource': loadNgDashboardsModule,
   'BaseResourceComponent::BrandKitsResource': loadNgDashboardsModule,
@@ -454,4 +456,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 206;
+export const LAZY_FEATURE_CONFIG_COUNT = 208;

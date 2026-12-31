@@ -530,8 +530,8 @@ export function ResolveSmartViewDefaults(
     };
   }
 
-  const denied = user && entity.FieldLevelSecurityApplies
-    ? new Set(Array.from(entity.GetDeniedReadFields(user)).map((n) => n.trim().toLowerCase()))
+  const denied = user && entity.EffectiveReadFieldSecurityApplies
+    ? new Set(Array.from(entity.GetEffectiveDeniedReadFields(user)).map((n) => n.trim().toLowerCase()))
     : new Set<string>();
 
   const readable = entity.Fields.filter(

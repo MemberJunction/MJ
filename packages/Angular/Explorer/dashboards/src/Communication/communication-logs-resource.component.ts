@@ -7,6 +7,7 @@ import { FilterFieldConfig, type ViewToggleOption } from '@memberjunction/ng-ui-
 import { Subject } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
 import { GetCommunicationStatusClass } from './communication-ui.helpers';
+import { ResolveCommunicationProviderVisual } from './communication-provider-registry';
 import { BuildLikeContainsPattern, LikeContainsPredicate, SEARCH_PATTERN_PARAM, SearchNeedle } from '../WebStudio/visitors-filter-sql';
 
 /** Columns projected for the paged log list (table + thread views). */
@@ -683,13 +684,7 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     }
 
     public GetProviderIcon(name: string): string {
-        if (!name) return 'fa-solid fa-server';
-        const n = name.toLowerCase();
-        if (n.includes('sendgrid') || n.includes('postmark')) return 'fa-solid fa-envelope';
-        if (n.includes('twilio')) return 'fa-solid fa-comment-sms';
-        if (n.includes('gmail') || n.includes('google')) return 'fa-brands fa-google';
-        if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'fa-brands fa-microsoft';
-        return 'fa-solid fa-server';
+        return ResolveCommunicationProviderVisual(name).IconClass;
     }
 
     /** @deprecated Use {@link GetProviderIcon}. */
@@ -698,14 +693,8 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     }
 
     public GetProviderColorClass(name: string): string {
-        if (!name) return 'provider-default';
-        const n = name.toLowerCase();
-        if (n.includes('sendgrid')) return 'provider-sendgrid';
-        if (n.includes('postmark')) return 'provider-postmark';
-        if (n.includes('twilio')) return 'provider-twilio';
-        if (n.includes('gmail') || n.includes('google')) return 'provider-gmail';
-        if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'provider-msgraph';
-        return 'provider-default';
+        const logoClass = ResolveCommunicationProviderVisual(name).LogoClass;
+        return logoClass ? `provider-${logoClass}` : 'provider-default';
     }
 
     public GetMessageClassStyle(messageClass: MJCommunicationLogEntity['MessageClass']): string {

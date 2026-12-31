@@ -1,7 +1,7 @@
 import '@angular/compiler';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SimpleChange } from '@angular/core';
-import { CompositeKey } from '@memberjunction/core';
+import { CompositeKey, EntityInfo, type RunViewParams } from '@memberjunction/core';
 import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
 import { HierarchyTreeComponent } from '../lib/components/hierarchy-tree.component';
 import { CancelableHierarchyNodeEvent, CancelableReparentEvent } from '../lib/events/hierarchy-tree.events';
@@ -32,6 +32,25 @@ describe('HierarchyTreeComponent (L2A wrapper over L1A ng-hierarchy-canvas)', ()
     });
     tree.Config = { EntityName: 'TestEntity', ParentField: 'ParentID', NameField: 'Name', SubtitleField: 'Type' };
     tree.Provider = CreateFakeProvider({ runViewResults: [{ ID: 'root', Name: 'Root', ParentID: null }] });
+  });
+
+  it.each([true, false])('sorts by the name only when the user may read it (%s), because the server refuses the query', async (readable) => {
+    const entity = new EntityInfo({
+      ID: 'e-test', Name: 'TestEntity',
+      EntityFields: [{ ID: 'f-id', Name: 'ID', Sequence: 1, IsPrimaryKey: true }, { ID: 'f-name', Name: 'Title', Sequence: 2, IsNameField: true }],
+    });
+    vi.spyOn(entity, 'IsFieldReadableByUser').mockImplementation((field) => readable || field !== 'Title');
+    const orders: RunViewParams['OrderBy'][] = [];
+    tree.Config = { EntityName: 'TestEntity', ParentField: 'ParentID' };
+    tree.Provider = CreateFakeProvider({
+      entities: [entity], entityByName: () => entity,
+      runViewResults: (params) => { orders.push(params.OrderBy); return [{ ID: 'root', ParentID: null }]; },
+    });
+
+    await tree.LoadData();
+
+    expect(orders.at(-1)).toBe(readable ? 'Title ASC' : '');
+    expect(tree.AllNodes).toHaveLength(1);
   });
 
   it('builds hierarchy tree nodes and CanvasNodes from flat data', () => {

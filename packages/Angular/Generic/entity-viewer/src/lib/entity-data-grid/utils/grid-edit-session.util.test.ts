@@ -67,7 +67,7 @@ function makeEntityInfo(options: {
     AllowUpdateAPI: { value: options.allowUpdateAPI ?? true, configurable: true },
     Fields: { value: fields, configurable: true },
     PrimaryKeys: { value: fields.filter((f) => f.IsPrimaryKey), configurable: true },
-    GetDeniedReadFields: { value: getDeniedRead, configurable: true },
+    GetEffectiveDeniedReadFields: { value: getDeniedRead, configurable: true },
     GetDeniedUpdateFields: { value: getDeniedUpdate, configurable: true },
     GetUserPermisions: { value: vi.fn(() => ({ CanUpdate: options.canUpdate ?? true }) as EntityUserPermissionInfo), configurable: true },
     UserExemptFromRowLevelSecurity: { value: vi.fn(() => options.rlsExempt ?? true), configurable: true },
@@ -81,7 +81,7 @@ function makeUser(id = '22222222-2222-2222-2222-222222222222'): UserInfo {
 }
 
 describe('grid-edit-session.util', () => {
-  it('precomputes GetDeniedReadFields & GetDeniedUpdateFields once and enforces FLS, PK, Encrypt, Virtual, AutoIncrement, ReadOnly & AllowUpdateAPI', () => {
+  it('precomputes GetEffectiveDeniedReadFields & GetDeniedUpdateFields once and enforces FLS, PK, Encrypt, Virtual, AutoIncrement, ReadOnly & AllowUpdateAPI', () => {
     const entityInfo = makeEntityInfo({
       deniedRead: ['Salary'],
       deniedUpdate: ['Status'],
@@ -100,7 +100,7 @@ describe('grid-edit-session.util', () => {
     const user = makeUser();
 
     const cache = BuildEntityFieldEditEligibilityCache(entityInfo, user);
-    expect(entityInfo.GetDeniedReadFields).toHaveBeenCalledTimes(1);
+    expect(entityInfo.GetEffectiveDeniedReadFields).toHaveBeenCalledTimes(1);
     expect(entityInfo.GetDeniedUpdateFields).toHaveBeenCalledTimes(1);
     expect(IsEligibilityCacheValidFor(cache, entityInfo, user)).toBe(true);
 
@@ -115,7 +115,7 @@ describe('grid-edit-session.util', () => {
     expect(CanInlineEditField(cache, 'RowNum')).toEqual({ editable: false, reason: 'auto-increment' });
     expect(CanInlineEditField(cache, 'Locked')).toEqual({ editable: false, reason: 'field-readonly' });
     expect(CanInlineEditField(cache, 'SystemTag')).toEqual({ editable: false, reason: 'field-disallows-update' });
-    expect(entityInfo.GetDeniedReadFields).toHaveBeenCalledTimes(1);
+    expect(entityInfo.GetEffectiveDeniedReadFields).toHaveBeenCalledTimes(1);
     expect(entityInfo.GetDeniedUpdateFields).toHaveBeenCalledTimes(1);
   });
 

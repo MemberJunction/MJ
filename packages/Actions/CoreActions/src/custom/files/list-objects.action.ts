@@ -29,6 +29,7 @@ import { BaseFileStorageAction } from "./base-file-storage.action";
  */
 @RegisterClass(BaseAction, "File Storage: List Objects")
 export class ListObjectsAction extends BaseFileStorageAction {
+    public static readonly AuthorizesCaller = true;
 
     /**
      * List objects in a storage account path

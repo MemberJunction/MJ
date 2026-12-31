@@ -47,6 +47,7 @@ function createField(overrides: Partial<EntityFieldInfo> & { Name: string }): En
     ReadOnly: false,
     Type: 'nvarchar',
     TSType: 'string',
+    DeclaredColumnRecord: { Kind: 'None' },
     ...overrides,
   } as EntityFieldInfo;
 }
@@ -93,6 +94,7 @@ function createMockEntity(opts: {
     return true;
   });
   entity.GetDeniedReadFields = vi.fn().mockReturnValue(deniedRead);
+  entity.GetEffectiveDeniedReadFields = vi.fn().mockReturnValue(deniedRead);
   entity.GetDeniedUpdateFields = vi.fn().mockReturnValue(deniedUpdate);
   return entity;
 }

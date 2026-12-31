@@ -248,26 +248,32 @@ export abstract class BaseScheduledJob {
     }
 
     /**
-     * Resolves the schedule owner's `UserInfo` when `schedule.OwnerUserID` is specified,
-     * ensuring scheduled runs execute under the schedule owner's security context rather
-     * than the background scheduler daemon user, and failing closed when the owner is
-     * missing or inactive.
+     * Resolves the assigned active owner. The execution context can supply that same
+     * identity but cannot stand in for an unassigned owner.
      */
     protected async resolveScheduleOwnerUser(
         schedule: { ID?: string; Name?: string; OwnerUserID?: string | null },
-        fallbackContextUser: UserInfo
+        contextUser: UserInfo
+    ): Promise<UserInfo> {
+        return BaseScheduledJob.ResolveScheduleOwnerUser(schedule, contextUser);
+    }
+
+    /** Common to engine dispatch and drivers that also support direct invocation. */
+    public static async ResolveScheduleOwnerUser(
+        schedule: { ID?: string; Name?: string; OwnerUserID?: string | null },
+        contextUser: UserInfo
     ): Promise<UserInfo> {
         const ownerUserID = schedule.OwnerUserID?.trim();
         if (!ownerUserID) {
-            return fallbackContextUser;
+            throw new Error(`Cannot execute scheduled job "${schedule.Name ?? schedule.ID}": a valid owner is required.`);
         }
-        if (fallbackContextUser?.ID && UUIDsEqual(fallbackContextUser.ID, ownerUserID)) {
-            if (fallbackContextUser.IsActive === false) {
+        if (contextUser?.ID && UUIDsEqual(contextUser.ID, ownerUserID)) {
+            if (contextUser.IsActive === false) {
                 throw new Error(
                     `Cannot execute scheduled job "${schedule.Name ?? schedule.ID}": owner user ${ownerUserID} is inactive.`
                 );
             }
-            return fallbackContextUser;
+            return contextUser;
         }
         const userCache = (globalThis as { ___SINGLETON__UserCache?: GlobalUserCacheLookup }).___SINGLETON__UserCache;
         if (!userCache || typeof userCache.FindUser !== 'function') {
@@ -276,12 +282,12 @@ export abstract class BaseScheduledJob {
             );
         }
         const ownerUser = await userCache.FindUser({ ID: ownerUserID });
-        if (!ownerUser) {
+        if (!ownerUser?.ID || !UUIDsEqual(ownerUser.ID, ownerUserID)) {
             throw new Error(
                 `Cannot execute scheduled job "${schedule.Name ?? schedule.ID}": owner user ${ownerUserID} not found in UserCache.`
             );
         }
-        if (ownerUser.IsActive === false) {
+        if (ownerUser.IsActive !== true) {
             throw new Error(
                 `Cannot execute scheduled job "${schedule.Name ?? schedule.ID}": owner user ${ownerUserID} is inactive.`
             );

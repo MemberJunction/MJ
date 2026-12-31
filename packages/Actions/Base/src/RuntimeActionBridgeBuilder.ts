@@ -52,6 +52,14 @@ export interface BridgeContext {
      * today (it does not declare `SupportsAudience`), so this is normally absent; handlers pass it on or refuse.
      */
     audience?: ActionRunAudience;
+    /**
+     * Server-only flag set exclusively by `ActionEngine` when executing a stored, active, approved
+     * `Type='Runtime'` action whose `config.permissions.allowedActions` was reviewed at approval time.
+     * When true, actions explicitly listed in `config.permissions.allowedActions` dispatch as trusted
+     * nested actions; ad-hoc callers (such as `Execute Code`) leave this unset so every invoked action
+     * is evaluated by the active `ActionExecutionPolicy`.
+     */
+    trustAllowedActionsAsNested?: boolean;
 }
 
 /**

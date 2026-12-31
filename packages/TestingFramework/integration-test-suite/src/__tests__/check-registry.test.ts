@@ -624,6 +624,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'conversation-read-hardening': 13,
         'cos-inbox-skill-live': 3,
         'dataset-cache': 4,
+        'declared-columns': 5,
         'diagnostics': 4,
         'diagram-collaboration': 5,
         'docs-slides-sheets-library': 14,
@@ -929,7 +930,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(380);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(381);
     });
 });
 

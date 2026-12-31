@@ -75,6 +75,8 @@ describe('BuildInboxAgentContext', () => {
 
     const ctx = BuildInboxAgentContext('needsReply', 'ch-1', 't-1', data);
     expect(ctx).toEqual({
+      WorkspaceMode: 'inbox',
+      SchedulingSubView: null,
       ActiveView: 'needsReply',
       ActiveChannelID: 'ch-1',
       SelectedThreadID: 't-1',
@@ -85,6 +87,11 @@ describe('BuildInboxAgentContext', () => {
       RuleCount: 0,
       ActiveAgentSlotCount: 0,
     });
+    const schedCtx = BuildInboxAgentContext('needsReply', 'ch-1', 't-1', data, { Open: true, SubView: 'booking' });
+    expect(schedCtx.WorkspaceMode).toBe('scheduling');
+    expect(schedCtx.SchedulingSubView).toBe('booking');
+    expect(schedCtx.SelectedThreadID).toBeNull();
+    expect(schedCtx.ActiveChannelID).toBeNull();
     expect(JSON.stringify(ctx)).not.toContain('Secret body snippet');
   });
 });

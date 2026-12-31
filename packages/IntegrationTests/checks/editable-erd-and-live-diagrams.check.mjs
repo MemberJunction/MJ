@@ -197,7 +197,9 @@ export async function runEditableErdAndLiveDiagramsCheck(platform = 'sqlserver')
             { ID: 'fp-comp', Name: 'CompensationBand', Type: 'nvarchar', Sequence: 5, IsPrimaryKey: false, AllowsNull: true },
         ],
         FieldLevelSecurityApplies: true,
+        get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
         GetUserPermisions: () => ({ CanRead: true }),
+        get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
         GetDeniedReadFields: (u) => (u?.ID === restrictedUser.ID ? new Set(['CompensationBand']) : new Set()),
     };
 

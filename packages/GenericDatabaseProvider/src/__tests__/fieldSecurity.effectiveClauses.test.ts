@@ -158,7 +158,9 @@ function widgetsEntity(deniedFields: string[] = []): EntityInfo {
         UserViewMaxRows: 0,
         EnableFieldLevelSecurity: deniedFields.length > 0,
         FieldLevelSecurityApplies: deniedFields.length > 0,
+        EffectiveReadFieldSecurityApplies: deniedFields.length > 0,
         GetDeniedReadFields: () => new Set(deniedFields.map((f) => f.toLowerCase())),
+        GetEffectiveDeniedReadFields: () => new Set(deniedFields.map((f) => f.toLowerCase())),
         HasBinaryFields: false,
         HasSearchFields: true,
         GetUserPermisions: () => ({ CanRead: true }),
@@ -300,7 +302,7 @@ describe('a denied column and a missing column give a restricted caller the same
         expect(denied?.message).toBe(FieldSecurityDenialMessage('BankAccount', ENTITY_NAME));
     });
 
-    it('leaves the database error and the per-aggregate error alone for a caller denied nothing', async () => {
+    it('redacts database failures and preserves aggregate validation for an unrestricted caller', async () => {
         const provider = new ClauseTestProvider('sqlserver', [widgetsEntity()]);
         const aggregate = await provider.RunViewAs({ EntityName: ENTITY_NAME, Aggregates: [{ expression: 'MAX(BankAcount)' }] }, user);
         expect(aggregate.AggregateResults?.[0].error).toMatch(/not a column/);
@@ -308,6 +310,6 @@ describe('a denied column and a missing column give a restricted caller the same
         provider.FailWith = new Error("Invalid column name 'BankAcount'.");
         const result = await provider.RunViewAs({ EntityName: ENTITY_NAME, ExtraFilter: "BankAcount LIKE '1%'" }, user);
         expect(result.Success).toBe(false);
-        expect(result.ErrorMessage).toMatch(/Invalid column name/);
+        expect(result.ErrorMessage).toBe('The view query failed. Details are in the server log.');
     });
 });

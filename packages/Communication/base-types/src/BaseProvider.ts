@@ -276,6 +276,11 @@ export class MessageResult {
      */
     public ComplianceBlocked?: boolean;
     /**
+     * True when the message failed local processing (template rendering, etc.) before any provider was contacted.
+     * The same message would fail on every provider, so callers with a provider fallback chain should stop.
+     */
+    public ProcessingFailed?: boolean;
+    /**
      * True when this result was produced by a dry-run send (`Message.DryRun` was true): the
      * provider ran its full preflight + payload construction and reported success WITHOUT
      * contacting its external service. Absent/false for real sends.
@@ -2492,4 +2497,23 @@ export class MJCommunicationProviderEntityExtended extends MJCommunicationProvid
     public set MessageTypes(value: MJCommunicationProviderMessageTypeEntity[]) {
         this._providerMessageTypes = value;
     }
+}
+/** Ambiguous authentication evidence must fail closed, even with different header casing. */
+export function CollectInboundHeaders(entries: readonly { name?: string | null; value?: string | null }[]): Record<string, string> {
+    const headers: Record<string, string> = Object.create(null);
+    for (const entry of entries) {
+        const name = entry.name?.trim().toLowerCase();
+        if (!name) continue;
+        if (name === 'authentication-results' && name in headers) {
+            headers[name] = '';
+        } else if (!(name in headers)) {
+            headers[name] = entry.value ?? '';
+        }
+    }
+    return headers;
+}
+
+export interface InboundSenderAuthentication {
+    readonly Verified: boolean;
+    readonly Detail?: string;
 }

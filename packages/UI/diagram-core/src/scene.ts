@@ -324,6 +324,7 @@ export interface DiagramScene {
     Appearance: DiagramAppearance;
     Theme: DiagramResolvedTheme;
     Background: string;
+    ShowGrid?: boolean;
     HasExplicitPageSize: boolean;
     ClipToPage: boolean;
     ViewBox: DiagramRect;
@@ -2447,6 +2448,7 @@ export function BuildDiagramScene(
         Appearance: theme.Appearance,
         Theme: theme,
         Background: background,
+        ...(normalized.ShowGrid !== undefined ? { ShowGrid: normalized.ShowGrid } : {}),
         HasExplicitPageSize,
         ClipToPage,
         ViewBox,
@@ -2476,11 +2478,14 @@ export interface FrozenDiagramSceneEnvelope {
 export function IsFrozenDiagramSceneEnvelope(value: unknown): value is FrozenDiagramSceneEnvelope {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
     const obj = value as Record<string, unknown>;
+    const scene = obj['Scene'];
+    if (!scene || typeof scene !== 'object' || Array.isArray(scene)) return false;
+    const sceneRec = scene as Record<string, unknown>;
     return (
         obj['SceneSchema'] === 1 &&
         (obj['SourceType'] === 'Diagram' || obj['SourceType'] === 'Workflow') &&
         typeof obj['PageID'] === 'string' &&
-        Boolean(obj['Scene'] && typeof obj['Scene'] === 'object')
+        (sceneRec['ShowGrid'] === undefined || typeof sceneRec['ShowGrid'] === 'boolean')
     );
 }
 
@@ -2500,6 +2505,7 @@ export function BuildDiagramDocumentFromFrozenScene(
         Title: title,
         Direction: 'vertical',
         DefaultRouting: 'orthogonal',
+        ...(scene.ShowGrid !== undefined ? { ShowGrid: scene.ShowGrid } : {}),
         Pages: [{ ID: pageId, Name: 'Snapshot', Order: 0 }],
         Layers: [{ ID: layerId, PageID: pageId, Name: 'Frozen Scene', Order: 0, Visible: true, Locked: true }],
         Groups: scene.Groups.map((g) => ({

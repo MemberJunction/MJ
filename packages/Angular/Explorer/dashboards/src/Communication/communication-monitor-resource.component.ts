@@ -22,6 +22,7 @@ import { CompositeKey, type IMetadataProvider, RunView, RunViewResult } from '@m
 import type { ViewToggleOption } from '@memberjunction/ng-ui-components';
 import { TimeSeriesConfig } from '../AI/components/charts/time-series-chart.component';
 import { LoadCommsLogAggregates } from './communication-ui.helpers';
+import { ResolveCommunicationProviderVisual } from './communication-provider-registry';
 
 type MonitorLogRow = Pick<
     MJCommunicationLogEntity,
@@ -774,31 +775,15 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
     }
 
     private getProviderType(name: string): string {
-        const n = name.toLowerCase();
-        if (n.includes('twilio')) return 'SMS';
-        if (n.includes('expo') || n.includes('push')) return 'Push';
-        return 'Email';
+        return ResolveCommunicationProviderVisual(name).Channel;
     }
 
     private getProviderIconClass(name: string): string {
-        const n = name.toLowerCase();
-        if (n.includes('sendgrid') || n.includes('postmark')) return 'fa-solid fa-envelope';
-        if (n.includes('twilio')) return 'fa-solid fa-comment-sms';
-        if (n.includes('expo') || n.includes('push')) return 'fa-solid fa-mobile-screen-button';
-        if (n.includes('gmail') || n.includes('google')) return 'fa-brands fa-google';
-        if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'fa-brands fa-microsoft';
-        return 'fa-solid fa-server';
+        return ResolveCommunicationProviderVisual(name).IconClass;
     }
 
     private getProviderColorClass(name: string): string {
-        const n = name.toLowerCase();
-        if (n.includes('sendgrid')) return 'sendgrid';
-        if (n.includes('postmark')) return 'postmark';
-        if (n.includes('twilio')) return 'twilio';
-        if (n.includes('expo') || n.includes('push')) return 'expo-push';
-        if (n.includes('gmail') || n.includes('google')) return 'gmail';
-        if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'msgraph';
-        return '';
+        return ResolveCommunicationProviderVisual(name).LogoClass;
     }
 
     async GetResourceDisplayName(_data: ResourceData): Promise<string> {

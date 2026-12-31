@@ -1,4 +1,5 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
+import { GetInternalQueryFailureMessage } from "@memberjunction/generic-database-provider";
 import { RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
 import { LogError } from "@memberjunction/core";
@@ -104,7 +105,7 @@ export class RunAdhocQueryAction extends BaseAction {
                     TimeoutSeconds: timeout
                 }, params.ContextUser);
                 if (!queryResult.Success) {
-                    return AdhocQueryFailure(queryResult.ErrorMessage, timeout);
+                    return AdhocQueryFailure(GetInternalQueryFailureMessage(queryResult) ?? queryResult.ErrorMessage, timeout);
                 }
                 const results = AgentDataPolicyGuard.MaskRows(
                     (queryResult.Results || []) as Record<string, unknown>[],

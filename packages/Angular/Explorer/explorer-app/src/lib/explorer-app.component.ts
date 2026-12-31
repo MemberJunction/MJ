@@ -34,7 +34,7 @@ import { NavigationService, SharedService, AgentContextUpdate, RecordSourceConte
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { ClientToolResultEvent } from '@memberjunction/ai-agent-client';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { ConversationBridgeService, RealtimeSessionService, UICommandHandlerService } from '@memberjunction/ng-conversations';
+import { ConversationBridgeService, RealtimeSessionService, UICommandHandlerService, type OpenAppNavigationEvent } from '@memberjunction/ng-conversations';
 import { EnableChannelFrameCapture } from '@memberjunction/ng-realtime-channels';
 import { ApplicationManager, WorkspaceStateManager } from '@memberjunction/ng-base-application';
 import { AppContextSnapshot, ClientToolMetadata } from '@memberjunction/ai-core-plus';
@@ -941,8 +941,14 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     // The overlay is a floating panel, NOT a workspace tab — without an
     // explicit origin the crumb would blame whatever page sits behind it.
     this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey, {
-      recordSource: this.chatOverlayRecordSource()
+      recordSource: this.chatOverlayRecordSource(),
+      Provider: this.ProviderToUse,
     });
+  }
+
+  /** Handle inline App Navigation chip clicks from the floating chat overlay */
+  public async OnOverlayOpenApp(event: OpenAppNavigationEvent): Promise<void> {
+    await this.navigationService.OpenAppFromChat(event);
   }
 
   /**
@@ -1388,7 +1394,8 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
         // The AGENT opened this, from the chat — same origin as overlay
         // clicks, never the page the user happens to be standing on.
         this.navigationService.OpenEntityRecord(entityName, pkey, {
-          recordSource: this.chatOverlayRecordSource()
+          recordSource: this.chatOverlayRecordSource(),
+          Provider: md,
         });
         return { Success: true, Data: { Navigated: true } };
       }

@@ -126,6 +126,7 @@ Together, MemberJunction's Library & Visual Studio pillars compose into one cohe
 
 ## Related Guides
 
+- [MJ Diagrams Guide](MJ_DIAGRAMS_GUIDE.md)
 - [Diagram Core (`@memberjunction/diagram-core`) Guide](DIAGRAM_CORE_GUIDE.md)
 - [MJ Media Studio Guide](MJ_MEDIA_STUDIO_GUIDE.md)
 - [Docs, Slides, Sheets, Version Compare & Library Architecture Guide](DOCS_SLIDES_SHEETS_ARCHITECTURE.md)

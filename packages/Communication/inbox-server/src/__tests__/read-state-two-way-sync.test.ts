@@ -261,6 +261,7 @@ function createInMemoryProvider(tables: Record<string, MockRow[]>): IMetadataPro
     Name: name,
     Fields: [],
     FieldLevelSecurityApplies: false,
+    get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
     CheckPermissions: () => true,
     GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
     GetDeniedUpdateFields: () => [],

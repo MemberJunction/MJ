@@ -701,18 +701,18 @@ interface InvokeActionArgs {
 function resolveAllowedAction(
     ctx: BridgeContext,
     args: InvokeActionArgs
-): MJActionEntity_IRuntimeActionReference {
+): { ref: MJActionEntity_IRuntimeActionReference; fromExplicitAllowlist: boolean } {
     const allowed = ctx.config.permissions.allowedActions;
     const allowAny = (ctx.config.permissions as { allowAnyAction?: boolean }).allowAnyAction === true;
     if (args.ActionID) {
         const hit = allowed.find((a) => UUIDsEqual(a.id, args.ActionID!));
-        if (hit) return hit;
-        if (allowAny) return { id: args.ActionID, name: args.ActionName ?? args.ActionID };
+        if (hit) return { ref: hit, fromExplicitAllowlist: true };
+        if (allowAny) return { ref: { id: args.ActionID, name: args.ActionName ?? args.ActionID }, fromExplicitAllowlist: false };
     }
     if (args.ActionName) {
         const hit = resolveAllowedByName(allowed, args.ActionName);
-        if (hit) return hit;
-        if (allowAny) return { id: args.ActionName, name: args.ActionName };
+        if (hit) return { ref: hit, fromExplicitAllowlist: true };
+        if (allowAny) return { ref: { id: args.ActionName, name: args.ActionName }, fromExplicitAllowlist: false };
     }
     throw new Error(
         `Action '${args.ActionName ?? args.ActionID}' is not in this runtime action's allowedActions. ` +
@@ -729,7 +729,7 @@ async function handleInvokeAction(
     Message: string | null;
     OutputParams: Record<string, unknown>;
 }> {
-    const allowedRef = resolveAllowedAction(ctx, args);
+    const { ref: allowedRef, fromExplicitAllowlist } = resolveAllowedAction(ctx, args);
 
     const engine = ActionEngineServer.Instance;
     // Lazy-load action metadata.
@@ -754,9 +754,10 @@ async function handleInvokeAction(
         return p;
     });
 
-    const result = await engine.RunAction({
+    const dispatchParams = {
         Action: actionRecord,
         ContextUser: ctx.contextUser,
+        ...(ctx.provider ? { Provider: ctx.provider } : {}),
         Filters: [],
         Params: runParams,
         AbortSignal: ctx.abortSignal,
@@ -765,7 +766,13 @@ async function handleInvokeAction(
         // nested action (which the engine refuses unless the action supports it) instead of being dropped.
         RunScope: ctx.runScope,
         Audience: ctx.audience
-    });
+    };
+    const useTrustedNested = ctx.trustAllowedActionsAsNested === true
+        && fromExplicitAllowlist
+        && typeof engine.RunNestedAction === 'function';
+    const result = useTrustedNested
+        ? await engine.RunNestedAction(dispatchParams)
+        : await engine.RunAction(dispatchParams);
 
     const outputParams: Record<string, unknown> = {};
     for (const p of result.Params ?? []) {
@@ -776,7 +783,7 @@ async function handleInvokeAction(
 
     return {
         Success: result.Success,
-        ResultCode: result.Result?.ResultCode ?? null,
+        ResultCode: result.Result?.ResultCode ?? result.ResultCode ?? null,
         Message: result.Message ?? null,
         OutputParams: outputParams
     };

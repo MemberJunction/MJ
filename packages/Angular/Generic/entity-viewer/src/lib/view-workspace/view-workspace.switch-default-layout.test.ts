@@ -115,7 +115,7 @@ function makeEntity(): EntityInfo {
     ID: ENTITY_ID,
     Name: 'Accounts',
     DisplayNameOrName: 'Accounts',
-    GetDeniedReadFields: () => new Set<string>(),
+    GetEffectiveDeniedReadFields: () => new Set<string>(),
     Fields: [
       makeField({ ID: 'f1', Name: 'AccountName', DisplayNameOrName: 'Account Name', DefaultColumnWidth: 200 }),
       makeField({ ID: 'f2', Name: 'Status', DisplayNameOrName: 'Status', DefaultColumnWidth: 120 }),

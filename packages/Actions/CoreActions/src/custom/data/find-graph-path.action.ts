@@ -68,6 +68,7 @@ const NODE_LIMIT_NOTICE_PATTERN = /stopped at the \d+-node limit|stopped at the 
  */
 @RegisterClass(BaseAction, 'Find Graph Path')
 export class FindGraphPathAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
     private static readonly MAX_DEPTH = 4;
     private static readonly MAX_NODES_CAP = 200;
 

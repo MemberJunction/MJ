@@ -98,7 +98,9 @@ describe('MJEntityERDComponent (DOM)', () => {
       Fields: fields,
       RelatedEntities: [],
       FieldLevelSecurityApplies: true,
+      EffectiveReadFieldSecurityApplies: true,
       GetDeniedReadFields: (u: UserInfo) => (u === restrictedUser ? new Set(['restrictedduesrate']) : new Set<string>()),
+      GetEffectiveDeniedReadFields: (u: UserInfo) => (u === restrictedUser ? new Set(['restrictedduesrate']) : new Set<string>()),
     } as unknown as EntityInfo;
 
     const restrictedProvider = {

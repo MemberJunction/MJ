@@ -64,6 +64,17 @@ export function SQLObjectKeyFromDescription(description: string): string | null 
     return `${parts[parts.length - 2]}.${parts[parts.length - 1]}`.toLowerCase();
 }
 
+const DESCRIBED_WITHOUT_VIEW = /^(?:(?:CREATE(?: OR ALTER)?|ALTER|DROP) (?:PROCEDURE|PROC|FUNCTION|TRIGGER|INDEX)|(?:GRANT|DENY|REVOKE) ON) /i;
+
+/**
+ * True when a batch description, or a failure message that starts with one, says the batch cannot have
+ * been the one that writes a view. SQL Server requires `CREATE VIEW` to be the first statement of its
+ * batch, so a batch that creates a routine, a trigger or an index, or grants something, holds none.
+ */
+export function NeverWritesView(description: string): boolean {
+    return DESCRIBED_WITHOUT_VIEW.test(description.trim());
+}
+
 /** Formats a failure for one-line logs and the run's failure summary. */
 export function DescribeSQLPassFailure(failure: SQLPassFailure): string {
     return `[${failure.Step}]${failure.EntityName ? ` ${failure.EntityName}:` : ''} ${failure.Message}`;
