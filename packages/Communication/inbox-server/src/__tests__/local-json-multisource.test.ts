@@ -1,3 +1,4 @@
+import { AllowInMemoryAccountSyncLeaseForTestProvider } from '../engine/inbox-account-sync-lease.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -225,7 +226,9 @@ function makeInMemoryProvider(
       return out;
     },
   };
-  return provider as unknown as IMetadataProvider;
+  const typedProvider = provider as unknown as IMetadataProvider;
+  AllowInMemoryAccountSyncLeaseForTestProvider(typedProvider);
+  return typedProvider;
 }
 
 function buildMultiSourceFixture(mailbox: string): LocalJsonMailboxState {

@@ -83,4 +83,36 @@ describe('MJEntityFieldEntityServer encryption settings', () => {
         expect(save).not.toHaveBeenCalled();
         expect(await fieldAs(OWNER, ordinary({ Encrypt: false })).Save({ ReplayOnly: true })).toBe(true);
     });
+
+    describe('together with a change to Configuration.DeclaredColumn', () => {
+        const declared = JSON.stringify({ DeclaredColumn: { Sources: [{ Entity: 'Accounts', Field: 'Name' }] } });
+
+        /** A save that both opens up an ordinary field's encryption and adds a declared-column record. */
+        function changingBoth(caller: { ID: string; Type: string }): MJEntityFieldEntityServer {
+            const field = fieldAs(caller, ordinary({ AllowDecryptInAPI: true, Configuration: declared }));
+            const values: Record<string, unknown> = { Configuration: { OldValue: null, Value: declared, Dirty: true }, AllowDecryptInAPI: { Dirty: true } };
+            Object.defineProperty(field, 'GetFieldByName', { value: (column: string) => values[column] ?? { Dirty: false }, configurable: true });
+            return field;
+        }
+
+        it('reports both reasons, each on its own column', () => {
+            const result = changingBoth(DEVELOPER).Validate();
+            expect(result.Success).toBe(false);
+            expect(result.Errors.map((e) => e.Source)).toEqual(['Configuration', 'AllowDecryptInAPI']);
+        });
+
+        it('still refuses the declared column when the caller may change the encryption', () => {
+            expect(changingBoth(OWNER).Validate().Errors.map((e) => e.Source)).toEqual(['Configuration']);
+        });
+
+        it('gives both reasons for a ReplayOnly save', async () => {
+            const save = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+            const field = changingBoth(DEVELOPER);
+            expect(await field.Save({ ReplayOnly: true })).toBe(false);
+            expect(save).not.toHaveBeenCalled();
+            const recorded = JSON.stringify(vi.mocked(field.RegisterResultHistoryEntry).mock.calls);
+            expect(recorded).toContain('Only CodeGen writes');
+            expect(recorded).toContain('Only an Owner');
+        });
+    });
 });

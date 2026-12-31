@@ -12,8 +12,7 @@ import {
     type RemoteOpInvokeOptions,
     type RemoteOpResult,
     UserInfo,
-    WellKnownUserSource,
-} from '@memberjunction/core';
+    WellKnownUserSource, RemoteOperationGovernanceRegistry, type RemoteOpScopeAuthorizerParams } from '@memberjunction/core';
 import { RemoteOperationEngineBase } from '@memberjunction/core-entities';
 import { EncodeRecordingShard } from '@memberjunction/ai-core-plus';
 import { BytesToBase64 } from '@memberjunction/global';
@@ -297,34 +296,42 @@ describe('F23: Notetaker Remote Operations through ExecuteRemoteOperationResolve
         expect(magicRes.success).toBe(false);
         expect(magicRes.resultCode).toBe('FORBIDDEN');
 
-        // F23: Restricted API keys lacking RequiredScope ('entity:update') are refused by ExecuteRemoteOperationResolver
-        const checkScopeSpy = vi
-            .spyOn(resolver as unknown as { CheckAPIKeyScopeAuthorization: (...args: unknown[]) => Promise<void> }, 'CheckAPIKeyScopeAuthorization')
-            .mockRejectedValueOnce(new Error('API key lacks required scope entity:update'));
+        // F23: Restricted API keys lacking RequiredScope ('entity:update') are refused centrally by DispatchRemoteOperationInProcess
+        const prevAuthorizer = RemoteOperationGovernanceRegistry.Instance.GetScopeAuthorizer();
+        const scopeAuthorizerSpy = vi.fn(async (_params: RemoteOpScopeAuthorizerParams): Promise<void> => {
+            throw new Error('API key lacks required scope entity:update');
+        });
+        RemoteOperationGovernanceRegistry.Instance.RegisterScopeAuthorizer(scopeAuthorizerSpy);
         const apiKeyCtx: AppContext = {
             ...ctx,
             userPayload: {
                 ...ctx.userPayload,
                 apiKeyId: 'API-KEY-READONLY-1',
+                apiKeyHash: 'readonly-api-key-hash-1',
             },
         };
-        const scopeRefused = await resolver.ExecuteRemoteOperation(
-            {
-                operationKey: 'Notetaker.StartSession',
-                inputJSON: JSON.stringify({
-                    DisclosureMethod: 'Posted To Meeting',
-                    DisclosureNoticeText: 'Recording.',
-                    DisclosurePostedAt: nowIso,
-                }),
-                invokeMode: 'attached',
-            },
-            apiKeyCtx,
-            pubSub
-        );
-        expect(checkScopeSpy).toHaveBeenCalledWith('entity:update', 'Notetaker.StartSession', apiKeyCtx.userPayload);
-        expect(scopeRefused.success).toBe(false);
-        expect(scopeRefused.errorMessage).toContain('entity:update');
-        checkScopeSpy.mockRestore();
+        try {
+            const scopeRefused = await resolver.ExecuteRemoteOperation(
+                {
+                    operationKey: 'Notetaker.StartSession',
+                    inputJSON: JSON.stringify({
+                        DisclosureMethod: 'Posted To Meeting',
+                        DisclosureNoticeText: 'Recording.',
+                        DisclosurePostedAt: nowIso,
+                    }),
+                    invokeMode: 'attached',
+                },
+                apiKeyCtx,
+                pubSub
+            );
+            expect(scopeAuthorizerSpy).toHaveBeenCalledWith(
+                expect.objectContaining({ ScopePath: 'entity:update', ResourceId: 'Notetaker.StartSession' }),
+            );
+            expect(scopeRefused.success).toBe(false);
+            expect(scopeRefused.resultCode).toBe('SCOPE_DENIED');
+        } finally {
+            RemoteOperationGovernanceRegistry.Instance.RegisterScopeAuthorizer(prevAuthorizer);
+        }
 
         // F23: Runtime input validation rejects invalid AudioChannel, oversized Base64 before decode, and NaN RecordingOffsetMs
         const badChannelRes = await resolver.ExecuteRemoteOperation(

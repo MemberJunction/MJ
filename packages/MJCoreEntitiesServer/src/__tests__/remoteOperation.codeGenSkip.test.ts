@@ -55,10 +55,18 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public CodeApprovalStatus: string | null = null;
         public LibrariesObject: unknown = null;
         public ContextCurrentUser = null;
+        public EntityInfo = { ID: 'ent-ro', Name: 'MJ: Remote Operations' };
+        public PrimaryKey = {
+            ToWhereClause: () => `ID='${this.ID}'`,
+            ToConcatenatedString: () => `ID|${this.ID}`,
+        };
         public ProviderToUse = {
             BeginTransaction: vi.fn().mockResolvedValue(true),
             CommitTransaction: vi.fn().mockResolvedValue(true),
             RollbackTransaction: vi.fn().mockResolvedValue(true),
+        };
+        public RunViewProviderToUse = {
+            RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
         };
 
         protected fields = new Map<string, StubField>([

@@ -9,6 +9,7 @@ export * from './lib/shared.service';
 export * from './lib/base-resource-component'
 export * from './lib/base-navigation-component';
 export * from './lib/navigation.service';
+export * from './lib/entity-record-opener';
 export * from './lib/moved-nav-items';
 export * from './lib/record-open-style';
 export * from './lib/record-delete';

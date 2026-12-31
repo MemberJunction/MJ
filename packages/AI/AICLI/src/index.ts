@@ -14,6 +14,8 @@ export { ExecutionLogger, CreateExecutionLogger, createExecutionLogger } from '.
 export { InitializeMJProvider, initializeMJProvider, GetConnectionPool, getConnectionPool, CloseMJProvider, closeMJProvider, FlushStdout } from './lib/mj-provider';
 export { LoadAIConfig, loadAIConfig } from './config';
 export { AuditAnalyzer } from './lib/audit-analyzer';
+export { ReadAgentPayload } from './lib/agent-payload';
+export type { AgentPayloadSource } from './lib/agent-payload';
 export { AuditFormatter } from './lib/audit-formatter';
 // The audit renderer's format union — exported so the CLI can type its resolved
 // format value instead of casting.

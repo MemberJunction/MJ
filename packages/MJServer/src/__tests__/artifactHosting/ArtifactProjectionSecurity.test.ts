@@ -9,7 +9,7 @@ import { ArtifactProjectionRegistry, CheckEmbedDepth, IsolatedSvg } from '../../
 import { PageEmbeds } from '../../artifactHosting/PageEmbeds.js';
 import { PublicFields, PublicScalar, ResolveQueryEntities } from '../../artifactHosting/SourceProjection.js';
 import { DeliveryFixture } from '../pages/artifactDeliveryFixture.js';
-import { AddNestedVideo, ARTIFACT, BLOCK, FILE, Fixture, NOW, PAGE, PUBLISHER, RENDITION, SECRET, VERSION } from './fixture.js';
+import { AddNestedVideo, ARTIFACT, BLOCK, FILE, Field, Fixture, NOW, PAGE, PUBLISHER, RENDITION, SECRET, VERSION } from './fixture.js';
 
 // These unit fixtures route through ApiRoute without loading a deployment's database settings.
 vi.mock('../../config.js', () => ({ configInfo: { apiBasePath: '/api', publicUrl: 'https://service.example.org/api' } }));
@@ -26,7 +26,7 @@ describe('Allowlisted public projection', () => {
         const entity = world.provider.EntityByName('Teams');
         Object.defineProperties(entity, {
             FieldLevelSecurityApplies: { value: false }, GetDeniedReadFields: { value: () => new Set(['salary']) },
-            Fields: { value: [{ Name: 'Salary', CodeName: 'Comp' }, { Name: 'Team', CodeName: 'Team' }] }
+            Fields: { value: [Field('Salary', 'Comp'), Field('Team')] }
         });
         expect(PublicFields(entity, world.publisher, ['Team', 'Comp', 'Salary', 'Other'])).toEqual(['Team']);
     });
@@ -35,9 +35,12 @@ describe('Allowlisted public projection', () => {
         expect(() => ResolveQueryEntities(provider, [])).toThrow();
         provider.EntityByID = () => undefined;
         expect(() => ResolveQueryEntities(provider, [PAGE])).toThrow();
-        provider.EntityByID = () => ({ FieldLevelSecurityApplies: true } as EntityInfo);
+        provider.EntityByID = () => ({ FieldLevelSecurityApplies: true, EffectiveReadFieldSecurityApplies: true } as EntityInfo);
         expect(() => ResolveQueryEntities(provider, [PAGE])).toThrow();
-        provider.EntityByID = () => ({ FieldLevelSecurityApplies: false } as EntityInfo);
+        // Declared columns alone: a saved query's result does not say which of them it read.
+        provider.EntityByID = () => ({ FieldLevelSecurityApplies: false, EffectiveReadFieldSecurityApplies: true } as EntityInfo);
+        expect(() => ResolveQueryEntities(provider, [PAGE])).toThrow();
+        provider.EntityByID = () => ({ FieldLevelSecurityApplies: false, EffectiveReadFieldSecurityApplies: false } as EntityInfo);
         expect(ResolveQueryEntities(provider, [PAGE])).toHaveLength(1);
     });
     it.each(['approved', 'invalid signature', 'later restricted', 'changed content'])('validates the nested artifact and its frozen evidence for %s', async state => {

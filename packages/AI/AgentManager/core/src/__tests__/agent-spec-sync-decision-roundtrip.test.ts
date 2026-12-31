@@ -69,6 +69,7 @@ vi.mock('@memberjunction/ai-core-plus', () => ({
     AgentSpec: vi.fn(),
     AgentActionSpec: vi.fn(),
     SubAgentSpec: vi.fn(),
+    DefaultInvocationModeForAgentType: () => 'Any',
 }));
 
 import { UserInfo } from '@memberjunction/core';

@@ -1,12 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import type { AgentSpec } from '@memberjunction/ai-core-plus';
+import { FLOW_AGENT_TYPE_ID, LOOP_AGENT_TYPE_ID } from '../agent-kind';
 import {
     ComputeAgentSpecDiff,
     DiagnoseAgentSpec,
-    FLOW_AGENT_TYPE_ID,
     FormatAgentSpecDiagnosticsMarkdown,
     FormatAgentSpecDiffMarkdown,
-    LOOP_AGENT_TYPE_ID,
 } from '../agent-spec-diagnostics';
 
 const ACTION_GET_RECORD = '11111111-1111-4111-8111-111111111111';
@@ -182,6 +181,18 @@ describe('DiagnoseAgentSpec', () => {
         brokenFlow.Steps![0].StartingStep = true;
         const reportAfterStartFix = DiagnoseAgentSpec(brokenFlow);
         expect(reportAfterStartFix.Findings.some((f) => f.Code === 'INVALID_FLOW_GRAPH' && f.Message.includes('IncompleteFork'))).toBe(true);
+    });
+
+    it('notes a Flow that is offered in chat, without calling it a defect', () => {
+        const flow = (InvocationMode: AgentSpec['InvocationMode']): AgentSpec => makeHealthyLoopSpec({
+            TypeID: FLOW_AGENT_TYPE_ID, Prompts: [], InvocationMode,
+        });
+        const finding = (spec: AgentSpec) => DiagnoseAgentSpec(spec).Findings.find((f) => f.Code === 'FLOW_OFFERED_IN_CHAT');
+
+        expect(finding(flow('Any'))).toMatchObject({ Severity: 'info', Path: 'InvocationMode' });
+        expect(finding(flow('Top-Level'))).toBeDefined();
+        expect(finding(flow('Sub-Agent'))).toBeUndefined();
+        expect(finding(makeHealthyLoopSpec({ InvocationMode: 'Any' }))).toBeUndefined();
     });
 
     it('flags #8324 Entity-Layer Inbox Binding Guard bypass anti-pattern when raw Get Record targets MJ: Inbox Threads', () => {

@@ -1,3 +1,4 @@
+import { AllowInMemoryAccountSyncLeaseForTestProvider } from '../engine/inbox-account-sync-lease.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -499,6 +500,7 @@ function createInMemoryProvider(
     }),
   } as unknown as TestMetadataProvider;
 
+  AllowInMemoryAccountSyncLeaseForTestProvider(provider);
   return provider;
 }
 

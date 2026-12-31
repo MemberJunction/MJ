@@ -1944,4 +1944,40 @@ describe('diagram-crdt-codec (shared L0 single source of truth in @memberjunctio
             docB.destroy();
         }
     });
+
+    it('round-trips per-document ShowGrid, Preset erd, and InitialViewport through CRDT and rejects malformed ShowGrid', () => {
+        const base = createIcfSampleDiagram('Grid Persistence Check');
+        base.ShowGrid = false;
+        base.Preset = 'erd';
+        base.InitialViewport = { PageID: 'page-1', Center: { X: 120, Y: 90 }, Zoom: 1.25 };
+        const ydoc = new Y.Doc();
+        expect(PopulateDiagramCrdt(ydoc, base, { Origin: 'seed' })).toBe(true);
+
+        const materialized = ReadDiagramFromCrdt(ydoc);
+        expect(materialized?.Document.ShowGrid).toBe(false);
+        expect(materialized?.Document.Preset).toBe('erd');
+        expect(materialized?.Document.InitialViewport).toEqual(base.InitialViewport);
+
+        const res = ApplyDiagramOperationsToCrdt(
+            ydoc,
+            [{ Kind: 'set-meta', Changes: { ShowGrid: true } }],
+            'local',
+        );
+        expect(res.Applied).toBe(true);
+        const afterToggle = ReadDiagramFromCrdt(ydoc);
+        expect(afterToggle?.Document.ShowGrid).toBe(true);
+        expect(afterToggle?.Document.Preset).toBe('erd');
+        expect(afterToggle?.Document.InitialViewport).toEqual(base.InitialViewport);
+        expect(DIAGRAM_META_MUTABLE_KEYS).toContain('ShowGrid');
+        expect(DIAGRAM_META_MUTABLE_KEYS).toContain('InitialViewport');
+
+        // Malformed ShowGrid in CRDT must be rejected instead of silently defaulting
+        expect(ValidateDiagramCrdtOperationShape({ Kind: 'set-meta', Changes: { ShowGrid: 'false' } }).Valid).toBe(false);
+        ydoc.transact(() => {
+            ydoc.getMap<unknown>(DIAGRAM_META_MAP).set('ShowGrid', 'false');
+        }, 'corrupt');
+        expect(ReadRawDiagramFromCrdt(ydoc).Errors.some((e) => e.includes('ShowGrid'))).toBe(true);
+        expect(ReadDiagramFromCrdt(ydoc)).toBeNull();
+        ydoc.destroy();
+    });
 });

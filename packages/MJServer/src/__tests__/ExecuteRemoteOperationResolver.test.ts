@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { PubSubEngine } from 'type-graphql';
 
 vi.mock('../config.js', () => ({
@@ -18,8 +18,9 @@ import {
     type RemoteOpServerContext,
 } from '@memberjunction/core';
 import { RemoteOperationEngineBase } from '@memberjunction/core-entities';
-import { DispatchRemoteOperationInProcess } from '@memberjunction/core';
+import { DispatchRemoteOperationInProcess, RemoteOperationGovernanceRegistry, type RemoteOpScopeAuthorizer, type RemoteOpScopeAuthorizerParams } from '@memberjunction/core';
 import { ExecuteRemoteOperationResolver, ExecuteRemoteOperationInput } from '../resolvers/ExecuteRemoteOperationResolver.js';
+import { InstallRemoteOperationServerGovernance } from '../operations/RemoteOperationServerGovernance.js';
 import type { AppContext } from '../types.js';
 
 interface TestOpInput {
@@ -48,12 +49,15 @@ class ContextEchoOperation extends BaseRemotableOperation<TestOpInput, TestOpOut
         return context?.requestOrigin !== 'https://evil.example.com';
     }
 
+    public static ExecuteCount = 0;
+
     protected override async InternalExecute(
         input: TestOpInput,
         _provider: IMetadataProvider,
         _user: UserInfo,
         context: RemoteOpServerContext,
     ): Promise<TestOpOutput> {
+        ContextEchoOperation.ExecuteCount++;
         return {
             echoed: input.message,
             origin: context.requestOrigin,
@@ -103,10 +107,22 @@ describe('ExecuteRemoteOperationResolver', () => {
         asyncIterator: vi.fn(),
     } as PubSubEngine;
 
+    let previousScopeAuthorizer: RemoteOpScopeAuthorizer | undefined;
+    let scopeAuthorizerMock: ReturnType<typeof vi.fn>;
+
     beforeEach(() => {
+        ContextEchoOperation.ExecuteCount = 0;
         vi.spyOn(RemoteOperationEngineBase.Instance, 'Config').mockResolvedValue(undefined);
         vi.spyOn(RemoteOperationEngineBase.Instance, 'IsInvokable').mockReturnValue({ Invokable: true });
         vi.spyOn(RemoteOperationEngineBase.Instance, 'GetContractFingerprint').mockReturnValue(undefined);
+        InstallRemoteOperationServerGovernance();
+        previousScopeAuthorizer = RemoteOperationGovernanceRegistry.Instance.GetScopeAuthorizer();
+        scopeAuthorizerMock = vi.fn(async (_params: RemoteOpScopeAuthorizerParams): Promise<void> => undefined);
+        RemoteOperationGovernanceRegistry.Instance.RegisterScopeAuthorizer(scopeAuthorizerMock);
+    });
+
+    afterEach(() => {
+        RemoteOperationGovernanceRegistry.Instance.RegisterScopeAuthorizer(previousScopeAuthorizer);
     });
 
     function buildContext(overrides: Partial<AppContext> = {}): {
@@ -148,21 +164,21 @@ describe('ExecuteRemoteOperationResolver', () => {
         return { ctx, capturedOptions };
     }
 
-    it('blocks a workflow:read-only API key from enabling paid workflow previews before dispatch', async () => {
-        class ReadOnlyResolver extends ExecuteRemoteOperationResolver {
-            protected override async CheckAPIKeyScopeAuthorization(scope: string): Promise<void> {
-                if (scope !== 'workflow:read') throw new Error('Missing scope ' + scope);
+    it('blocks a workflow:read-only API key from enabling paid workflow previews before execution', async () => {
+        scopeAuthorizerMock.mockImplementation(async (params: RemoteOpScopeAuthorizerParams): Promise<void> => {
+            if (params.ScopePath !== 'workflow:read') {
+                throw new Error('Missing scope ' + params.ScopePath);
             }
-        }
-        const { ctx, capturedOptions } = buildContext();
-        const result = await new ReadOnlyResolver().ExecuteRemoteOperation({
+        });
+        const { ctx } = buildContext();
+        const result = await new ExecuteRemoteOperationResolver().ExecuteRemoteOperation({
             operationKey: new WorkflowPreviewServerOperation().OperationKey,
             inputJSON: JSON.stringify({ ArtifactID: 'artifact', AllowAIExecution: true, MaxBudgetUSD: 0.25 }),
             invokeMode: 'attached',
         }, ctx, pubSub);
         expect(result.success).toBe(false);
-        expect(result.errorMessage).toContain('Missing scope workflow:write');
-        expect(capturedOptions).toEqual([]);
+        expect(result.resultCode).toBe('SCOPE_DENIED');
+        expect(scopeAuthorizerMock).toHaveBeenCalledWith(expect.objectContaining({ ScopePath: 'workflow:write' }));
     });
 
     it('forwards RequestOrigin, ClientIp, sessionId, and apiKeyHash into RouteOperation and Authorize/InternalExecute', async () => {
@@ -228,7 +244,7 @@ describe('ExecuteRemoteOperationResolver', () => {
         );
         expect(res.success).toBe(false);
         expect(res.resultCode).toBe('CONTRACT_MISMATCH');
-        expect(capturedOptions).toHaveLength(0);
+        expect(ContextEchoOperation.ExecuteCount).toBe(0);
     });
 
     it('surfaces custom RemoteOperationError ResultCodes on the GraphQL result', async () => {
@@ -287,11 +303,11 @@ describe('ExecuteRemoteOperationResolver', () => {
         expect(blockedMagicRes.success).toBe(false);
         expect(blockedMagicRes.resultCode).toBe('FORBIDDEN');
         expect(blockedMagicRes.errorMessage).toContain('Magic Link');
-        expect(capturedOptions).toHaveLength(1);
+        expect(ContextEchoOperation.ExecuteCount).toBe(1);
 
         // S4: Normal user invoking an op whose GetScopeResourceIds returns [] fails closed with INVALID_INPUT
+        scopeAuthorizerMock.mockClear();
         const { ctx: normalCtx } = buildContext();
-        const scopeCheckSpy = vi.spyOn(resolver as unknown as { CheckAPIKeyScopeAuthorization: () => Promise<void> }, 'CheckAPIKeyScopeAuthorization');
         const emptyScopeRes = await resolver.ExecuteRemoteOperation(
             {
                 operationKey: 'TestServer.ArtifactMagicBlocked',
@@ -303,6 +319,6 @@ describe('ExecuteRemoteOperationResolver', () => {
         );
         expect(emptyScopeRes.success).toBe(false);
         expect(emptyScopeRes.resultCode).toBe('INVALID_INPUT');
-        expect(scopeCheckSpy).not.toHaveBeenCalled();
+        expect(scopeAuthorizerMock).not.toHaveBeenCalled();
     });
 });

@@ -130,7 +130,9 @@ describe('ERDCompositeComponent (DOM)', () => {
       ],
       RelatedEntities: [],
       FieldLevelSecurityApplies: true,
+      EffectiveReadFieldSecurityApplies: true,
       GetDeniedReadFields: (u: UserInfo) => (u === restrictedUser ? new Set(['restrictedduesrate']) : new Set<string>()),
+      GetEffectiveDeniedReadFields: (u: UserInfo) => (u === restrictedUser ? new Set(['restrictedduesrate']) : new Set<string>()),
     } as unknown as EntityInfo;
 
     const sessionEntity = {
@@ -148,7 +150,9 @@ describe('ERDCompositeComponent (DOM)', () => {
       ],
       RelatedEntities: [],
       FieldLevelSecurityApplies: false,
+      EffectiveReadFieldSecurityApplies: false,
       GetDeniedReadFields: () => new Set<string>(),
+      GetEffectiveDeniedReadFields: () => new Set<string>(),
     } as unknown as EntityInfo;
 
     const restrictedProvider = {

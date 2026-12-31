@@ -1,5 +1,5 @@
 /**
- * @fileoverview Option A Meeting Invite RSVP + Live Cross-Calendar Conflict Card and
+ * @fileoverview Meeting Invite RSVP + Live Cross-Calendar Conflict Card and
  * Attachment Preview Cards rendered inside {@link MobileInboxThreadDetail}.
  * Consumes shared L0 `BuildInviteConflictSummaryLabel` & `ValidateSafeMeetingJoinUrl` from
  * `@memberjunction/inbox-core/calendar`. Primary Action Button (`Join` / `Accept`) leftmost.

@@ -162,6 +162,11 @@ const INSPECTOR_ACCENT_TOKENS: ReadonlyArray<{ Value: string; Label: string }> =
                             <option value="orthogonal">Orthogonal</option><option value="curved">Curved</option><option value="straight">Straight</option>
                         </select>
                     </label>
+                    <label class="mj-di__field"><span class="mj-di__label">Canvas Grid</span>
+                        <select class="mj-di__select" data-testid="inspector-doc-show-grid" [value]="EffectiveShowGrid ? 'on' : 'off'" (change)="OnDocShowGridChange($event)">
+                            <option value="on">Visible</option><option value="off">Hidden</option>
+                        </select>
+                    </label>
                     <label class="mj-di__field"><span class="mj-di__label">Theme Appearance</span>
                         <select class="mj-di__select" data-testid="inspector-doc-appearance" [value]="Appearance" (change)="OnAppearanceSelect($event)">
                             <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
@@ -190,6 +195,7 @@ export class DiagramInspectorComponent {
     private _selection: DiagramSelection = { NodeIDs: [], EdgeIDs: [], GroupIDs: [], AnnotationIDs: [] };
     private _readOnly = false;
     private _appearance: 'system' | 'light' | 'dark' = 'system';
+    private _showGrid: boolean | null = null;
 
     public readonly ShapeKinds = INSPECTOR_SHAPE_KINDS;
     public readonly AccentTokens = INSPECTOR_ACCENT_TOKENS;
@@ -206,8 +212,16 @@ export class DiagramInspectorComponent {
     @Input() public set Appearance(value: 'system' | 'light' | 'dark') { this._appearance = value ?? 'system'; }
     public get Appearance(): 'system' | 'light' | 'dark' { return this._appearance; }
 
+    @Input() public set ShowGrid(value: boolean | null) { this._showGrid = value === null || value === undefined ? null : Boolean(value); }
+    public get ShowGrid(): boolean | null { return this._showGrid; }
+
+    public get EffectiveShowGrid(): boolean {
+        return this._showGrid ?? (this._document?.ShowGrid ?? true);
+    }
+
     @Output() public readonly OperationsRequested = new EventEmitter<readonly DiagramOperation[]>();
     @Output() public readonly AppearanceChanged = new EventEmitter<'system' | 'light' | 'dark'>();
+    @Output() public readonly ShowGridChanged = new EventEmitter<boolean>();
     @Output() public readonly DuplicateRequested = new EventEmitter<void>();
     @Output() public readonly AlignRequested = new EventEmitter<DiagramAlignment>();
     @Output() public readonly DistributeRequested = new EventEmitter<DiagramDistributionAxis>();
@@ -258,6 +272,17 @@ export class DiagramInspectorComponent {
     public OnDocTitleChange(event: Event): void { this.emitOps([{ Type: 'update_document', Changes: { Title: (event.target as HTMLInputElement).value } }]); }
     public OnDocDirectionChange(event: Event): void { this.emitOps([{ Type: 'update_document', Changes: { Direction: (event.target as HTMLSelectElement).value as DiagramLayoutDirection } }]); }
     public OnDocRoutingChange(event: Event): void { this.emitOps([{ Type: 'update_document', Changes: { DefaultRouting: (event.target as HTMLSelectElement).value as DiagramEdgeRouting } }]); }
+    public OnDocShowGridChange(event: Event): void {
+        const selectEl = event.target as HTMLSelectElement;
+        const nextShowGrid = selectEl.value === 'on';
+        if (this.ShowGridChanged.observed) {
+            this.ShowGridChanged.emit(nextShowGrid);
+        } else {
+            this.emitOps([{ Type: 'update_document', Changes: { ShowGrid: nextShowGrid } }]);
+        }
+        // Keep the native <select> synchronized with authoritative state if a controlled host declines the change.
+        selectEl.value = this.EffectiveShowGrid ? 'on' : 'off';
+    }
     public OnAppearanceSelect(event: Event): void { this.AppearanceChanged.emit((event.target as HTMLSelectElement).value as 'system' | 'light' | 'dark'); }
 
     private emitOps(ops: readonly DiagramOperation[]): void {

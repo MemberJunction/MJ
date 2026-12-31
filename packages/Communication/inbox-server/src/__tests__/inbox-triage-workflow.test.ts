@@ -28,6 +28,7 @@ import {
   type RunActionParams,
 } from '@memberjunction/actions-base';
 import { AIEngine } from '@memberjunction/aiengine';
+import { AllowInMemoryAccountSyncLeaseForTestProvider } from '../engine/inbox-account-sync-lease.js';
 import {
   AgentRunner,
   FlowAgentType,
@@ -391,6 +392,7 @@ function makeEntityInfo(id: string, name: string, fieldNames: string[]): EntityI
     FirstPrimaryKey: fields.find((f) => f.IsPrimaryKey),
     Permissions: [],
     FieldLevelSecurityApplies: false,
+    get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
     HasBinaryFields: false,
     BinaryFields: [],
     ParentChain: [],
@@ -406,6 +408,7 @@ function makeEntityInfo(id: string, name: string, fieldNames: string[]): EntityI
     IncludeInAPI: true,
     GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
     CheckPermissions: () => true,
+    get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
     GetDeniedReadFields: () => new Set<string>(),
     GetEffectiveRowFilterWhereClause: () => '',
     UserExemptFromRowLevelSecurity: () => true,
@@ -505,6 +508,7 @@ class WorkflowInboxTestProvider extends ProviderBase {
 
   constructor(tables: Record<string, TableRow[]>, currentUser: UserInfo) {
     super();
+    AllowInMemoryAccountSyncLeaseForTestProvider(this);
     this.Tables = tables;
     this._currentUser = currentUser;
     this._entities = [

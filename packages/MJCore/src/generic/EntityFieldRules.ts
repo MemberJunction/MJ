@@ -438,7 +438,7 @@ export class EntityFieldRules {
     }
 
     private static getLowercaseDeniedRead(entity: EntityInfo, user: UserInfo): Set<string> {
-        const raw = typeof entity.GetDeniedReadFields === 'function' ? entity.GetDeniedReadFields(user) : new Set<string>();
+        const raw = entity.GetEffectiveDeniedReadFields(user);
         const normalized = new Set<string>();
         for (const name of raw) {
             normalized.add(name.toLowerCase());

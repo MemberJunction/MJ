@@ -398,4 +398,36 @@ describe('@memberjunction/diagram-react (L1R & L2R)', () => {
             vi.useRealTimers();
         }
     });
+
+    it('L1R & L2R honor per-document ShowGrid and expose toolbar Grid toggle', () => {
+        const docOff: DiagramDocument = { ...createSampleErdDoc(), ShowGrid: false };
+        const onToggleGrid = vi.fn();
+        const { container, rerender } = render(
+            <MJDiagramStudio Document={docOff} OnShowGridChangeRequested={onToggleGrid} />,
+        );
+        const stage = container.querySelector<HTMLElement>('.mj-diagram-stage')!;
+        expect(stage.classList.contains('mj-diagram-stage--grid')).toBe(false);
+        const toggleBtn = screen.getByTestId('react-studio-grid-toggle');
+        expect(toggleBtn.getAttribute('aria-pressed')).toBe('false');
+        fireEvent.click(toggleBtn);
+        expect(onToggleGrid).toHaveBeenCalledWith(true);
+
+        const docOn: DiagramDocument = { ...createSampleErdDoc(), ID: 'react-erd-2' };
+        rerender(<MJDiagramStudio Document={docOn} OnShowGridChangeRequested={onToggleGrid} />);
+        expect(stage.classList.contains('mj-diagram-stage--grid')).toBe(true);
+        expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(toggleBtn.classList.contains('mj-btn--selected')).toBe(true);
+        expect(toggleBtn.getAttribute('aria-label')).toBe('Grid');
+
+        // M3: ReadOnly studio must toggle locally without invoking persistence callback
+        onToggleGrid.mockClear();
+        rerender(<MJDiagramStudio Document={docOn} ReadOnly={true} OnShowGridChangeRequested={onToggleGrid} />);
+        fireEvent.click(screen.getByTestId('react-studio-grid-toggle'));
+        expect(onToggleGrid).not.toHaveBeenCalled();
+        expect(stage.classList.contains('mj-diagram-stage--grid')).toBe(false);
+
+        // M4: Returning to editable mode with persistence callback clears stale local override
+        rerender(<MJDiagramStudio Document={docOn} ReadOnly={false} OnShowGridChangeRequested={onToggleGrid} />);
+        expect(stage.classList.contains('mj-diagram-stage--grid')).toBe(true);
+    });
 });

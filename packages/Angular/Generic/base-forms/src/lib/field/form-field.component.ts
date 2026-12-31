@@ -736,11 +736,15 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
    * FK resolution) is safe only because this check runs first.
    *
    * Memoized: template getters are evaluated on every change-detection cycle, and
-   * `GetDeniedReadFields` walks every field on the entity and aggregates permissions across the
+   * `GetEffectiveDeniedReadFields` walks every field on the entity and aggregates permissions across the
    * user's roles. `ngOnChanges` clears the memo when `Record` or `FieldName` changes.
    *
-   * Fails OPEN — on a missing entity, missing user, or an entity field security does not apply
-   * to (its own flag off and, for an IS-A child, every ancestor's flag off too) — matching
+   * A declared column hidden from the user counts as denied, exactly as the server
+   * withholds it.
+   *
+   * Fails OPEN — on a missing entity, missing user, or an entity neither field security nor a
+   * declared column applies to (its own flag off and, for an IS-A child, every
+   * ancestor's flag off too) — matching
    * `BaseEntity`'s own gate. A form that hid fields because no user had resolved
    * yet would be worse than one that shows them, since the server is the real boundary.
    */
@@ -753,14 +757,14 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   private computeIsFieldReadableByUser(): boolean {
     const entityInfo = this.Record?.EntityInfo;
-    if (!entityInfo?.FieldLevelSecurityApplies) {
+    if (!entityInfo?.EffectiveReadFieldSecurityApplies) {
       return true; // one boolean for the overwhelming majority of entities
     }
     const user = this.ProviderToUse?.CurrentUser;
     if (!user || !this.FieldName) {
       return true;
     }
-    return !entityInfo.GetDeniedReadFields(user).has(this.FieldName.trim().toLowerCase());
+    return !entityInfo.GetEffectiveDeniedReadFields(user).has(this.FieldName.trim().toLowerCase());
   }
 
   /** Display name from metadata or override */
@@ -1649,7 +1653,20 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     // If the FK value itself is null/empty, there's nothing to display
     // (the joined name field may still hold a stale cached value from the view)
     const fkValue = this.Value;
-    if (fkValue == null || fkValue === '') return null;
+    if (fkValue == null || fkValue === '') {
+      this.invalidateFKNameCache();
+      return null;
+    }
+
+    const currentEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
+    const valueChanged = !this.sameFKValue(this._resolvedFKValue, fkValue) ||
+      (this.IsPolymorphicFK && !this.sameFKValue(this._resolvedFKEntityRef, currentEntityRef));
+
+    if (valueChanged) {
+      this.invalidateFKNameCache();
+      this._resolvedFKValue = fkValue;
+      this._resolvedFKEntityRef = currentEntityRef;
+    }
 
     // Fast path: name field is joined into our record's view.
     //
@@ -1660,29 +1677,21 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     // right: that path reads the related record, which has its own permissions.
     const nameFieldMap = this.FieldInfo?.RelatedEntityNameFieldMap;
     if (nameFieldMap && this.Record.EntityInfo?.IsFieldReadableByUser(nameFieldMap, this.ProviderToUse?.CurrentUser)) {
+      let joinedName: unknown = null;
       if (this.ActiveVersionPreview) {
         const snap = this.ActiveVersionPreview.SnapshotValues ?? this.ActiveVersionPreview.Snapshot;
         if (snap && Object.prototype.hasOwnProperty.call(snap, nameFieldMap)) {
-          const snapVal = snap[nameFieldMap];
-          if (snapVal != null && snapVal !== '') return String(snapVal);
+          joinedName = snap[nameFieldMap];
         } else if (!this.HasTimeTravelDiff) {
-          const val = this.Record.Get(nameFieldMap);
-          if (val != null && val !== '') return String(val);
+          joinedName = this.Record.Get(nameFieldMap);
         }
       } else {
-        const val = this.Record.Get(nameFieldMap);
-        if (val != null && val !== '') return String(val);
+        joinedName = this.Record.Get(nameFieldMap);
       }
-    }
-
-    const currentEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
-    const valueChanged = !this.sameFKValue(this._resolvedFKValue, fkValue) ||
-      (this.IsPolymorphicFK && !this.sameFKValue(this._resolvedFKEntityRef, currentEntityRef));
-
-    if (valueChanged) {
-      this._fkResolveSeq++;
-      this._resolvedFKName = undefined;
-      this._fkNameLoading = false;
+      if (joinedName != null && joinedName !== '') {
+        this._fkNameFailed = false;
+        return String(joinedName);
+      }
     }
 
     // Async fallback: resolved via GetEntityRecordName
@@ -1715,6 +1724,22 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   /** Cached result from GetEntityRecordName. undefined = not yet resolved. */
   private _resolvedFKName: string | null | undefined = undefined;
 
+  /** Whether the last name lookup failed, as opposed to answering that the record has no name to show */
+  private _fkNameFailed = false;
+
+  /** True while the linked record's name could not be loaded; the field shows its key and a Retry. */
+  get FKNameLookupFailed(): boolean {
+    return this._fkNameFailed && this._resolvedFKName === null;
+  }
+
+  /** Looks the linked record's name up again after a failure. */
+  OnFKNameRetryClick(event: MouseEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this._resolvedFKName = undefined;
+    this.resolveFKNameAsync();
+  }
+
   /** Tracks which FK value we resolved so we can invalidate on record change */
   private _resolvedFKValue: unknown = undefined;
 
@@ -1733,6 +1758,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   private invalidateFKNameCache(): void {
     this._fkResolveSeq++;
     this._fkNameLoading = false;
+    this._fkNameFailed = false;
     this._resolvedFKName = undefined;
     this._resolvedFKValue = undefined;
     this._resolvedFKEntityRef = undefined;
@@ -1741,6 +1767,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   private setResolvedFKName(value: unknown, displayName: string | null): void {
     this._fkResolveSeq++;
     this._fkNameLoading = false;
+    this._fkNameFailed = false;
     this._resolvedFKValue = value;
     this._resolvedFKName = displayName;
     this._resolvedFKEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
@@ -1788,6 +1815,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     const currentEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
     const seq = ++this._fkResolveSeq;
     this._fkNameLoading = true;
+    this._fkNameFailed = false;
     this._resolvedFKValue = fkValue;
     this._resolvedFKEntityRef = currentEntityRef;
 
@@ -1807,7 +1835,9 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       .catch(() => {
         if (this._destroyed || seq !== this._fkResolveSeq || !this.sameFKValue(this.Value, fkValue)) return;
         this._resolvedFKName = null;
+        this._fkNameFailed = true;
         this._fkNameLoading = false;
+        this.cdr.markForCheck();
       });
   }
 

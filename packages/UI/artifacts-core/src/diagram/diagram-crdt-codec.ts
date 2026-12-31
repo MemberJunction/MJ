@@ -98,6 +98,7 @@ export function PopulateDiagramCrdt(
         if (parsed.Direction !== undefined) meta.set('Direction', parsed.Direction);
         if (parsed.DefaultRouting !== undefined) meta.set('DefaultRouting', parsed.DefaultRouting);
         if (parsed.GridSize !== undefined) meta.set('GridSize', parsed.GridSize);
+        if (parsed.ShowGrid !== undefined) meta.set('ShowGrid', parsed.ShowGrid);
         if (parsed.Preset !== undefined) meta.set('Preset', parsed.Preset);
         if (parsed.Theme !== undefined) meta.set('Theme', JSON.stringify(parsed.Theme));
         if (parsed.InitialViewport !== undefined) meta.set('InitialViewport', JSON.stringify(parsed.InitialViewport));
@@ -151,6 +152,11 @@ export function ReadDiagramFromCrdt(doc: Y.Doc): DiagramDocument | null {
         compareOrdinal(CanonicalDiagramKey(a.ID), CanonicalDiagramKey(b.ID)),
     );
 
+    const rawShowGrid = meta.get('ShowGrid');
+    if (rawShowGrid !== undefined && typeof rawShowGrid !== 'boolean') {
+        return null;
+    }
+
     const candidate: DiagramDocument = {
         SchemaVersion: typeof meta.get('SchemaVersion') === 'number' ? (meta.get('SchemaVersion') as number) : DIAGRAM_SCHEMA_VERSION,
         ID: id,
@@ -159,6 +165,7 @@ export function ReadDiagramFromCrdt(doc: Y.Doc): DiagramDocument | null {
         Direction: meta.get('Direction') === 'vertical' ? 'vertical' : 'horizontal',
         DefaultRouting: (meta.get('DefaultRouting') as DiagramDocument['DefaultRouting']) ?? 'orthogonal',
         GridSize: typeof meta.get('GridSize') === 'number' ? (meta.get('GridSize') as number) : undefined,
+        ...(typeof rawShowGrid === 'boolean' ? { ShowGrid: rawShowGrid } : {}),
         Preset: meta.get('Preset') as DiagramDocument['Preset'],
         Pages: pages.length > 0 ? pages : undefined,
         Layers: layers.length > 0 ? layers : undefined,

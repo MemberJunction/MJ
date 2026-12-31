@@ -12,6 +12,7 @@ import {
   AudienceAwareChannelProviderBase,
   BaseInboxChannelProvider,
   InboxChannelError,
+  ParseRetryAfterSeconds,
   type InboxChannelCapabilities,
   type InboxChannelProviderContext,
   type InboxChannelSyncResult,
@@ -204,7 +205,7 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
   ): Promise<InboxChannelSyncResult> {
     throw new InboxChannelError(
       'SlackInboxProvider.SyncAccount is not yet implemented for live Slack workspaces.',
-      'Healthy',
+      'Disconnected',
       'Definite',
     );
   }
@@ -252,10 +253,18 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
     });
     const payload = (await res.json().catch(() => ({}))) as { ok?: boolean; ts?: string; error?: string };
     if (!res.ok || !payload.ok || !payload.ts) {
+      const isThrottled = res.status === 429 || payload.error === 'ratelimited';
+      const retryAfterSeconds = isThrottled ? ParseRetryAfterSeconds(res.headers.get('retry-after')) : undefined;
+      const health = isThrottled
+        ? 'Throttled'
+        : payload.error === 'invalid_auth' || payload.error === 'token_revoked'
+          ? 'Reauth Required'
+          : 'Disconnected';
       throw new InboxChannelError(
         `Slack chat.postMessage failed: ${payload.error || `HTTP ${res.status}`}`,
-        payload.error === 'invalid_auth' || payload.error === 'token_revoked' ? 'Reauth Required' : 'Disconnected',
+        health,
         'Definite',
+        retryAfterSeconds,
       );
     }
     return {

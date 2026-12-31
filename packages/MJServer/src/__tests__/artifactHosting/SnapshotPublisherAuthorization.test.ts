@@ -7,7 +7,7 @@ import { ArtifactSnapshotService } from '../../artifactHosting/ArtifactSnapshotS
 import { AssertPublishingIdentity, ResolveSnapshotPublisher } from '../../artifactHosting/SnapshotPublisherResolver.js';
 import { CapturePageArtifactSnapshotsServerOperation, PublishArtifactToPageServerOperation } from '../../operations/PublishArtifactToPageServerOperation.js';
 import { SnapshotDigest } from '../../artifactHosting/ArtifactSnapshotSigner.js';
-import { ARTIFACT, BLOCK, Fixture, NOW, PAGE, PIN, PUBLISHER, RENDITION, SYSTEM, VERSION } from './fixture.js';
+import { ARTIFACT, BLOCK, Field, Fixture, NOW, PAGE, PIN, PUBLISHER, RENDITION, SYSTEM, VERSION } from './fixture.js';
 
 // These unit fixtures route through ApiRoute without loading a deployment's database settings.
 vi.mock('../../config.js', () => ({ configInfo: { apiBasePath: '/api', publicUrl: 'https://service.example.org/api' } }));
@@ -73,7 +73,7 @@ function viewFixture() {
     });
     const entity = world.provider.EntityByName('Teams');
     Object.defineProperties(entity, {
-        Fields: { value: [{ Name: 'Team', CodeName: 'Team' }] },
+        Fields: { value: [Field('Team')] },
         FieldLevelSecurityApplies: { value: false }, GetDeniedReadFields: { value: () => new Set<string>() },
         GetEffectiveRowFilterWhereClause: { value: () => '' }
     });
@@ -109,7 +109,7 @@ describe('Only the currently authorized signed publisher can release pinned data
         let rls = "Region='West'";
         const entity = world.provider.EntityByName('Teams');
         Object.defineProperties(entity, {
-            Fields: { value: [{ Name: 'Team', CodeName: 'Team' }, { Name: 'Salary', CodeName: 'Comp' }] },
+            Fields: { value: [Field('Team'), Field('Salary', 'Comp')] },
             FieldLevelSecurityApplies: { value: false }, GetDeniedReadFields: { value: () => new Set(['salary']) },
             GetEffectiveRowFilterWhereClause: { value: () => rls }
         });

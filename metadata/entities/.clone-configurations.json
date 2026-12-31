@@ -1090,7 +1090,17 @@
           "NotCloneable": true,
           "NotCloneableReason": "Runtime execution logs"
         },
-        "SaveReturnMode": "datestamps_only"
+        "SaveReturnMode": "datestamps_only",
+        "AdditionalSchemaInfo": {
+          "Fields": [
+            {
+              "Name": "EntityActionID",
+              "Field": {
+                "IncludeRelatedEntityNameFieldInBaseView": true
+              }
+            }
+          ]
+        }
       }
     },
     "primaryKey": {
@@ -2062,6 +2072,23 @@
         "Clone": {
           "Enabled": false,
           "NotCloneableReason": "User role membership is copied with its user, not cloned on its own"
+        },
+        "AdditionalSchemaInfo": {
+          "NewColumns": [
+            {
+              "Name": "RecordName",
+              "Expressions": [
+                {
+                  "Platform": "sqlserver",
+                  "SQL": "NULLIF(CONCAT_WS(' \u00b7 ', NULLIF(TRIM([User]), ''), NULLIF(TRIM(Role), '')), '')"
+                }
+              ],
+              "Field": {
+                "IsNameField": true,
+                "Description": "The user's name, then the role's name."
+              }
+            }
+          ]
         }
       }
     },
@@ -2376,6 +2403,23 @@
           "Enabled": false,
           "NotCloneable": true,
           "NotCloneableReason": "Runtime task execution"
+        },
+        "AdditionalSchemaInfo": {
+          "NewColumns": [
+            {
+              "Name": "RecordName",
+              "Expressions": [
+                {
+                  "Platform": "sqlserver",
+                  "SQL": "NULLIF(CONCAT_WS(' \u2192 ', NULLIF(TRIM(Task), ''), NULLIF(TRIM(DependsOnTask), '')), '')"
+                }
+              ],
+              "Field": {
+                "IsNameField": true,
+                "Description": "The task's name, then the name of the task it depends on."
+              }
+            }
+          ]
         }
       }
     },

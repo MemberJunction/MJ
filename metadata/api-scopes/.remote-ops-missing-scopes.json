@@ -1,0 +1,416 @@
+[
+  {
+    "fields": {
+      "Name": "remoteop",
+      "FullPath": "remoteop",
+      "ParentID": null,
+      "Category": "Remote Operations",
+      "Description": "Parent scope for Remote Operation execution.",
+      "ResourceType": null,
+      "IsActive": true,
+      "UIConfig": {
+        "icon": "fa-solid fa-bolt",
+        "color": "#2563eb"
+      }
+    },
+    "primaryKey": {
+      "ID": "F653F6B6-6EB9-49B5-9774-2D176E4F8E3C"
+    }
+  },
+  {
+    "fields": {
+      "Name": "execute",
+      "FullPath": "remoteop:execute",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=remoteop",
+      "Category": "Remote Operations",
+      "Description": "Default fail-closed scope required for API keys invoking Remote Operations without a domain-specific RequiredScope.",
+      "ResourceType": "RemoteOperation",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "A09CA4C2-D59A-4D05-85FA-EF7BEB20891C"
+    }
+  },
+  {
+    "fields": {
+      "Name": "aiskill",
+      "FullPath": "aiskill",
+      "ParentID": null,
+      "Category": "AI Skills",
+      "Description": "Parent scope for AI Skill import and export operations.",
+      "ResourceType": null,
+      "IsActive": true,
+      "UIConfig": {
+        "icon": "fa-solid fa-wand-magic-sparkles",
+        "color": "#7c3aed"
+      }
+    },
+    "primaryKey": {
+      "ID": "9214589B-8004-4349-A9E1-B5B3FB10EAE6"
+    }
+  },
+  {
+    "fields": {
+      "Name": "manage",
+      "FullPath": "aiskill:manage",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=aiskill",
+      "Category": "AI Skills",
+      "Description": "Import and export AI Skills markdown definitions.",
+      "ResourceType": "AISkill",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "5ACBBC59-7652-4207-87AB-592AE458FAC8"
+    }
+  },
+  {
+    "fields": {
+      "Name": "health",
+      "FullPath": "health",
+      "ParentID": null,
+      "Category": "Health",
+      "Description": "Parent scope for system health and observability diagnostics.",
+      "ResourceType": null,
+      "IsActive": true,
+      "UIConfig": {
+        "icon": "fa-solid fa-heart-pulse",
+        "color": "#059669"
+      }
+    },
+    "primaryKey": {
+      "ID": "C9C15201-CC01-45A1-A9F3-FCBD4420BB45"
+    }
+  },
+  {
+    "fields": {
+      "Name": "read",
+      "FullPath": "health:read",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=health",
+      "Category": "Health",
+      "Description": "Read system health checks, observatory metrics, and telemetry diagnostics.",
+      "ResourceType": "HealthCheck",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "0FC3E603-0605-4CBD-B93C-AD002B6F6B2F"
+    }
+  },
+  {
+    "fields": {
+      "Name": "execute",
+      "FullPath": "health:execute",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=health",
+      "Category": "Health",
+      "Description": "Execute active health verification probes.",
+      "ResourceType": "HealthCheck",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "D38D7672-63EC-41CA-B88B-D5640DB9880E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "limits",
+      "FullPath": "limits",
+      "ParentID": null,
+      "Category": "Limits",
+      "Description": "Parent scope for execution limits and budget governance operations.",
+      "ResourceType": null,
+      "IsActive": true,
+      "UIConfig": {
+        "icon": "fa-solid fa-gauge-high",
+        "color": "#d97706"
+      }
+    },
+    "primaryKey": {
+      "ID": "12417038-F18F-4E9C-B815-87C806CD0357"
+    }
+  },
+  {
+    "fields": {
+      "Name": "read",
+      "FullPath": "limits:read",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=limits",
+      "Category": "Limits",
+      "Description": "Read active limits and runaway-guard diagnostics.",
+      "ResourceType": "LimitDiagnostic",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "D1C2A42E-3589-4229-99BE-D296DAD75464"
+    }
+  },
+  {
+    "fields": {
+      "Name": "write",
+      "FullPath": "limits:write",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=limits",
+      "Category": "Limits",
+      "Description": "Pause and resume execution runs governed by limits.",
+      "ResourceType": "LimitRun",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "7EA84CB3-5651-4DAD-BED7-490C40CE8E8F"
+    }
+  },
+  {
+    "fields": {
+      "Name": "taskgraph",
+      "FullPath": "taskgraph",
+      "ParentID": null,
+      "Category": "Task Graph",
+      "Description": "Parent scope for task graph orchestration and debugging operations.",
+      "ResourceType": null,
+      "IsActive": true,
+      "UIConfig": {
+        "icon": "fa-solid fa-diagram-project",
+        "color": "#0284c7"
+      }
+    },
+    "primaryKey": {
+      "ID": "D6C155E0-EA98-4514-924F-4887A4FD14A4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "read",
+      "FullPath": "taskgraph:read",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=taskgraph",
+      "Category": "Task Graph",
+      "Description": "Read task graph execution status and node state.",
+      "ResourceType": "TaskGraph",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "1B514DD6-B455-4CAB-86C4-241B92CECFA5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "execute",
+      "FullPath": "taskgraph:execute",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=taskgraph",
+      "Category": "Task Graph",
+      "Description": "Submit, control, and intervene in task graph executions.",
+      "ResourceType": "TaskGraph",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "848F6ACE-BC48-4EB7-A0AB-8523E1C09F65"
+    }
+  },
+  {
+    "fields": {
+      "Name": "workflow",
+      "FullPath": "workflow",
+      "ParentID": null,
+      "Category": "Workflows",
+      "Description": "Parent scope for workflow authoring and validation operations.",
+      "ResourceType": null,
+      "IsActive": true,
+      "UIConfig": {
+        "icon": "fa-solid fa-code-branch",
+        "color": "#0891b2"
+      }
+    },
+    "primaryKey": {
+      "ID": "AE7BE8A4-EC4A-4F47-837E-0BA7E0CED472"
+    }
+  },
+  {
+    "fields": {
+      "Name": "read",
+      "FullPath": "workflow:read",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=workflow",
+      "Category": "Workflows",
+      "Description": "Draft and validate workflow specifications.",
+      "ResourceType": "Workflow",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "C85B6673-E05D-4978-87EF-DE0509A3F890"
+    }
+  },
+  {
+    "fields": {
+      "Name": "write",
+      "FullPath": "workflow:write",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=workflow",
+      "Category": "Workflows",
+      "Description": "Create, update, preview, and publish workflow definitions.",
+      "ResourceType": "Workflow",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "32B5967F-5A1B-42CA-A636-14EAC72AD51E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "record-digests",
+      "FullPath": "record-digests",
+      "ParentID": null,
+      "Category": "Record Digests",
+      "Description": "Parent scope for record digest operations.",
+      "ResourceType": null,
+      "IsActive": true,
+      "UIConfig": {
+        "icon": "fa-solid fa-file-lines",
+        "color": "#4f46e5"
+      }
+    },
+    "primaryKey": {
+      "ID": "45D81C30-34CF-479C-843C-FD2102A0F23D"
+    }
+  },
+  {
+    "fields": {
+      "Name": "read",
+      "FullPath": "record-digests:read",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=record-digests",
+      "Category": "Record Digests",
+      "Description": "Read record digests, history, citations, and comparisons.",
+      "ResourceType": "RecordDigest",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "70840ABD-1AA6-492A-9C8A-787FD744C034"
+    }
+  },
+  {
+    "fields": {
+      "Name": "write",
+      "FullPath": "record-digests:write",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=record-digests",
+      "Category": "Record Digests",
+      "Description": "Build, refresh, cancel, and disambiguate record digests.",
+      "ResourceType": "RecordDigest",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "DF824E17-89C3-49DD-8A05-CCB3436ED113"
+    }
+  },
+  {
+    "fields": {
+      "Name": "admin",
+      "FullPath": "record-digests:admin",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=record-digests",
+      "Category": "Record Digests",
+      "Description": "Perform administrative record digest epoch transitions.",
+      "ResourceType": "RecordDigest",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "9BAC5989-F9F5-4730-A2C7-A6B29D6109D5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "admin",
+      "FullPath": "communication:admin",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=communication",
+      "Category": "Communications",
+      "Description": "Administer sending domains, endpoint blocks, suppressions, and compliance preferences.",
+      "ResourceType": "CommunicationAdmin",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "49D4C38D-AEFD-4B30-9591-646D3FB0620B"
+    }
+  },
+  {
+    "fields": {
+      "Name": "graph",
+      "FullPath": "graph",
+      "ParentID": null,
+      "Category": "Semantic Graph",
+      "Description": "Parent scope for semantic graph traversal and trigger management.",
+      "ResourceType": null,
+      "IsActive": true,
+      "UIConfig": {
+        "icon": "fa-solid fa-circle-nodes",
+        "color": "#9333ea"
+      }
+    },
+    "primaryKey": {
+      "ID": "8964AF1C-580B-4E49-98DB-658B22BC94A7"
+    }
+  },
+  {
+    "fields": {
+      "Name": "read",
+      "FullPath": "graph:read",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=graph",
+      "Category": "Semantic Graph",
+      "Description": "Traverse semantic graphs and query related context.",
+      "ResourceType": "SemanticGraph",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "84808298-D3B8-4C45-AAF2-79A43AFD1B76"
+    }
+  },
+  {
+    "fields": {
+      "Name": "write",
+      "FullPath": "graph:write",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=graph",
+      "Category": "Semantic Graph",
+      "Description": "Acknowledge and manage semantic graph triggers and links.",
+      "ResourceType": "SemanticGraph",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "7611A28B-D5AB-471A-8BE6-F6C396BE7610"
+    }
+  },
+  {
+    "fields": {
+      "Name": "worksurface",
+      "FullPath": "worksurface",
+      "ParentID": null,
+      "Category": "Work Surfaces",
+      "Description": "Parent scope for work surface and connected account operations.",
+      "ResourceType": null,
+      "IsActive": true,
+      "UIConfig": {
+        "icon": "fa-solid fa-plug",
+        "color": "#0d9488"
+      }
+    },
+    "primaryKey": {
+      "ID": "5C5E58B8-9EFB-4CE4-A3FA-311DABC3BA17"
+    }
+  },
+  {
+    "fields": {
+      "Name": "manage",
+      "FullPath": "worksurface:manage",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=worksurface",
+      "Category": "Work Surfaces",
+      "Description": "Configure work surface opt-ins and disconnect connected accounts or preferences.",
+      "ResourceType": "WorkSurface",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "C153BE85-E59A-4671-B6D2-E7C95A28EF83"
+    }
+  },
+  {
+    "fields": {
+      "Name": "write",
+      "FullPath": "user:write",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=user",
+      "Category": "User",
+      "Description": "Update the authenticated caller own user settings.",
+      "ResourceType": "UserSetting",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "3F3B4B01-FAE3-4E52-941D-29D86E751331"
+    }
+  }
+]

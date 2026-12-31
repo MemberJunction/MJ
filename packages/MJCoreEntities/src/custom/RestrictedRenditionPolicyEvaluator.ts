@@ -427,8 +427,8 @@ function evaluateRestrictedFieldsForUser(
             };
         }
         if (Array.isArray(req.Fields) && req.Fields.length > 0) {
-            const deniedFields = entityInfo.FieldLevelSecurityApplies
-                ? entityInfo.GetDeniedReadFields(user)
+            const deniedFields = entityInfo.EffectiveReadFieldSecurityApplies
+                ? entityInfo.GetEffectiveDeniedReadFields(user)
                 : null;
             for (const fieldName of req.Fields) {
                 const normalizedField = typeof fieldName === 'string' ? fieldName.trim().toLowerCase() : '';

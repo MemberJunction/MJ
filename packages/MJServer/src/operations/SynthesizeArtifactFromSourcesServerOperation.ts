@@ -10,6 +10,7 @@ import {
     IMetadataProvider,
     LogError,
     RemoteOperationError,
+    RemoteOpScopeRequirement,
     RemoteOpServerContext,
     RunView,
     UserInfo,
@@ -91,6 +92,22 @@ export class SynthesizeArtifactFromSourcesServerOperation extends SynthesizeArti
             ids.add(input.CollectionId.trim());
         }
         return Array.from(ids);
+    }
+
+    public override async GetRequiredScopes(
+        input: SynthesizeArtifactFromSourcesInput,
+        context?: { provider?: IMetadataProvider; user?: UserInfo },
+    ): Promise<RemoteOpScopeRequirement[]> {
+        const requirements: RemoteOpScopeRequirement[] = [];
+        const sourceIds = await this.GetScopeResourceIds(input, context);
+        if (this.RequiredScope) {
+            requirements.push({ Scope: this.RequiredScope, ResourceIds: sourceIds });
+        }
+        const agentHandle = (input?.AgentHandle ?? '').trim();
+        if (agentHandle) {
+            requirements.push({ Scope: 'agent:execute', ResourceIds: [agentHandle] });
+        }
+        return requirements;
     }
 
     protected override async Authorize(

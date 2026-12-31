@@ -183,6 +183,7 @@ export function ResolveUntrustedSendersPolicy(
 export interface ResolvedCommunicationChannelPolicy {
     readonly Mode: NormalizedCommunicationChannelMode;
     readonly Settings: CommunicationChannelPolicySettings | null;
+    readonly ChannelRowID?: string | null;
 }
 
 /**
@@ -252,6 +253,7 @@ export type CommunicationChannelPolicyRow = Pick<
     MJAIAgentUserPolicyCommunicationChannelEntity,
     'CommunicationBaseMessageTypeID' | 'CommunicationProviderID' | 'Mode'
 > & {
+    ID?: string;
     SettingsJSON?: MJAIAgentUserPolicyCommunicationChannelEntity['SettingsJSON'];
 };
 
@@ -304,6 +306,7 @@ export function ResolveEffectiveCommunicationChannelPolicy(
             return {
                 Mode: providerRow.Mode,
                 Settings: parseChannelPolicySettings(providerRow.SettingsJSON),
+                ...(providerRow.ID ? { ChannelRowID: providerRow.ID } : {}),
             };
         }
     }
@@ -317,6 +320,7 @@ export function ResolveEffectiveCommunicationChannelPolicy(
         return {
             Mode: typeDefaultRow.Mode,
             Settings: parseChannelPolicySettings(typeDefaultRow.SettingsJSON),
+            ...(typeDefaultRow.ID ? { ChannelRowID: typeDefaultRow.ID } : {}),
         };
     }
 

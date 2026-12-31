@@ -16,13 +16,13 @@
  */
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AIEngine } from '@memberjunction/aiengine';
-import { AIPromptParams, type AIPromptRunResult } from '@memberjunction/ai-core-plus';
+import { AIPromptParams, ToPromptTemplateValue, type AIPromptRunResult } from '@memberjunction/ai-core-plus';
 import { LogError } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import type { TaskPromptRunner, TaskPromptRunParams, TaskPromptRunResult } from '@memberjunction/task-graph';
 import { PickUsageMetric, SumUsageTokenPair } from './taskGraphUsageMetrics.js';
 
-/** The placeholder a workflow prompt uses to receive the payload (plan §5.7). */
+/** The older name a workflow prompt reads the payload by (plan §5.7); `payload` is the documented one. */
 const CURRENT_PAYLOAD_PLACEHOLDER = '_CURRENT_PAYLOAD';
 
 function extractPromptUsage(result: AIPromptRunResult | null | undefined): { CostUsd?: number; TokensUsed?: number } {
@@ -96,13 +96,22 @@ export class TaskGraphPromptRunner implements TaskPromptRunner {
     /**
      * What the prompt's template can see.
      *
-     * The payload arrives under a **placeholder name** rather than being spread across the top level,
-     * so a workflow author writes `{{ _CURRENT_PAYLOAD }}` and gets the whole thing — and a payload
-     * key can never collide with a template parameter and silently win.
+     * The payload arrives as `payload`, and under the older name `_CURRENT_PAYLOAD`, rather than being
+     * spread across the top level, so a payload key can never collide with a template parameter and
+     * silently win. The in-run Flow executor (`FlowAgentType.InjectPayload`) provides the same two
+     * names, so a template reads its data the same way however the flow was started.
      *
      * `flowContext` carries what the step knows about its own position: what its prerequisites
      * produced. Without it a prompt is reasoning about the payload alone and cannot refer to the step
      * immediately before it.
+     *
+     * **Every structured value goes through `ToPromptTemplateValue`**: a template can read it by field,
+     * and it prints as JSON when written whole. Both halves have failed silently here before. In each
+     * case the prompt run succeeds and the response is well-formed, but it is about nothing:
+     * - Handed a plain object, `{{ _CURRENT_PAYLOAD }}` rendered "[object Object]". That kept the
+     *   Content Pipeline reviewer rejecting a draft it could not read, on every iteration, forever.
+     * - Handed JSON text, `{{ _CURRENT_PAYLOAD.assessment }}` rendered empty, because a string has no
+     *   `.assessment`, and `| dump` encoded the JSON a second time.
      */
     private buildData(params: TaskPromptRunParams): Record<string, unknown> {
         const payload = params.InputPayload && typeof params.InputPayload === 'object'
@@ -112,17 +121,27 @@ export class TaskGraphPromptRunner implements TaskPromptRunner {
         const dependencyOutputs: Record<string, unknown> = {};
         for (const [taskID, output] of params.DependencyOutputs) dependencyOutputs[taskID] = output;
 
+        // One value under both names, so the run record can tell they are the same payload.
+        const templatePayload = ToPromptTemplateValue(payload);
         return {
-            ...(params.TemplateParameters ?? {}),
-            // JSON, not the object. A template writes `{{ _CURRENT_PAYLOAD }}` and expects to SEE
-            // the payload; handing the renderer an object yields "[object Object]", and the model
-            // then answers about a value it was never shown. That failure is invisible from the
-            // outside — the prompt run succeeds, the response is well-formed, and it is about
-            // nothing. It is what kept the Content Pipeline reviewer rejecting a draft it could not
-            // read, on every iteration, forever.
-            [CURRENT_PAYLOAD_PLACEHOLDER]: JSON.stringify(payload, null, 2),
-            flowContext: JSON.stringify({ dependencyOutputs }, null, 2),
+            payload: templatePayload,
+            // A template parameter named `payload` is the author's explicit choice, so it wins.
+            ...this.templateParameters(params.TemplateParameters),
+            [CURRENT_PAYLOAD_PLACEHOLDER]: templatePayload,
+            flowContext: ToPromptTemplateValue({ dependencyOutputs }),
         };
+    }
+
+    /**
+     * The node's template parameters, with structured values prepared like the payload. A loop body's
+     * item is usually an object: this is what makes both `{{ item.name }}` and `{{ item }}` render.
+     */
+    private templateParameters(parameters: TaskPromptRunParams['TemplateParameters']): Record<string, unknown> {
+        const prepared: Record<string, unknown> = {};
+        for (const [name, value] of Object.entries(parameters ?? {})) {
+            prepared[name] = ToPromptTemplateValue(value);
+        }
+        return prepared;
     }
 
     /**

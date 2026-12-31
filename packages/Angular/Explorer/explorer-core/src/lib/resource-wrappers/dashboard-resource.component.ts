@@ -216,7 +216,8 @@ type ArtifactVersionRow = Pick<MJArtifactVersionEntity, 'ArtifactID' | 'VersionN
                                             (RealtimeConversationReady)="OnChatRealtimeConversationReady($event)"
                                             (PendingMessageConsumed)="OnChatPendingMessageConsumed()"
                                             (NavigationRequest)="OnChatNavigationRequest($event)"
-                                            (OpenEntityRecord)="OnChatOpenEntityRecord($event)">
+                                            (OpenEntityRecord)="OnChatOpenEntityRecord($event)"
+                                            (OpenApp)="OnChatOpenApp($event)">
                                         </mj-lazy-dashboard-copilot-chat>
                                     } @else if (ChatAgentError) {
                                         <div class="dashboard-copilot-empty" role="status">{{ ChatAgentError }}</div>
@@ -1242,7 +1243,12 @@ export class DashboardResource extends BaseResourceComponent {
 
     /** Opens a record that the chat links to. */
     public OnChatOpenEntityRecord(event: { entityName: string; compositeKey: CompositeKey }): void {
-        this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey);
+        this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey, { Provider: this.ProviderToUse });
+    }
+
+    /** Switches directly to an application requested by an inline App Navigation chip in the copilot drawer. */
+    public OnChatOpenApp(event: { AppNameOrID: string; NavItemName?: string; QueryParams?: Record<string, string> }): void {
+        void this.navigationService.OpenAppFromChat(event);
     }
 
     /** Keeps the shell's latest app context snapshot for the chat, until the tab is destroyed. Renders only while the pane is open. */
