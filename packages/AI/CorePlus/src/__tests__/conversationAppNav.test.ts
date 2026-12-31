@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
     ConversationUtility,
+    FindMarkdownCodeRanges,
     MAX_APP_NAV_PARAMS,
     NormalizeAppNavPayload,
     ParseAppNavQueryString,
@@ -374,5 +375,15 @@ describe('App Navigation Chips — parsing, sanitization & plain-text conversion
         const parsed = ParseMessageCitations(line);
         expect(parsed.Citations).toHaveLength(1);
         expect(parsed.Citations[0].DisplayName).toBe('Ada');
+
+        // 40,000 balanced JSON tokens on a single line with backticks stays strictly O(N) (R8 L6)
+        const manyBalanced =
+            Array.from({ length: 40000 }, (_, i) => `@{type:"app",app:"Inbox",label:"L${i}"}`).join(' ') +
+            ' `code`';
+        const start = performance.now();
+        const codeRanges = FindMarkdownCodeRanges(manyBalanced);
+        const elapsedMs = performance.now() - start;
+        expect(codeRanges).toHaveLength(1);
+        expect(elapsedMs).toBeLessThan(80);
     });
 });

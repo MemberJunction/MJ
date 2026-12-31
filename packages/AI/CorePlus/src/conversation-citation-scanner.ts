@@ -22,6 +22,70 @@ export interface RawWikiCitationMatch {
     Keys: Record<string, string | number>;
 }
 
+interface InlineJsonScanState {
+    CachedLineEnd: number;
+    FailedLineEnd: number;
+    CachedCloseBraces: Map<number, number> | null;
+    readonly Stack: number[];
+}
+
+/**
+ * Matches a balanced single-line `@{...}` JSON object starting at `openBrace` (`text[openBrace] === '{'`)
+ * in amortized O(N): balanced tokens stop at their own closing `}`, line ends are cached across
+ * tokens on the same line, and an unclosed prefix scans its line at most once.
+ */
+function matchSingleLineJsonTokenEnd(text: string, openBrace: number, state: InlineJsonScanState): number {
+    if (openBrace < state.FailedLineEnd) {
+        return state.CachedCloseBraces?.get(openBrace) ?? -1;
+    }
+
+    const len = text.length;
+    if (openBrace >= state.CachedLineEnd) {
+        const nlIdx = text.indexOf('\n', openBrace);
+        state.CachedLineEnd = nlIdx === -1 ? len : nlIdx;
+    }
+    const lineEnd = state.CachedLineEnd;
+    const stack = state.Stack;
+    stack.length = 0;
+    stack.push(openBrace);
+
+    let localMatches: Map<number, number> | null = null;
+    let inStr = false;
+    for (let j = openBrace + 1; j < lineEnd; j++) {
+        const ch = text.charCodeAt(j);
+        if (inStr) {
+            if (ch === 92 /* \\ */) {
+                j++;
+                continue;
+            }
+            if (ch === 34 /* " */) {
+                inStr = false;
+            }
+            continue;
+        }
+        if (ch === 34 /* " */) {
+            inStr = true;
+            continue;
+        }
+        if (ch === 123 /* { */) {
+            stack.push(j);
+        } else if (ch === 125 /* } */) {
+            const matchedOpen = stack.pop()!;
+            if (stack.length === 0) {
+                return j;
+            }
+            if (!localMatches) {
+                localMatches = new Map<number, number>();
+            }
+            localMatches.set(matchedOpen, j);
+        }
+    }
+
+    state.FailedLineEnd = lineEnd;
+    state.CachedCloseBraces = localMatches;
+    return -1;
+}
+
 /**
  * Finds all character ranges `[Start, End)` inside fenced code blocks (``` / ~~~)
  * and inline backtick code spans so citation parsers never touch code examples.
@@ -36,8 +100,10 @@ export function FindMarkdownCodeRanges(text: string): TextRange[] {
     const ranges: TextRange[] = [];
     const len = text.length;
     const hasBackticks = text.includes('`');
-    let failedJsonLineEnd = -1;
-    let cachedLineCloseBraces: Map<number, number> | null = null;
+    const jsonScanState: InlineJsonScanState | null =
+        hasBackticks && text.includes('@{')
+            ? { CachedLineEnd: -1, FailedLineEnd: -1, CachedCloseBraces: null, Stack: [] }
+            : null;
     let i = 0;
 
     while (i < len) {
@@ -141,51 +207,9 @@ export function FindMarkdownCodeRanges(text: string): TextRange[] {
         }
 
         // Skip balanced single-line `@{...}` JSON tokens outside code spans so literal backticks
-        // inside a JSON string value cannot start a phantom inline code span. Amortized O(N):
-        // each token stops at its own closing `}`, and an unclosed prefix scans its line at most once.
-        if (hasBackticks && text[i] === '@' && i + 1 < len && text[i + 1] === '{') {
-            const openBrace = i + 1;
-            let closeBrace = -1;
-            if (openBrace < failedJsonLineEnd) {
-                closeBrace = cachedLineCloseBraces?.get(openBrace) ?? -1;
-            } else {
-                const nlIdx = text.indexOf('\n', openBrace);
-                const lineEnd = nlIdx === -1 ? len : nlIdx;
-                const localStack: number[] = [openBrace];
-                const localMatches = new Map<number, number>();
-                let inStr = false;
-                for (let j = openBrace + 1; j < lineEnd; j++) {
-                    const ch = text[j];
-                    if (inStr) {
-                        if (ch === '\\') {
-                            j++;
-                            continue;
-                        }
-                        if (ch === '"') {
-                            inStr = false;
-                        }
-                        continue;
-                    }
-                    if (ch === '"') {
-                        inStr = true;
-                        continue;
-                    }
-                    if (ch === '{') {
-                        localStack.push(j);
-                    } else if (ch === '}') {
-                        const matchedOpen = localStack.pop()!;
-                        if (localStack.length === 0) {
-                            closeBrace = j;
-                            break;
-                        }
-                        localMatches.set(matchedOpen, j);
-                    }
-                }
-                if (closeBrace === -1) {
-                    failedJsonLineEnd = lineEnd;
-                    cachedLineCloseBraces = localMatches;
-                }
-            }
+        // inside a JSON string value cannot start a phantom inline code span.
+        if (jsonScanState && text[i] === '@' && i + 1 < len && text[i + 1] === '{') {
+            const closeBrace = matchSingleLineJsonTokenEnd(text, i + 1, jsonScanState);
             if (closeBrace !== -1) {
                 i = closeBrace + 1;
                 continue;

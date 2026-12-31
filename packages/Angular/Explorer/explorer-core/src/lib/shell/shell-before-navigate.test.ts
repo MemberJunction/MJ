@@ -530,4 +530,108 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
       expect(setActiveAppSpy).not.toHaveBeenCalledWith(data.ID);
     }
   });
+
+  it('browser Back to dashboard-only app or async findTabForUrl supersedes chat, and shortcuts skip closed tabs (R8 H1/M1)', async () => {
+    // 1. H1a: Back to a dashboard-only app (no nav items, no existing tabs) supersedes suspended chat nav
+    {
+      const home = createApp('h', 'Home');
+      const solo = createApp('s', 'Solo', []);
+      const inbox = createApp('i', 'Inbox');
+      const { nav, manager, appManager } = createNavigationService([home, solo, inbox]);
+      const shell = createShell(nav, manager, appManager);
+      Object.assign(appManager, {
+        GetAppByPath: (p: string) => (p === 'solo' ? solo : undefined),
+      });
+      Object.assign(shell, { HasZeroApplicationGrants: false });
+      nav.OpenNavItem(home.ID, NAV_ITEM, home.GetColor());
+
+      let release!: () => void;
+      const gate = new Promise<void>(r => { release = r; });
+      inbox.GetNavItems = async () => {
+        await gate;
+        return [NAV_ITEM];
+      };
+
+      const pending = nav.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: 'Overview' });
+      const syncWorkspaceWithUrl = Reflect.get(shell, 'syncWorkspaceWithUrl') as (url: string, navigatedAt?: number) => Promise<boolean>;
+      await syncWorkspaceWithUrl.call(shell, '/app/solo', Date.now() + 1000);
+
+      expect(manager.GetTab(manager.GetActiveTabId()!)?.applicationId).toBe(solo.ID);
+      release();
+      expect(await pending).toBe(false);
+      expect(manager.GetTab(manager.GetActiveTabId()!)?.applicationId).toBe(solo.ID);
+    }
+
+    // 2. H1b: Async findTabForUrl cancels suspended chat nav BEFORE awaiting so chat cannot activate first
+    {
+      const portal = createApp('p', 'Portal');
+      const inbox = createApp('i', 'Inbox');
+      const { nav, manager, appManager } = createNavigationService([portal, inbox]);
+      const shell = createShell(nav, manager, appManager);
+
+      const tabA = nav.OpenNavItem(portal.ID, NAV_ITEM, portal.GetColor(), { pinTab: true });
+      nav.OpenNavItem(portal.ID, SECOND_NAV_ITEM, portal.GetColor(), { forceNewTab: true });
+
+      let releaseInbox!: () => void;
+      const inboxGate = new Promise<void>(r => { releaseInbox = r; });
+      inbox.GetNavItems = async () => {
+        await inboxGate;
+        return [NAV_ITEM];
+      };
+      let releaseFind!: () => void;
+      const findGate = new Promise<void>(r => { releaseFind = r; });
+      Object.assign(shell, {
+        HasZeroApplicationGrants: false,
+        findTabForUrl: vi.fn(async () => {
+          await findGate;
+          return manager.GetTab(tabA);
+        }),
+        extractQueryParamsFromUrl: vi.fn(() => ({})),
+        queryParamsEqual: vi.fn(() => true),
+      });
+
+      const pending = nav.OpenAppFromChat({ AppNameOrID: 'Inbox', NavItemName: 'Overview' });
+      // Allow OpenAppFromChat to enter inbox.GetNavItems() before browser Back starts
+      await Promise.resolve();
+      const syncWorkspaceWithUrl = Reflect.get(shell, 'syncWorkspaceWithUrl') as (url: string, navigatedAt?: number) => Promise<boolean>;
+      const backPromise = syncWorkspaceWithUrl.call(shell, '/app/portal/overview', Date.now() + 1000);
+      await Promise.resolve();
+
+      // Release older chat navigation WHILE findTabForUrl is still suspended
+      releaseInbox();
+      expect(await pending).toBe(false);
+
+      releaseFind();
+      await backPromise;
+      expect(manager.GetActiveTabId()).toBe(tabA);
+    }
+
+    // 3. M1: Shortcut activation skips selecting a tab that was closed during SetActiveApp
+    {
+      const rec = createApp(NOTETAKER_APPLICATION_ID, 'Notetaker');
+      const home = createApp('h', 'Home');
+      const { nav, manager, appManager } = createNavigationService([home, rec]);
+      const shell = createShell(nav, manager, appManager);
+      const keepTab = nav.OpenNavItem(home.ID, NAV_ITEM, home.GetColor(), { pinTab: true });
+      const recTab = nav.OpenNavItem(rec.ID, SECOND_NAV_ITEM, rec.GetColor(), { forceNewTab: true });
+      manager.SetActiveTab(keepTab);
+
+      let releaseActivate!: () => void;
+      const origSetActive = appManager.SetActiveApp;
+      appManager.SetActiveApp = vi.fn(async (id: string) => {
+        await new Promise<void>(r => { releaseActivate = r; });
+        await origSetActive(id);
+      });
+
+      const jumpPromise = shell.OnJumpToNotetakerRecording();
+      await Promise.resolve();
+      // Close the captured Notetaker tab while SetActiveApp is suspended
+      manager.CloseTab(recTab);
+      releaseActivate();
+      await jumpPromise;
+
+      expect(manager.GetTab(manager.GetActiveTabId()!)).toBeDefined();
+      expect(manager.GetActiveTabId()).toBe(keepTab);
+    }
+  });
 });

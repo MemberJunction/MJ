@@ -623,7 +623,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         }
       }
       if (!navHandle?.IsStale()) {
-        this.workspaceManager.SetActiveTab(existingNotetakerTab.id);
+        const liveTab = typeof this.workspaceManager.GetTab === 'function'
+          ? this.workspaceManager.GetTab(existingNotetakerTab.id)
+          : this.workspaceManager.GetConfiguration()?.tabs?.find(t => t.id === existingNotetakerTab.id);
+        if (liveTab && UUIDsEqual(liveTab.applicationId, NOTETAKER_APPLICATION_ID)) {
+          this.workspaceManager.SetActiveTab(liveTab.id);
+        }
       }
       return;
     }
@@ -747,9 +752,14 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         }
       }
       if (!navHandle?.IsStale()) {
-        this.workspaceManager.SetActiveTab(existingTab.id);
-        // A call minimized to the PiP from its own tab comes back on screen (immersive) too.
-        await this.meetActiveSession?.ReturnToCall();
+        const liveTab = typeof this.workspaceManager.GetTab === 'function'
+          ? this.workspaceManager.GetTab(existingTab.id)
+          : this.workspaceManager.GetConfiguration()?.tabs?.find(t => t.id === existingTab.id);
+        if (liveTab && UUIDsEqual(liveTab.applicationId, existingTab.applicationId)) {
+          this.workspaceManager.SetActiveTab(liveTab.id);
+          // A call minimized to the PiP from its own tab comes back on screen (immersive) too.
+          await this.meetActiveSession?.ReturnToCall();
+        }
       }
       return;
     }
@@ -2463,6 +2473,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /**
    * Sync URL with active tab's resource
    */
+  /** Tracks the URL most recently pushed by {@link syncUrlWithWorkspace} so programmatic URL syncs are distinguished from browser history navigations. */
+  private pendingProgrammaticUrlSync: string | null = null;
+  /** Current URL-sync navigation handle observed by {@link handleMissingTabForUrl} without altering its 1-arg signature. */
+  private activeUrlSyncHandle: { IsStale: () => boolean } | undefined;
+
   private async syncUrlWithWorkspace(config: WorkspaceConfiguration): Promise<void> {
     // Don't sync URL during URL-based navigation initialization
     if (this.urlBasedNavigation) {
@@ -2516,6 +2531,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         const leavingRecord = this.parseRecordUrl(currentUrl);
         const replaceUrl = !!leavingRecord &&
           this.tabService.ConsumeRecordUrlReplacement(leavingRecord.EntityName, leavingRecord.RecordId);
+        this.pendingProgrammaticUrlSync = resourceUrl;
         this.router.navigateByUrl(resourceUrl, { replaceUrl });
       }
     }
@@ -2563,9 +2579,34 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return false;
     }
 
+    // Consume pending programmatic URL sync marker when this call is the framework's own mirror
+    const isProgrammaticSync =
+      this.pendingProgrammaticUrlSync != null &&
+      ResourceUrlsEquivalent(this.pendingProgrammaticUrlSync, url);
+    if (isProgrammaticSync) {
+      this.pendingProgrammaticUrlSync = null;
+    }
+
+    // Check stale-URL ordering BEFORE invalidating any in-flight navigation or awaiting URL
+    // resolution: a stale NavigationEnd older than the current tab's activation must yield
+    // immediately without cancelling newer user navigations.
+    const activeTabAtStart = config.tabs.find(t => t.id === config.activeTabId);
+    const activatedAtStart = activeTabAtStart?.lastAccessedAt ? Date.parse(activeTabAtStart.lastAccessedAt) : 0;
+    if (Number.isFinite(activatedAtStart) && activatedAtStart > navigatedAt && activatedAtStart <= Date.now()) {
+      return true;
+    }
+
+    // For genuine browser history / deep-link navigations (not framework-generated URL syncs),
+    // supersede any in-flight async navigation BEFORE awaiting findTabForUrl so a suspended chat
+    // chip or opener cannot complete during URL lookup and steal focus or trip the timestamp guard.
+    const navHandle = !isProgrammaticSync ? this.navigationService?.CancelPendingNavigation?.() : undefined;
+
     // Find the tab that matches this URL (null when workspace has no tabs yet,
     // which falls through to handleMissingTabForUrl below so deep links still open).
     const matchingTab = config.tabs.length > 0 ? await this.findTabForUrl(url, config.tabs) : null;
+    if (navHandle?.IsStale()) {
+      return false;
+    }
 
     if (matchingTab && matchingTab.id !== config.activeTabId) {
       /**
@@ -2629,8 +2670,6 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           this.urlBasedNavigation = false;
         }
       }
-      // Browser history/deep-link navigation to a different tab supersedes any in-flight async navigation
-      this.navigationService?.CancelPendingNavigation?.();
       // Activate the matching tab
       this.workspaceManager.SetActiveTab(matchingTab.id);
       return true;
@@ -2640,8 +2679,6 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       const isBareAppOnlyUrl = /^\/app\/[^\/]+$/.test(url.split('?')[0]) && Object.keys(urlParams).length === 0;
       const tabParams = (matchingTab.configuration?.['queryParams'] || {}) as Record<string, string>;
       if (!isBareAppOnlyUrl && !this.queryParamsEqual(urlParams, tabParams)) {
-        // Genuine back/forward query-param change supersedes any in-flight async navigation
-        this.navigationService?.CancelPendingNavigation?.();
         // URL is source of truth during back/forward — update tab config to match.
         this.urlBasedNavigation = true;
         try {
@@ -2655,8 +2692,16 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       }
       return true;
     } else if (!matchingTab) {
-      const handled = await this.handleMissingTabForUrl(url);
-      return handled !== false;
+      const prevHandle = this.activeUrlSyncHandle;
+      this.activeUrlSyncHandle = navHandle;
+      try {
+        const handled = await this.handleMissingTabForUrl(url);
+        return handled !== false;
+      } finally {
+        if (this.activeUrlSyncHandle === navHandle) {
+          this.activeUrlSyncHandle = prevHandle;
+        }
+      }
     }
     return false;
   }
@@ -2758,6 +2803,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Returns true when a valid resource/tab was opened, or false when the URL did not resolve.
    */
   private async handleMissingTabForUrl(url: string): Promise<boolean> {
+    const navHandle = this.activeUrlSyncHandle;
     const urlPath = url.split('?')[0];
     const queryString = url.split('?')[1] || '';
     const queryParams = new URLSearchParams(queryString);
@@ -2923,25 +2969,40 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         if (app) {
           const qpObj = this.urlSearchParamsToRecord(queryParams);
           const navItems = await app.GetNavItems();
+          if (navHandle?.IsStale()) {
+            return false;
+          }
           // Only auto-create tabs for apps with zero nav items
           // Apps with nav items should have had their tabs preserved
           if (navItems.length === 0) {
-            // Set the app as active and create its default tab
-            await this.appManager.SetActiveApp(app.ID);
             const defaultTab = await app.CreateDefaultTab();
-            if (defaultTab) {
-              if (Object.keys(qpObj).length > 0) {
-                defaultTab.Configuration = {
-                  ...(defaultTab.Configuration || {}),
-                  queryParams: qpObj
-                };
-              }
-              this.workspaceManager.OpenTab(defaultTab, app.GetColor());
-              return true;
+            if (!defaultTab || navHandle?.IsStale() || !this.appManager.GetAppById(app.ID)) {
+              return false;
             }
+            // Set the app as active and verify activation succeeded before opening tab
+            await this.appManager.SetActiveApp(app.ID);
+            const activeAfter = typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null;
+            if (
+              navHandle?.IsStale() ||
+              !this.appManager.GetAppById(app.ID) ||
+              (typeof this.appManager.GetActiveApp === 'function' && (!activeAfter || !UUIDsEqual(activeAfter.ID, app.ID)))
+            ) {
+              return false;
+            }
+            if (Object.keys(qpObj).length > 0) {
+              defaultTab.Configuration = {
+                ...(defaultTab.Configuration || {}),
+                queryParams: qpObj
+              };
+            }
+            this.workspaceManager.OpenTab(defaultTab, app.GetColor());
+            return true;
           } else {
             // App has nav items — activate the app and its default nav item
             await this.appManager.SetActiveApp(app.ID);
+            if (navHandle?.IsStale()) {
+              return false;
+            }
             const defaultNavItem = navItems.find(item => (item as { isDefault?: boolean }).isDefault) || navItems[0];
             if (defaultNavItem) {
               this.navigationService.OpenNavItem(
