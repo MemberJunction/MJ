@@ -10,21 +10,35 @@ const PEPPER_AGENT_ID = '33333333-3333-4333-8333-333333333301';
 const AGENT_ACCOUNT_ID = '22222222-2222-4222-8222-222222222202';
 const INBOX_APP_ID = '78B0C46C-2E66-4956-9FBF-71B204FEFB68';
 
+interface GovernanceTestInternals {
+  cdr: { markForCheck: ReturnType<typeof vi.fn<() => void>> };
+  navigationService: {
+    SwitchToApp: ReturnType<typeof vi.fn<(appId: string, navItem?: string, queryParams?: Record<string, string>) => Promise<boolean>>>;
+  };
+  showBanner: ReturnType<typeof vi.fn<(type: 'success' | 'error', message: string) => void>>;
+  publishAgentContext: ReturnType<typeof vi.fn<() => void>>;
+  GetQueryParams: ReturnType<typeof vi.fn<() => Record<string, string>>>;
+  OnPageInit: () => void;
+  ProviderToUse: unknown;
+  ResourceReattached$: Subject<ChiefOfStaffGovernanceComponent>;
+}
+
+interface InboxResourceTestInternals {
+  UpdateQueryParams: ReturnType<typeof vi.fn<(params: Record<string, string | null>) => void>>;
+  publishAgentContext: ReturnType<typeof vi.fn<() => void>>;
+  cdr: { markForCheck: ReturnType<typeof vi.fn<() => void>> };
+  workspace: { ApplyNavigationState: ReturnType<typeof vi.fn<(state: Record<string, unknown>) => void>> };
+  OnQueryParamsChanged: (p: Record<string, string>, s: 'deeplink') => void;
+}
+
 describe('Slice 1E Dashboards — Simple 4-Question My Agents View, 1-Tap Pause, Open Inbox & ?account= Round-Trip', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
 
   it('ChiefOfStaffGovernanceComponent defaults to Simple View, respects ?tab= deep links, toggles Pause/Resume, and navigates to Agent Inbox', async () => {
-    const comp = Object.create(ChiefOfStaffGovernanceComponent.prototype) as ChiefOfStaffGovernanceComponent & {
-      cdr: { markForCheck: ReturnType<typeof vi.fn> };
-      navigationService: { SwitchToApp: ReturnType<typeof vi.fn> };
-      showBanner: ReturnType<typeof vi.fn>;
-      publishAgentContext: ReturnType<typeof vi.fn>;
-      GetQueryParams: ReturnType<typeof vi.fn>;
-      ProviderToUse: unknown;
-      ResourceReattached$: Subject<ChiefOfStaffGovernanceComponent>;
-    };
+    const comp = Object.create(ChiefOfStaffGovernanceComponent.prototype) as ChiefOfStaffGovernanceComponent;
+    const internals = comp as unknown as GovernanceTestInternals;
     comp.ViewMode = 'simple';
     comp.ActiveSubTab = 'activity';
     comp.IsTogglingPause = false;
@@ -43,11 +57,13 @@ describe('Slice 1E Dashboards — Simple 4-Question My Agents View, 1-Tap Pause,
       Status: 'Active',
       Save: saveMock,
     } as unknown as ChiefOfStaffGovernanceComponent['PolicyEntity'];
-    comp.cdr = { markForCheck: vi.fn() };
-    comp.navigationService = { SwitchToApp: vi.fn().mockResolvedValue(true) };
-    comp.showBanner = vi.fn();
-    comp.publishAgentContext = vi.fn();
-    comp.GetQueryParams = vi.fn().mockReturnValue({});
+    internals.cdr = { markForCheck: vi.fn<() => void>() };
+    internals.navigationService = {
+      SwitchToApp: vi.fn<(appId: string, navItem?: string, queryParams?: Record<string, string>) => Promise<boolean>>().mockResolvedValue(true),
+    };
+    internals.showBanner = vi.fn<(type: 'success' | 'error', message: string) => void>();
+    internals.publishAgentContext = vi.fn<() => void>();
+    internals.GetQueryParams = vi.fn<() => Record<string, string>>().mockReturnValue({});
 
     // 1. Default view is Simple
     expect(comp.ViewMode).toBe('simple');
@@ -67,13 +83,13 @@ describe('Slice 1E Dashboards — Simple 4-Question My Agents View, 1-Tap Pause,
 
     // 4. Open Inbox deep-links straight to the Inbox app with ?account=<agentAccountId>
     await comp.OpenSelectedAgentInbox();
-    expect(comp.navigationService.SwitchToApp).toHaveBeenCalledWith(INBOX_APP_ID, 'Inbox', {
+    expect(internals.navigationService.SwitchToApp).toHaveBeenCalledWith(INBOX_APP_ID, 'Inbox', {
       account: AGENT_ACCOUNT_ID,
     });
 
     // 5. Explicit ?tab=governance switches to Advanced mode cleanly
-    comp.GetQueryParams = vi.fn().mockReturnValue({ tab: 'governance' });
-    (comp as unknown as { OnPageInit: () => void }).OnPageInit();
+    internals.GetQueryParams = vi.fn<() => Record<string, string>>().mockReturnValue({ tab: 'governance' });
+    internals.OnPageInit();
     expect(comp.ViewMode).toBe('advanced');
     expect(comp.ActiveSubTab).toBe('governance');
   });
@@ -84,26 +100,21 @@ describe('Slice 1E Dashboards — Simple 4-Question My Agents View, 1-Tap Pause,
   });
 
   it('InboxDashboardResourceComponent round-trips ?account=<id> in URL query params', () => {
-    const res = Object.create(InboxDashboardResourceComponent.prototype) as InboxDashboardResourceComponent & {
-      UpdateQueryParams: ReturnType<typeof vi.fn>;
-      publishAgentContext: ReturnType<typeof vi.fn>;
-      cdr: { markForCheck: ReturnType<typeof vi.fn> };
-      workspace: { ApplyNavigationState: ReturnType<typeof vi.fn> };
-      applyQueryParams: (p: Record<string, string>) => void;
-    };
+    const res = Object.create(InboxDashboardResourceComponent.prototype) as InboxDashboardResourceComponent;
+    const internals = res as unknown as InboxResourceTestInternals;
     res.ActiveView = 'inbox';
     res.ActiveChannelID = null;
     res.ActiveAccountID = null;
     res.SelectedThreadID = null;
-    res.UpdateQueryParams = vi.fn();
-    res.publishAgentContext = vi.fn();
-    res.cdr = { markForCheck: vi.fn() };
-    res.workspace = { ApplyNavigationState: vi.fn() };
+    internals.UpdateQueryParams = vi.fn<(params: Record<string, string | null>) => void>();
+    internals.publishAgentContext = vi.fn<() => void>();
+    internals.cdr = { markForCheck: vi.fn<() => void>() };
+    internals.workspace = { ApplyNavigationState: vi.fn<(state: Record<string, unknown>) => void>() };
 
     // Outbound view state -> URL
     res.OnViewStateChanged(new InboxViewStateChangedEventArgs('inbox', null, null, false, AGENT_ACCOUNT_ID));
     expect(res.ActiveAccountID).toBe(AGENT_ACCOUNT_ID);
-    expect(res.UpdateQueryParams).toHaveBeenCalledWith({
+    expect(internals.UpdateQueryParams).toHaveBeenCalledWith({
       view: null,
       channel: null,
       account: AGENT_ACCOUNT_ID,
@@ -112,12 +123,9 @@ describe('Slice 1E Dashboards — Simple 4-Question My Agents View, 1-Tap Pause,
     });
 
     // Inbound URL -> Workspace controller
-    (res as unknown as { OnQueryParamsChanged: (p: Record<string, string>, s: 'deeplink') => void }).OnQueryParamsChanged(
-      { account: AGENT_ACCOUNT_ID },
-      'deeplink',
-    );
+    internals.OnQueryParamsChanged({ account: AGENT_ACCOUNT_ID }, 'deeplink');
     expect(res.ActiveAccountID).toBe(AGENT_ACCOUNT_ID);
-    expect(res.workspace.ApplyNavigationState).toHaveBeenCalledWith({
+    expect(internals.workspace.ApplyNavigationState).toHaveBeenCalledWith({
       View: 'inbox',
       ChannelTypeID: null,
       AccountID: AGENT_ACCOUNT_ID,
@@ -126,11 +134,8 @@ describe('Slice 1E Dashboards — Simple 4-Question My Agents View, 1-Tap Pause,
   });
 
   it('rolls back Pause on failed Save, blocks Disabled policy toggle, and fails closed on email availability errors', async () => {
-    const comp = Object.create(ChiefOfStaffGovernanceComponent.prototype) as ChiefOfStaffGovernanceComponent & {
-      cdr: { markForCheck: ReturnType<typeof vi.fn> };
-      showBanner: ReturnType<typeof vi.fn>;
-      publishAgentContext: ReturnType<typeof vi.fn>;
-    };
+    const comp = Object.create(ChiefOfStaffGovernanceComponent.prototype) as ChiefOfStaffGovernanceComponent;
+    const internals = comp as unknown as GovernanceTestInternals;
     comp.IsTogglingPause = false;
     comp.SelectedAgentID = PEPPER_AGENT_ID;
     comp.SelectedAgentName = 'Pepper';
@@ -143,14 +148,14 @@ describe('Slice 1E Dashboards — Simple 4-Question My Agents View, 1-Tap Pause,
       LatestResult: { CompleteMessage: 'DB write denied' },
       Save: failedSave,
     } as unknown as ChiefOfStaffGovernanceComponent['PolicyEntity'];
-    comp.cdr = { markForCheck: vi.fn() };
-    comp.showBanner = vi.fn();
-    comp.publishAgentContext = vi.fn();
+    internals.cdr = { markForCheck: vi.fn<() => void>() };
+    internals.showBanner = vi.fn<(type: 'success' | 'error', message: string) => void>();
+    internals.publishAgentContext = vi.fn<() => void>();
 
     await comp.ToggleSelectedAgentPause();
     expect(comp.PolicyEntity?.Status).toBe('Active');
     expect(comp.IsSelectedAgentPaused).toBe(false);
-    expect(comp.showBanner).toHaveBeenCalledWith('error', 'DB write denied');
+    expect(internals.showBanner).toHaveBeenCalledWith('error', 'DB write denied');
 
     // Disabled policy cannot be toggled to Active via Pause/Resume
     comp.PolicyEntity!.Status = 'Disabled';

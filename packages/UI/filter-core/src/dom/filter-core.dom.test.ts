@@ -5,8 +5,8 @@ import {
   CreateFilterRule,
   type FilterFieldInfo,
 } from "../filter-types.js";
-import { MJFilterBuilderController } from "../dom/filter-builder.controller.js";
-import { MJFilterPillBarController } from "../dom/filter-pill-bar.controller.js";
+import { MJFilterBuilderController } from "./filter-builder.controller.js";
+import { MJFilterPillBarController } from "./filter-pill-bar.controller.js";
 
 const FIELDS: FilterFieldInfo[] = [
   { name: "Sender.IsColleague", displayName: "Sender is colleague", type: "boolean", allowedOperators: ["eq", "neq"] },

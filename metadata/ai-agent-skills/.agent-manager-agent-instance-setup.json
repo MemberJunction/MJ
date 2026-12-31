@@ -1,0 +1,12 @@
+[
+  {
+    "fields": {
+      "AgentID": "@lookup:MJ: AI Agents.Name=Agent Manager",
+      "SkillID": "@lookup:MJ: AI Skills.Name=Agent Instance Setup",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "9A4F1C32-7B12-4A90-8E22-510C93B71A04"
+    }
+  }
+]
