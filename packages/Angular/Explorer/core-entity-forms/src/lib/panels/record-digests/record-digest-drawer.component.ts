@@ -29,6 +29,7 @@ import {
     RecordDigestGetStatusOperation,
     RecordDigestRefreshOperation,
     RecordDigestResolveDisambiguationOperation,
+    type RecordDigestBuildOutput,
     type RecordDigestCompareOutput,
     type RecordDigestGetHistoryOutput,
     type RecordDigestGetOutput,
@@ -930,7 +931,10 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
                 return;
             }
             if (!res.Success || !res.Output) {
-                this.ErrorMessage = res.ErrorMessage || `Failed to ${kind} digest.`;
+                this.ErrorMessage =
+                    res.ResultCode === 'FORBIDDEN'
+                        ? 'You do not have permission to generate or refresh this digest.'
+                        : res.ErrorMessage || `Failed to ${kind} digest.`;
                 this.clearActiveBuild();
                 return;
             }
@@ -941,6 +945,17 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
             if (this.cancelRequestedForBuildSeq === seq) {
                 if (!TERMINAL_BUILD_STATUSES.has(res.Output.Status) && res.Output.RecordDigestID) {
                     await this.dispatchCancelToServer(seq, res.Output.RecordDigestID, requestKey, 0);
+                    return;
+                }
+                if (res.Output.BuildSkippedReason) {
+                    await this.finishGenerationAndReload(
+                        seq,
+                        selGen,
+                        targetType,
+                        res.Output.Status,
+                        undefined,
+                        res.Output.BuildSkippedReason,
+                    );
                     return;
                 }
                 if (res.Output.Status === 'Ready' || res.Output.Status === 'Limited' || res.Output.Status === 'Unchanged') {
@@ -1466,7 +1481,7 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
         typeKey: string,
         status: string,
         errorMessage?: string,
-        buildSkippedReason?: string | null,
+        buildSkippedReason?: RecordDigestBuildOutput['BuildSkippedReason'],
     ): Promise<void> {
         if (this.destroyed || seq !== this.buildSeq) {
             return;
@@ -1490,11 +1505,9 @@ export class RecordDigestDrawerComponent implements OnInit, OnDestroy {
             await this.loadDossierForType(typeKey);
         }
         if (!this.destroyed && seq === this.buildSeq) {
-            if (buildSkippedReason) {
+            if (buildSkippedReason === 'InsufficientBuilderAuthorization') {
                 this.BuildSkippedNotice =
-                    buildSkippedReason === 'InsufficientBuilderAuthorization'
-                        ? 'Showing the last saved digest — you do not have permission to generate a new version.'
-                        : `Showing the last saved digest (rebuild skipped: ${buildSkippedReason}).`;
+                    'Showing the last saved digest — you do not have permission to generate a new version.';
                 this.cdr.markForCheck();
             }
             this.DigestUpdated.emit();

@@ -1,6 +1,8 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
     PermissionDeniedError,
+    RemoteOperationError,
+    RunView,
     UserInfo,
     WellKnownUserSource,
     type EntityInfo,
@@ -17,8 +19,11 @@ import {
 import {
     BuildRecordDigestAction,
     RecordDigestEngine,
+    RecordDigestGetOrBuildServerOperation,
+    RecordDigestGetStatusServerOperation,
     RecordDigestRecordProcessor,
     RecordDigestRefreshServerOperation,
+    RecordDigestResolveDisambiguationServerOperation,
     RecordDigestSecurityService,
 } from '../index.js';
 
@@ -245,7 +250,7 @@ describe('RecordDigest M4: BuilderRoleID & BaseRecordDigestBuildDelegate', () =>
         expect(processSys.Authorized).toBe(true);
         expect(delegateSpy).not.toHaveBeenCalled();
 
-        // 2. Non-System user on Process -> NOT exempt, Layer 1 refuses
+        // 2a. Non-System user on Process without BuilderRoleID -> NOT exempt, Layer 1 refuses
         const processNonSys = await RecordDigestSecurityService.CanBuildRecordDigest({
             DigestType: makeDigestType({ BuilderRoleID: BUILDER_ROLE_ID }),
             TargetEntityName: 'Test: Delegated Accounts',
@@ -258,6 +263,23 @@ describe('RecordDigest M4: BuilderRoleID & BaseRecordDigestBuildDelegate', () =>
         });
         expect(processNonSys.Authorized).toBe(false);
         expect(processNonSys.DenialReason).toBe('InsufficientBuilderRole');
+        expect(delegateSpy).not.toHaveBeenCalled();
+
+        // 2b. Non-System user on Process WITH BuilderRoleID -> passes Layer 1, Layer 2 delegate still runs and denies
+        const processNonSysBuilder = makeUser('U2000000-0000-4000-8000-000000000002', [READER_ROLE_ID, BUILDER_ROLE_ID]);
+        const processNonSysL2 = await RecordDigestSecurityService.CanBuildRecordDigest({
+            DigestType: makeDigestType({ BuilderRoleID: BUILDER_ROLE_ID }),
+            TargetEntityName: 'Test: Delegated Accounts',
+            TargetRecordID: 'REC-3',
+            ForceRefresh: true,
+            TriggerSource: 'Process',
+            Caller: processNonSysBuilder,
+            Provider: {} as IMetadataProvider,
+            SystemUser: sysUser,
+        });
+        expect(processNonSysL2.Authorized).toBe(false);
+        expect(processNonSysL2.DenialReason).toBe('BuildDelegateDenied');
+        expect(delegateSpy).toHaveBeenCalledTimes(1);
 
         // 3. System on Interactive WITH denying delegate -> refused by Layer 2
         const interactiveDenied = await RecordDigestSecurityService.CanBuildRecordDigest({
@@ -272,7 +294,7 @@ describe('RecordDigest M4: BuilderRoleID & BaseRecordDigestBuildDelegate', () =>
         });
         expect(interactiveDenied.Authorized).toBe(false);
         expect(interactiveDenied.DenialReason).toBe('BuildDelegateDenied');
-        expect(delegateSpy).toHaveBeenCalledTimes(1);
+        expect(delegateSpy).toHaveBeenCalledTimes(2);
 
         // 4. System on Interactive with NO delegate -> passes Layer 1 via IsOwner
         const interactiveNoDelegate = await RecordDigestSecurityService.CanBuildRecordDigest({
@@ -540,7 +562,7 @@ describe('RecordDigest M4: BuilderRoleID & BaseRecordDigestBuildDelegate', () =>
         vi.spyOn(RecordDigestEngine.Instance, 'GetOrBuild').mockRejectedValueOnce(
             new PermissionDeniedError({
                 Allowed: false,
-                DomainName: 'RecordDigest',
+                DomainName: 'Record Digest Permissions',
                 ResourceType: 'core.account.dossier',
                 ResourceID: 'REC-1',
                 Action: 'Create',
@@ -616,14 +638,154 @@ describe('RecordDigest M4: BuilderRoleID & BaseRecordDigestBuildDelegate', () =>
         expect((res.ResultPayload as { BuildSkippedReason?: string })?.BuildSkippedReason).toBe('InsufficientBuilderAuthorization');
     });
 
-    it('RecordDigestRefreshServerOperation.Authorize rejects unauthenticated or inactive callers immediately', async () => {
-        const op = new RecordDigestRefreshServerOperation();
+    it('BuildRecordDigestAction maps real engine root-record and ReaderRoleID read denials to ACCESS_DENIED', async () => {
+        const sysUser = makeUser(SYSTEM_USER_ID, [], 'Owner');
+        const noRolesUser = makeUser('U9000000-0000-4000-8000-000000000009', []);
+        const entityInfo = { ID: ENTITY_ID, Name: 'Plain Accounts' } as unknown as EntityInfo;
+        const provider = {
+            Entities: [entityInfo],
+            EntityByName: (n: string) => (n === 'Plain Accounts' ? entityInfo : undefined),
+            EntityByID: (id: string) => (id === ENTITY_ID ? entityInfo : undefined),
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        const engine = RecordDigestEngine.Instance;
+        const origGetOrBuild = engine.GetOrBuild.bind(engine);
+        vi.spyOn(engine, 'GetOrBuild').mockImplementation((input, caller) => origGetOrBuild(input, caller, provider));
+
+        const action = new BuildRecordDigestAction();
+        const runInternal = (action as unknown as {
+            InternalRunAction: (p: { Params: ActionParam[]; ContextUser: UserInfo }) => Promise<{ Success: boolean; ResultCode: string; Message?: string }>;
+        }).InternalRunAction.bind(action);
+        const makeInputParams = (): ActionParam[] => [
+            { Name: 'EntityName', Value: 'Plain Accounts', Type: 'Input' },
+            { Name: 'RecordID', Value: 'REC-READ-DENIED', Type: 'Input' },
+            { Name: 'DigestTypeKey', Value: 'core.account.dossier', Type: 'Input' },
+        ];
+
+        // 1. Root record read denied -> real engine throws PermissionDeniedError -> action returns ACCESS_DENIED
+        vi.spyOn(RecordDigestSecurityService, 'CanReadRootRecord').mockResolvedValueOnce(false);
+        const rootRes = await runInternal({ Params: makeInputParams(), ContextUser: noRolesUser });
+        expect(rootRes.Success).toBe(false);
+        expect(rootRes.ResultCode).toBe('ACCESS_DENIED');
+
+        // 2. ReaderRoleID missing -> real engine throws PermissionDeniedError -> action returns ACCESS_DENIED
+        vi.spyOn(RecordDigestSecurityService, 'CanReadRootRecord').mockResolvedValueOnce(true);
+        vi.spyOn(engine as never, 'loadDigestType' as never).mockResolvedValueOnce(makeDigestType() as never);
+        const roleRes = await runInternal({ Params: makeInputParams(), ContextUser: noRolesUser });
+        expect(roleRes.Success).toBe(false);
+        expect(roleRes.ResultCode).toBe('ACCESS_DENIED');
+    });
+
+    it('throws DB error (not PermissionDeniedError) when findDocument RunView fails (N2)', async () => {
+        const sysUser = makeUser(SYSTEM_USER_ID, [], 'Owner');
+        const readerOnly = makeUser('U1000000-0000-4000-8000-000000000001', [READER_ROLE_ID]);
+        const entityInfo = { ID: ENTITY_ID, Name: 'Plain Accounts' } as unknown as EntityInfo;
+        const provider = {
+            Entities: [entityInfo],
+            EntityByName: (n: string) => (n === 'Plain Accounts' ? entityInfo : undefined),
+            EntityByID: (id: string) => (id === ENTITY_ID ? entityInfo : undefined),
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        vi.spyOn(RecordDigestSecurityService, 'CanReadRootRecord').mockResolvedValue(true);
+        const engine = RecordDigestEngine.Instance;
+        vi.spyOn(engine as never, 'loadDigestType' as never).mockResolvedValue(makeDigestType() as never);
+        vi.spyOn(engine as never, 'resolveBuildUser' as never).mockResolvedValue(readerOnly as never);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async () => ({ Success: false, ErrorMessage: 'transient db timeout', Results: [] })),
+        } as never);
+
+        let caught: unknown = null;
+        try {
+            await engine.GetOrBuild(
+                { EntityName: 'Plain Accounts', RecordID: 'REC-DB-ERR', DigestTypeKey: 'core.account.dossier' },
+                readerOnly,
+                provider,
+            );
+        } catch (err) {
+            caught = err;
+        }
+        expect(caught).toBeInstanceOf(Error);
+        expect(caught).not.toBeInstanceOf(PermissionDeniedError);
+        expect((caught as Error).message).toContain('transient db timeout');
+    });
+
+    it('RecordDigest server operations enforce consistent Authorize and map PermissionDeniedError to FORBIDDEN (N1)', async () => {
+        const getOrBuildOp = new RecordDigestGetOrBuildServerOperation();
+        const refreshOp = new RecordDigestRefreshServerOperation();
+        const getStatusOp = new RecordDigestGetStatusServerOperation();
+        const resolveDisambigOp = new RecordDigestResolveDisambiguationServerOperation();
+
         const inactive = makeUser('U3000000-0000-4000-8000-000000000003', [BUILDER_ROLE_ID], 'User', false);
         const active = makeUser('U4000000-0000-4000-8000-000000000004', [BUILDER_ROLE_ID], 'User', true);
-        const authorize = (op as unknown as { Authorize: (i: unknown, u: UserInfo | null) => Promise<boolean> }).Authorize.bind(op);
 
-        expect(await authorize({}, null)).toBe(false);
-        expect(await authorize({}, inactive)).toBe(false);
-        expect(await authorize({}, active)).toBe(true);
+        const authGetOrBuild = (getOrBuildOp as unknown as { Authorize: (i: unknown, u: UserInfo | null) => Promise<boolean> }).Authorize.bind(getOrBuildOp);
+        const authRefresh = (refreshOp as unknown as { Authorize: (i: unknown, u: UserInfo | null) => Promise<boolean> }).Authorize.bind(refreshOp);
+        expect(await authGetOrBuild({}, null)).toBe(false);
+        expect(await authGetOrBuild({}, inactive)).toBe(false);
+        expect(await authGetOrBuild({}, active)).toBe(true);
+        expect(await authRefresh({}, null)).toBe(false);
+        expect(await authRefresh({}, inactive)).toBe(false);
+        expect(await authRefresh({}, active)).toBe(true);
+
+        const deniedErr = new PermissionDeniedError({
+            Allowed: false,
+            DomainName: 'Record Digest Permissions',
+            ResourceType: 'core.account.dossier',
+            ResourceID: 'REC-1',
+            Action: 'Create',
+            Reason: 'Caller is not authorized to build digest type',
+        });
+        const mockCtx = { emitProgress: vi.fn() } as never;
+        const mockProvider = {} as IMetadataProvider;
+
+        vi.spyOn(RecordDigestEngine.Instance, 'GetOrBuild').mockRejectedValueOnce(deniedErr);
+        const execGetOrBuild = (getOrBuildOp as unknown as { InternalExecute: (...a: unknown[]) => Promise<unknown> }).InternalExecute.bind(getOrBuildOp);
+        await expect(
+            execGetOrBuild({ EntityName: 'Plain Accounts', RecordID: 'REC-1', DigestTypeKey: 'core.account.dossier' }, mockProvider, active, mockCtx),
+        ).rejects.toMatchObject({
+            name: 'RemoteOperationError',
+            ResultCode: 'FORBIDDEN',
+            message: 'You do not have permission to generate or refresh this digest.',
+        });
+
+        vi.spyOn(RecordDigestEngine.Instance, 'GetOrBuild').mockRejectedValueOnce(deniedErr);
+        const execRefresh = (refreshOp as unknown as { InternalExecute: (...a: unknown[]) => Promise<unknown> }).InternalExecute.bind(refreshOp);
+        await expect(
+            execRefresh({ EntityName: 'Plain Accounts', RecordID: 'REC-1', DigestTypeKey: 'core.account.dossier' }, mockProvider, active, mockCtx),
+        ).rejects.toMatchObject({
+            name: 'RemoteOperationError',
+            ResultCode: 'FORBIDDEN',
+            message: 'You do not have permission to generate or refresh this digest.',
+        });
+
+        vi.spyOn(RecordDigestEngine.Instance, 'GetStatus').mockRejectedValueOnce(
+            new PermissionDeniedError({
+                Allowed: false,
+                DomainName: 'Record Digest Permissions',
+                ResourceType: 'core.account.dossier',
+                ResourceID: 'DG-1',
+                Action: 'Read',
+                Reason: 'Caller is not a member of ReaderRole',
+            }),
+        );
+        const execGetStatus = (getStatusOp as unknown as { InternalExecute: (...a: unknown[]) => Promise<unknown> }).InternalExecute.bind(getStatusOp);
+        await expect(execGetStatus({ RecordDigestID: 'DG-1' }, mockProvider, active)).rejects.toBeInstanceOf(RemoteOperationError);
+
+        vi.spyOn(RecordDigestEngine.Instance, 'ResolveDisambiguation').mockRejectedValueOnce(
+            new PermissionDeniedError({
+                Allowed: false,
+                DomainName: 'Record Digest Permissions',
+                ResourceType: 'core.account.dossier',
+                ResourceID: 'DG-1',
+                Action: 'Update',
+                Reason: 'Access denied',
+            }),
+        );
+        const execResolve = (resolveDisambigOp as unknown as { InternalExecute: (...a: unknown[]) => Promise<unknown> }).InternalExecute.bind(resolveDisambigOp);
+        await expect(execResolve({ RecordDigestID: 'DG-1', CandidateID: 'C-1', Decision: 'Exclude' }, mockProvider, active)).rejects.toMatchObject({
+            ResultCode: 'FORBIDDEN',
+        });
     });
 });

@@ -8,8 +8,10 @@ import {
     MJProcessScheduleStateEntity,
     MJRecordDigestTypeEntity,
     MJRecordProcessEntity,
+    RecordDigestRefreshOperation,
     RecordProcessPauseRunOperation,
 } from '@memberjunction/core-entities';
+import { MJRecordDossierPanelComponent } from '../RecordDigests/record-dossier-panel.component';
 import { AdminSystemDevComponent } from '../Admin/admin-system-dev.component';
 import { HealthObservatoryService } from '../HealthObservatory/services/health-observatory.service';
 import { RecordDigestStudioResourceComponent } from '../RecordDigests/record-digest-studio-resource.component';
@@ -570,5 +572,27 @@ describe('Wave 3 Studio, Queue, and Admin Container invariants (H11, H14, H15, H
         expect(destroyedRefs).toEqual(['old-ref']);
         expect(createdCount).toBe(1);
         expect((comp as unknown as { cachedProviders: Map<string, unknown> }).cachedProviders.get('record-processes')).toBe(provider2);
+    });
+});
+
+describe('MJRecordDossierPanelComponent (FORBIDDEN refresh handling)', () => {
+    it('shows a plain permission message when RecordDigest.Refresh returns ResultCode FORBIDDEN', async () => {
+        vi.spyOn(RecordDigestRefreshOperation.prototype, 'Execute').mockResolvedValueOnce({
+            Success: false,
+            ResultCode: 'FORBIDDEN',
+            ErrorMessage: 'Permission denied: raw internal detail',
+        } as never);
+        const panel = Object.create(MJRecordDossierPanelComponent.prototype) as MJRecordDossierPanelComponent;
+        Object.assign(panel, {
+            cdr: { markForCheck: vi.fn() },
+            Provider: createBaseMockProvider(),
+            EntityName: 'MJ: Users',
+            RecordID: 'user-1',
+            DigestTypeKey: 'core.user.brief',
+            State: { Dossier: { RefreshProgressPct: 0, RefreshStageText: '' } },
+        });
+        await panel.OnRefreshDigest('core.user.brief');
+        expect(panel.State.Dossier.RefreshStageText).toBe('You do not have permission to refresh this digest.');
+        expect(panel.State.Dossier.RefreshStageText).not.toContain('raw internal detail');
     });
 });

@@ -6,6 +6,8 @@
 import {
     BaseRemotableOperation,
     IMetadataProvider,
+    PermissionDeniedError,
+    RemoteOperationError,
     RemoteOpServerContext,
     UserInfo,
     WellKnownUserSource,
@@ -46,8 +48,27 @@ import type { RecordDigestEpochScopeKind } from '@memberjunction/record-digests-
 import { RecordDigestEngine } from './RecordDigestEngine.js';
 import { RecordDigestSecurityService } from './RecordDigestSecurityService.js';
 
+function rethrowPermissionDeniedAsForbidden(error: unknown, fallbackMessage?: string): never {
+    if (error instanceof PermissionDeniedError) {
+        const message =
+            fallbackMessage ??
+            (error.Action === 'Create'
+                ? 'You do not have permission to generate or refresh this digest.'
+                : 'You do not have permission to access this digest.');
+        throw new RemoteOperationError('FORBIDDEN', message);
+    }
+    throw error;
+}
+
 @RegisterClass(BaseRemotableOperation, 'RecordDigest.GetOrBuild')
 export class RecordDigestGetOrBuildServerOperation extends RecordDigestGetOrBuildOperation {
+    protected override async Authorize(
+        _input: RecordDigestGetOrBuildInput,
+        user: UserInfo,
+    ): Promise<boolean> {
+        return Boolean(user && user.ID && user.IsActive !== false);
+    }
+
     protected async InternalExecute(
         input: RecordDigestGetOrBuildInput,
         provider: IMetadataProvider,
@@ -61,7 +82,12 @@ export class RecordDigestGetOrBuildServerOperation extends RecordDigestGetOrBuil
             Status: 'Running',
             Message: `Building Record Digest (${input.DigestTypeKey}) for ${input.EntityName}`,
         });
-        const output = await RecordDigestEngine.Instance.GetOrBuild(input, user, provider);
+        let output: RecordDigestBuildOutput;
+        try {
+            output = await RecordDigestEngine.Instance.GetOrBuild(input, user, provider);
+        } catch (error) {
+            rethrowPermissionDeniedAsForbidden(error);
+        }
         context.emitProgress({
             OperationKey: this.OperationKey,
             Processed: 1,
@@ -95,11 +121,15 @@ export class RecordDigestRefreshServerOperation extends RecordDigestRefreshOpera
             Status: 'Running',
             Message: `Refreshing Record Digest (${input.DigestTypeKey})`,
         });
-        return RecordDigestEngine.Instance.GetOrBuild(
-            { ...input, ForceRefresh: true },
-            user,
-            provider,
-        );
+        try {
+            return await RecordDigestEngine.Instance.GetOrBuild(
+                { ...input, ForceRefresh: true },
+                user,
+                provider,
+            );
+        } catch (error) {
+            rethrowPermissionDeniedAsForbidden(error);
+        }
     }
 }
 
@@ -121,7 +151,11 @@ export class RecordDigestGetStatusServerOperation extends RecordDigestGetStatusO
         provider: IMetadataProvider,
         user: UserInfo,
     ): Promise<RecordDigestGetStatusOutput> {
-        return RecordDigestEngine.Instance.GetStatus(input, user, provider);
+        try {
+            return await RecordDigestEngine.Instance.GetStatus(input, user, provider);
+        } catch (error) {
+            rethrowPermissionDeniedAsForbidden(error);
+        }
     }
 }
 
@@ -176,7 +210,11 @@ export class RecordDigestResolveDisambiguationServerOperation extends RecordDige
         provider: IMetadataProvider,
         user: UserInfo,
     ): Promise<RecordDigestResolveDisambiguationOutput> {
-        return RecordDigestEngine.Instance.ResolveDisambiguation(input, user, provider);
+        try {
+            return await RecordDigestEngine.Instance.ResolveDisambiguation(input, user, provider);
+        } catch (error) {
+            rethrowPermissionDeniedAsForbidden(error, 'You do not have permission to resolve disambiguations on this digest.');
+        }
     }
 }
 
@@ -189,7 +227,7 @@ export class RecordDigestAdvanceEpochServerOperation extends RecordDigestAdvance
         if (!user || !user.ID || user.IsActive === false) {
             return false;
         }
-        return user.Type === 'Owner' || (user.UserRoles ?? []).some((r) => r.Role === 'System' || r.Role === 'Developer');
+        return user.IsOwner || (user.UserRoles ?? []).some((r) => r.Role === 'System' || r.Role === 'Developer');
     }
 
     protected async InternalExecute(

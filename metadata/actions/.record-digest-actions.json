@@ -135,7 +135,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "IsRequired": false,
-            "Description": "Set to 'InsufficientBuilderAuthorization' when a stale cached digest was returned because the caller lacked build authorization; null otherwise."
+            "Description": "Set to 'InsufficientBuilderAuthorization' when a stale cached digest was returned because the caller lacked build authorization; empty string otherwise."
           },
           "primaryKey": {
             "ID": "D441B6D4-D8CD-4ABE-B777-CFF3C43F2C2D"

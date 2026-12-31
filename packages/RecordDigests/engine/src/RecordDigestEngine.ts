@@ -53,6 +53,7 @@ import {
 } from '@memberjunction/global';
 import {
     ComputeCanonicalSourceHash,
+    type RecordDigestBuildSkippedReason,
     ComputeLineDiff,
     ComputeProfileHash,
     ComputeRecipeHash,
@@ -300,7 +301,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         if (!canReadRoot) {
             throw new PermissionDeniedError({
                 Allowed: false,
-                DomainName: 'RecordDigest',
+                DomainName: 'Record Digest Permissions',
                 ResourceType: entityInfo.Name,
                 ResourceID: input.RecordID,
                 Action: 'Read',
@@ -315,7 +316,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         if (!RecordDigestSecurityService.UserHoldsRole(caller, digestType.ReaderRoleID)) {
             throw new PermissionDeniedError({
                 Allowed: false,
-                DomainName: 'RecordDigest',
+                DomainName: 'Record Digest Permissions',
                 ResourceType: digestType.TypeKey,
                 ResourceID: input.RecordID,
                 Action: 'Read',
@@ -399,17 +400,18 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                     const epochOk = (await RecordDigestSecurityService.VerifyEpochVectorCurrent(latest.EpochVectorJSON, md, systemUser)).Authorized;
                     if (epochOk && (latest.Status === 'Ready' || latest.Status === 'Limited')) {
                         const cits = await this.loadCitations(latest.ID, md, systemUser);
+                        const skippedReason: RecordDigestBuildSkippedReason = 'InsufficientBuilderAuthorization';
                         return {
                             ...this.toBuildOutput(latest, existingDocument, true, cits.length),
                             ActualCostUSD: 0,
-                            BuildSkippedReason: 'InsufficientBuilderAuthorization',
+                            BuildSkippedReason: skippedReason,
                         };
                     }
                 }
             }
             throw new PermissionDeniedError({
                 Allowed: false,
-                DomainName: 'RecordDigest',
+                DomainName: 'Record Digest Permissions',
                 ResourceType: digestType.TypeKey,
                 ResourceID: input.RecordID,
                 Action: 'Create',
@@ -563,7 +565,14 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         }
         const digestType = await md.GetEntityObject<MJRecordDigestTypeEntity>(DIGEST_TYPES_ENTITY, systemUser);
         if (!(await digestType.Load(digest.RecordDigestTypeID)) || !RecordDigestSecurityService.UserHoldsRole(caller, digestType.ReaderRoleID)) {
-            throw new Error('Access denied');
+            throw new PermissionDeniedError({
+                Allowed: false,
+                DomainName: 'Record Digest Permissions',
+                ResourceType: digestType.TypeKey || digest.RecordDigestTypeID,
+                ResourceID: digest.ID,
+                Action: 'Read',
+                Reason: `Caller is not a member of ReaderRole for digest '${digest.ID}'`,
+            });
         }
         return {
             RecordDigestID: digest.ID,
@@ -604,7 +613,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 const targetReqId = resolvedRequestId;
                 return lock.Run(`doc:${resolvedDocumentId ?? targetReqId}`, async () => {
                     const req = await md.GetEntityObject<MJRecordDigestRequestEntity>(DIGEST_REQUESTS_ENTITY, systemUser);
-                    if ((await req.Load(targetReqId)) && (UUIDsEqual(req.RequestedByUserID, caller.ID) || caller.Type === 'Owner')) {
+                    if ((await req.Load(targetReqId)) && (UUIDsEqual(req.RequestedByUserID, caller.ID) || caller.IsOwner)) {
                         if (req.Status === 'Pending' || req.Status === 'Joined') {
                             // H20: When linked to a digest generation, claim Cancelled on the digest FIRST so a racing
                             // Failed/Ready terminal claim can NEVER leave request=Cancelled + digest=Failed!
@@ -682,7 +691,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             if (await probe.Load(input.RecordDigestID)) {
                 return lock.Run(`doc:${probe.DocumentID ?? input.RecordDigestID}`, async () => {
                     const digest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
-                    if ((await digest.Load(input.RecordDigestID!)) && (UUIDsEqual(digest.RequestedByUserID, caller.ID) || caller.Type === 'Owner')) {
+                    if ((await digest.Load(input.RecordDigestID!)) && (UUIDsEqual(digest.RequestedByUserID, caller.ID) || caller.IsOwner)) {
                         if (digest.Status === 'Queued' || digest.Status === 'Collecting' || digest.Status === 'Writing') {
                             if (md instanceof DatabaseProviderBase) {
                                 const claimed = await this.tryConditionalSqlDigestStatusClaim(digest.ID, 'Cancelled', md, systemUser);
@@ -988,7 +997,14 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 systemUser,
             );
             if (!verdict.Authorized) {
-                throw new Error(`Access denied: ${verdict.DenialReason ?? 'AccessDenied'}`);
+                throw new PermissionDeniedError({
+                    Allowed: false,
+                    DomainName: 'Record Digest Permissions',
+                    ResourceType: resolved.digestType.TypeKey,
+                    ResourceID: resolved.digest.ID,
+                    Action: 'Update',
+                    Reason: `Access denied: ${verdict.DenialReason ?? 'AccessDenied'}`,
+                });
             }
             const originalJson = resolved.digest.PendingDisambiguationsJSON ?? '';
             const list = SafeJSONParse<RecordDigestDisambiguationCandidate[]>(originalJson) ?? [];
@@ -2543,7 +2559,12 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             },
             systemUser,
         );
-        if (res.Success && res.Results && res.Results.length > 0) {
+        if (!res.Success) {
+            const detail = res.ErrorMessage ?? 'unknown error';
+            LogError(`RecordDigestEngine.findDocument: RunView failed for digestType='${digestTypeId}', record='${recordId}': ${detail}`);
+            throw new Error(`Failed loading Record Digest Document: ${detail}`);
+        }
+        if (res.Results && res.Results.length > 0) {
             return res.Results[0];
         }
         return null;

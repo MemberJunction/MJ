@@ -15,6 +15,9 @@ import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJRecordDigestTypeEntity } from '@memberjunction/core-entities';
 import { MJGlobal, OptionalKeyedSpecialization } from '@memberjunction/global';
 
+/** Reason why a non-forced Record Digest build was skipped and a stored digest returned instead. */
+export type RecordDigestBuildSkippedReason = 'InsufficientBuilderAuthorization';
+
 /** Decision returned by a `BaseRecordDigestBuildDelegate.CanBuild` implementation. */
 export type DigestBuildAuthDecision = 'Allow' | 'Deny' | 'Defer';
 
