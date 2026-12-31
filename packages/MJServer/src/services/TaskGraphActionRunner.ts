@@ -9,11 +9,12 @@
  *
  * @module @memberjunction/server
  */
-import { ActionEngineServer } from '@memberjunction/actions';
+import { ActionEngineServer, RunAsActionRoot } from '@memberjunction/actions';
 import { ActionParam, ActionRunScopeIsBounded, AUDIENCE_UNSUPPORTED_RESULT_CODE, type ActionRunAudience, type ActionRunScope, type MJActionEntityExtended } from '@memberjunction/actions-base';
 import { ApplyTaskSecurityEnvelopeToParams, BuildActionOutputObject, TAINTED_EGRESS_BLOCKED, UNTRUSTED_SENDER_ACTION_BLOCKED, type TaskRunScope, type TaskSecurityEnvelope } from '@memberjunction/ai-core-plus';
 import { ActionSupportsAudience, IsActionAllowedDuringUntrustedSenderTurn, MatchAudienceUsers } from '@memberjunction/ai-agents';
 import { DatabaseProviderBase, LogError, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { WithTaskActionDispatch } from './ActionExecutionPolicy.js';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { UUIDsEqual } from '@memberjunction/global';
 import type { TaskActionRunner, TaskActionRunParams, TaskActionRunResult } from '@memberjunction/task-graph';
@@ -29,7 +30,7 @@ export class TaskGraphActionRunner implements TaskActionRunner {
 
     public async RunActionForTask(params: TaskActionRunParams): Promise<TaskActionRunResult> {
         try {
-            await ActionEngineServer.Instance.Config(false, params.ContextUser);
+            await ActionEngineServer.Instance.Config(false, params.ContextUser, params.Provider);
             const action = ActionEngineServer.Instance.Actions.find((a) => UUIDsEqual(a.ID, params.ActionID));
             if (!action) {
                 return { Success: false, ErrorMessage: `Action ${params.ActionID} is not in the engine's metadata.` };
@@ -69,7 +70,7 @@ export class TaskGraphActionRunner implements TaskActionRunner {
             }
             const audience: ActionRunAudience | undefined = readers.Readers.length > 0 ? { Readers: readers.Readers } : undefined;
 
-            const result = await ActionEngineServer.Instance.RunAction({
+            const result = await RunAsActionRoot(() => WithTaskActionDispatch(params.TaskID, () => ActionEngineServer.Instance.RunAction({
                 Action: action,
                 Provider: params.Provider,
                 ContextUser: params.ContextUser,
@@ -82,7 +83,7 @@ export class TaskGraphActionRunner implements TaskActionRunner {
                 ...(audience ? { Audience: audience } : {}),
                 ...(isStructuralAudience ? { IsStructuralAudience: true } : {}),
                 ...(runScope ? { RunScope: runScope } : {}),
-            });
+            })));
             const isOutputTainted = this.outputIsUntrusted(action);
 
             const output = this.buildOutput(result.Params, result.Message);

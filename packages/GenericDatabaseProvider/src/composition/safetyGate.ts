@@ -1,3 +1,4 @@
+import { MarkClientSafeRefusal } from '@memberjunction/core';
 import type { EntityInfo } from '@memberjunction/core';
 import type { SQLDialect } from '@memberjunction/sql-dialect';
 import {
@@ -26,6 +27,7 @@ export class QuerySafetyError extends Error {
         super(message);
         this.name = 'QuerySafetyError';
         this.Unreadable = unreadable;
+        MarkClientSafeRefusal(this);
     }
 }
 

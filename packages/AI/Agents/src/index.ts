@@ -104,6 +104,7 @@ export * from './AgentRunPersistenceCoordinator';
 export * from './ActiveRunGovernanceRegistry';
 export * from './DefaultResumeContinuationDispatcher';
 export * from './BudgetEnforcementGuard';
+export * from './PromptUsagePolicy';
 export * from './DeterministicProgressDetector';
 export * from './FastConvergenceJudge';
 export * from './RunawayCheckpointManager';

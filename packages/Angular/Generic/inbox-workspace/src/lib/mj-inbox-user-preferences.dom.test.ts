@@ -14,9 +14,15 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/** The mock provider also has the view and remote-operation methods, which `IMetadataProvider` doesn't declare. */
+type ReloadTestProvider = IMetadataProvider & {
+  RunViews: ReturnType<typeof vi.fn>;
+  RouteOperation: (key: string, input?: Record<string, unknown>) => Promise<RemoteOpResult<unknown>>;
+};
+
 function createReloadTestProvider(options?: {
   OnListThreads?: (input?: Record<string, unknown>) => void;
-}): IMetadataProvider {
+}): ReloadTestProvider {
   const channelsPayload = {
     ChannelTypesJSON: JSON.stringify([
       {
@@ -216,7 +222,7 @@ function createReloadTestProvider(options?: {
       }
       return { Success: true, ResultCode: 'SUCCESS', Output: {} };
     }),
-  } as unknown as IMetadataProvider;
+  } as unknown as ReloadTestProvider;
 }
 
 describe('MJInboxConnectedWorkspaceComponent per-user preferences reload persistence', () => {
@@ -448,7 +454,6 @@ describe('MJInboxConnectedWorkspaceComponent per-user preferences reload persist
     const configSpy = vi.spyOn(engine, 'Config').mockImplementation(async () => {
       await Promise.resolve();
       loaded = true;
-      return true;
     });
     const getSpy = vi.spyOn(engine, 'GetSetting').mockImplementation((key) =>
       loaded && key === INBOX_USER_SETTINGS_KEY ? SerializeInboxUserSettings(saved) : undefined,
@@ -502,7 +507,6 @@ describe('MJInboxConnectedWorkspaceComponent per-user preferences reload persist
     const loadedForSpy = vi.spyOn(engine, 'LoadedForUserId', 'get').mockImplementation(() => loadedFor);
     const configSpy = vi.spyOn(engine, 'Config').mockImplementation(async () => {
       loadedFor = provider.CurrentUser.ID;
-      return true;
     });
     const getSpy = vi.spyOn(engine, 'GetSetting').mockImplementation((key) => {
       if (key !== INBOX_USER_SETTINGS_KEY) return undefined;
@@ -551,10 +555,10 @@ describe('MJInboxConnectedWorkspaceComponent per-user preferences reload persist
     const loadedSpy = vi.spyOn(engine, 'Loaded', 'get').mockImplementation(() => loaded);
     const configSpy = vi.spyOn(engine, 'Config').mockImplementation(
       () =>
-        new Promise<boolean>((resolve) => {
+        new Promise<void>((resolve) => {
           resolveConfig = () => {
             loaded = true;
-            resolve(true);
+            resolve();
           };
         }),
     );
@@ -1508,6 +1512,7 @@ describe('MJInboxConnectedWorkspaceComponent per-user preferences reload persist
           ProviderType?: string;
           RunViews: ReturnType<typeof vi.fn>;
         };
+        const originalProviderType = netBarrierProvider.ProviderType;
         netBarrierProvider.ProviderType = 'Network';
         const netBaseLoadSpy = vi
           .spyOn(Object.getPrototypeOf(UserInfoEngine.prototype) as { Load: () => Promise<void> }, 'Load')
@@ -1564,7 +1569,7 @@ describe('MJInboxConnectedWorkspaceComponent per-user preferences reload persist
           expect(ParseInboxUserSettings(dbValue).Calendar.SchedulingOpen).toBe(true);
         } finally {
           netBaseLoadSpy.mockRestore();
-          netBarrierProvider.ProviderType = undefined;
+          netBarrierProvider.ProviderType = originalProviderType;
         }
       } finally {
         ws1.destroy();

@@ -75,7 +75,7 @@ export interface InboundCommsMessageWakeInput {
     providerID?: string;
     workstreamKey?: string;
     /**
-     * When true (public webhook ingress), Email senders require provider SPF/DKIM/DMARC pass
+     * Email senders require provider SPF/DKIM/DMARC pass
      * (`senderAuthVerified === true`) to receive `verified_owner` trust.
      */
     requireSenderAuth?: boolean;
@@ -377,12 +377,13 @@ export async function RouteInboundCommsMessageWakeImpl(
               SystemContextUser: input.systemContextUser,
               MetadataProvider: md,
               Users: input.users,
-              RequireSenderAuth: input.requireSenderAuth,
+              RequireSenderAuth: channel === 'Email' || input.requireSenderAuth,
               SenderAuthVerified: input.senderAuthVerified,
           })
         : { Verified: false, User: null, Reason: `No sender resolver registered for channel '${channel}'.` };
 
-    let targetUser: UserInfo | null = senderResolution.Verified ? senderResolution.User : null;
+    const hasEvidence = channel !== 'Email' || input.senderAuthVerified === true;
+    let targetUser: UserInfo | null = hasEvidence && senderResolution.Verified ? senderResolution.User : null;
     let senderTrustLevel: 'verified_owner' | 'untrusted_external' = 'verified_owner';
 
     if (!targetUser) {

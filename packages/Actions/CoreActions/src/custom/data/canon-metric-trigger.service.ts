@@ -53,7 +53,7 @@ import {
     EnsureGraphEngineConfigured,
     ProvidersTargetDifferentStore,
 } from '@memberjunction/core-entities-server';
-import { ActionEngineServer } from '@memberjunction/actions';
+import { ActionEngineServer, RunAsActionRoot } from '@memberjunction/actions';
 import { ActionEngineBase, RunActionParams, type ActionParam } from '@memberjunction/actions-base';
 import { NotificationEngine, type NotificationResult, type SendNotificationParams } from '@memberjunction/notifications';
 import { EscapeSQLString, IndexByUUID, IsValidUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
@@ -1306,7 +1306,7 @@ async function defaultActionExecutor(params: {
             MetricTriggerBreach: breachValues,
         };
 
-        const actionResult = await ActionEngineServer.Instance.RunAction(runParams);
+        const actionResult = await RunAsActionRoot(() => ActionEngineServer.Instance.RunAction(runParams));
         if (actionResult.LogEntryPersisted) {
             await actionResult.LogEntryPersisted;
         }

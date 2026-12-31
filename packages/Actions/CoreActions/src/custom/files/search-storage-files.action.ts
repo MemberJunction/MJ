@@ -62,6 +62,7 @@ import { BaseAction } from "@memberjunction/actions";
  */
 @RegisterClass(BaseAction, "Search Storage Files")
 export class SearchStorageFilesAction extends BaseFileStorageAction {
+    public static readonly AuthorizesCaller = true;
 
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         // Required parameters

@@ -1629,7 +1629,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (176 classes)
+// @memberjunction/core-entities-server (187 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1656,6 +1656,7 @@ import {
     MJAIAgentSessionBridgeParticipantEntityServer,
     MJAIAgentSessionEntityServer,
     MJAIAgentSkillEntityServer,
+    MJAIAgentStepEntityServer,
     MJAIAgentStepTypeEntityServer,
     MJAIAgentTypeEntityServer,
     MJAIAgentUserPolicyCommunicationChannelEntityServer,
@@ -1666,12 +1667,15 @@ import {
     MJAIPromptEntityServer,
     MJAIPromptRunEntityServer,
     MJAIRemoteBrowserProviderEntityServer,
+    MJAISkillActionEntityServer,
     MJAISkillEntityServer,
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
+    MJAPIKeyEntityServer,
     MJAPIKeyScopeEntityServer,
     MJActionAuthorizationEntityServer,
     MJActionEntityServer,
+    MJActionFilterEntityServer,
     MJAgentChannelEntityServer,
     MJApplicationEntityServer,
     MJApplicationRoleEntityServer,
@@ -1679,9 +1683,11 @@ import {
     MJArtifactGuestShareLinkEntityServer,
     MJArtifactPermissionEntityServer,
     MJArtifactRenditionEntityServer,
+    MJArtifactTypeEntityServer,
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
     MJArtifactWorkingStateEntityServer,
+    MJAuthenticationProviderEntityServer,
     MJAuthorizationEntityServer,
     MJAuthorizationRoleEntityServer,
     MJBrandKitEntityServer,
@@ -1709,6 +1715,10 @@ import {
     MJDataContextItemEntityServer,
     MJDuplicateRunEntityServer,
     MJEntityAccessPolicyEntityServer,
+    MJEntityActionEntityServer,
+    MJEntityActionFilterEntityServer,
+    MJEntityActionInvocationEntityServer,
+    MJEntityActionParamEntityServer,
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
@@ -1738,6 +1748,7 @@ import {
     MJJurisdictionMemberEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
+    MJMCPServerEntityServer,
     MJMLEvaluationProtocolEntityServer,
     MJMLModelPublishRecordEntityServer,
     MJMLModelScoringBindingEntityServer,
@@ -3671,6 +3682,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentSessionBridgeParticipantEntityServer,
     MJAIAgentSessionEntityServer,
     MJAIAgentSkillEntityServer,
+    MJAIAgentStepEntityServer,
     MJAIAgentStepTypeEntityServer,
     MJAIAgentTypeEntityServer,
     MJAIAgentUserPolicyCommunicationChannelEntityServer,
@@ -3681,12 +3693,15 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAIPromptEntityServer,
     MJAIPromptRunEntityServer,
     MJAIRemoteBrowserProviderEntityServer,
+    MJAISkillActionEntityServer,
     MJAISkillEntityServer,
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
+    MJAPIKeyEntityServer,
     MJAPIKeyScopeEntityServer,
     MJActionAuthorizationEntityServer,
     MJActionEntityServer,
+    MJActionFilterEntityServer,
     MJAgentChannelEntityServer,
     MJApplicationEntityServer,
     MJApplicationRoleEntityServer,
@@ -3694,9 +3709,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJArtifactGuestShareLinkEntityServer,
     MJArtifactPermissionEntityServer,
     MJArtifactRenditionEntityServer,
+    MJArtifactTypeEntityServer,
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
     MJArtifactWorkingStateEntityServer,
+    MJAuthenticationProviderEntityServer,
     MJAuthorizationEntityServer,
     MJAuthorizationRoleEntityServer,
     MJBrandKitEntityServer,
@@ -3724,6 +3741,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJDataContextItemEntityServer,
     MJDuplicateRunEntityServer,
     MJEntityAccessPolicyEntityServer,
+    MJEntityActionEntityServer,
+    MJEntityActionFilterEntityServer,
+    MJEntityActionInvocationEntityServer,
+    MJEntityActionParamEntityServer,
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
@@ -3753,10 +3774,15 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJJurisdictionMemberEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
+    MJMCPServerEntityServer,
     MJMLEvaluationProtocolEntityServer,
     MJMLModelPublishRecordEntityServer,
     MJMLModelScoringBindingEntityServer,
     MJMLOutputBindingEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     MJMLPredictionUnitEntityServer,
     MJMLSearchStrategyComparisonEntityServer,
     MJMLTrainingPipelineEntityServer,
@@ -3768,10 +3794,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJPageEntityServer,
     MJProjectEntityServer,
     MJQueryEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     MJQueryParameterEntityServer,
     MJQuerySQLEntityServer,
     MJRecordArtifactEntityServer,
@@ -3961,6 +3983,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     Get_AI_Model_Cost_Action,
     GitHubAddCommentAction,
     GitHubCommitFilesAndCreatePRAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     GitHubCommitFilesToBranchAction,
     GitHubCreateOrUpdateIssueAction,
     GitHubCreatePullRequestAction,
@@ -3972,10 +3998,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GitHubReadRepositoryFileAction,
     GitHubSearchCodeAction,
     GitHubSearchIssuesAndPRsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     GitHubSubmitPullRequestReviewAction,
     GoogleCustomSearchAction,
     GovernanceFinalizeArtifactApprovalWorkflowAction,
@@ -4165,6 +4187,10 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxGetUnifiedAvailabilityServerOperation,
     InboxGetViewCountsServerOperation,
     InboxGraphContributor,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
@@ -4176,10 +4202,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxListUserViewsServerOperation,
     InboxLoadTriageContextAction,
     InboxMarkReadServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     InboxNotifySpaceGrantRevokedServerOperation,
     InboxPreviewAudienceServerOperation,
     InboxPreviewPromotionServerOperation,
@@ -4340,7 +4362,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1940;
+export const CLASS_REGISTRATIONS_COUNT = 1951;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

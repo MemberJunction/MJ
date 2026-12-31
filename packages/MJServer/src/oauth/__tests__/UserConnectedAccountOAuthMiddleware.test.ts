@@ -182,6 +182,8 @@ describe('UserConnectedAccountOAuth + CreateUnifiedAuthMiddleware & CORS Wiring'
             if (token === 'valid-alice-jwt') {
                 return {
                     iss: 'https://issuer.example.com',
+                    email: 'alice@contoso.com',
+                    email_verified: true,
                     sub: 'alice-sub',
                     exp: Math.floor(Date.now() / 1000) + 3600,
                 };
@@ -196,7 +198,7 @@ describe('UserConnectedAccountOAuth + CreateUnifiedAuthMiddleware & CORS Wiring'
         mockJwtVerify.mockImplementation(
             (token: string, _keyFn: unknown, _opts: unknown, cb: (err: Error | null, decoded: unknown) => void) => {
                 if (token === 'valid-alice-jwt') {
-                    cb(null, { iss: 'https://issuer.example.com', sub: 'alice-sub' });
+                    cb(null, { iss: 'https://issuer.example.com', email: 'alice@contoso.com', email_verified: true, sub: 'alice-sub' });
                     return;
                 }
                 cb(new Error('invalid token'), null);

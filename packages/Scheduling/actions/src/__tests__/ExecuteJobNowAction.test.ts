@@ -21,6 +21,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => ({
 }));
 
 vi.mock('@memberjunction/actions', () => ({
+    RunAsActionRoot: <T>(fn: () => Promise<T>) => fn(),
     BaseAction: class {},
 }));
 
@@ -47,7 +48,7 @@ vi.mock('@memberjunction/core-entities', () => ({
 import { ExecuteScheduledJobNowAction } from '../ExecuteJobNowAction';
 import type { RunActionParams } from '@memberjunction/actions-base';
 
-type JobStub = { ID: string; Name: string; Status: string; JobTypeID: string };
+type JobStub = { OwnerUserID?: string | null; ID: string; Name: string; Status: string; JobTypeID: string };
 
 /** Drives the action while stubbing the one thing it inherits: loading the job row. */
 class TestableAction extends ExecuteScheduledJobNowAction {
@@ -62,7 +63,7 @@ class TestableAction extends ExecuteScheduledJobNowAction {
     }
 }
 
-const activeJob: JobStub = { ID: 'job-1', Name: 'Nightly sync', Status: 'Active', JobTypeID: 'type-1' };
+const activeJob: JobStub = { OwnerUserID: 'user-1', ID: 'job-1', Name: 'Nightly sync', Status: 'Active', JobTypeID: 'type-1' };
 
 const params = (over: Array<{ Name: string; Value: unknown; Type?: string }> = []): RunActionParams => ({
     Params: [{ Name: 'JobID', Value: 'job-1', Type: 'Input' }, ...over],
@@ -84,6 +85,12 @@ beforeEach(() => {
 });
 
 describe('it actually runs the job', () => {
+    it.each(['system', 'other', null])('denies jobs owned by %s', async OwnerUserID => {
+        const result = await new TestableAction({ ...activeJob, OwnerUserID }).Run(params());
+        expect(result.ResultCode).toBe('ACCESS_DENIED');
+        expect(executeScheduledJob).not.toHaveBeenCalled();
+    });
+
     it('executes through the scheduling engine rather than writing a run row', async () => {
         const p = params();
         const result = await new TestableAction(activeJob).Run(p);

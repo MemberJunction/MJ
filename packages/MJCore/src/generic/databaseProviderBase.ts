@@ -3400,6 +3400,19 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     ): Promise<boolean>;
 
     /**
+     * Public wrapper around {@link CheckRecordRLS} for trusted server-side policy
+     * checks that must evaluate application-level Update or Delete row-level security
+     * on the same path used by `BaseEntity.Save()` and `BaseEntity.Delete()`.
+     */
+    public async VerifyRecordRLS(
+        entity: BaseEntity,
+        user: UserInfo,
+        type: EntityPermissionType
+    ): Promise<boolean> {
+        return this.CheckRecordRLS(entity, user, type);
+    }
+
+    /**
      * Public wrapper around {@link CheckCreateRLS} for trusted server-side engines
      * that must evaluate application-level Create row-level security before performing
      * a controlled persistence write outside `BaseEntity.Save()`.

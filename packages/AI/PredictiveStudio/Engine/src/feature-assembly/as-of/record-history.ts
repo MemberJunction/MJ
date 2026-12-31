@@ -9,6 +9,7 @@
  * ChangeHistoryPolicy. Today's value never fills a gap.
  */
 import { CompositeKey, RunView, type EntityInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { RunPredictiveUnboundedRead } from '../../util/unbounded-read';
 import { EscapeSQLString, OrdinalCompare, UUIDMap } from '@memberjunction/global';
 import type { MJRecordChangeEntity } from '@memberjunction/core-entities';
 import type { CellValue, ChangeHistoryCoverage, ChangeHistoryPolicy, JsonValue, ParseResult, ReadPolicy } from '@memberjunction/predictive-studio-core';
@@ -246,25 +247,25 @@ export class RecordHistory {
 
   /** Lower-cased keys of the records that already have a complete Create or Snapshot row. */
   private static async readCoveredKeys(rv: RunView, entity: EntityInfo, user: UserInfo): Promise<Set<string>> {
-    const r = await rv.RunView<{ RecordID: string }>({
+    const r = await RunPredictiveUnboundedRead(() => rv.RunView<{ RecordID: string }>({
       EntityName: 'MJ: Record Changes',
       ExtraFilter: `[EntityID]='${EscapeSQLString(entity.ID)}' AND [Status]='Complete' AND [Type] IN ('Create','Snapshot')`,
       Fields: ['RecordID'],
       ResultType: 'simple',
       IgnoreMaxRows: true,
-    }, user);
+    }, user));
     if (!r.Success) throw new Error(`Reading Record Changes of ${entity.Name} failed: ${r.ErrorMessage}`);
     return new Set(r.Results.map((c) => RecordHistory.KeyOfRecordID(c.RecordID)));
   }
 
   /** Every record of the entity, every field, as plain rows (nothing read here is mutated). */
   private static async readRecords(rv: RunView, entity: EntityInfo, user: UserInfo): Promise<SourceRow[]> {
-    const r = await rv.RunView<SourceRow>({
+    const r = await RunPredictiveUnboundedRead(() => rv.RunView<SourceRow>({
       EntityName: entity.Name,
       Fields: entity.Fields.map((f) => f.Name),
       ResultType: 'simple',
       IgnoreMaxRows: true,
-    }, user);
+    }, user));
     if (!r.Success) throw new Error(`Reading ${entity.Name} failed: ${r.ErrorMessage}`);
     return r.Results;
   }

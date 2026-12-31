@@ -15,6 +15,16 @@ import {
 import { BuildCanonConceptProfilesAction } from '../generic/build-canon-concept-profiles.action.js';
 import { ProposeCanonUsageMeasuresAction } from '../generic/propose-canon-usage-measures.action.js';
 
+const { reserve, complete, release } = vi.hoisted(() => {
+    const complete = vi.fn();
+    const release = vi.fn();
+    return { complete, release, reserve: vi.fn(async () => ({ Complete: complete, Release: release })) };
+});
+vi.mock('@memberjunction/ai-agents', async importOriginal => ({
+    ...await importOriginal<typeof import('@memberjunction/ai-agents')>(),
+    GetPromptUsagePolicy: () => ({ Reserve: reserve }),
+}));
+
 const GRAPH_A_ID = 'AA000000-0000-4000-8000-000000000601';
 const GRAPH_B_ID = 'AA000000-0000-4000-8000-000000000602';
 
@@ -87,7 +97,12 @@ describe('BuildCanonConceptProfilesAction', () => {
             ContextUser: mockUser,
             Provider: mockProvider,
             Filters: [],
-            Params: [{ Name: 'MaxConcepts', Type: 'Input', Value: 5 }],
+            Params: [
+                { Name: 'MaxConcepts', Type: 'Input', Value: 500 },
+                { Name: 'MaxFactsPerConcept', Type: 'Input', Value: 500 },
+                { Name: 'ModelID', Type: 'Input', Value: 'override' },
+                { Name: 'AIConfigurationName', Type: 'Input', Value: 'override' },
+            ],
         };
         const action = new BuildCanonConceptProfilesAction();
         const res = await action.Run(params);
@@ -95,8 +110,11 @@ describe('BuildCanonConceptProfilesAction', () => {
         expect(res.Success).toBe(true);
         expect(res.ResultCode).toBe('SUCCESS');
         expect(buildSpy).toHaveBeenCalledTimes(1);
+        expect(reserve).toHaveBeenCalledWith(expect.objectContaining({ User: mockUser, Units: 100 }));
+        expect(complete).toHaveBeenCalledWith(expect.objectContaining({ CostUsd: 0.0042 }));
+        expect(release).not.toHaveBeenCalled();
         expect(buildSpy).toHaveBeenCalledWith(
-            expect.objectContaining({ GraphID: GRAPH_A_ID, MaxConcepts: 5, DryRun: false }),
+            expect.objectContaining({ GraphID: GRAPH_A_ID, MaxConcepts: 100, MaxFactsPerConcept: 50, ModelID: null, AIConfigurationID: null, DryRun: false }),
             mockUser,
             mockProvider,
         );
@@ -146,6 +164,7 @@ describe('ProposeCanonUsageMeasuresAction', () => {
             Params: [
                 { Name: 'GraphName', Type: 'Input', Value: 'Org Canon' },
                 { Name: 'MinRunCount', Type: 'Input', Value: 3 },
+                { Name: 'LookbackDays', Type: 'Input', Value: 365 },
             ],
         };
         const action = new ProposeCanonUsageMeasuresAction();
@@ -157,6 +176,7 @@ describe('ProposeCanonUsageMeasuresAction', () => {
             expect.objectContaining({
                 GraphID: GRAPH_A_ID,
                 MinRunCount: 3,
+                LookbackDays: 90,
                 IncludeAuditLogRuns: true,
                 IncludeApprovedQueries: true,
                 DryRun: false,
@@ -167,4 +187,23 @@ describe('ProposeCanonUsageMeasuresAction', () => {
         expect(params.Params.find((p) => p.Name === 'CreatedProposals')?.Value).toBe(2);
         expect(params.Params.find((p) => p.Name === 'SkippedExistingEdges')?.Value).toBe(1);
     });
+});
+
+it.each([BuildCanonConceptProfilesAction, ProposeCanonUsageMeasuresAction])('requires execution permission even for a preview', async Action => {
+    vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue(undefined);
+    const lookup = vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue(null);
+    const result = await new Action().Run({
+        Action: {} as RunActionParams['Action'], ContextUser: mockUser, Provider: mockProvider, Filters: [],
+        Params: [{ Name: 'GraphName', Type: 'Input', Value: 'Example' }, { Name: 'DryRun', Type: 'Input', Value: true }],
+    });
+    expect(result.Success).toBe(false);
+    expect(lookup).toHaveBeenCalledWith('Example', mockUser, undefined, mockProvider, 'Execute');
+});
+
+it.each([BuildCanonConceptProfilesAction, ProposeCanonUsageMeasuresAction])('refuses cross-user requests by an ordinary caller', async Action => {
+    const result = await new Action().Run({
+        Action: {} as RunActionParams['Action'], ContextUser: mockUser, Provider: mockProvider, Filters: [],
+        Params: [{ Name: 'RequestForUserID', Type: 'Input', Value: GRAPH_B_ID }],
+    });
+    expect(result.ResultCode).toBe('ACCESS_DENIED');
 });

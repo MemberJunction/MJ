@@ -1,6 +1,8 @@
+import { EvaluateRecipientPolicy, GetMessageSendPolicy, type MessageSendReservation } from './MessageSendPolicy';
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { BaseAction } from "@memberjunction/actions";
 import { UNTRUSTED_SENDER_ACTION_BLOCKED } from "@memberjunction/ai-core-plus";
+import { Metadata } from "@memberjunction/core";
 import { RegisterClass } from "@memberjunction/global";
 import { CommunicationEngine } from "@memberjunction/communication-engine";
 import { Message } from "@memberjunction/communication-types";
@@ -58,6 +60,13 @@ export class SendSingleMessageAction extends BaseAction {
         if (!to || !to.Value)
             throw new Error('To parameter is required');
 
+        const refused = { Success: false, ResultCode: 'MESSAGE_REFUSED', Message: 'Message could not be authorized.' };
+        const policy = GetMessageSendPolicy();
+        const providerForPolicy = params.Provider ?? Metadata.Provider; // global-provider-ok: standalone CLI hosts may not attach params.Provider
+        if (!policy || !params.ContextUser?.ID?.trim() || !providerForPolicy || typeof messageType.Value !== 'string') return refused;
+        const recipients = EvaluateRecipientPolicy(to.Value, messageType.Value);
+        if (!recipients) return refused;
+
         // Initialize Communication Engine
         await CommunicationEngine.Instance.Config(false, params.ContextUser);
 
@@ -75,18 +84,35 @@ export class SendSingleMessageAction extends BaseAction {
         const m: Message = {
             MessageType: mt,
             From: from.Value,
-            To: to.Value,
+            To: recipients.join(','),
+            ToRecipients: [...recipients],
             Subject: subject?.Value,
             Body: body?.Value,
             HTMLBody: htmlBody?.Value,
         }
 
-        // Send message
-        const result = await CommunicationEngine.Instance.SendSingleMessage(provider.Value, messageType.Value, m);
-        return {
-            Success: result.Success,
-            Message: result.Error,
-            ResultCode: result.Success ? "SUCCESS" : "FAILED"
-        };
+        let reservation: MessageSendReservation;
+        try {
+            reservation = await policy.Reserve({
+                User: params.ContextUser, Provider: providerForPolicy, Recipients: recipients, MessageType: mt.Name
+            });
+        } catch {
+            return refused;
+        }
+
+        const failed = { Success: false, ResultCode: 'FAILED', Message: 'Message delivery failed.' };
+        try {
+            const result = await CommunicationEngine.Instance.SendSingleMessage(provider.Value, mt.Name, m);
+            if (!result.Success) {
+                await reservation.Release();
+                return failed;
+            }
+        } catch {
+            // A transport exception can occur after delivery. Retain the reservation.
+            return failed;
+        }
+        // Never release a delivered message or encourage a duplicate retry on settlement failure.
+        await reservation.Complete().catch(() => undefined);
+        return { Success: true, ResultCode: 'SUCCESS', Message: '' };
     }
 }

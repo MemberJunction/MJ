@@ -1,10 +1,16 @@
-import type { UserInfo } from '@memberjunction/core';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 
 /**
  * Options of one template render (`RenderTemplate` / `RenderTemplateSimple`, and the prompt runner that asks for a
  * raw render on a prompt's behalf).
  */
 export interface TemplateRenderOptions {
+    /** Execution provider for permission checks and nested work. */
+    Provider?: IMetadataProvider;
+    /** Resolve an original-source document expression only when its branch renders. */
+    ResolveDocumentSlot?: (index: number) => Promise<string>;
+    /** Server callers can tighten the root limits. Nested calls share that budget. */
+    Limits?: Partial<TemplateRenderLimits>;
     /**
      * Whether rendered output is HTML-entity escaped (default `true`). Pass `false` when the output is plain text for a
      * model or an email subject line, where `Acme & Co` must not become `Acme &amp; Co`.
@@ -30,4 +36,11 @@ export class TemplateRenderResult {
      * Optional, typically used only for Success=false
      */
     Message?: string;
+}
+export interface TemplateRenderLimits {
+    readonly MaxDepth: number;
+    readonly MaxEmbeds: number;
+    readonly MaxPromptCalls: number;
+    readonly MaxOutputBytes: number;
+    readonly TimeoutMs: number;
 }

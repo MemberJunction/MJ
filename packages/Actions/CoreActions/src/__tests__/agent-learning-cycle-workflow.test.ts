@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IsValidUUID, MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     AgentExecutionContext,
+    AuthorizationInfo,
+    AuthorizationRoleInfo,
     CompositeKey,
     EntityInfo,
     Metadata,
@@ -24,6 +26,14 @@ import {
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
 import { ActionEngineServer, BaseAction } from '@memberjunction/actions';
+
+const { promptUsageReserve } = vi.hoisted(() => ({
+    promptUsageReserve: vi.fn(async () => ({ Complete: vi.fn(), Release: vi.fn() })),
+}));
+vi.mock('@memberjunction/ai-agents', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@memberjunction/ai-agents')>(),
+    GetPromptUsagePolicy: () => ({ Reserve: promptUsageReserve }),
+}));
 import {
     ActionEngineBase,
     type ActionEntityExtended,
@@ -101,6 +111,12 @@ const USER_MARC_ID = '32000000-0000-4000-8000-00000000c002';
 const USER_SYSTEM_ID = '32000000-0000-4000-8000-00000000c099';
 const ROLE_STEWARD_ID = '22000000-0000-4000-8000-00000000c001';
 const ROLE_ADMIN_ID = '22000000-0000-4000-8000-00000000c002';
+const ROLE_IDS = {
+    'Canon Steward': ROLE_STEWARD_ID,
+    Administrator: ROLE_ADMIN_ID,
+    Member: '22000000-0000-4000-8000-00000000c003',
+};
+const WORKFLOW_AUTH_ID = '22000000-0000-4000-8000-00000000c004';
 
 const APP_KNOWLEDGE_HUB_ID = '12000000-0000-4000-8000-00000000a001';
 const FLOW_TYPE_ID = 'b2000000-0000-4000-8000-00000000f001';
@@ -347,17 +363,16 @@ function makeUser(options: {
     Name: string;
     Email: string;
     Type?: string;
-    RoleNames?: string[];
+    RoleNames: (keyof typeof ROLE_IDS)[];
 }): UserInfo {
-    const roleNames = options.RoleNames ?? ['Canon Steward'];
     const user: Record<string, unknown> = {
         ID: options.ID,
         Name: options.Name,
         Email: options.Email,
         Type: options.Type ?? 'User',
         IsActive: true,
-        UserRoles: roleNames.map((Role, idx) => ({
-            RoleID: idx === 0 ? ROLE_STEWARD_ID : ROLE_ADMIN_ID,
+        UserRoles: options.RoleNames.map((Role) => ({
+            RoleID: ROLE_IDS[Role],
             Role,
         })),
     };
@@ -469,6 +484,17 @@ class LearningWorkflowTestProvider extends ProviderBase {
         super();
         this.Tables = tables;
         this._currentUser = currentUser;
+    }
+
+    public override get Authorizations(): AuthorizationInfo[] {
+        return [new AuthorizationInfo({ ID: WORKFLOW_AUTH_ID, Name: 'Run learning workflow', IsActive: true })];
+    }
+
+    public override get AuthorizationRoles(): AuthorizationRoleInfo[] {
+        // Each caller can invoke the steps. The steps still enforce entity and graph permissions.
+        return Object.values(ROLE_IDS).map(RoleID =>
+            new AuthorizationRoleInfo({ AuthorizationID: WORKFLOW_AUTH_ID, RoleID, Type: 'Allow' }),
+        );
     }
 
     public override get CurrentUser(): UserInfo {
@@ -1258,6 +1284,8 @@ function createRealLearningFlowHarness(options?: {
     }
 
     const tables: Record<string, TableRow[]> = {
+        'MJ: Actions': allActions.map(({ ID, Name, Type, DriverClass }) => ({ ID, Name, Type, DriverClass })),
+        'MJ: Action Authorizations': allActions.map(({ ID }) => ({ ActionID: ID, AuthorizationID: WORKFLOW_AUTH_ID })),
         'MJ: Action Execution Logs': [],
         'MJ: Application Settings': appSettingsRows,
         'MJ: AI Agent Runs': [...(options?.ExistingMemoryManagerRuns ?? [])],
@@ -3839,7 +3867,7 @@ describe('C2: Agent Learning Canon Cycle Flow Workflow', () => {
     it('18. Opus R10-L4: RunCanonDreamingCycleAction resolves AIConfigurationName from secondary provider B catalog', async () => {
         const secCfgId = 'fa000000-0000-4000-8000-000000000010';
         const secAgentId = 'fa000000-0000-4000-8000-000000000020';
-        const claire = { ID: 'fa000000-0000-4000-8000-000000000001', Name: 'Claire Dubois' } as unknown as UserInfo;
+        const claire = { ID: 'fa000000-0000-4000-8000-000000000001', Name: 'Claire Dubois', Type: 'Owner' } as unknown as UserInfo;
         const instSpy = vi.spyOn(AIEngine, 'Instance', 'get').mockReturnValue({
             Loaded: true,
             ProviderToUse: { InstanceConnectionString: 'postgres://primary-a.invalid/mj' },
