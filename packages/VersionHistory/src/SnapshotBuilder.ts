@@ -2,6 +2,7 @@ import {
     CompositeKey,
     EntityInfo,
     IMetadataProvider,
+    MaskEncryptedFieldsInRecordSnapshot,
     Metadata,
     RunView,
     UserInfo,
@@ -599,7 +600,8 @@ export class SnapshotBuilder {
             change.Source = 'Internal';
             change.ChangesJSON = '{}';
             change.ChangesDescription = 'Snapshot captured for version label';
-            change.FullRecordJSON = JSON.stringify(recordData);
+            const maskedData = MaskEncryptedFieldsInRecordSnapshot(recordData, entityInfo) ?? recordData;
+            change.FullRecordJSON = JSON.stringify(maskedData);
             change.Status = 'Complete';
 
             const saved = await change.Save();

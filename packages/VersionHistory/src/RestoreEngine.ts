@@ -1,6 +1,7 @@
 import {
     BaseEntity,
     CompositeKey,
+    EncryptedFieldNamesIncludingInherited,
     EntityInfo,
     IMetadataProvider,
     Metadata,
@@ -9,7 +10,7 @@ import {
     LogError,
     LogStatus,
 } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { ENCRYPTED_SENTINEL, UUIDsEqual } from '@memberjunction/global';
 import {
     MJVersionLabelEntity,
     MJVersionLabelItemEntityType,
@@ -273,7 +274,18 @@ export class RestoreEngine {
             }
 
             if (dryRun) {
-                return { EntityName: entityInfo.Name, RecordID: item.RecordID, Status: 'Restored' };
+                const fieldsNotRestored = this.findMaskedEncryptedFields(snapshotData, entityInfo);
+                return {
+                    EntityName: entityInfo.Name,
+                    RecordID: item.RecordID,
+                    Status: 'Restored',
+                    ...(fieldsNotRestored.length > 0
+                        ? {
+                              FieldsNotRestored: fieldsNotRestored,
+                              Warning: `Encrypted fields cannot be restored from masked history and will be left unchanged: ${fieldsNotRestored.join(', ')}`,
+                          }
+                        : {}),
+                };
             }
 
             return await this.applyRestore(entityInfo, item.RecordID, snapshotData, contextUser);
@@ -306,17 +318,36 @@ export class RestoreEngine {
             return this.failedItemResult(entityInfo.Name, recordId, 'Could not load entity for restore');
         }
 
-        const changed = this.applySnapshotToEntity(entity, snapshotData, entityInfo);
-        if (!changed) {
-            return { EntityName: entityInfo.Name, RecordID: recordId, Status: 'Skipped' };
+        const wasExisting = entity.IsSaved;
+        const { anyChanged, fieldsNotRestored } = this.applySnapshotToEntity(entity, snapshotData, entityInfo);
+        const warning = fieldsNotRestored.length > 0
+            ? (wasExisting
+                ? `Encrypted fields could not be restored from masked history and were left unchanged: ${fieldsNotRestored.join(', ')}`
+                : `Encrypted fields could not be restored from masked history on re-create; please re-enter: ${fieldsNotRestored.join(', ')}`)
+            : undefined;
+        if (!anyChanged) {
+            return {
+                EntityName: entityInfo.Name,
+                RecordID: recordId,
+                Status: 'Skipped',
+                ...(fieldsNotRestored.length > 0 ? { FieldsNotRestored: fieldsNotRestored, Warning: warning } : {}),
+            };
         }
 
         const saved = await entity.Save();
         if (!saved) {
-            return this.failedItemResult(entityInfo.Name, recordId, 'Save failed');
+            return {
+                ...this.failedItemResult(entityInfo.Name, recordId, entity.LatestResult?.CompleteMessage || 'Save failed'),
+                ...(fieldsNotRestored.length > 0 ? { FieldsNotRestored: fieldsNotRestored, Warning: warning } : {}),
+            };
         }
 
-        return { EntityName: entityInfo.Name, RecordID: recordId, Status: 'Restored' };
+        return {
+            EntityName: entityInfo.Name,
+            RecordID: recordId,
+            Status: 'Restored',
+            ...(fieldsNotRestored.length > 0 ? { FieldsNotRestored: fieldsNotRestored, Warning: warning } : {}),
+        };
     }
 
     /**
@@ -350,16 +381,36 @@ export class RestoreEngine {
         return await md.GetEntityObject<BaseEntity>(entityInfo.Name, contextUser);
     }
 
+    private findMaskedEncryptedFields(
+        snapshotData: Record<string, unknown>,
+        entityInfo: EntityInfo,
+    ): string[] {
+        const encryptedNames = EncryptedFieldNamesIncludingInherited(entityInfo);
+        if (encryptedNames.size === 0) return [];
+        const masked: string[] = [];
+        for (const field of entityInfo.Fields) {
+            if (field.ReadOnly || field.IsPrimaryKey || field.Name.startsWith('__mj_')) continue;
+            if (!encryptedNames.has(field.Name.trim().toLowerCase())) continue;
+            if (snapshotData[field.Name] === ENCRYPTED_SENTINEL) {
+                masked.push(field.Name);
+            }
+        }
+        return masked;
+    }
+
     /**
      * Apply snapshot data to an entity, setting each field from the snapshot.
-     * Returns true if any field was changed.
+     * Skips own or IS-A inherited encrypted fields whose snapshot value is `ENCRYPTED_SENTINEL`
+     * so live secrets are never overwritten with the sentinel string.
      */
     private applySnapshotToEntity(
         entity: BaseEntity,
         snapshotData: Record<string, unknown>,
         entityInfo: EntityInfo
-    ): boolean {
+    ): { anyChanged: boolean; fieldsNotRestored: string[] } {
         let anyChanged = false;
+        const fieldsNotRestored: string[] = [];
+        const encryptedNames = EncryptedFieldNamesIncludingInherited(entityInfo);
 
         for (const field of entityInfo.Fields) {
             // Skip read-only, primary key, and system fields
@@ -370,6 +421,11 @@ export class RestoreEngine {
             const snapshotValue = snapshotData[field.Name];
             if (snapshotValue === undefined) continue;
 
+            if (encryptedNames.has(field.Name.trim().toLowerCase()) && snapshotValue === ENCRYPTED_SENTINEL) {
+                fieldsNotRestored.push(field.Name);
+                continue;
+            }
+
             const currentValue = entity.Get(field.Name);
             if (!this.valuesDiffer(currentValue, snapshotValue)) continue;
 
@@ -377,7 +433,7 @@ export class RestoreEngine {
             anyChanged = true;
         }
 
-        return anyChanged;
+        return { anyChanged, fieldsNotRestored };
     }
 
     /**

@@ -33,6 +33,7 @@ export * from "./generic/providerBase";
 export * from "./generic/entityDocumentSelection";
 export * from "./generic/entityRecordNameCache";
 export * from "./generic/recordChangeFieldSecurity";
+export * from "./generic/recordChangeEncryptedFields";
 export * from "./generic/recordReadability";
 export * from "./generic/entityValueFieldSecurity";
 export * from "./generic/protectedEncryptedFields";

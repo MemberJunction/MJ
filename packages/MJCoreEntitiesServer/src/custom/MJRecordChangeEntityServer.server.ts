@@ -1,15 +1,21 @@
 import {
     BaseEntity,
     CompositeKey,
+    EncryptedFieldNamesIncludingInherited,
+    EncryptedFieldsIncludingInherited,
     EntityField,
     EntityFieldInfo,
     EntityInfo,
     EntityPermissionType,
     EntitySaveOptions,
+    IsStoredCiphertextValue,
+    MaskEncryptedFieldsInChanges,
+    MaskEncryptedFieldsInRecordSnapshot,
     Metadata,
     AuthorizationEvaluator,
     WellKnownUserSource,
     type AuthorizationInfo,
+    type FieldChange,
     type IEntityDataProvider,
     type IMetadataProvider,
 } from '@memberjunction/core';
@@ -20,6 +26,7 @@ import {
     EnforceRecordChangeDirectLoadVisibility,
     GetPreservedOriginalRecordChangeFields,
 } from './RecordChangesReadSecurityHook';
+import { RecordOwnerOnlyRefusal } from './ownerOnlyWrites';
 
 /**
  * Server subclass for `MJ: Record Changes`.
@@ -109,31 +116,28 @@ function jsonValuesEqual(a: unknown, b: unknown): boolean {
     return false;
 }
 
-function isScrubbablePlaintext(value: unknown, preserveCiphertext: boolean): boolean {
+const SAFE_STATIC_CHANGE_DESCRIPTIONS = new Set<string>([
+    'Record Created',
+    'Record Deleted',
+    'Snapshot captured for version label',
+]);
+
+function isScrubbablePlaintext(
+    value: unknown,
+    preserveCiphertext: boolean,
+    allowedMarkers?: ReadonlyArray<string>,
+): boolean {
     if (value === null || value === undefined || value === '' || value === ENCRYPTED_SENTINEL) {
         return false;
     }
-    if (preserveCiphertext && typeof value === 'string' && value.startsWith(ENCRYPTION_MARKER)) {
+    if (preserveCiphertext && IsStoredCiphertextValue(value, allowedMarkers)) {
         return false;
     }
     return true;
 }
 
-function encryptedFieldNamesForEntity(entity: EntityInfo): Set<string> {
-    const encrypted = new Set<string>();
-    for (const e of [entity, ...(entity.ParentChain ?? [])]) {
-        const fields = e.EncryptedFields ?? e.Fields?.filter((f) => f.Encrypt) ?? [];
-        for (const f of fields) {
-            if (!f.Encrypt) {
-                continue;
-            }
-            encrypted.add(f.Name.trim().toLowerCase());
-            if (f.CodeName) {
-                encrypted.add(f.CodeName.trim().toLowerCase());
-            }
-        }
-    }
-    return encrypted;
+function encryptedFieldNamesForEntity(entity: EntityInfo): ReadonlySet<string> {
+    return EncryptedFieldNamesIncludingInherited(entity);
 }
 
 function resolveTargetEntity(
@@ -261,7 +265,8 @@ function buildExpectedScrubChangesDescription(changesRaw: unknown): string | nul
 function isStrictFullRecordJSONScrub(
     oldRaw: unknown,
     newRaw: unknown,
-    encryptedLower: ReadonlySet<string>
+    encryptedLower: ReadonlySet<string>,
+    allowedMarkers?: ReadonlyArray<string>,
 ): boolean {
     const oldObj = parsePlainJSONObject(oldRaw);
     const newObj = parsePlainJSONObject(newRaw);
@@ -282,7 +287,7 @@ function isStrictFullRecordJSONScrub(
         if (jsonValuesEqual(oldVal, newVal)) {
             continue;
         }
-        if (isScrubbablePlaintext(oldVal, true) && newVal === ENCRYPTED_SENTINEL) {
+        if (isScrubbablePlaintext(oldVal, true, allowedMarkers) && newVal === ENCRYPTED_SENTINEL) {
             scrubbedCount++;
             continue;
         }
@@ -331,6 +336,13 @@ export class MJRecordChangeEntityServer extends MJRecordChangeEntity {
      * caller's redacted projection afterward so unredacted values never escape in memory or responses.
      */
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        if (!this.IsSaved) {
+            const createCheckError = this.sanitizeAndValidateCreatePayloads();
+            if (createCheckError) {
+                return RecordOwnerOnlyRefusal(this, 'create', createCheckError);
+            }
+        }
+
         const preserved = this.IsSaved ? GetPreservedOriginalRecordChangeFields(this) : undefined;
         if (!preserved || preserved.size === 0) {
             return super.Save(options);
@@ -418,10 +430,7 @@ export class MJRecordChangeEntityServer extends MJRecordChangeEntity {
         const changesField = dirtyFields.find((f) => f.Name === 'ChangesJSON');
         const fullField = dirtyFields.find((f) => f.Name === 'FullRecordJSON');
         const descField = dirtyFields.find((f) => f.Name === 'ChangesDescription');
-        if (!changesField && !fullField) {
-            return false;
-        }
-        if (descField && !changesField) {
+        if (!changesField && !fullField && !descField) {
             return false;
         }
         const targetEntity = resolveTargetEntity(this.ProviderToUse, this.EntityID);
@@ -439,15 +448,82 @@ export class MJRecordChangeEntityServer extends MJRecordChangeEntity {
             return false;
         }
         if (descField) {
-            if (typeof descField.Value !== 'string' || !changesField) {
+            if (typeof descField.Value !== 'string') {
                 return false;
             }
-            const expectedDescription = buildExpectedScrubChangesDescription(changesField.Value);
-            if (expectedDescription === null || descField.Value !== expectedDescription) {
-                return false;
+            const changesRaw = changesField ? changesField.Value : this.ChangesJSON;
+            const parsedChanges = parsePlainJSONObject(changesRaw);
+            const hasChanges = parsedChanges != null && Object.keys(parsedChanges).length > 0;
+            if (hasChanges) {
+                const expectedDescription = buildExpectedScrubChangesDescription(changesRaw);
+                if (expectedDescription === null || descField.Value !== expectedDescription) {
+                    return false;
+                }
+            } else {
+                const isSnapshot = typeof this.Type === 'string' && this.Type.trim().toLowerCase() === 'snapshot';
+                const allowedEmptyDesc = isSnapshot ? 'Snapshot captured for version label' : '';
+                if (descField.Value !== allowedEmptyDesc && descField.Value !== ENCRYPTED_SENTINEL) {
+                    return false;
+                }
             }
         }
         return true;
+    }
+
+    /**
+     * Fail-closed create sanitizer: rejects unknown `EntityID` or malformed payload JSON on entities
+     * with own or IS-A inherited encrypted fields, masks plaintext in `FullRecordJSON` / `ChangesJSON`,
+     * and strips non-static `ChangesDescription` prose.
+     */
+    private sanitizeAndValidateCreatePayloads(): string | null {
+        const targetEntity = resolveTargetEntity(this.ProviderToUse, this.EntityID);
+        if (!targetEntity) {
+            return `Cannot save Record Change: target EntityID '${this.EntityID ?? ''}' could not be resolved in metadata.`;
+        }
+        const encryptedFields = EncryptedFieldsIncludingInherited(targetEntity);
+        if (encryptedFields.length === 0) {
+            return null;
+        }
+
+        if (typeof this.FullRecordJSON === 'string' && this.FullRecordJSON.trim().length > 0) {
+            const parsedFull = parsePlainJSONObject(this.FullRecordJSON);
+            if (!parsedFull) {
+                return `Cannot save Record Change for '${targetEntity.Name}': FullRecordJSON must be a valid JSON object.`;
+            }
+            const maskedFull = MaskEncryptedFieldsInRecordSnapshot(parsedFull, targetEntity);
+            this.FullRecordJSON = JSON.stringify(maskedFull);
+        }
+
+        let changesModified = false;
+        let parsedChangesObj: Record<string, unknown> | null = null;
+        if (typeof this.ChangesJSON === 'string' && this.ChangesJSON.trim().length > 0) {
+            parsedChangesObj = parsePlainJSONObject(this.ChangesJSON);
+            if (!parsedChangesObj) {
+                return `Cannot save Record Change for '${targetEntity.Name}': ChangesJSON must be a valid JSON object.`;
+            }
+            const maskedChanges = MaskEncryptedFieldsInChanges(
+                parsedChangesObj as Record<string, FieldChange>,
+                targetEntity,
+            );
+            const serialized = JSON.stringify(maskedChanges);
+            if (serialized !== this.ChangesJSON) {
+                this.ChangesJSON = serialized;
+                changesModified = true;
+            }
+        }
+
+        const currentDesc = typeof this.ChangesDescription === 'string' ? this.ChangesDescription.trim() : '';
+        if (changesModified || (currentDesc.length > 0 && !SAFE_STATIC_CHANGE_DESCRIPTIONS.has(currentDesc))) {
+            const hasChanges = parsedChangesObj != null && Object.keys(parsedChangesObj).length > 0;
+            if (hasChanges) {
+                this.ChangesDescription = buildExpectedScrubChangesDescription(this.ChangesJSON) ?? ENCRYPTED_SENTINEL;
+            } else {
+                const isSnapshot = typeof this.Type === 'string' && this.Type.trim().toLowerCase() === 'snapshot';
+                this.ChangesDescription = isSnapshot ? 'Snapshot captured for version label' : '';
+            }
+        }
+
+        return null;
     }
 
     /**

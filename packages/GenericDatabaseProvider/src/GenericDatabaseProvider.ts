@@ -21,6 +21,7 @@ import {
     BaseEntityResult,
     ConcurrencyCheckMode,
     DatabaseProviderBase,
+    EncryptedFieldsIncludingInherited,
     EntityInfo,
     EntityFieldInfo,
     EntityRelationshipInfo,
@@ -4528,7 +4529,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         const widened = await this.widenedDeleteSnapshot(entity, user);
         const hiddenSnapshotFields = GetAlwaysHiddenSnapshotFields(entity.EntityInfo.Name);
-        if (!widened && entity.EntityInfo.EncryptedFields.length === 0 && hiddenSnapshotFields.size === 0) {
+        const encryptedFields = EncryptedFieldsIncludingInherited(entity.EntityInfo);
+        if (!widened && encryptedFields.length === 0 && hiddenSnapshotFields.size === 0) {
             return false;
         }
         const baseSnapshot = StripHiddenSnapshotFields(entity.EntityInfo.Name, widened ?? entity.GetAll(true)) ?? {};
@@ -4553,7 +4555,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     private async encryptSnapshotFields(snapshot: Record<string, unknown>, entity: BaseEntity, user: UserInfo): Promise<Record<string, unknown>> {
         const fieldValues = new Map<EntityFieldInfo, unknown>();
-        for (const f of entity.EntityInfo.EncryptedFields) {
+        for (const f of EncryptedFieldsIncludingInherited(entity.EntityInfo)) {
             if (f.Name in snapshot) fieldValues.set(f, snapshot[f.Name]);
         }
         if (fieldValues.size === 0) {

@@ -1,6 +1,6 @@
-import { BaseEngine, BaseEnginePropertyConfig, BaseEntity, CompositeKey, ConsoleColor, EntityFieldTSType, EntityInfo, IMetadataProvider, LogError, LogStatus, Metadata, RunQuery, RunView, UpdateCurrentConsoleLine, UpdateCurrentConsoleProgress, UserInfo } from "@memberjunction/core";
+import { BaseEngine, BaseEnginePropertyConfig, BaseEntity, CompositeKey, ConsoleColor, EncryptedFieldsIncludingInherited, EntityFieldInfo, EntityFieldTSType, EntityInfo, IMetadataProvider, LogError, LogStatus, Metadata, RunQuery, RunView, UpdateCurrentConsoleLine, UpdateCurrentConsoleProgress, UserInfo } from "@memberjunction/core";
 import { MJRecordChangeReplayRunEntity } from "@memberjunction/core-entities";
-import { EscapeSQLString, UUIDsEqual } from "@memberjunction/global";
+import { ENCRYPTED_SENTINEL, EscapeSQLString, UUIDsEqual } from "@memberjunction/global";
 import { EncryptionEngine } from "@memberjunction/encryption";
 import { SQLServerDataProvider, SQLServerProviderConfigData } from "@memberjunction/sqlserver-dataprovider";
 import { PostgreSQLDialect, SQLDialect, SQLServerDialect } from "@memberjunction/sql-dialect";
@@ -446,9 +446,45 @@ export class ExternalChangeDetectorEngine extends BaseEngine<ExternalChangeDetec
             const fullRecordJSON = result?.FullRecordJSON as string | undefined;
             if (fullRecordJSON?.length > 0) {
                 const json = JSON.parse(fullRecordJSON);
+                const encryptedFields = EncryptedFieldsIncludingInherited(change.Entity);
+                const encryptedByLower = new Map<string, EntityFieldInfo>();
+                for (const ef of encryptedFields) {
+                    encryptedByLower.set(ef.Name.trim().toLowerCase(), ef);
+                }
+                const engine = encryptedByLower.size > 0 ? EncryptionEngine.Instance : null;
+                if (engine) {
+                    await engine.Config(false, this.ContextUser);
+                }
                 const changes: FieldChange[] = [];
                 for (const field of record.Fields) {
                     if (!field.IsPrimaryKey) {
+                        const encField = encryptedByLower.get(field.Name.trim().toLowerCase());
+                        if (encField) {
+                            const historicalVal = json[field.Name];
+                            if (historicalVal === ENCRYPTED_SENTINEL) {
+                                continue;
+                            }
+                            let comparableHistorical: unknown = historicalVal;
+                            if (typeof historicalVal === 'string' && engine) {
+                                const marker = encField.EncryptionKeyID ? engine.GetKeyMarker(encField.EncryptionKeyID) : undefined;
+                                if (engine.IsEncrypted(historicalVal, marker)) {
+                                    try {
+                                        comparableHistorical = await engine.Decrypt(historicalVal, this.ContextUser);
+                                    } catch {
+                                        continue;
+                                    }
+                                }
+                            }
+                            const differResult = this.DoValuesDiffer(field.FieldType, field.Value, comparableHistorical);
+                            if (differResult.differ) {
+                                changes.push({
+                                    FieldName: field.Name,
+                                    NewValue: field.Value == null ? null : ENCRYPTED_SENTINEL,
+                                    OldValue: historicalVal == null ? null : ENCRYPTED_SENTINEL,
+                                });
+                            }
+                            continue;
+                        }
                         const differResult = this.DoValuesDiffer(field.FieldType, field.Value, json[field.Name]);
                         if (differResult.differ) {
                             changes.push({

@@ -23,6 +23,10 @@ import { CrossEntityPolicyEngine } from "./crossEntityPolicyEngine";
 import { GetDataHooks, IsPostRunViewProtectedEntity, PostRunViewHook } from "./dataHooks";
 import { WellKnownUserSource } from "./wellKnownUserSource";
 import { RLSSessionContext } from "./rlsSessionIdentity";
+import {
+    EncryptedFieldNamesIncludingInherited,
+    MaskEncryptedFieldsInRecordSnapshot,
+} from "./recordChangeEncryptedFields";
 
 // Re-export PlatformSQL types from their canonical location for backward compatibility
 export { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
@@ -1045,14 +1049,15 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         if (!oldData || !newData) return null;
 
         const changes: Record<string, FieldChange> = {};
+        const encryptedNames = EncryptedFieldNamesIncludingInherited(entityInfo);
         for (const key in newData) {
             const f = entityInfo.FieldByName(key);
             if (!f) continue; // skip if field not found in entity info
 
             const bDiff = this.isFieldDifferent(f, oldData[key], newData[key]);
             if (bDiff) {
-                if (f.Encrypt) {
-                    // An encrypted field is recorded as changed, never with its clear text.
+                if (f.Encrypt || encryptedNames.has(f.Name.trim().toLowerCase())) {
+                    // An encrypted field (own or IS-A inherited) is recorded as changed, never with its clear text.
                     changes[key] = { field: key, oldValue: this.maskEncryptedValue(oldData[key]), newValue: this.maskEncryptedValue(newData[key]) };
                     continue;
                 }
@@ -1082,13 +1087,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * Ciphertext stays so that a restore from the snapshot gives the value back.
      */
     protected MaskEncryptedFieldsInSnapshot(data: Record<string, unknown> | null, entityInfo: EntityInfo): Record<string, unknown> | null {
-        const encrypted = entityInfo.EncryptedFields;
-        if (!data || encrypted.length === 0) return data;
-        const masked = { ...data };
-        for (const f of encrypted) {
-            if (f.Name in masked && !this.isCiphertext(masked[f.Name])) masked[f.Name] = this.maskEncryptedValue(masked[f.Name]);
-        }
-        return masked;
+        return MaskEncryptedFieldsInRecordSnapshot(data, entityInfo);
     }
 
     /** True for a value in the stored encrypted format (the sentinel is not ciphertext). */
