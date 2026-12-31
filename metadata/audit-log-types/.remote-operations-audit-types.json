@@ -7,11 +7,7 @@
       "AuthorizationID": null
     },
     "primaryKey": {
-      "ID": "cf283ceb-def3-4d6e-8a56-0833fce92c29"
-    },
-    "sync": {
-      "lastModified": "2026-12-31T00:35:18.582Z",
-      "checksum": "3eee7e8fe8d2af50358b0896cc001b22ba85069c7dfaa4a067fef790ea176658"
+      "ID": "CF283CEB-DEF3-4D6E-8A56-0833FCE92C29"
     }
   }
 ]

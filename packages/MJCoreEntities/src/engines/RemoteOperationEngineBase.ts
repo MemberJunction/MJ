@@ -392,6 +392,10 @@ function isDefaultProvider(provider: IMetadataProvider): boolean {
     return Boolean(defaultProvider && provider === defaultProvider);
 }
 
+function hasRunViewCapability(provider: IMetadataProvider | null | undefined): boolean {
+    return Boolean(provider && typeof (provider as { RunView?: unknown }).RunView === 'function');
+}
+
 /**
  * Registers the per-provider `RemoteOperationEngineBase` metadata resolver on
  * {@link RemoteOperationGovernanceRegistry} so `DispatchRemoteOperationInProcess` automatically
@@ -407,6 +411,12 @@ export function RegisterRemoteOperationMetadataResolver(): void {
             provider: IMetadataProvider,
             user?: UserInfo,
         ): Promise<RemoteOpMetadataSnapshot | undefined> => {
+            // Minimal unit-test stub providers without RunView cannot query the database; fall back to
+            // Code Floor evaluation (which still fails closed to ExposureTier='Internal' on external channels).
+            const defaultProvider = Metadata.Provider; // global-provider-ok: checks whether any RunView-capable host provider exists in unit-test environments
+            if (!hasRunViewCapability(provider) && !hasRunViewCapability(defaultProvider)) {
+                return undefined;
+            }
             const scope = RemoteOperationEngineBase.ForProvider(provider);
             await scope.Config(false, user);
             return scope.GetPolicySnapshot(operationKey);
@@ -415,6 +425,10 @@ export function RegisterRemoteOperationMetadataResolver(): void {
             provider: IMetadataProvider,
             user?: UserInfo,
         ): Promise<RemoteOpMetadataSnapshot[]> => {
+            const defaultProvider = Metadata.Provider; // global-provider-ok: checks whether any RunView-capable host provider exists in unit-test environments
+            if (!hasRunViewCapability(provider) && !hasRunViewCapability(defaultProvider)) {
+                return [];
+            }
             const scope = RemoteOperationEngineBase.ForProvider(provider);
             await scope.Config(false, user);
             return scope.RemoteOperations.map((row) => BuildRemoteOpMetadataSnapshot(row));

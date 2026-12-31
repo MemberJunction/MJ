@@ -17,6 +17,7 @@ import type {
     RemoteOpAuditLevel,
     RemoteOpChannel,
     RemoteOpExposureTier,
+    RemoteOpInvokeMode,
     RemoteOpInvokeOptions,
     RemoteOpPrincipalClass,
     RemoteOpScopeAuthorizer,
@@ -73,10 +74,16 @@ export const REMOTE_OP_RESULT_CODES = {
     INTERNAL_ERROR: 'INTERNAL_ERROR',
 } as const;
 
-/** Valid wire values accepted for `invokeMode` (strictly matching `RemoteOpInvokeMode`). */
+/**
+ * Valid wire values accepted for `invokeMode`.
+ * Includes legacy synchronous aliases (`'sync'` / `'Sync'`) sent by existing GraphQL callers,
+ * which normalize to `'attached'` inside {@link NormalizeRemoteOpInvokeMode}.
+ */
 const VALID_INVOKE_MODES: ReadonlySet<string> = new Set([
     'attached',
     'detached',
+    'sync',
+    'Sync',
 ]);
 
 /** Per-provider opaque token map so providers without stable deployment connection metadata never collide across workers. */
@@ -381,12 +388,29 @@ export function IsExternalRemoteOpChannel(channel: RemoteOpChannel | undefined):
     return channel === 'ExternalGraphQL' || channel === 'ExternalREST';
 }
 
-/** Returns true when `mode` is omitted (`undefined`) or a recognized `RemoteOpInvokeMode` (`'attached' | 'detached'`). */
+/**
+ * Returns true when `mode` is omitted (`undefined`) or a recognized wire invokeMode
+ * (`'attached' | 'detached'` or legacy synchronous alias `'sync' | 'Sync'`).
+ */
 export function IsValidRemoteOpInvokeMode(mode: string | undefined): boolean {
     if (mode === undefined) {
         return true;
     }
     return VALID_INVOKE_MODES.has(mode);
+}
+
+/**
+ * Normalizes a validated wire `invokeMode` into canonical `RemoteOpInvokeMode`
+ * (`'sync'` / `'Sync'` -> `'attached'`). Returns `undefined` when omitted.
+ */
+export function NormalizeRemoteOpInvokeMode(mode: string | undefined): RemoteOpInvokeMode | undefined {
+    if (mode === undefined) {
+        return undefined;
+    }
+    if (mode === 'sync' || mode === 'Sync') {
+        return 'attached';
+    }
+    return mode as RemoteOpInvokeMode;
 }
 
 /** Parses a comma-delimited `AllowedPrincipalClasses` string into validated principal classes. */
@@ -633,22 +657,50 @@ export function SanitizeRemoteOpInput<T>(value: T, depth = 0): T {
     if (proto !== Object.prototype && proto !== null) {
         return value;
     }
-    const clean: Record<string, unknown> = {};
+    const entries: Array<[string, unknown]> = [];
     for (const key of Object.keys(value as Record<string, unknown>)) {
         if (FORBIDDEN_INPUT_KEYS.has(key)) {
             continue;
         }
-        clean[key] = SanitizeRemoteOpInput((value as Record<string, unknown>)[key], depth + 1);
+        entries.push([key, SanitizeRemoteOpInput((value as Record<string, unknown>)[key], depth + 1)]);
     }
-    return clean as T;
+    return Object.fromEntries(entries) as T;
 }
 
 /**
  * Removes executed SQL statements, bind parameters, and stack frames from an operation error
  * message before returning it over GraphQL, REST, or in-process `RemoteOpResult.ErrorMessage`.
  */
-const RAW_SQL_OR_DRIVER_LEAK_PATTERN =
-    /(?:\bSELECT\s+[\s\S]+?\s+FROM\b|\bINSERT\s+INTO\b|\bUPDATE\s+[\w\[\]".]+\s+SET\b|\bDELETE\s+FROM\b|\bEXEC(?:UTE)?\s+[\w\[\]".]*sp[A-Z]|\b(?:MSSQL|TDS|ECONNREFUSED|PG::|SQLSTATE|SqlException|Invalid column name|Invalid object name|ORA-\d+)\b)/i;
+/**
+ * Strictly linear-time (disjoint character classes, zero overlapping quantifiers) pattern detecting
+ * raw SQL statements or DB driver diagnostics that must never leak to callers.
+ */
+const RAW_SQL_OR_DRIVER_LEAK_SIMPLE_PATTERN =
+    /(?:\bINSERT[ \t\r\n]+INTO\b|\bUPDATE[ \t\r\n]+[\w\[\]".]+[ \t\r\n]+SET\b|\bDELETE[ \t\r\n]+FROM\b|\bEXEC(?:UTE)?[ \t\r\n]+(?:[\w\[\]"]+\.)?[\["]?sp[A-Z]|\b(?:MSSQL|TDS|ECONNREFUSED|PG::|SQLSTATE|SqlException|Invalid column name|Invalid object name|ORA-\d+)\b)/i;
+
+/** Linear-time stack-frame stripper (avoids polynomial regex backtracking on repeated newlines). */
+function stripEmbeddedStackFrames(text: string): string {
+    const lines = text.split('\n');
+    const kept: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i];
+        const trimmedStart = line.trimStart();
+        if (i > 0 && trimmedStart.length < line.length && (trimmedStart.startsWith('at ') || trimmedStart.startsWith('at\t'))) {
+            break;
+        }
+        kept.push(line);
+    }
+    return kept.join('\n').trim();
+}
+
+/** Linear-time detector for raw SQL statements (including multi-line SELECT ... FROM) and driver leaks. */
+function containsRawSqlOrDriverLeak(text: string): boolean {
+    const selectIdx = text.search(/\bSELECT[ \t\r\n]/i);
+    if (selectIdx >= 0 && /[ \t\r\n]FROM\b/i.test(text.slice(selectIdx + 6))) {
+        return true;
+    }
+    return RAW_SQL_OR_DRIVER_LEAK_SIMPLE_PATTERN.test(text);
+}
 
 export function RedactRemoteOperationErrorMessage(error: unknown, isExternalChannel = false): string {
     const rawMessage = error instanceof Error ? error.message : String(error ?? 'Operation failed');
@@ -660,13 +712,10 @@ export function RedactRemoteOperationErrorMessage(error: unknown, isExternalChan
     const hadExecutedSQL = ContainsExecutedSQL(rawMessage);
     let cleaned = hadExecutedSQL ? UnwrapSQLExecutionError(StripExecutedSQL(rawMessage)) : rawMessage;
 
-    // Strip embedded stack trace lines (`\n    at ...`) so filesystem paths never leak.
-    const stackIndex = cleaned.search(/\r?\n\s+at\s+/);
-    if (stackIndex >= 0) {
-        cleaned = cleaned.slice(0, stackIndex).trim();
-    }
+    // Strip embedded stack trace lines (`\n    at ...`) in linear time so filesystem paths never leak.
+    cleaned = stripEmbeddedStackFrames(cleaned);
 
-    if (hadExecutedSQL || RAW_SQL_OR_DRIVER_LEAK_PATTERN.test(cleaned)) {
+    if (hadExecutedSQL || containsRawSqlOrDriverLeak(cleaned)) {
         return 'Operation failed due to an internal error.';
     }
 

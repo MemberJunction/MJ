@@ -167,7 +167,7 @@ export class ExecuteRemoteOperationResolver extends ResolverBase {
                 ctx.userPayload?.AuthMethod ??
                 (ctx.userPayload?.isSystemUser
                     ? 'System'
-                    : ctx.userPayload?.apiKeyHash
+                    : ctx.userPayload?.apiKeyHash || ctx.userPayload?.apiKeyId
                       ? 'APIKey'
                       : user.IsMagicLinkAnonymous || user.MagicLinkScope
                         ? 'MagicLink'

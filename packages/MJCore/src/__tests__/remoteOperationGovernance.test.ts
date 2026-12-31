@@ -8,6 +8,7 @@ import {
     EvaluateRemoteOpInvokability,
     GetProviderIsolationKey,
     IsValidRemoteOpInvokeMode,
+    NormalizeRemoteOpInvokeMode,
     PublicRemoteOperationError,
     REMOTE_OP_RESULT_CODES,
     RemoteOperationGovernanceRegistry,
@@ -618,11 +619,19 @@ describe('Remote Operation Governance (Phase 0 & Phase 1)', () => {
 
             expect(IsValidRemoteOpInvokeMode('attached')).toBe(true);
             expect(IsValidRemoteOpInvokeMode('detached')).toBe(true);
+        expect(IsValidRemoteOpInvokeMode('sync')).toBe(true);
+        expect(IsValidRemoteOpInvokeMode('Sync')).toBe(true);
+        expect(NormalizeRemoteOpInvokeMode('sync')).toBe('attached');
+        expect(NormalizeRemoteOpInvokeMode('Sync')).toBe('attached');
+        expect(NormalizeRemoteOpInvokeMode('detached')).toBe('detached');
             expect(IsValidRemoteOpInvokeMode(undefined)).toBe(true);
             expect(IsValidRemoteOpInvokeMode('')).toBe(false);
-            expect(IsValidRemoteOpInvokeMode('Sync')).toBe(false);
             expect(IsValidRemoteOpInvokeMode('LongRunning')).toBe(false);
-            expect(IsValidRemoteOpInvokeMode('sync')).toBe(false);
+            expect(IsValidRemoteOpInvokeMode('bogus')).toBe(false);
+            expect(IsValidRemoteOpInvokeMode('Sync')).toBe(true);
+            expect(IsValidRemoteOpInvokeMode('sync')).toBe(true);
+            expect(NormalizeRemoteOpInvokeMode('Sync')).toBe('attached');
+            expect(NormalizeRemoteOpInvokeMode('sync')).toBe('attached');
         });
 
         it('catches throwing provider connection getters inside dispatch with audit finalization (M10) and preserves case-significant provider keys (M12)', async () => {

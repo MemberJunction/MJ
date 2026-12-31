@@ -24,26 +24,34 @@ vi.mock('type-graphql', () => {
     };
 });
 
-import { BaseRemotableOperation, UserInfo } from '@memberjunction/core';
+import { BaseRemotableOperation, DispatchRemoteOperationInProcess, RemoteOperationError, type IMetadataProvider, type RemoteOpInvokeOptions, type RemoteOpResult, UserInfo } from '@memberjunction/core';
 import { RemoteOperationEngineBase } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import type { PubSubEngine } from 'type-graphql';
 import { ExecuteRemoteOperationResolver } from '../resolvers/ExecuteRemoteOperationResolver.js';
 import type { AppContext, UserPayload } from '../types.js';
 
+/** Sentinel result code emitted once an invocation clears the central scope-limited principal gate and reaches execution. */
+const PAST_SCOPE_GATE = 'STUB_PAST_SCOPE_GATE';
+const ordinaryExecuteSpy = vi.fn();
+
 @RegisterClass(BaseRemotableOperation, 'ScopeGuardTest.Ordinary')
 class OrdinaryOperation extends BaseRemotableOperation<Record<string, never>, string> {
     public readonly OperationKey = 'ScopeGuardTest.Ordinary';
+    protected override async InternalExecute(): Promise<string> {
+        ordinaryExecuteSpy();
+        throw new RemoteOperationError(PAST_SCOPE_GATE, 'stopped by the test');
+    }
 }
 
 @RegisterClass(BaseRemotableOperation, 'ScopeGuardTest.GuestSafe')
 class GuestSafeOperation extends BaseRemotableOperation<Record<string, never>, string> {
     public readonly OperationKey = 'ScopeGuardTest.GuestSafe';
     public override readonly AllowScopeLimitedPrincipals = true;
+    protected override async InternalExecute(): Promise<string> {
+        throw new RemoteOperationError(PAST_SCOPE_GATE, 'stopped by the test');
+    }
 }
-
-/** Stops each call at the metadata gate, which runs after the scope gate — so reaching it proves the scope gate let the call through. */
-const PAST_SCOPE_GATE = 'STUB_PAST_SCOPE_GATE';
 
 function user(kind: 'ordinary' | 'anonymous' | 'scoped'): UserInfo {
     const u = new UserInfo();
@@ -60,7 +68,15 @@ function user(kind: 'ordinary' | 'anonymous' | 'scoped'): UserInfo {
 
 function context(userRecord: UserInfo, isSystemUser = false): AppContext {
     const userPayload: UserPayload = { email: userRecord.Email, userRecord, sessionId: 's-1', isSystemUser };
-    return { userPayload, providers: [{ provider: {}, type: 'Read-Write' }] } as unknown as AppContext;
+    const provider = {
+        RouteOperation: async <TIn, TOut>(
+            key: string,
+            opInput: TIn,
+            options: RemoteOpInvokeOptions = {},
+        ): Promise<RemoteOpResult<TOut>> =>
+            DispatchRemoteOperationInProcess<TIn, TOut>(key, opInput, options, provider as unknown as IMetadataProvider, userRecord),
+    };
+    return { userPayload, providers: [{ provider, type: 'Read-Write' }] } as unknown as AppContext;
 }
 
 async function execute(operationKey: string, ctx: AppContext) {
@@ -72,10 +88,8 @@ async function execute(operationKey: string, ctx: AppContext) {
 describe('ExecuteRemoteOperation — scope-limited sessions', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
+        ordinaryExecuteSpy.mockClear();
         vi.spyOn(RemoteOperationEngineBase.Instance, 'Config').mockResolvedValue(undefined);
-        vi.spyOn(RemoteOperationEngineBase.Instance, 'IsInvokable').mockReturnValue({
-            Invokable: false, ResultCode: PAST_SCOPE_GATE, Reason: 'stopped by the test',
-        });
     });
 
     it.each(['anonymous', 'scoped'] as const)('refuses a %s session an operation that does not opt in', async (kind) => {
@@ -83,7 +97,7 @@ describe('ExecuteRemoteOperation — scope-limited sessions', () => {
         expect(result.success).toBe(false);
         expect(result.resultCode).toBe('FORBIDDEN');
         expect(result.errorMessage).toContain('not available to scope-limited sessions');
-        expect(RemoteOperationEngineBase.Instance.IsInvokable).not.toHaveBeenCalled();
+        expect(ordinaryExecuteSpy).not.toHaveBeenCalled();
     });
 
     it.each(['anonymous', 'scoped'] as const)('lets a %s session reach an operation that opts in', async (kind) => {

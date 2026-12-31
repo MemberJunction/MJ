@@ -31,6 +31,7 @@ import {
     GetProviderIsolationKey,
     IsExternalRemoteOpChannel,
     IsValidRemoteOpInvokeMode,
+    NormalizeRemoteOpInvokeMode,
     PublicRemoteOperationError,
     REMOTE_OP_RATE_LIMIT_WINDOW_MS,
     REMOTE_OP_RESULT_CODES,
@@ -548,10 +549,13 @@ export async function DispatchRemoteOperationInProcess<TInput = unknown, TOutput
     if (!IsValidRemoteOpInvokeMode(options?.mode as string | undefined)) {
         return failResult<TOutput>('INVALID_INVOKE_MODE', `Invalid invokeMode '${String(options?.mode)}'`);
     }
+    const normalizedMode = NormalizeRemoteOpInvokeMode(options?.mode as string | undefined);
+    const normalizedOptions: RemoteOpInvokeOptions =
+        normalizedMode !== options?.mode ? { ...options, mode: normalizedMode } : options;
 
     let opKey = trimmedKey;
     const rawUser = options?.user ?? fallbackUser;
-    const principalClass = ResolveRemoteOpPrincipalClass(options, rawUser);
+    const principalClass = ResolveRemoteOpPrincipalClass(normalizedOptions, rawUser);
 
     // Fallback policy used if operation construction, provider key extraction, or metadata lookup throws.
     let policy: EffectiveRemoteOpPolicy = ComputeEffectiveRemoteOpPolicy(

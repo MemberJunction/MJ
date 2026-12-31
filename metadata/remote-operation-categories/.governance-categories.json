@@ -5,7 +5,7 @@
       "Description": "Thin, externally-safe Remote Operations for external portals and session bootstrap."
     },
     "primaryKey": {
-      "ID": "d6ae748b-0790-461f-bcec-127b6eb26bfb"
+      "ID": "D6AE748B-0790-461F-BCEC-127B6EB26BFB"
     }
   },
   {
@@ -14,7 +14,7 @@
       "Description": "Framework-level Remote Operations managed by MemberJunction core."
     },
     "primaryKey": {
-      "ID": "9d0e3adf-420c-43ef-9f34-fdf19637ee39"
+      "ID": "9D0E3ADF-420C-43EF-9F34-FDF19637EE39"
     }
   },
   {
@@ -23,7 +23,7 @@
       "Description": "Remote Operations backing the Microsoft Excel add-in integration."
     },
     "primaryKey": {
-      "ID": "629074c9-9878-4b11-a5a8-6e77119d363c"
+      "ID": "629074C9-9878-4B11-A5A8-6E77119D363C"
     }
   },
   {
@@ -32,7 +32,7 @@
       "Description": "Live system health probes and observability telemetry operations."
     },
     "primaryKey": {
-      "ID": "49ba1511-2ae9-45bc-a7a3-8721604f85e9"
+      "ID": "49BA1511-2AE9-45BC-A7A3-8721604F85E9"
     }
   },
   {
@@ -41,7 +41,7 @@
       "Description": "Execution budget diagnostics and paused-run governance controls."
     },
     "primaryKey": {
-      "ID": "5a9e1f1b-88c9-4955-9b13-0b3016fe5ceb"
+      "ID": "5A9E1F1B-88C9-4955-9B13-0B3016FE5CEB"
     }
   },
   {
@@ -50,7 +50,7 @@
       "Description": "Meeting audio capture, transcription, and enhanced note operations."
     },
     "primaryKey": {
-      "ID": "041e9b73-f5ba-46b8-8c3b-0de6e5d02856"
+      "ID": "041E9B73-F5BA-46B8-8C3B-0DE6E5D02856"
     }
   },
   {
@@ -59,7 +59,7 @@
       "Description": "Connected account and work surface preference lifecycle operations."
     },
     "primaryKey": {
-      "ID": "79d377e1-da91-4006-87b4-1e8a978667a9"
+      "ID": "79D377E1-DA91-4006-87B4-1E8A978667A9"
     }
   }
 ]

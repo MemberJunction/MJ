@@ -174,21 +174,21 @@ function isJsonContentType(req: Request): boolean {
 }
 
 function extractQueryInputObject(req: Request): Record<string, string | string[]> {
-    const out: Record<string, string | string[]> = {};
+    const entries: Array<[string, string | string[]]> = [];
     for (const [key, val] of Object.entries(req.query ?? {})) {
         if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
             continue;
         }
         if (typeof val === 'string') {
-            out[key] = val;
+            entries.push([key, val]);
         } else if (Array.isArray(val)) {
             const strings = val.filter((v): v is string => typeof v === 'string');
             if (strings.length > 0) {
-                out[key] = strings;
+                entries.push([key, strings]);
             }
         }
     }
-    return out;
+    return Object.fromEntries(entries);
 }
 
 /**
