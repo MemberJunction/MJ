@@ -1653,25 +1653,39 @@ export class BookingTransactionService {
         );
         if (hookPrincipal) {
           try {
-            const organizerView = await this.loadOrganizerScopedBookingSnapshot(result.ID, hookPrincipal);
+            const snapshot = await this.loadOrganizerScopedBookingSnapshot(result.ID, hookPrincipal, writeUser);
+            const organizerView = snapshot?.Booking ?? null;
             // R3-H2, R3-H4 & R5-H3: Fail closed if organizer cannot load booking OR snapshot no longer matches committed Cancel revision;
             // derive Reason strictly from the organizer-scoped snapshot so FLS-denied CancellationReason never leaks into hooks.
             if (
+              snapshot &&
               organizerView &&
               organizerView.Status === 'Cancelled' &&
               organizerView.Revision === result.Revision
             ) {
-              let scopedReason: string | null = null;
-              try {
-                scopedReason = organizerView.CancellationReason ?? null;
-              } catch {
-                scopedReason = null;
-              }
+              const scopedReason = this.readOptionalFieldForOrganizer(
+                organizerView,
+                snapshot.RedactFieldForOrganizer,
+                'CancellationReason',
+                () => organizerView.CancellationReason ?? null,
+              );
+              const scopedICalUID = this.readOptionalFieldForOrganizer(
+                organizerView,
+                snapshot.RedactFieldForOrganizer,
+                'ICalUID',
+                () => organizerView.ICalUID ?? null,
+              );
+              const scopedExternalEventID = this.readOptionalFieldForOrganizer(
+                organizerView,
+                snapshot.RedactFieldForOrganizer,
+                'ExternalEventID',
+                () => organizerView.ExternalEventID ?? null,
+              );
               await DispatchSchedulingBookingCancelled(
                 {
                   BookingID: organizerView.ID,
-                  ICalUID: organizerView.ICalUID ?? null,
-                  ExternalEventID: organizerView.ExternalEventID ?? null,
+                  ICalUID: scopedICalUID,
+                  ExternalEventID: scopedExternalEventID,
                   CalendarEventLinkID: syncedLinkID,
                   OrganizerUserID: organizerView.OrganizerUserID,
                   Revision: organizerView.Revision,
@@ -1909,19 +1923,37 @@ export class BookingTransactionService {
       );
       if (reschedHookPrincipal) {
         try {
-          const organizerView = await this.loadOrganizerScopedBookingSnapshot(updated.Booking.ID, reschedHookPrincipal);
+          const snapshot = await this.loadOrganizerScopedBookingSnapshot(updated.Booking.ID, reschedHookPrincipal, writeUser);
+          const organizerView = snapshot?.Booking ?? null;
           // R3-H2 & R3-H4: Validate loaded snapshot's Status & Revision IMMEDIATELY before dispatch so an interleaved
           // reschedule/cancel during organizer resolution never emits duplicate or misclassified revision hooks!
+          const requiredReadable =
+            snapshot !== null &&
+            !snapshot.RedactFieldForOrganizer('StartAt') &&
+            !snapshot.RedactFieldForOrganizer('EndAt') &&
+            !snapshot.RedactFieldForOrganizer('AnchorTimeZone');
           if (
+            snapshot &&
             organizerView &&
+            requiredReadable &&
             organizerView.Status === 'Confirmed' &&
             organizerView.Revision === updated.Booking.Revision
           ) {
             await DispatchSchedulingBookingRescheduled(
               {
                 BookingID: organizerView.ID,
-                ICalUID: organizerView.ICalUID ?? null,
-                ExternalEventID: organizerView.ExternalEventID ?? null,
+                ICalUID: this.readOptionalFieldForOrganizer(
+                  organizerView,
+                  snapshot.RedactFieldForOrganizer,
+                  'ICalUID',
+                  () => organizerView.ICalUID ?? null,
+                ),
+                ExternalEventID: this.readOptionalFieldForOrganizer(
+                  organizerView,
+                  snapshot.RedactFieldForOrganizer,
+                  'ExternalEventID',
+                  () => organizerView.ExternalEventID ?? null,
+                ),
                 CalendarEventLinkID: syncedLinkID,
                 OrganizerUserID: organizerView.OrganizerUserID,
                 StartsAt: organizerView.StartAt,
@@ -2185,29 +2217,122 @@ export class BookingTransactionService {
   }
 
   /**
-   * Loads the booking strictly under the organizer principal's FLS/RLS width.
-   * Fails closed (`null`) if `Load()` returns `false` or throws — NEVER falls back to the elevated write entity (R3-H2).
+   * Loads the authoritative booking snapshot for organizer hook dispatch:
+   * - When `organizerPrincipal` has direct `CanRead` permission on `MJ: Scheduling Bookings`, loads directly
+   *   as `organizerPrincipal` so entity RLS/FLS width is enforced natively (failing closed on `Load() === false` or throw).
+   * - When `MJ: Scheduling Bookings` intentionally denies direct entity-level `CanRead` to standard `UI` roles
+   *   (the shipped `.unified-scheduling-entities.json` server-mediated policy preventing direct table browsing),
+   *   reloads the committed row via `serverPrincipal`, verifies strict host ownership (`OrganizerUserID === organizerPrincipal.ID`),
+   *   and enforces per-field FLS for `organizerPrincipal` via `EntityInfo.IsFieldReadableByUser`.
    */
   private async loadOrganizerScopedBookingSnapshot(
     bookingID: string,
     organizerPrincipal: UserInfo,
-  ): Promise<MJSchedulingBookingEntity | null> {
+    serverPrincipal: UserInfo,
+  ): Promise<{ Booking: MJSchedulingBookingEntity; RedactFieldForOrganizer: (fieldName: string) => boolean } | null> {
     try {
-      const scoped = await this.provider.GetEntityObject<MJSchedulingBookingEntity>(
+      const bookingEntity = this.provider.EntityByName('MJ: Scheduling Bookings');
+      const hasDirectEntityRead =
+        !bookingEntity ||
+        typeof bookingEntity.GetUserPermisions !== 'function' ||
+        bookingEntity.GetUserPermisions(organizerPrincipal)?.CanRead === true;
+
+      if (hasDirectEntityRead) {
+        const scoped = await this.provider.GetEntityObject<MJSchedulingBookingEntity>(
+          'MJ: Scheduling Bookings',
+          organizerPrincipal,
+        );
+        if (!scoped || typeof scoped.Load !== 'function') {
+          return null;
+        }
+        const loaded = await scoped.Load(bookingID);
+        if (!loaded || !UUIDsEqual(scoped.OrganizerUserID, organizerPrincipal.ID)) {
+          return null;
+        }
+        return { Booking: scoped, RedactFieldForOrganizer: () => false };
+      }
+
+      // Server-mediated host path: MJ: Scheduling Bookings intentionally withholds direct UI-role CanRead,
+      // so reload under the authorized server principal, verify OrganizerUserID ownership, and project organizer FLS.
+      const fresh = await this.provider.GetEntityObject<MJSchedulingBookingEntity>(
         'MJ: Scheduling Bookings',
-        organizerPrincipal,
+        serverPrincipal,
       );
-      if (!scoped || typeof scoped.Load !== 'function') {
+      if (!fresh || typeof fresh.Load !== 'function') {
         return null;
       }
-      const loaded = await scoped.Load(bookingID);
-      return loaded ? scoped : null;
+      const loaded = await fresh.Load(bookingID);
+      if (!loaded || !UUIDsEqual(fresh.OrganizerUserID, organizerPrincipal.ID)) {
+        return null;
+      }
+      const redactField = (fieldName: string): boolean =>
+        Boolean(
+          bookingEntity.FieldLevelSecurityApplies &&
+            typeof bookingEntity.IsFieldReadableByUser === 'function' &&
+            !bookingEntity.IsFieldReadableByUser(fieldName, organizerPrincipal),
+        );
+      if (redactField('ID') || redactField('OrganizerUserID') || redactField('Status') || redactField('Revision')) {
+        return null;
+      }
+      return { Booking: fresh, RedactFieldForOrganizer: redactField };
     } catch (err) {
       LogError(
         `loadOrganizerScopedBookingSnapshot failed for booking '${bookingID}': ${err instanceof Error ? err.message : String(err)}`,
       );
       return null;
     }
+  }
+
+  private readOptionalFieldForOrganizer<T>(
+    _booking: MJSchedulingBookingEntity,
+    redactField: (fieldName: string) => boolean,
+    fieldName: string,
+    getter: () => T | null,
+  ): T | null {
+    if (redactField(fieldName)) {
+      return null;
+    }
+    try {
+      return getter();
+    } catch {
+      return null;
+    }
+  }
+
+  private collectBookingAttendeesForOrganizer(
+    booking: MJSchedulingBookingEntity,
+    redactField: (fieldName: string) => boolean,
+  ): SchedulingBookingAttendee[] {
+    const attendees: SchedulingBookingAttendee[] = [];
+    if (!redactField('InviteeEmail')) {
+      try {
+        const email = booking.InviteeEmail;
+        const name = this.readOptionalFieldForOrganizer(booking, redactField, 'InviteeName', () => booking.InviteeName ?? null);
+        if (typeof email === 'string' && email.trim().length > 0) {
+          attendees.push({ Email: email, Name: name ?? undefined });
+        }
+      } catch {
+        // InviteeEmail unreadable under actor FLS; skip safely
+      }
+    }
+    if (!redactField('AdditionalGuestsJSON')) {
+      try {
+        const extraRaw = booking.AdditionalGuestsJSON;
+        if (extraRaw) {
+          const parsed = JSON.parse(extraRaw) as unknown;
+          if (Array.isArray(parsed)) {
+            for (const g of parsed) {
+              if (typeof g === 'string' && g.includes('@')) {
+                attendees.push({ Email: g });
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed guest JSON or FLS-restricted AdditionalGuestsJSON
+      }
+    }
+    return attendees;
   }
 
   private async compensateFailedBookingCommit(
@@ -2413,12 +2538,22 @@ export class BookingTransactionService {
         return { CoreMeetingID: coreMeetingID, CalendarEventLinkID: calendarEventLinkID };
       }
 
-      // R3-H2, R3-H4, R4-M1: Build ALL handler DTO fields strictly from the organizer-loaded snapshot inside try/catch,
+      // R3-H2, R3-H4, R4-M1: Build ALL handler DTO fields strictly from the organizer-scoped snapshot inside try/catch,
       // failing closed on load/FLS errors or superseded revision without failing the committed booking response!
       try {
-        const organizerBooking = await this.loadOrganizerScopedBookingSnapshot(params.Booking.ID, hookPrincipal);
+        const snapshot = await this.loadOrganizerScopedBookingSnapshot(params.Booking.ID, hookPrincipal, params.ContextUser);
+        const organizerBooking = snapshot?.Booking ?? null;
+        const requiredReadable =
+          snapshot !== null &&
+          !snapshot.RedactFieldForOrganizer('Title') &&
+          !snapshot.RedactFieldForOrganizer('StartAt') &&
+          !snapshot.RedactFieldForOrganizer('EndAt') &&
+          !snapshot.RedactFieldForOrganizer('AnchorTimeZone') &&
+          !snapshot.RedactFieldForOrganizer('Origin');
         if (
+          !snapshot ||
           !organizerBooking ||
+          !requiredReadable ||
           organizerBooking.Status !== 'Confirmed' ||
           organizerBooking.Revision !== params.Booking.Revision
         ) {
@@ -2428,15 +2563,32 @@ export class BookingTransactionService {
           return { CoreMeetingID: coreMeetingID, CalendarEventLinkID: calendarEventLinkID };
         }
 
-        const organizerAttendees = this.collectBookingAttendees(organizerBooking);
-        const organizerAssignedHosts = this.parseAssignedHosts(organizerBooking);
+        const organizerAttendees = this.collectBookingAttendeesForOrganizer(organizerBooking, snapshot.RedactFieldForOrganizer);
+        const organizerAssignedHosts = snapshot.RedactFieldForOrganizer('AssignedHostUserIDsJSON')
+          ? [organizerBooking.OrganizerUserID]
+          : this.parseAssignedHosts(organizerBooking);
 
         await DispatchSchedulingBookingCreated(
           {
             BookingID: organizerBooking.ID,
-            EventTypeID: organizerBooking.EventTypeID ?? null,
-            ICalUID: organizerBooking.ICalUID ?? null,
-            ExternalEventID: organizerBooking.ExternalEventID ?? null,
+            EventTypeID: this.readOptionalFieldForOrganizer(
+              organizerBooking,
+              snapshot.RedactFieldForOrganizer,
+              'EventTypeID',
+              () => organizerBooking.EventTypeID ?? null,
+            ),
+            ICalUID: this.readOptionalFieldForOrganizer(
+              organizerBooking,
+              snapshot.RedactFieldForOrganizer,
+              'ICalUID',
+              () => organizerBooking.ICalUID ?? null,
+            ),
+            ExternalEventID: this.readOptionalFieldForOrganizer(
+              organizerBooking,
+              snapshot.RedactFieldForOrganizer,
+              'ExternalEventID',
+              () => organizerBooking.ExternalEventID ?? null,
+            ),
             CoreMeetingID: coreMeetingID,
             CalendarEventLinkID: calendarEventLinkID,
             OrganizerUserID: organizerBooking.OrganizerUserID,
@@ -2447,7 +2599,12 @@ export class BookingTransactionService {
             TimeZone: organizerBooking.AnchorTimeZone,
             LocationMode: params.LocationMode,
             Attendees: organizerAttendees,
-            JoinUrl: organizerBooking.ConferenceURL ?? null,
+            JoinUrl: this.readOptionalFieldForOrganizer(
+              organizerBooking,
+              snapshot.RedactFieldForOrganizer,
+              'ConferenceURL',
+              () => organizerBooking.ConferenceURL ?? null,
+            ),
             Origin: organizerBooking.Origin,
             Revision: organizerBooking.Revision,
           },

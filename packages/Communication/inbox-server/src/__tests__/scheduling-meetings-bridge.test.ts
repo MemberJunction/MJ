@@ -3,6 +3,7 @@ import {
   CompositeKey,
   RunView,
   UserInfo,
+  WellKnownUserSource,
   type EntityInfo,
   type IMetadataProvider,
   type RunViewParams,
@@ -2281,6 +2282,118 @@ describe('Scheduling → CalendarEventLink + MJMeetProvider + Post-Booking Hooks
         makeUser(),
       );
       expect(directRes.Success).toBe(true);
+    });
+
+    it('dispatches OnBookingCreated for UI-role hosts under server-mediated Scheduling Bookings policy while enforcing host ownership and organizer FLS', async () => {
+      const factory = useIsolatedClassFactory();
+      const sysUser = makeUser(SYSTEM_USER_ID, 'System', { type: 'System' });
+      vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+      const createdEvents: SchedulingBookingCreatedEvent[] = [];
+      class UiHostHook extends BaseSchedulingBookingCreatedHandler {
+        public override async OnBookingCreated(ev: SchedulingBookingCreatedEvent): Promise<void> {
+          createdEvents.push(ev);
+        }
+      }
+      factory.Register(BaseSchedulingBookingCreatedHandler, UiHostHook, 'UiHostHook', 100);
+
+      const bookingStart = new Date(futureIso(60, 15, 0));
+      const bookingEnd = new Date(futureIso(60, 15, 30));
+      const persistedBooking: Record<string, unknown> = {
+        ID: BOOKING_ID,
+        EventTypeID: null,
+        OrganizerUserID: HOST_USER_ID,
+        AssignedHostUserIDsJSON: JSON.stringify([HOST_USER_ID]),
+        Title: 'UI Host Discovery',
+        StartAt: bookingStart,
+        EndAt: bookingEnd,
+        AnchorTimeZone: 'UTC',
+        InviteeName: 'Jane Doe',
+        InviteeEmail: 'jane@acme.example',
+        AdditionalGuestsJSON: null,
+        Origin: 'AgentAction',
+        Status: 'Confirmed',
+        Revision: 1,
+        ExternalEventID: 'ext-ui-host-1',
+        ICalUID: 'ical-ui-host-1@memberjunction.org',
+        ConferenceURL: null,
+        ConferenceStatus: 'NotApplicable',
+        Load: vi.fn(async () => true),
+        Save: vi.fn(async () => true),
+      };
+
+      const uiRoleBookingEntity = {
+        ID: BOOKING_ENTITY_ID,
+        Name: 'MJ: Scheduling Bookings',
+        FieldLevelSecurityApplies: true,
+        // Mirrors shipped .unified-scheduling-entities.json: UI role has CanRead=false on MJ: Scheduling Bookings
+        GetUserPermisions: (u: UserInfo) => ({ CanRead: u.Type === 'System' || u.Type === 'Owner' }),
+        // Organizer FLS denies InviteeEmail but allows Title/StartAt/etc.
+        IsFieldReadableByUser: (field: string) => field !== 'InviteeEmail',
+      } as unknown as EntityInfo;
+
+      const provider = {
+        EntityByName: (name: string) => (name === 'MJ: Scheduling Bookings' ? uiRoleBookingEntity : undefined),
+        RunView: vi.fn(async (params: RunViewParams) => {
+          if (params.EntityName === 'MJ: Users') {
+            return { Success: true, Results: [{ ID: HOST_USER_ID, Name: 'Claire', Email: 'claire@example.test', Type: 'User', IsActive: true }] };
+          }
+          if (params.EntityName === 'MJ: User Roles') {
+            return { Success: true, Results: [{ RoleID: 'ui-role-id', Role: 'UI' }] };
+          }
+          if (params.EntityName === 'MJ: Scheduling Bookings' && typeof params.ExtraFilter === 'string' && params.ExtraFilter.includes(`ID='${BOOKING_ID}'`)) {
+            return { Success: true, Results: [{ Status: 'Confirmed', Revision: 1 }] };
+          }
+          return { Success: true, Results: [] };
+        }),
+        GetEntityObject: vi.fn(async (_entityName: string, user?: UserInfo) => {
+          // Verify the UI user (CanRead=false) was NEVER passed directly to GetEntityObject.Load(); server principal loads instead!
+          if (user && user.Type !== 'System' && user.Type !== 'Owner') {
+            return {
+              ...persistedBooking,
+              Load: vi.fn(async () => {
+                throw new Error('User Does NOT have permission to Read MJ: Scheduling Bookings records.');
+              }),
+            };
+          }
+          return persistedBooking;
+        }),
+      } as unknown as IMetadataProvider;
+
+      const adapter: ICalendarDispatchAdapter = {
+        VerifyLiveFreeBusy: vi.fn(async () => ({ Free: true })),
+        CreateHostOnlyEvent: vi.fn(async () => ({
+          ExternalEventID: 'ext-ui-host-1',
+          ExternalEventCreated: true,
+          ICalUID: 'ical-ui-host-1@memberjunction.org',
+          ConferenceURL: null,
+          ConferenceStatus: 'NotApplicable' as const,
+          CoreMeetingID: null,
+          CommunicationProviderName: null,
+        })),
+        PatchEventAttendees: vi.fn(async () => undefined),
+        UpdateOrCancelEvent: vi.fn(async () => undefined),
+      };
+
+      const svc = new BookingTransactionService(provider, adapter);
+      const res = await svc.DispatchDirectBooking(
+        {
+          Title: 'UI Host Discovery',
+          StartAtIso: bookingStart.toISOString(),
+          DurationMinutes: 30,
+          InviteeName: 'Jane Doe',
+          InviteeEmail: 'jane@acme.example',
+          AnchorTimeZone: 'UTC',
+          LocationMode: 'Custom',
+          Origin: 'AgentAction',
+        },
+        makeUser(HOST_USER_ID, 'Claire', { type: 'User' }),
+      );
+      expect(res.Success).toBe(true);
+      expect(createdEvents).toHaveLength(1);
+      expect(createdEvents[0]!.BookingID).toBe(BOOKING_ID);
+      expect(createdEvents[0]!.OrganizerUserID).toBe(HOST_USER_ID);
+      // Organizer FLS denied InviteeEmail -> Attendees MUST be empty (redacted)!
+      expect(createdEvents[0]!.Attendees).toEqual([]);
     });
   });
 });
