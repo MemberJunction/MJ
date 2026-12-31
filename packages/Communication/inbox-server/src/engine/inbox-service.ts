@@ -62,8 +62,11 @@ import { UserCache } from '@memberjunction/generic-database-provider';
 import { CompareSlackTs } from '@memberjunction/communication-engine';
 import {
   ApplyOptimisticMeetingRsvp,
+  ChannelSubscriptionConfigsEqual,
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
   InferAttachmentMimeType,
+  MergeChannelSubscriptionIntoSyncPolicy,
+  ParseChannelSubscriptionFromSyncPolicy,
   SniffSafeRasterImageMime,
   DeriveCanonicalReactionType,
   NormalizeMeetingInvite,
@@ -74,10 +77,13 @@ import {
   ResolveEffectiveAttachmentLimits,
   SanitizeOutboundAttachmentFileName,
   UNSUPPORTED_REACTION_CAPABILITIES,
+  ValidateChannelSubscriptionConfig,
   ValidateOutboundAttachmentMimeType,
   ValidateReactionAgainstCapabilities,
   ValidateSafeHttpsUrl,
+  type ChannelSubscriptionConfig,
   type InboxChannelType,
+  type InboxDiscoverableChannelModel,
   type InboxMeetingInviteModel,
   type InboxOutboundAttachmentLimits,
   type InboxReactionCapabilities,
@@ -2191,7 +2197,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       chRes.Results.filter((ct) => ct.UserConnectedAccountTypeID),
       (ct) => ct.UserConnectedAccountTypeID!,
     );
-    const teamsChannelTypes = chRes.Results.filter((ct) => ct.DriverClass === 'TeamsDelegatedChat');
+    const teamsChannelTypes = chRes.Results.filter(
+      (ct) => ct.DriverClass === 'TeamsDelegatedChat' || ct.DriverClass === 'TeamsDelegatedChannels',
+    );
     const ucaTypeCodeById = await this.loadConnectedAccountTypeCodes(provider, user, ucaRes.Results);
     let createdCount = 0;
 
@@ -2221,12 +2229,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         acct.DisplayLabel =
           ct.DriverClass === 'TeamsDelegatedChat'
             ? `${baseLabel} — Teams`
-            : uca.Label || uca.DisplayName || `${ct.DisplayName} (${uca.ExternalEmail ?? user.Email})`;
+            : ct.DriverClass === 'TeamsDelegatedChannels'
+              ? `${baseLabel} — Teams Channels`
+              : uca.Label || uca.DisplayName || `${ct.DisplayName} (${uca.ExternalEmail ?? user.Email})`;
         acct.AddressOrHandle = uca.ExternalEmail ?? user.Email;
         if (ct.DriverClass === 'OutlookGraph') {
           acct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['Inbox'] });
         } else if (ct.DriverClass === 'GmailOAuth') {
           acct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['INBOX'] });
+        } else if (ct.DriverClass === 'TeamsDelegatedChannels' || ct.DriverClass === 'Slack') {
+          // Opt-in default: newly auto-provisioned channel accounts start in 'none' mode so
+          // org-wide channels are never ingested silently until the user selects a subscription mode.
+          acct.SyncPolicyJSON = MergeChannelSubscriptionIntoSyncPolicy(null, {
+            Mode: 'none',
+            SuppressedChannelIDs: [],
+            SelectedChannelIDs: [],
+            FilterMode: 'all_messages',
+          });
         }
         acct.HealthStatus = 'Healthy';
         acct.IsActive = true;
@@ -2572,7 +2591,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (!channelType || !channelType.IsActive) {
       return { Success: true, DataUrl: null };
     }
-    if (channelType.DriverClass !== 'OutlookGraph' && channelType.DriverClass !== 'TeamsDelegatedChat') {
+    if (
+      channelType.DriverClass !== 'OutlookGraph' &&
+      channelType.DriverClass !== 'TeamsDelegatedChat' &&
+      channelType.DriverClass !== 'TeamsDelegatedChannels'
+    ) {
       return { Success: true, DataUrl: null };
     }
 
@@ -2606,7 +2629,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           provider,
           {
             ConnectedAccountID: account.UserConnectedAccountID!,
-            SkipMailboxScopeCheck: channelType.DriverClass === 'TeamsDelegatedChat',
+            SkipMailboxScopeCheck:
+              channelType.DriverClass === 'TeamsDelegatedChat' ||
+              channelType.DriverClass === 'TeamsDelegatedChannels',
           },
         );
         if (!token || !UUIDsEqual(token.ConnectedAccountID, account.UserConnectedAccountID!)) {
@@ -3332,6 +3357,204 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ErrorMessage: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  /**
+   * Discover channels the caller can subscribe to or suppress on a channel-based Inbox account
+   * (e.g. `TeamsDelegatedChannels`, `Slack`). Enforces strict caller-scoped account isolation.
+   */
+  public async ListDiscoverableChannels(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    accountId: string,
+  ): Promise<{
+    Success: boolean;
+    AccountID: string;
+    Channels: InboxDiscoverableChannelModel[];
+    Subscription: ChannelSubscriptionConfig;
+    AdminConsentRequired?: boolean;
+    MissingScopes?: string[];
+    WarningMessage?: string | null;
+    ErrorMessage?: string;
+  }> {
+    const account = await this.loadAccount(provider, user, accountId);
+    if (!account) {
+      return {
+        Success: false,
+        AccountID: accountId,
+        Channels: [],
+        Subscription: ParseChannelSubscriptionFromSyncPolicy(null),
+        ErrorMessage: 'Inbox account not found.',
+      };
+    }
+    const subscription = ParseChannelSubscriptionFromSyncPolicy(account.SyncPolicyJSON);
+    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+    if (!channelType) {
+      return {
+        Success: false,
+        AccountID: account.ID,
+        Channels: [],
+        Subscription: subscription,
+        ErrorMessage: 'Channel type not found.',
+      };
+    }
+    if (!channelType.IsActive) {
+      return {
+        Success: false,
+        AccountID: account.ID,
+        Channels: [],
+        Subscription: subscription,
+        ErrorMessage: `Channel type '${channelType.Name}' is inactive.`,
+      };
+    }
+    try {
+      const driver = this.ChannelRegistry.ResolveDriver(channelType);
+      const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+      const res = await driver.ListDiscoverableChannels(
+        this.buildChannelContext(provider, user, channelType, account, resolvedPolicy.EffectivePolicy.InternalDomains),
+      );
+      return {
+        Success: true,
+        AccountID: account.ID,
+        Channels: res.Channels,
+        Subscription: subscription,
+        ...(res.AdminConsentRequired ? { AdminConsentRequired: true } : {}),
+        ...(res.MissingScopes && res.MissingScopes.length > 0 ? { MissingScopes: res.MissingScopes } : {}),
+        ...(res.WarningMessage ? { WarningMessage: res.WarningMessage } : {}),
+      };
+    } catch (err) {
+      return {
+        Success: false,
+        AccountID: account.ID,
+        Channels: [],
+        Subscription: subscription,
+        ErrorMessage: SanitizeInboxSyncErrorMessage(err instanceof Error ? err.message : String(err)),
+      };
+    }
+  }
+
+  /**
+   * Persist validated {@link ChannelSubscriptionConfig} onto `MJ: Inbox Accounts.SyncPolicyJSON`
+   * with strict owner/shared-account authorization and atomic cursor reset when subscriptions change.
+   */
+  public async UpdateChannelSubscription(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      AccountID: string;
+      Subscription: unknown;
+      ResetCursor?: boolean;
+    },
+  ): Promise<{
+    Success: boolean;
+    AccountID: string;
+    Subscription?: ChannelSubscriptionConfig;
+    ErrorMessage?: string;
+  }> {
+    const account = await this.loadAccount(provider, user, input.AccountID);
+    if (!account) {
+      return { Success: false, AccountID: input.AccountID, ErrorMessage: 'Inbox account not found.' };
+    }
+    const isOwner = Boolean(account.OwnerUserID && UUIDsEqual(account.OwnerUserID, user.ID));
+    const canManageShared = account.AccountScope === 'Org Shared' && this.canSendFromAccount(user, account);
+    if (!isOwner && !canManageShared) {
+      return {
+        Success: false,
+        AccountID: input.AccountID,
+        ErrorMessage: 'You are not authorized to update this Inbox account.',
+      };
+    }
+
+    const validation = ValidateChannelSubscriptionConfig(input.Subscription);
+    if (validation.Valid === false) {
+      return {
+        Success: false,
+        AccountID: account.ID,
+        ErrorMessage: validation.Errors.join(' '),
+      };
+    }
+
+    const previousSubscription = ParseChannelSubscriptionFromSyncPolicy(account.SyncPolicyJSON);
+    const changed = !ChannelSubscriptionConfigsEqual(previousSubscription, validation.Config);
+    const nextPolicyJson = MergeChannelSubscriptionIntoSyncPolicy(account.SyncPolicyJSON, validation.Config);
+    const shouldResetCursor = Boolean(input.ResetCursor || changed);
+    const orgBgPolicy = await ResolveOrgBackgroundSyncPolicy(provider, user);
+    const nowDate = new Date();
+    const existingCooldownMs =
+      account.ProviderRetryAfterUntil instanceof Date
+        ? account.ProviderRetryAfterUntil.getTime()
+        : account.ProviderRetryAfterUntil
+          ? Date.parse(String(account.ProviderRetryAfterUntil))
+          : Number.NaN;
+    const activeCooldownDate =
+      Number.isFinite(existingCooldownMs) && existingCooldownMs > nowDate.getTime()
+        ? new Date(existingCooldownMs)
+        : null;
+
+    if (provider instanceof DatabaseProviderBase) {
+      try {
+        const systemUser = await this.resolveSystemUser(provider, user);
+        const expectedConfigRev = Number.isFinite(account.SyncConfigRevision) ? account.SyncConfigRevision : 0;
+        const cfgRes = await UpdateInboxAccountSyncConfig(provider, systemUser, {
+          AccountID: account.ID,
+          UpdateSyncPolicy: true,
+          SyncPolicyJSON: nextPolicyJson,
+          ResetCursor: shouldResetCursor,
+          UpdateBgInterval: false,
+          BackgroundSyncIntervalMinutes: account.BackgroundSyncIntervalMinutes ?? null,
+          UpdateIsActive: false,
+          UpdateNextBackgroundSyncAt: shouldResetCursor,
+          NextBackgroundSyncAt: shouldResetCursor ? activeCooldownDate : null,
+          ExpectedConfigRevision: expectedConfigRev,
+          RecalculateNextSyncFromInterval: false,
+          DefaultIntervalMinutes: orgBgPolicy.DefaultIntervalMinutes,
+          MinIntervalMinutes: orgBgPolicy.MinIntervalMinutes,
+          AllowUserOverride: orgBgPolicy.AllowUserOverride,
+        });
+        if (!cfgRes.Updated) {
+          return {
+            Success: false,
+            AccountID: account.ID,
+            ErrorMessage: cfgRes.Conflict
+              ? 'Account channel subscription was modified concurrently; please reload and retry.'
+              : (cfgRes.ErrorMessage ?? 'Failed to save channel subscription.'),
+          };
+        }
+        account.SyncPolicyJSON = nextPolicyJson;
+        applyInMemoryAccountSyncFields(account, {
+          ...(shouldResetCursor ? { SyncCursorJSON: null } : {}),
+          NextBackgroundSyncAt: cfgRes.NextBackgroundSyncAt,
+          SyncConfigRevision: cfgRes.SyncConfigRevision,
+          CursorResetRevision: cfgRes.CursorResetRevision,
+        });
+        return { Success: true, AccountID: account.ID, Subscription: validation.Config };
+      } catch (err) {
+        return {
+          Success: false,
+          AccountID: account.ID,
+          ErrorMessage: SanitizeInboxSyncErrorMessage(err instanceof Error ? err.message : String(err)),
+        };
+      }
+    }
+
+    account.SyncPolicyJSON = nextPolicyJson;
+    if (shouldResetCursor) {
+      applyInMemoryAccountSyncFields(account, {
+        SyncCursorJSON: null,
+        SyncConfigRevision: (Number.isFinite(account.SyncConfigRevision) ? account.SyncConfigRevision : 0) + 1,
+        CursorResetRevision: (Number.isFinite(account.CursorResetRevision) ? account.CursorResetRevision : 0) + 1,
+        NextBackgroundSyncAt: activeCooldownDate,
+      });
+    }
+    const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Accounts'], () => account.Save());
+    if (!saved) {
+      return {
+        Success: false,
+        AccountID: account.ID,
+        ErrorMessage: account.LatestResult?.CompleteMessage ?? 'Failed to save channel subscription.',
+      };
+    }
+    return { Success: true, AccountID: account.ID, Subscription: validation.Config };
   }
 
   /**
@@ -8825,6 +9048,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     HealthStatus?: MJInboxAccountEntity['HealthStatus'];
     RetryAfterSeconds?: number;
     ReauthNotified?: boolean;
+    AdminConsentRequired?: boolean;
+    MissingScopes?: string[];
+    ScopeStatusMessage?: string;
     NextBackgroundSyncAt?: string | null;
     ErrorMessage?: string;
   }> {
@@ -8951,6 +9177,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     HealthStatus?: MJInboxAccountEntity['HealthStatus'];
     RetryAfterSeconds?: number;
     ReauthNotified?: boolean;
+    AdminConsentRequired?: boolean;
+    MissingScopes?: string[];
+    ScopeStatusMessage?: string;
     NextBackgroundSyncAt?: string | null;
     ErrorMessage?: string;
   }> {
@@ -9339,6 +9568,63 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     let reauthNotified = false;
     let nextBackgroundSyncAt: Date | null = null;
     let bookkeepingFailed = false;
+
+    // Graceful OAuth scope degradation (e.g. Teams Channels missing tenant-admin-consented
+    // ChannelMessage.Read.All / Team.ReadBasic.All): NEVER enter Reauth Required, NEVER send
+    // reauth notifications, and NEVER mark sibling channels (like Teams Messages) broken.
+    // Gently defer next background check (60m floor) so consent self-heals when granted.
+    if (syncResult.AdminConsentRequired && !hasPartialError && !hasIngestionErrors) {
+      const consentRecheckMinutes = Math.max(orgBgPolicy.DefaultIntervalMinutes, 60); // hourly consent re-check
+      const consentNextSyncAt = new Date(syncedAt.getTime() + consentRecheckMinutes * 60_000);
+      const safeConsentMsg = SanitizeInboxSyncErrorMessage(
+        syncResult.ScopeStatusMessage ??
+          'Administrator consent is required for channel permissions on this account.',
+      );
+      const consentCommit = await this.commitAccountSyncBookkeeping(provider, user, account, leaseHandle, {
+        ExpectedConfigRevision: capturedConfigRevision,
+        ExpectedCursorResetRevision: capturedCursorResetRevision,
+        ExpectedSyncPolicyJSON: preSyncPolicyJSON,
+        ExpectedConnectedAccountID: account.UserConnectedAccountID ?? null,
+        ExpectedConnectedAt: preSyncConn.ConnectedAt,
+        HealthStatus: 'Healthy',
+        UpdateLastSyncError: true,
+        LastSyncError: safeConsentMsg,
+        UpdateCursor: false,
+        SyncCursorJSON: nextCursor,
+        LastBackgroundSyncAt: mode === 'background' ? syncedAt : null,
+        UpdateNextBackgroundSyncAt: true,
+        NextBackgroundSyncAt: consentNextSyncAt,
+        ConsecutiveSyncErrors: 0,
+        ClearProviderRetryAfter: true,
+        EnterReauthEpisode: false,
+        OrgPolicy: orgBgPolicy,
+        Now: syncedAt,
+      });
+      if (consentCommit.LeaseLost) {
+        return {
+          Success: false,
+          SyncedThreads: syncResult.SyncedThreads,
+          SyncedMessages: syncResult.SyncedMessages,
+          LeaseLost: true,
+          ErrorMessage: 'Account sync lease lost during admin-consent bookkeeping commit.',
+        };
+      }
+      const resultingNext =
+        consentCommit.ResultingNextBackgroundSyncAt !== undefined
+          ? consentCommit.ResultingNextBackgroundSyncAt
+          : consentNextSyncAt;
+      return {
+        Success: true,
+        SyncedThreads: syncResult.SyncedThreads,
+        SyncedMessages: syncResult.SyncedMessages,
+        HealthStatus: 'Healthy',
+        ReauthNotified: false,
+        AdminConsentRequired: true,
+        MissingScopes: syncResult.MissingScopes ?? [],
+        ScopeStatusMessage: safeConsentMsg,
+        NextBackgroundSyncAt: resultingNext ? resultingNext.toISOString() : null,
+      };
+    }
 
     // R2-M18: Treat BOTH partial provider errors AND required ingestion failures as recoverable failures
     // (never stamping Healthy / ConsecutiveSyncErrors = 0 when ingestion failed!).
@@ -27549,7 +27835,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       params.composeTarget,
     );
     const audienceForClassification =
-      !isConversationTarget && params.driver.DriverClass !== 'TeamsDelegatedChat'
+      !isConversationTarget &&
+      params.driver.DriverClass !== 'TeamsDelegatedChat' &&
+      params.driver.DriverClass !== 'TeamsDelegatedChannels'
         ? normalizeStoredEmailDraftRecipients(finalValidated, effectiveInternalDomains)
         : finalValidated;
 

@@ -1,4 +1,5 @@
 import type { RecordPreviewData } from '@memberjunction/record-preview-core';
+import type { ChannelSubscriptionConfig } from '../engines/channel-subscription.engine.js';
 
 /**
  * Pure L0 Unified Inbox data models (zero framework, zero DOM, zero MJ runtime deps).
@@ -406,6 +407,8 @@ export interface InboxAccountModel {
   GroupLabel?: string | null;
   /** Configured mail folders included in sync (e.g. `['Inbox']` for Outlook Graph). */
   IncludedFolders?: string[];
+  /** Configured channel subscription (for channel-based providers such as Teams Channels and Slack). */
+  ChannelSubscription?: ChannelSubscriptionConfig;
   /** Whether MJ tags/categories mirror back to the source channel (e.g. Outlook categories). */
   SyncTagsToSource?: boolean;
   /** Whether MJ stamps thread/message correlation IDs onto source message metadata. */
@@ -440,6 +443,12 @@ export interface InboxSyncAccountResult {
   ReauthNotified?: boolean;
   /** Next scheduled background sync timestamp after this attempt. */
   NextBackgroundSyncAt?: string | null;
+  /** True when the provider lacks tenant-admin-consented OAuth scopes (e.g. Teams `ChannelMessage.Read.All`). */
+  AdminConsentRequired?: boolean;
+  /** Missing delegated OAuth scopes reported during graceful scope degradation. */
+  MissingScopes?: string[];
+  /** Human-readable scope degradation message (non-fatal; does not mark sibling channels broken). */
+  ScopeStatusMessage?: string | null;
   ErrorMessage?: string | null;
 }
 

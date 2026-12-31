@@ -2596,7 +2596,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (115 classes)
+// @memberjunction/inbox-server (118 classes)
 import {
     AgentInboxGetUntrustedMessageSummaryServerOperation,
     ApplyInboxTriagePlanAction,
@@ -2659,6 +2659,7 @@ import {
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
+    InboxListDiscoverableChannelsServerOperation,
     InboxListMessageActionsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
@@ -2692,6 +2693,7 @@ import {
     InboxToggleMessageReactionServerOperation,
     InboxTriageThreadServerOperation,
     InboxUpdateAccountSyncPolicyServerOperation,
+    InboxUpdateChannelSubscriptionServerOperation,
     InboxUpdateDraftServerOperation,
     LocalJsonMultiSourceInboxProvider,
     MJCollaborationInboxProvider,
@@ -2712,6 +2714,7 @@ import {
     SimulateInboxTriagePlanAction,
     SlackInboxProvider,
     SnoozeOrArchiveInboxThreadAction,
+    TeamsDelegatedChannelsInboxProvider,
     TeamsDelegatedChatInboxProvider,
 } from '@memberjunction/inbox-server';
 
@@ -4949,6 +4952,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
+    InboxListDiscoverableChannelsServerOperation,
     InboxListMessageActionsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
@@ -4982,6 +4986,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     InboxToggleMessageReactionServerOperation,
     InboxTriageThreadServerOperation,
     InboxUpdateAccountSyncPolicyServerOperation,
+    InboxUpdateChannelSubscriptionServerOperation,
     InboxUpdateDraftServerOperation,
     LocalJsonMultiSourceInboxProvider,
     MJCollaborationInboxProvider,
@@ -5002,6 +5007,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     SimulateInboxTriagePlanAction,
     SlackInboxProvider,
     SnoozeOrArchiveInboxThreadAction,
+    TeamsDelegatedChannelsInboxProvider,
     TeamsDelegatedChatInboxProvider,
     DatabaseTransportDriverFactory,
     MJWorkQueueDeduplicationEntityServer,
@@ -5072,13 +5078,13 @@ const CLASS_REGISTRATIONS_10: any[] = [
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SetPagePasswordAction,
-    SynthesizeArtifactFromSourcesServerOperation,
-    TestingControlCanaryOperation,
-    TestingCreateCanaryDraftOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_11: any[] = [
+    SynthesizeArtifactFromSourcesServerOperation,
+    TestingControlCanaryOperation,
+    TestingCreateCanaryDraftOperation,
     TestingGetBenchmarkLeaderboardOperation,
     TestingGetCanaryReportOperation,
     WorkflowEnrollmentWorkHandler,
@@ -5120,7 +5126,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2219;
+export const CLASS_REGISTRATIONS_COUNT = 2222;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

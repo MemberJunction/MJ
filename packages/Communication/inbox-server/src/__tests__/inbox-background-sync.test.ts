@@ -1623,8 +1623,11 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
     const driverSyncSpy = vi.fn().mockResolvedValue({ SyncedThreads: 0, SyncedMessages: 0, NewMessageIDs: [], NextCursorJSON: null });
     vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue({ SyncAccount: driverSyncSpy } as unknown as ReturnType<typeof svc.ChannelRegistry.ResolveDriver>);
 
-    // 1. R3-M07: Unrestricted background job (no AllowedDriverClasses) skips non-inbound Slack inside lease without calling provider!
-    const slackBgRes = await svc.SyncAccount(fakeProvider, alice, ACCT_A_ID, false, { Mode: 'background' });
+    // 1. R3-M07: Restricted background job skips Slack when AllowedDriverClasses excludes it inside lease!
+    const slackBgRes = await svc.SyncAccount(fakeProvider, alice, ACCT_A_ID, false, {
+      Mode: 'background',
+      AllowedDriverClasses: ['OutlookGraph'],
+    });
     expect(slackBgRes.Success).toBe(true);
     expect(slackBgRes.SyncedMessages).toBe(0);
     expect(driverSyncSpy).not.toHaveBeenCalled();

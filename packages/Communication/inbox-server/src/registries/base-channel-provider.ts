@@ -106,6 +106,7 @@ import {
   ValidateSafeHttpsUrl,
   type InboxAttachmentKind,
   type InboxChannelType,
+  type InboxDiscoverableChannelModel,
   type InboxMeetingInviteModel,
   type InboxReactionCapabilities,
 } from '@memberjunction/inbox-core';
@@ -354,7 +355,7 @@ function getTeamsStaleUnreadCursorMap(): UUIDMap<TeamsStaleUnreadCursor> {
 }
 
 /** Graph v1.0 base URL for delegated Microsoft Teams chat API calls. */
-const GRAPH_V1_BASE_URL = 'https://graph.microsoft.com/v1.0';
+export const GRAPH_V1_BASE_URL = 'https://graph.microsoft.com/v1.0';
 
 function getPendingLocalReadPushMap(): UUIDMap<Set<symbol>> {
   const store = GetGlobalObjectStore();
@@ -1358,6 +1359,20 @@ export interface InboxChannelSyncResult {
   ErrorHealthStatus?: MJInboxAccountEntity['HealthStatus'];
   /** Optional provider Retry-After delay in seconds when HTTP 429 throttling occurred. */
   RetryAfterSeconds?: number;
+  /** True when the provider lacks tenant-admin-consented OAuth scopes (e.g. Teams `ChannelMessage.Read.All`). */
+  AdminConsentRequired?: boolean;
+  /** Missing delegated OAuth scopes reported during graceful scope degradation. */
+  MissingScopes?: string[];
+  /** Human-readable non-fatal status message describing missing scopes / admin consent requirements. */
+  ScopeStatusMessage?: string;
+}
+
+/** Result returned by {@link BaseInboxChannelProvider.ListDiscoverableChannels}. */
+export interface InboxDiscoverableChannelsProviderResult {
+  Channels: InboxDiscoverableChannelModel[];
+  AdminConsentRequired?: boolean;
+  MissingScopes?: string[];
+  WarningMessage?: string;
 }
 
 /**
@@ -1376,7 +1391,8 @@ export interface InboxReplyAudience {
 export type InboxComposeTarget =
   | { Source: 'Email' }
   | { Source: 'Slack'; ChannelID: string; ThreadTs?: string | null }
-  | { Source: 'Teams'; ChatID: string };
+  | { Source: 'Teams'; ChatID: string }
+  | { Source: 'TeamsChannel'; TeamID: string; ChannelID: string };
 
 /** Explicit Calendar RSVP decision for Calendar event threads. */
 export type InboxCalendarRsvpResponse = 'Accept' | 'TentativelyAccept' | 'Decline';
@@ -1629,6 +1645,7 @@ export function DeriveSourceChannelKind(
 ): MJInboxMessageEntity['SourceChannelKind'] {
   switch (channelType.DriverClass) {
     case 'TeamsDelegatedChat':
+    case 'TeamsDelegatedChannels':
       return 'Teams';
     case 'Slack':
       return 'Slack';
@@ -1675,7 +1692,7 @@ export function ResolveSourceChannelKind(options: {
   ChannelType?: Pick<MJInboxChannelTypeEntity, 'DriverClass' | 'Name'> | null;
 }): MJInboxMessageEntity['SourceChannelKind'] {
   if (options.ComposeTarget) {
-    return options.ComposeTarget.Source;
+    return options.ComposeTarget.Source === 'TeamsChannel' ? 'Teams' : options.ComposeTarget.Source;
   }
   if (options.ThreadMessages && options.ThreadMessages.length > 0) {
     const nonDraft = [...options.ThreadMessages].reverse().find((m) => !m.IsDraft && m.SourceChannelKind);
@@ -2184,6 +2201,16 @@ export abstract class BaseInboxChannelProvider {
     _ctx: InboxChannelProviderContext,
   ): Promise<InboxAccountFolderInfo[]> {
     return [];
+  }
+
+  /**
+   * Optional channel discovery hook for channel-based providers (e.g. Teams Channels, Slack)
+   * returning all channels the user can subscribe to or suppress via `ChannelSubscriptionConfig`.
+   */
+  public async ListDiscoverableChannels(
+    _ctx: InboxChannelProviderContext,
+  ): Promise<InboxDiscoverableChannelsProviderResult> {
+    return { Channels: [] };
   }
 
   /**
@@ -3221,7 +3248,11 @@ function shouldRefreshTeamsThreadSubject(
   sourceChannelKind: MJInboxMessageEntity['SourceChannelKind'] | undefined,
   authoritativeSubject: boolean | undefined,
 ): boolean {
-  if (driverClass !== 'TeamsDelegatedChat' && sourceChannelKind !== 'Teams') {
+  if (
+    driverClass !== 'TeamsDelegatedChat' &&
+    driverClass !== 'TeamsDelegatedChannels' &&
+    sourceChannelKind !== 'Teams'
+  ) {
     return false;
   }
   const nextTrimmed = candidateSubject.trim();
@@ -3547,6 +3578,15 @@ export function ReconcileSharedMailboxReactionsOnSync(
 }
 
 /** Shared persistence helper for upserting synced messages into `MJ: Inbox Threads` & `MJ: Inbox Messages`. */
+export async function UpsertSyncedMessage(
+  ctx: Parameters<typeof upsertSyncedMessage>[0],
+  data: Parameters<typeof upsertSyncedMessage>[1],
+  syncBatchMemo?: Parameters<typeof upsertSyncedMessage>[2],
+  txHooks?: Parameters<typeof upsertSyncedMessage>[3],
+): ReturnType<typeof upsertSyncedMessage> {
+  return upsertSyncedMessage(ctx, data, syncBatchMemo, txHooks);
+}
+
 async function upsertSyncedMessage(
   ctx: InboxChannelProviderContext,
   data: {
@@ -3621,7 +3661,9 @@ async function upsertSyncedMessage(
     DEFAULT_SUBJECT_MAX_LENGTH,
   );
   const isTeamsChannel =
-    ctx.ChannelType.DriverClass === 'TeamsDelegatedChat' || data.SourceChannelKind === 'Teams';
+    ctx.ChannelType.DriverClass === 'TeamsDelegatedChat' ||
+    ctx.ChannelType.DriverClass === 'TeamsDelegatedChannels' ||
+    data.SourceChannelKind === 'Teams';
 
   const isVerifiedOutbound = data.Direction === 'Outbound' && data.OutboundVerified !== false;
   const effectiveIsRead = isVerifiedOutbound ? true : Boolean(data.IsRead);
@@ -7616,7 +7658,7 @@ interface GraphTeamsChatReaction {
   } | null;
 }
 
-interface GraphTeamsChatMember {
+export interface GraphTeamsChatMember {
   id?: string | null;
   displayName?: string | null;
   email?: string | null;
@@ -7644,7 +7686,7 @@ export interface GraphTeamsHostedContent {
   contentType?: string | null;
 }
 
-interface GraphTeamsChatMessage {
+export interface GraphTeamsChatMessage {
   id?: string;
   messageType?: string;
   createdDateTime?: string;
@@ -7978,6 +8020,13 @@ function extractEntraJwtIdentityClaims(accessToken: string): {
   }
 }
 
+/** Resolve a delegated Microsoft Graph access token for a Teams inbox account. */
+export async function ResolveTeamsDelegatedToken(
+  ctx: InboxChannelProviderContext,
+): Promise<{ accessToken: string; userEmail: string }> {
+  return resolveTeamsDelegatedToken(ctx);
+}
+
 async function resolveTeamsDelegatedToken(
   ctx: InboxChannelProviderContext,
 ): Promise<{ accessToken: string; userEmail: string }> {
@@ -8026,6 +8075,16 @@ async function resolveTeamsDelegatedToken(
   }
   const userEmail = (token.ExternalEmail ?? ctx.Account.AddressOrHandle ?? ctx.Principal.ContextUser.Email ?? '').trim();
   return { accessToken, userEmail };
+}
+
+/** Classify a Microsoft Teams Graph HTTP error into a structured `InboxChannelError`. */
+export function ClassifyTeamsGraphError(
+  status: number,
+  rawBody: string,
+  requiredScope: string,
+  retryAfterSeconds?: number,
+): InboxChannelError {
+  return classifyTeamsGraphError(status, rawBody, requiredScope, retryAfterSeconds);
 }
 
 function classifyTeamsGraphError(status: number, rawBody: string, requiredScope: string, retryAfterSeconds?: number): InboxChannelError {
@@ -8119,6 +8178,11 @@ function hasTeamsGuestRole(roles: ReadonlyArray<string> | null | undefined): boo
  * - Must carry at least one usable identity (`email`, `userId`, or `displayName`) so malformed
  *   entries like `{}` or `{ id: 'membership-ID' }` NEVER disappear silently from the audience.
  */
+/** Validate a Microsoft Graph Teams member entry, rejecting unidentifiable objects. */
+export function ValidateGraphTeamsChatMember(value: unknown): GraphTeamsChatMember | null {
+  return validateGraphTeamsChatMember(value);
+}
+
 function validateGraphTeamsChatMember(value: unknown): GraphTeamsChatMember | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return null;
@@ -8464,6 +8528,11 @@ interface TeamsGraphMeProfile {
   DisplayName: string | null;
 }
 
+/** Resolve the signed-in Microsoft Graph user's profile (`UserId`, `DisplayName`, `Emails`). */
+export async function ResolveTeamsGraphMeProfile(accessToken: string): Promise<TeamsGraphMeProfile> {
+  return resolveTeamsGraphMeProfile(accessToken);
+}
+
 async function resolveTeamsGraphMeProfile(accessToken: string): Promise<TeamsGraphMeProfile> {
   try {
     const url = `${GRAPH_V1_BASE_URL}/me?$select=id,mail,userPrincipalName,displayName`;
@@ -8778,6 +8847,11 @@ function extractHtmlTagAttribute(attrs: string, attrName: string): string {
   return (m?.[1] ?? m?.[2] ?? '').trim();
 }
 
+/** Replace empty Teams emoji tags with readable Unicode emoji text. */
+export function ReplaceEmptyTeamsEmojiTags(html: string): string {
+  return replaceEmptyTeamsEmojiTags(html);
+}
+
 function replaceEmptyTeamsEmojiTags(html: string): string {
   if (!html || !html.toLowerCase().includes('<emoji')) return html;
   return html
@@ -8787,6 +8861,11 @@ function replaceEmptyTeamsEmojiTags(html: string): string {
     .replace(/<emoji\b([^>]*)\/>/gi, (_m, attrs: string) => {
       return extractHtmlTagAttribute(attrs, 'alt') || extractHtmlTagAttribute(attrs, 'title');
     });
+}
+
+/** Extract fallback alt text from Teams HTML image nodes when plain text is empty. */
+export function ExtractTeamsImageAltFallback(html: string): string {
+  return extractTeamsImageAltFallback(html);
 }
 
 function extractTeamsImageAltFallback(html: string): string {
@@ -9222,6 +9301,17 @@ async function fetchGraphDriveShareThumbnail(
   fallbackName: string,
 ): Promise<InboxAttachmentContentResult> {
   return FetchGraphDriveShareThumbnail(accessToken, safeExternalUrl, fallbackName);
+}
+
+/** Build normalized participant roster and lookup maps from Graph Teams members. */
+export function BuildTeamsChatParticipants(
+  members: Parameters<typeof buildTeamsChatParticipants>[0],
+  selfEmail: Parameters<typeof buildTeamsChatParticipants>[1],
+  selfName: Parameters<typeof buildTeamsChatParticipants>[2],
+  internalDomains?: Parameters<typeof buildTeamsChatParticipants>[3],
+  selfHints?: Parameters<typeof buildTeamsChatParticipants>[4],
+): ReturnType<typeof buildTeamsChatParticipants> {
+  return buildTeamsChatParticipants(members, selfEmail, selfName, internalDomains, selfHints);
 }
 
 function buildTeamsChatParticipants(
@@ -15338,6 +15428,12 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
         return { Valid: false, ErrorMessage: `Slack channel '${channelId}' was not found in mailbox '${mailbox}'.` };
       }
       return { Valid: true };
+    }
+    if (target.Source !== 'Teams') {
+      return {
+        Valid: false,
+        ErrorMessage: `LocalJsonMultiSource does not support ComposeTarget.Source '${target.Source}'.`,
+      };
     }
     const chatId = target.ChatID?.trim();
     if (!chatId) {

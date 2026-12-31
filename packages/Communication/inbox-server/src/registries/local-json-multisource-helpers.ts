@@ -794,6 +794,11 @@ export function BuildComposeTargetProviderThreadId(target: InboxComposeTarget | 
     const threadTs = target.ThreadTs?.trim();
     return threadTs ? `slack-${channelId}::${threadTs}` : `slack-${channelId}`;
   }
+  if (target.Source === 'TeamsChannel') {
+    const teamId = target.TeamID.trim();
+    const channelId = target.ChannelID.trim();
+    return teamId && channelId ? `teams-channel-${teamId}::${channelId}` : null;
+  }
   const chatId = target.ChatID.trim();
   return chatId ? `teams-${chatId}` : null;
 }
