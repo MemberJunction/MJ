@@ -1,4 +1,6 @@
 ---
+"@memberjunction/ng-bootstrap": patch
+"@memberjunction/ng-bootstrap-lite": patch
 "@memberjunction/ng-explorer-core": patch
 "@memberjunction/inbox-server": patch
 "@memberjunction/integration-test-suite": patch
