@@ -1,18 +1,16 @@
 # .github/codeql/codeql-config-rest.yml
 #
-# JOB B — everything the security-critical job does not cover. 3,680 JavaScript/
-# TypeScript files after filtering, verified against MemberJunction/MJ@next on
-# 5 September 2026, before plans/** was excluded (which removes two script files and
-# 197 HTML files with embedded script). Predominantly the Angular Explorer packages.
+# JOB B — everything the other JavaScript/TypeScript jobs do not cover: the core entity and
+# data provider packages, communication, integration, content and the other server-side
+# engines, plus repository scripts. It is the catch-all, so a new package is scanned here
+# until someone assigns it to another job.
 #
-# Runs weekly and on demand only, on the security-extended suite. A full scan on that
-# suite measured 10m38s on a hosted runner on 5 September 2026 (226 results; the default
-# suite measured 15m33s and 172). See codeql.yml for the full table.
+# Until 30 December 2026 this job also held what js-ui and js-apps now own. See "WHY
+# THE REMAINDER IS SPLIT IN THREE" in codeql.yml for the measurements.
 #
-# The exclusion list below is the shared baseline from codeql-config.yml, plus the six
-# package paths the security-critical job owns. Keep the baseline section identical
-# across the three files; see the notes in codeql-config.yml for why each pattern is
-# present or absent.
+# The exclusion list below is the shared baseline from codeql-config.yml, plus the paths
+# that the other jobs own. Keep the baseline section identical across the config files; see
+# the notes in codeql-config.yml for why each pattern is present or absent.
 
 name: "MemberJunction CodeQL — remaining packages"
 
@@ -25,6 +23,29 @@ paths-ignore:
   - 'packages/Actions/**'
   - 'packages/MJGlobal/**'
   - 'packages/React/runtime/**'
+
+  # --- owned by js-ui: keep in step with paths: in codeql-config-ui.yml ---------------
+  - 'packages/UI/**'
+  - 'packages/Angular/Generic/**'
+
+  # --- owned by js-apps: keep in step with paths: in codeql-config-apps.yml -----------
+  - 'packages/Angular/**'
+  - 'packages/React/**'
+  - 'packages/MJExplorer/**'
+  - 'packages/MobileApp/**'
+  - 'packages/DesktopApp/**'
+  - 'packages/BrowserExtension/**'
+  - 'packages/OfficeAddins/**'
+  - 'packages/TestingFramework/**'
+  - 'packages/IntegrationTests/**'
+  - 'packages/CodeGenLib/**'
+  - 'packages/DBAutoDoc/**'
+  - 'packages/MJCLI/**'
+  - 'packages/MJInstaller/**'
+  - 'packages/MetadataSync/**'
+  - 'packages/OpenApp/**'
+  - 'packages/SQLConverter/**'
+  - 'packages/SQLParser/**'
 
   # --- build and distribution output ------------------------------------------------
   - '**/dist/**'                 # 28 files
@@ -80,8 +101,8 @@ paths-ignore:
 
   # --- design documents and mockups ---------------------------------------------------
   # 197 HTML mockups and a handful of scripts; nothing built or shipped. Rationale and the
-  # policy record it requires are in codeql-config.yml. This is the one analysis where the
-  # pattern has effect: the 4 alerts that prompted it were reported by this job.
+  # policy record it requires are in codeql-config.yml. This is the one JavaScript/TypeScript
+  # analysis where the pattern has effect: the 4 alerts that prompted it came from this job.
   - 'plans/**'
 
 # NOT COVERED BY ANY JOB IN THIS WORKFLOW, STATED SO IT IS NOT MISTAKEN FOR COVERAGE:
