@@ -1932,7 +1932,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (186 classes)
+// @memberjunction/core-entities-server (187 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -2059,6 +2059,7 @@ import {
     MJMLSearchStrategyComparisonEntityServer,
     MJMLTrainingPipelineEntityServer,
     MJMLTrainingSnapshotEntityServer,
+    MJMagicLinkInviteEntityServer,
     MJMaterializedResultEntityServer,
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
@@ -4355,6 +4356,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJMLSearchStrategyComparisonEntityServer,
     MJMLTrainingPipelineEntityServer,
     MJMLTrainingSnapshotEntityServer,
+    MJMagicLinkInviteEntityServer,
     MJMaterializedResultEntityServer,
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
@@ -4416,11 +4418,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     WorkSurfaceAdminSetOptInServerOperation,
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
-    EntityDataGridRelatedEntityGenerator,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    EntityDataGridRelatedEntityGenerator,
     JoinGridRelatedEntityGenerator,
     PostgreSQLCodeGenProvider,
     SQLServerCodeGenProvider,
@@ -4620,11 +4622,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GetArchitectureDiagramReferenceAction,
     GetDashboardAction,
     GetDefaultFormScaffoldForEntityAction,
-    GetDocumentOutlineAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    GetDocumentOutlineAction,
     GetDownloadUrlAction,
     GetEntityDetailsAction,
     GetEntityListAction,
@@ -4824,11 +4826,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CalendarSuggestTimesServerOperation,
     CalendarUpdateEventServerOperation,
     CategorizeAndTagInboxThreadAction,
-    CoreInboxSnapshotSink,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    CoreInboxSnapshotSink,
     DeterministicT0Resolver,
     DraftInboxReplyAction,
     ExecuteInboxProviderActionAction,
@@ -5035,7 +5037,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2185;
+export const CLASS_REGISTRATIONS_COUNT = 2186;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
