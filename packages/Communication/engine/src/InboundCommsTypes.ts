@@ -1,3 +1,4 @@
+import type { IMetadataProvider } from '@memberjunction/core';
 /**
  * @fileoverview Channel-neutral inbound communication message contracts, address normalization,
  * CTIA SMS compliance keyword classification (`STOP`/`HELP`/`START`), and Twilio MMS media
@@ -103,6 +104,29 @@ const SMS_START_KEYWORDS = new Set(['start', 'yes', 'unstop']);
  * Matches single-keyword messages (case-insensitive, ignoring surrounding whitespace and
  * trailing punctuation) so ordinary sentences containing the word "stop" are NOT misclassified.
  */
+/**
+ * Returns true when an SMS body is specifically a bare single-word `"yes"` (ignoring whitespace
+ * and trailing punctuation). Used so `"yes"` is ONLY treated as a CTIA `START` opt-in keyword
+ * when the sender currently has an Active `User Unsubscribe` suppression row — preventing false
+ * resubscribe replies when a non-suppressed user replies `"yes"` to a challenge prompt.
+ */
+export function IsSmsYesKeyword(body: string | null | undefined): boolean {
+    if (!body) {
+        return false;
+    }
+    const trimmed = body.trim();
+    let end = trimmed.length;
+    while (end > 0) {
+        const ch = trimmed[end - 1];
+        if (ch === '.' || ch === '!' || ch === '?') {
+            end--;
+        } else {
+            break;
+        }
+    }
+    return trimmed.slice(0, end).trim().toLowerCase() === 'yes';
+}
+
 export function ClassifySmsComplianceKeyword(body: string | null | undefined): SmsComplianceKeyword {
     if (!body) {
         return null;
@@ -199,6 +223,31 @@ export function ExtractTwilioMediaAttachments(
     }
     return attachments;
 }
+
+/**
+ * Carrier-neutral MMS extraction for providers that normalize inbound media into `RawData.Media` as
+ * `{ Url, ContentType }` items (Telnyx, SignalWire, and any future BYO-carrier provider following that shape).
+ * Non-http(s) URLs and malformed items are skipped.
+ */
+export function ExtractNormalizedMediaAttachments(rawData: Record<string, unknown> | undefined): InboundCommsAttachment[] {
+    const media = rawData && typeof rawData === 'object' ? rawData['Media'] : undefined;
+    if (!Array.isArray(media)) {
+        return [];
+    }
+    const attachments: InboundCommsAttachment[] = [];
+    for (const item of media.slice(0, MAX_NORMALIZED_MEDIA_ITEMS)) {
+        if (!item || typeof item !== 'object') continue;
+        const record = item as Record<string, unknown>;
+        const url = typeof record['Url'] === 'string' ? record['Url'].trim() : '';
+        if (!/^https?:\/\//i.test(url)) continue;
+        const contentType = typeof record['ContentType'] === 'string' && record['ContentType'].trim() ? record['ContentType'].trim() : 'application/octet-stream';
+        attachments.push({ Url: url, ContentType: contentType });
+    }
+    return attachments;
+}
+
+// Carrier MMS caps media per message (Twilio/SignalWire 10, Telnyx 10); a larger list is not a real MMS.
+const MAX_NORMALIZED_MEDIA_ITEMS = 10;
 
 function parseSendGridDkimEntries(dkimRaw: string): Array<{ domain: string; result: string }> {
     const trimmed = dkimRaw.trim().replace(/^\{|\}$/g, '').trim();
@@ -352,7 +401,8 @@ export interface InboundCommsRouteResult {
 
 /** Callback registered by the host server to route normalized inbound messages into agent wakes. */
 export type InboundCommsRouterCallback = (
-    message: InboundCommsMessage
+    message: InboundCommsMessage,
+    provider?: IMetadataProvider
 ) => Promise<InboundCommsRouteResult>;
 
 /** Hex prefix length of the HMAC-SHA256 digest embedded in `X-MJ-Agent-Origin`. */

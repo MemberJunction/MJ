@@ -715,13 +715,13 @@ describe('PII Protection Core Actions', () => {
         }>;
 
         const detect = rawActions.find(action => action.fields.Name === 'Detect PII');
-        expect(detect?.relatedEntities['MJ: Action Result Codes']).toContainEqual({
+        expect(detect?.relatedEntities['MJ: Action Result Codes']).toContainEqual(expect.objectContaining({
             fields: {
                 ActionID: '@parent:ID', ResultCode: 'INVALID_SCORE_THRESHOLD', IsSuccess: false,
                 Description: 'ScoreThreshold must be a finite number between 0 and 1.',
             },
             primaryKey: { ID: '5673AE48-5799-4B9A-9094-09158576A15B' },
-        });
+        }));
 
         // Verify metadata omits DefaultValue on ScoreThreshold and EnableStage2 across all 3 actions
         for (const actionName of ['Detect PII', 'Redact Text', 'Scrub Structured Data']) {

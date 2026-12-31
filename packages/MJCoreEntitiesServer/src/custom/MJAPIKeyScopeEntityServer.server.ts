@@ -1,4 +1,6 @@
-import { BaseEntity, IMetadataProvider, ValidationResult } from '@memberjunction/core';
+import { BaseEntity, IMetadataProvider, IEntityDataProvider, EntityDeleteOptions, EntitySaveOptions, ValidationResult } from '@memberjunction/core';
+import { KEY_REFUSAL, ValidateScope } from './ApiKeyWritePolicy.js';
+import { RecordOwnerOnlyRefusal } from './ownerOnlyWrites.js';
 import { RegisterClass } from '@memberjunction/global';
 import { MJAPIKeyScopeEntity } from '@memberjunction/core-entities';
 import { ToValidationErrors, ValidateScopeRuleRowFilter } from './rowFilterValidation';
@@ -31,7 +33,8 @@ export class MJAPIKeyScopeEntityServer extends MJAPIKeyScopeEntity {
     }
 
     public override async ValidateAsync(): Promise<ValidationResult> {
-        const result = await super.ValidateAsync();
+        const result = await ValidateScope(this, this.writeContext, await super.ValidateAsync());
+        if (!result.Success) return result;
 
         const errors = await ValidateScopeRuleRowFilter(
             {
@@ -45,7 +48,7 @@ export class MJAPIKeyScopeEntityServer extends MJAPIKeyScopeEntity {
                 IsDeny: this.IsDeny,
                 RowFilterID: this.RowFilterID
             },
-            this.ProviderToUse as unknown as IMetadataProvider,
+            this.ProviderToUse as IEntityDataProvider & IMetadataProvider,
             this.ContextCurrentUser
         );
 
@@ -54,5 +57,24 @@ export class MJAPIKeyScopeEntityServer extends MJAPIKeyScopeEntity {
             result.Success = false;
         }
         return result;
+    }
+
+    private get writeContext() {
+        return { Caller: this.ContextCurrentUser, Provider: this.ProviderToUse as IEntityDataProvider & IMetadataProvider };
+    }
+
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        // Replay bypasses the normal validation phase. Run the same checks
+        // explicitly there and keep async validation mandatory otherwise.
+        if (!this.ContextCurrentUser?.ID?.trim() || (options?.ReplayOnly && !(await this.ValidateAsync()).Success)) {
+            return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', KEY_REFUSAL);
+        }
+        return super.Save({ ...options, SkipAsyncValidation: false });
+    }
+
+    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        const result = await ValidateScope(this, this.writeContext, await super.ValidateAsync(), true);
+        if (!result.Success) return RecordOwnerOnlyRefusal(this, 'delete', KEY_REFUSAL);
+        return super.Delete(options);
     }
 }

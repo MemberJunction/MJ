@@ -22,6 +22,7 @@ import { BaseFileStorageAction } from "./base-file-storage.action";
  */
 @RegisterClass(BaseAction, "File Storage: Check Directory Exists")
 export class DirectoryExistsAction extends BaseFileStorageAction {
+    public static readonly AuthorizesCaller = true;
 
     /**
      * Check if a directory exists

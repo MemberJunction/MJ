@@ -37,6 +37,8 @@ import {
     InboundCommsChannel,
     IsEndpointSuppressedForChannel,
     NormalizeInboundAddress,
+    SmsChallengeConfirmService,
+    VerifyApprovedSmsChallengeBinding,
     VerifyInboundLogIngressAttestation,
 } from '@memberjunction/communication-engine';
 import { Message } from '@memberjunction/communication-types';
@@ -328,6 +330,39 @@ export class ReplyToInboundMessageAction extends BaseAction {
 
         // 4. Resolve user's primary agent instance & active policy
         const resolvedAgent = await this.resolveTargetAgentForUser(identity.AgentID, contextUser, md);
+
+        // 4b. Single outbound governance path for Agent Email: if this agent owns an active
+        //     Unified Inbox account (MJ: Inbox Accounts.AgentID = resolvedAgent.ID), refuse Email
+        //     replies via Reply To Inbound Message so all email sends flow exclusively through
+        //     Unified Inbox (Send Inbox Message / InboxOutboxDispatcher / Pending Approval).
+        if (channel === 'Email') {
+            const inboxAcctRv = RunView.FromMetadataProvider(md);
+            const inboxAcctRes = await inboxAcctRv.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: Inbox Accounts',
+                    ExtraFilter: `(AgentID='${EscapeSQLString(resolvedAgent.ID)}' OR AgentID='${EscapeSQLString(identity.AgentID)}') AND IsActive=1`,
+                    Fields: ['ID'],
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                contextUser
+            );
+            if (!inboxAcctRes.Success) {
+                return {
+                    Success: false,
+                    ResultCode: 'INBOX_ACCOUNT_CHECK_FAILED',
+                    Message: 'Unable to verify whether this agent uses a Unified Inbox email account; refusing Email reply fail-closed.',
+                };
+            }
+            if (Array.isArray(inboxAcctRes.Results) && inboxAcctRes.Results.length > 0) {
+                return {
+                    Success: false,
+                    ResultCode: 'USE_UNIFIED_INBOX_SEND',
+                    Message:
+                        'This agent owns a dedicated Unified Inbox email account. Email replies MUST be sent or drafted via Unified Inbox (Send Inbox Message / Draft Inbox Reply) rather than Reply To Inbound Message.',
+                };
+            }
+        }
         const policyLookup = await AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser(
             resolvedAgent.ID,
             contextUser.ID,
@@ -538,6 +573,53 @@ export class ReplyToInboundMessageAction extends BaseAction {
                         Success: false,
                         ResultCode: 'UNTRUSTED_SENDER_REPLY_BLOCKED',
                         Message: `Outbound ${channel} reply during an unverified external sender turn requires a valid owner-approved request bound to this exact message.`,
+                    };
+                }
+                if (channel === 'SMS') {
+                    const challengeRes = await SmsChallengeConfirmService.Instance.CreateChallenge(
+                        {
+                            AgentID: resolvedAgent.ID,
+                            UserID: contextUser.ID,
+                            PhoneNumber: replyToRaw,
+                            PromptText: `Confirm SMS reply to ${replyToRaw}: "${body.slice(0, 120)}"`,
+                            BoundActionName: 'Reply To Inbound Message',
+                            BoundActionParams: {
+                                communicationLogID: expectedBinding.communicationLogID,
+                                recipientNormalized: expectedBinding.recipientNormalized,
+                                bodySha256: expectedBinding.bodySha256,
+                            },
+                            RequestSuffix: `[reply-binding:${computeReplyBindingDigest(expectedBinding)}]`,
+                            Comments: JSON.stringify(expectedBinding),
+                        },
+                        md,
+                        contextUser
+                    );
+                    if (!challengeRes.Success || !challengeRes.RequestID) {
+                        return {
+                            Success: false,
+                            ResultCode: 'APPROVAL_REQUEST_CREATE_FAILED',
+                            Message: challengeRes.ErrorMessage ?? 'Failed to create SMS challenge approval request.',
+                        };
+                    }
+                    upsertOutputParam(params, 'ApprovalRequestID', challengeRes.RequestID);
+                    upsertOutputParam(
+                        params,
+                        'ResultJSON',
+                        JSON.stringify({
+                            mode: channelPolicy.Mode,
+                            sent: false,
+                            approvalRequired: true,
+                            approvalRequestID: challengeRes.RequestID,
+                            confirmationPrompt: challengeRes.ConfirmationPrompt,
+                            communicationLogID: inboundLog.ID,
+                            channel,
+                            to: replyToRaw,
+                        })
+                    );
+                    return {
+                        Success: true,
+                        ResultCode: 'APPROVAL_REQUIRED',
+                        Message: `SMS confirmation required before sending. ${challengeRes.ConfirmationPrompt ?? ''}`,
                     };
                 }
                 const pendingRequest = await this.createPendingApprovalRequest(
@@ -887,6 +969,20 @@ export class ReplyToInboundMessageAction extends BaseAction {
                 : null;
             if (priorResponseData?.consumedByReplyAction === true) {
                 return 'already_consumed';
+            }
+            if (priorResponseData?.['Kind'] === 'sms_challenge_v1') {
+                const challengeValid = VerifyApprovedSmsChallengeBinding(
+                    row.ResponseData,
+                    'Reply To Inbound Message',
+                    {
+                        communicationLogID: expected.communicationLogID,
+                        recipientNormalized: expected.recipientNormalized,
+                        bodySha256: expected.bodySha256,
+                    }
+                );
+                if (!challengeValid) {
+                    return 'not_approved';
+                }
             }
 
             // Verify BOTH the Request-embedded trailing binding digest (frozen at creation) AND Comments JSON.

@@ -36,6 +36,7 @@ function createProjectionEntity(deniedFields: string[] = []): EntityInfo {
 
   const entity = new EntityInfo({ ID: 'ent-deals', Name: 'Deals' });
   Object.defineProperty(entity, 'Fields', { value: fields, configurable: true });
+  entity.EnableFieldLevelSecurity = true;
   entity.GetDeniedReadFields = () => deniedSet;
   return entity;
 }

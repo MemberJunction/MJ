@@ -20,7 +20,7 @@ import {
     type DiagramDocument,
 } from '@memberjunction/diagram-core';
 import { ImportDiagram } from '@memberjunction/diagram-core/formats';
-import { CreateDiagramArchiveAdapter, PopulateDiagramCrdt, type CollaboratorPresence } from '@memberjunction/artifacts-core';
+import { ApplyDiagramOperationsToCrdt, CreateDiagramArchiveAdapter, PopulateDiagramCrdt, type CollaboratorPresence } from '@memberjunction/artifacts-core';
 import { BaseArtifactViewerPluginComponent, type NavigationRequest } from '../base-artifact-viewer.component';
 import { ArtifactTypePluginViewerComponent } from '../artifact-type-plugin-viewer.component';
 import { ArtifactViewerPanelComponent } from '../artifact-viewer-panel.component';
@@ -1079,6 +1079,35 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
             expect(localComp.Appearance).toBe('dark');
             expect(localComp.ActiveDocument?.Theme?.Appearance).toBe('dark');
             expect(localComp.ActiveDocument?.Nodes.find((n) => n.ID === 'node-p2')?.Position.X).toBe(220);
+
+            // Astra H3 regression: if a concurrent version with different content exists in DB, panel surfaces conflict instead of silently discarding
+            const conflictingV3 = {
+                ID: 'ver-conflict-3',
+                ArtifactID: 'art-p2-local',
+                VersionNumber: 3,
+                Name: 'Concurrent Remote Edit',
+                Content: ExportDiagramToJson({ ...twoPageDoc, Title: 'Different Remote Title' }, false),
+            } as MJArtifactVersionEntity;
+            Reflect.set(panel, 'loadScopedVersionSnapshot', vi.fn(async () => ({ allVersions: [conflictingV3, initialVer], visibleVersions: [conflictingV3, initialVer] })));
+            Reflect.set(panel, 'loadVersionContent', vi.fn(async () => conflictingV3));
+            const savedCountBeforeConflict = savedVersions.length;
+            await panel.OnPluginContentCommitted(ExportDiagramToJson(twoPageDoc, false));
+            expect(panel.VersionConflictMessage).toBeTruthy();
+            expect(savedVersions).toHaveLength(savedCountBeforeConflict);
+
+            // Astra Round 2 H3 regression: failed version discovery (empty allVersions when DB max is v3, or discoveryFailed=true) aborts save instead of writing v4
+            rvSpy.mockReturnValue({
+                RunView: vi.fn(async () => ({
+                    Success: true,
+                    Results: [{ ID: conflictingV3.ID, VersionNumber: 3 }],
+                })),
+            } as unknown as RunView);
+            Reflect.set(panel, 'loadScopedVersionSnapshot', vi.fn(async () => ({ allVersions: [], visibleVersions: [] })));
+            await panel.OnPluginContentCommitted(ExportDiagramToJson(twoPageDoc, false));
+            expect(savedVersions).toHaveLength(savedCountBeforeConflict);
+            Reflect.set(panel, 'loadScopedVersionSnapshot', vi.fn(async () => ({ allVersions: [], visibleVersions: [], discoveryFailed: true, discoveryError: 'Simulated DB timeout' })));
+            await panel.OnPluginContentCommitted(ExportDiagramToJson(twoPageDoc, false));
+            expect(savedVersions).toHaveLength(savedCountBeforeConflict);
         } finally {
             rvSpy.mockRestore();
             localFixture.destroy();
@@ -1179,9 +1208,133 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
         ).toBe(true);
         expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(120);
 
-        // 3. LiveSyncUnavailable -> read-only with banner, edits refused
+        // 3a. Solo LiveSyncUnavailable (no remote collaborators) -> gracefully degrades to local editable + solo status pill + palette open (Smoke Fix #4 + Astra H1 & H2)
         unavailable$.next(true);
         fixture.detectChanges();
+        expect(comp.IsSoloLocalFallback).toBe(true);
+        expect(comp.IsMultiUserConflictPause).toBe(false);
+        expect(comp.EffectiveReadOnly).toBe(false);
+        expect(comp.LiveSyncStatusBanner).toBeNull();
+        expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="diagram-collab-status-banner"]')).toBeNull();
+        expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="diagram-solo-status-pill"]')).not.toBeNull();
+        expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="diagram-stencil-palette"]')).not.toBeNull();
+
+        // Astra H1 regression: consecutive stencil clicks in solo mode rebuild StudioDocument projection & keep both nodes
+        const stencil = (fixture.nativeElement as HTMLElement).querySelector('[data-stencil-kind="process"]') as HTMLButtonElement;
+        const initialCount = comp.ActiveDocument!.Nodes.length;
+        stencil.click();
+        fixture.detectChanges();
+        stencil.click();
+        fixture.detectChanges();
+        expect(comp.StudioDocument!.Nodes).toHaveLength(initialCount + 2);
+        expect(comp.ActiveDocument!.Nodes).toHaveLength(initialCount + 2);
+
+        // Local move + Astra Round 2 M1 regression: stale ExpectedRevision MUST be rejected and never overwrite newer position
+        const staleRevBeforeMove = comp.CurrentRevisionHash;
+        expect(
+            comp.OnOperationsRequested({
+                Operations: [{ Type: 'move_elements', NodePositions: { 'node-intake': { X: 160, Y: 60 } } }],
+                ExpectedRevision: comp.CurrentRevisionHash,
+                Reason: 'move-nodes',
+            }),
+        ).toBe(true);
+        expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(160);
+        // Astra Round 2 M1 + Round 3 M7 regression: stale ExpectedRevision MUST be rejected for BOTH standard ops and controlled Operation events
+        expect(
+            comp.OnOperationsRequested({
+                Operations: [{ Type: 'move_elements', NodePositions: { 'node-intake': { X: 90, Y: 60 } } }],
+                ExpectedRevision: staleRevBeforeMove,
+                Reason: 'stale-move',
+            }),
+        ).toBe(false);
+        expect(
+            comp.OnOperationsRequested({
+                Operations: [],
+                ExpectedRevision: staleRevBeforeMove,
+                Reason: 'stale-live-record',
+                Operation: {
+                    Kind: 'InsertLiveEntityRecord',
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                    NodeID: 'stale-live-node',
+                    Position: { X: 100, Y: 100 },
+                    Label: 'Stale Card',
+                },
+            } as unknown as Parameters<typeof comp.OnOperationsRequested>[0]),
+        ).toBe(false);
+        expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(160);
+
+        // Astra Round 2 H2 repro A + Round 3 H5 regression: peer adds 'remote-add' while disconnected; reconnecting & moving preserves BOTH solo nodes AND peer's 'remote-add' (5 nodes total!)
+        const peerNode = { ...initialDoc.Nodes[0], ID: 'remote-add', Label: 'Peer Added Node' };
+        PopulateDiagramCrdt(ydoc, {
+            ...initialDoc,
+            Nodes: [...initialDoc.Nodes, peerNode],
+        });
+        wsSession.CommitDiagramDocument.mockImplementation(
+            (next: DiagramDocument, baseline?: DiagramDocument | null) =>
+                PopulateDiagramCrdt(ydoc, next, {
+                    BaselineDocument: baseline,
+                    PreserveConcurrentAdditions: true,
+                }),
+        );
+        unavailable$.next(false);
+        contentChanged$.next(ExportDiagramToJson(initialDoc, false));
+        expect(comp.ActiveDocument?.Nodes).toHaveLength(initialCount + 2);
+        expect(
+            comp.OnOperationsRequested({
+                Operations: [{ Type: 'move_elements', NodePositions: { 'node-intake': { X: 170, Y: 60 } } }],
+                ExpectedRevision: comp.CurrentRevisionHash,
+                Reason: 'post-reconnect-move',
+            }),
+        ).toBe(true);
+        expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('remote-add');
+        expect(comp.ActiveDocument?.Nodes).toHaveLength(initialCount + 3);
+        expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(170);
+
+        // Astra Round 2 H2 repro B + Round 3 M8 regression: solo move -> flush -> stale ContentChanged$ keeps X=160, while a genuinely newer live Y.Doc remote edit updates title immediately
+        unavailable$.next(true);
+        expect(
+            comp.OnOperationsRequested({
+                Operations: [{ Type: 'move_elements', NodePositions: { 'node-intake': { X: 160, Y: 60 } } }],
+                ExpectedRevision: comp.CurrentRevisionHash,
+                Reason: 'solo-move-before-flush',
+            }),
+        ).toBe(true);
+        unavailable$.next(false);
+        comp.FlushPendingLocalCommit();
+        contentChanged$.next(ExportDiagramToJson(initialDoc, false));
+        expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(160);
+        expect(committed.length).toBeGreaterThan(0);
+
+        const remoteRenamedDoc: DiagramDocument = {
+            ...comp.ActiveDocument!,
+            Title: 'Remote Peer Updated Title',
+        };
+        PopulateDiagramCrdt(ydoc, remoteRenamedDoc);
+        contentChanged$.next(ExportDiagramToJson(remoteRenamedDoc, false));
+        expect(comp.ActiveDocument?.Title).toBe('Remote Peer Updated Title');
+
+        // Astra M1 regression: toggling readonly true -> false via ngOnChanges re-enables session editability cleanly
+        comp.readonly = true;
+        comp.ngOnChanges({ readonly: { currentValue: true, previousValue: false, firstChange: false, isFirstChange: () => false } });
+        expect(comp.EffectiveReadOnly).toBe(true);
+        comp.readonly = false;
+        comp.ngOnChanges({ readonly: { currentValue: false, previousValue: true, firstChange: false, isFirstChange: () => false } });
+        expect(wsSession.SetCanEdit).toHaveBeenLastCalledWith(true);
+
+        // 3b. Active multi-user room drops LiveSyncUnavailable OR ordinary WebSocket disconnect ('local') -> conflict pause (Astra H4)
+        wsSession.CollaboratorsChanged$.next([
+            {
+                ClientID: ydoc.clientID + 99,
+                UserID: 'u2',
+                Name: 'Henri Moreau',
+                Color: '#2563eb',
+                CanEdit: true,
+            },
+        ]);
+        status$.next('local');
+        fixture.detectChanges();
+        expect(comp.IsMultiUserConflictPause).toBe(true);
         expect(comp.EffectiveReadOnly).toBe(true);
         expect(comp.LiveSyncStatusBanner).toContain('unavailable');
         expect(
@@ -1191,7 +1344,31 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
                 Reason: 'move-nodes',
             }),
         ).toBe(false);
-        expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(120);
+        expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(160);
+
+        // Astra Round 3 H6 regression: same-artifact refresh during multi-user disconnect MUST NOT call SetCanEdit(false) or permanently latch conflict pause
+        wsSession.SetCanEdit.mockClear();
+        comp.artifactVersion = Object.assign(Object.create(comp.artifactVersion), {
+            ID: 'v2-refresh-during-disconnect',
+            VersionNumber: 2,
+        });
+        await Promise.resolve();
+        expect(wsSession.SetCanEdit).not.toHaveBeenCalledWith(false);
+
+        // Astra Round 2 H4 regression: WebSocket open ('connecting' -> 'connected') BEFORE sync-step-2 completes MUST keep conflict pause latched!
+        status$.next('connecting');
+        status$.next('connected');
+        fixture.detectChanges();
+        expect(comp.IsMultiUserConflictPause).toBe(true);
+        expect(comp.EffectiveReadOnly).toBe(true);
+
+        // Once current-connection resync completes, conflict pause releases cleanly and departed collaborator restores solo eligibility (Astra M3)
+        (wsSession as { IsCurrentConnectionSynced?: boolean }).IsCurrentConnectionSynced = true;
+        status$.next('connected');
+        wsSession.CollaboratorsChanged$.next([]);
+        fixture.detectChanges();
+        expect(comp.IsMultiUserConflictPause).toBe(false);
+        expect(comp.EffectiveReadOnly).toBe(false);
 
         // 4. Revoke -> AccessRevoked=true, read-only banner, card cache cleared, import panel closed, edits refused
         unavailable$.next(false);
@@ -1380,6 +1557,8 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
         } as unknown as RunView);
 
         try {
+            // Wire PluginViewer so panel detects server-saved VersionSaved$ sync (Astra Round 2 M2)
+            Reflect.set(panel, 'PluginViewer', { pluginInstance: comp });
             let emitCount = 0;
             const panelCommits: Promise<void>[] = [];
             comp.ContentCommitted.subscribe((serialized) => {
@@ -1392,13 +1571,18 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
                 );
             });
 
-            // 1. Start accept review; server compacts room and broadcasts VersionSaved$(2) BEFORE HTTP response returns
+            // 1. Start accept review; server compacts room as v2, and a post-compaction live edit lands in YDoc
+            // before VersionSaved$(2) arrives — panel MUST adopt v2 cleanly with ZERO false conflict (Astra M2)
             const reviewPromise = comp.OnReviewAction({
                 SuggestionID: 'sug-live-race-1',
                 Decision: 'accept',
                 ExpectedTargetHash: pendingSug.ExpectedRevisionHash,
             });
-            PopulateDiagramCrdt(ydoc, acceptedDoc);
+            const postCompactionLiveDoc: DiagramDocument = {
+                ...acceptedDoc,
+                Nodes: acceptedDoc.Nodes.map((n) => (n.ID === 'node-intake' ? { ...n, Position: { X: 145, Y: 60 } } : n)),
+            };
+            PopulateDiagramCrdt(ydoc, postCompactionLiveDoc);
             versionSaved$.next({ versionId: v2FromServer.ID, versionNumber: 2 });
             await Promise.all(panelCommits);
 
@@ -1414,8 +1598,9 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
             await reviewPromise;
             await Promise.all(panelCommits);
 
-            // Must emit only ONCE and NEVER insert a duplicate client-side v3 row
+            // Must emit only ONCE, NEVER surface a false conflict, and NEVER insert a duplicate client-side v3 row
             expect(emitCount).toBe(1);
+            expect(panel.VersionConflictMessage).toBeNull();
             expect(clientSavedVersions).toHaveLength(0);
             expect(Reflect.get(panel, 'SelectedVersionNumber')).toBe(2);
             expect(comp.ActiveDocument?.Nodes[0].Label).toBe('Server Compacted Intake');
@@ -2141,5 +2326,379 @@ describe('DiagramArtifactViewerComponent (DOM)', () => {
     expect(frozenFixture.componentInstance.ParseError).toBeNull();
     expect(frozenFixture.componentInstance.FrozenMode).toBe(true);
     expect(frozenFixture.componentInstance.FrozenSnapshotVerified).toBe(true);
+  });
+
+  it.each(['card', 'erd'] as const)('preserves %s metadata and newly inserted live cards through repeated grid toggles in local-only sessions (Round 2 H1/H2)', (kind) => {
+    const collabSpy = vi.spyOn(DocumentCollaborationService.prototype, 'HasCollaborationBackend').mockReturnValue(false);
+    try {
+      const doc = createIcfDiagram();
+      if (kind === 'erd') {
+        doc.Preset = 'erd';
+        doc.InitialViewport = {
+          PageID: 'page-1',
+          Center: { X: 100, Y: 100 },
+          Zoom: 1,
+        };
+      }
+
+      const artifactVersionStub: Partial<MJArtifactVersionEntity> = {
+        ID: `ver-grid-${kind}`,
+        ArtifactID: `art-grid-${kind}`,
+        VersionNumber: 1,
+        Name: `Grid ${kind} test`,
+        Content: ExportDiagramToJson(doc, false),
+      };
+      const providerStub: Pick<IMetadataProvider, 'CurrentUser' | 'Entities'> = {
+        CurrentUser: { ID: 'u-1', Name: 'Claire' } as UserInfo,
+        Entities: [],
+      };
+      const fixture = renderComponentFixture(DiagramArtifactViewerComponent, {
+        imports: [CommonModule, DiagramStudioComponent, DiagramReviewComponent, DiagramImportComponent],
+        declarations: [DiagramArtifactViewerComponent],
+        inputs: {
+          artifactVersion: artifactVersionStub as MJArtifactVersionEntity,
+          readonly: false,
+          Provider: providerStub as IMetadataProvider,
+        },
+      });
+
+      const comp = fixture.componentInstance;
+      if (kind === 'card') {
+        comp.OnStudioOperationRequested(
+          new DiagramStudioOperationEventArgs({
+            Kind: 'InsertLiveEntityRecord',
+            PageID: 'page-1',
+            LayerID: 'layer-1',
+            NodeID: 'live-card',
+            Position: { X: 450, Y: 100 },
+            Label: 'Sponsor',
+            Binding: {
+              Kind: 'LiveEntityRecord',
+              EntityName: 'Sales Deals',
+              RecordID: '99999999-9999-4999-8999-999999999999',
+              TemplateSpec: { TitleField: 'DealName' },
+              RefreshMode: { Kind: 'manual' },
+            },
+          }),
+        );
+      }
+
+      const saves: DiagramDocument[] = [];
+      comp.ContentCommitted.subscribe((content) => saves.push(JSON.parse(content) as DiagramDocument));
+
+      for (let i = 0; i < 2; i++) {
+        fixture.detectChanges();
+        const gridBtn = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-testid="studio-grid-toggle"]')!;
+        expect(gridBtn).not.toBeNull();
+        gridBtn.click();
+        comp.FlushPendingLocalCommit();
+      }
+
+      const saved = saves.at(-1)!;
+      expect(saved.ShowGrid).toBe(true);
+      if (kind === 'card') {
+        expect(saved.Nodes.map((n) => n.ID)).toContain('live-card');
+      } else {
+        expect(saved.Preset).toBe('erd');
+        expect(saved.InitialViewport).toEqual(doc.InitialViewport);
+      }
+      fixture.destroy();
+    } finally {
+      collabSpy.mockRestore();
+    }
+  });
+
+  it('protects live card insertion from stale debounced and in-flight grid saves and undoes in chronological order (Round 3 H1/M1 + Round 4 H1)', () => {
+    const collabSpy = vi.spyOn(DocumentCollaborationService.prototype, 'HasCollaborationBackend').mockReturnValue(false);
+    try {
+      const doc = createIcfDiagram();
+      const initialVersion: Partial<MJArtifactVersionEntity> = {
+        ID: 'ver-r3-h1-m1',
+        ArtifactID: 'art-r3-h1-m1',
+        VersionNumber: 1,
+        Name: 'Round 3 H1/M1',
+        Content: ExportDiagramToJson(doc, false),
+      };
+      const providerStub: Pick<IMetadataProvider, 'CurrentUser' | 'Entities'> = {
+        CurrentUser: { ID: 'u-1', Name: 'Claire' } as UserInfo,
+        Entities: [],
+      };
+      const fixture = renderComponentFixture(DiagramArtifactViewerComponent, {
+        imports: [CommonModule, DiagramStudioComponent, DiagramReviewComponent, DiagramImportComponent],
+        declarations: [DiagramArtifactViewerComponent],
+        inputs: {
+          artifactVersion: initialVersion as MJArtifactVersionEntity,
+          readonly: false,
+          Provider: providerStub as IMetadataProvider,
+        },
+      });
+      const comp = fixture.componentInstance;
+      const saves: DiagramDocument[] = [];
+      comp.ContentCommitted.subscribe((content) => saves.push(JSON.parse(content) as DiagramDocument));
+
+      // Round 4 H1: Flush first grid toggle (in-flight save), then insert live card, then replay BOTH parent acknowledgements in order -> live card MUST survive!
+      fixture.detectChanges();
+      const gridBtn = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-testid="studio-grid-toggle"]')!;
+      gridBtn.click(); // ShowGrid: false
+      comp.FlushPendingLocalCommit(); // emits saves[0] (in-flight)
+
+      comp.OnStudioOperationRequested(
+        new DiagramStudioOperationEventArgs({
+          Kind: 'InsertLiveEntityRecord',
+          PageID: 'page-1',
+          LayerID: 'layer-1',
+          NodeID: 'live-card-h1',
+          Position: { X: 450, Y: 100 },
+          Label: 'Sponsor',
+          Binding: {
+            Kind: 'LiveEntityRecord',
+            EntityName: 'Sales Deals',
+            RecordID: '99999999-9999-4999-8999-999999999999',
+            TemplateSpec: { TitleField: 'DealName' },
+            RefreshMode: { Kind: 'manual' },
+          },
+        }),
+      );
+      expect(saves).toHaveLength(2);
+      // Replay in reversed (out-of-order) arrival: v3 (live card) first, then stale v2 (grid-only) -> live card MUST survive!
+      for (const idx of [1, 0]) {
+        const savedDoc = saves[idx]!;
+        const ackVersion: Partial<MJArtifactVersionEntity> = {
+          ...initialVersion,
+          ID: `ver-ack-${idx + 2}`,
+          VersionNumber: idx + 2,
+          Content: JSON.stringify(savedDoc, null, idx ? 2 : 0),
+        };
+        comp.artifactVersion = ackVersion as MJArtifactVersionEntity;
+      }
+      expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('live-card-h1');
+
+      // Round 3 H1: Pending debounced grid save is canceled when a newer host commit occurs before flush
+      fixture.detectChanges();
+      gridBtn.click(); // ShowGrid: true (debounced, not flushed)
+      comp.OnStudioOperationRequested(
+        new DiagramStudioOperationEventArgs({
+          Kind: 'InsertLiveEntityRecord',
+          PageID: 'page-1',
+          LayerID: 'layer-1',
+          NodeID: 'live-card-h1-second',
+          Position: { X: 450, Y: 280 },
+          Label: 'Second Sponsor',
+          Binding: {
+            Kind: 'LiveEntityRecord',
+            EntityName: 'Sales Deals',
+            RecordID: '88888888-8888-4888-8888-888888888888',
+            TemplateSpec: { TitleField: 'DealName' },
+            RefreshMode: { Kind: 'manual' },
+          },
+        }),
+      );
+      const saveCountAfterSecondCard = saves.length;
+      comp.FlushPendingLocalCommit();
+      expect(saves).toHaveLength(saveCountAfterSecondCard);
+      expect(saves.at(-1)!.Nodes.map((n) => n.ID)).toContain('live-card-h1-second');
+
+      // M1: Toggle grid AFTER inserting live card, then press Undo once -> reverts ONLY the grid toggle, preserving live-card-h1-second!
+      fixture.detectChanges();
+      gridBtn.click(); // ShowGrid: false
+      expect(comp.ActiveDocument?.ShowGrid).toBe(false);
+      expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('live-card-h1-second');
+
+      comp.OnUndo();
+      expect(comp.ActiveDocument?.ShowGrid).toBe(true);
+      expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('live-card-h1-second');
+
+      // Second Undo reverts the second live card insertion itself!
+      comp.OnUndo();
+      expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).not.toContain('live-card-h1-second');
+
+      // Redo restores second live card first, then second Redo restores ShowGrid: false!
+      comp.OnRedo();
+      expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('live-card-h1-second');
+      expect(comp.ActiveDocument?.ShowGrid).toBe(true);
+      comp.OnRedo();
+      expect(comp.ActiveDocument?.ShowGrid).toBe(false);
+
+      fixture.destroy();
+    } finally {
+      collabSpy.mockRestore();
+    }
+  });
+
+  it('auto-reconciles offline solo live cards on reconnect and preserves peer nodes across Undo (Round 3 H2 + Round 4 H2/M1)', () => {
+    const ydoc = new Y.Doc();
+    const initialDoc = createIcfDiagram();
+    PopulateDiagramCrdt(ydoc, initialDoc);
+    const undoManager = new Y.UndoManager(
+      [ydoc.getMap('nodes'), ydoc.getMap('edges'), ydoc.getMap('groups'), ydoc.getMap('annotations'), ydoc.getMap('diagramMeta')],
+      { trackedOrigins: new Set(['local']) },
+    );
+    const unavailable$ = new Subject<boolean>();
+    const status$ = new Subject<string>();
+    const contentChanged$ = new Subject<string>();
+
+    const wsSession = {
+      ArtifactID: 'art-r3-h2',
+      YDoc: ydoc,
+      Awareness: { getLocalState: () => ({}), setLocalStateField: vi.fn() },
+      CanMutateDocument: true,
+      HasCompletedInitialSync: true,
+      IsCurrentConnectionSynced: true,
+      LiveSyncUnavailable: false,
+      Status: 'connected',
+      get CanUndo() {
+        return undoManager.undoStack.length > 0;
+      },
+      get CanRedo() {
+        return undoManager.redoStack.length > 0;
+      },
+      IsDestroyed: false,
+      Transport: 'websocket' as const,
+      RoomKind: 'diagram' as const,
+      ContentChanged$: contentChanged$,
+      CollaboratorsChanged$: new Subject<CollaboratorPresence[]>(),
+      CanUndo$: new Subject<boolean>(),
+      CanRedo$: new Subject<boolean>(),
+      OnLiveSyncUnavailable$: unavailable$,
+      StatusChanged$: status$,
+      SuggestionsChanged$: new Subject<void>(),
+      CommentsInvalidated$: new Subject<unknown>(),
+      GetSharedSuggestionsRaw: () => new Map<string, string>(),
+      SetCanEdit: vi.fn(),
+      StopUndoCapture: () => undoManager.stopCapturing(),
+      Undo: () => Boolean(undoManager.undo()),
+      Redo: () => Boolean(undoManager.redo()),
+      CommitDiagramDocument: vi.fn((next: DiagramDocument, baseline?: DiagramDocument | null) => {
+        if (!baseline) return PopulateDiagramCrdt(ydoc, next, { Origin: 'local' });
+        const ops = BuildDiagramCrdtOpsFromDiff(baseline, next);
+        ApplyDiagramOperationsToCrdt(ydoc, ops, 'local');
+        return true;
+      }),
+      Connect: vi.fn(async () => undefined),
+      Destroy: vi.fn(),
+    };
+
+    TestBed.configureTestingModule({
+      declarations: [DiagramArtifactViewerComponent],
+      imports: [DiagramStudioComponent, DiagramReviewComponent, DiagramImportComponent],
+      providers: [
+        { provide: DiagramCardService, useValue: { ResolveCards: vi.fn(async () => ({})), ClearCacheForProvider: vi.fn() } },
+        { provide: DocumentCollaborationService, useValue: { HasCollaborationBackend: () => true, CreateSession: () => wsSession } },
+      ],
+    });
+
+    const fixture = TestBed.createComponent(DiagramArtifactViewerComponent);
+    const comp = fixture.componentInstance;
+    const providerStub: Pick<IMetadataProvider, 'CurrentUser'> = {
+      CurrentUser: { ID: 'u1', Name: 'Claire' } as UserInfo,
+    };
+    comp.Provider = providerStub as IMetadataProvider;
+    comp.readonly = false;
+    comp.artifactVersion = {
+      ID: 'ver-r3-h2',
+      ArtifactID: 'art-r3-h2',
+      VersionNumber: 1,
+      Name: 'Solo Fallback Live Card',
+      Content: ExportDiagramToJson(initialDoc, false),
+    } as MJArtifactVersionEntity;
+    fixture.detectChanges();
+
+    // Round 5 H2: Live card inserted while connected -> peer adds node -> solo fallback -> undo -> reconnect MUST preserve peer node!
+    comp.OnStudioOperationRequested(
+      new DiagramStudioOperationEventArgs({
+        Kind: 'InsertLiveEntityRecord',
+        PageID: 'page-1',
+        LayerID: 'layer-1',
+        NodeID: 'live-card-connected',
+        Position: { X: 300, Y: 100 },
+        Label: 'Connected Sponsor',
+        Binding: {
+          Kind: 'LiveEntityRecord',
+          EntityName: 'Sales Deals',
+          RecordID: '77777777-7777-4777-8777-777777777777',
+          TemplateSpec: { TitleField: 'DealName' },
+          RefreshMode: { Kind: 'manual' },
+        },
+      }),
+    );
+    ApplyDiagramOperationsToCrdt(
+      ydoc,
+      [
+        {
+          Kind: 'upsert-node',
+          Node: { ...initialDoc.Nodes[0]!, ID: 'peer-before-drop', Label: 'Peer Before Drop', Ports: [] },
+        },
+      ],
+      'peer',
+    );
+    contentChanged$.next(ExportDiagramToJson({ ...comp.ActiveDocument!, Nodes: [...comp.ActiveDocument!.Nodes, { ...initialDoc.Nodes[0]!, ID: 'peer-before-drop', Label: 'Peer Before Drop', Ports: [] }] }, false));
+
+    // Drop into solo fallback (no remote collaborators)
+    wsSession.LiveSyncUnavailable = true;
+    wsSession.IsCurrentConnectionSynced = false;
+    unavailable$.next(true);
+    fixture.detectChanges();
+    expect(comp.IsSoloLocalFallback).toBe(true);
+    comp.OnUndo(); // must not replay stale snapshot deleting peer-before-drop
+    expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('peer-before-drop');
+
+    // 1. Insert live card + toggle grid during solo fallback, and flush debounce offline
+    comp.OnStudioOperationRequested(
+      new DiagramStudioOperationEventArgs({
+        Kind: 'InsertLiveEntityRecord',
+        PageID: 'page-1',
+        LayerID: 'layer-1',
+        NodeID: 'live-card-solo',
+        Position: { X: 450, Y: 100 },
+        Label: 'Offline Sponsor',
+        Binding: {
+          Kind: 'LiveEntityRecord',
+          EntityName: 'Sales Deals',
+          RecordID: '99999999-9999-4999-8999-999999999999',
+          TemplateSpec: { TitleField: 'DealName' },
+          RefreshMode: { Kind: 'manual' },
+        },
+      }),
+    );
+    fixture.detectChanges();
+    const gridBtn = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-testid="studio-grid-toggle"]')!;
+    gridBtn.click(); // ShowGrid: false
+    comp.FlushPendingLocalCommit(); // debounce already fired offline
+
+    // Peer adds a node in the room while we were offline
+    ApplyDiagramOperationsToCrdt(
+      ydoc,
+      [
+        {
+          Kind: 'upsert-node',
+          Node: { ...initialDoc.Nodes[0]!, ID: 'peer', Label: 'Peer Node', Ports: [] },
+        },
+      ],
+      'peer',
+    );
+
+    // 2. Round 4 M1: Reconnect IMMEDIATELY reconciles offline edits + peer node WITHOUT needing another local edit!
+    wsSession.LiveSyncUnavailable = false;
+    wsSession.IsCurrentConnectionSynced = true;
+    wsSession.Status = 'connected';
+    unavailable$.next(false);
+    status$.next('connected');
+    fixture.detectChanges();
+
+    expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('live-card-solo');
+    expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('peer');
+    expect(comp.ActiveDocument?.ShowGrid).toBe(false);
+
+    // 3. Round 4 H2: Subsequent grid click + two Undos MUST preserve 'peer'!
+    gridBtn.click(); // ShowGrid: true
+    expect(comp.ActiveDocument?.ShowGrid).toBe(true);
+    comp.OnUndo();
+    expect(comp.ActiveDocument?.ShowGrid).toBe(false);
+    expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('peer');
+    comp.OnUndo();
+    expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('peer-before-drop');
+    expect(comp.ActiveDocument?.Nodes.map((n) => n.ID)).toContain('peer');
+    expect(comp.CanHostUndo).toBe(false);
+    fixture.destroy();
   });
 });

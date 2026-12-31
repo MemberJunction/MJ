@@ -39,6 +39,7 @@ import {
     type TaskSecurityEnvelope,
 } from '@memberjunction/ai-core-plus';
 import {
+    GetPromptUsagePolicy,
     AgentRunner,
     AgentWakeTriggerService,
     BuildPolicyPairKey,
@@ -206,6 +207,7 @@ export interface RoutineExecutionSummary {
  * passes only these.
  */
 export interface RoutineRunContext {
+    Provider?: IMetadataProvider;
     /** The bookkeeping user: run rows and routine roll-up are saved as this user (the scheduler's system user). */
     ContextUser: UserInfo;
     heartbeat?: ScheduledJobExecutionContext['heartbeat'];
@@ -511,20 +513,74 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
      *
      * @returns true when the claim persisted and the routine should run on this pass.
      */
-    private async claimRoutine(routine: MJUserRoutineEntity, now: Date): Promise<boolean> {
+    private async claimRoutine(
+        routine: MJUserRoutineEntity,
+        now: Date,
+        contextUser?: UserInfo,
+        expectedNextRunAtOverride?: Date | null
+    ): Promise<boolean> {
         try {
+            const expectedNextRunAt = expectedNextRunAtOverride !== undefined
+                ? expectedNextRunAtOverride
+                : (routine.NextRunAt ? new Date(routine.NextRunAt.getTime()) : null);
             const scheduleMode = routine.ScheduleMode ?? 'Recurring';
-            if (scheduleMode === 'OneShot' && (!routine.CronExpression || routine.CronExpression.trim().length === 0)) {
-                routine.NextRunAt = null;
-            } else {
-                routine.NextRunAt = ComputeRoutineNextRunAt(
-                    routine.CronExpression,
-                    routine.Timezone,
-                    now,
-                    routine.StartAt,
-                    scheduleMode
+            const nextRunAt =
+                scheduleMode === 'OneShot' && (!routine.CronExpression || routine.CronExpression.trim().length === 0)
+                    ? null
+                    : ComputeRoutineNextRunAt(
+                          routine.CronExpression,
+                          routine.Timezone,
+                          now,
+                          routine.StartAt,
+                          scheduleMode
+                      );
+
+            const provider = routine.ProviderToUse as unknown as {
+                PlatformKey?: string;
+                MJCoreSchemaName?: string;
+                ExecuteSQL?: <T = Record<string, unknown>>(
+                    sql: string,
+                    parameters?: unknown[],
+                    options?: { isMutation?: boolean; description?: string },
+                    user?: UserInfo
+                ) => Promise<T[]>;
+            } | undefined;
+
+            if (provider && typeof provider.ExecuteSQL === 'function' && expectedNextRunAt !== null) {
+                const schema = provider.MJCoreSchemaName ?? '__mj';
+                const isPostgres = provider.PlatformKey === 'postgresql';
+                const expectedIso = expectedNextRunAt.toISOString();
+                const nextIso = nextRunAt ? nextRunAt.toISOString() : null;
+                const claimSql = isPostgres
+                    ? `UPDATE "${schema}"."UserRoutine"
+                       SET "NextRunAt" = $2::timestamptz
+                       WHERE "ID" = $1
+                         AND "Status" = 'Active'
+                         AND "NextRunAt" = $3::timestamptz
+                       RETURNING "ID"`
+                    : `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
+                       UPDATE [${schema}].[UserRoutine]
+                       SET NextRunAt = CASE WHEN @p1 IS NULL THEN NULL ELSE CAST(@p1 AS DATETIMEOFFSET(7)) END
+                       OUTPUT INSERTED.ID INTO @Claimed
+                       WHERE ID = @p0
+                         AND Status = 'Active'
+                         AND NextRunAt = CAST(@p2 AS DATETIMEOFFSET(7));
+                       SELECT ID FROM @Claimed;`;
+                const claimedRows = await provider.ExecuteSQL<{ ID: string }>(
+                    claimSql,
+                    [routine.ID, nextIso, expectedIso],
+                    { isMutation: true, description: 'UserRoutineDispatcherDriver.claimRoutineAtomic' },
+                    contextUser ?? routine.ContextCurrentUser
                 );
+                if (!Array.isArray(claimedRows) || claimedRows.length !== 1) {
+                    this.log(`Atomic claim for routine "${routine.Name}" (${routine.ID}) returned 0 rows — already claimed or schedule changed`);
+                    return false;
+                }
+                routine.NextRunAt = nextRunAt;
+                return true;
             }
+
+            routine.NextRunAt = nextRunAt;
             const saved = await routine.Save();
             if (!saved) {
                 this.log(`Claim for routine "${routine.Name}" did not persist (${routine.LatestResult?.CompleteMessage ?? 'unknown'}) — skipping this pass`);
@@ -534,6 +590,144 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         } catch (error) {
             this.logError(`Claim for routine "${routine.Name}" (${routine.ID}) threw — skipping this pass`, error);
             return false;
+        }
+    }
+
+    /**
+     * Atomically claims a scheduled wake routine using the exact same persistent NextRunAt CAS
+     * as the cron sweep, then executes it immediately. Prevents duplicate execution between the
+     * immediate work-queue handler and the 1-minute backup cron sweep, while preserving any newer
+     * wake scheduled while the run is in progress.
+     */
+    public async RunClaimedRoutineImmediate(
+        routine: MJUserRoutineEntity,
+        contextUser: UserInfo,
+        expectedNextRunAt?: Date | null
+    ): Promise<{ Claimed: boolean; Summary?: RoutineExecutionSummary }> {
+        const provider = routine.ProviderToUse as unknown as {
+            ExecuteSQL?: unknown;
+        } | undefined;
+        if (!provider || typeof provider.ExecuteSQL !== 'function') {
+            throw new Error('RunClaimedRoutineImmediate requires a SQL-capable provider with ExecuteSQL for atomic wake claiming.');
+        }
+
+        const priorNextRunAt = expectedNextRunAt ?? (routine.NextRunAt ? new Date(routine.NextRunAt.getTime()) : null);
+        if (!priorNextRunAt) {
+            return { Claimed: false };
+        }
+
+        // If a prior immediate attempt failed AND its NextRunAt restore also failed (leaving NextRunAt=NULL
+        // with LastRunStatus='Failed' on/after this wake revision), atomically recover NextRunAt before claiming.
+        if (
+            routine.NextRunAt == null &&
+            routine.LastRunStatus === 'Failed' &&
+            routine.LastRunAt &&
+            routine.LastRunAt.getTime() >= priorNextRunAt.getTime()
+        ) {
+            await this.recoverFailedImmediateWakeSlot(routine, priorNextRunAt, routine.LastRunAt, contextUser);
+        }
+
+        const now = new Date();
+        const claimed = await this.claimRoutine(routine, now, contextUser, priorNextRunAt);
+        if (!claimed) {
+            return { Claimed: false };
+        }
+
+        const summary = await this.executeRoutine(routine, {
+            ContextUser: contextUser,
+            BypassWakeGate: true,
+            ClaimedPreviousNextRunAt: priorNextRunAt,
+        });
+
+        // If execution failed, restore NextRunAt ONLY if it is still NULL (so we never overwrite
+        // a newer wake scheduled during execution) so WorkQueue retry / cron backup can retry cleanly.
+        if (summary.RunStatus === 'Failed') {
+            await this.restoreImmediateNextRunAtIfUnchanged(routine, priorNextRunAt, contextUser);
+        }
+
+        return { Claimed: true, Summary: summary };
+    }
+
+    private async recoverFailedImmediateWakeSlot(
+        routine: MJUserRoutineEntity,
+        restoreNextRunAt: Date,
+        failedLastRunAt: Date,
+        contextUser: UserInfo
+    ): Promise<void> {
+        const provider = routine.ProviderToUse as unknown as {
+            PlatformKey?: string;
+            MJCoreSchemaName?: string;
+            ExecuteSQL?: <T = Record<string, unknown>>(
+                sql: string,
+                parameters?: unknown[],
+                options?: { isMutation?: boolean; description?: string },
+                user?: UserInfo
+            ) => Promise<T[]>;
+        } | undefined;
+        if (!provider || typeof provider.ExecuteSQL !== 'function') {
+            return;
+        }
+        const schema = provider.MJCoreSchemaName ?? '__mj';
+        const isPostgres = provider.PlatformKey === 'postgresql';
+        const sql = isPostgres
+            ? `UPDATE "${schema}"."UserRoutine"
+               SET "NextRunAt" = $2::timestamptz, "Status" = 'Active'
+               WHERE "ID" = $1
+                 AND "NextRunAt" IS NULL
+                 AND "LastRunStatus" = 'Failed'
+                 AND "LastRunAt" = $3::timestamptz`
+            : `UPDATE [${schema}].[UserRoutine]
+               SET NextRunAt = CAST(@p1 AS DATETIMEOFFSET(7)), Status = 'Active'
+               WHERE ID = @p0
+                 AND NextRunAt IS NULL
+                 AND LastRunStatus = 'Failed'
+                 AND LastRunAt = CAST(@p2 AS DATETIMEOFFSET(7))`;
+        await provider.ExecuteSQL(
+            sql,
+            [routine.ID, restoreNextRunAt.toISOString(), failedLastRunAt.toISOString()],
+            { isMutation: true, description: 'UserRoutineDispatcherDriver.recoverFailedImmediateWakeSlot' },
+            contextUser
+        );
+    }
+
+    private async restoreImmediateNextRunAtIfUnchanged(
+        routine: MJUserRoutineEntity,
+        restoreNextRunAt: Date,
+        contextUser: UserInfo
+    ): Promise<void> {
+        const provider = routine.ProviderToUse as unknown as {
+            PlatformKey?: string;
+            MJCoreSchemaName?: string;
+            ExecuteSQL?: <T = Record<string, unknown>>(
+                sql: string,
+                parameters?: unknown[],
+                options?: { isMutation?: boolean; description?: string },
+                user?: UserInfo
+            ) => Promise<T[]>;
+        } | undefined;
+        if (!provider || typeof provider.ExecuteSQL !== 'function') {
+            return;
+        }
+        try {
+            const schema = provider.MJCoreSchemaName ?? '__mj';
+            const isPostgres = provider.PlatformKey === 'postgresql';
+            const restoreIso = restoreNextRunAt.toISOString();
+            const sql = isPostgres
+                ? `UPDATE "${schema}"."UserRoutine"
+                   SET "NextRunAt" = $2::timestamptz, "Status" = 'Active'
+                   WHERE "ID" = $1 AND "NextRunAt" IS NULL`
+                : `UPDATE [${schema}].[UserRoutine]
+                   SET NextRunAt = CAST(@p1 AS DATETIMEOFFSET(7)), Status = 'Active'
+                   WHERE ID = @p0 AND NextRunAt IS NULL`;
+            await provider.ExecuteSQL(
+                sql,
+                [routine.ID, restoreIso],
+                { isMutation: true, description: 'UserRoutineDispatcherDriver.restoreImmediateNextRunAt' },
+                contextUser
+            );
+        } catch (err) {
+            this.logError(`Failed to restore NextRunAt for routine "${routine.Name}" after immediate failure`, err);
+            throw err;
         }
     }
 
@@ -1063,7 +1257,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
 
         let outcome: RoutineTargetOutcome;
         try {
-            outcome = await this.executeTarget(routine, targetExecutionUser, context.heartbeat, gateResult);
+            outcome = await this.executeTarget(routine, targetExecutionUser, context.heartbeat, gateResult, context.Provider);
         } catch (error) {
             outcome = {
                 Success: false,
@@ -1258,16 +1452,17 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         routine: MJUserRoutineEntity,
         contextUser: UserInfo,
         heartbeat?: () => Promise<void>,
-        gateResult?: WakeGateEvaluationResult
+        gateResult?: WakeGateEvaluationResult,
+        provider?: IMetadataProvider
     ): Promise<RoutineTargetOutcome> {
         const targetType: MJUserRoutineEntity['TargetType'] = routine.TargetType;
         switch (targetType) {
             case 'Agent':
                 return this.executeAgentTarget(routine, contextUser, heartbeat, gateResult);
             case 'Prompt':
-                return this.executePromptTarget(routine, contextUser);
+                return this.executePromptTarget(routine, contextUser, provider);
             case 'Action':
-                return this.executeActionTarget(routine, contextUser);
+                return this.executeActionTarget(routine, contextUser, provider);
             default:
                 throw new Error(`Unsupported routine TargetType '${targetType}' — no executor registered`);
         }
@@ -1771,20 +1966,39 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
     }
 
     /** Run a Prompt target via AIPromptRunner, passing StartingPayload as the data context. */
-    private async executePromptTarget(routine: MJUserRoutineEntity, contextUser: UserInfo): Promise<RoutineTargetOutcome> {
-        const md = getEntityMetadataAccessor();
-        const prompt = await md.GetEntityObject<MJAIPromptEntityExtended>('AI Prompts', contextUser);
+    private async executePromptTarget(routine: MJUserRoutineEntity, contextUser: UserInfo, provider?: IMetadataProvider): Promise<RoutineTargetOutcome> {
+        const md = provider ?? Metadata.Provider; // global-provider-ok: manual routine without scheduler context
+        const prompt = await md.GetEntityObject<MJAIPromptEntityExtended>('MJ: AI Prompts', contextUser);
         if (!await prompt.Load(routine.TargetID)) {
             throw new Error(`Prompt ${routine.TargetID} not found for routine "${routine.Name}"`);
         }
 
         const params = new AIPromptParams();
         params.prompt = prompt;
+        params.provider = md;
         params.data = routine.StartingPayload ? SafeJSONParse(routine.StartingPayload) ?? {} : {};
         params.contextUser = contextUser;
 
         const runner = new AIPromptRunner();
-        const result = await runner.ExecutePrompt(params);
+        const reservation = await GetPromptUsagePolicy().Reserve({
+            Kind: 'RoutinePrompt', User: contextUser, Provider: md, RoutineID: routine.ID,
+        });
+        const started = Date.now();
+        const result = await runner.ExecutePrompt(params).catch(async error => {
+            await reservation.Release();
+            throw error;
+        });
+        const cost = result.combinedCost ?? result.promptRun?.TotalCost ?? result.cost ?? result.promptRun?.Cost;
+        const tokens = result.combinedTokensUsed ?? result.tokensUsed ?? result.promptRun?.TokensUsed ??
+            ((result.combinedPromptTokens ?? result.promptTokens ?? 0) + (result.combinedCompletionTokens ?? result.completionTokens ?? 0));
+        if (result.success || tokens || cost) {
+            await reservation.Complete({
+                TokensUsed: tokens, CostUsd: cost ?? 0, DurationMs: Date.now() - started,
+                PromptRunID: result.promptRun?.ID, UnpricedUnits: cost == null ? 1 : 0,
+            });
+        } else {
+            await reservation.Release();
+        }
 
         return {
             Success: result.success,
@@ -1797,14 +2011,21 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
     }
 
     /** Run an Action target via ActionEngineServer; StartingPayload maps to input params by name. */
-    private async executeActionTarget(routine: MJUserRoutineEntity, contextUser: UserInfo): Promise<RoutineTargetOutcome> {
-        await ActionEngineServer.Instance.Config(false, contextUser);
+    private async executeActionTarget(routine: MJUserRoutineEntity, contextUser: UserInfo, provider?: IMetadataProvider): Promise<RoutineTargetOutcome> {
+        const executionProvider = provider ?? Metadata.Provider; // global-provider-ok: manual routine without scheduler context
+        if (!contextUser?.ID || !UUIDsEqual(contextUser.ID, routine.UserID)) throw new Error('Routine owner mismatch.');
+        await ActionEngineServer.Instance.Config(false, contextUser, executionProvider);
         const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, routine.TargetID));
         if (!action) {
             throw new Error(`Action ${routine.TargetID} not found for routine "${routine.Name}"`);
         }
 
+        if (await ActionEngineServer.Instance.CheckRunAuthorization(action, { User: contextUser, Provider: executionProvider }) ||
+            !UUIDsEqual(action.ID, routine.TargetID) || !UUIDsEqual(contextUser.ID, routine.UserID)) {
+            throw new Error('Action execution is not permitted.');
+        }
         const actionResult = await ActionEngineServer.Instance.RunAction({
+            Provider: executionProvider,
             Action: action,
             ContextUser: contextUser,
             Filters: [],

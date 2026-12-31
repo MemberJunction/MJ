@@ -1,0 +1,150 @@
+# @memberjunction/react-display-showcase
+
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- 41dd067: Implement true L0 -> L1 -> thin L1A (Angular) & L1R (React) containment across all 14 display widgets and eliminate L3 split-brain:
+  - Lift all 14 production L1 controllers in `@memberjunction/display-core/dom` (real MIT `ag-grid-community` with full-width master-detail rows, `d3` Charts/Graph/Hierarchy `<foreignObject>` cards/Cluster Scatter, `leaflet` OpenStreetMap Map, Pure MJ Gantt, plus lifted `origin/next` Pivot/Cards/Calendar/Timeline/Kanban/TreeView/WordCloud) backed by one shared `--mj-*` token stylesheet (`@memberjunction/display-core/display-widgets.css`).
+  - Convert all 15 React `L1R` components (`@memberjunction/display-react`) and all 14 Angular `L1A` packages (`ng-*`) into pure containment shells over `@memberjunction/display-core/dom` with portal / `EmbeddedViewRef` slot projection and synchronous `MJCancellableEventArgs` bridging.
+  - Unify `<mj-entity-viewer>` (`DataViewerMode = "always"`, deleting 9 duplicate legacy view renderers) and `<mj-query-viewer>` (removing the hardcoded Grid bypass) onto the exact same `<mj-data-viewer> -> L1A -> L1 -> L0` path; delegate `<mj-tree>` to `<mj-tree-view>`; deduplicate all 5 remaining `viewing-core` engines onto `@memberjunction/display-core`.
+
+### Patch Changes
+
+- 133cb5f: Introduce the L0-L2 framework-agnostic MJ Forms architecture (`@memberjunction/forms-core`, `@memberjunction/entity-forms-core`, `@memberjunction/forms-react`, `@memberjunction/forms-svelte`), add Svelte UI layer support (`L1S`-`L5S`) to `@memberjunction/standards`, delegate shared pure helpers in `@memberjunction/ng-base-forms` without breaking changes, and wire a live `<EntityForm />` drawer into `@memberjunction/react-display-showcase`.
+- e2fffa6: Build single-source-of-truth L1 `MJHtmlEditorController` and shared semantic `--mj-*` stylesheet in `@memberjunction/html-editor-core`, mount it directly inside `@memberjunction/ng-html-editor` while deleting the duplicated Angular toolbar/link-editor/CSS shell, add thin L1R `@memberjunction/html-editor-react` (`<MJHtmlEditor />`), and wire an interactive HTML Editor section into `@memberjunction/react-display-showcase`.
+- 992cf6e: Add the lightweight L5R Vite + React display showcase app (`packages/React/display-showcase`) running on port 4385 against live MJAPI (`http://localhost:4085` by default), covering all 13 `@memberjunction/display-react` modalities (+ `TreeView` outline companion), a live canonical camelCase `IDisplayConfiguration` Property Sheet, light/dark `--mj-*` token theming, WCAG 2.1 AA accessibility, unit tests, and a Playwright + `axe-core` E2E harness.
+- a9aeb09: Share record preview rendering, positioning, hover intent and Quick Edit between Angular and React. Add a disconnected interactive preview to the React display showcase.
+- 907d321: Disable AG Grid per-column client-side filters by default (with opt-in `showColumnFilters`), add declarative L0-L3 expandable Master-Detail rows with dynamic ResizeObserver auto-height, UUID cycle-safe recursive nesting, Grid Property Sheet smart presets and `UserInfoEngine` first-time discovery, and add the DEV-only runtime visual L0-L5 Layer X-Ray overlay (`?mjLayerXRay=1` / `Ctrl+Shift+L`).
+- 617a495: Upgrade Grid Master-Detail row expansion to support 4-channel inbound FK discovery (1:N regardless of `DisplayInForm`, multi-FK OR groups, M:N `joinView` subqueries, and polymorphic `EntityIDFieldName` links), any accessible saved `MJ: User View` across all 13 built-in display modalities (plus `inherit`), and any registered Form Contribution (`BaseFormPanel` or metadata `MJ: Entity Form Contributions`) via a decoupled `BaseFormDetailContributionDriver` with frameless `EmbeddedInDetailRow` rendering and zero circular dependencies.
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [c4d326f]
+- Updated dependencies [061d8d4]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [e1a17be]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [66dc9a0]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [143d79a]
+- Updated dependencies [62d2b48]
+- Updated dependencies [5148e7d]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [2d92085]
+- Updated dependencies [0e8dbd5]
+- Updated dependencies [f32ebe9]
+- Updated dependencies [f185101]
+- Updated dependencies [d8be849]
+- Updated dependencies [e46f23a]
+- Updated dependencies [07374c4]
+- Updated dependencies [7b2fb89]
+- Updated dependencies [68bc425]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [c83d105]
+- Updated dependencies [61532b0]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [133cb5f]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [3e3aceb]
+- Updated dependencies [acba28a]
+- Updated dependencies [4ac72bb]
+- Updated dependencies [6a2990d]
+- Updated dependencies [eb48f51]
+- Updated dependencies [6c0dde4]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [5ac2250]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [34471cd]
+- Updated dependencies [0b517b5]
+- Updated dependencies [85cfe54]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [9ce862f]
+- Updated dependencies [74d8174]
+- Updated dependencies [71607a5]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [e2fffa6]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [07f701b]
+- Updated dependencies [ce90e62]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [c693312]
+- Updated dependencies [eb9c69d]
+- Updated dependencies [8d4c404]
+- Updated dependencies [326b44a]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [247b8ba]
+- Updated dependencies [e0e6006]
+- Updated dependencies [5460078]
+- Updated dependencies [5695bf3]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [c0e888f]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [52f4165]
+- Updated dependencies [be9072d]
+- Updated dependencies [41dd067]
+- Updated dependencies [907d321]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [86708c2]
+- Updated dependencies [d3afc3d]
+- Updated dependencies [8971ded]
+- Updated dependencies [7d98275]
+- Updated dependencies [617a495]
+- Updated dependencies [e041051]
+- Updated dependencies [311ef47]
+- Updated dependencies [c9d6d34]
+- Updated dependencies [22a2db3]
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/connected-accounts-core@6.3.0-edge.8
+  - @memberjunction/connected-accounts-react@6.3.0-edge.8
+  - @memberjunction/display-core@6.3.0-edge.8
+  - @memberjunction/viewing-core@6.3.0-edge.8
+  - @memberjunction/display-react@6.3.0-edge.8
+  - @memberjunction/ui-primitives-core@6.3.0-edge.8
+  - @memberjunction/inbox-core@6.3.0-edge.8
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.8
+  - @memberjunction/forms-core@6.3.0-edge.8
+  - @memberjunction/forms-react@6.3.0-edge.8
+  - @memberjunction/inbox-react@6.3.0-edge.8
+  - @memberjunction/record-preview-core@6.3.0-edge.8
+  - @memberjunction/html-editor-core@6.3.0-edge.8
+  - @memberjunction/html-editor-react@6.3.0-edge.8
+  - @memberjunction/record-preview-react@6.3.0-edge.8

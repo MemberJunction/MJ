@@ -923,7 +923,7 @@ import {
     WhiteboardArtifactViewerComponent,
 } from '@memberjunction/ng-conversations';
 
-// @memberjunction/ng-core-entity-forms (104 classes)
+// @memberjunction/ng-core-entity-forms (105 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
@@ -1007,6 +1007,7 @@ import {
     QueryPreviewStudioPanel,
     QuerySqlStudioPanel,
     RLSEnforcementBadgePanel,
+    RecordDigestFormPanel,
     RecordProcessCategoryHierarchyPanel,
     RecordProcessFormComponentExtended,
     RecordProcessFormPolicy,
@@ -1086,7 +1087,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (176 classes)
+// @memberjunction/ng-dashboards (179 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -1176,6 +1177,8 @@ import {
     HomePinnedShortcutsWidgetComponent,
     HomeQuickAccessWidgetComponent,
     InboxDashboardResourceComponent,
+    InboxMessageRecordOpener,
+    InboxThreadRecordOpener,
     IntegrationActiveOpsWidgetComponent,
     IntegrationConnectorHealthWidgetComponent,
     IntegrationDriftAlertsWidgetComponent,
@@ -1215,7 +1218,8 @@ import {
     PromptManagementComponent,
     QueryBrowserResourceComponent,
     RealtimeRecordingsDashboardComponent,
-    RecordDigestsDashboardResourceComponent,
+    RecordDigestStudioResourceComponent,
+    RecordProcessesQueueResourceComponent,
     SchedulesComponent,
     SchedulingActivityResourceComponent,
     SchedulingDashboardComponent,
@@ -2222,6 +2226,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     QueryPreviewStudioPanel,
     QuerySqlStudioPanel,
     RLSEnforcementBadgePanel,
+    RecordDigestFormPanel,
     RecordProcessCategoryHierarchyPanel,
     RecordProcessFormComponentExtended,
     RecordProcessFormPolicy,
@@ -2307,11 +2312,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AgentRelaySlackResourceComponent,
     AgentRelayTeamsResourceComponent,
     AgentRequestsResourceComponent,
-    AnalyticsResourceComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    AnalyticsResourceComponent,
     AppStateInspectorComponent,
     ApplicationRolesResourceComponent,
     ArchiveConfigResourceComponent,
@@ -2367,6 +2372,8 @@ const CLASS_REGISTRATIONS_5: any[] = [
     HomePinnedShortcutsWidgetComponent,
     HomeQuickAccessWidgetComponent,
     InboxDashboardResourceComponent,
+    InboxMessageRecordOpener,
+    InboxThreadRecordOpener,
     IntegrationActiveOpsWidgetComponent,
     IntegrationConnectorHealthWidgetComponent,
     IntegrationDriftAlertsWidgetComponent,
@@ -2406,7 +2413,8 @@ const CLASS_REGISTRATIONS_5: any[] = [
     PromptManagementComponent,
     QueryBrowserResourceComponent,
     RealtimeRecordingsDashboardComponent,
-    RecordDigestsDashboardResourceComponent,
+    RecordDigestStudioResourceComponent,
+    RecordProcessesQueueResourceComponent,
     SchedulesComponent,
     SchedulingActivityResourceComponent,
     SchedulingDashboardComponent,
@@ -2484,7 +2492,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1156;
+export const CLASS_REGISTRATIONS_COUNT = 1160;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

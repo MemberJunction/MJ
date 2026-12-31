@@ -266,9 +266,17 @@ export function ResolveAuthoritativeTriageSkipPolicy(
   readonly SkipForRule: boolean;
   readonly SkipForPolicy: boolean;
   readonly SkipForCommittedCore: boolean;
+  readonly SkipForNoCache: boolean;
 } {
+  const skipForNoCache = triageContext.CachePolicy !== 'EncryptedBodyCache';
   if (triggerSource === 'ManualReTriage') {
-    return { SkipAI: false, SkipForRule: false, SkipForPolicy: false, SkipForCommittedCore: false };
+    return {
+      SkipAI: skipForNoCache,
+      SkipForRule: false,
+      SkipForPolicy: false,
+      SkipForCommittedCore: false,
+      SkipForNoCache: skipForNoCache,
+    };
   }
   // Astra R12-M13 / R13-M12: Retries after `triageCoreAppliedAt` already committed MUST skip paid AI tiers
   // independently of whether `triageCommittedState` is present (preserving legacy marker-only retries)
@@ -278,10 +286,11 @@ export function ResolveAuthoritativeTriageSkipPolicy(
   const skipForRule = matchedDeterministic && ruleOutcome?.SkipAITriage === true;
   const skipForPolicy = !triageContext.ResolvedPolicy.EffectivePolicy.EnableAITriage;
   return {
-    SkipAI: skipForCommittedCore || skipForRule || skipForPolicy,
+    SkipAI: skipForNoCache || skipForCommittedCore || skipForRule || skipForPolicy,
     SkipForRule: skipForRule,
     SkipForPolicy: skipForPolicy,
     SkipForCommittedCore: skipForCommittedCore,
+    SkipForNoCache: skipForNoCache,
   };
 }
 
@@ -843,6 +852,7 @@ export abstract class InboxTriageWorkflowBaseAction extends BaseAction {
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.LoadContext)
 export class InboxLoadTriageContextAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {
@@ -953,6 +963,7 @@ export class InboxLoadTriageContextAction extends InboxTriageWorkflowBaseAction 
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.EvaluateRules)
 export class InboxEvaluateDeterministicRulesAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {
@@ -1056,6 +1067,7 @@ export class InboxEvaluateDeterministicRulesAction extends InboxTriageWorkflowBa
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.FastDecision)
 export class InboxFastDecisionTriageAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {
@@ -1090,11 +1102,13 @@ export class InboxFastDecisionTriageAction extends InboxTriageWorkflowBaseAction
     if (skipPolicy.SkipAI) {
       const skippedDecision: InboxFastDecisionResult = {
         Skipped: true,
-        SkipReason: skipPolicy.SkipForCommittedCore
-          ? 'Core triage already committed on earlier attempt; skipping paid re-classification on retry.'
-          : skipPolicy.SkipForRule
-            ? 'Skipped by explicit hard policy rule (SkipAITriage = true).'
-            : 'EnableAITriage is disabled by effective governance policy.',
+        SkipReason: skipPolicy.SkipForNoCache
+          ? 'AI triage is disabled for NoCache channels to prevent persisting derived content.'
+          : skipPolicy.SkipForCommittedCore
+            ? 'Core triage already committed on earlier attempt; skipping paid re-classification on retry.'
+            : skipPolicy.SkipForRule
+              ? 'Skipped by explicit hard policy rule (SkipAITriage = true).'
+              : 'EnableAITriage is disabled by effective governance policy.',
         Succeeded: false,
         NeedsDeepLLM: false,
         EscalationReasons: [],
@@ -1388,6 +1402,7 @@ export class InboxFastDecisionTriageAction extends InboxTriageWorkflowBaseAction
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.AIClassify)
 export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {
@@ -1427,11 +1442,13 @@ export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
       const skippedResult: InboxTriageResult = {
         Skipped: true,
         SkipCode: 'PolicyDisabled',
-        SkipReason: skipPolicy.SkipForCommittedCore
-          ? 'Core triage already committed on earlier attempt; skipping paid re-classification on retry.'
-          : skipPolicy.SkipForRule
-            ? 'Skipped by explicit hard policy rule (SkipAITriage = true).'
-            : 'EnableAITriage is disabled by effective governance policy.',
+        SkipReason: skipPolicy.SkipForNoCache
+          ? 'AI triage is disabled for NoCache channels to prevent persisting derived content.'
+          : skipPolicy.SkipForCommittedCore
+            ? 'Core triage already committed on earlier attempt; skipping paid re-classification on retry.'
+            : skipPolicy.SkipForRule
+              ? 'Skipped by explicit hard policy rule (SkipAITriage = true).'
+              : 'EnableAITriage is disabled by effective governance policy.',
         SuggestedTags: [],
       };
       if (resolved.Context.ScopeState && !resolved.Context.ScopeState.Step5Started) {
@@ -1571,6 +1588,7 @@ export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.ApplyOutcomes)
 export class InboxApplyTriageOutcomesAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {
@@ -1780,6 +1798,7 @@ export class InboxApplyTriageOutcomesAction extends InboxTriageWorkflowBaseActio
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.HandleUrgentEscalation)
 export class InboxHandleUrgentEscalationAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {

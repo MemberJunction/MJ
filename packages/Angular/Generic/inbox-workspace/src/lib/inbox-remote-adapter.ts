@@ -170,6 +170,8 @@ import {
   type InboxViewKey,
   type InboxWorkspaceData,
   type InboxWorkspaceViewCounts,
+} from '@memberjunction/inbox-core';
+import {
   type CalendarConflictCheckResult,
   type CalendarEventDossierModel,
   type CalendarEventDraftInput,
@@ -177,7 +179,7 @@ import {
   type CalendarFreeBusyInterval,
   type CalendarSourceSummary,
   type CalendarSuggestedTimeSlot,
-} from '@memberjunction/inbox-core';
+} from '@memberjunction/calendar-core';
 
 /** Default snooze duration in hours when user clicks the quick Snooze action. */
 const DEFAULT_QUICK_SNOOZE_HOURS = 4; // half-workday default snooze interval
@@ -190,6 +192,9 @@ const DEFAULT_RECIPIENT_DIRECTORY_LIMIT = 100; // fast local type-ahead list
 
 /** Maximum records fetched per entity during live recipient/target type-ahead search. */
 const DEFAULT_TYPEAHEAD_ENTITY_LIMIT = 15; // keeps interactive autocomplete sub-100ms
+
+/** Fields that label a promotion target when its name field is missing or hidden from the user. */
+const PROMOTION_FALLBACK_NAME_FIELDS: ReadonlySet<string> = new Set(['Name', 'FullName', 'Email']);
 
 /** Maximum threads returned by `Inbox.Search`. */
 const DEFAULT_SEARCH_LIMIT = 20; // crisp command-palette result list
@@ -1645,6 +1650,7 @@ export class InboxRemoteDataAdapter {
     View?: InboxViewKey;
     ChannelTypeID?: string | null;
     Limit?: number;
+    HasAttachmentsOnly?: boolean;
   }): Promise<InboxWorkspaceData> {
     const view = options?.View ?? 'inbox';
     const listInput: Parameters<InboxListThreadsOperation['Execute']>[0] & {
@@ -1652,6 +1658,7 @@ export class InboxRemoteDataAdapter {
       IncludeViewCounts?: boolean;
     } = {
       ...this.buildListThreadsInput(view, options?.ChannelTypeID ?? null, 0, options?.Limit),
+      ...(options?.HasAttachmentsOnly && view !== 'attachments' ? { HasAttachmentsOnly: true } : {}),
       IncludeViewCounts: true,
     };
 
@@ -1764,7 +1771,7 @@ export class InboxRemoteDataAdapter {
         { ChannelTypeID: channelTypeID ?? undefined },
         { provider: this.provider },
       );
-      if (!res.Success || !res.Output?.Success) {
+      if (!res.Success || !res.Output || res.Output.Success === false) {
         return null;
       }
       return this.parseViewCountsJson(res.Output.ViewCountsJSON);
@@ -4145,6 +4152,7 @@ export class InboxRemoteDataAdapter {
     ];
     const results: InboxPromotionTargetModel[] = [];
     const seen = new Set<string>();
+    const currentUser = this.provider.CurrentUser;
 
     for (const name of candidateEntityNames) {
       const entity = this.provider.EntityByName(name);
@@ -4152,8 +4160,10 @@ export class InboxRemoteDataAdapter {
       const pkNames = entity.PrimaryKeys.map((pk) => pk.Name);
       if (pkNames.length === 0) continue;
       const displayField =
-        entity.NameField?.Name ??
-        entity.Fields.find((f) => f.Name === 'Name' || f.Name === 'FullName' || f.Name === 'Email')?.Name;
+        entity.ReadableNameField(currentUser)?.Name ??
+        entity.Fields.find(
+          (f) => PROMOTION_FALLBACK_NAME_FIELDS.has(f.Name) && entity.IsFieldReadableByUser(f.Name, currentUser),
+        )?.Name;
       if (!displayField) continue;
 
       const res = await rv.RunView<Record<string, string | null>>(

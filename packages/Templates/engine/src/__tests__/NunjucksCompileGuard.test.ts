@@ -57,11 +57,8 @@ const PROBE_EXTENSION = {
 /** The fixture's loop variables. No other name in the fixture uses them. */
 const FIXTURE_LOOP_NAMES: ReadonlySet<string> = new Set(['item', 'item2', 'inner']);
 
-/** Every kind of loop: async, parallel and key-value loops, and sync loops with and without async content. */
+/** Supported loops, including synchronous loops transformed by asynchronous filters and extensions. */
 const LOOP_FORMS: ReadonlyArray<(body: string) => string> = [
-    (body) => `{% asyncEach item in items %}${body}{% endeach %}`,
-    (body) => `{% asyncEach item, item2 in items %}${body}{% endeach %}`,
-    (body) => `{% asyncAll item in items %}${body}{% endall %}`,
     (body) => `{% for item in items %}${body}{% endfor %}`,
     (body) => `{% for item, item2 in items %}${body}{% else %}empty{% endfor %}`,
     // nunjucks compiles a sync loop that holds async content as an async loop.
@@ -82,25 +79,16 @@ const LOOP_BODY_CONSTRUCTS = [
     '{% if item %}a{% elif items %}b{% else %}c{% endif %}', '{% if item %}{{ item | asyncF }}{% endif %}',
     '{% switch item %}{% case 1 %}one{% case 2 %}{% default %}other{% endswitch %}',
     '{% set x = item %}{{ x }}{% set p, q = 1 %}', '{% set y %}captured {{ item }}{% endset %}',
-    '{% for inner in items %}{{ inner }}{% endfor %}', '{% asyncEach inner in items %}{{ inner }}{% endeach %}',
-    '{% asyncAll inner in items %}{{ inner }}{% endall %}',
+    '{% for inner in items %}{{ inner }}{% endfor %}',
     '{% macro m(a, b=2) %}{{ a }}{{ caller() if caller }}{% endmacro %}{{ m(1) }}{{ m(1, b=3) }}',
     '{% macro m() %}{{ caller(1) }}{% endmacro %}{% call(x) m() %}{{ x }}{% endcall %}',
-    '{% include "child" %}{% include "maybe" ignore missing %}',
-    '{% import "lib" as lib %}{% import "lib" as lib2 with context %}{{ lib.helper() }}',
-    '{% from "lib" import helper, other as alias %}{% from "lib" import more with context %}{{ helper() }}',
-    '{% extends "parent" %}', '{% block blk %}body{% endblock %}', '{% block blk2 %}{{ super() }}{% endblock %}',
+    '{% block blk %}body{% endblock %}', '{% block blk2 %}{{ super() }}{% endblock %}',
     '{% probesync item, 1 %}body {{ item }}{% endprobesync %}', '{% probeasync item %}body {{ item }}{% endprobeasync %}',
-    '{% macro m() %}{% asyncEach inner in items %}{{ inner }}{% endeach %}{% endmacro %}',
-    '{% macro mm(a) %}{% asyncEach inner in items %}{{ a }}{% endeach %}{% endmacro %}',
-    '{% block blk3 %}{% asyncEach inner in items %}{{ super() }}{% endeach %}{% endblock %}',
-    '{% set y %}{% asyncEach inner in items %}{{ inner }}{% endeach %}{% endset %}',
-    '{% probesync %}{% asyncEach inner in items %}{{ inner }}{% endeach %}{% endprobesync %}',
     '{{ range(3) }}{{ cycler(1, 2).next() }}{{ joiner()() }}{{ loop.index }}{{ loop.first }}', '{% raw %}{{ item }}{% endraw %}',
 ];
 
-/** The one `compile<Node>` method template text never reaches: the parser wraps text in Output nodes, which compile it inline. */
-const UNREACHABLE_COMPILE_METHODS = ['compileTemplateData'];
+/** Directives refused by the parser, plus template text compiled inline in Output nodes. */
+const UNREACHABLE_COMPILE_METHODS = ['compileTemplateData', 'compileAsyncAll', 'compileInclude', 'compileImport', 'compileFromImport', 'compileExtends'];
 
 /** Each fixture compiles with and without a template name (engine renders have none), and with and without `throwOnUndefined`. */
 const COMPILE_VARIANTS: ReadonlyArray<readonly [string | undefined, object]> = [
@@ -359,9 +347,9 @@ describe('compile guard: loop variables', () => {
         const { result: fixture, notReached } = withCompileMethodCoverage(compileLoopFixture);
         // The fixture must reach every kind of node the compiler handles and produce loop functions,
         // or the check below proves nothing.
-        expect(notReached).toEqual(UNREACHABLE_COMPILE_METHODS);
+        expect(notReached.sort()).toEqual([...UNREACHABLE_COMPILE_METHODS].sort());
         expect(fixture.loopFunctions).toBeGreaterThan(0);
-        expect([...fixture.names]).toEqual(expect.arrayContaining(['runtime', 'context', 'frame', 'env', 'cb', 'next', 'tasks', 'undefined']));
+        expect([...fixture.names]).toEqual(expect.arrayContaining(['runtime', 'context', 'frame', 'env', 'cb', 'next', 'output']));
         expect([...fixture.names].filter((name) => !isRefusedAsLoopVariable(name)).sort()).toEqual([]);
     });
 
@@ -388,8 +376,8 @@ describe('compile guard: every compile path', () => {
             .rejects.toThrow(TemplateSandboxError.name);
     });
 
-    it('still renders an ordinary included template', async () => {
-        await expect(renderWithCallback(environmentServing('child:{{ v }}'), '{% include "child" %}', { v: 1 })).resolves.toBe('child:1');
+    it('rejects even an ordinary included template', async () => {
+        await expect(renderWithCallback(environmentServing('child:{{ v }}'), '{% include "child" %}', { v: 1 })).rejects.toThrow(TemplateSandboxError.name);
     });
 });
 
@@ -498,7 +486,7 @@ describe('compile guard: names every object inherits', () => {
     });
 
     it('accepts ordinary names in the same places, including names that resemble inherited ones', () => {
-        const refused = NAME_POSITIONS.flatMap(([position, write]) => ORDINARY_NAMES
+        const refused = NAME_POSITIONS.filter(([position]) => !/async|import/.test(position)).flatMap(([position, write]) => ORDINARY_NAMES
             .filter((name) => {
                 const error = parseError(write(name));
                 return error !== undefined && !isUnderscoreImportRefusal(error);
@@ -602,7 +590,22 @@ describe('compile guard: ordinary templates', () => {
         )).toBe('12!|x|33');
     });
 
-    it('parses import and from-import with plain names', () => {
-        expect(() => parser.parse('{% import "x" as lib %}{% from "x" import a, b as c %}')).not.toThrow();
+    it.each([
+        '{% asyncEach x in xs %}x{% endeach %}', '{% asyncAll x in xs %}x{% endall %}',
+        '{% import "x" as lib %}', '{% from "x" import a as b %}', '{% extends "x" %}', '{% include "x" %}',
+    ])('rejects unsupported composition or async syntax %s', source => {
+        expect(() => parser.parse(source)).toThrow(TemplateSandboxError);
+    });
+
+    it.each(['callback', 'template', 'result'])('reserves %s only in loop bindings', name => {
+        expect(() => parser.parse(`{% for ${name} in items %}{% endfor %}`)).toThrow(TemplateSandboxError);
+        expect(renderPlain(`{% set ${name} = 1 %}{{ ${name} }}`)).toBe('1');
+        for (const source of [
+            `{% macro f(output) %}{% endmacro %}`,
+            `{% macro f(${name}) %}{% endmacro %}`, `{% macro f(${name}=1) %}{% endmacro %}`,
+            `{% macro ${name}() %}{% endmacro %}`, `{% block ${name} %}{% endblock %}`,
+            `{% call(${name}) f() %}{% endcall %}`,
+        ]) expect(() => parser.parse(source)).not.toThrow();
+        expect(renderPlain('{{ ' + name + ' }}', { [name]: 'visible' })).toBe('visible');
     });
 });

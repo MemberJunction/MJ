@@ -20,6 +20,7 @@ import { DatabaseProviderBase } from "./databaseProviderBase";
 import { TransformSimpleObjectToEntityObject, CanonicalPrimaryKeyValue } from "./util";
 import { WellKnownUserSource } from "./wellKnownUserSource";
 import { RLSSessionContext } from "./rlsSessionIdentity";
+import { ServerOperationScopeManager } from "./entityLifecyclePolicy";
 import { CompositeFilter } from "./filters/compositeFilter";
 import { RequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type FilterDescriptor } from "./filters/filter.types";
 
@@ -3035,7 +3036,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         }
         for (const config of entityConfigs) {
             const entityInfo = config.EntityName ? provider.EntityByName(config.EntityName) : undefined;
-            if (!entityInfo?.FieldLevelSecurityApplies) {
+            if (!entityInfo?.EffectiveReadFieldSecurityApplies) {
                 continue;
             }
             const key = `${this.constructor.name}|${entityInfo.Name}`.toLowerCase();
@@ -3043,7 +3044,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 continue;
             }
             BaseEngine._fieldSecurityWarned.add(key);
-            LogStatus(`${this.constructor.name}: '${entityInfo.Name}' has field-level security. Engine data is loaded as the system user and holds every column; project it for the acting user before it reaches a person.`);
+            LogStatus(`${this.constructor.name}: '${entityInfo.Name}' has field-level security or a hidden-capable declared column. Engine data is loaded as the system user and holds every column; project it for the acting user before it reaches a person.`);
         }
     }
 
@@ -3391,7 +3392,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         try {
             const p = this.RunViewProviderToUse;
             const rv = new RunView(p);
-            result = await rv.RunView(this.BuildRunViewParamsForConfig(config, bypassCache), contextUser);
+            result = await ServerOperationScopeManager.Instance.RunWithUnboundedRead(
+                () => rv.RunView(this.BuildRunViewParamsForConfig(config, bypassCache), contextUser)
+            );
         } finally {
             changesDuringRead = this.endDatabaseRead(config, readStartedAt, generation, result?.Success === true);
         }
@@ -3606,7 +3609,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 const p = this.RunViewProviderToUse;
                 const rv = new RunView(p);
                 const viewConfigs = configs.map(c => this.BuildRunViewParamsForConfig(c, bypassCache));
-                results = await rv.RunViews(viewConfigs, contextUser);
+                results = await ServerOperationScopeManager.Instance.RunWithUnboundedRead(
+                    () => rv.RunViews(viewConfigs, contextUser)
+                );
             } finally {
                 changesDuringRead = configs.map((c, i) =>
                     this.endDatabaseRead(c, readsStartedAt[i], generations[i], results?.[i]?.Success === true));

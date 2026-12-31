@@ -18,6 +18,7 @@ import {
     CommsActivityWorker,
     CommunicationEngine,
     InboundCommsProcessor,
+    SmsChallengeConfirmService,
     type CommsInboundWorkPayload,
 } from '@memberjunction/communication-engine';
 import {
@@ -26,8 +27,9 @@ import {
     ResolveRequiredScopesForOperation,
 } from '@memberjunction/core-actions';
 import { CredentialEngine } from '@memberjunction/credentials';
-import type { MJCredentialEntity } from '@memberjunction/core-entities';
-import { RunView } from '@memberjunction/core';
+import type { MJCredentialEntity, MJUserRoutineEntity } from '@memberjunction/core-entities';
+import { UserRoutineDispatcherDriver } from '@memberjunction/scheduling-engine';
+import { LogError, RunView } from '@memberjunction/core';
 import { NormalizeSendGridWebhookEvents } from '@memberjunction/communication-sendgrid';
 import type {
     CommunicationJsonValue,
@@ -68,6 +70,18 @@ export const COMMS_RENDER_HANDLER_KEY = 'comms.render';
 export const COMMS_ACTIVITY_HANDLER_KEY = 'comms.activity';
 /** Handler key (and topic name) for verified inbound communication notifications. */
 export const COMMS_INBOUND_HANDLER_KEY = 'comms.inbound';
+/** Handler key (and topic name) for event-driven immediate agent wake execution (e.g. verified SMS). */
+export const AGENT_WAKE_IMMEDIATE_HANDLER_KEY = 'agent.wake.immediate';
+
+/** Payload queued on `agent.wake.immediate` to execute a scheduled AgentWake routine without waiting for the 1-minute cron. */
+export interface AgentWakeImmediateWorkPayload {
+    [key: string]: string | null | undefined;
+    readonly RoutineID: string;
+    readonly UserID: string;
+    readonly TargetAgentID: string | null;
+    readonly Channel: string;
+    readonly RequestedAtISO: string;
+}
 
 /** Caps inbound message body preview stored inside the wake routine resumeState JSON. */
 const MAX_INBOUND_BODY_PREVIEW_CHARS = 2000;
@@ -236,7 +250,7 @@ export function ConfigureCommsWorkQueue(
         ResolveUser: (userID) => UserCache.Instance.UserByID(userID),
     });
 
-    InboundCommsProcessor.Instance.RegisterRouter(async (message) => {
+    InboundCommsProcessor.Instance.RegisterRouter(async (message, provider) => {
         if (message.Channel !== 'Email' && message.Channel !== 'SMS' && message.Channel !== 'Phone') {
             return {
                 Routed: false,
@@ -255,6 +269,32 @@ export function ConfigureCommsWorkQueue(
                 Message: 'System user is not available in UserCache for inbound comms routing.',
             };
         }
+        let approvedChallengeAnnotation = '';
+        if (message.Channel === 'SMS' && provider) {
+            const challengeResult = await SmsChallengeConfirmService.Instance.TryHandleInboundSmsReply(
+                {
+                    FromPhone: message.From,
+                    MessageBody: message.Body,
+                    ProviderMessageID: message.ProviderMessageID,
+                },
+                provider,
+                systemUser
+            );
+            if (challengeResult !== null) {
+                if (!challengeResult.Success) {
+                    if (challengeResult.Outcome === 'PERSISTENCE_ERROR') {
+                        throw new Error(`SMS challenge verification failed to persist: ${challengeResult.Message}`);
+                    }
+                    return {
+                        Routed: true,
+                        ReasonCode: `SMS_CHALLENGE_${challengeResult.Outcome}`,
+                        Message: challengeResult.Message,
+                    };
+                }
+                approvedChallengeAnnotation = ` [SMS_CHALLENGE_APPROVED RequestID=${challengeResult.RequestID ?? ''} Action=${challengeResult.BoundActionName ?? ''} ParamsHash=${challengeResult.BoundActionParamsHash ?? ''}]`;
+            }
+        }
+
         const wakeResult = await AgentWakeTriggerService.Instance.RouteInboundCommsMessageWake({
             channel: message.Channel,
             baseMessageTypeID: message.BaseMessageTypeID,
@@ -262,7 +302,7 @@ export function ConfigureCommsWorkQueue(
             fromAddress: message.From,
             toAddress: message.To,
             subject: message.Subject ?? undefined,
-            bodyPreview: message.Body.slice(0, MAX_INBOUND_BODY_PREVIEW_CHARS),
+            bodyPreview: (message.Body + approvedChallengeAnnotation).slice(0, MAX_INBOUND_BODY_PREVIEW_CHARS),
             messageID: message.ProviderMessageID,
             communicationLogID: message.CommunicationLogID ?? undefined,
             receivedAtISO: message.ReceivedAtISO,
@@ -270,6 +310,31 @@ export function ConfigureCommsWorkQueue(
             senderAuthVerified: message.SenderAuthVerified === true,
             systemContextUser: systemUser,
         });
+        if (
+            message.Channel === 'SMS' &&
+            wakeResult.triggered &&
+            wakeResult.routineID &&
+            wakeResult.targetUserID &&
+            wakeResult.nextRunAtISO
+        ) {
+            const immediatePayload: AgentWakeImmediateWorkPayload = {
+                RoutineID: wakeResult.routineID,
+                UserID: wakeResult.targetUserID,
+                TargetAgentID: wakeResult.targetAgentID ?? null,
+                Channel: message.Channel,
+                ExpectedNextRunAtISO: wakeResult.nextRunAtISO,
+                RequestedAtISO: new Date().toISOString(),
+            };
+            try {
+                await enqueueWork(AGENT_WAKE_IMMEDIATE_HANDLER_KEY, immediatePayload);
+            } catch (enqueueErr) {
+                LogError(
+                    `[CommsWorkQueue] Failed to enqueue agent.wake.immediate for routine '${wakeResult.routineID}' (1-minute cron backup remains active): ${
+                        enqueueErr instanceof Error ? enqueueErr.message : String(enqueueErr)
+                    }`
+                );
+            }
+        }
         return {
             Routed: wakeResult.triggered,
             ReasonCode: wakeResult.resultCode,
@@ -542,6 +607,90 @@ export class CommsInboundWorkHandler extends BaseWorkHandler<CommsInboundWorkPay
             return Outcome.Complete();
         } catch (err) {
             return Outcome.Retry(err instanceof Error ? err.message : String(err));
+        }
+    }
+}
+
+/**
+ * Executes an urgent `AgentWake` routine (such as a verified inbound SMS) immediately
+ * off the `agent.wake.immediate` WorkQueue topic via `UserRoutineDispatcherDriver.RunRoutineNow`,
+ * while keeping the 1-minute scheduled cron as a durable backup and never blocking webhook HTTP ingress.
+ */
+@RegisterClass(BaseWorkHandler, AGENT_WAKE_IMMEDIATE_HANDLER_KEY)
+export class AgentWakeImmediateWorkHandler extends BaseWorkHandler<AgentWakeImmediateWorkPayload & WorkJson> {
+    public async Handle(
+        message: WorkMessage<AgentWakeImmediateWorkPayload & WorkJson>,
+        context: WorkContext,
+    ): Promise<WorkOutcome> {
+        const payload = message.Payload;
+        if (!payload?.RoutineID || !payload?.UserID) {
+            return Outcome.DeadLetter('Invalid agent.wake.immediate payload: missing RoutineID or UserID');
+        }
+        const ownerUser = UserCache.Instance.UserByID(payload.UserID);
+        if (!ownerUser || ownerUser.IsActive === false) {
+            return Outcome.DeadLetter(`agent.wake.immediate owner user '${payload.UserID}' not found or inactive`);
+        }
+
+        const rv = RunView.FromMetadataProvider(this.Provider);
+        const res = await rv.RunView<MJUserRoutineEntity>(
+            {
+                EntityName: 'MJ: User Routines',
+                ExtraFilter: `ID='${EscapeSQLString(payload.RoutineID)}' AND UserID='${EscapeSQLString(payload.UserID)}'`,
+                MaxRows: 1,
+                ResultType: 'entity_object',
+                BypassCache: true,
+            },
+            ownerUser
+        );
+        if (!res.Success) {
+            return Outcome.Retry(`Failed to load routine '${payload.RoutineID}': ${res.ErrorMessage ?? 'unknown error'}`);
+        }
+        if (!payload.ExpectedNextRunAtISO) {
+            return Outcome.DeadLetter('Invalid agent.wake.immediate payload: missing ExpectedNextRunAtISO wake revision');
+        }
+        const expectedNextRunAt = new Date(payload.ExpectedNextRunAtISO);
+        if (!Number.isFinite(expectedNextRunAt.getTime())) {
+            return Outcome.DeadLetter(`Invalid agent.wake.immediate ExpectedNextRunAtISO '${payload.ExpectedNextRunAtISO}'`);
+        }
+
+        const routine = Array.isArray(res.Results) && res.Results.length > 0 ? res.Results[0] : null;
+        if (!routine) {
+            return Outcome.Complete();
+        }
+
+        const isRecoverableFailedRetry =
+            routine.NextRunAt == null &&
+            routine.LastRunStatus === 'Failed' &&
+            routine.LastRunAt != null &&
+            routine.LastRunAt.getTime() >= expectedNextRunAt.getTime();
+
+        if (!isRecoverableFailedRetry) {
+            if (routine.Status !== 'Active' || routine.NextRunAt == null) {
+                return Outcome.Complete();
+            }
+            if (routine.NextRunAt.getTime() !== expectedNextRunAt.getTime()) {
+                // Wake revision already superseded or consumed by cron/another wake; do NOT claim a newer wake.
+                return Outcome.Complete();
+            }
+        }
+
+        try {
+            const driver = new UserRoutineDispatcherDriver();
+            const execResult = await driver.RunClaimedRoutineImmediate(routine, ownerUser, expectedNextRunAt);
+            if (!execResult.Claimed) {
+                return Outcome.Complete();
+            }
+            const status = execResult.Summary?.RunStatus;
+            if (status === 'Failed') {
+                const retryMsg = `agent.wake.immediate routine '${payload.RoutineID}' ended with status '${status}'`;
+                context.Log.Warn(retryMsg);
+                return Outcome.Retry(retryMsg);
+            }
+            return Outcome.Complete();
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            context.Log.Warn(`agent.wake.immediate failed for routine '${payload.RoutineID}' and will retry: ${msg}`);
+            return Outcome.Retry(msg);
         }
     }
 }

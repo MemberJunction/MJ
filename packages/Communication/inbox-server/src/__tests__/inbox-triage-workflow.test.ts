@@ -391,6 +391,7 @@ function makeEntityInfo(id: string, name: string, fieldNames: string[]): EntityI
     FirstPrimaryKey: fields.find((f) => f.IsPrimaryKey),
     Permissions: [],
     FieldLevelSecurityApplies: false,
+    get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
     HasBinaryFields: false,
     BinaryFields: [],
     ParentChain: [],
@@ -406,6 +407,7 @@ function makeEntityInfo(id: string, name: string, fieldNames: string[]): EntityI
     IncludeInAPI: true,
     GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
     CheckPermissions: () => true,
+    get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
     GetDeniedReadFields: () => new Set<string>(),
     GetEffectiveRowFilterWhereClause: () => '',
     UserExemptFromRowLevelSecurity: () => true,
@@ -550,7 +552,7 @@ class WorkflowInboxTestProvider extends ProviderBase {
       ]),
       makeEntityInfo('62000000-0000-4000-8000-000000000019', 'MJ: Inbox Entity Resolvers', ['ID', 'DriverClass', 'Priority', 'ConfigurationJSON', 'IsEnabled']),
       makeEntityInfo('62000000-0000-4000-8000-000000000020', 'MJ: Inbox Agent Extensions', ['ID', 'DriverClass', 'Priority', 'IsEnabled']),
-      makeEntityInfo('62000000-0000-4000-8000-000000000021', 'MJ: Inbox Channel Types', ['ID', 'Name', 'DisplayName', 'DriverClass', 'IsActive']),
+      makeEntityInfo('62000000-0000-4000-8000-000000000021', 'MJ: Inbox Channel Types', ['ID', 'Name', 'DisplayName', 'DriverClass', 'CapabilitiesJSON', 'IsActive']),
       makeEntityInfo('62000000-0000-4000-8000-000000000022', 'MJ: Inbox Thread Shares', ['ID', 'ThreadID', 'SharedWithUserID', 'PermissionLevel']),
       makeEntityInfo('62000000-0000-4000-8000-000000000023', 'MJ: Tags', ['ID', 'Name', 'DisplayName']),
       makeEntityInfo('62000000-0000-4000-8000-000000000024', 'MJ: Tagged Items', ['ID', 'TagID', 'EntityID', 'RecordID']),
@@ -566,6 +568,12 @@ class WorkflowInboxTestProvider extends ProviderBase {
       ]),
       makeEntityInfo('62000000-0000-4000-8000-000000000034', 'MJ: AI Prompts', [
         'ID', 'Name', 'Status', 'TypeID',
+      ]),
+      makeEntityInfo('62000000-0000-4000-8000-000000000035', 'MJ: Actions', [
+        'ID', 'Name', 'DriverClass', 'Status', 'Type',
+      ]),
+      makeEntityInfo('62000000-0000-4000-8000-000000000036', 'MJ: Action Authorizations', [
+        'ID', 'ActionID', 'AuthorizationID',
       ]),
     ];
   }
@@ -1027,6 +1035,7 @@ class FakeInboxSyncDriver extends BaseInboxChannelProvider {
   public readonly DriverClass = 'FakeWorkflowSyncDriver';
   public readonly Capabilities = {
     Shape: 'Mail' as const,
+    CachePolicy: 'EncryptedBodyCache' as const,
     SupportsRichHtml: true,
     SupportsThreads: true,
     SupportsAttachments: false,
@@ -1197,6 +1206,7 @@ let activeCustomWorkflowStepHandler: ((threadId: string) => void) | null = null;
 
 @RegisterClass(BaseAction, CUSTOM_ACTION_DRIVER, 1)
 class CustomWorkflowStepAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<{
     Success: boolean;
     ResultCode: string;
@@ -1444,6 +1454,14 @@ function createRealFlowRuntimeHarness(options?: {
   }
 
   const tables: Record<string, TableRow[]> = {
+    'MJ: Actions': [...meta.ActionEntities, customActionEntity].map((a) => ({
+      ID: a.ID,
+      Name: a.Name,
+      DriverClass: a.DriverClass,
+      Status: a.Status,
+      Type: a.Type,
+    })),
+    'MJ: Action Authorizations': [],
     'MJ: Action Execution Logs': [],
     'MJ: Application Settings': appSettingsRows,
     'MJ: AI Agent User Policies': [],
@@ -1494,6 +1512,7 @@ function createRealFlowRuntimeHarness(options?: {
         Name: 'Outlook',
         DisplayName: 'ICF Outlook',
         DriverClass: 'FakeWorkflowSyncDriver',
+        CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache' }),
         IsActive: true,
       },
       {
@@ -1501,6 +1520,7 @@ function createRealFlowRuntimeHarness(options?: {
         Name: 'Gmail',
         DisplayName: 'Claire Gmail',
         DriverClass: 'FakeWorkflowSyncDriver',
+        CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache' }),
         IsActive: true,
       },
     ],
@@ -2079,7 +2099,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     vi.restoreAllMocks();
   });
 
-  it('1. Shipped metadata JSONs have valid UUID primaryKeys, zero sync blocks, and compile cleanly with CompileFlowToTaskGraph + ValidateTaskGraphSpec', () => {
+  it('1. Shipped metadata JSONs have valid UUID primaryKeys, valid optional sync blocks, and compile cleanly with CompileFlowToTaskGraph + ValidateTaskGraphSpec', () => {
     const settingRecords = readJsonArray(SETTING_JSON_PATH);
     const actionRecords = readJsonArray(ACTIONS_JSON_PATH);
     const agentRecords = readJsonArray(WORKFLOW_JSON_PATH);
@@ -2090,7 +2110,11 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
         expect(rec.primaryKey?.ID, `${label} record missing primaryKey.ID`).toBeDefined();
         expect(IsValidUUID(rec.primaryKey.ID)).toBe(true);
         expect(rec.primaryKey.ID).toBe(rec.primaryKey.ID.toUpperCase());
-        expect('sync' in rec, `${label} must not ship sync blocks`).toBe(false);
+        if ('sync' in rec && rec['sync'] !== undefined) {
+          const sync = rec['sync'] as Record<string, unknown>;
+          expect(typeof sync['lastModified'], `${label} sync.lastModified must be a string`).toBe('string');
+          expect(typeof sync['checksum'], `${label} sync.checksum must be a string`).toBe('string');
+        }
         if (rec.relatedEntities) {
           for (const [relName, children] of Object.entries(rec.relatedEntities)) {
             if (Array.isArray(children) && children.length > 0) {
@@ -2526,6 +2550,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
 
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.HandleUrgentEscalation, 2)
     class ICFSlackUrgentEscalationAction extends InboxHandleUrgentEscalationAction {
+      public static readonly AuthorizesCaller = true;
       protected override async HandleUrgentEscalation(
         _ctx: InboxTriageStepExecutionContext,
         input: InboxHandleUrgentEscalationInput,
@@ -2594,6 +2619,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
 
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.HandleUrgentEscalation, 2)
     class ScopeProbeEscalationAction extends InboxHandleUrgentEscalationAction {
+      public static readonly AuthorizesCaller = true;
       protected override async HandleUrgentEscalation(
         ctx: InboxTriageStepExecutionContext,
         input: InboxHandleUrgentEscalationInput,
@@ -2984,6 +3010,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     const forgedEscalationSpy = vi.fn();
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.HandleUrgentEscalation, 2)
     class ForgedEscalationGuardProbe extends InboxHandleUrgentEscalationAction {
+      public static readonly AuthorizesCaller = true;
       protected override async HandleUrgentEscalation(
         ctx: InboxTriageStepExecutionContext,
         input: InboxHandleUrgentEscalationInput,
@@ -3040,6 +3067,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     // Part A (M3): Throwing Step 3 subclass override
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.AIClassify, 2)
     class FailingStep3Action extends InboxAIClassifyThreadAction {
+      public static readonly AuthorizesCaller = true;
       protected override async ClassifyThread(
         _ctx: InboxTriageStepExecutionContext,
         _input: InboxAIClassifyThreadInput,
@@ -3123,6 +3151,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     // Part B (M4): Failing Step 5 escalation override is non-fatal (Step 4 outcomes stay committed, Success: true)
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.HandleUrgentEscalation, 2)
     class FailingSlackEscalationAction extends InboxHandleUrgentEscalationAction {
+      public static readonly AuthorizesCaller = true;
       protected override async HandleUrgentEscalation(): Promise<InboxUrgentEscalationOutcome> {
         throw new Error('ICF Slack webhook returned 503');
       }
@@ -3179,6 +3208,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     let observedAbortSignalAborted = false;
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.AIClassify, 2)
     class SlowStep3TimeoutAction extends InboxAIClassifyThreadAction {
+      public static readonly AuthorizesCaller = true;
       protected override async ClassifyThread(
         ctx: InboxTriageStepExecutionContext,
         _input: InboxAIClassifyThreadInput,
@@ -3417,6 +3447,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     let flakeyAttempts = 0;
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.HandleUrgentEscalation, 2)
     class FlakeyOnceSlackEscalationAction extends InboxHandleUrgentEscalationAction {
+      public static readonly AuthorizesCaller = true;
       protected override async HandleUrgentEscalation(
         ctx: InboxTriageStepExecutionContext,
         input: InboxHandleUrgentEscalationInput,
@@ -3975,6 +4006,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     let subAgentBlockedError: unknown = null;
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.EvaluateRules, 2)
     class SubAgentEscapeProbeAction extends InboxEvaluateDeterministicRulesAction {
+      public static readonly AuthorizesCaller = true;
       protected override async EvaluateRules(
         ctx: InboxTriageStepExecutionContext,
         input: InboxEvaluateRulesInput,
@@ -4031,12 +4063,14 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     let step5ObservedVipInFallback = false;
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.LoadContext, 2)
     class FallbackVipEnrichmentAction extends InboxLoadTriageContextAction {
+      public static readonly AuthorizesCaller = true;
       protected override DetermineIsVIP(): boolean {
         return true;
       }
     }
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.HandleUrgentEscalation, 2)
     class FallbackEscalationProbeAction extends InboxHandleUrgentEscalationAction {
+      public static readonly AuthorizesCaller = true;
       protected override async HandleUrgentEscalation(
         ctx: InboxTriageStepExecutionContext,
         input: InboxHandleUrgentEscalationInput,
@@ -4360,6 +4394,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     // 15d. Single-step subclass override of InboxFastDecisionTriageAction (raising confidence threshold to 0.98)
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.FastDecision, 2)
     class StrictThresholdDecisionAction extends InboxFastDecisionTriageAction {
+      public static readonly AuthorizesCaller = true;
       protected override GetDecisionConfidenceThreshold(_input: InboxFastDecisionStepInput): number {
         return 0.98;
       }
@@ -5623,6 +5658,7 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     activeRestore = hStep5Throw.Restore;
     @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.ApplyOutcomes, 2)
     class ThrowingStep5Action extends InboxApplyTriageOutcomesAction {
+      public static readonly AuthorizesCaller = true;
       protected override async ApplyOutcomes(): Promise<never> {
         throw new Error('Simulated mid-Step-5 crash');
       }

@@ -40,6 +40,7 @@ vi.mock('@memberjunction/actions', () => ({
         Instance: {
             Config: vi.fn().mockResolvedValue(undefined),
             Actions: [],
+            CheckRunAuthorization: vi.fn().mockResolvedValue(null),
             ActionParams: [],
             RunAction: vi.fn().mockResolvedValue({
                 Success: true,
@@ -263,9 +264,9 @@ describe('ActionScheduledJobDriver.Execute — run ID and heartbeat reach the ac
         const driver = new ActionScheduledJobDriver();
 
         await driver.Execute({
-            Schedule: { ID: 'job-1', Configuration: JSON.stringify({ ActionID: 'act-1', Params: [] }) },
+            Schedule: { ID: 'job-1', OwnerUserID: 'user-1', Configuration: JSON.stringify({ ActionID: 'act-1', Params: [] }) },
             Run: { ID: 'run-42' },
-            ContextUser: { ID: 'user-1' },
+            ContextUser: { ID: 'user-1', IsActive: true },
             heartbeat,
         } as never);
 
@@ -339,3 +340,20 @@ describe('ActionScheduledJobDriver.Execute — run ID and heartbeat reach the ac
     });
 });
 
+
+it('refuses before preparing scheduled SQL parameters', async () => {
+    const engine = ActionEngineServer.Instance;
+    Object.assign(engine, { Actions: [{ ID: 'act-1', Name: 'Scheduled' }] });
+    vi.mocked(engine.CheckRunAuthorization).mockResolvedValueOnce({ ActionID: 'act-1', Reason: 'denied' });
+    vi.mocked(engine.RunAction).mockClear();
+    const driver = new ActionScheduledJobDriver();
+    const prepare = vi.fn();
+    Object.defineProperty(driver, 'processParams', { value: prepare });
+    const result = await driver.Execute({
+        Schedule: { ID: 'job', OwnerUserID: 'owner', Configuration: JSON.stringify({ ActionID: 'act-1', Params: [{ ValueType: 'SQL Statement' }] }) },
+        Run: {}, Provider: {}, ContextUser: { ID: 'owner', IsActive: true }
+    } as Parameters<ActionScheduledJobDriver['Execute']>[0]);
+    expect(result.Success).toBe(false);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(engine.RunAction).not.toHaveBeenCalled();
+});

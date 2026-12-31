@@ -119,3 +119,15 @@ export {
     type GraphLookupOption,
     type AuthorityTierLookupOption,
 } from './lib/panels/content-sources/graph-overlay-configuration.panel';
+// Record Digests Form Toolbar Action, Slide-In Drawer, and Self-Hiding Panel
+export { RecordDigestsToolbarAction, LoadRecordDigestsToolbarAction } from './lib/panels/record-digests/record-digests-toolbar-action';
+export { RecordDigestDrawerService, type RecordDigestDrawerOptions, type RecordDigestDrawerRef } from './lib/panels/record-digests/record-digest-drawer.service';
+export { RecordDigestDrawerComponent } from './lib/panels/record-digests/record-digest-drawer.component';
+export { RecordDigestFormPanel, LoadRecordDigestFormPanel, type RecordDigestSummaryCard } from './lib/panels/record-digests/record-digest-form-panel.component';
+export {
+    GetActiveDigestTypesForEntitySync,
+    GetCachedDigestTypeByIdSync,
+    EnsureDigestTypesLoaded,
+    InvalidateDigestTypesCache,
+    type ActiveRecordDigestTypeSummary,
+} from './lib/panels/record-digests/record-digest-type-cache';

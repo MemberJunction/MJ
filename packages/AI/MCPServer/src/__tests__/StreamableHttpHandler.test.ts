@@ -243,6 +243,7 @@ describe('Streamable HTTP endpoint', () => {
         const reply = await whoAmI('alice-token', sessionId);
 
         expect(reply.Status).toBe(500);
+        expect(JSON.stringify(reply.Body)).not.toContain(boom.message);
         expect(logged).toHaveBeenCalledWith(
             '[StreamableHTTP] Error on session %s:',
             sessionId.slice(0, 8),

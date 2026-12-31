@@ -1,10 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+const owner = vi.hoisted(() => ({ ID: 'a1111111-1111-4111-8111-111111111111', IsActive: true }));
+
 /** One simulated ScheduledJob database row. */
 interface JobRow {
     ID: string;
     Name: string;
     Status: string;
+    OwnerUserID: string;
     JobTypeID: string;
     CronExpression: string;
     Timezone: string;
@@ -82,6 +85,7 @@ const sim = await vi.hoisted(async () => {
         ID: source.ID,
         Name: source.Name,
         Status: source.Status,
+        OwnerUserID: source.OwnerUserID,
         JobTypeID: source.JobTypeID,
         CronExpression: source.CronExpression,
         Timezone: source.Timezone,
@@ -110,7 +114,7 @@ const sim = await vi.hoisted(async () => {
         ScheduledJobRuns: [] as RunEntity[],
         ActivePollingInterval: 60_000 as number | null,
         MaxPollingIntervalMs: 60 * 60_000,
-        ContextUser: { ID: 'user-1' },
+        ContextUser: owner,
         RunViewProviderToUse: {},
         JobsChanged$: jobsChanged.asObservable(),
         EmitJobsChanged: () => jobsChanged.next(),
@@ -304,7 +308,7 @@ vi.mock('os', () => ({
 }));
 
 vi.mock('@memberjunction/core', () => ({
-    UserInfo: class UserInfo { ID = 'user-1'; },
+    UserInfo: class UserInfo { ID = owner.ID; IsActive = owner.IsActive; },
     IMetadataProvider: class {},
     Metadata: class {
         async GetEntityObject(): Promise<RunEntity> {
@@ -361,7 +365,7 @@ vi.mock('@memberjunction/core-entities', () => ({
 }));
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
-    const { ToEpochMs, UUIDMap, UUIDSet } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { IsValidUUID, ToEpochMs, UUIDMap, UUIDSet } = await importOriginal<typeof import('@memberjunction/global')>();
     const singletons: Record<string, unknown> = {};
     class BaseSingleton<T> {
         protected static getInstance<T>(this: new () => T): T {
@@ -373,6 +377,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     }
     return {
         BaseSingleton,
+        IsValidUUID,
         ToEpochMs,
         UUIDMap,
         UUIDSet,
@@ -419,7 +424,7 @@ interface EngineInternals {
 }
 
 const HOUR_MS = 60 * 60 * 1000;
-const user = { ID: 'user-1' } as unknown as UserInfo;
+const user = owner as UserInfo;
 const engine = (): SchedulingEngine => SchedulingEngine.Instance;
 const internals = (): EngineInternals => SchedulingEngine.Instance as unknown as EngineInternals;
 
@@ -429,6 +434,7 @@ async function seedJob(overrides: Partial<JobRow> = {}): Promise<string> {
         ID: id,
         Name: `Job ${id}`,
         Status: 'Active',
+        OwnerUserID: owner.ID,
         JobTypeID: 'type-1',
         CronExpression: '0 * * * *',
         Timezone: 'UTC',

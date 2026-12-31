@@ -5,7 +5,7 @@ vi.mock('sql-formatter', () => ({
     format: (sql: string) => sql,
 }));
 
-import { DatabasePlatform, DeleteSQLResult, ExecuteSQLOptions, QueryExecutionSpec, RunQueryParams, RunQueryResult, SaveSQLResult, UserInfo } from '@memberjunction/core';
+import { DatabasePlatform, DeleteSQLResult, ExecuteSQLOptions, QueryExecutionSpec, RunQueryParams, RunQueryResult, SaveSQLResult, ServerOperationScopeManager, UserInfo } from '@memberjunction/core';
 import { SystemUserID } from '../systemUser';
 
 /**
@@ -49,8 +49,8 @@ class AdhocTestProvider extends GenericDatabaseProviderTestBase {
         return rows as Array<T>;
     }
 
-    public RunAdhoc(params: RunQueryParams): Promise<RunQueryResult> {
-        return this.InternalRunQuery(params, systemUser);
+    public RunAdhoc(params: RunQueryParams, user = systemUser): Promise<RunQueryResult> {
+        return this.InternalRunQuery(params, user);
     }
 
     public RunSpec(spec: QueryExecutionSpec): Promise<RunQueryResult> {
@@ -118,12 +118,32 @@ describe('ad-hoc SQL with MaxRows is paged in the database', () => {
         expect(provider.Executed[0]).toMatch(/LIMIT 1 OFFSET 0/);
     });
 
-    it('without MaxRows still returns every row', async () => {
+    it('allows the explicit system user to read without the external row cap', async () => {
+        const provider = new AdhocTestProvider('sqlserver');
+        await provider.RunAdhoc({ SQL: 'SELECT a FROM t' });
+        expect(provider.Executed).toEqual(['SELECT a FROM t']);
+    });
+
+    it('without MaxRows fetches one beyond the 10,000-row ceiling and returns all rows for a small result', async () => {
         const provider = new AdhocTestProvider('sqlserver');
         provider.Answers = [[{ a: 1 }, { a: 2 }, { a: 3 }]];
-        const result = await provider.RunAdhoc({ SQL: 'SELECT a FROM t' });
-        expect(provider.Executed).toEqual(['SELECT a FROM t']);
+        const reader = new UserInfo(undefined, { ID: 'reader', UserRoles: [] });
+        const result = await provider.RunAdhoc({ SQL: 'SELECT 1 AS a' }, reader);
+        expect(provider.Executed).toEqual(['SELECT TOP 10001 1 AS a']);
+        expect(result.Results).toEqual([{ a: 1 }, { a: 2 }, { a: 3 }]);
         expect(result.TotalRowCount).toBe(3);
+    });
+
+    it('inside RunWithUnboundedRead does not cap unpaged ad-hoc SQL for a non-system caller', async () => {
+        const provider = new AdhocTestProvider('sqlserver');
+        provider.Answers = [[{ a: 1 }, { a: 2 }]];
+        const reader = new UserInfo(undefined, { ID: 'reader', UserRoles: [] });
+        const result = await ServerOperationScopeManager.Instance.RunWithUnboundedRead(() =>
+            provider.RunAdhoc({ SQL: 'SELECT 1 AS a' }, reader)
+        );
+        expect(provider.Executed).toEqual(['SELECT 1 AS a']);
+        expect(result.Success).toBe(true);
+        expect(result.Results).toEqual([{ a: 1 }, { a: 2 }]);
     });
 });
 

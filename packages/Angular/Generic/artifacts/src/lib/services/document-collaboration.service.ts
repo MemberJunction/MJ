@@ -1206,6 +1206,21 @@ export class DocumentCollaborationSession {
     return this.hasCompletedInitialSync;
   }
 
+  public get IsAwaitingReconnectSync(): boolean {
+    return this.awaitingReconnectSync;
+  }
+
+  /**
+   * True when the current connection has completed its Yjs sync handshake (`syncStep2` or
+   * `room-reset`) and is not awaiting reconnect synchronization.
+   */
+  public get IsCurrentConnectionSynced(): boolean {
+    if (this.transport === 'local-only') {
+      return true;
+    }
+    return this.hasCompletedInitialSync && !this.awaitingReconnectSync && !this.liveSyncUnavailable;
+  }
+
   public get LiveSyncUnavailable(): boolean {
     return this.liveSyncUnavailable;
   }
@@ -2216,6 +2231,7 @@ export class DocumentCollaborationSession {
           this.setStatus('readonly');
           return;
         }
+        this.awaitingReconnectSync = true;
         this.setStatus(this.canEdit ? 'local' : 'readonly');
         this.scheduleReconnect();
       };

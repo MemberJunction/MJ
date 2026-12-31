@@ -103,7 +103,7 @@ describe('ResolverBase attaches RefusalExtensions on every LatestResult-backed r
     it('each `LatestResult?.CompleteMessage ??` throw passes RefusalExtensions within the next two lines', () => {
         const throws = lines
             .map((line, i) => ({ line, n: i + 1 }))
-            .filter(({ line }) => /throw new GraphQLError\(entityObject\.LatestResult\?\.CompleteMessage \?\?/.test(line));
+            .filter(({ line }) => /throw (?:MarkClientSafeRefusal\()?new GraphQLError\(entityObject\.LatestResult\?\.CompleteMessage \?\?/.test(line));
         expect(throws.length, 'create, update and delete refusals').toBe(3);
         for (const { n } of throws) {
             const window = lines.slice(n, n + 2).join('\n');

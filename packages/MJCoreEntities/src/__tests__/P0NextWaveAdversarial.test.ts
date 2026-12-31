@@ -770,15 +770,15 @@ describe('P0 Next-Wave Adversarial Regression Suite (NW-2, P0-R5, P0-R6)', () =>
                 Mode: 'Live',
                 Success: true,
                 Columns: [{ Name: 'Secret', DisplayName: 'Secret', Type: 'string' }],
-                Rows: [{ Secret: 'r1' }, { Secret: 'r2' }],
+                Rows: [{ Secret: 'secret-row-1' }, { Secret: 'secret-row-2' }],
                 TotalRowCount: 2,
             }),
         });
-        expect(ws.Cells['C2']?.ComputedValue).toBe('r2');
+        expect(ws.Cells['C2']?.ComputedValue).toBe('secret-row-2');
         expect(ws.Cells['C2']?.SpilledFrom).toBe('C1');
 
         const serialized = engine.SerializeWorkbook(wb);
-        expect(serialized).not.toContain('r2');
+        expect(serialized).not.toContain('secret-row-2');
         const parsed = JSON.parse(serialized) as { Worksheets: Array<{ Cells: Record<string, { ComputedValue?: number; SpilledFrom?: string | null }> }> };
         expect(parsed.Worksheets[0].Cells['A4']?.ComputedValue).toBe(4);
         expect(parsed.Worksheets[0].Cells['A4']?.SpilledFrom).toBe('A1');

@@ -228,8 +228,8 @@ function resolveSourceLineage(
     const perms = sourceEntity.GetUserPermisions(user);
     if (!perms.CanRead) {
       isDenied = true;
-    } else if (sourceField && sourceEntity.FieldLevelSecurityApplies) {
-      const deniedRead = sourceEntity.GetDeniedReadFields(user);
+    } else if (sourceField && sourceEntity.EffectiveReadFieldSecurityApplies) {
+      const deniedRead = sourceEntity.GetEffectiveDeniedReadFields(user);
       isDenied = deniedRead.has(sourceField.Name.trim().toLowerCase());
     }
   }

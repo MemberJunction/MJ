@@ -55,8 +55,8 @@ const ORDER_BY_SEGMENT_PATTERN =
     /^(?:\[([A-Za-z_][A-Za-z0-9_]*)\]|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))(?:\s+(ASC|DESC))?$/i;
 
 function buildDeniedFieldSet(entityInfo: EntityInfo, user: UserInfo): Set<string> {
-    const denied = typeof entityInfo.GetDeniedReadFields === 'function'
-        ? entityInfo.GetDeniedReadFields(user)
+    const denied = entityInfo.EffectiveReadFieldSecurityApplies
+        ? entityInfo.GetEffectiveDeniedReadFields(user)
         : new Set<string>();
     const lower = new Set<string>();
     for (const name of denied) {

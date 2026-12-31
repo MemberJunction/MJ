@@ -591,6 +591,17 @@ Line Widget × 12 @{"_mode":"mention","type":"record","entityName":"Order Detail
 
 **Cite each record once per section.** Do not put a token in a heading and again in the first sentence. Headings stay text; place one token next to the first prose mention. Never emit two nearby tokens for the same row.
 
+Entities that belong to a dedicated MJ application automatically open in that owning app when clicked — for example, citing `[[MJ: Inbox Threads|<id>|<Subject>]]` or `MJ: Inbox Messages` opens the thread directly inside **Unified Inbox** rather than a raw Entity Form.
+
+## Direct App Navigation chips in Chat messages
+
+When you want to link the user directly to an MJ application view (instead of fabricating fragile URLs), emit an inline **App Navigation chip** in either format:
+
+- JSON mention: `@{"type":"app","app":"Inbox","nav":"Inbox","params":{"view":"calendar"},"label":"Open Calendar"}`
+- Bracket shorthand: `[[app:Inbox|Inbox|view=calendar|Open Calendar]]` (or omit the nav item: `[[app:Inbox||view=calendar|Open Calendar]]`)
+
+Fields: `app` (application name, path slug, or UUID — required), `nav` (optional nav item label), `params` (optional string key-value query parameters), and `label` (concise chip text). The chat UI renders this as a clickable app-launch pill and switches directly to the target app and view.
+
 Use `actionableCommands` `open:resource` **in addition** when you want a button after the message ("Open this record"). Inline tokens are for names in the sentence; buttons are for a primary CTA. Prefer both when you created or materially changed a record.
 
 ## Commands

@@ -3,21 +3,22 @@
  *
  * Exposes {@link CanonConceptProfileBuilder} as a first-class MJ Action invoked on demand or by
  * the disabled `'Canon Concept Profile Builder'` scheduled job. Enforces per-graph `Use`
- * permission on writes (`Read` on `DryRun`) and records real `MJ: AI Prompt Runs` IDs and spend.
+ * permission including dry runs and records real `MJ: AI Prompt Runs` IDs and spend.
  *
  * @module @memberjunction/actions-content-autotag
  */
 
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
+import { GetPromptUsagePolicy } from '@memberjunction/ai-agents';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
     CanonConceptProfileBuilder,
     type BuildConceptProfilesResult,
 } from '@memberjunction/content-pipeline';
-import { type IMetadataProvider, LogError, type UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, LogError, type UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { CanonGraphEngine, GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
-import { RegisterClass, SafeJSONParse } from '@memberjunction/global';
+import { UUIDsEqual, RegisterClass, SafeJSONParse } from '@memberjunction/global';
 
 /** Result returned by {@link BuildCanonConceptProfilesAction}. */
 export interface BuildCanonConceptProfilesActionResult extends ActionResultSimple {
@@ -33,6 +34,8 @@ export interface BuildCanonConceptProfilesActionResult extends ActionResultSimpl
 
 @RegisterClass(BaseAction, 'Build Canon Concept Profiles')
 export class BuildCanonConceptProfilesAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
+
     protected async InternalRunAction(params: RunActionParams): Promise<BuildCanonConceptProfilesActionResult> {
         try {
             if (!params.ContextUser) {
@@ -51,17 +54,24 @@ export class BuildCanonConceptProfilesAction extends BaseAction {
                 };
             }
 
+            const requestedMaxConcepts = getNumberParam(params, 'MaxConcepts');
+            const requestedMaxFactsPerConcept = getNumberParam(params, 'MaxFactsPerConcept');
             const graphName = getStringParam(params, 'GraphName');
             const conceptIds = parseStringListParam(params, 'ConceptIDs');
-            const maxConcepts = getNumberParam(params, 'MaxConcepts');
-            const maxFacts = getNumberParam(params, 'MaxFactsPerConcept');
-            const aiConfigName = getStringParam(params, 'AIConfigurationName');
-            const modelId = getStringParam(params, 'ModelID');
+            const maxConcepts = params.ContextUser.IsOwner || requestedMaxConcepts == null
+                ? requestedMaxConcepts : Math.min(100, Math.max(1, Math.floor(requestedMaxConcepts)));
+            const maxFacts = params.ContextUser.IsOwner || requestedMaxFactsPerConcept == null
+                ? requestedMaxFactsPerConcept : Math.min(50, Math.max(1, Math.floor(requestedMaxFactsPerConcept)));
+            const aiConfigName = params.ContextUser.IsOwner ? getStringParam(params, 'AIConfigurationName') : null;
+            const modelId = params.ContextUser.IsOwner ? getStringParam(params, 'ModelID') : null;
             const requestForUserId = getStringParam(params, 'RequestForUserID');
+            if (requestForUserId && !params.ContextUser.IsOwner && !UUIDsEqual(requestForUserId, params.ContextUser.ID)) {
+                return { Success: false, ResultCode: 'ACCESS_DENIED', Message: 'Only an Owner can request work for another user.' };
+            }
             const dryRun = getBooleanParam(params, 'DryRun', false);
 
             await CanonGraphEngine.Instance.EnsureConfigured(params.ContextUser, provider);
-            const targetGraphs = await resolveTargetCanonGraphs(graphName, dryRun, params.ContextUser, provider);
+            const targetGraphs = await resolveTargetCanonGraphs(graphName, params.ContextUser, provider);
             if ('ErrorResult' in targetGraphs) {
                 return targetGraphs.ErrorResult;
             }
@@ -92,6 +102,13 @@ export class BuildCanonConceptProfilesAction extends BaseAction {
             let totalCostUSD = 0;
 
             for (const graph of targetGraphs.Graphs) {
+                // Reserve one prompt per candidate, including the builder's default batch of ten.
+                const units = Math.max(1, Math.floor(maxConcepts ?? 10));
+                const reservation = WellKnownUserSource.Instance.IsSystemUser(params.ContextUser) ? null :
+                    await GetPromptUsagePolicy().Reserve({
+                        Kind: 'SimplePrompt', User: params.ContextUser, Provider: provider, Units: units, ModelID: modelId ?? undefined,
+                    });
+                const started = Date.now();
                 const res = await builder.BuildProfiles(
                     {
                         GraphID: graph.ID,
@@ -105,7 +122,14 @@ export class BuildCanonConceptProfilesAction extends BaseAction {
                     },
                     params.ContextUser,
                     provider,
-                );
+                ).catch(async error => {
+                    await reservation?.Release();
+                    throw error;
+                });
+                await reservation?.Complete({
+                    TokensUsed: 0, CostUsd: res.TotalCostUSD, DurationMs: Date.now() - started,
+                    PromptRunID: res.PromptRunIDs[0], UnpricedUnits: res.HasUnknownCost ? units : 0,
+                });
                 graphResults.push(res);
                 evaluatedConcepts += res.EvaluatedConcepts;
                 createdProposals += res.CreatedProposals;
@@ -155,13 +179,12 @@ export class BuildCanonConceptProfilesAction extends BaseAction {
 
 async function resolveTargetCanonGraphs(
     graphName: string | null,
-    dryRun: boolean,
     user: UserInfo,
     provider: IMetadataProvider,
 ): Promise<
     { readonly Graphs: readonly MJGraphEntity[] } | { readonly ErrorResult: BuildCanonConceptProfilesActionResult }
 > {
-    const requiredAction = dryRun ? 'Read' : 'Execute';
+    const requiredAction = 'Execute';
     if (graphName) {
         const graph = await GraphEngine.Instance.GetGraphForUser(graphName, user, undefined, provider, requiredAction);
         if (!graph || graph.Status !== 'Active' || graph.GraphType !== 'Canon') {
@@ -169,7 +192,7 @@ async function resolveTargetCanonGraphs(
                 ErrorResult: {
                     Success: false,
                     ResultCode: 'GRAPH_NOT_FOUND',
-                    Message: `Graph '${graphName}' was not found, is not an active Canon graph, or caller lacks ${dryRun ? 'Read' : 'Use'} permission.`,
+                    Message: `Graph '${graphName}' was not found, is not an active Canon graph, or caller lacks Execute permission.`,
                 },
             };
         }
@@ -181,9 +204,7 @@ async function resolveTargetCanonGraphs(
     );
     const allowed: MJGraphEntity[] = [];
     for (const g of activeCanonGraphs) {
-        const ok = dryRun
-            ? await GraphEngine.Instance.CanUserReadGraph(user, g.ID, provider)
-            : await GraphEngine.Instance.CanUserUseGraph(user, g.ID, provider);
+        const ok = await GraphEngine.Instance.CanUserUseGraph(user, g.ID, provider);
         if (ok) {
             allowed.push(g);
         }
@@ -193,7 +214,7 @@ async function resolveTargetCanonGraphs(
             ErrorResult: {
                 Success: false,
                 ResultCode: 'ACCESS_DENIED',
-                Message: `Caller lacks ${dryRun ? 'Read' : 'Use'} permission on any active Canon graph.`,
+                Message: `Caller lacks Execute permission on any active Canon graph.`,
             },
         };
     }

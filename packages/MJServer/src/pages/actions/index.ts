@@ -9,8 +9,9 @@ export * from './CreatePageFromBriefAction.js';
 export * from './ClonePageAsSplitVariantAction.js';
 export * from './PublishPageAction.js';
 export * from './GetPageMetricsAction.js';
+export * from './SetPagePasswordAction.js';
 
 /** Tree-shaking retention hook: importing and calling this keeps the `@RegisterClass` action registrations. */
 export function LoadPagesActions(): void {
-    // Intentionally empty — the import side effect registers the four `Pages:` actions with ClassFactory.
+    // Intentionally empty — the import side effect registers the `Pages:` actions with ClassFactory.
 }

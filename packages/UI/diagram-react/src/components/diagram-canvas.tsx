@@ -42,6 +42,7 @@ export interface MJDiagramCanvasProps {
     ShowMinimap?: boolean;
     ShowToolbar?: boolean;
     ShowPalette?: boolean;
+    ShowGrid?: boolean;
     LayoutDirection?: DiagramLayoutDirection;
     ClassName?: string;
     Style?: CSSProperties;
@@ -57,6 +58,7 @@ export const MJDiagramCanvas = forwardRef<MJDiagramCanvasHandle, MJDiagramCanvas
     function MJDiagramCanvas(props, ref) {
         const hostRef = useRef<HTMLDivElement | null>(null);
         const ctrlRef = useRef<MJDiagramCanvasController | null>(null);
+        const appliedShowGridRef = useRef<boolean | undefined>(props.ShowGrid);
         const callbacksRef = useRef(props);
         callbacksRef.current = props;
 
@@ -79,9 +81,11 @@ export const MJDiagramCanvas = forwardRef<MJDiagramCanvasHandle, MJDiagramCanvas
                 ShowMinimap: callbacksRef.current.ShowMinimap ?? true,
                 ShowToolbar: callbacksRef.current.ShowToolbar ?? true,
                 ShowPalette: callbacksRef.current.ShowPalette ?? false,
+                ...(callbacksRef.current.ShowGrid !== undefined ? { ShowGrid: callbacksRef.current.ShowGrid } : {}),
                 LayoutDirection: callbacksRef.current.LayoutDirection,
             };
             const ctrl = new MJDiagramCanvasController(host, opts);
+            appliedShowGridRef.current = callbacksRef.current.ShowGrid;
             const unsubs = [
                 ctrl.On('DocumentChanged', (e) => callbacksRef.current.OnDocumentChanged?.(e)),
                 ctrl.On('BeforeNodeMove', (e) => callbacksRef.current.OnBeforeNodeMove?.(e)),
@@ -103,6 +107,18 @@ export const MJDiagramCanvas = forwardRef<MJDiagramCanvasHandle, MJDiagramCanvas
         useEffect(() => {
             ctrlRef.current?.UpdateOptions({ ReadOnly: props.ReadOnly ?? false });
         }, [props.ReadOnly]);
+
+        useEffect(() => {
+            ctrlRef.current?.UpdateOptions({ Controlled: props.Controlled ?? true });
+        }, [props.Controlled]);
+
+        useEffect(() => {
+            if (appliedShowGridRef.current === props.ShowGrid) {
+                return;
+            }
+            appliedShowGridRef.current = props.ShowGrid;
+            ctrlRef.current?.UpdateOptions({ ShowGrid: props.ShowGrid });
+        }, [props.ShowGrid]);
 
         return (
             <div

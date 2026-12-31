@@ -90,8 +90,8 @@ export class FieldRulesProcessor implements IRecordProcessor {
     /** Resolves an FLS-safe human display name for the loaded record (supports multi-field IsNameField such as FirstName + LastName). */
     private resolveRecordDisplayName(obj: BaseEntity, contextUser: UserInfo): string | undefined {
         const entityInfo: EntityInfo | undefined = obj.EntityInfo;
-        const denied = entityInfo && typeof entityInfo.GetDeniedReadFields === 'function'
-            ? entityInfo.GetDeniedReadFields(contextUser)
+        const denied = entityInfo && typeof entityInfo.GetEffectiveDeniedReadFields === 'function'
+            ? entityInfo.GetEffectiveDeniedReadFields(contextUser)
             : new Set<string>();
         const readSafeField = (fieldName: string): string | null => {
             if (denied.has(fieldName.toLowerCase())) return null;
@@ -100,7 +100,7 @@ export class FieldRulesProcessor implements IRecordProcessor {
             }
             const raw = typeof obj.Get === 'function'
                 ? obj.Get(fieldName)
-                // fls-guard: single FLS-verified display-name field read after GetDeniedReadFields check
+                // fls-guard: single FLS-verified display-name field read after GetEffectiveDeniedReadFields check
                 : obj.GetAll()[fieldName];
             if (raw === null || raw === undefined) return null;
             const text = String(raw).trim();

@@ -1,5 +1,5 @@
 /**
- * @fileoverview Live MemberJunction Unified Inbox Option A context & mutation helpers backed by
+ * @fileoverview Live MemberJunction Unified Inbox context & mutation helpers backed by
  * registered server Remote Operations (`Inbox.GetThread`, `Inbox.SetStarred`,
  * `Inbox.SubmitLinkFeedback`, `Inbox.RespondToMeetingInvite`).
  *

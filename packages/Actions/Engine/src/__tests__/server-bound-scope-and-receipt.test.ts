@@ -146,6 +146,9 @@ describe('ActionEngineServer server-bound hidden scope & receipt shaping', () =>
     beforeEach(() => {
         vi.clearAllMocks();
         mockClassFactory.GetAllRegistrations.mockReturnValue([]);
+        ActionEngineServer.Instance.SetExecutionPolicy({ Check: async () => null });
+        // These tests supply the trusted action fixture directly and exercise the subsequent gates.
+        Object.defineProperty(ActionEngineServer.Instance, 'resolveExecutionAction', { configurable: true, value: async (action: object) => action });
     });
 
     function buildParams(overrides: Partial<RunActionParams> = {}): RunActionParams {
@@ -157,6 +160,7 @@ describe('ActionEngineServer server-bound hidden scope & receipt shaping', () =>
                 Type: 'Custom',
                 Status: 'Active',
             } as MJActionEntityExtended,
+            Provider: {} as RunActionParams['Provider'],
             ContextUser: caller,
             SkipActionLog: true,
             Filters: [],

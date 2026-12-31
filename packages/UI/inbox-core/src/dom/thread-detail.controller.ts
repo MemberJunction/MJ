@@ -166,7 +166,7 @@ import {
   BuildMessageReactionsBar,
 } from './reaction-bar.js';
 import { BuildMeetingInviteCard } from './meeting-invite-card.js';
-import type { CalendarConflictCheckResult, CalendarSuggestedTimeSlot } from '../types/calendar-models.js';
+import type { CalendarConflictCheckResult, CalendarSuggestedTimeSlot } from '@memberjunction/calendar-core';
 import { InboxRecordPreviewHost, type InboxLinkFeedbackExecutionResult } from './record-preview-host.js';
 
 /** Configuration passed into {@link MJInboxThreadDetailController}. */

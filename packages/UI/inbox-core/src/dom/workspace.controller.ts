@@ -54,6 +54,7 @@ import {
   INBOX_VIEW_LABELS,
   INBOX_VIEW_ORDER,
   ResolveAdjacentThreadID,
+  ResolveThreadAttachmentCount,
   SelectVisibleThreads,
   ThreadMatchesView,
   type InboxStreamFilterState,
@@ -203,8 +204,21 @@ import type {
   CalendarEventModel,
   CalendarSourceSummary,
   CalendarViewMode,
-} from '../types/calendar-models.js';
-import { ComputeMyDaySummary, FormatCalendarDateKey } from '../engines/calendar-layout.engine.js';
+} from '@memberjunction/calendar-core';
+import {
+  AddDays,
+  BuildCalendarCacheScopeKey,
+  CalendarEventStableKey,
+  CalendarWindowCache,
+  ComputeAdjacentPrefetchWindows,
+  ComputeCalendarVisibleWindow,
+  ComputeFetchWindowForMode,
+  ComputeMyDaySummary,
+  DoesEventOverlapWindow,
+  FormatCalendarDateKey,
+  type CalendarIncompleteSourceModel,
+  type CalendarWindowCacheOptions,
+} from '@memberjunction/calendar-core';
 import { MJInboxCalendarWorkspaceController } from './calendar-workspace.controller.js';
 import { MJInboxMyDayRailController } from './calendar-my-day-rail.controller.js';
 import { MJInboxRulesController } from './rules.controller.js';
@@ -418,6 +432,13 @@ export interface InboxWorkspaceControllerCallbacks {
   ) => Promise<{ Result?: CalendarConflictCheckResult; CheckedSourceCount: number } | null>;
   /** Smart attendee autocomplete for the Create / Edit Event modal. */
   OnSearchCalendarAttendees?: (query: string) => Promise<CalendarAttendeeOption[]>;
+  /** Optional hook to switch into a host-managed Scheduling view from the topbar workspace pill. */
+  OnOpenScheduling?: () => void;
+  /**
+   * Optional integrated 3-tab Scheduling mode callback invoked when the user clicks
+   * Scheduling (active=true) or exits Scheduling directly to Inbox/Calendar (active=false, targetMode).
+   */
+  OnSchedulingActiveChange?: (active: boolean, targetMode?: 'inbox' | 'calendar') => void;
 }
 
 /** Configuration passed into {@link MJInboxWorkspaceController}. */
@@ -425,6 +446,8 @@ export interface InboxWorkspaceControllerOptions {
   Data: InboxWorkspaceData;
   Callbacks?: InboxWorkspaceControllerCallbacks;
   CurrentUserAddress?: string | null;
+  /** Optional authenticated user ID used to isolate instance-scoped client caches per user. */
+  CurrentUserID?: string | null;
   EnableGlobalShortcuts?: boolean;
   /** Initial pane widths and collapsed states (persisted by L3/L4 host via `UserInfoEngine`). */
   LayoutPrefs?: Partial<InboxWorkspaceLayoutPrefs> | null;
@@ -438,6 +461,14 @@ export interface InboxWorkspaceControllerOptions {
   CalendarEvents?: CalendarEventModel[];
   /** Optional clock override for deterministic calendar/My Day rendering and tests. */
   CalendarNow?: Date;
+  /** Optional TTL / LRU / clock configuration for the instance-scoped {@link CalendarWindowCache}. */
+  CalendarCacheOptions?: CalendarWindowCacheOptions;
+  /** Whether to display the Scheduling tab inside the unified 3-tab topbar workspace switcher. */
+  ShowSchedulingTab?: boolean;
+  /** Whether the host-managed Scheduling view is currently active under the unified topbar. */
+  SchedulingActive?: boolean;
+  /** When true, Scheduling entry/exit clicks defer state mutations until the host confirms via `UpdateSchedulingActive`. */
+  ControlledScheduling?: boolean;
 }
 
 const SLIM_FLYOUT_CLOSE_DELAY_MS = 250; // 250ms hover-close grace so pointer traversal from slim-rail icon to flyout popover does not dismiss it
@@ -448,6 +479,7 @@ export class MJInboxWorkspaceController {
   private data: InboxWorkspaceData;
   private callbacks: InboxWorkspaceControllerCallbacks;
   private currentUserAddress: string | null;
+  private currentUserID: string | null;
   private enableGlobalShortcuts: boolean;
   private readonly outboxSettlementRetryDelayMs: number;
   private explicitAutoMarkReadDelayMsOverride: number | null;
@@ -479,6 +511,20 @@ export class MJInboxWorkspaceController {
   private messageActionRequestSeq = 0;
 
   private readonly topbarListeners = new InboxDomListenerBag();
+  private readonly topbarRightListeners = new InboxDomListenerBag();
+  private topbarEl: HTMLElement | null = null;
+  private topbarNavRestoreEl: HTMLElement | null = null;
+  private topbarInboxModeBtn: HTMLButtonElement | null = null;
+  private topbarInboxCountEl: HTMLElement | null = null;
+  private topbarCalendarModeBtn: HTMLButtonElement | null = null;
+  private topbarSchedulingModeBtn: HTMLButtonElement | null = null;
+  private topbarSearchBtn: HTMLButtonElement | null = null;
+  private topbarRightEl: HTMLElement | null = null;
+  private topbarStructuralKey: string | null = null;
+  private showSchedulingTab: boolean | undefined = undefined;
+  private schedulingActive = false;
+  private controlledScheduling = false;
+  private pendingControlledExitTarget: 'inbox' | 'calendar' | null = null;
   private readonly railListeners = new InboxDomListenerBag();
   private readonly listStripListeners = new InboxDomListenerBag();
   private readonly splitters = new InboxPaneSplitters(
@@ -566,12 +612,29 @@ export class MJInboxWorkspaceController {
   private calendarEvents: CalendarEventModel[] = [];
   private myDayEvents: CalendarEventModel[] = [];
   private calendarWindowRequestGen = 0;
+  private calendarSessionEpoch = 0;
+  private hasAuthoritativeCalendarSources = false;
+  private calendarLoaderAtLastScrub: InboxWorkspaceControllerCallbacks['OnLoadCalendarEvents'] | undefined = undefined;
+  private hasPendingLoaderSwapAfterScrub = false;
   private pendingCalendarWindow: { StartIso: string; EndIso: string } | null = null;
+  private activeCalendarWindow: {
+    StartIso: string;
+    EndIso: string;
+    AnchorDateKey: string;
+    Mode: CalendarViewMode;
+  } | null = null;
+  private readonly calendarWindowCache: CalendarWindowCache;
   private calendarDataVersion = 0;
   private calendarIncompleteSources: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }> = [];
+  private calendarIsLoading = false;
   private calendarLoadedOnce = false;
   private calendarNow?: Date;
   private lastNonCalendarView: InboxViewKey = 'inbox';
+  private lastNonCalendarThreadID: string | null = null;
+  private lastNonCalendarUserViewID: string | null = null;
+  private lastNonCalendarUserViewIsCustom = false;
+  private explicitDeepLinkThreadID: string | null = null;
+  private hasUserChangedView = false;
   private relatedContextBridge: InboxRelatedContextBridge | null = null;
   private toastRegionEl: HTMLElement | null = null;
 
@@ -579,6 +642,8 @@ export class MJInboxWorkspaceController {
     this.data = this.cloneData(options.Data);
     this.callbacks = options.Callbacks ?? {};
     this.currentUserAddress = options.CurrentUserAddress ?? null;
+    this.currentUserID = options.CurrentUserID ?? null;
+    this.calendarWindowCache = new CalendarWindowCache(options.CalendarCacheOptions);
     this.enableGlobalShortcuts = options.EnableGlobalShortcuts ?? true;
     this.layoutPrefs = NormalizeInboxLayoutPrefs(options.LayoutPrefs);
     this.outboxSettlementRetryDelayMs =
@@ -586,26 +651,49 @@ export class MJInboxWorkspaceController {
       options.OutboxSettlementRetryDelayMs >= 0
         ? options.OutboxSettlementRetryDelayMs
         : DEFAULT_OUTBOX_SETTLEMENT_RETRY_DELAY_MS;
-    this.calendarSources = [...(options.CalendarSources ?? [])];
+    this.calendarSources = this.applyHiddenCalendarSourcePrefs(options.CalendarSources ?? []);
+    this.hasAuthoritativeCalendarSources = this.calendarSources.length > 0;
     this.calendarEvents = [...(options.CalendarEvents ?? [])];
     this.myDayEvents = [...this.calendarEvents];
     if (options.CalendarNow) this.calendarNow = options.CalendarNow;
     this.calendarLoadedOnce = this.calendarSources.length > 0 || this.calendarEvents.length > 0;
+    this.showSchedulingTab = options.ShowSchedulingTab;
+    this.schedulingActive =
+      options.ShowSchedulingTab === false ? false : Boolean(options.SchedulingActive);
+    this.controlledScheduling = Boolean(options.ControlledScheduling);
     this.explicitAutoMarkReadDelayMsOverride =
       typeof options.AutoMarkReadDelayMs === 'number' &&
       options.AutoMarkReadDelayMs >= 0
         ? options.AutoMarkReadDelayMs
         : null;
+    const initialView = options.Data.InitialView ?? 'inbox';
+    const matchedInitialUserView =
+      initialView !== 'calendar' && options.Data.InitialUserViewID
+        ? (options.Data.UserViews ?? []).find((v) => InboxIdsEqual(v.ID, options.Data.InitialUserViewID))
+        : undefined;
+    const initialThreadId = initialView === 'calendar' ? null : (options.Data.InitialThreadID ?? null);
     this.streamState = CreateInitialStreamState({
       Density: this.layoutPrefs.Density,
-      ActiveView: options.Data.InitialView ?? 'inbox',
+      UnreadOnly: Boolean(this.layoutPrefs.UnreadOnly),
+      HasAttachmentsOnly:
+        initialView === 'attachments' ? false : Boolean(this.layoutPrefs.HasAttachmentsOnly),
+      ActiveView: initialView,
+      ActiveUserViewID: matchedInitialUserView?.ID ?? null,
+      ActiveUserViewIsCustom: Boolean(matchedInitialUserView?.IsCustom),
       ChannelTypeID: options.Data.InitialChannelID ?? null,
-      SelectedThreadID: options.Data.InitialThreadID ?? null,
+      SelectedThreadID: initialThreadId,
       BusyChatCollapseThreshold:
         options.Data.Governance.EffectivePolicy.BusyChatCollapseThreshold,
     });
-    if (options.Data.InitialThreadID) {
-      this.pendingScrollToThreadID = options.Data.InitialThreadID;
+    if (initialThreadId) {
+      this.explicitDeepLinkThreadID = initialThreadId;
+      this.pendingScrollToThreadID = initialThreadId;
+      const foundInitial = this.data.Threads.find((t) => InboxIdsEqual(t.ID, initialThreadId));
+      if (foundInitial) {
+        this.streamState = this.relaxStreamFiltersForDeepLinkedThread(this.streamState, foundInitial);
+      } else {
+        this.pendingSelectedThreadID = initialThreadId;
+      }
     }
     this.clearHiddenChannelFilterIfNeeded();
     this.ensureValidSelection();
@@ -624,11 +712,28 @@ export class MJInboxWorkspaceController {
     const prevKey = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}|${Boolean(this.streamState.HasAttachmentsOnly)}`;
     const prevAccountSig = this.data.Accounts.map((a) => a.ID.trim().toLowerCase()).sort().join(',');
     const nextAccountSig = nextData.Accounts.map((a) => a.ID.trim().toLowerCase()).sort().join(',');
+    const prevActiveAccountSig = this.data.Accounts
+      .filter((a) => a.IsActive)
+      .map((a) => a.ID.trim().toLowerCase())
+      .sort()
+      .join(',');
+    const nextActiveAccountSig = nextData.Accounts
+      .filter((a) => a.IsActive)
+      .map((a) => a.ID.trim().toLowerCase())
+      .sort()
+      .join(',');
     if (this.isBulkActionPending && (prevAccountSig !== nextAccountSig || nextData.Threads.length === 0)) {
       this.bulkOpGeneration++;
       this.isBulkActionPending = false;
     }
     this.data = this.cloneData(nextData);
+    if (prevActiveAccountSig !== nextActiveAccountSig) {
+      this.scrubCalendarSessionState({
+        ClearRenderedState: prevActiveAccountSig !== '',
+        ResetLoadedFlag: true,
+        ReloadIfVisible: false,
+      });
+    }
     this.reconcileOptimisticQueuedThreadsIntoData();
 
     let nextState: InboxStreamFilterState = {
@@ -638,13 +743,34 @@ export class MJInboxWorkspaceController {
     };
 
     if (wasLoading && !nextData.IsLoading) {
-      if (nextData.InitialView) {
-        nextState = { ...nextState, ActiveView: nextData.InitialView };
+      if (nextData.InitialView && !this.hasUserChangedView) {
+        nextState = {
+          ...nextState,
+          ActiveView: nextData.InitialView,
+          HasAttachmentsOnly:
+            nextData.InitialView === 'attachments' ? false : Boolean(nextState.HasAttachmentsOnly),
+        };
       }
-      if (nextData.InitialChannelID !== undefined) {
+      if (nextData.InitialUserViewID !== undefined && !this.hasUserChangedView) {
+        const matchedView =
+          nextState.ActiveView !== 'calendar' && nextData.InitialUserViewID
+            ? (nextData.UserViews ?? []).find((v) => InboxIdsEqual(v.ID, nextData.InitialUserViewID))
+            : undefined;
+        nextState = {
+          ...nextState,
+          ActiveUserViewID: matchedView?.ID ?? null,
+          ActiveUserViewIsCustom: Boolean(matchedView?.IsCustom),
+        };
+      }
+      if (nextData.InitialChannelID !== undefined && !this.hasUserChangedView) {
         nextState = { ...nextState, ChannelTypeID: nextData.InitialChannelID };
       }
-      if (nextData.InitialThreadID !== undefined && nextData.InitialThreadID !== null) {
+      if (
+        nextState.ActiveView !== 'calendar' &&
+        nextData.InitialThreadID !== undefined &&
+        nextData.InitialThreadID !== null
+      ) {
+        this.explicitDeepLinkThreadID = nextData.InitialThreadID;
         nextState = { ...nextState, SelectedThreadID: nextData.InitialThreadID };
         this.pendingScrollToThreadID = nextData.InitialThreadID;
         const foundInitial = this.data.Threads.find((t) =>
@@ -652,8 +778,8 @@ export class MJInboxWorkspaceController {
         );
         if (!foundInitial) {
           this.pendingSelectedThreadID = nextData.InitialThreadID;
-        } else if (nextState.UnreadOnly && foundInitial.IsRead) {
-          nextState = { ...nextState, UnreadOnly: false };
+        } else {
+          nextState = this.relaxStreamFiltersForDeepLinkedThread(nextState, foundInitial);
         }
       }
     }
@@ -661,7 +787,7 @@ export class MJInboxWorkspaceController {
     this.streamState = nextState;
     this.clearHiddenChannelFilterIfNeeded();
 
-    if (this.pendingSelectedThreadID) {
+    if (this.pendingSelectedThreadID && this.streamState.ActiveView !== 'calendar') {
       const pending = this.data.Threads.find((t) =>
         InboxIdsEqual(t.ID, this.pendingSelectedThreadID),
       );
@@ -674,14 +800,21 @@ export class MJInboxWorkspaceController {
         const channelMatches =
           !this.streamState.ChannelTypeID ||
           InboxIdsEqual(pending.ChannelTypeID, this.streamState.ChannelTypeID);
-        this.streamState = {
-          ...this.streamState,
-          ActiveView: viewForPending,
-          ChannelTypeID: channelMatches ? this.streamState.ChannelTypeID : null,
-          UnreadOnly: this.streamState.UnreadOnly && pending.IsRead ? false : this.streamState.UnreadOnly,
-          SelectedThreadID: pending.ID,
-        };
-        if ((this.layoutPrefs.AutoMarkReadMode ?? 'on-open') === 'on-open' && !pending.IsRead) {
+        this.streamState = this.relaxStreamFiltersForDeepLinkedThread(
+          {
+            ...this.streamState,
+            ActiveView: viewForPending,
+            ChannelTypeID: channelMatches ? this.streamState.ChannelTypeID : null,
+            SelectedThreadID: pending.ID,
+          },
+          pending,
+        );
+        if (
+          !this.schedulingActive &&
+          this.streamState.ActiveView !== 'calendar' &&
+          (this.layoutPrefs.AutoMarkReadMode ?? 'on-open') === 'on-open' &&
+          !pending.IsRead
+        ) {
           this.scheduleAutoMarkReadOnOpen(pending.ID);
         }
       }
@@ -708,7 +841,20 @@ export class MJInboxWorkspaceController {
     const bulkHandlersChanged =
       nextCallbacks.OnThreadAction !== this.callbacks.OnThreadAction ||
       nextCallbacks.OnSetThreadTags !== this.callbacks.OnSetThreadTags;
+    const loaderSwappedAfterScrub =
+      this.hasPendingLoaderSwapAfterScrub &&
+      nextCallbacks.OnLoadCalendarEvents !== this.calendarLoaderAtLastScrub;
     this.callbacks = nextCallbacks;
+    if (loaderSwappedAfterScrub) {
+      this.hasPendingLoaderSwapAfterScrub = false;
+      this.calendarLoaderAtLastScrub = undefined;
+      this.scrubCalendarSessionState({
+        ClearRenderedState: true,
+        ResetLoadedFlag: true,
+        ReloadIfVisible: true,
+        TrackLoaderForSwap: false,
+      });
+    }
     if (bulkHandlersChanged) {
       this.bulkOpGeneration++;
       this.isBulkActionPending = false;
@@ -733,6 +879,7 @@ export class MJInboxWorkspaceController {
   public UpdateCurrentUserAddress(address: string | null): void {
     const prevAddr = (this.currentUserAddress ?? '').trim().toLowerCase();
     const nextAddr = (address ?? '').trim().toLowerCase();
+    this.currentUserAddress = address;
     if (prevAddr !== nextAddr) {
       this.bulkOpGeneration++;
       this.isBulkActionPending = false;
@@ -740,10 +887,50 @@ export class MJInboxWorkspaceController {
         this.multiSelectRevision++;
         this.contextMenuCtrl?.Close(false);
       }
+      // Only scrub calendar session state when email is the active user scope key (no authenticated CurrentUserID).
+      if (!this.currentUserID) {
+        this.scrubCalendarSessionState({
+          ClearRenderedState: true,
+          ResetLoadedFlag: true,
+          ReloadIfVisible: true,
+        });
+      }
     }
-    this.currentUserAddress = address;
     this.composerCtrl?.Update({ CurrentUserAddress: address });
     this.threadDetailCtrl?.Update({ CurrentUserAddress: address });
+  }
+
+  public UpdateCurrentUserID(userId: string | null): void {
+    const prevId = (this.currentUserID ?? '').trim().toLowerCase();
+    const nextId = (userId ?? '').trim().toLowerCase();
+    this.currentUserID = userId;
+    if (prevId !== nextId) {
+      this.scrubCalendarSessionState({
+        ClearRenderedState: true,
+        ResetLoadedFlag: true,
+        ReloadIfVisible: true,
+      });
+    }
+  }
+
+  /** Clear all in-memory calendar window cache entries and invalidate in-flight calendar loads cleanly. */
+  public InvalidateCalendarCache(): void {
+    this.scrubCalendarSessionState({
+      ClearRenderedState: false,
+      ResetLoadedFlag: true,
+      ReloadIfVisible: false,
+    });
+  }
+
+  /** Force a fresh foreground fetch for the active calendar window, clearing stale scope cache and re-prefetching adjacent windows. */
+  public async RefreshCalendar(): Promise<void> {
+    if (this.isDestroyed || !this.callbacks.OnLoadCalendarEvents) return;
+    const active = this.resolveActiveCalendarWindow();
+    await this.loadCalendarWindow(active.StartIso, active.EndIso, {
+      ForceRefresh: true,
+      AnchorDateKey: active.AnchorDateKey,
+      Mode: active.Mode,
+    });
   }
 
   /** Apply persisted or updated multi-pane layout dimensions & collapsed states without firing `OnLayoutChange`. */
@@ -752,9 +939,43 @@ export class MJInboxWorkspaceController {
     const previous = this.layoutPrefs;
     const next = NormalizeInboxLayoutPrefs(prefs, previous);
     this.layoutPrefs = next;
+    let needsFullSync = false;
     if (next.Density !== previous.Density) {
       this.streamState = { ...this.streamState, Density: next.Density };
       this.threadListCtrl?.Update({ Density: next.Density });
+    }
+    const nextUnreadOnly = Boolean(next.UnreadOnly);
+    const nextHasAttachmentsOnly =
+      this.streamState.ActiveView === 'attachments' ? false : Boolean(next.HasAttachmentsOnly);
+    if (
+      nextUnreadOnly !== Boolean(previous.UnreadOnly) ||
+      Boolean(next.HasAttachmentsOnly) !== Boolean(previous.HasAttachmentsOnly)
+    ) {
+      if (
+        nextUnreadOnly !== this.streamState.UnreadOnly ||
+        nextHasAttachmentsOnly !== Boolean(this.streamState.HasAttachmentsOnly)
+      ) {
+        this.pinnedReadThreadIDInUnreadView = null;
+        let updatedStream: InboxStreamFilterState = {
+          ...this.streamState,
+          UnreadOnly: nextUnreadOnly,
+          HasAttachmentsOnly: nextHasAttachmentsOnly,
+        };
+        if (this.explicitDeepLinkThreadID && updatedStream.ActiveView !== 'calendar') {
+          const deepThread = this.data.Threads.find((t) =>
+            InboxIdsEqual(t.ID, this.explicitDeepLinkThreadID),
+          );
+          if (deepThread) {
+            updatedStream = this.relaxStreamFiltersForDeepLinkedThread(
+              { ...updatedStream, SelectedThreadID: deepThread.ID },
+              deepThread,
+            );
+          }
+        }
+        this.streamState = updatedStream;
+        this.ensureValidSelection();
+        needsFullSync = true;
+      }
     }
     if (
       next.ThreadViewMode !== previous.ThreadViewMode ||
@@ -803,18 +1024,46 @@ export class MJInboxWorkspaceController {
         UndoSendDelaySeconds: undoDelay,
       });
     }
+    if (next.ShowMyDayRail !== previous.ShowMyDayRail) {
+      if (next.ShowMyDayRail) {
+        void this.ensureCalendarDataLoaded();
+      }
+      needsFullSync = true;
+    }
+    if (
+      next.CalendarViewMode !== previous.CalendarViewMode ||
+      !areStringListsEqual(next.HiddenCalendarSourceIDs, previous.HiddenCalendarSourceIDs)
+    ) {
+      const prevHidden = new Set(
+        (previous.HiddenCalendarSourceIDs ?? []).map((id) => id.trim().toLowerCase()),
+      );
+      const nextHidden = new Set(
+        (next.HiddenCalendarSourceIDs ?? []).map((id) => id.trim().toLowerCase()),
+      );
+      this.calendarSources = this.calendarSources.map((source) => {
+        const key = source.SourceID.trim().toLowerCase();
+        if (nextHidden.has(key)) return { ...source, Visible: false };
+        if (prevHidden.has(key)) return { ...source, Visible: true };
+        return source;
+      });
+      this.syncCalendarControllers();
+    }
     if (next.BumpOnOwnReply !== previous.BumpOnOwnReply) {
-      this.syncView(false);
+      needsFullSync = true;
     }
     this.rulesCtrl?.Update({ LayoutPrefs: next });
     if (this.container && this.rootEl) {
       const doc = this.container.ownerDocument;
-      if (next.NavMode !== previous.NavMode) {
-        this.renderTopbar(doc);
-        this.renderLeftRail(doc);
+      if (needsFullSync) {
+        this.syncView(false);
+      } else {
+        if (next.NavMode !== previous.NavMode) {
+          this.renderTopbar(doc);
+          this.renderLeftRail(doc);
+        }
+        if (next.ListCollapsed !== previous.ListCollapsed) this.renderCollapsedListStrip(doc);
+        this.applyLayoutStyles();
       }
-      if (next.ListCollapsed !== previous.ListCollapsed) this.renderCollapsedListStrip(doc);
-      this.applyLayoutStyles();
     }
   }
 
@@ -825,11 +1074,25 @@ export class MJInboxWorkspaceController {
     events: CalendarEventModel[],
     incompleteSources: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }> = [],
   ): void {
-    this.calendarSources = sources.map((s) => ({ ...s }));
+    // Authoritative external update invalidates any older in-flight window load and clears stale cached windows (M7).
+    const nextIds = new Set(sources.map((s) => s.SourceID.trim().toLowerCase()));
+    const removedAnySource = this.calendarSources.some((prev) => !nextIds.has(prev.SourceID.trim().toLowerCase()));
+    if (removedAnySource || sources.length === 0) {
+      this.calendarSessionEpoch++;
+      if (sources.length === 0) {
+        this.calendarWorkspaceCtrl?.CloseEventModal();
+      }
+    }
+    this.calendarWindowCache.Clear();
+    this.calendarWindowRequestGen++;
+    this.pendingCalendarWindow = null;
+    this.calendarSources = this.applyHiddenCalendarSourcePrefs(sources);
+    this.hasAuthoritativeCalendarSources = true;
     this.calendarEvents = [...events];
     this.myDayEvents = [...events];
     this.calendarDataVersion++;
     this.calendarIncompleteSources = [...incompleteSources];
+    this.calendarIsLoading = false;
     this.calendarLoadedOnce = true;
     this.syncCalendarControllers();
     if (this.container) {
@@ -846,6 +1109,64 @@ export class MJInboxWorkspaceController {
       void this.ensureCalendarDataLoaded();
     }
     this.syncView(false);
+  }
+
+  /** Synchronize whether the host-managed Scheduling panel is active under the unified topbar. */
+  public UpdateSchedulingActive(active: boolean): void {
+    const next = this.showSchedulingTab === false ? false : Boolean(active);
+    if (this.schedulingActive === next) {
+      // Do NOT clear pendingControlledExitTarget when a controlled sync tick replays active=true
+      // before an asynchronous host acceptance transitions SchedulingActive to false (Astra R4-M1).
+      return;
+    }
+    this.schedulingActive = next;
+    if (next) {
+      this.pendingControlledExitTarget = null;
+      this.clearAutoMarkReadTimer();
+      this.syncView(false);
+      if (this.controlledScheduling) {
+        this.callbacks.OnOpenScheduling?.();
+      }
+      return;
+    }
+    const deferredTarget = this.pendingControlledExitTarget;
+    this.pendingControlledExitTarget = null;
+    if (deferredTarget === 'calendar') {
+      this.applyCalendarViewTransition(true);
+      return;
+    }
+    if (deferredTarget === 'inbox') {
+      this.applyInboxViewTransition(true);
+      return;
+    }
+    if (this.streamState.ActiveView === 'calendar') {
+      void this.ensureCalendarDataLoaded();
+    }
+    this.syncView(false);
+  }
+
+  /** Synchronize whether Scheduling transitions are strictly host-controlled. */
+  public UpdateControlledScheduling(controlled: boolean): void {
+    this.controlledScheduling = Boolean(controlled);
+    if (!this.controlledScheduling) {
+      this.pendingControlledExitTarget = null;
+    }
+  }
+
+  /** Synchronize whether the Scheduling segment is shown in the topbar workspace switcher. */
+  public UpdateShowSchedulingTab(show: boolean | undefined): void {
+    if (this.showSchedulingTab === show) return;
+    this.showSchedulingTab = show;
+    if (show === false && this.schedulingActive) {
+      this.schedulingActive = false;
+      this.pendingControlledExitTarget = null;
+    }
+    this.syncView(false);
+  }
+
+  /** Return whether the unified workspace switcher currently has Scheduling active. */
+  public GetSchedulingActive(): boolean {
+    return this.schedulingActive;
   }
 
   public GetLayoutPrefs(): InboxWorkspaceLayoutPrefs {
@@ -866,6 +1187,50 @@ export class MJInboxWorkspaceController {
     const nextView = state.View ?? this.streamState.ActiveView;
     const nextChannel =
       state.ChannelTypeID !== undefined ? state.ChannelTypeID : this.streamState.ChannelTypeID;
+
+    // Clear stale declined controlled exit intent whenever explicit navigation supersedes it (Astra R5-M3).
+    if (this.pendingControlledExitTarget !== null && state.View !== undefined) {
+      const matchesPending =
+        (this.pendingControlledExitTarget === 'calendar' && nextView === 'calendar') ||
+        (this.pendingControlledExitTarget === 'inbox' && nextView === 'inbox');
+      if (!matchesPending) {
+        this.pendingControlledExitTarget = null;
+      }
+    }
+
+    if (nextView === 'calendar') {
+      if (this.streamState.ActiveView !== 'calendar') {
+        this.lastNonCalendarView = this.streamState.ActiveView;
+        this.lastNonCalendarThreadID = this.streamState.SelectedThreadID;
+        this.lastNonCalendarUserViewID = this.streamState.ActiveUserViewID ?? null;
+        this.lastNonCalendarUserViewIsCustom = Boolean(this.streamState.ActiveUserViewIsCustom);
+      }
+      this.pendingSelectedThreadID = null;
+      this.pendingScrollToThreadID = null;
+      this.explicitDeepLinkThreadID = null;
+      this.streamState = {
+        ...this.streamState,
+        ActiveView: 'calendar',
+        ActiveUserViewID: null,
+        ActiveUserViewIsCustom: false,
+        ChannelTypeID: nextChannel,
+        SelectedThreadID: null,
+      };
+      this.syncView(true);
+      return;
+    }
+
+    const viewChanged = state.View !== undefined && state.View !== this.streamState.ActiveView;
+    const channelChanged =
+      state.ChannelTypeID !== undefined &&
+      !InboxIdsEqual(state.ChannelTypeID, this.streamState.ChannelTypeID);
+    const requestedThreadOutsideCustomView = Boolean(
+      state.SelectedThreadID &&
+        this.streamState.ActiveUserViewID &&
+        !this.data.Threads.some((t) => InboxIdsEqual(t.ID, state.SelectedThreadID)),
+    );
+    const releaseCustomView = viewChanged || channelChanged || requestedThreadOutsideCustomView;
+
     const nextThread =
       state.SelectedThreadID !== undefined
         ? state.SelectedThreadID
@@ -874,6 +1239,13 @@ export class MJInboxWorkspaceController {
     this.streamState = {
       ...this.streamState,
       ActiveView: nextView,
+      ...(releaseCustomView
+        ? {
+            ActiveUserViewID: null,
+            ActiveUserViewIsCustom: false,
+            ...(viewChanged ? { HasAttachmentsOnly: false } : {}),
+          }
+        : {}),
       ChannelTypeID: nextChannel,
       SelectedThreadID: nextThread,
     };
@@ -882,8 +1254,12 @@ export class MJInboxWorkspaceController {
     if (state.SelectedThreadID === undefined || state.SelectedThreadID === null) {
       this.pendingSelectedThreadID = null;
       this.pendingScrollToThreadID = null;
+      if (state.SelectedThreadID === null || viewChanged) {
+        this.explicitDeepLinkThreadID = null;
+      }
       this.ensureValidSelection();
     } else {
+      this.explicitDeepLinkThreadID = state.SelectedThreadID;
       this.pendingScrollToThreadID = state.SelectedThreadID;
       const requested = this.data.Threads.find((t) => InboxIdsEqual(t.ID, state.SelectedThreadID));
       if (requested) {
@@ -891,15 +1267,17 @@ export class MJInboxWorkspaceController {
         const channelMatches =
           !this.streamState.ChannelTypeID ||
           InboxIdsEqual(requested.ChannelTypeID, this.streamState.ChannelTypeID);
-        this.streamState = {
-          ...this.streamState,
-          ActiveView: ThreadMatchesView(requested, this.streamState.ActiveView)
-            ? this.streamState.ActiveView
-            : this.resolveViewForThread(requested),
-          ChannelTypeID: channelMatches ? this.streamState.ChannelTypeID : null,
-          UnreadOnly: this.streamState.UnreadOnly && requested.IsRead ? false : this.streamState.UnreadOnly,
-          SelectedThreadID: requested.ID,
-        };
+        this.streamState = this.relaxStreamFiltersForDeepLinkedThread(
+          {
+            ...this.streamState,
+            ActiveView: ThreadMatchesView(requested, this.streamState.ActiveView)
+              ? this.streamState.ActiveView
+              : this.resolveViewForThread(requested),
+            ChannelTypeID: channelMatches ? this.streamState.ChannelTypeID : null,
+            SelectedThreadID: requested.ID,
+          },
+          requested,
+        );
       } else {
         this.pendingSelectedThreadID = state.SelectedThreadID;
       }
@@ -1029,6 +1407,13 @@ export class MJInboxWorkspaceController {
   /** Invalidate cached right-rail record previews (e.g. on refresh or `SpaceGrantRevoked`). */
   public InvalidatePreviewCache(recordKey?: string): void {
     this.revocationEpoch++;
+    if (!recordKey) {
+      this.scrubCalendarSessionState({
+        ClearRenderedState: true,
+        ResetLoadedFlag: true,
+        ReloadIfVisible: false,
+      });
+    }
     if (this.semanticPreviewOpen) this.CloseAttachmentPreview();
     this.threadDetailCtrl?.InvalidatePreviewCache(recordKey);
     this.relatedContextBridge?.Invalidate(recordKey);
@@ -1077,6 +1462,11 @@ export class MJInboxWorkspaceController {
 
   public Destroy(): void {
     this.isDestroyed = true;
+    this.calendarSessionEpoch++;
+    this.calendarWindowCache.Clear();
+    this.calendarWindowRequestGen++;
+    this.pendingCalendarWindow = null;
+    this.activeCalendarWindow = null;
     this.bulkOpGeneration++;
     this.multiSelectRevision++;
     this.isBulkActionPending = false;
@@ -1084,6 +1474,16 @@ export class MJInboxWorkspaceController {
     this.mediaPlaybackCoordinator.Clear();
     this.teardownChildren();
     this.topbarListeners.Clear();
+    this.topbarRightListeners.Clear();
+    this.topbarEl = null;
+    this.topbarNavRestoreEl = null;
+    this.topbarInboxModeBtn = null;
+    this.topbarInboxCountEl = null;
+    this.topbarCalendarModeBtn = null;
+    this.topbarSchedulingModeBtn = null;
+    this.topbarSearchBtn = null;
+    this.topbarRightEl = null;
+    this.topbarStructuralKey = null;
     this.railListeners.Clear();
     this.listStripListeners.Clear();
     this.splitters.Destroy();
@@ -1184,6 +1584,23 @@ export class MJInboxWorkspaceController {
    * the user hides/deactivates all accounts under that channel (or the channel itself is inactive),
    * preventing stranded empty `"Channel: <X> · All caught up"` views.
    */
+  private relaxStreamFiltersForDeepLinkedThread(
+    state: InboxStreamFilterState,
+    thread: InboxThreadModel,
+  ): InboxStreamFilterState {
+    const clearUnread = state.UnreadOnly && thread.IsRead;
+    const clearAttachments =
+      Boolean(state.HasAttachmentsOnly) && ResolveThreadAttachmentCount(thread) <= 0;
+    if (!clearUnread && !clearAttachments) {
+      return state;
+    }
+    return {
+      ...state,
+      UnreadOnly: clearUnread ? false : state.UnreadOnly,
+      HasAttachmentsOnly: clearAttachments ? false : state.HasAttachmentsOnly,
+    };
+  }
+
   private clearHiddenChannelFilterIfNeeded(): boolean {
     const activeChannelId = this.streamState.ChannelTypeID;
     if (!activeChannelId || this.data.IsLoading) {
@@ -1266,6 +1683,12 @@ export class MJInboxWorkspaceController {
   }
 
   private ensureValidSelection(): void {
+    if (this.streamState.ActiveView === 'calendar') {
+      if (this.streamState.SelectedThreadID !== null) {
+        this.streamState = { ...this.streamState, SelectedThreadID: null };
+      }
+      return;
+    }
     const visible = this.selectVisibleThreadsForStream(this.getActiveAccountThreads());
     if (visible.length === 0) {
       this.streamState = { ...this.streamState, SelectedThreadID: null };
@@ -1289,6 +1712,9 @@ export class MJInboxWorkspaceController {
   }
 
   private emitViewStateChangedIfNeeded(force = false): void {
+    if (this.schedulingActive) {
+      return;
+    }
     const hasAtt = Boolean(this.streamState.HasAttachmentsOnly);
     const key = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}|${hasAtt}`;
     if (!force && key === this.lastEmittedStateKey) {
@@ -1506,49 +1932,104 @@ export class MJInboxWorkspaceController {
       Now: this.calendarNow,
       Events: this.calendarEvents,
       IncompleteSources: this.calendarIncompleteSources,
+      IsLoading: this.calendarIsLoading,
       ViewMode: this.layoutPrefs.CalendarViewMode ?? 'week',
       Callbacks: {
         OnViewModeChanged: (mode: CalendarViewMode) => {
           this.changeLayout({ CalendarViewMode: mode });
         },
-        OnDateRangeChanged: (startIso, endIso) => {
-          void this.loadCalendarWindow(startIso, endIso);
+        OnToggleSourceVisibility: (sourceId: string, visible: boolean) => {
+          this.handleCalendarSourceVisibilityToggle(sourceId, visible);
         },
-        OnLoadEventDossier: (evt) => this.callbacks.OnLoadCalendarDossier?.(evt) ?? Promise.resolve(null),
-        OnCreateEvent: async (draft) => {
-          if (!this.callbacks.OnCreateCalendarEvent) return { Success: true };
-          const res = await this.callbacks.OnCreateCalendarEvent(draft);
-          if (res.Success && res.Event) {
-            this.reconcileCalendarMutation('create', res.Event);
-          }
-          return res;
+        OnDateRangeChanged: (startIso, endIso, anchorDateKey) => {
+          void this.loadCalendarWindow(startIso, endIso, {
+            AnchorDateKey: anchorDateKey,
+            Mode: this.layoutPrefs.CalendarViewMode ?? 'week',
+          });
         },
-        OnUpdateEvent: async (draft) => {
-          if (!this.callbacks.OnUpdateCalendarEvent) return { Success: true };
-          const res = await this.callbacks.OnUpdateCalendarEvent(draft);
-          if (res.Success && res.Event) {
-            this.reconcileCalendarMutation('update', res.Event);
-          }
-          return res;
-        },
-        OnCancelEvent: async (evt) => {
-          if (!this.callbacks.OnCancelCalendarEvent) return { Success: true };
-          const res = await this.callbacks.OnCancelCalendarEvent(evt);
-          if (res.Success) {
-            this.reconcileCalendarMutation('cancel', evt);
-          }
-          return res;
-        },
-        OnRespondToEvent: async (evt, response) => {
-          if (!this.callbacks.OnRespondToCalendarEvent) return { Success: true };
-          const res = await this.callbacks.OnRespondToCalendarEvent(evt, response);
-          if (res.Success) {
-            const nextStatus =
-              response === 'Accept' ? 'Accepted' : response === 'TentativelyAccept' ? 'Tentative' : 'Declined';
-            this.reconcileCalendarMutation('update', { ...evt, ResponseStatus: nextStatus });
-          }
-          return res;
-        },
+        OnRefresh: this.callbacks.OnLoadCalendarEvents
+          ? () => {
+              void this.RefreshCalendar();
+            }
+          : undefined,
+        OnLoadEventDossier: this.callbacks.OnLoadCalendarDossier
+          ? (evt) => this.callbacks.OnLoadCalendarDossier!(evt)
+          : undefined,
+        OnCreateEvent: this.callbacks.OnCreateCalendarEvent
+          ? async (draft) => {
+              const sessionEpoch = this.calendarSessionEpoch;
+              const res = await this.callbacks.OnCreateCalendarEvent!(draft);
+              if (
+                this.isDestroyed ||
+                sessionEpoch !== this.calendarSessionEpoch ||
+                !this.isCalendarSourceAuthorized(res.Event?.SourceID ?? draft.SourceID)
+              ) {
+                return { Success: false, ErrorMessage: 'Session changed while creating event.' };
+              }
+              if (res.Success && res.Event) {
+                this.reconcileCalendarMutation('create', res.Event);
+              }
+              return res;
+            }
+          : undefined,
+        OnUpdateEvent: this.callbacks.OnUpdateCalendarEvent
+          ? async (draft) => {
+              const sessionEpoch = this.calendarSessionEpoch;
+              const priorEvent = draft.ExistingEventID
+                ? (this.calendarEvents.find((e) => InboxIdsEqual(e.ID, draft.ExistingEventID)) ??
+                  this.myDayEvents.find((e) => InboxIdsEqual(e.ID, draft.ExistingEventID)) ??
+                  this.calendarWindowCache.FindEventByID(this.getCalendarScopeKey(), draft.ExistingEventID))
+                : null;
+              const res = await this.callbacks.OnUpdateCalendarEvent!(draft);
+              if (
+                this.isDestroyed ||
+                sessionEpoch !== this.calendarSessionEpoch ||
+                !this.isCalendarSourceAuthorized(res.Event?.SourceID ?? draft.SourceID)
+              ) {
+                return { Success: false, ErrorMessage: 'Session changed while updating event.' };
+              }
+              if (res.Success && res.Event) {
+                this.reconcileCalendarMutation('update', res.Event, priorEvent);
+              }
+              return res;
+            }
+          : undefined,
+        OnCancelEvent: this.callbacks.OnCancelCalendarEvent
+          ? async (evt) => {
+              const sessionEpoch = this.calendarSessionEpoch;
+              const res = await this.callbacks.OnCancelCalendarEvent!(evt);
+              if (
+                this.isDestroyed ||
+                sessionEpoch !== this.calendarSessionEpoch ||
+                !this.isCalendarSourceAuthorized(evt.SourceID)
+              ) {
+                return { Success: false, ErrorMessage: 'Session changed while cancelling event.' };
+              }
+              if (res.Success) {
+                this.reconcileCalendarMutation('cancel', evt);
+              }
+              return res;
+            }
+          : undefined,
+        OnRespondToEvent: this.callbacks.OnRespondToCalendarEvent
+          ? async (evt, response) => {
+              const sessionEpoch = this.calendarSessionEpoch;
+              const res = await this.callbacks.OnRespondToCalendarEvent!(evt, response);
+              if (
+                this.isDestroyed ||
+                sessionEpoch !== this.calendarSessionEpoch ||
+                !this.isCalendarSourceAuthorized(evt.SourceID)
+              ) {
+                return { Success: false, ErrorMessage: 'Session changed while submitting RSVP.' };
+              }
+              if (res.Success) {
+                const nextStatus =
+                  response === 'Accept' ? 'Accepted' : response === 'TentativelyAccept' ? 'Tentative' : 'Declined';
+                this.reconcileCalendarMutation('update', { ...evt, ResponseStatus: nextStatus });
+              }
+              return res;
+            }
+          : undefined,
         OnAttachEventToRecord: (evt) => this.callbacks.OnAttachCalendarEventToRecord?.(evt),
         OnOpenRecord: (entityName, recordId) => {
           this.callbacks.OnRecordOpenRequested?.(
@@ -1558,6 +2039,7 @@ export class MJInboxWorkspaceController {
         OnOpenThread: (threadId) => {
           this.streamState = { ...this.streamState, ActiveView: this.lastNonCalendarView, SelectedThreadID: threadId };
           this.pendingSelectedThreadID = threadId;
+          this.persistStreamPrefs({ ActiveView: this.lastNonCalendarView });
           this.syncView(true);
         },
         OnSearchAttendees: (q) => this.callbacks.OnSearchCalendarAttendees?.(q) ?? Promise.resolve([]),
@@ -1647,12 +2129,19 @@ export class MJInboxWorkspaceController {
   private syncView(notifyHostIfChanged: boolean): void {
     if (!this.container || !this.rootEl) return;
     const doc = this.container.ownerDocument;
+    const isSchedulingActive = this.schedulingActive;
+    this.rootEl.dataset['schedulingActive'] = isSchedulingActive ? 'true' : 'false';
 
     this.renderTopbar(doc);
 
     this.slotListeners.Clear();
     if (this.topBannerSlotEl) {
-      this.populateAgentSlot(doc, this.topBannerSlotEl, 'TopBannerSlot');
+      if (isSchedulingActive) {
+        this.topBannerSlotEl.style.display = 'none';
+      } else {
+        this.topBannerSlotEl.style.display = '';
+        this.populateAgentSlot(doc, this.topBannerSlotEl, 'TopBannerSlot');
+      }
     }
 
     const hasLoadError = Boolean(this.data.LoadError && this.data.LoadError.trim());
@@ -1662,35 +2151,41 @@ export class MJInboxWorkspaceController {
     this.stateListeners.Clear();
     if (this.errorStateHostEl) {
       ClearEl(this.errorStateHostEl);
-      this.errorStateHostEl.style.display = hasLoadError ? 'flex' : 'none';
-      if (hasLoadError) {
+      this.errorStateHostEl.style.display = !isSchedulingActive && hasLoadError ? 'flex' : 'none';
+      if (!isSchedulingActive && hasLoadError) {
         this.errorStateHostEl.appendChild(this.buildLoadErrorState(doc, this.data.LoadError!));
       }
     }
     if (this.onboardingHostEl) {
       ClearEl(this.onboardingHostEl);
-      this.onboardingHostEl.style.display = showZeroAccounts ? 'flex' : 'none';
-      if (showZeroAccounts) {
+      this.onboardingHostEl.style.display = !isSchedulingActive && showZeroAccounts ? 'flex' : 'none';
+      if (!isSchedulingActive && showZeroAccounts) {
         this.onboardingHostEl.appendChild(this.buildZeroAccountsOnboarding(doc));
       }
     }
-    const isCalendarMode = this.streamState.ActiveView === 'calendar';
-    if (!isCalendarMode) {
+    const isCalendarMode = !isSchedulingActive && this.streamState.ActiveView === 'calendar';
+    if (this.streamState.ActiveView !== 'calendar') {
       this.lastNonCalendarView = this.streamState.ActiveView;
-    } else if (!this.calendarLoadedOnce) {
+    } else if (isCalendarMode && !this.calendarLoadedOnce) {
       void this.ensureCalendarDataLoaded();
     }
     if (this.onboardingHostEl && isCalendarMode && (this.calendarSources.length > 0 || Boolean(this.callbacks.OnLoadCalendarEvents))) {
       this.onboardingHostEl.style.display = 'none';
     }
     if (this.workspaceEl) {
-      this.workspaceEl.style.display = hasLoadError || showZeroAccounts || isCalendarMode ? 'none' : '';
+      this.workspaceEl.style.display =
+        isSchedulingActive || hasLoadError || showZeroAccounts || isCalendarMode ? 'none' : '';
     }
     if (this.calendarHostEl) {
-      this.calendarHostEl.style.display = !hasLoadError && isCalendarMode ? 'flex' : 'none';
+      this.calendarHostEl.style.display = !isSchedulingActive && !hasLoadError && isCalendarMode ? 'flex' : 'none';
     }
     if (this.myDayRailHostEl) {
-      const showMyDay = !hasLoadError && !showZeroAccounts && !isCalendarMode && Boolean(this.layoutPrefs.ShowMyDayRail);
+      const showMyDay =
+        !isSchedulingActive &&
+        !hasLoadError &&
+        !showZeroAccounts &&
+        !isCalendarMode &&
+        Boolean(this.layoutPrefs.ShowMyDayRail);
       this.myDayRailHostEl.style.display = showMyDay ? 'flex' : 'none';
       if (showMyDay && !this.calendarLoadedOnce) {
         void this.ensureCalendarDataLoaded();
@@ -1792,6 +2287,7 @@ export class MJInboxWorkspaceController {
       OnBeforeThreadSelect: (args) => this.callbacks.OnBeforeThreadSelect?.(args),
       OnAfterThreadSelect: (args) => {
         const previousThreadId = this.streamState.SelectedThreadID;
+        this.explicitDeepLinkThreadID = null;
         this.pendingSelectedThreadID = null;
         this.pendingScrollToThreadID = null;
         if (!InboxIdsEqual(previousThreadId, args.ThreadID)) {
@@ -1811,14 +2307,18 @@ export class MJInboxWorkspaceController {
         this.openThreadContextMenu(thread, event);
       },
       OnToggleUnreadOnly: (next) => {
+        this.explicitDeepLinkThreadID = null;
         this.pinnedReadThreadIDInUnreadView = null;
         this.streamState = { ...this.streamState, UnreadOnly: next };
+        this.persistStreamPrefs({ UnreadOnly: next });
         this.ensureValidSelection();
         this.syncView(true);
       },
       OnToggleHasAttachmentsOnly: (next) => {
+        this.explicitDeepLinkThreadID = null;
         this.pinnedReadThreadIDInUnreadView = null;
         this.streamState = { ...this.streamState, HasAttachmentsOnly: next };
+        this.persistStreamPrefs({ HasAttachmentsOnly: next });
         this.ensureValidSelection();
         this.syncView(true);
       },
@@ -1827,6 +2327,7 @@ export class MJInboxWorkspaceController {
       },
       OnClearChannelFilter: () => {
         this.streamState = { ...this.streamState, ChannelTypeID: null };
+        this.persistStreamPrefs({ ChannelTypeID: null });
         this.ensureValidSelection();
         this.syncView(true);
       },
@@ -2202,7 +2703,18 @@ export class MJInboxWorkspaceController {
       OnUndoDelayChange: (seconds) => {
         void this.handleUndoDelayChange(seconds);
       },
-      OnResetLayout: () => this.changeLayout(NormalizeInboxLayoutPrefs(null)),
+      OnResetLayout: () =>
+        this.changeLayout({
+          ...NormalizeInboxLayoutPrefs(null),
+          UnreadOnly: this.layoutPrefs.UnreadOnly,
+          HasAttachmentsOnly: this.layoutPrefs.HasAttachmentsOnly,
+          ActiveView: this.layoutPrefs.ActiveView,
+          ActiveUserViewID: this.layoutPrefs.ActiveUserViewID,
+          ChannelTypeID: this.layoutPrefs.ChannelTypeID,
+          HiddenCalendarSourceIDs: [...(this.layoutPrefs.HiddenCalendarSourceIDs ?? [])],
+          SchedulingOpen: this.layoutPrefs.SchedulingOpen,
+          SchedulingSubView: this.layoutPrefs.SchedulingSubView,
+        }),
       OnSimulateTriagePlan: this.callbacks.OnSimulateTriagePlan,
       OnApplyTriagePlan: this.callbacks.OnApplyTriagePlan,
       OnRollbackTriagePlan: this.callbacks.OnRollbackTriagePlan
@@ -2304,16 +2816,126 @@ export class MJInboxWorkspaceController {
     }
   }
 
+  private isIntegratedSchedulingMode(): boolean {
+    if (this.showSchedulingTab === false) {
+      return false;
+    }
+    return Boolean(
+      this.showSchedulingTab ||
+        this.schedulingActive ||
+        this.callbacks.OnSchedulingActiveChange,
+    );
+  }
+
+  private hasSchedulingIntegration(): boolean {
+    if (this.showSchedulingTab === false) {
+      return false;
+    }
+    return this.isIntegratedSchedulingMode() || Boolean(this.callbacks.OnOpenScheduling);
+  }
+
+  private openInboxView(): void {
+    const wasScheduling = this.schedulingActive;
+    const wasCalendar = this.streamState.ActiveView === 'calendar';
+    if (!wasScheduling && !wasCalendar) {
+      return;
+    }
+    if (wasScheduling && this.controlledScheduling) {
+      this.pendingControlledExitTarget = 'inbox';
+      this.callbacks.OnSchedulingActiveChange?.(false, 'inbox');
+      return;
+    }
+    this.schedulingActive = false;
+    this.applyInboxViewTransition(wasScheduling, true);
+  }
+
+  private applyInboxViewTransition(wasScheduling: boolean, notifySchedulingExit = false): void {
+    const wasCalendar = this.streamState.ActiveView === 'calendar';
+    this.hasUserChangedView = true;
+    if (wasCalendar) {
+      const restoreUserViewId = this.lastNonCalendarUserViewID;
+      const restoreIsCustom = this.lastNonCalendarUserViewIsCustom;
+      this.streamState = {
+        ...this.streamState,
+        ActiveView: this.lastNonCalendarView,
+        ActiveUserViewID: restoreUserViewId,
+        ActiveUserViewIsCustom: restoreIsCustom,
+        SelectedThreadID: this.lastNonCalendarThreadID ?? this.streamState.SelectedThreadID,
+      };
+      this.persistStreamPrefs({
+        ActiveView: this.lastNonCalendarView,
+        ActiveUserViewID: restoreUserViewId,
+        SchedulingOpen: false,
+      });
+    }
+    this.ensureValidSelection();
+    if (wasScheduling && notifySchedulingExit) {
+      this.callbacks.OnSchedulingActiveChange?.(false, 'inbox');
+    }
+    this.syncView(true);
+  }
+
+  private openSchedulingView(): void {
+    if (!this.isIntegratedSchedulingMode()) {
+      this.callbacks.OnOpenScheduling?.();
+      return;
+    }
+    if (this.schedulingActive) {
+      return;
+    }
+    if (this.controlledScheduling) {
+      // Defer OnOpenScheduling side effect until the controlled host accepts via UpdateSchedulingActive(true) (Astra R4-M2).
+      this.callbacks.OnSchedulingActiveChange?.(true);
+      return;
+    }
+    // Intentionally do NOT set hasUserChangedView here so pending cold-boot hydration of the
+    // underlying saved Inbox view / channel still flows into streamState until the user clicks Inbox/Calendar (Astra H3).
+    this.schedulingActive = true;
+    this.clearAutoMarkReadTimer();
+    this.syncView(false);
+    this.callbacks.OnSchedulingActiveChange?.(true);
+    this.callbacks.OnOpenScheduling?.();
+  }
+
   private computeTopbarFingerprint(): string {
     const activeAccountCount = this.data.Accounts.filter((a) => a.IsActive).length;
     const hasTriageCallback = Boolean(this.callbacks.OnTriageThread);
-    const unreadUntriagedCount = hasTriageCallback
-      ? SelectVisibleThreads(this.getActiveAccountThreads(), this.streamState).filter(
-          (t) => !t.IsRead && !t.TriageSummary && !t.TriagePriority,
-        ).length
+    const isSchedulingActive = this.schedulingActive;
+    const isCalendarView = !isSchedulingActive && this.streamState.ActiveView === 'calendar';
+    const hasCalendarIntegration =
+      Boolean(this.callbacks.OnLoadCalendarEvents) ||
+      Boolean(this.callbacks.OnLoadCalendarSources) ||
+      this.calendarSources.length > 0 ||
+      this.calendarEvents.length > 0 ||
+      this.streamState.ActiveView === 'calendar';
+    const hasSchedulingIntegration = this.hasSchedulingIntegration();
+    const isIntegratedScheduling = this.isIntegratedSchedulingMode();
+    const inboxUnread = this.getEffectiveViewCounts().InboxUnread;
+    const now = this.calendarNow ?? new Date();
+    const todayCount = hasCalendarIntegration
+      ? ComputeMyDaySummary(this.myDayEvents, FormatCalendarDateKey(now), now).TotalTodayCount
       : 0;
+    const hasWritableCalendar = this.calendarSources.some(
+      (s) => s.Capabilities.SupportsCalendarWrite && s.CanEdit && s.HealthStatus === 'Healthy',
+    );
+    const canCreateCalendarEvent = Boolean(this.callbacks.OnCreateCalendarEvent) && hasWritableCalendar;
+    const unreadUntriagedCount =
+      hasTriageCallback && !isCalendarView && !isSchedulingActive
+        ? SelectVisibleThreads(this.getActiveAccountThreads(), this.streamState).filter(
+            (t) => !t.IsRead && !t.TriageSummary && !t.TriagePriority,
+          ).length
+        : 0;
     return JSON.stringify([
       this.layoutPrefs.NavMode === 'hidden',
+      isCalendarView,
+      isSchedulingActive,
+      isIntegratedScheduling,
+      hasCalendarIntegration,
+      hasSchedulingIntegration,
+      inboxUnread,
+      Boolean(this.layoutPrefs.ShowMyDayRail),
+      todayCount,
+      canCreateCalendarEvent,
       activeAccountCount === 0 || Boolean(this.data.LoadError),
       hasTriageCallback,
       unreadUntriagedCount,
@@ -2333,20 +2955,41 @@ export class MJInboxWorkspaceController {
       return;
     }
     this.lastTopbarFingerprint = nextFingerprint;
-    this.topbarListeners.Clear();
-    ClearEl(this.topbarHostEl);
 
-    const topbar = CreateEl(doc, 'header', 'mj-inbox-topbar');
+    const isSchedulingActive = this.schedulingActive;
+    const isCalendarView = !isSchedulingActive && this.streamState.ActiveView === 'calendar';
+    const isInboxActive = !isSchedulingActive && !isCalendarView;
+    const hasCalendarIntegration =
+      Boolean(this.callbacks.OnLoadCalendarEvents) ||
+      Boolean(this.callbacks.OnLoadCalendarSources) ||
+      this.calendarSources.length > 0 ||
+      this.calendarEvents.length > 0 ||
+      this.streamState.ActiveView === 'calendar';
+    const hasSchedulingIntegration = this.hasSchedulingIntegration();
+    const isIntegratedScheduling = this.isIntegratedSchedulingMode();
+    const inboxUnread = this.getEffectiveViewCounts().InboxUnread;
+    const structuralKey = `${hasCalendarIntegration}|${hasSchedulingIntegration}`;
 
-    // UI Name = "Inbox" (NEVER "Unified Inbox" in user-facing chrome!)
-    const left = CreateEl(doc, 'div', 'mj-inbox-topbar-left');
-    const brand = CreateEl(doc, 'div', 'mj-inbox-brand');
-    const mark = CreateEl(doc, 'span', 'mj-inbox-brand-mark');
-    const icon = CreateEl(doc, 'i', 'fa-solid fa-envelope');
-    icon.setAttribute('aria-hidden', 'true');
-    mark.appendChild(icon);
-    brand.append(mark, CreateEl(doc, 'span', undefined, 'Inbox'));
-    if (this.layoutPrefs.NavMode === 'hidden') {
+    // Preserve topbar & switcher DOM across mode switches so keyboard focus stays intact
+    // and Option C's CSS anchor morphing pill smoothly transitions between buttons (Astra M4).
+    if (
+      !this.topbarEl ||
+      !this.topbarHostEl.contains(this.topbarEl) ||
+      this.topbarStructuralKey !== structuralKey
+    ) {
+      this.topbarListeners.Clear();
+      this.topbarRightListeners.Clear();
+      ClearEl(this.topbarHostEl);
+      this.topbarStructuralKey = structuralKey;
+      this.topbarInboxModeBtn = null;
+      this.topbarInboxCountEl = null;
+      this.topbarCalendarModeBtn = null;
+      this.topbarSchedulingModeBtn = null;
+      this.topbarSearchBtn = null;
+
+      const topbar = CreateEl(doc, 'header', 'mj-inbox-topbar');
+      const left = CreateEl(doc, 'div', 'mj-inbox-topbar-left');
+
       const restore = CreateEl(doc, 'div', 'mj-inbox-nav-restore');
       restore.dataset['testid'] = 'inbox-nav-collapsed-strip';
       const slim = CreateInboxIconButton(doc, 'fa-solid fa-bars', 'Restore slim rail', 'inbox-restore-slim-btn');
@@ -2354,52 +2997,162 @@ export class MJInboxWorkspaceController {
       this.topbarListeners.Add(slim, 'click', () => this.changeLayout({ NavMode: 'slim' }));
       this.topbarListeners.Add(full, 'click', () => this.changeLayout({ NavMode: 'full' }));
       restore.append(slim, full);
+      this.topbarNavRestoreEl = restore;
       left.appendChild(restore);
-    }
-    left.appendChild(brand);
 
-    const hasCalendarIntegration =
-      Boolean(this.callbacks.OnLoadCalendarEvents) ||
-      Boolean(this.callbacks.OnLoadCalendarSources) ||
-      this.calendarSources.length > 0 ||
-      this.calendarEvents.length > 0 ||
-      this.streamState.ActiveView === 'calendar';
-    if (hasCalendarIntegration) {
-      const modeSwitch = CreateEl(doc, 'div', 'mj-cal-mode-switch');
-      modeSwitch.setAttribute('role', 'group');
-      modeSwitch.setAttribute('aria-label', 'Workspace mode');
-      const inboxModeBtn = CreateBtn(doc, 'mj-cal-mode-btn', 'Inbox', 'inbox-mode-inbox-btn');
-      inboxModeBtn.setAttribute('aria-pressed', String(this.streamState.ActiveView !== 'calendar'));
-      const calModeBtn = CreateBtn(doc, 'mj-cal-mode-btn', 'Calendar', 'inbox-mode-calendar-btn');
-      calModeBtn.setAttribute('aria-pressed', String(this.streamState.ActiveView === 'calendar'));
-      this.topbarListeners.Add(inboxModeBtn, 'click', () => {
-        if (this.streamState.ActiveView === 'calendar') {
-          this.streamState = { ...this.streamState, ActiveView: this.lastNonCalendarView };
-          this.syncView(true);
+      if (hasCalendarIntegration || hasSchedulingIntegration) {
+        // Option C: Morphing Workspace Switcher Pill replaces redundant static "Inbox" title next to toggle.
+        const modeSwitch = CreateEl(doc, 'nav', 'mj-cal-mode-switch');
+        modeSwitch.setAttribute('aria-label', 'Workspace switcher');
+        modeSwitch.dataset['testid'] = 'inbox-workspace-switcher';
+
+        const inboxModeBtn = CreateBtn(doc, 'mj-cal-mode-btn', '', 'inbox-mode-inbox-btn');
+        inboxModeBtn.setAttribute('aria-label', 'Inbox');
+        inboxModeBtn.title = 'Inbox';
+        const mailIcon = CreateEl(doc, 'i', 'fa-solid fa-envelope');
+        mailIcon.setAttribute('aria-hidden', 'true');
+        const inboxLabel = CreateEl(doc, 'span', 'mj-cal-mode-label', 'Inbox');
+        const badge = CreateEl(doc, 'span', 'mj-cal-mode-count', '');
+        badge.dataset['testid'] = 'inbox-mode-unread-badge';
+        inboxModeBtn.append(mailIcon, inboxLabel, badge);
+        this.topbarListeners.Add(inboxModeBtn, 'click', () => {
+          this.openInboxView();
+        });
+        modeSwitch.appendChild(inboxModeBtn);
+        this.topbarInboxModeBtn = inboxModeBtn;
+        this.topbarInboxCountEl = badge;
+
+        if (hasCalendarIntegration) {
+          const calModeBtn = CreateBtn(doc, 'mj-cal-mode-btn', '', 'inbox-mode-calendar-btn');
+          calModeBtn.setAttribute('aria-label', 'Calendar');
+          calModeBtn.title = 'Calendar';
+          const calIcon = CreateEl(doc, 'i', 'fa-regular fa-calendar');
+          calIcon.setAttribute('aria-hidden', 'true');
+          const calLabel = CreateEl(doc, 'span', 'mj-cal-mode-label', 'Calendar');
+          calModeBtn.append(calIcon, calLabel);
+          this.topbarListeners.Add(calModeBtn, 'click', () => {
+            this.openCalendarView();
+          });
+          modeSwitch.appendChild(calModeBtn);
+          this.topbarCalendarModeBtn = calModeBtn;
         }
-      });
-      this.topbarListeners.Add(calModeBtn, 'click', () => {
-        this.openCalendarView();
-      });
-      modeSwitch.append(inboxModeBtn, calModeBtn);
-      left.appendChild(modeSwitch);
+
+        if (hasSchedulingIntegration) {
+          const schedBtn = CreateBtn(doc, 'mj-cal-mode-btn', '', 'inbox-mode-scheduling-btn');
+          schedBtn.setAttribute('aria-label', 'Scheduling');
+          schedBtn.title = 'Scheduling';
+          const schedIcon = CreateEl(doc, 'i', 'fa-regular fa-clock');
+          schedIcon.setAttribute('aria-hidden', 'true');
+          const schedLabel = CreateEl(doc, 'span', 'mj-cal-mode-label', 'Scheduling');
+          schedBtn.append(schedIcon, schedLabel);
+          this.topbarListeners.Add(schedBtn, 'click', () => {
+            this.openSchedulingView();
+          });
+          modeSwitch.appendChild(schedBtn);
+          this.topbarSchedulingModeBtn = schedBtn;
+        }
+
+        left.appendChild(modeSwitch);
+      } else {
+        // Standalone Inbox-only host without calendar integration keeps compact Inbox brand label.
+        const brand = CreateEl(doc, 'div', 'mj-inbox-brand');
+        const mark = CreateEl(doc, 'span', 'mj-inbox-brand-mark');
+        const icon = CreateEl(doc, 'i', 'fa-solid fa-envelope');
+        icon.setAttribute('aria-hidden', 'true');
+        mark.appendChild(icon);
+        brand.append(mark, CreateEl(doc, 'span', undefined, 'Inbox'));
+        left.appendChild(brand);
+      }
+
+      const searchBtn = CreateBtn(doc, 'mj-inbox-search-trigger', '', 'inbox-open-search-btn');
+      searchBtn.setAttribute('aria-label', 'Search messages and records');
+      const searchLeft = CreateEl(doc, 'span', 'mj-inbox-search-trigger-left', 'Search messages, people, records...');
+      const kbd = CreateEl(doc, 'span', 'mj-inbox-kbd', '⌘K');
+      searchBtn.append(searchLeft, kbd);
+      this.topbarListeners.Add(searchBtn, 'click', () => this.OpenSearchModal());
+      this.topbarSearchBtn = searchBtn;
+
+      const right = CreateEl(doc, 'div', 'mj-inbox-topbar-right');
+      topbar.append(left, searchBtn, right);
+      this.topbarHostEl.appendChild(topbar);
+      this.topbarEl = topbar;
+      this.topbarRightEl = right;
     }
 
-    const searchBtn = CreateBtn(doc, 'mj-inbox-search-trigger', '', 'inbox-open-search-btn');
-    searchBtn.setAttribute('aria-label', 'Search messages and records');
-    const searchLeft = CreateEl(doc, 'span', 'mj-inbox-search-trigger-left', 'Search messages, people, records...');
-    const kbd = CreateEl(doc, 'span', 'mj-inbox-kbd', '⌘K');
-    searchBtn.append(searchLeft, kbd);
-    this.topbarListeners.Add(searchBtn, 'click', () => this.OpenSearchModal());
+    // Update persistent left-side switcher, search trigger & nav-restore state in place
+    if (this.topbarNavRestoreEl) {
+      this.topbarNavRestoreEl.hidden = !isInboxActive || this.layoutPrefs.NavMode !== 'hidden';
+    }
+    if (this.topbarSearchBtn) {
+      this.topbarSearchBtn.hidden = isSchedulingActive;
+    }
+    if (this.topbarInboxModeBtn) {
+      this.topbarInboxModeBtn.setAttribute('aria-pressed', String(isInboxActive));
+      if (isInboxActive) {
+        this.topbarInboxModeBtn.setAttribute('aria-current', 'page');
+      } else {
+        this.topbarInboxModeBtn.removeAttribute('aria-current');
+      }
+      this.topbarInboxModeBtn.setAttribute(
+        'aria-label',
+        inboxUnread > 0 ? `Inbox (${inboxUnread} unread)` : 'Inbox',
+      );
+    }
+    if (this.topbarInboxCountEl) {
+      this.topbarInboxCountEl.textContent = inboxUnread > 0 ? String(inboxUnread) : '';
+      this.topbarInboxCountEl.hidden = inboxUnread <= 0;
+    }
+    if (this.topbarCalendarModeBtn) {
+      this.topbarCalendarModeBtn.setAttribute('aria-pressed', String(isCalendarView));
+      if (isCalendarView) {
+        this.topbarCalendarModeBtn.setAttribute('aria-current', 'page');
+      } else {
+        this.topbarCalendarModeBtn.removeAttribute('aria-current');
+      }
+    }
+    if (this.topbarSchedulingModeBtn) {
+      if (isIntegratedScheduling) {
+        this.topbarSchedulingModeBtn.setAttribute('aria-pressed', String(isSchedulingActive));
+        if (isSchedulingActive) {
+          this.topbarSchedulingModeBtn.setAttribute('aria-current', 'page');
+        } else {
+          this.topbarSchedulingModeBtn.removeAttribute('aria-current');
+        }
+      } else {
+        this.topbarSchedulingModeBtn.removeAttribute('aria-pressed');
+        this.topbarSchedulingModeBtn.removeAttribute('aria-current');
+      }
+    }
 
-    const right = CreateEl(doc, 'div', 'mj-inbox-topbar-right');
+    // Refresh contextual right-side controls (+ Compose vs + New Event, My Day, AI Triage, Settings, Shortcuts)
+    const right = this.topbarRightEl;
+    if (!right) return;
+    this.topbarRightListeners.Clear();
+    ClearEl(right);
 
     const activeAccountCount = this.data.Accounts.filter((a) => a.IsActive).length;
-    const composeBtn = CreateBtn(doc, 'mj-inbox-btn-primary', '+ Compose', 'inbox-compose-btn');
-    composeBtn.disabled = activeAccountCount === 0 || Boolean(this.data.LoadError);
-    this.topbarListeners.Add(composeBtn, 'click', () => this.OpenComposeModal());
+    const hasWritableCalendar = this.calendarSources.some(
+      (s) => s.Capabilities.SupportsCalendarWrite && s.CanEdit && s.HealthStatus === 'Healthy',
+    );
+    const canCreateCalendarEvent = Boolean(this.callbacks.OnCreateCalendarEvent) && hasWritableCalendar;
 
-    if (this.callbacks.OnTriageThread) {
+    if (!isSchedulingActive && hasCalendarIntegration && !isCalendarView) {
+      const now = this.calendarNow ?? new Date();
+      const todayKey = FormatCalendarDateKey(now);
+      const todayCount = ComputeMyDaySummary(this.myDayEvents, todayKey, now).TotalTodayCount;
+      const myDayBtn = CreateBtn(doc, 'mj-cal-myday-toggle', '', 'inbox-my-day-toggle-btn');
+      myDayBtn.setAttribute('aria-pressed', String(Boolean(this.layoutPrefs.ShowMyDayRail)));
+      const myDayIcon = CreateEl(doc, 'i', 'fa-regular fa-calendar-check');
+      myDayIcon.setAttribute('aria-hidden', 'true');
+      myDayBtn.append(myDayIcon, CreateEl(doc, 'span', '', 'My Day'));
+      if (todayCount > 0) {
+        myDayBtn.appendChild(CreateEl(doc, 'span', 'mj-cal-myday-badge', `${todayCount} today`));
+      }
+      this.topbarRightListeners.Add(myDayBtn, 'click', () => this.ToggleMyDayRail());
+      right.appendChild(myDayBtn);
+    }
+
+    if (!isSchedulingActive && this.callbacks.OnTriageThread && !isCalendarView) {
       const unreadUntriaged = SelectVisibleThreads(this.getActiveAccountThreads(), this.streamState).filter(
         (t) => !t.IsRead && !t.TriageSummary && !t.TriagePriority,
       );
@@ -2416,10 +3169,27 @@ export class MJInboxWorkspaceController {
         unreadUntriaged.length > 0
           ? `Run AI triage on ${Math.min(unreadUntriaged.length, MAX_BATCH_TRIAGE_UNREAD)} unread conversation${unreadUntriaged.length === 1 ? '' : 's'}`
           : 'No untriaged unread threads in the current view';
-      this.topbarListeners.Add(triageAllBtn, 'click', () => {
+      this.topbarRightListeners.Add(triageAllBtn, 'click', () => {
         void this.handleBatchTriageUnread();
       });
       right.appendChild(triageAllBtn);
+    }
+
+    // Contextual right-side primary CTA (+ Compose in Inbox, + New Event in Calendar; omitted cleanly in Scheduling)
+    if (!isSchedulingActive) {
+      if (isCalendarView) {
+        const newEventCta = CreateBtn(doc, 'mj-inbox-btn-primary', '+ New Event', 'inbox-topbar-new-event-btn');
+        newEventCta.disabled = !canCreateCalendarEvent || Boolean(this.data.LoadError);
+        this.topbarRightListeners.Add(newEventCta, 'click', () => {
+          this.calendarWorkspaceCtrl?.OpenCreateModal();
+        });
+        right.appendChild(newEventCta);
+      } else {
+        const composeBtn = CreateBtn(doc, 'mj-inbox-btn-primary', '+ Compose', 'inbox-compose-btn');
+        composeBtn.disabled = activeAccountCount === 0 || Boolean(this.data.LoadError);
+        this.topbarRightListeners.Add(composeBtn, 'click', () => this.OpenComposeModal());
+        right.appendChild(composeBtn);
+      }
     }
 
     const govBtn = CreateInboxIconButton(
@@ -2428,29 +3198,13 @@ export class MJInboxWorkspaceController {
       'Inbox Settings',
       'inbox-open-governance-btn',
     );
-    this.topbarListeners.Add(govBtn, 'click', () => this.OpenSettings('display'));
+    this.topbarRightListeners.Add(govBtn, 'click', () => this.OpenSettings('display'));
 
     const shortcutsBtn = CreateBtn(doc, 'mj-inbox-icon-btn', '?', 'inbox-open-shortcuts-btn');
     shortcutsBtn.setAttribute('aria-label', 'Keyboard shortcuts');
-    this.topbarListeners.Add(shortcutsBtn, 'click', () => this.rulesCtrl?.Open('shortcuts'));
+    this.topbarRightListeners.Add(shortcutsBtn, 'click', () => this.rulesCtrl?.Open('shortcuts'));
 
-    if (hasCalendarIntegration && this.streamState.ActiveView !== 'calendar') {
-      const now = this.calendarNow ?? new Date();
-      const todayKey = FormatCalendarDateKey(now);
-      const todayCount = ComputeMyDaySummary(this.myDayEvents, todayKey, now).TotalTodayCount;
-      const myDayBtn = CreateBtn(doc, 'mj-cal-myday-toggle', '', 'inbox-my-day-toggle-btn');
-      myDayBtn.setAttribute('aria-pressed', String(Boolean(this.layoutPrefs.ShowMyDayRail)));
-      myDayBtn.appendChild(doc.createTextNode('My Day'));
-      if (todayCount > 0) {
-        myDayBtn.appendChild(CreateEl(doc, 'span', 'mj-cal-myday-badge', `${todayCount} today`));
-      }
-      this.topbarListeners.Add(myDayBtn, 'click', () => this.ToggleMyDayRail());
-      right.appendChild(myDayBtn);
-    }
-
-    right.append(composeBtn, govBtn, shortcutsBtn);
-    topbar.append(left, searchBtn, right);
-    this.topbarHostEl.appendChild(topbar);
+    right.append(govBtn, shortcutsBtn);
   }
 
   private buildLoadErrorState(doc: Document, errorMessage: string): HTMLElement {
@@ -2790,15 +3544,23 @@ export class MJInboxWorkspaceController {
         btn.appendChild(countEl);
       }
       this.railListeners.Add(btn, 'click', () => {
+        this.hasUserChangedView = true;
         this.pendingSelectedThreadID = null;
+        const nextUserViewId = matchingStdView?.ID ?? null;
         this.streamState = {
           ...this.streamState,
           ActiveView: viewKey,
-          ActiveUserViewID: matchingStdView?.ID ?? null,
+          ActiveUserViewID: nextUserViewId,
           ActiveUserViewIsCustom: false,
           ChannelTypeID: null,
           HasAttachmentsOnly: false,
         };
+        this.persistStreamPrefs({
+          ActiveView: viewKey,
+          ActiveUserViewID: nextUserViewId,
+          ChannelTypeID: null,
+          HasAttachmentsOnly: false,
+        });
         if (matchingStdView) {
           void this.callbacks.OnSelectUserView?.(matchingStdView);
         } else {
@@ -2843,14 +3605,21 @@ export class MJInboxWorkspaceController {
   }
 
   private selectUserView(view: InboxUserViewModel): void {
+    this.hasUserChangedView = true;
     this.pendingSelectedThreadID = null;
+    const nextView = view.StandardViewKey ?? 'inbox';
     this.streamState = {
       ...this.streamState,
-      ActiveView: view.StandardViewKey ?? 'inbox',
+      ActiveView: nextView,
       ActiveUserViewID: view.ID,
-          ActiveUserViewIsCustom: view.IsCustom,
+      ActiveUserViewIsCustom: view.IsCustom,
       ChannelTypeID: null,
     };
+    this.persistStreamPrefs({
+      ActiveView: nextView,
+      ActiveUserViewID: view.ID,
+      ChannelTypeID: null,
+    });
     void this.callbacks.OnSelectUserView?.(view);
     this.ensureValidSelection();
     this.syncView(true);
@@ -2882,7 +3651,8 @@ export class MJInboxWorkspaceController {
       const remaining = (this.data.UserViews ?? []).filter((v) => !InboxIdsEqual(v.ID, userViewID));
       this.data = { ...this.data, UserViews: remaining };
       if (InboxIdsEqual(this.streamState.ActiveUserViewID, userViewID)) {
-        this.streamState = { ...this.streamState, ActiveView: 'inbox', ActiveUserViewID: null };
+        this.streamState = { ...this.streamState, ActiveView: 'inbox', ActiveUserViewID: null, ActiveUserViewIsCustom: false };
+        this.persistStreamPrefs({ ActiveView: 'inbox', ActiveUserViewID: null });
         void this.callbacks.OnSelectUserView?.(null);
       }
       this.pushToast('Custom view deleted.', 'info');
@@ -2972,6 +3742,7 @@ export class MJInboxWorkspaceController {
       return button;
     };
     const select = (view: InboxViewKey, unread: boolean) => {
+      this.hasUserChangedView = true;
       this.pendingSelectedThreadID = null;
       this.streamState = {
         ...this.streamState,
@@ -2982,6 +3753,13 @@ export class MJInboxWorkspaceController {
         UnreadOnly: unread,
         HasAttachmentsOnly: false,
       };
+      this.persistStreamPrefs({
+        ActiveView: view,
+        ActiveUserViewID: null,
+        ChannelTypeID: null,
+        UnreadOnly: unread,
+        HasAttachmentsOnly: false,
+      });
       void this.callbacks.OnSelectUserView?.(null);
       this.ensureValidSelection();
       this.syncView(true);
@@ -3015,7 +3793,9 @@ export class MJInboxWorkspaceController {
       chBtn.appendChild(CreateVendorChannelIcon(doc, ResolveVendorIconKind(ch), 15));
       this.railListeners.Add(chBtn, 'click', () => {
         this.pendingSelectedThreadID = null;
-        this.streamState = { ...this.streamState, ChannelTypeID: isSelected ? null : ch.ID };
+        const nextChannelId = isSelected ? null : ch.ID;
+        this.streamState = { ...this.streamState, ChannelTypeID: nextChannelId };
+        this.persistStreamPrefs({ ChannelTypeID: nextChannelId });
         this.ensureValidSelection();
         this.syncView(true);
       });
@@ -3466,6 +4246,45 @@ export class MJInboxWorkspaceController {
     this.emitLayoutChange();
   }
 
+  private persistStreamPrefs(patch: Partial<InboxWorkspaceLayoutPrefs>): void {
+    this.layoutPrefs = NormalizeInboxLayoutPrefs(patch, this.layoutPrefs);
+    this.emitLayoutChange();
+  }
+
+  private applyHiddenCalendarSourcePrefs(
+    sources: ReadonlyArray<CalendarSourceSummary>,
+  ): CalendarSourceSummary[] {
+    const hiddenSet = new Set(
+      (this.layoutPrefs.HiddenCalendarSourceIDs ?? []).map((id) => id.trim().toLowerCase()),
+    );
+    return sources.map((source) => {
+      const isHiddenByPref = hiddenSet.has(source.SourceID.trim().toLowerCase());
+      return {
+        ...source,
+        Visible: isHiddenByPref ? false : source.Visible !== false,
+      };
+    });
+  }
+
+  private handleCalendarSourceVisibilityToggle(sourceId: string, visible: boolean): void {
+    const normalizedId = sourceId.trim();
+    if (!normalizedId) return;
+    const targetLower = normalizedId.toLowerCase();
+    this.calendarSources = this.calendarSources.map((source) =>
+      source.SourceID.trim().toLowerCase() === targetLower
+        ? { ...source, Visible: visible }
+        : source,
+    );
+    const existingHidden = this.layoutPrefs.HiddenCalendarSourceIDs ?? [];
+    const filtered = existingHidden.filter((id) => id.trim().toLowerCase() !== targetLower);
+    const nextHidden = visible ? filtered : [...filtered, normalizedId];
+    this.layoutPrefs = NormalizeInboxLayoutPrefs(
+      { HiddenCalendarSourceIDs: nextHidden },
+      this.layoutPrefs,
+    );
+    this.emitLayoutChange();
+  }
+
   private emitLayoutChange(): void {
     this.callbacks.OnLayoutChange?.({ ...this.layoutPrefs });
   }
@@ -3506,7 +4325,24 @@ export class MJInboxWorkspaceController {
             }
           : account,
       );
+      const prevActiveAccountSig = this.data.Accounts
+        .filter((a) => a.IsActive)
+        .map((a) => a.ID.trim().toLowerCase())
+        .sort()
+        .join(',');
       this.data = { ...this.data, Accounts: accounts };
+      const nextActiveAccountSig = accounts
+        .filter((a) => a.IsActive)
+        .map((a) => a.ID.trim().toLowerCase())
+        .sort()
+        .join(',');
+      if (prevActiveAccountSig !== nextActiveAccountSig) {
+        this.scrubCalendarSessionState({
+          ClearRenderedState: true,
+          ResetLoadedFlag: true,
+          ReloadIfVisible: false,
+        });
+      }
       this.clearHiddenChannelFilterIfNeeded();
       this.ensureValidSelection();
       this.syncView(true);
@@ -3842,11 +4678,14 @@ export class MJInboxWorkspaceController {
       btn.append(left, pip);
 
       this.railListeners.Add(btn, 'click', () => {
+        this.hasUserChangedView = true;
         this.pendingSelectedThreadID = null;
+        const nextChannelId = isSelected ? null : ch.ID;
         this.streamState = {
           ...this.streamState,
-          ChannelTypeID: isSelected ? null : ch.ID,
+          ChannelTypeID: nextChannelId,
         };
+        this.persistStreamPrefs({ ChannelTypeID: nextChannelId });
         this.ensureValidSelection();
         this.syncView(true);
       });
@@ -4001,6 +4840,9 @@ export class MJInboxWorkspaceController {
   }
 
   private scheduleAutoMarkReadOnOpen(threadID: string): void {
+    if (this.schedulingActive || this.streamState.ActiveView === 'calendar') {
+      return;
+    }
     const key = threadID.toLowerCase();
     if (this.manuallyMarkedUnreadThreadIds.has(key)) {
       return;
@@ -4019,7 +4861,7 @@ export class MJInboxWorkspaceController {
     this.autoMarkReadTimer = setTimeout(() => {
       this.autoMarkReadTimer = null;
       this.autoMarkReadPendingThreadId = null;
-      if (this.isDestroyed) return;
+      if (this.isDestroyed || this.schedulingActive || this.streamState.ActiveView === 'calendar') return;
       if ((this.layoutPrefs.AutoMarkReadMode ?? 'on-open') !== 'on-open') return;
       if (!InboxIdsEqual(this.streamState.SelectedThreadID, threadID)) return;
       this.maybeAutoMarkThreadRead(threadID, true);
@@ -6193,6 +7035,10 @@ export class MJInboxWorkspaceController {
         return;
       }
 
+      if (this.schedulingActive && command !== 'CloseModal' && command !== 'OpenShortcuts') {
+        return;
+      }
+
       if (command === 'OpenSearch') {
         keyEvt.preventDefault();
         this.OpenSearchModal();
@@ -6418,10 +7264,46 @@ export class MJInboxWorkspaceController {
     }
   }
   private openCalendarView(anchorDateKey?: string, selectEventId?: string): void {
+    const wasScheduling = this.schedulingActive;
+    if (wasScheduling && this.controlledScheduling) {
+      this.pendingControlledExitTarget = 'calendar';
+      this.callbacks.OnSchedulingActiveChange?.(false, 'calendar');
+      return;
+    }
+    this.schedulingActive = false;
+    this.applyCalendarViewTransition(wasScheduling, true, anchorDateKey, selectEventId);
+  }
+
+  private applyCalendarViewTransition(
+    wasScheduling: boolean,
+    notifySchedulingExit = false,
+    anchorDateKey?: string,
+    selectEventId?: string,
+  ): void {
+    this.hasUserChangedView = true;
     if (this.streamState.ActiveView !== 'calendar') {
       this.lastNonCalendarView = this.streamState.ActiveView;
+      this.lastNonCalendarThreadID = this.streamState.SelectedThreadID;
+      this.lastNonCalendarUserViewID = this.streamState.ActiveUserViewID ?? null;
+      this.lastNonCalendarUserViewIsCustom = Boolean(this.streamState.ActiveUserViewIsCustom);
     }
-    this.streamState = { ...this.streamState, ActiveView: 'calendar' };
+    this.pendingSelectedThreadID = null;
+    this.pendingScrollToThreadID = null;
+    this.explicitDeepLinkThreadID = null;
+    this.streamState = {
+      ...this.streamState,
+      ActiveView: 'calendar',
+      ActiveUserViewID: null,
+      ActiveUserViewIsCustom: false,
+      SelectedThreadID: null,
+    };
+    this.persistStreamPrefs({
+      ActiveView: 'calendar',
+      SchedulingOpen: false,
+    });
+    if (wasScheduling && notifySchedulingExit) {
+      this.callbacks.OnSchedulingActiveChange?.(false, 'calendar');
+    }
     if (anchorDateKey) {
       this.calendarWorkspaceCtrl?.Update({ AnchorDateKey: anchorDateKey });
     }
@@ -6435,49 +7317,423 @@ export class MJInboxWorkspaceController {
   private async ensureCalendarDataLoaded(): Promise<void> {
     if (this.calendarLoadedOnce) return;
     this.calendarLoadedOnce = true;
-    const now = new Date();
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7);
-    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 21);
-    await this.loadCalendarWindow(start.toISOString(), end.toISOString());
+    const active = this.resolveActiveCalendarWindow();
+    await this.loadCalendarWindow(active.StartIso, active.EndIso, {
+      AnchorDateKey: active.AnchorDateKey,
+      Mode: active.Mode,
+    });
   }
 
-  private async loadCalendarWindow(startIso: string, endIso: string): Promise<void> {
-    if (!this.callbacks.OnLoadCalendarEvents) return;
-    const reqGen = ++this.calendarWindowRequestGen;
-    this.pendingCalendarWindow = { StartIso: startIso, EndIso: endIso };
-    try {
-      const res = await this.callbacks.OnLoadCalendarEvents(startIso, endIso);
-      if (this.isDestroyed || reqGen !== this.calendarWindowRequestGen) return;
-      this.pendingCalendarWindow = null;
-      if (res.Success === false) {
-        if (this.calendarEvents.length === 0) this.calendarLoadedOnce = false;
-        this.pushToast(res.ErrorMessage ?? 'Unable to refresh calendar events.', 'error');
-        return;
+  private resolveActiveCalendarWindow(): {
+    StartIso: string;
+    EndIso: string;
+    AnchorDateKey: string;
+    Mode: CalendarViewMode;
+  } {
+    if (this.activeCalendarWindow) {
+      return this.activeCalendarWindow;
+    }
+    const now = this.calendarNow ?? new Date();
+    const mode = this.layoutPrefs.CalendarViewMode ?? 'week';
+    const win = ComputeCalendarVisibleWindow(mode, now);
+    return {
+      StartIso: win.StartIso,
+      EndIso: win.EndIso,
+      AnchorDateKey: FormatCalendarDateKey(now),
+      Mode: mode,
+    };
+  }
+
+  private getCalendarPrincipalKey(): string {
+    return BuildCalendarCacheScopeKey({
+      UserID: this.currentUserID ?? this.currentUserAddress,
+      AccountIDs: this.data.Accounts.filter((a) => a.IsActive).map((a) => a.ID),
+    });
+  }
+
+  private getCalendarScopeKey(): string {
+    return BuildCalendarCacheScopeKey({
+      UserID: this.currentUserID ?? this.currentUserAddress,
+      AccountIDs: this.data.Accounts.filter((a) => a.IsActive).map((a) => a.ID),
+      CalendarSourceIDs: this.calendarSources.map((s) => s.SourceID),
+    });
+  }
+
+  private scrubCalendarSessionState(options: {
+    ClearRenderedState: boolean;
+    ResetLoadedFlag: boolean;
+    ReloadIfVisible: boolean;
+    TrackLoaderForSwap?: boolean;
+  }): void {
+    this.calendarWindowCache.Clear();
+    this.calendarWindowRequestGen++;
+    this.pendingCalendarWindow = null;
+    this.calendarIsLoading = false;
+    if (options.ResetLoadedFlag) {
+      this.calendarLoadedOnce = false;
+    }
+    if (options.ClearRenderedState) {
+      this.calendarSessionEpoch++;
+      if (options.TrackLoaderForSwap !== false) {
+        const scrubEpoch = this.calendarSessionEpoch;
+        this.calendarLoaderAtLastScrub = this.callbacks.OnLoadCalendarEvents;
+        this.hasPendingLoaderSwapAfterScrub = true;
+        queueMicrotask(() => {
+          if (this.calendarSessionEpoch === scrubEpoch) {
+            this.hasPendingLoaderSwapAfterScrub = false;
+            this.calendarLoaderAtLastScrub = undefined;
+          }
+        });
       }
-      if (res.Sources) this.calendarSources = res.Sources;
-      this.calendarEvents = res.Events;
-      this.calendarIncompleteSources = res.IncompleteSources ?? [];
+      this.calendarSources = [];
+      this.hasAuthoritativeCalendarSources = false;
+      this.calendarEvents = [];
+      this.myDayEvents = [];
+      this.calendarIncompleteSources = [];
       this.calendarDataVersion++;
-      const nowMs = (this.calendarNow ?? new Date()).getTime();
-      const winStartMs = new Date(startIso).getTime();
-      const winEndMs = new Date(endIso).getTime();
-      if (!Number.isNaN(winStartMs) && !Number.isNaN(winEndMs) && nowMs >= winStartMs && nowMs < winEndMs) {
-        this.myDayEvents = [...res.Events];
-      }
+      this.calendarWorkspaceCtrl?.CloseEventModal();
+      this.calendarWorkspaceCtrl?.SelectEventByID(null);
       this.syncCalendarControllers();
       if (this.container) {
         this.lastTopbarFingerprint = null;
         this.renderTopbar(this.container.ownerDocument);
       }
+    } else {
+      this.syncCalendarControllers();
+    }
+    if (
+      options.ReloadIfVisible &&
+      !this.isDestroyed &&
+      (this.streamState.ActiveView === 'calendar' || Boolean(this.layoutPrefs.ShowMyDayRail))
+    ) {
+      void this.ensureCalendarDataLoaded();
+    }
+  }
+
+  private async loadCalendarWindow(
+    startIso: string,
+    endIso: string,
+    options?: {
+      ForceRefresh?: boolean;
+      BypassCache?: boolean;
+      AnchorDateKey?: string;
+      Mode?: CalendarViewMode;
+    },
+  ): Promise<void> {
+    if (!this.callbacks.OnLoadCalendarEvents || this.isDestroyed) return;
+    this.calendarLoadedOnce = true;
+
+    const reqStartMs = new Date(startIso).getTime();
+    const reqEndMs = new Date(endIso).getTime();
+    const hasValidRange = !Number.isNaN(reqStartMs) && !Number.isNaN(reqEndMs) && reqEndMs > reqStartMs;
+    const mode = options?.Mode ?? this.layoutPrefs.CalendarViewMode ?? 'week';
+    const anchorDateKey =
+      options?.AnchorDateKey ??
+      FormatCalendarDateKey(hasValidRange ? new Date(reqStartMs) : (this.calendarNow ?? new Date()));
+    this.activeCalendarWindow = { StartIso: startIso, EndIso: endIso, AnchorDateKey: anchorDateKey, Mode: mode };
+
+    const originPrincipalKey = this.getCalendarPrincipalKey();
+    const originSourcesSig = computeCalendarSourcesSignature(this.calendarSources);
+    const scopeKey = this.getCalendarScopeKey();
+    const bypassCache = Boolean(options?.ForceRefresh || options?.BypassCache);
+    if (!bypassCache && hasValidRange) {
+      const hit = this.calendarWindowCache.GetCoveredEvents(scopeKey, reqStartMs, reqEndMs);
+      if (hit.Hit) {
+        this.calendarWindowRequestGen++;
+        this.pendingCalendarWindow = null;
+        this.calendarIsLoading = false;
+        this.applyLoadedCalendarWindow(hit.Events, hit.IncompleteSources, reqStartMs, reqEndMs);
+        this.scheduleAdjacentCalendarPrefetch(
+          scopeKey,
+          originPrincipalKey,
+          originSourcesSig,
+          mode,
+          reqStartMs,
+          reqEndMs,
+          this.calendarWindowCache.Generation,
+        );
+        return;
+      }
+    }
+
+    if (options?.ForceRefresh) {
+      this.calendarWindowCache.InvalidateScope(scopeKey);
+    }
+
+    const rawFetchWin = hasValidRange
+      ? ComputeFetchWindowForMode(mode, anchorDateKey, reqStartMs, reqEndMs)
+      : { StartMs: reqStartMs, EndMs: reqEndMs, StartIso: startIso, EndIso: endIso };
+    const fetchWin =
+      hasValidRange && rawFetchWin.StartMs === reqStartMs && rawFetchWin.EndMs === reqEndMs
+        ? { StartMs: reqStartMs, EndMs: reqEndMs, StartIso: startIso, EndIso: endIso }
+        : rawFetchWin;
+
+    const reqGen = ++this.calendarWindowRequestGen;
+    this.pendingCalendarWindow = { StartIso: startIso, EndIso: endIso };
+    this.calendarIsLoading = true;
+    this.syncCalendarControllers();
+
+    try {
+      const res = await this.calendarWindowCache.GetOrFetchWindow(
+        scopeKey,
+        fetchWin.StartMs,
+        fetchWin.EndMs,
+        () => this.callbacks.OnLoadCalendarEvents!(fetchWin.StartIso, fetchWin.EndIso),
+        {
+          BypassCache: bypassCache,
+          ShouldCacheResult: (candidate) => {
+            if (this.isDestroyed || this.getCalendarPrincipalKey() !== originPrincipalKey) return false;
+            if (!candidate.Sources) return true;
+            return computeCalendarSourcesSignature(candidate.Sources) === originSourcesSig;
+          },
+        },
+      );
+      if (this.isDestroyed || reqGen !== this.calendarWindowRequestGen) {
+        return;
+      }
+      if (this.getCalendarPrincipalKey() !== originPrincipalKey) {
+        this.pendingCalendarWindow = null;
+        this.calendarIsLoading = false;
+        this.syncCalendarControllers();
+        return;
+      }
+      this.pendingCalendarWindow = null;
+      this.calendarIsLoading = false;
+      if (res.Success === false) {
+        if (this.calendarEvents.length === 0) this.calendarLoadedOnce = false;
+        this.syncCalendarControllers();
+        this.pushToast(res.ErrorMessage ?? 'Unable to refresh calendar events.', 'error');
+        return;
+      }
+      let sourcesChanged = false;
+      if (res.Sources) {
+        const nextSig = computeCalendarSourcesSignature(res.Sources);
+        sourcesChanged = nextSig !== originSourcesSig;
+        const allowedSourceIds = new Set(res.Sources.map((s) => s.SourceID.trim().toLowerCase()));
+        this.calendarSources = this.applyHiddenCalendarSourcePrefs(res.Sources);
+        this.hasAuthoritativeCalendarSources = true;
+        if (res.Sources.length === 0) {
+          this.calendarSessionEpoch++;
+          this.calendarWorkspaceCtrl?.CloseEventModal();
+        }
+        this.myDayEvents = this.myDayEvents.filter((evt) =>
+          allowedSourceIds.has(evt.SourceID.trim().toLowerCase()),
+        );
+      }
+      const postScopeKey = this.getCalendarScopeKey();
+      const postSourcesSig = computeCalendarSourcesSignature(this.calendarSources);
+      const isComplete = !res.IncompleteSources || res.IncompleteSources.length === 0;
+      if ((postScopeKey !== scopeKey || sourcesChanged) && hasValidRange) {
+        this.calendarWindowCache.InvalidateScope(scopeKey);
+        if (postScopeKey !== scopeKey) {
+          this.calendarWindowCache.InvalidateScope(postScopeKey);
+        }
+        if (isComplete) {
+          this.calendarWindowCache.StoreWindow(
+            postScopeKey,
+            fetchWin.StartMs,
+            fetchWin.EndMs,
+            res.Events,
+            res.IncompleteSources,
+          );
+        }
+      }
+      const displayEvents =
+        hasValidRange && (fetchWin.StartMs !== reqStartMs || fetchWin.EndMs !== reqEndMs)
+          ? res.Events.filter((evt) => DoesEventOverlapWindow(evt, reqStartMs, reqEndMs))
+          : res.Events;
+      this.applyLoadedCalendarWindow(
+        displayEvents,
+        res.IncompleteSources ?? [],
+        fetchWin.StartMs,
+        fetchWin.EndMs,
+        res.Events,
+      );
+      if (hasValidRange) {
+        this.scheduleAdjacentCalendarPrefetch(
+          postScopeKey,
+          originPrincipalKey,
+          postSourcesSig,
+          mode,
+          fetchWin.StartMs,
+          fetchWin.EndMs,
+          this.calendarWindowCache.Generation,
+        );
+      }
     } catch (err) {
       if (this.isDestroyed || reqGen !== this.calendarWindowRequestGen) return;
       this.pendingCalendarWindow = null;
+      this.calendarIsLoading = false;
       if (this.calendarEvents.length === 0) this.calendarLoadedOnce = false;
+      this.syncCalendarControllers();
       this.pushToast(err instanceof Error ? err.message : 'Unable to load calendar events.', 'error');
     }
   }
 
-  private reconcileCalendarMutation(kind: 'create' | 'update' | 'cancel', event: CalendarEventModel): void {
+  private applyLoadedCalendarWindow(
+    displayEvents: CalendarEventModel[],
+    incompleteSources: CalendarIncompleteSourceModel[],
+    coverageStartMs: number,
+    coverageEndMs: number,
+    myDayCandidateEvents?: CalendarEventModel[],
+  ): void {
+    this.calendarEvents = displayEvents;
+    this.calendarIncompleteSources = incompleteSources;
+    this.calendarDataVersion++;
+    this.refreshMyDayEventsFromWindow(displayEvents, coverageStartMs, coverageEndMs, myDayCandidateEvents);
+    this.syncCalendarControllers();
+    if (this.container) {
+      this.lastTopbarFingerprint = null;
+      this.renderTopbar(this.container.ownerDocument);
+    }
+  }
+
+  private refreshMyDayEventsFromWindow(
+    displayEvents: CalendarEventModel[],
+    coverageStartMs: number,
+    coverageEndMs: number,
+    myDayCandidateEvents?: CalendarEventModel[],
+  ): void {
+    const now = this.calendarNow ?? new Date();
+    const currentWeek = ComputeCalendarVisibleWindow('week', now);
+    // Always prefer full current-week coverage from cache (even when currently viewing another week).
+    const cachedWeek = this.calendarWindowCache.GetCoveredEvents(
+      this.getCalendarScopeKey(),
+      currentWeek.StartMs,
+      currentWeek.EndMs,
+    );
+    if (cachedWeek.Hit) {
+      this.myDayEvents = [...cachedWeek.Events];
+      return;
+    }
+    const nowMs = now.getTime();
+    if (
+      Number.isNaN(coverageStartMs) ||
+      Number.isNaN(coverageEndMs) ||
+      nowMs < coverageStartMs ||
+      nowMs >= coverageEndMs
+    ) {
+      return;
+    }
+    if (coverageStartMs <= currentWeek.StartMs && coverageEndMs >= currentWeek.EndMs) {
+      this.myDayEvents = [...(myDayCandidateEvents ?? displayEvents)];
+      return;
+    }
+    if (this.myDayEvents.length === 0) {
+      this.myDayEvents = [...(myDayCandidateEvents ?? displayEvents)];
+    }
+  }
+
+  private syncMyDayFromCurrentWeekCache(): void {
+    if (this.isDestroyed) return;
+    const now = this.calendarNow ?? new Date();
+    const scopeKey = this.getCalendarScopeKey();
+    const currentWeek = ComputeCalendarVisibleWindow('week', now);
+    const cachedWeek = this.calendarWindowCache.GetCoveredEvents(
+      scopeKey,
+      currentWeek.StartMs,
+      currentWeek.EndMs,
+    );
+    if (cachedWeek.Hit) {
+      this.myDayEvents = [...cachedWeek.Events];
+    } else {
+      // Partial current-week coverage (e.g., Thursday-starting Agenda prefetch): reconcile every covered day in the week.
+      const weekStart = new Date(currentWeek.StartMs);
+      let updatedAnyDay = false;
+      let merged = [...this.myDayEvents];
+      for (let d = 0; d < 7; d++) {
+        const dayWin = ComputeCalendarVisibleWindow('day', AddDays(weekStart, d));
+        const cachedDay = this.calendarWindowCache.GetCoveredEvents(scopeKey, dayWin.StartMs, dayWin.EndMs);
+        if (!cachedDay.Hit) continue;
+        updatedAnyDay = true;
+        const kept = merged.filter((evt) => !DoesEventOverlapWindow(evt, dayWin.StartMs, dayWin.EndMs));
+        const byKey = new Map<string, CalendarEventModel>();
+        for (const evt of kept) byKey.set(CalendarEventStableKey(evt), evt);
+        for (const evt of cachedDay.Events) byKey.set(CalendarEventStableKey(evt), evt);
+        merged = Array.from(byKey.values());
+      }
+      if (!updatedAnyDay) return;
+      this.myDayEvents = merged.sort((a, b) => a.StartIso.localeCompare(b.StartIso) || a.ID.localeCompare(b.ID));
+    }
+    this.syncCalendarControllers();
+    if (this.container) {
+      this.lastTopbarFingerprint = null;
+      this.renderTopbar(this.container.ownerDocument);
+    }
+  }
+
+  private scheduleAdjacentCalendarPrefetch(
+    scopeKey: string,
+    originPrincipalKey: string,
+    originSourcesSig: string,
+    mode: CalendarViewMode,
+    anchorStartMs: number,
+    anchorEndMs: number,
+    cacheGen: number,
+  ): void {
+    if (this.isDestroyed || !this.callbacks.OnLoadCalendarEvents) return;
+    if (this.calendarWindowCache.Generation !== cacheGen) return;
+    if (this.getCalendarPrincipalKey() !== originPrincipalKey) return;
+    const windowsToPrefetch = [...ComputeAdjacentPrefetchWindows(mode, anchorStartMs, anchorEndMs)];
+    // If My Day has no current-week data yet (e.g., user switched identity while viewing a distant week),
+    // also warm the current week silently so My Day stays accurate without jumping the viewport.
+    const currentWeek = ComputeCalendarVisibleWindow('week', this.calendarNow ?? new Date());
+    const alreadyCoversCurrentWeek =
+      (anchorStartMs <= currentWeek.StartMs && anchorEndMs >= currentWeek.EndMs) ||
+      windowsToPrefetch.some((w) => w.StartMs <= currentWeek.StartMs && w.EndMs >= currentWeek.EndMs) ||
+      this.calendarWindowCache.GetCoveredEvents(scopeKey, currentWeek.StartMs, currentWeek.EndMs).Hit;
+    if (this.myDayEvents.length === 0 && !alreadyCoversCurrentWeek) {
+      windowsToPrefetch.push(currentWeek);
+    }
+    for (const win of windowsToPrefetch) {
+      if (this.isDestroyed || this.calendarWindowCache.Generation !== cacheGen) return;
+      void this.calendarWindowCache
+        .PrefetchWindow(
+          scopeKey,
+          win.StartMs,
+          win.EndMs,
+          () => this.callbacks.OnLoadCalendarEvents!(win.StartIso, win.EndIso),
+          {
+            ShouldCacheResult: (candidate) => {
+              if (this.isDestroyed || this.getCalendarPrincipalKey() !== originPrincipalKey) return false;
+              if (!candidate.Sources) return true;
+              return computeCalendarSourcesSignature(candidate.Sources) === originSourcesSig;
+            },
+          },
+        )
+        .then(() => {
+          if (
+            !this.isDestroyed &&
+            this.calendarWindowCache.Generation === cacheGen &&
+            this.getCalendarPrincipalKey() === originPrincipalKey
+          ) {
+            this.syncMyDayFromCurrentWeekCache();
+          }
+        });
+    }
+  }
+
+  private isCalendarSourceAuthorized(sourceId: string | null | undefined): boolean {
+    if (!this.hasAuthoritativeCalendarSources) return true;
+    if (!sourceId) return false;
+    return this.calendarSources.some((s) => InboxIdsEqual(s.SourceID, sourceId));
+  }
+
+  private reconcileCalendarMutation(
+    kind: 'create' | 'update' | 'cancel',
+    event: CalendarEventModel,
+    previousEvent?: CalendarEventModel | null,
+  ): void {
+    const existingPrior =
+      previousEvent ??
+      (kind === 'update' ? this.calendarEvents.find((e) => InboxIdsEqual(e.ID, event.ID)) ?? null : null);
+    this.calendarWindowCache.InvalidateEvent(this.getCalendarScopeKey(), event, existingPrior);
+
+    // Never reinsert an event belonging to a source that is no longer in the authoritative source list.
+    if (kind !== 'cancel' && !this.isCalendarSourceAuthorized(event.SourceID)) {
+      return;
+    }
+
     const applyTo = (list: CalendarEventModel[]): CalendarEventModel[] => {
       if (kind === 'cancel') {
         return list.filter((e) => !InboxIdsEqual(e.ID, event.ID));
@@ -6491,6 +7747,9 @@ export class MJInboxWorkspaceController {
     const pendingWindowToReload = this.pendingCalendarWindow;
     this.pendingCalendarWindow = null;
     this.calendarWindowRequestGen++;
+    if (!pendingWindowToReload) {
+      this.calendarIsLoading = false;
+    }
     this.calendarEvents = applyTo(this.calendarEvents);
     this.myDayEvents = applyTo(this.myDayEvents);
     this.calendarDataVersion++;
@@ -6499,7 +7758,9 @@ export class MJInboxWorkspaceController {
     // If a navigation window load was in flight when this mutation succeeded, re-fetch that window
     // fresh after invalidation so the user never stays stranded on the previous month's events.
     if (pendingWindowToReload && !this.isDestroyed) {
-      void this.loadCalendarWindow(pendingWindowToReload.StartIso, pendingWindowToReload.EndIso);
+      void this.loadCalendarWindow(pendingWindowToReload.StartIso, pendingWindowToReload.EndIso, {
+        BypassCache: true,
+      });
     }
   }
 
@@ -6508,6 +7769,7 @@ export class MJInboxWorkspaceController {
       Sources: this.calendarSources,
       Events: this.calendarEvents,
       IncompleteSources: this.calendarIncompleteSources,
+      IsLoading: this.calendarIsLoading,
       ViewMode: this.layoutPrefs.CalendarViewMode ?? 'week',
     });
     this.myDayRailCtrl?.Update({
@@ -6518,6 +7780,30 @@ export class MJInboxWorkspaceController {
     });
   }
 
+}
+
+function computeCalendarSourcesSignature(sources: ReadonlyArray<CalendarSourceSummary>): string {
+  return sources
+    .map((s) =>
+      [
+        s.SourceID.trim().toLowerCase(),
+        s.CanEdit ? '1' : '0',
+        s.HealthStatus,
+        s.Capabilities.SupportsCalendarRead ? '1' : '0',
+        s.Capabilities.SupportsCalendarWrite ? '1' : '0',
+        s.Capabilities.SupportsFreeBusy ? '1' : '0',
+        s.Capabilities.SupportsFindMeetingTimes ? '1' : '0',
+        s.Capabilities.SupportsRSVP ? '1' : '0',
+        s.Capabilities.SupportsRecurrence ? '1' : '0',
+        s.Capabilities.SupportsOnlineMeetingCreation ? '1' : '0',
+        s.Capabilities.OnlineMeetingProvider ?? '',
+        s.Capabilities.SupportsMultipleCalendars ? '1' : '0',
+        s.Capabilities.SupportsRoomResources ? '1' : '0',
+        s.Capabilities.SupportsIncrementalSync ? '1' : '0',
+      ].join(':'),
+    )
+    .sort()
+    .join('|');
 }
 
 function sameThreadSelection(a: string | null, b: string | null): boolean {

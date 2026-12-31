@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ParseInboxViewKey,
+} from '../index.js';
+import {
   AddCalendarDays,
   AnnotateEventsWithConflicts,
   BuildAgendaDayGroups,
@@ -19,10 +22,9 @@ import {
   IntersectCalendarCapabilities,
   IntervalsOverlapHalfOpen,
   LayoutTimedEventsForDay,
-  ParseInboxViewKey,
   ResolveCalendarFeatureVisibility,
   type CalendarEventModel,
-} from '../index.js';
+} from '@memberjunction/calendar-core';
 
 describe('L0 Calendar Engines (shared by Web and Mobile)', () => {
   it('ParseInboxViewKey accepts calendar view key', () => {

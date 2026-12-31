@@ -239,10 +239,17 @@ const componentRegistrySchema = z.object({
 /**
  * Unified notification delivery (#5983). Each names a configured Communication Provider; unset falls back to the
  * NOTIFICATION_EMAIL_PROVIDER / NOTIFICATION_SMS_PROVIDER environment variables, then SendGrid / Twilio.
+ *
+ * SMS is bring-your-own-carrier: `smsProviders` is an ordered fallback chain (e.g. `['Telnyx', 'Twilio']`) that takes
+ * precedence over the single `smsProvider` (env: NOTIFICATION_SMS_PROVIDERS, comma-separated). `smsMessageType` names
+ * the provider message type to send as (env: NOTIFICATION_SMS_MESSAGE_TYPE, default 'Standard SMS').
  */
 const notificationsSchema = z.object({
   emailProvider: z.string().optional(),
+  emailSenderId: z.string().optional(),
   smsProvider: z.string().optional(),
+  smsProviders: z.array(z.string()).optional(),
+  smsMessageType: z.string().optional(),
   pushProvider: z.string().optional(),
 }).passthrough();
 
@@ -1275,6 +1282,18 @@ const limitsProgressDetectorSchema = z.object({
 }).passthrough();
 
 const limitsResourceGuardsSchema = z.object({
+  maxViewRows: z.number().int().positive().safe().optional(),
+  MaxViewRows: z.number().int().positive().safe().optional(),
+  maxQueryRows: z.number().int().positive().safe().optional(),
+  MaxQueryRows: z.number().int().positive().safe().optional(),
+  maxResultBytes: z.number().int().positive().safe().optional(),
+  MaxResultBytes: z.number().int().positive().safe().optional(),
+  maxBatchItems: z.number().int().positive().safe().optional(),
+  MaxBatchItems: z.number().int().positive().safe().optional(),
+  maxBatchBytes: z.number().int().positive().safe().optional(),
+  MaxBatchBytes: z.number().int().positive().safe().optional(),
+  maxVectorBatchSize: z.number().int().positive().safe().optional(),
+  MaxVectorBatchSize: z.number().int().positive().safe().optional(),
   maxValidationRetries: z.number().int().positive().optional(),
   MaxValidationRetries: z.number().int().positive().optional(),
   maxConsecutiveFailedSteps: z.number().int().positive().optional(),
@@ -1401,6 +1420,18 @@ export const LimitsConfigSchema = z.object({
 }).passthrough();
 
 const configInfoSchema = z.object({
+  graphqlQueryLimits: z.object({
+    MaxDepth: z.number().int().positive().optional(),
+    MaxAliases: z.number().int().nonnegative().optional(),
+  }).optional(),
+  usage: z.object({
+    DailyRecipients: z.number().int().positive().default(100), // Allow individual correspondence while bounding bulk delivery.
+    DailyCostUsd: z.number().finite().positive().default(10), // Bound daily direct model spend when no lower budget applies.
+    EstimatedCostUsd: z.number().finite().positive().default(0.1), // Reserve a share for calls lacking a vendor estimate.
+    RequireRedis: z.boolean().default(false),
+    AllowedDomains: z.array(z.string().trim().min(1)).default([]),
+    AllowedRecipients: z.array(z.string().trim().min(1)).default([]),
+  }).optional().default({}),
   userHandling: userHandlingInfoSchema,
   userImpersonation: UserImpersonationConfigSchema.optional().default({}),
   bulkEdit: z.object({ previewTokenSecret: z.string().optional().default(process.env.MJ_BULK_EDIT_PREVIEW_SECRET || '') }).optional().default({}),

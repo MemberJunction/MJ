@@ -1,5 +1,205 @@
 # Change Log - @memberjunction/cli
 
+## 6.3.0-edge.8
+
+### Minor Changes
+
+- a44b618: Add MJ Bench core infrastructure (`mj-bench/` store, Draft 2020-12 schemas, immutable `mj-bench-v1.0.json` manifest, declarative `MJ: AI Configurations`, configuration-aware preferred model selection in `BaseModelRunner`, `AIConfigurationID` and judge configuration execution binding, `MJBenchEngine`, `mj test bench` CLI subcommands, Testing Workbench `MJ Bench` tab, and release-cut gate workflow) and fix three UI polish defects in the Testing Workbench (`0 / 0` canary coverage display, `EVALUATION` score pill clipping, and `Eval Architect` drawer bottom clearance).
+- e0e6006: Add unified `WorldManifest` schema, validator, additive OpenApp DAG composer, `{{world.*}}` variable resolver, and Node IO subpath; add `PlaywrightTestDriver` and `metadata/test-types/.playwright-test-type.json`; add fail-safe `IntegrationTestDriver` `noTeardown` mode (`MJ_ESTATE_CERTIFICATION=1` / `MJ_IT_NO_TEARDOWN=1`); register all 26 Core MJ `packages/IntegrationTests/world/*.mjs` seeders in `world-modules`; wire `docker/regression/world-vars.mjs`; wire `EvaluateSuiteSkipGate` into `mj test run`; and add `mj test estate-certify` CLI command with SHA-bound receipts and opt-in release certification workflow documentation.
+
+### Patch Changes
+
+- 968b551: Finish #5517 by having `mj app enable` refresh the managed Open App client bootstrap block in MJExplorer's `class-registrations-manifest.ts` (and `public-pages.generated.ts`) from the freshly updated `mj.config.cjs`, restoring imports that were commented out while the app was Disabled. Also close two upgrade rollback gaps in `@memberjunction/open-app-engine`: snapshot Explorer's generated manifest/public-pages files alongside package files during upgrade, and catch `BumpPrefixedDependencies` errors in `HandlePackageInstallation` so written `package.json` files are rolled back cleanly.
+- 89b1eeb: Add PostgreSQL support (including SSL and token auth) and clean pool teardown to `@memberjunction/ai-cli`, await action execution log persistence before provider shutdown, and allow runtime CLI commands (`mj queue *` and `mj ai *`) to authenticate with `DB_USERNAME`/`DB_PASSWORD` (`DB_USER` is accepted as an alias) without requiring `CODEGEN_DB_*` credentials. These commands send the user identity that row-level security policies check, keep running when PostgreSQL drops an idle connection, and refuse to mix the runtime and CodeGen logins. `mj ai` follows `dbEncrypt` and `dbTrustServerCertificate` on SQL Server, where it used to always trust the server certificate. The `mj.config.cjs` in the MJ repo turns an unset `DB_TRUST_SERVER_CERTIFICATE` into `false`, as `mj migrate` does, so a server with a self-signed certificate now needs `DB_TRUST_SERVER_CERTIFICATE=1`; the error says so.
+- eedf365: Add Contract C Slice C/S-1 inert Harbor task bundle interoperability: `@memberjunction/testing-harbor` with strongly-typed `task.toml` parsing and validation, deterministic length-prefixed SHA-256 `taskDigestSha256` calculation, safe `reward.json` / `reward.txt` parsing, strict path-traversal/symlink/hardlink/archive-bomb defenses (including bounded pure-TS tar/tar.gz decoding), `MJ: Tests` `Configuration.harbor` import/export mapping, `mj harbor` CLI commands, and the standalone L1/L2 `<mj-harbor-import-preview>` widget using semantic `--mj-*` tokens and `mjButton` with zero untrusted code execution.
+- f6f497a: Fix nine PostgreSQL runtime, migration-converter, CodeGen, workspace, and durable-execution bugs while maintaining full SQL Server parity:
+  - **PG-BUG-01 (`SqlLogger` & `PostgreSQLDialect`)**: Use dialect-aware `sql-formatter` (`postgresql` vs `tsql`), comment/string-aware T-SQL `BEGIN`/`END` post-processing, collision-free placeholder masking, and lexically sound `EscapeFlywayStringInterpolation` for dollar-quoted scalar strings and `DO`/`AS` bodies.
+  - **PG-BUG-02 & PG-BUG-09 (`SQLConverter`, `SQLGlotTS`, `MJCLI`)**: Emit quoted schema creation headers when converting `--split --schema <app>`, preserve `${flyway:defaultSchema}`, add scope- and schema-aware `BOOLEAN` `1`/`0` literal coercion across `INSERT ... SELECT`, `UNION`/`EXCEPT`/`INTERSECT`, `UPDATE`/`DELETE` joins, `ISNULL`/`COALESCE`, CTEs, correlated subqueries, and incremental cross-file DDL delta tracking without future-migration leakage.
+  - **PG-BUG-03, PG-BUG-04 & PG-BUG-08 (`CodeGenLib`)**: Preserve `AllowsNull = false` on virtual entity primary keys and soft PKs, recognize materialized views (`relkind IN ('v','m')`), harden case-insensitive/escaped `excludeTables`/`excludeSchemas` matching, detect base views missing newly-added physical table columns on PostgreSQL (`relkind = 'r'`), honor `baseViewExcludedFields` with `extraBaseTableColumns`, and keep `EntityField` sequence aligned after `ALTER TABLE ADD COLUMN`.
+  - **PG-BUG-05 (`MJCLI` `dev-workspace`)**: Respect `0.x` semver compatibility lines, prune excluded-importer and family-shadowed transitive subgraphs in both pnpm and npm lockfiles, and lift same-line resolutions within voting members so direct overrides never downgrade required transitive exports.
+  - **PG-BUG-06 (`SplitTests`, `MJCore`)**: Persist `SplitTestEngine.RecordExposure` events when `MJ: Engagement Events` sets `AllowCreateAPI = false` through full `BaseEntity.Save()` via a database-provider-only `AllowServerInternalCreate` / `AllowServerInternalUpdate` gate (keeping external GraphQL `AllowCreateAPI = false` closed), preserving Deny-wins role `CanCreate` + API-key scope, Create FLS suppression, Create RLS, validation, hooks, least-privilege stored procedures (`spUpdateSplitTestAssignment` + `spCreateEngagementEvent`), `RecordChange` audit history, transaction-scoped advisory/applock serialization, and post-commit privacy scrubbing.
+  - **PG-BUG-07 (`MJExplorer`)**: Declare direct `decimal.js` and `react-aria` dependencies in `packages/MJExplorer/package.json` for strict pnpm workspaces.
+  - **PG-PARITY-01 (`MJCore`, `TaskGraph`, `MJServer`)**: Enable `TaskGraphDispatcher` and `MJServerWorkQueueProviderSource` on PostgreSQL via `CreateIndependentInstance` / `ReleaseIndependentInstance`, drain nested transactions on release, serialize/drain task heartbeats, release failed execution providers before acquiring failure providers, guard `Stop()` during startup/recovery, and duck-type `mssql.ConnectionPool`.
+
+- 4e81ce2: Fix `mj migrate convert --split` dropping mj-sync log save blocks when comments contain apostrophes, `EXEC` mentions, trailing notes, or block comments between `-- Save` and `DECLARE`, when multi-line string literals contain `GO` lines, or when stored query literals mention `sp_executesql` or `SERVERPROPERTY` (#7732).
+- 7e8675f: MJAPI starts after `mj migrate` on a new or upgraded database, without a manual `mj rls reconcile` (#8237).
+  - `mj migrate` now rebuilds field-level security rows and native RLS policies after a successful run, also when no migration was pending. It never drops a policy. It exits non-zero when the rebuild fails, and warns when the migration login is not in the RLS bypass role.
+  - New read-only command `mj rls check`: it runs the MJAPI startup RLS check with the MJAPI login, and exits non-zero when MJAPI would refuse to start.
+  - PostgreSQL: the policy and view digests no longer depend on the session `search_path`. Migration `V202612282155` corrects the digests that earlier migrations stamped with the core schema in `search_path`.
+
+- 235b9fe: MJ Bench v1.1: add Model, Model-Family, and Blended Config benchmarking (`configKind`, `vendor`, `modelFamily`, `modelsUsed`, zero-boilerplate `--model`/`--models`/`--family` runtime pinning, opt-in Model Family presets under `metadata-optional/mj-bench/`, and Kind/Vendor filter pills & provenance in the Benchmarks UI) and integrate direct `MJBenchEngine` `inconclusive` verdict classification (exit code `2`), empirical variance calibration (`mj test bench calibrate` / `--calibrate N`), and `--advisory` shadow-mode release gating.
+- 1bb8485: Check already-installed dependent apps' recorded version ranges before upgrading an Open App, refusing the upgrade without `--force` and emitting a warning when `--force` is specified. Added `--force` flag to `mj app upgrade` to match `mj app remove`.
+- a44c6d3: Harden the PostgreSQL migration converter toolchain across both the split/AST (`mj_postgres.py`, `MJPostgresTranspiler`, `MigrationConverter`) and legacy rule-based (`SQLConverter` rules) paths:
+  - Translate `SWITCHOFFSET`, clamp `DATETIME2` / `DATETIMEOFFSET` precision to PostgreSQL's 6-digit limit (mapping `CAST(... AS DATETIME2)` to naive `TIMESTAMP`), and rewrite matching-base `DATEADD`/`DATEDIFF` truncation idioms to `date_trunc(...)` (#7675).
+  - Preserve column types and multi-word PostgreSQL types in legacy `AlterTableRule` `ALTER COLUMN`, add dependent-view drop preludes for `ALTER COLUMN ... TYPE` / `DROP COLUMN`, and separate adjacent semicolon-less `ALTER TABLE` statements (#5539, #6252, #3345).
+  - Capture and restore dependent views, dependent functions/procedures, and view/routine grants around `ViewRule` `42P16` `CASCADE` rebuilds, and emit `RAISE WARNING` diagnostics on `CASCADE` routine drops (#5835).
+  - Add configurable `--transpile-timeout` CLI flags on `mj migrate convert` and `mj migrate rebake` plus `MJ_SQLGLOT_TIMEOUT_MS` environment override (#5363).
+  - Replace polynomial-ReDoS regexes in `ProcedureToFunctionRule`, `TriggerRule`, `TypeResolver`, and `mj_postgres.py` with linear scans (#6479).
+  - Protect string literals from SQL type replacement via `TransformCodeOnly`, harden `DECLARE` + bare `IF` blocks, support `IF COL_LENGTH` + `sys.default_constraints` sequences, and align Open App schema registration literals with PostgreSQL case folding (#5567).
+  - Make constraint catalog lookups case-insensitive, emit dual-case `DROP CONSTRAINT IF EXISTS` for mixed-case baseline constraints, and recover gracefully on missing entities during `--bake-codegen` / `rebake` (#6252).
+  - Emit visible `sp_refreshview` warnings in split `.pg.sql` output, guard dependent `SET NOT NULL` after unhandled `UPDATE` statements by promoting to `needs-hand-authoring`, and unwrap `CONVERT(VARBINARY, ...)` inside `HASHBYTES` (#6538).
+  - Harden `AddNullsNotDistinct` for expression indexes with nested parentheses and inline column `UNIQUE`, coerce unparenthesized boolean comparisons in filtered unique index `WHERE` clauses (#5194), and preserve hand-authored `.pg.sql` files without baker markers during `rebake` (#3345).
+  - Update `scripts/ss-pg-view-equivalence.mjs` to discover all `migrations/v*/` eras (#5015) and add the base-view non-virtual column exposure invariant to `scripts/pg-migrate-only-invariants.sql` (#3869).
+
+- 3ec436f: Grant temporary PostgreSQL `CREATE ON SCHEMA` to `mj_rls_bypass` (and revoke it immediately after) around `ALTER FUNCTION ... OWNER TO mj_rls_bypass` in `mj app install`/`upgrade`, `mj migrate`, native RLS enforcement (`rlsEnforcementDriver`), and generated record-access triggers (`recordAccessTriggerCompiler`), so non-superuser logins on managed PostgreSQL (Aurora/RDS) can install apps, run migrations, and reconcile native RLS without manual schema `CREATE` workarounds.
+- e52b40d: Enforce strict non-nil RFC-4122 primary-key UUID validation and duplicate detection (within and across composed layers) in `WorldManifest`, audit all 26 Core MJ world module descriptors with `RequiresDeterministicUuids: true` and UUID compliance findings, upgrade `mj test estate-certify` with automatic `mj-app.json` object-map DAG discovery and true topological-level parallel execution (`--concurrency`, strict level barriers forwarding composed upstream manifests, and `Levels` emitted in plans/receipts), and document `CK_Test_Status` retirement (`Status: "Disabled"` with `Configuration.deprecatedReason` and optional `Configuration.supersededBy`).
+- a846c75: Add immutable SHA-pinned `release-manifest.json`, independent OpenApp registry / `mj-app.json` / prior-receipt coverage ratchet with explicit waivers, receipt `ReleaseManifestHash` binding, and `mj test estate-certify verify-publish`. (MJ Bench `inconclusive` verdict, variance calibration, and `--advisory` mode moved natively into `MJ#8248`.)
+- 9af977f: Pin `COLLATE SQL_Latin1_General_CP1_CI_AS` on SQL Server character-family columns (`NVARCHAR`, `VARCHAR`, `NCHAR`, `CHAR`) emitted by `SQLServerCodeGenProvider` (`generateMaterializedTableSQL`, `addColumnSQL`, and `alterColumnTypeAndNullabilitySQL`) when no explicit `COLLATE` clause is already declared. This closes the remaining CodeGen gap for #6111 alongside the existing `migration-string-collation` standard and `migrations/CLAUDE.md` rule.
+- b801051: Add a `workspace globs` health check to `mj dev workspace doctor` so stale parent `pnpm-workspace.yaml` files that omit member packages/globs or retain stale exclusions fail loudly instead of silently falling back to registry installs, and exclude `RawSqlPoolCompliance.test.ts` from `@memberjunction/global`'s cached per-package unit task now that it runs uncached in `Source guards`.
+- 100de3f: Fix `mj migrate` stopping at a release metadata migration with a violation of `UQ_TourVersion_Tour_Version` on a database into which `mj sync push` had already brought the guided tours. Saving an active tour creates its `MJ: Tour Versions` row, and that row had a random ID on every database, so the migration did not find it and created the same version again.
+  - `TourPublisherService` computes the ID of a tour version from the tour ID and the version number (`ComputeTourVersionID`), so every database gives the same version the same ID.
+  - `mj migrate` gives tour versions that already have another ID the ID that the pending migrations (core or Open App) use, and moves `Tour.CurrentVersionID` and `TourRun.TourVersionID` to it.
+  - The content hash of a tour no longer depends on the letter case of a step type's component ID, so a push on PostgreSQL no longer creates an extra version of an unchanged tour.
+
+- Updated dependencies [d0ba4d4]
+- Updated dependencies [52a53a7]
+- Updated dependencies [407583d]
+- Updated dependencies [968b551]
+- Updated dependencies [5f43cc0]
+- Updated dependencies [4839ce4]
+- Updated dependencies [1b361b0]
+- Updated dependencies [29a9a26]
+- Updated dependencies [d4e0d79]
+- Updated dependencies [6f6c2ac]
+- Updated dependencies [e778978]
+- Updated dependencies [3aa674d]
+- Updated dependencies [60cb5c3]
+- Updated dependencies [e40c625]
+- Updated dependencies [077e75d]
+- Updated dependencies [78100ae]
+- Updated dependencies [89b1eeb]
+- Updated dependencies [49b6ac1]
+- Updated dependencies [7effaad]
+- Updated dependencies [7ac5bb1]
+- Updated dependencies [2ede1b6]
+- Updated dependencies
+- Updated dependencies [f771f2d]
+- Updated dependencies [40bc8ae]
+- Updated dependencies [2d639a2]
+- Updated dependencies [0eed551]
+- Updated dependencies [71c6988]
+- Updated dependencies [20ddd4f]
+- Updated dependencies [170d527]
+- Updated dependencies [728ebac]
+- Updated dependencies [eedf365]
+- Updated dependencies [7b4afd3]
+- Updated dependencies [aedaa65]
+- Updated dependencies [f32b2cd]
+- Updated dependencies [fa1e499]
+- Updated dependencies [a62e908]
+- Updated dependencies [f185101]
+- Updated dependencies [e46f23a]
+- Updated dependencies [f6f497a]
+- Updated dependencies [6588fbe]
+- Updated dependencies [e47b858]
+- Updated dependencies [c83d105]
+- Updated dependencies [4e81ce2]
+- Updated dependencies [bdff0b8]
+- Updated dependencies [53de261]
+- Updated dependencies [133cb5f]
+- Updated dependencies [e8b98e6]
+- Updated dependencies [2da739a]
+- Updated dependencies [93dde1b]
+- Updated dependencies [4af179c]
+- Updated dependencies [0e177fd]
+- Updated dependencies [4ac72bb]
+- Updated dependencies [eb48f51]
+- Updated dependencies [5b4b46c]
+- Updated dependencies [3a6128e]
+- Updated dependencies [c31fdd7]
+- Updated dependencies [85a5a81]
+- Updated dependencies [424f1c8]
+- Updated dependencies [9ce862f]
+- Updated dependencies [71607a5]
+- Updated dependencies [4e1bf49]
+- Updated dependencies [c14f0dd]
+- Updated dependencies [302ac42]
+- Updated dependencies [45b5871]
+- Updated dependencies [7f52fcb]
+- Updated dependencies [07f701b]
+- Updated dependencies [b3db50e]
+- Updated dependencies [aca1917]
+- Updated dependencies [7e8675f]
+- Updated dependencies [a44b618]
+- Updated dependencies [ce90e62]
+- Updated dependencies [235b9fe]
+- Updated dependencies [5c73090]
+- Updated dependencies [5ff32e5]
+- Updated dependencies [4a01865]
+- Updated dependencies [27113b0]
+- Updated dependencies [eb9c69d]
+- Updated dependencies [8d4c404]
+- Updated dependencies [072fb36]
+- Updated dependencies [1bb8485]
+- Updated dependencies [cb41153]
+- Updated dependencies [326b44a]
+- Updated dependencies [a44c6d3]
+- Updated dependencies [bbccf54]
+- Updated dependencies [3ec436f]
+- Updated dependencies [cd5a96a]
+- Updated dependencies [cab949c]
+- Updated dependencies [a0a744f]
+- Updated dependencies [66701e9]
+- Updated dependencies [b968fbe]
+- Updated dependencies [43a2a7c]
+- Updated dependencies [fd45e9d]
+- Updated dependencies [e0e6006]
+- Updated dependencies [e52b40d]
+- Updated dependencies [b7002ac]
+- Updated dependencies [5c76424]
+- Updated dependencies [5460078]
+- Updated dependencies [1e44a3f]
+- Updated dependencies [f8c18e0]
+- Updated dependencies [9af977f]
+- Updated dependencies [5695bf3]
+- Updated dependencies [0f43caf]
+- Updated dependencies [b801051]
+- Updated dependencies [9400d64]
+- Updated dependencies [9852ac9]
+- Updated dependencies [c0e888f]
+- Updated dependencies [05c4a9f]
+- Updated dependencies [a9aeb09]
+- Updated dependencies [0d53669]
+- Updated dependencies [41dd067]
+- Updated dependencies [e0b6b7c]
+- Updated dependencies [86708c2]
+- Updated dependencies [6677273]
+- Updated dependencies [e041051]
+- Updated dependencies [22a2db3]
+- Updated dependencies [df60adf]
+  - @memberjunction/core@6.3.0-edge.8
+  - @memberjunction/core-entities@6.3.0-edge.8
+  - @memberjunction/core-entities-server@6.3.0-edge.8
+  - @memberjunction/global@6.3.0-edge.8
+  - @memberjunction/server-bootstrap-lite@6.3.0-edge.8
+  - @memberjunction/testing-engine@6.3.0-edge.8
+  - @memberjunction/codegen-lib@6.3.0-edge.8
+  - @memberjunction/open-app-engine@6.3.0-edge.8
+  - @memberjunction/generic-database-provider@6.3.0-edge.8
+  - @memberjunction/postgresql-dataprovider@6.3.0-edge.8
+  - @memberjunction/ai-agent-harness@6.3.0-edge.8
+  - @memberjunction/aiengine@6.3.0-edge.8
+  - @memberjunction/redis-provider@6.3.0-edge.8
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.8
+  - @memberjunction/work-queue-core@6.3.0-edge.8
+  - @memberjunction/work-queue-engine@6.3.0-edge.8
+  - @memberjunction/ai-cli@6.3.0-edge.8
+  - @memberjunction/metadata-sync@6.3.0-edge.8
+  - @memberjunction/db-auto-doc@6.3.0-edge.8
+  - @memberjunction/testing-cli@6.3.0-edge.8
+  - @memberjunction/ai-engine-base@6.3.0-edge.8
+  - @memberjunction/sqlglot-ts@6.3.0-edge.8
+  - @memberjunction/sql-converter@6.3.0-edge.8
+  - @memberjunction/standards@6.3.0-edge.8
+  - @memberjunction/diagnostics@6.3.0-edge.8
+  - @memberjunction/query-gen@6.3.0-edge.8
+  - @memberjunction/record-cloning@6.3.0-edge.8
+  - @memberjunction/teams-app-manifest@6.3.0-edge.8
+  - @memberjunction/cli-core@6.3.0-edge.8
+  - @memberjunction/config@6.3.0-edge.8
+  - @memberjunction/dynamic-packages@6.3.0-edge.8
+  - @memberjunction/installer@6.3.0-edge.8
+
 ## 6.3.0-edge.7
 
 ### Patch Changes

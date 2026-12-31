@@ -1,20 +1,21 @@
+import { GetAPIKeyEngine } from "@memberjunction/api-keys";
+import { UserCache } from "@memberjunction/generic-database-provider";
 import { Resolver, Mutation, Arg, Ctx } from "type-graphql";
 import { ActionEngineServer } from "@memberjunction/actions";
 import { EntityActionEngineServer } from "@memberjunction/actions";
-import { Metadata, UserInfo, BaseEntity, CompositeKey, KeyValuePair, LogError, RunView, DatabaseProviderBase, EntityInfo, IMetadataProvider } from "@memberjunction/core";
-import { ActionParam, ActionResult, EvaluateActionRunAuthorization, IsOwner, MJActionEntityExtended, ProjectActionParamValuesForUser } from "@memberjunction/actions-base";
-import { UserCache } from "@memberjunction/generic-database-provider";
+import { Metadata, UserInfo, BaseEntity, CompositeKey, KeyValuePair, LogError, EntityInfo, IMetadataProvider } from "@memberjunction/core";
+import { ActionParam, ActionResult, MJActionEntityExtended, ProjectActionParamValuesForUser } from "@memberjunction/actions-base";
 import { Field, InputType, ObjectType } from "type-graphql";
 import { KeyValuePairInput } from "../generic/KeyValuePairInput.js";
 import { AppContext, ProviderInfo } from "../types.js";
-import { CopyScalarsAndArrays, EscapeSQLString, IndexByUUID, UUIDsEqual } from "@memberjunction/global";
+import { CopyScalarsAndArrays, IndexByUUID, UUIDsEqual } from "@memberjunction/global";
 import { GetReadOnlyProvider, GetReadWriteProvider } from "../util.js";
 import { ResolverBase } from "../generic/ResolverBase.js";
 import { IsScopeLimitedPrincipal } from "../auth/scopeLimitedPrincipal.js";
 import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from "../auth/scopeLimitedAccess.js";
 import { AssertNotImpersonationSession } from "../auth/impersonationGuard.js";
 import { EntityObjectDataBinding, ProjectActionParamsForCaller } from "../generic/actionOutputFieldSecurity.js";
-import type { EntityActionResult } from "@memberjunction/actions-base";
+import type { EntityActionResult, MJEntityActionEntityExtended } from "@memberjunction/actions-base";
 
 /**
  * Input type for action parameters
@@ -201,13 +202,11 @@ export class ActionResolver extends ResolverBase {
     try {
       const user = this.getRunActionPrincipal(ctx);
 
-      // Check API key scope authorization for action execution
-      await this.CheckAPIKeyScopeAuthorization('action:execute', input.ActionID, ctx.userPayload);
-
       // Initialize the action engine
-      await ActionEngineServer.Instance.Config(false, user);
+      await ActionEngineServer.Instance.Config(false, user, GetReadWriteProvider(ctx.providers, { allowFallbackToReadOnly: true }) ?? undefined);
 
       const action = this.findActionById(input.ActionID);
+      await this.checkActionScope(ctx, [action.ID, action.Name]);
       await this.assertCanRunAction(action, user, ctx.providers);
 
       // Parse the parameters
@@ -242,47 +241,24 @@ export class ActionResolver extends ResolverBase {
     return user;
   }
 
-  /**
-   * Refuses the run unless the caller is authorized for the action — see
-   * {@link EvaluateActionRunAuthorization}. The `MJ: Action Authorizations` rows, the authorization
-   * tree and the role grants all come from the request's provider, or all from the global provider
-   * when the request carries none.
-   * @throws Error when the caller may not run the action
-   */
-  private async assertCanRunAction(action: MJActionEntityExtended, user: UserInfo, providers: Array<ProviderInfo>): Promise<void> {
-    if (IsOwner(user)) {
-      return; // an Owner may run any action, so nothing needs to be read
-    }
-    const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-    const actionAuthorizationIDs = await this.loadActionAuthorizationIDs(action.ID, provider);
-    const metadata = provider ?? Metadata.Provider; // global-provider-ok: fallback only when the request carries no provider
-    const actionAuthorizesCaller = ActionEngineServer.Instance.ActionAuthorizesCaller(action);
-    const decision = EvaluateActionRunAuthorization(user, actionAuthorizationIDs, metadata, actionAuthorizesCaller);
-    if (!decision.Allowed) {
-      throw new Error(`Not authorized to run action ${action.ID}: ${decision.Reason}`);
-    }
+  private async checkActionScope(ctx: AppContext, aliases: readonly string[]): Promise<void> {
+    const { apiKeyHash, userRecord } = ctx.userPayload;
+    if (!apiKeyHash) return;
+    const reader = UserCache.Instance.GetSystemUser();
+    if (!reader || aliases.some(alias => !alias)) throw new Error('Action authorization unavailable.');
+    const result = await GetAPIKeyEngine().Authorize(
+      apiKeyHash, 'MJAPI', 'action:execute', aliases, reader,
+      { endpoint: '/graphql', method: 'POST' },
+      { actingContext: userRecord?.APIKeyActingContext }
+    );
+    if (!result.Allowed) throw new Error('Action execution is not permitted.');
   }
 
-  /**
-   * The AuthorizationID of each `MJ: Action Authorizations` row for the action. Read as the system
-   * user: this is the server's own authorization decision, so it must not depend on whether the
-   * caller can read that entity.
-   */
-  private async loadActionAuthorizationIDs(actionID: string, provider: DatabaseProviderBase | null): Promise<string[]> {
-    const systemUser = UserCache.Instance.GetSystemUser();
-    if (!systemUser) {
-      throw new Error("System user not found");
+  private async assertCanRunAction(action: MJActionEntityExtended, user: UserInfo, providers: ProviderInfo[]): Promise<void> {
+    const provider = GetReadWriteProvider(providers, { allowFallbackToReadOnly: true }) ?? Metadata.Provider; // global-provider-ok: standalone resolver
+    if (await ActionEngineServer.Instance.CheckRunAuthorization(action, { User: user, Provider: provider })) {
+      throw new Error('Action execution is not permitted.');
     }
-    const result = await new RunView(provider).RunView<{ AuthorizationID: string }>({
-      EntityName: 'MJ: Action Authorizations',
-      ExtraFilter: `ActionID='${EscapeSQLString(actionID)}'`,
-      Fields: ['AuthorizationID'],
-      ResultType: 'simple'
-    }, systemUser);
-    if (!result.Success) {
-      throw new Error(`Could not read the authorizations for action ${actionID}: ${result.ErrorMessage}`);
-    }
-    return result.Results.map(row => row.AuthorizationID);
   }
 
   /**
@@ -431,22 +407,25 @@ export class ActionResolver extends ResolverBase {
   ): Promise<ActionResultOutput> {
     AssertNotImpersonationSession(ctx.userPayload, 'RunEntityAction');
     try {
-      // Check API key scope authorization for entity action execution
-      await this.CheckAPIKeyScopeAuthorization('action:execute', input.EntityActionID, ctx.userPayload);
-
       const user = ctx.userPayload.userRecord;
       if (!user) {
         throw new Error("User is not authenticated");
       }
 
       // Initialize the entity action engine
-      await EntityActionEngineServer.Instance.Config(false, user);
+      const provider = GetReadWriteProvider(ctx.providers, { allowFallbackToReadOnly: true }) ?? undefined;
+      await EntityActionEngineServer.Instance.Config(false, user, provider);
 
       // Get the entity action by ID
       const entityAction = this.getEntityAction(input.EntityActionID);
 
+      await ActionEngineServer.Instance.Config(false, user, provider);
+      const action = this.findActionById(entityAction.ActionID);
+      await this.checkActionScope(ctx, [entityAction.ID, action.ID, action.Name]);
+      await this.assertCanRunAction(action, user, ctx.providers);
+
       // Create the base parameters
-      const params = this.createBaseParams(entityAction, input.InvocationType, user);
+      const params = { ...this.createBaseParams(entityAction, input.InvocationType, user), Provider: provider };
 
       // Add entity object if we have entity information and primary key
       if ((input.EntityID || input.EntityName) && input.PrimaryKey && input.PrimaryKey.KeyValuePairs.length > 0) {
@@ -490,7 +469,7 @@ export class ActionResolver extends ResolverBase {
    * @throws Error if entity action is not found
    * @private
    */
-  private getEntityAction(actionID: string): any {
+  private getEntityAction(actionID: string): MJEntityActionEntityExtended {
     const entityAction = EntityActionEngineServer.Instance.EntityActions.find(ea => UUIDsEqual(ea.ID, actionID));
     if (!entityAction) {
       throw new Error(`EntityAction with ID ${actionID} not found`);
@@ -523,7 +502,7 @@ export class ActionResolver extends ResolverBase {
    * @private
    */
   private async addEntityObject(providers: Array<ProviderInfo>, params: any, input: EntityActionInput, user: UserInfo): Promise<void> {
-    const md = GetReadOnlyProvider(providers);
+    const md = GetReadWriteProvider(providers, { allowFallbackToReadOnly: true });
     
     // Find the entity by ID or name
     let entity;

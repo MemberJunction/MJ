@@ -51,7 +51,10 @@ function createConnectedPair(channelId: string): {
   };
 }
 
-function buildFlsFixture(): {
+/** Which mechanism withholds `InternalMarginPct` from the restricted user. */
+type DenialKind = 'field-security' | 'declared-column';
+
+function buildFlsFixture(kind: DenialKind = 'field-security'): {
   dealsEntity: EntityInfo;
   payrollEntity: EntityInfo;
   restrictedUser: UserInfo;
@@ -75,6 +78,7 @@ function buildFlsFixture(): {
     BaseView: 'vwDeals',
     BaseTable: 'Deal',
     SchemaName: 'crm',
+    EnableFieldLevelSecurity: kind === 'field-security',
     Fields: [
       {
         ID: '44444444-0000-0000-0000-000000000001',
@@ -138,9 +142,16 @@ function buildFlsFixture(): {
     ],
   });
 
-  dealsEntity.GetDeniedReadFields = vi.fn((user: UserInfo) =>
-    UUIDsEqual(user.ID, restrictedUser.ID) ? new Set(['internalmarginpct']) : new Set<string>(),
-  );
+  const deniedFor = (user: UserInfo): Set<string> =>
+    UUIDsEqual(user.ID, restrictedUser.ID) ? new Set(['internalmarginpct']) : new Set<string>();
+  if (kind === 'field-security') {
+    dealsEntity.GetDeniedReadFields = vi.fn(deniedFor);
+  } else {
+    // A declared column withheld from the user: field-level security stays off,
+    // so only the effective read-denial members name the column.
+    Object.defineProperty(dealsEntity, 'HasDeclaredColumns', { get: () => true, configurable: true });
+    dealsEntity.GetDeclaredColumnWithheldFields = vi.fn(deniedFor);
+  }
 
   const payrollEntity = new EntityInfo({
     ID: '33333333-cccc-cccc-cccc-000000000002',
@@ -220,8 +231,8 @@ describe('Sandbox bridge User Views, FLS stripping, and OpenUserView', () => {
     expect(policy.CheckViewAccess({ viewName: 'Undeclared View', entityName: 'Deals' }).Allowed).toBe(false);
   });
 
-  it('strips FLS-denied fields from serialized entity metadata, RunView, RunViews, GetView, and ExecuteView host-side before MessagePort', async () => {
-    const { dealsEntity, restrictedUser, provider } = buildFlsFixture();
+  it.each<DenialKind>(['field-security', 'declared-column'])('strips %s-denied fields from serialized entity metadata, RunView, RunViews, GetView, and ExecuteView host-side before MessagePort', async (kind) => {
+    const { dealsEntity, restrictedUser, provider } = buildFlsFixture(kind);
     const { hostTransport, frameTransport } = createConnectedPair('chan-fls-views');
 
     const serializedMeta = SerializeEntityMetadata([dealsEntity], restrictedUser);
@@ -398,11 +409,13 @@ describe('Sandbox bridge User Views, FLS stripping, and OpenUserView', () => {
       // 6. utilities.views.ListViewsForEntity respects UserCanView
       const list = await utilities.views!.ListViewsForEntity('Deals');
       expect(list.map((v) => v.ID)).toEqual([visibleView.ID]);
+      expect(list[0].GridState?.columnSettings?.map((c) => c.Name)).toEqual(['Name', 'Stage']);
 
       // 7. utilities.views.ExecuteView plans query, runs on host, and strips InternalMarginPct before MessagePort
       const execView = await utilities.views!.ExecuteView({ viewId: visibleView.ID, entityName: 'Deals' });
       expect(execView.RunViewResult.Success).toBe(true);
       expect('InternalMarginPct' in execView.RunViewResult.Results[0]).toBe(false);
+      expect(execView.View?.GridState?.columnSettings?.map((c) => c.Name)).toEqual(['Name', 'Stage']);
 
       // 8. Pure viewing-core helpers work inside sandbox utilities.views
       const pills = utilities.views!.BuildFilterPills(fetchedView?.FilterState ?? null);

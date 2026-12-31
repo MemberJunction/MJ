@@ -805,8 +805,9 @@ export class ComponentArtifactViewerComponent extends BaseArtifactViewerPluginCo
    */
   private async loadTopOneRecord(entity: EntityInfo): Promise<BaseEntity | null> {
     try {
-      const orderBy = entity.NameField?.Name
-        ? `${entity.NameField.Name} ASC`
+      const nameField = entity.ReadableNameField(this.ProviderToUse.CurrentUser);
+      const orderBy = nameField
+        ? `${nameField.Name} ASC`
         : `__mj_CreatedAt DESC`;
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
       const result = await rv.RunView<BaseEntity>({

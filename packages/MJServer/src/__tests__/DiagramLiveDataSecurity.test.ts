@@ -32,6 +32,7 @@ function buildMockProvider(providerTag: string): IMetadataProvider {
         Name: 'Common: People',
         SchemaName: '__mj_BizAppsCommon',
         FieldLevelSecurityApplies: true,
+        get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
         PrimaryKeys: [{ ID: 'f-per-id', Name: 'ID', Sequence: 1, Type: 'uniqueidentifier', Length: 16, AllowsNull: false, IsPrimaryKey: true, IsUnique: true }],
         FirstPrimaryKey: { ID: 'f-per-id', Name: 'ID', Sequence: 1, Type: 'uniqueidentifier', Length: 16, AllowsNull: false, IsPrimaryKey: true, IsUnique: true },
         Fields: [
@@ -43,6 +44,7 @@ function buildMockProvider(providerTag: string): IMetadataProvider {
             { ID: 'f-per-dues', Name: 'AnnualDuesAmount', Sequence: 6, Type: 'decimal', Length: 12, AllowsNull: true, IsPrimaryKey: false, IsUnique: false },
         ],
         GetUserPermisions: () => ({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }),
+        get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
         GetDeniedReadFields: (user: UserInfo) =>
             user.ID === RESTRICTED_ID
                 ? new Set(['compensationband', 'annualduesamount'])
@@ -54,12 +56,14 @@ function buildMockProvider(providerTag: string): IMetadataProvider {
         Name: 'Finance: Executive Payroll',
         SchemaName: 'morecheese_finance',
         FieldLevelSecurityApplies: true,
+        get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
         PrimaryKeys: [{ ID: 'f-sec-id', Name: 'ID', Sequence: 1, Type: 'uniqueidentifier', Length: 16, AllowsNull: false, IsPrimaryKey: true, IsUnique: true }],
         FirstPrimaryKey: { ID: 'f-sec-id', Name: 'ID', Sequence: 1, Type: 'uniqueidentifier', Length: 16, AllowsNull: false, IsPrimaryKey: true, IsUnique: true },
         Fields: [
             { ID: 'f-sec-id', Name: 'ID', Sequence: 1, Type: 'uniqueidentifier', Length: 16, AllowsNull: false, IsPrimaryKey: true, IsUnique: true },
         ],
         GetUserPermisions: (user: UserInfo) => ({ CanRead: user.ID === OWNER_ID, CanCreate: false, CanUpdate: false, CanDelete: false }),
+        get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
         GetDeniedReadFields: () => new Set<string>(),
     } as unknown as EntityInfo;
 
@@ -68,6 +72,7 @@ function buildMockProvider(providerTag: string): IMetadataProvider {
         Name: 'Common: Organizations',
         SchemaName: '__mj_BizAppsCommon',
         FieldLevelSecurityApplies: false,
+        get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
         PrimaryKeys: [{ ID: 'f-org-id', Name: 'ID', Sequence: 1, Type: 'uniqueidentifier', Length: 16, AllowsNull: false, IsPrimaryKey: true, IsUnique: true }],
         FirstPrimaryKey: { ID: 'f-org-id', Name: 'ID', Sequence: 1, Type: 'uniqueidentifier', Length: 16, AllowsNull: false, IsPrimaryKey: true, IsUnique: true },
         Fields: [
@@ -75,6 +80,7 @@ function buildMockProvider(providerTag: string): IMetadataProvider {
             { ID: 'f-org-name', Name: 'Name', Sequence: 2, Type: 'nvarchar', Length: 200, AllowsNull: false, IsPrimaryKey: false, IsUnique: false },
         ],
         GetUserPermisions: () => ({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }),
+        get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
         GetDeniedReadFields: () => new Set<string>(),
     } as unknown as EntityInfo;
 

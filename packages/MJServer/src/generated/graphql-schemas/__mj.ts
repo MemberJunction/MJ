@@ -4794,6 +4794,10 @@ export class MJAIAgentPersona_ {
     @MaxLength(100)
     Persona?: string;
         
+    @Field({nullable: true, description: "The agent's name, then the persona's name."}) 
+    @MaxLength(358)
+    RecordName?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -8622,6 +8626,10 @@ export class MJAIAgentSkill_ {
     @MaxLength(255)
     Skill?: string;
         
+    @Field({nullable: true, description: "The agent's name, then the skill's name."}) 
+    @MaxLength(513)
+    RecordName?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -10631,6 +10639,14 @@ export class MJAIAgent_ {
     @MaxLength(36)
     RedactionModeID?: string;
         
+    @Field({nullable: true, description: "Canonical lowercase email address assigned to this AI Agent (globally unique across all statuses, including retired/disabled agents)."}) 
+    @MaxLength(320)
+    EmailAddress?: string;
+        
+    @Field({nullable: true, description: "Canonical E.164 phone number assigned to this AI Agent (globally unique across all statuses, including retired/disabled agents)."}) 
+    @MaxLength(40)
+    PhoneNumber?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Parent?: string;
@@ -10993,6 +11009,12 @@ export class CreateMJAIAgentInput {
     @Field({ nullable: true })
     RedactionModeID: string | null;
 
+    @Field({ nullable: true })
+    EmailAddress: string | null;
+
+    @Field({ nullable: true })
+    PhoneNumber: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -11266,6 +11288,12 @@ export class UpdateMJAIAgentInput {
 
     @Field({ nullable: true })
     RedactionModeID?: string | null;
+
+    @Field({ nullable: true })
+    EmailAddress?: string | null;
+
+    @Field({ nullable: true })
+    PhoneNumber?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -13477,6 +13505,10 @@ export class MJAIModelPersona_ {
     @Field({nullable: true}) 
     @MaxLength(100)
     Persona?: string;
+        
+    @Field({nullable: true, description: "The model's name, then the persona's name."}) 
+    @MaxLength(153)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -17595,6 +17627,10 @@ export class MJAISkillAction_ {
     @MaxLength(425)
     Action?: string;
         
+    @Field({nullable: true, description: "The skill's name, then the action's name."}) 
+    @MaxLength(683)
+    RecordName?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -20681,6 +20717,10 @@ export class MJActionExecutionLog_ {
     User?: string;
         
     @Field({nullable: true}) 
+    @MaxLength(683)
+    EntityAction?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(255)
     EntityActionInvocationType?: string;
         
@@ -22764,6 +22804,10 @@ export class MJApplicationRole_ {
     @Field({nullable: true}) 
     @MaxLength(50)
     Role?: string;
+        
+    @Field({nullable: true, description: "The application's name, then the role's name."}) 
+    @MaxLength(153)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -50361,6 +50405,10 @@ export class MJEntityActionFilter_ {
     _mj__UpdatedAt: Date;
         
     @Field({nullable: true}) 
+    @MaxLength(683)
+    EntityAction?: string;
+        
+    @Field({nullable: true}) 
     ActionFilter?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
@@ -50596,8 +50644,16 @@ export class MJEntityActionInvocation_ {
     RuntimeUXDriverClass?: string;
         
     @Field({nullable: true}) 
+    @MaxLength(683)
+    EntityAction?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(255)
     InvocationType?: string;
+        
+    @Field({nullable: true, description: "The entity action's name, then the invocation type's name."}) 
+    @MaxLength(941)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -50725,6 +50781,10 @@ export class MJEntityActionParam_ {
         
     @Field(() => Boolean, {nullable: true, description: "Optional per-binding override of ActionParam.LogValue. NULL (the default) inherits the parameter definition. Set to 0 when this particular binding passes something sensitive through a parameter that is ordinarily safe to log - a message body through a generic Text parameter, for instance. Cannot re-enable logging for a value type the hard rule suppresses."}) 
     LogValue?: boolean;
+        
+    @Field({nullable: true}) 
+    @MaxLength(683)
+    EntityAction?: string;
         
     @Field({nullable: true}) 
     @MaxLength(255)
@@ -50890,6 +50950,10 @@ export class MJEntityAction_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     ScopeEntity?: string;
+        
+    @Field({nullable: true, description: "The entity's name, then the action's name."}) 
+    @MaxLength(683)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -52110,8 +52174,16 @@ export class MJEntityFieldPermission_ {
     EntityField?: string;
         
     @Field({nullable: true}) 
+    @MaxLength(255)
+    EntityFieldEntity?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(50)
     Role?: string;
+        
+    @Field({nullable: true, description: "The field as Entity.Field, then the role's name."}) 
+    @MaxLength(564)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -63241,6 +63313,10 @@ export class MJInboxAccount_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true, description: "Optional AI Agent that owns this dedicated mailbox (mutually exclusive with UserConnectedAccountID; accessible strictly to this agent and its owner)."}) 
+    @MaxLength(36)
+    AgentID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     ChannelType?: string;
@@ -63252,6 +63328,10 @@ export class MJInboxAccount_ {
     @Field({nullable: true}) 
     @MaxLength(200)
     Credential?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Agent?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -63305,6 +63385,9 @@ export class CreateMJInboxAccountInput {
     @Field(() => Boolean, { nullable: true })
     IsActive?: boolean;
 
+    @Field({ nullable: true })
+    AgentID: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -63356,6 +63439,9 @@ export class UpdateMJInboxAccountInput {
 
     @Field(() => Boolean, { nullable: true })
     IsActive?: boolean;
+
+    @Field({ nullable: true })
+    AgentID?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -64531,7 +64617,7 @@ export class CreateMJInboxGovernancePolicyInput {
     BusyChatCollapseThreshold?: number;
 
     @Field(() => Int, { nullable: true })
-    BodyRetentionDays?: number;
+    BodyRetentionDays?: number | null;
 
     @Field({ nullable: true })
     AllowedChannelTypeIDsJSON: string | null;
@@ -64613,7 +64699,7 @@ export class UpdateMJInboxGovernancePolicyInput {
     BusyChatCollapseThreshold?: number;
 
     @Field(() => Int, { nullable: true })
-    BodyRetentionDays?: number;
+    BodyRetentionDays?: number | null;
 
     @Field({ nullable: true })
     AllowedChannelTypeIDsJSON?: string | null;
@@ -64806,6 +64892,27 @@ export class MJInboxMessage_ {
     @MaxLength(36)
     SendAuthorizedByUserID?: string;
         
+    @Field({nullable: true, description: "Server-controlled trust classification of this message for agent context isolation (Trusted, Untrusted, Quarantined)."}) 
+    @MaxLength(30)
+    TrustState?: string;
+        
+    @Field({nullable: true, description: "Deterministic sanitizer outcome applied to inbound message content (Clean, Sanitized, Flagged, Held)."}) 
+    @MaxLength(30)
+    SanitizerStatus?: string;
+        
+    @Field({nullable: true, description: "Structured JSON summary of stripped hidden markup, Unicode control characters, or suspicious markers detected during sanitization."}) 
+    SanitizerSummaryJSON?: string;
+        
+    @Field({nullable: true, description: "Timestamp when an AI Agent processed this message, kept strictly separate from human IsRead state."}) 
+    AgentHandledAt?: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    AgentHandledByRunID?: string;
+        
+    @Field({nullable: true, description: "Structured JSON provenance recording which channel policy rules matched and what capability envelope governed handling."}) 
+    RuleEvaluationJSON?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     OwnerUser?: string;
@@ -64821,6 +64928,10 @@ export class MJInboxMessage_ {
     @Field({nullable: true}) 
     @MaxLength(100)
     SendAuthorizedByUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    AgentHandledByRun?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -64931,6 +65042,24 @@ export class CreateMJInboxMessageInput {
     @Field({ nullable: true })
     SendAuthorizedByUserID: string | null;
 
+    @Field({ nullable: true })
+    TrustState?: string;
+
+    @Field({ nullable: true })
+    SanitizerStatus?: string;
+
+    @Field({ nullable: true })
+    SanitizerSummaryJSON: string | null;
+
+    @Field({ nullable: true })
+    AgentHandledAt: Date | null;
+
+    @Field({ nullable: true })
+    AgentHandledByRunID: string | null;
+
+    @Field({ nullable: true })
+    RuleEvaluationJSON: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -65039,6 +65168,24 @@ export class UpdateMJInboxMessageInput {
 
     @Field({ nullable: true })
     SendAuthorizedByUserID?: string | null;
+
+    @Field({ nullable: true })
+    TrustState?: string;
+
+    @Field({ nullable: true })
+    SanitizerStatus?: string;
+
+    @Field({ nullable: true })
+    SanitizerSummaryJSON?: string | null;
+
+    @Field({ nullable: true })
+    AgentHandledAt?: Date | null;
+
+    @Field({ nullable: true })
+    AgentHandledByRunID?: string | null;
+
+    @Field({ nullable: true })
+    RuleEvaluationJSON?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -82091,6 +82238,20 @@ export class MJPage_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field(() => Boolean, {nullable: true, description: "When 1, PagesEdgeRouter requires a valid signed unlock cookie or passcode verification before serving this page."}) 
+    IsPasswordProtected?: boolean;
+        
+    @Field({nullable: true, description: "Salted scrypt password hash (scrypt$N$r$p$<salt>$<hash>) managed exclusively by server-side password actions and redacted from non-system reads."}) 
+    @MaxLength(512)
+    PasswordHash?: string;
+        
+    @Field({nullable: true, description: "Optional short non-secret hint displayed on the BrandKit-styled passcode unlock page."}) 
+    @MaxLength(255)
+    PasswordHint?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp of the last password set, rotation, or removal; embedded in signed unlock cookies so password changes immediately invalidate prior sessions."}) 
+    PasswordUpdatedAt?: Date;
+        
     @Field({nullable: true}) 
     @MaxLength(200)
     ParentPage?: string;
@@ -82159,6 +82320,18 @@ export class CreateMJPageInput {
     @Field({ nullable: true })
     Configuration: string | null;
 
+    @Field(() => Boolean, { nullable: true })
+    IsPasswordProtected?: boolean;
+
+    @Field({ nullable: true })
+    PasswordHash: string | null;
+
+    @Field({ nullable: true })
+    PasswordHint: string | null;
+
+    @Field({ nullable: true })
+    PasswordUpdatedAt: Date | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -82210,6 +82383,18 @@ export class UpdateMJPageInput {
 
     @Field({ nullable: true })
     Configuration?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsPasswordProtected?: boolean;
+
+    @Field({ nullable: true })
+    PasswordHash?: string | null;
+
+    @Field({ nullable: true })
+    PasswordHint?: string | null;
+
+    @Field({ nullable: true })
+    PasswordUpdatedAt?: Date | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -104043,6 +104228,10 @@ export class MJTaskDependency_ {
     @MaxLength(255)
     DependsOnTask?: string;
         
+    @Field({nullable: true, description: "The task's name, then the name of the task it depends on."}) 
+    @MaxLength(513)
+    RecordName?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -107453,6 +107642,10 @@ export class MJTestSuiteTest_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     Test?: string;
+        
+    @Field({nullable: true, description: "The suite's name, then the test's name."}) 
+    @MaxLength(513)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -113726,6 +113919,10 @@ export class MJUserRole_ {
     @Field({nullable: true}) 
     @MaxLength(50)
     Role?: string;
+        
+    @Field({nullable: true, description: "The user's name, then the role's name."}) 
+    @MaxLength(153)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];

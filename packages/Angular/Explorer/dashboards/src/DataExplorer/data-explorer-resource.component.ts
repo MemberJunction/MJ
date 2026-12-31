@@ -264,7 +264,10 @@ export class DataExplorerResourceComponent extends BaseResourceComponent impleme
 
     public OnOpenEntityRecord(event: { EntityName: string; RecordPKey: CompositeKey }): void {
         if (event && event.EntityName && event.RecordPKey) {
-            this.navigationService.OpenEntityRecord(event.EntityName, event.RecordPKey);
+            this.navigationService.OpenEntityRecord(event.EntityName, event.RecordPKey, {
+                ForceEntityForm: true,
+                Provider: this.ProviderToUse,
+            });
         }
     }
 

@@ -12,6 +12,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => ({
     RegisterClass: () => (target: unknown) => target,
 }));
 vi.mock('@memberjunction/actions', () => ({
+    RunAsActionRoot: <T>(fn: () => Promise<T>) => fn(),
     BaseAction: class { },
     ActionEngineServer: { Instance: { Config: vi.fn(), RunAction: vi.fn() } },
 }));

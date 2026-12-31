@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { ChangeDetectorRef, ElementRef, NgZone } from '@angular/core';
 import { EntityInfo } from '@memberjunction/core';
 import type { EntityFieldInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
@@ -170,6 +170,14 @@ describe('EntityDataGridComponent — field-level security on the rendered AG Gr
         const entity = makeSecuredEntityInfo();
         const fields = renderedFields(makeGrid(entity, userWithRoles([INTERN_ROLE_ID])));
         expect(fields).not.toContain('ContractValue');
+    });
+
+    it('drops a declared column withheld from the user, with field security off', () => {
+        const entity = makeSecuredEntityInfo(false);
+        Object.defineProperty(entity, 'HasDeclaredColumns', { get: () => true, configurable: true });
+        vi.spyOn(entity, 'GetDeclaredColumnWithheldFields').mockReturnValue(new Set(['status']));
+        const grid = withSavedView(makeGrid(entity, userWithRoles([PAYROLL_ROLE_ID])), ['Name', 'ContractValue', 'Status']);
+        expect(renderedFields(grid)).toEqual(['Name', 'ContractValue']);
     });
 });
 

@@ -212,7 +212,7 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
       const result = await rv.RunView({
         EntityName: targetEntityName,
         ExtraFilter: this.Config.ExtraFilter || '',
-        OrderBy: this.Config.OrderBy || `${this.resolveNameFieldName()} ASC`,
+        OrderBy: this.Config.OrderBy || this.defaultOrderBy(),
         ResultType: 'simple' as const,
         MaxRows: this.Config.MaxRows ?? 0,
       });
@@ -580,6 +580,13 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
       (f) => f.RelatedEntity && f.RelatedEntity.toLowerCase() === this.entityInfo!.Name.toLowerCase(),
     );
     return selfFk?.Name ?? 'ParentID';
+  }
+
+  /** By name, unless the current user may not read it: the server refuses to sort by a hidden field. */
+  private defaultOrderBy(): string {
+    const name = this.resolveNameFieldName();
+    const readable = this.entityInfo?.IsFieldReadableByUser(name, this.ProviderToUse.CurrentUser) ?? true;
+    return readable ? `${name} ASC` : '';
   }
 
   private resolveNameFieldName(): string {

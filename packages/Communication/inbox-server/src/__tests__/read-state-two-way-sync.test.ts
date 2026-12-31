@@ -261,6 +261,7 @@ function createInMemoryProvider(tables: Record<string, MockRow[]>): IMetadataPro
     Name: name,
     Fields: [],
     FieldLevelSecurityApplies: false,
+    get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
     CheckPermissions: () => true,
     GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
     GetDeniedUpdateFields: () => [],
@@ -329,6 +330,7 @@ function makeCtx(
       ID: channelId,
       Name: driverClass,
       DriverClass: driverClass,
+      CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}',
       IsActive: true,
     } as unknown as MJInboxChannelTypeEntity,
     Account: {
@@ -1289,6 +1291,7 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
             ID: CH_TEAMS_ID,
             Name: 'Teams',
             DriverClass: 'TeamsDelegatedChat',
+            CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}',
             IsActive: true,
           },
         ],
@@ -1564,7 +1567,7 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
       const t3 = '72000000-0000-4000-8000-000000002003';
       const tables: Record<string, MockRow[]> = {
         'MJ: Inbox Channel Types': [
-          { ID: CH_TEAMS_ID, Name: 'Teams', DriverClass: 'TeamsDelegatedChat', IsActive: true },
+          { ID: CH_TEAMS_ID, Name: 'Teams', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
         ],
         'MJ: Inbox Accounts': [
           {
@@ -1633,7 +1636,7 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
       const makeProviderEnv = (connStr: string, threadId: string) => {
         const tables: Record<string, MockRow[]> = {
           'MJ: Inbox Channel Types': [
-            { ID: CH_TEAMS_ID, Name: 'Teams', DriverClass: 'TeamsDelegatedChat', IsActive: true },
+            { ID: CH_TEAMS_ID, Name: 'Teams', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
           ],
           'MJ: Inbox Accounts': [
             {
@@ -1818,7 +1821,7 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
         const chatId = '19:icf-seal-race@thread.v2';
         const tables: Record<string, MockRow[]> = {
           'MJ: Inbox Channel Types': [
-            { ID: CH_TEAMS_ID, Name: 'Teams', DriverClass: 'TeamsDelegatedChat', IsActive: true },
+            { ID: CH_TEAMS_ID, Name: 'Teams', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
           ],
           'MJ: Inbox Accounts': [
             {
@@ -2080,7 +2083,7 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
       const threadId = '72000000-0000-4000-8000-000000000025';
       const tables: Record<string, MockRow[]> = {
         'MJ: Inbox Channel Types': [
-          { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', IsActive: true },
+          { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
         ],
         'MJ: Inbox Accounts': [
           {

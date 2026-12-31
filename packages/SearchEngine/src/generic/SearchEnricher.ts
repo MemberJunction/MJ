@@ -461,9 +461,9 @@ export class SearchEnricher {
         principals: readonly UserInfo[]
     ): string[] {
         const deniedAcrossAudience = new Set<string>();
-        if (typeof entity.GetDeniedReadFields === 'function') {
+        if (typeof entity.GetEffectiveDeniedReadFields === 'function') {
             for (const principal of principals) {
-                const denied = entity.GetDeniedReadFields(principal);
+                const denied = entity.GetEffectiveDeniedReadFields(principal);
                 if (denied) {
                     for (const fieldName of denied) {
                         deniedAcrossAudience.add(fieldName.trim().toLowerCase());

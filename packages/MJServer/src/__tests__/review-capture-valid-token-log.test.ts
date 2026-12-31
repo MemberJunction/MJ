@@ -6,9 +6,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('jsonwebtoken', () => ({
   default: {
-    decode: vi.fn(() => ({ iss: 'https://issuer.example.com/', exp: Math.floor(Date.now() / 1000) + 3600, sub: 'idp-subject' })),
+    decode: vi.fn(() => ({ iss: 'https://issuer.example.com/', exp: Math.floor(Date.now() / 1000) + 3600, email: 'alice@example.com', email_verified: true, sub: 'idp-subject' })),
     verify: vi.fn((_token: string, _keys: unknown, _opts: unknown, cb: (err: Error | null, decoded: unknown) => void) =>
-      cb(null, { payload: { iss: 'https://issuer.example.com/', sub: 'idp-subject' } })
+      cb(null, { payload: { iss: 'https://issuer.example.com/', email: 'alice@example.com', email_verified: true, sub: 'idp-subject' } })
     ),
   },
 }));

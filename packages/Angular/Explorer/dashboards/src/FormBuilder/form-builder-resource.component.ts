@@ -1321,8 +1321,9 @@ export class FormBuilderResourceComponent
             // Retrospective fix #7: order by NameField (then created-at) so
             // the "Top 1" is deterministic — different users see the same
             // record bound to the preview.
-            const orderBy = entityInfo.NameField?.Name
-                ? `${entityInfo.NameField.Name} ASC`
+            const nameField = entityInfo.ReadableNameField(user);
+            const orderBy = nameField
+                ? `${nameField.Name} ASC`
                 : `__mj_CreatedAt DESC`;
             const rv = RunView.FromMetadataProvider(provider);
             const result = await rv.RunView<BaseEntity>({
@@ -1392,7 +1393,10 @@ export class FormBuilderResourceComponent
         try {
             const pk = this.PreviewRecord.PrimaryKey;
             if (!pk) return;
-            this.navigationService.OpenEntityRecord(this.TargetEntityName, pk);
+            this.navigationService.OpenEntityRecord(this.TargetEntityName, pk, {
+                ForceEntityForm: true,
+                Provider: this.ProviderToUse,
+            });
         } catch (err) {
             LogError(`OpenPreviewRecord: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -1433,21 +1437,21 @@ export class FormBuilderResourceComponent
         const user = this.CurrentUser;
         if (!provider || !user) return;
         const entity = provider.EntityByName(this.TargetEntityName);
-        const nameField = entity?.NameField?.Name;
-        if (!nameField) {
+        if (!entity) {
             this.PreviewSearchResults = [];
             return;
         }
+        // The server refuses to filter or sort by a name the user may not read.
+        const nameField = entity.ReadableNameField(user)?.Name;
         const trimmed = term.trim();
-        const filter = trimmed.length === 0
-            ? '' // no filter — engine returns top N ordered by name field
-            : `${nameField} LIKE '%${trimmed.replace(/'/g, "''")}%'`;
+        const filter = nameField && trimmed.length > 0 ? `${nameField} LIKE '%${trimmed.replace(/'/g, "''")}%'` : '';
         try {
             const rv = RunView.FromMetadataProvider(provider);
             const result = await rv.RunView<BaseEntity>({
                 EntityName: this.TargetEntityName,
                 ExtraFilter: filter,
-                OrderBy: `${nameField} ASC`,
+                ...(!nameField && trimmed.length > 0 ? { UserSearchString: trimmed } : {}),
+                OrderBy: nameField ? `${nameField} ASC` : '__mj_CreatedAt DESC',
                 MaxRows: 8,
                 ResultType: 'entity_object',
             }, user);
@@ -1565,10 +1569,17 @@ export class FormBuilderResourceComponent
      */
     public OnChatOpenEntityRecord(event: { entityName: string; compositeKey: CompositeKey }): void {
         try {
-            this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey);
+            this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey, {
+                Provider: this.ProviderToUse,
+            });
         } catch (err) {
             LogError(`FormBuilderResource.OnChatOpenEntityRecord: ${err instanceof Error ? err.message : String(err)}`);
         }
+    }
+
+    /** Switches directly to an application requested by an inline App Navigation chip in the cockpit chat. */
+    public OnChatOpenApp(event: { AppNameOrID: string; NavItemName?: string; QueryParams?: Record<string, string> }): void {
+        void this.navigationService.OpenAppFromChat(event);
     }
 
     /**
