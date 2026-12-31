@@ -1190,6 +1190,18 @@ Generates an import manifest that prevents tree-shaking of `@RegisterClass` deco
 | `resolveEntityImportPackage(related, owning)` | Package to **import** a peer class from; throws if a foreign schema is unmapped |
 | `thisEmitEntityPackageName(owning)` | The npm package this CodeGen run writes |
 
+### Row-Level Security Enforcement Reconciliation
+
+`src/Database/reconcileRLSEnforcement.ts` coordinates deterministic RLS filter classification, `Entity.RecordAccessModel` invariant enforcement, live catalog verification, transactional DDL application/drop, and declarative closure/access-policy trigger reconciliation across SQL Server and PostgreSQL:
+
+| Export | Description |
+|--------|-------------|
+| `ReconcileRLSEnforcement(provider, currentUser, config?, sqlOutputDir?, conn?, options?)` | Runs filter classification, `RecordAccessModel` transition checks, live policy hash/integrity comparison, atomic per-entity DDL apply/drop (with automatic filter downgrade on DB rejection), and declarative trigger reconciliation |
+| `CheckDBLoginRLSExemption(conn, activePlatform, bypassRoleName?, options?)` | Verifies that the connected database login is exempt (`mj_rls_bypass` / `BYPASSRLS` / superuser) before enforcing or enabling policies |
+| `LoadLiveRLSEnforcementState(conn, activePlatform, bypassRoleName?, coreSchemaName?)` | Introspects active RLS policy hashes, view wrapper hashes, index signatures, and catalog integrity violations |
+| `EnforceRecordAccessModelInvariant(entities, options)` | Ensures entities with an active `Allow` `ReadRLSFilterID` never remain on `RecordAccessModel = 'Catalog'` (transitions to `'LegacyRowFilter'` only) |
+| `EntityHasActiveReadRLSFilter(entity)` | Predicate returning `true` when an entity carries at least one non-`Deny` `CanRead` permission with a `ReadRLSFilterID` |
+
 ## Dependencies
 
 This package depends on:
