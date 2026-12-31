@@ -103,3 +103,4 @@ export * from './workflow-draft/workflow-operation-contracts';
 export * from './workflow-draft/compile-workflow';
 
 export * from './agent-capability-envelope';
+export * from './agent-inbox-digest';

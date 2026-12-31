@@ -154,3 +154,4 @@ export function LoadInboxServer(): void {
 export * from './registries/sendgrid-channel-provider.js';
 export * from './security/inbox-tier0-sanitizer.js';
 export * from './actions/inbox-untrusted-summary.action.js';
+export * from './actions/agent-inbox-briefing.action.js';

@@ -98,6 +98,26 @@ export interface InboxLoadedTriageContext {
    * automations while preserving the original VIP flag and `PromptRunID` provenance.
    */
   CommittedTriageState?: InboxCommittedTriageState | null;
+  /**
+   * Non-overridable safety denial for Agent-owned accounts (quarantined/held message, paused/inactive
+   * agent or owner, malformed policy config, or exhausted spend cap). Enforced BEFORE `ManualReTriage`.
+   */
+  AgentSafetyDenialReason?: string | null;
+  /**
+   * Durable spend-reservation metadata attached for Agent-owned accounts with configured daily caps
+   * so Steps 3 & 4 reserve slots before LLM execution and reconcile actual spend afterward.
+   */
+  AgentTriageSpendGuard?: {
+    readonly AgentID: string;
+    readonly OwnerUserID: string;
+    readonly ChannelKey: string;
+    readonly ThreadKey: string;
+    readonly MessageID: string | null;
+    readonly SenderKey: string;
+    readonly PerSenderDailySpendCapUSD?: number | null;
+    readonly AgentDailySpendCapUSD?: number | null;
+    readonly OrgDailySpendCapUSD?: number | null;
+  } | null;
 }
 
 /**
