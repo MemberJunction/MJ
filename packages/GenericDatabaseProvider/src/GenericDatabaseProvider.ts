@@ -1399,6 +1399,40 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * Builds the dependent-entity Read RLS `AND (...)` predicate for `GetRecordDependencies`
+     * when a non-system `contextUser` is supplied. Returns an empty string for internal
+     * unfiltered calls (`contextUser` omitted or System).
+     */
+    protected BuildDependencyReadSecurityClause(
+        entity: EntityInfo,
+        targetRelation: string,
+        contextUser?: UserInfo,
+    ): string {
+        if (!contextUser || IsSystemUser(contextUser)) {
+            return '';
+        }
+        const rawRls = entity.GetEffectiveRowFilterWhereClause(
+            contextUser,
+            EntityPermissionType.Read,
+            '',
+            undefined,
+            this.PlatformKey,
+            { HasNativePolicy: this.entityHasNativeRLSPolicy(entity, 'Read') },
+        );
+        if (!rawRls) {
+            return '';
+        }
+        const rewritten = this.RewriteRLSClauseForTargetRelation(
+            rawRls,
+            entity,
+            targetRelation,
+            entity.SchemaName,
+            contextUser,
+        );
+        return rewritten ? ` AND (${rewritten})` : '';
+    }
+
+    /**
      * Positive, fail-closed per-operation gate confirming whether database native RLS (`FILTER`
      * or `BLOCK` predicate on `BaseTable`) is positively verified active for `(entityInfo, op)`
      * so redundant app-layer Role RLS queries/clauses may be skipped (`{ SkipRoleClause: true }`,
@@ -5898,7 +5932,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (!result.Success || IsSystemUser(user)) return result;
         try {
             const { Results, ...metadata } = result;
-            limits.Charge(Results, limits.QueryRows(params.MaxRows), metadata);
+            const isSaved = !params.SQL;
+            limits.Charge(Results, limits.QueryRows(params.MaxRows, user, isSaved), metadata, isSaved ? 'view_rows' : 'query_rows');
             return result;
         } catch (error) {
             if (!(error instanceof ReadLimitError)) throw error;
@@ -9431,12 +9466,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     return { queryIndex: item.queryIndex, queryId: item.queryId, status: 'error', errorMessage: ResolvePublicOperationError({ Operation: 'Query' }).Message };
                 }
                 try {
-                    const max = limits.QueryRows(params[item.queryIndex].params.MaxRows, contextUser);
-                    if (item.status === 'current' && !params[item.queryIndex].params.MaxRows) {
-                        limits.AssertRows(params[item.queryIndex].cacheStatus?.rowCount ?? 0, max);
+                    const queryParams = params[item.queryIndex].params;
+                    const isSaved = !queryParams.SQL;
+                    const max = limits.QueryRows(queryParams.MaxRows, contextUser, isSaved);
+                    if (item.status === 'current' && !queryParams.MaxRows) {
+                        limits.AssertRows(params[item.queryIndex].cacheStatus?.rowCount ?? 0, max, isSaved ? 'view_rows' : 'query_rows');
                     }
                     const { results, ...metadata } = item;
-                    if (!IsSystemUser(contextUser)) limits.Charge(results ?? [], max, metadata);
+                    if (!IsSystemUser(contextUser)) limits.Charge(results ?? [], max, metadata, isSaved ? 'view_rows' : 'query_rows');
                     return item;
                 } catch (error) {
                     if (!(error instanceof ReadLimitError)) throw error;
@@ -11199,10 +11236,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // Ad-hoc SQL is always bounded for non-system callers (unless inside an explicit unbounded server read scope).
         const limits = params.SQL ? GetEnforcedReadLimits() : GetOrCreateReadLimits();
         try {
-            const max = limits.QueryRows(params.MaxRows, contextUser);
+            const isSaved = !params.SQL;
+            const max = limits.QueryRows(params.MaxRows, contextUser, isSaved);
             const result = await this.executeReadQuery(params, contextUser, limits);
             // Public single, batch and cache-check paths charge the final payload exactly once.
-            if (result.Success) limits.AssertRows(result.Results.length, max);
+            if (result.Success) limits.AssertRows(result.Results.length, max, isSaved ? 'view_rows' : 'query_rows');
             return result;
         } catch (error) {
             if (!(error instanceof ReadLimitError)) LogError(error);
@@ -11308,12 +11346,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         const rcMaxRows = isFilteredRecordChangesQuery
                             ? GenericDatabaseProvider.ResolveRecordChangesQueryMaxRows()
                             : null;
-                        const ceiling = Math.min(rcMaxRows ?? Infinity, limits.QueryRows(undefined, contextUser));
+                        const ceiling = Math.min(rcMaxRows ?? Infinity, limits.QueryRows(undefined, contextUser, true));
                         // One extra row distinguishes an exact fit from an incomplete result.
                         const matExecSQL = Number.isFinite(ceiling) ? QueryPagingEngine.WrapWithMaxRows(materializedSQL, ceiling + 1, this.PlatformKey as DatabasePlatform) : materializedSQL;
                         const timing = await this.executeQueryWithTiming(matExecSQL, effectiveContextUser, matPlan.parameters);
                         matExecutionTime = timing.executionTime;
-                        limits.AssertRows(timing.result.length, limits.QueryRows(undefined, contextUser));
+                        limits.AssertRows(timing.result.length, limits.QueryRows(undefined, contextUser, true), 'view_rows');
                         if (rcMaxRows != null) {
                             this.enforceRecordChangesRowCeiling(timing.result, rcMaxRows, requestedLabel, query, effectiveContextUser);
                         }
@@ -11434,7 +11472,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     ? await this.checkQueryCache(query, params, appliedParameters, cacheSlot.Key)
                     : null;
                 if (cachedResult) {
-                    limits.AssertRows(cachedResult.Results.length, limits.QueryRows(undefined, contextUser));
+                    limits.AssertRows(cachedResult.Results.length, limits.QueryRows(undefined, contextUser, true), 'view_rows');
                     if (rcMaxRows != null) {
                         this.enforceRecordChangesRowCeiling(cachedResult.Results, rcMaxRows, requestedLabel, query, effectiveContextUser);
                     }
@@ -11462,13 +11500,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // so TotalRowCount reflects the exact visible row count across the entire result (Findings 443 & 471).
                 // Finding 506 / D38: bound non-exempt MJ: Record Changes full-memory loads by fetching limit + 1
                 // rows and refusing (never truncating) when the result exceeds the configured ceiling.
-                const ceiling = Math.min(rcMaxRows ?? Infinity, limits.QueryRows(undefined, contextUser));
+                const ceiling = Math.min(rcMaxRows ?? Infinity, limits.QueryRows(undefined, contextUser, true));
                 // One extra row distinguishes an exact fit from an incomplete result.
                 const fullExecSQL = Number.isFinite(ceiling) ? QueryPagingEngine.WrapWithMaxRows(finalSQL, ceiling + 1, this.PlatformKey as DatabasePlatform) : finalSQL;
                 const timing = await this.executeQueryWithTiming(fullExecSQL, effectiveContextUser);
                 executionTime = timing.executionTime;
                 fullResult = timing.result;
-                limits.AssertRows(fullResult.length, limits.QueryRows(undefined, contextUser));
+                limits.AssertRows(fullResult.length, limits.QueryRows(undefined, contextUser, true), 'view_rows');
                 if (rcMaxRows != null) {
                     this.enforceRecordChangesRowCeiling(fullResult, rcMaxRows, requestedLabel, query, effectiveContextUser);
                 }
@@ -11926,7 +11964,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
 
         const limits = GetOrCreateReadLimits();
-        limits.AssertRows(checked.Results.length, limits.QueryRows(undefined, contextUser));
+        limits.AssertRows(checked.Results.length, limits.QueryRows(undefined, contextUser, true), 'view_rows');
         // The external router returns the FULL result set (drivers don't apply Query paging), so honor
         // StartRow/MaxRows here in-memory — otherwise every "page" returned the entire set (StartRow was
         // silently ignored). The fingerprint already varies by __startRow/__maxRows, so we cache the
@@ -12014,7 +12052,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // Execute
             const { result, executionTime } = await this.executeQueryWithTiming(finalSQL, effectiveContextUser, undefined, CALLER_SQL_OPTIONS);
 
-            if (!IsSystemUser(contextUser)) limits.Charge(result ?? [], max);
+            if (!IsSystemUser(contextUser)) limits.Charge(result ?? [], max, undefined, 'query_rows');
             return {
                 Success: true,
                 QueryID: '',

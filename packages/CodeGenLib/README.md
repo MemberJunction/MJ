@@ -1674,7 +1674,15 @@ Then run `mj codegen`. Set `enabled: false` afterward to avoid unnecessary work 
 
 2. **Named instance** — If using a named instance (e.g., `localhost\SQLEXPRESS`), set `dbInstanceName` in config.
 
-3. **Certificate trust** — For self-signed certificates, set `dbTrustServerCertificate: true`.
+3. **Certificate trust** — `DB_TRUST_SERVER_CERTIFICATE` / `dbTrustServerCertificate` uses strict boolean parsing (`false`, `'false'`, `'0'`, `'N'` resolve to `'N'`). When unset on SQL Server in 6.3, it defaults to `'Y'` with a startup warning for backwards compatibility and will flip to `'N'` (`false`) in MJ v7. For self-signed certificates, set `DB_TRUST_SERVER_CERTIFICATE=true` or `dbTrustServerCertificate: true` explicitly.
+4. **New entity default permissions** — Newly discovered tables no longer receive automatic `UI` role `CanRead` grants by default. To restore automatic `UI` read grants for newly discovered tables in a specific project, configure `newEntityDefaults.PermissionDefaults` in `mj.config.cjs`:
+   ```js
+   newEntityDefaults: {
+     PermissionDefaults: [
+       { RoleName: 'UI', CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false },
+     ],
+   },
+   ```
 
 ### Missing Output Directories
 

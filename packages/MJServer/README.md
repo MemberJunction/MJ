@@ -673,7 +673,7 @@ When both global and per-provider `requireVerifiedEmail` are off, a token that o
 | `auth0` | `email`; when it is missing, `preferred_username` | Only `email`, with `email_verified` (or `xms_edov`) true |
 | `okta` | `email`; when it is missing, `preferred_username` | Only `email`, with `email_verified` (or `xms_edov`) true |
 | `cognito` | `email`; when it is missing, `cognito:username` | Only `email`, with `email_verified` (boolean or `"true"`) true |
-| `msal` (Microsoft Entra ID) | `email`; when it is missing, `preferred_username` | Only `email`, with `xms_edov` (or `email_verified`) true. Configure Entra ID to emit the `xms_edov` optional claim before turning this on; tenants that omit both claims should leave per-provider `requireVerifiedEmail` off (and add `'azure'` to `userHandling.verifiedEmailOptionalProviders` if global verification is enabled). |
+| `msal` (Microsoft Entra ID) | `email`; when it is missing, `preferred_username` | Only `email`, with `xms_edov` (or `email_verified`) true. Configure Entra ID to emit **both** `email` and `xms_edov` optional claims before turning this on. If you must temporarily allow tokens without `xms_edov`, list **only your exact tenant issuer URL** (`https://login.microsoftonline.com/<tenant-id>/v2.0`) in `userHandling.verifiedEmailOptionalProviders` — never the broad provider name `'azure'`. See [`guides/AUTH_PROVIDER_VERIFIED_EMAIL_SETUP.md`](../../guides/AUTH_PROVIDER_VERIFIED_EMAIL_SETUP.md). |
 | `google` | `email` | Only `email`, with `email_verified` true |
 | `workos` | `email` (from the WorkOS JWT Template); when it is missing, `preferred_username` | Only `email`, with `email_verified` true |
 | `magic-link`, `local` | `email` (the server makes these tokens itself) | Magic-link (`mj_magic_link: true`) and local-dev (`local`) tokens are treated as verified internal identities when verification claims are omitted |
@@ -1108,7 +1108,9 @@ Every operation requires the caller to be an Owner or to hold the `Communication
 | `rateLimiting.routes.commsUnsubscribe` | `{ enabled: true, windowMs: 60000, maxRequests: 300 }` | Per-IP limit on `/comms/unsubscribe*`, `/comms/preferences/*`, `/comms/confirm/*` |
 | `rateLimiting.routes.comms` | none | Fallback for the three groups above, field by field: a field a group sets wins, then a field set here, then the group's default |
 
-The per-route limiters apply even when the global `rateLimiting.enabled` switch is off. A request over the
+The per-route limiters apply even when the global `rateLimiting.enabled` switch is off. Starting in 6.3, `rateLimiting.enabled` defaults to `true` (`global`: `1200` req/60s, `graphql`: `600` req/60s keyed per authenticated user/API key or client IP, `auth`: `15` failed attempts/15m on credential-exchange `POST` endpoints only; `/healthcheck`, `GET /auth/login-screen`, and `GET /auth/providers` are excluded). Set `rateLimiting.trustProxy` when deploying behind a reverse proxy/load balancer, or `rateLimiting: { enabled: false }` to disable global rate limiting. Exceeded limits return `HTTP 429 Too Many Requests` with standard `RateLimit-*` headers.
+
+For SQL Server TLS, `DB_TRUST_SERVER_CERTIFICATE` / `dbTrustServerCertificate` now parses strictly (`"false"`, `"0"`, `"no"`, `"off"`, `'N'` all resolve to `false` / `'N'`). When unset on SQL Server in 6.3, it defaults to `'Y'` with a startup warning for backwards compatibility and will flip to `false` (`'N'`) in MJ v7. A request over the
 limit receives `429`.
 
 ## SQL Logging

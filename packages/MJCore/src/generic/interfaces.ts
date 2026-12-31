@@ -1510,6 +1510,10 @@ export type RunViewResult<T = any> = {
      */
     TotalRowCountIsLowerBound?: boolean;
     /**
+     * When `true`, an entity-configured `UserViewMaxRows` cap truncated the unpaged result set.
+     */
+    RowLimitApplied?: boolean;
+    /**
      * Time elapsed in executing the view (in milliseconds)
      */
     ExecutionTime: number;

@@ -33,6 +33,7 @@ import {
     LocalCacheManager,
     GetInternalRLSSessionStampSkipMode,
     MarkInternalRLSSessionStampSkip,
+    WellKnownUserSource,
     type RLSSessionStamp,
     type RLSStampAttachment,
     type RLSStampScope,
@@ -874,7 +875,10 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 pkParts.push("'" + pk.Name + "' || '|' || CAST(" + pgDialect.QuoteIdentifier(pk.Name) + " AS TEXT)");
             }
             const primaryKeySelectString = pkParts.join(" || '" + CompositeKey.DefaultFieldDelimiter + "' || ");
-            const sourceObject = this.resolveDependencySourceObject(relatedEntityInfo, [dep.FieldName]);
+            const sourceObject = contextUser && !WellKnownUserSource.Instance.IsSystemUser(contextUser) && relatedEntityInfo.BaseView
+                ? relatedEntityInfo.BaseView
+                : this.resolveDependencySourceObject(relatedEntityInfo, [dep.FieldName]);
+            const rlsClause = this.BuildDependencyReadSecurityClause(relatedEntityInfo, sourceObject, contextUser);
             const pkLiteral = this.RenderPrimaryKeyLiteral(entityInfo.FirstPrimaryKey, compositeKey.GetValueByIndex(0), entityInfo.Name); // first-pk-ok: a foreign key targets a single column; quoting follows that FK target's type
 
             if (sSQL.length > 0) sSQL += ' UNION ALL ';
@@ -886,7 +890,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 + 'false AS "IsSoftLink", '
                 + 'NULL AS "EntityIDFieldName" '
                 + 'FROM ' + pgDialect.QuoteSchema(relatedEntityInfo.SchemaName, sourceObject) + ' '
-                + 'WHERE ' + pgDialect.QuoteIdentifier(dep.FieldName) + ' = ' + pkLiteral;
+                + 'WHERE ' + pgDialect.QuoteIdentifier(dep.FieldName) + ' = ' + pkLiteral + rlsClause;
         }
         return sSQL;
     }
@@ -925,7 +929,10 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
 
             entity.Fields.filter(f => f.EntityIDFieldName && f.EntityIDFieldName.length > 0).forEach(f => {
                 if (sSQL.length > 0) sSQL += ' UNION ALL ';
-                const sourceObject = this.resolveDependencySourceObject(entity, [f.Name, f.EntityIDFieldName]);
+                const sourceObject = contextUser && !WellKnownUserSource.Instance.IsSystemUser(contextUser) && entity.BaseView
+                    ? entity.BaseView
+                    : this.resolveDependencySourceObject(entity, [f.Name, f.EntityIDFieldName]);
+                const rlsClause = this.BuildDependencyReadSecurityClause(entity, sourceObject, contextUser);
                 const recordIDPredicate =
                     bareValue && bareValue !== targetRecordID
                         ? pgDialect.QuoteIdentifier(f.Name) + " IN ('" + targetRecordID + "', '" + bareValue + "')"
@@ -942,7 +949,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                     + "'" + f.EntityIDFieldName + '\' AS "EntityIDFieldName" '
                     + 'FROM ' + pgDialect.QuoteSchema(entity.SchemaName, sourceObject) + ' '
                     + 'WHERE ' + pgDialect.QuoteIdentifier(f.EntityIDFieldName) + " = '" + targetEntity.ID + "'"
-                    + ' AND ' + recordIDPredicate;
+                    + ' AND ' + recordIDPredicate + rlsClause;
             });
         });
         return sSQL;
