@@ -74,9 +74,13 @@ vi.mock('@memberjunction/ai-core-plus', () => ({
   AgentSpec: vi.fn(),
   AgentActionSpec: vi.fn(),
   SubAgentSpec: vi.fn(),
+  // The real rule is tested in ai-core-plus (agent-invocation-mode.test.ts).
+  DefaultInvocationModeForAgentType: (agentTypeName?: string) => (agentTypeName === 'Flow' ? 'Sub-Agent' : 'Any'),
 }));
 
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { AgentSpec } from '@memberjunction/ai-core-plus';
+import { FLOW_AGENT_TYPE_ID, LOOP_AGENT_TYPE_ID } from '../agent-kind';
 import { AgentSpecSync } from '../agent-spec-sync';
 
 describe('AgentSpecSync', () => {
@@ -206,6 +210,12 @@ describe('AgentSpecSync', () => {
       expect(sync.spec.InvocationMode).toBe('Any');
     });
 
+    it('keeps a new Flow out of chat unless its author says otherwise', () => {
+      expect(new AgentSpecSync({ Name: 'Flow', TypeID: FLOW_AGENT_TYPE_ID }).spec.InvocationMode).toBe('Sub-Agent');
+      expect(new AgentSpecSync({ Name: 'Loop', TypeID: LOOP_AGENT_TYPE_ID }).spec.InvocationMode).toBe('Any');
+      expect(new AgentSpecSync({ Name: 'Flow', TypeID: FLOW_AGENT_TYPE_ID, InvocationMode: 'Any' }).spec.InvocationMode).toBe('Any');
+    });
+
     it('should set default ModelSelectionMode to Agent Type', () => {
       const sync = new AgentSpecSync({ Name: 'Test' });
       expect(sync.spec.ModelSelectionMode).toBe('Agent Type');
@@ -255,6 +265,43 @@ describe('AgentSpecSync', () => {
       expect(result.agentId).toBeDefined();
       expect(typeof result.success).toBe('boolean');
       expect(Array.isArray(result.mutations)).toBe(true);
+    });
+
+    describe('InvocationMode', () => {
+      const EXISTING_ID = '00000000-0000-4000-8000-000000000050';
+
+      /** Saves `spec` over an agent stored with `storedMode`, and returns the mode written. */
+      async function savedMode(spec: Partial<AgentSpec>, storedMode?: string): Promise<unknown> {
+        const agentEntity: Record<string, unknown> = {
+          ID: EXISTING_ID,
+          InvocationMode: storedMode,
+          Load: vi.fn().mockResolvedValue(true),
+          Save: vi.fn().mockResolvedValue(true),
+          NewRecord: vi.fn(),
+        };
+        const provider = { GetEntityObject: vi.fn().mockResolvedValue(agentEntity) } as never;
+        const sync = new AgentSpecSync(spec, mockUser, provider);
+        await (sync as unknown as { saveAgentEntity(validate: boolean): Promise<string> }).saveAgentEntity(false);
+        expect(agentEntity.Save).toHaveBeenCalledOnce();
+        return agentEntity.InvocationMode;
+      }
+
+      it('is Sub-Agent for a new Flow and Any for a new Loop', async () => {
+        expect(await savedMode({ Name: 'Flow', TypeID: FLOW_AGENT_TYPE_ID })).toBe('Sub-Agent');
+        // Workflow authoring passes a correlation ID, which is still a new agent.
+        expect(await savedMode({ ID: 'workflow-1', Name: 'Flow', TypeID: FLOW_AGENT_TYPE_ID })).toBe('Sub-Agent');
+        expect(await savedMode({ Name: 'Loop', TypeID: LOOP_AGENT_TYPE_ID })).toBe('Any');
+      });
+
+      it('is what the author chose, on a new Flow or an existing one', async () => {
+        expect(await savedMode({ Name: 'Flow', TypeID: FLOW_AGENT_TYPE_ID, InvocationMode: 'Any' })).toBe('Any');
+        expect(await savedMode({ ID: EXISTING_ID, Name: 'Flow', InvocationMode: 'Top-Level' }, 'Sub-Agent')).toBe('Top-Level');
+      });
+
+      it('stays as stored when an update does not mention it', async () => {
+        expect(await savedMode({ ID: EXISTING_ID, Name: 'Flow', TypeID: FLOW_AGENT_TYPE_ID }, 'Any')).toBe('Any');
+        expect(await savedMode({ ID: EXISTING_ID, Name: 'Loop', TypeID: LOOP_AGENT_TYPE_ID }, 'Sub-Agent')).toBe('Sub-Agent');
+      });
     });
 
     it('creates agent, steps, and paths when spec carries synthetic correlation IDs (e.g. from ConvertTaskGraphToAgentSpec)', async () => {

@@ -552,6 +552,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT271 - Flow Agents As DAGs",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "c48e6cba-ec0a-4835-9bf2-3b4063dcdc9f"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT270 - Declared Virtual Columns",
             "Sequence": 49,
             "Status": "Active"

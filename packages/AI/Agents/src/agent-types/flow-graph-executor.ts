@@ -36,6 +36,36 @@ import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { GetProviderScopedActions, GetProviderScopedAIEngine } from '../learning/CanonLearningPromptUtils';
 import type { MJAIAgentStepEntity, MJAIAgentStepPathEntity } from '@memberjunction/core-entities';
 
+/**
+ * The graph with the payload a flow was started with as the input of each of its starting steps.
+ *
+ * A dispatched step sees its own `inputPayload` merged with what the steps before it produced, and
+ * hands all of it on, so a value given to the starting steps reaches every step, as the one payload
+ * an in-run flow carries does. The definition is not changed by it: `flow-definition-digest` leaves
+ * `inputPayload` out. A flow run as a step of another flow (`child-flow.ts`) and one started for an
+ * enrolled record (`WorkflowEnrollmentGraphStarter`) are given their input the same way.
+ *
+ * The dispatcher runs from the Task rows alone, so a payload left on the agent run reaches no step:
+ * the workflow completes having worked on nothing, which is what a scheduled workflow's starting
+ * payload used to do.
+ */
+function SeedStartingSteps(spec: TaskGraphSpec, payload: Record<string, unknown>): TaskGraphSpec {
+    if (Object.keys(payload).length === 0) {
+        return spec;
+    }
+    return {
+        ...spec,
+        tasks: spec.tasks.map((task) =>
+            task.dependsOn.length > 0 ? task : { ...task, inputPayload: { ...payload, ...task.inputPayload } }
+        ),
+    };
+}
+
+/** Whether a payload can be handed to a workflow's steps, which read their inputs by name. No payload counts. */
+function isNamedValues(payload: unknown): payload is Record<string, unknown> | null | undefined {
+    return payload == null || (typeof payload === 'object' && !Array.isArray(payload));
+}
+
 /** Projects a step entity onto the compiler's input shape. */
 function toCompilerStep(step: MJAIAgentStepEntity): FlowCompilerStep {
     return {
@@ -244,13 +274,15 @@ export function ResolveFlowExecutionMode(
  *   graph checks), `'Custom'` steps are substituted with synthetic `'External'` placeholders so
  *   cycle, Choice-fork, and decision-key validation still run without false-failing on
  *   `UnsupportedStepType` (C-R1-4).
+ * - `StartingPayload`, given by a run about to be dispatched, becomes the starting steps' input
+ *   ({@link SeedStartingSteps}). One that is not an object of named values is refused.
  */
 export function CompileAndValidateFlowAgent(
     agentID: string,
     agentName: string,
     reasoning: string | undefined,
     isolation: FlowCompilerOptions['Isolation'] | undefined,
-    options?: { AllowCustomStepPlaceholders?: boolean; Provider?: IMetadataProvider; ContextUser?: UserInfo }
+    options?: { AllowCustomStepPlaceholders?: boolean; Provider?: IMetadataProvider; ContextUser?: UserInfo; StartingPayload?: unknown }
 ): { Spec: TaskGraphSpec; Excluded: FlowCompileResult['Excluded'] } | { ErrorMessage: string } {
     const catalog = GetProviderScopedAIEngine(options?.Provider, options?.ContextUser);
     const stepEntities = catalog.GetAgentSteps(agentID) ?? [];
@@ -318,5 +350,15 @@ export function CompileAndValidateFlowAgent(
             ErrorMessage: `Workflow '${agentName}' could not be prepared to run:\n${FormatFlowValidationErrors(validation.Errors, compiled.Spec)}`,
         };
     }
-    return { Spec: compiled.Spec, Excluded: compiled.Excluded };
+
+    const payload = options?.StartingPayload;
+    if (!isNamedValues(payload)) {
+        return {
+            ErrorMessage:
+                `Workflow '${agentName}' was started with a payload that is ` +
+                `${Array.isArray(payload) ? 'an array' : `a ${typeof payload}`}. Its steps read their inputs by ` +
+                `name, so the payload must be an object, such as { "items": [...] }.`,
+        };
+    }
+    return { Spec: SeedStartingSteps(compiled.Spec, payload ?? {}), Excluded: compiled.Excluded };
 }

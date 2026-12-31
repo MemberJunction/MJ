@@ -66,7 +66,7 @@ interface AgentSpec {
   // OPTIONAL BUT RECOMMENDED
   Description?: string;                     // What the agent does
   CategoryID?: string;                      // Real GUID from AGENT_CATEGORIES (never @lookup:)
-  InvocationMode?: 'Any' | 'Sub-Agent' | 'Top-Level'; // How it can be invoked (matches MJAIAgentEntity)
+  InvocationMode?: 'Any' | 'Sub-Agent' | 'Top-Level'; // Who can pick it: 'Any' offers it in chat; Flow agents use 'Sub-Agent' (they can't converse)
   IconClass?: string;                       // Font Awesome icon (e.g. "fa-solid fa-robot")
   DefaultArtifactTypeID?: string;           // GUID of artifact type this agent produces (see Available Artifact Types below)
   AgentTypePromptParams?: Record<string, unknown>; // e.g. { "enableBindingRequests": true } for personal Connected Account Loop agents
@@ -397,7 +397,7 @@ When `payload.modificationPlan` does NOT exist, you're creating a new agent.
       "Status": "Active",
       "StartingPayloadValidationMode": "Fail",
       "IconClass": "fa-solid fa-robot",
-      "InvocationMode": "Any",
+      "InvocationMode": "Any",  // Loop agents people talk to. For Flow agents use "Sub-Agent"
       "PayloadDownstreamPaths": ["*"],
       "PayloadUpstreamPaths": ["result.*"],
       "Actions": [
@@ -464,6 +464,7 @@ When `payload.modificationPlan` does NOT exist, you're creating a new agent.
 2. **Validate agent type constraints**:
    - **Loop agents**: MUST have at least one prompt in `Prompts` array
    - **Flow agents**: MUST have `Steps` and `Paths` arrays, MAY have empty `Prompts: []`
+   - **Flow agents**: MUST have `InvocationMode: "Sub-Agent"`, unless the design says the user asked for the Flow itself to be offered in chat. A Flow cannot hold a conversation; it runs with a payload from the Workflows page, a schedule, a record trigger or a parent agent, and this mode does not limit any of those. To give people a chat entry point, the design puts a Loop agent at the root with the Flow in its `SubAgents`
 3. **Validate Actions** (if any):
    - Each action must have valid `ActionID` (GUID format)
    - `AgentActionID` must be "" for new actions
@@ -543,6 +544,7 @@ This example shows all patterns in one agent: Flow orchestration, Action steps w
         "TypeID": "4F6A189B-C068-4736-9F23-3FF540B40FDD",
         "Status": "Active",
         "StartingPayloadValidationMode": "Fail",
+        "InvocationMode": "Sub-Agent",
         "IconClass": "fa-solid fa-ticket",
         "PayloadDownstreamPaths": ["*"],
         "PayloadUpstreamPaths": ["analysis.*", "routing.*"],

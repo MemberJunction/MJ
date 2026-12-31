@@ -5,7 +5,7 @@ import { Metadata, RunView } from '@memberjunction/core';
 import { MJAIAgentTypeEntity, MJAIAgentPromptEntity, MJAIAgentActionEntity, MJActionEntity } from '@memberjunction/core-entities';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { AIAgentManagementService } from './ai-agent-management.service';
-import { MJAIPromptEntityExtended, MJAIAgentEntityExtended } from "@memberjunction/ai-core-plus";
+import { DefaultInvocationModeForAgentType, MJAIPromptEntityExtended, MJAIAgentEntityExtended } from "@memberjunction/ai-core-plus";
 import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 export interface CreateSubAgentConfig {
@@ -359,6 +359,10 @@ export class CreateSubAgentDialogComponent extends BaseAngularComponent implemen
     this.SubAgentEntity.Name = formValue.name;
     this.SubAgentEntity.Description = formValue.description || '';
     this.SubAgentEntity.TypeID = formValue.typeID;
+    // This form has no control for the mode, so it follows the chosen type.
+    this.SubAgentEntity.InvocationMode = DefaultInvocationModeForAgentType(
+      this.AvailableAgentTypes$.value.find(type => UUIDsEqual(type.ID, formValue.typeID))?.Name
+    );
     this.SubAgentEntity.Status = formValue.status;
     this.SubAgentEntity.ExecutionMode = formValue.executionMode;
     this.SubAgentEntity.Set('Purpose', formValue.purpose || '');

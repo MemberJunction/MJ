@@ -24,6 +24,10 @@
       "types": "./dist/services/TaskGraphActionRunner.d.ts",
       "default": "./dist/services/TaskGraphActionRunner.js"
     },
+    "./task-graph-prompt-runner": {
+      "types": "./dist/services/TaskGraphPromptRunner.d.ts",
+      "default": "./dist/services/TaskGraphPromptRunner.js"
+    },
     "./rest-entity-crud": {
       "types": "./dist/rest/EntityCRUDHandler.d.ts",
       "default": "./dist/rest/EntityCRUDHandler.js"

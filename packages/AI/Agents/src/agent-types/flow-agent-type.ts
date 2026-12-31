@@ -36,7 +36,7 @@ import {
     ResolveFlowExecutionMode,
 } from './flow-graph-executor';
 import { BaseAgentType, type AgentTypeExecutionRouting } from './base-agent-type';
-import { AIPromptRunResult, BaseAgentNextStep, AIPromptParams, AgentPayloadChangeRequest, AgentAction, ExecuteAgentParams, AgentConfiguration, ForEachOperation, WhileOperation, type LoopBodyActionStep } from '@memberjunction/ai-core-plus';
+import { AIPromptRunResult, BaseAgentNextStep, AIPromptParams, AgentPayloadChangeRequest, AgentAction, ExecuteAgentParams, AgentConfiguration, ForEachOperation, WhileOperation, ToPromptTemplateValue, type LoopBodyActionStep } from '@memberjunction/ai-core-plus';
 import { SanitizeToolName } from '../native-tools/action-tool-builder';
 import { LogError, LogStatus, LogStatusEx, IsVerboseLoggingEnabled, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { MJAIAgentStepEntity, MJAIAgentStepPathEntity } from '@memberjunction/core-entities';
@@ -557,10 +557,11 @@ export class FlowAgentType extends BaseAgentType {
             prompt.data = {};
         }
         
-        // Inject standard payload
-        prompt.data[BaseAgentType.CURRENT_PAYLOAD_PLACEHOLDER] = payload || {};
+        // The names and shape TaskGraphPromptRunner gives a dispatched step: readable by field, or whole as JSON
+        const templatePayload = ToPromptTemplateValue(payload || {});
+        prompt.data[BaseAgentType.CURRENT_PAYLOAD_PLACEHOLDER] = templatePayload;
         if (prompt.data.payload === undefined) {
-            prompt.data.payload = payload || {};
+            prompt.data.payload = templatePayload;
         }
         if (prompt.data.userMessage === undefined && Array.isArray(prompt.conversationMessages)) {
             const lastUserContent = ConversationMessageResolver.Resolve(
@@ -576,12 +577,12 @@ export class FlowAgentType extends BaseAgentType {
         if (agentInfo.agentRunId) {
             const flowState = agentState as FlowExecutionState;
             if (agentState) {
-                prompt.data.flowContext = {
+                prompt.data.flowContext = ToPromptTemplateValue({
                     currentStepId: flowState.currentStepId,
                     completedSteps: Array.from(flowState.completedStepIds),
                     executionPath: flowState.executionPath,
                     stepCount: flowState.completedStepIds.size
-                };
+                });
             }
         }
     }
@@ -1754,7 +1755,7 @@ export class FlowAgentType extends BaseAgentType {
             });
         }
 
-        const prepared = this.compileAndValidateFlow(params);
+        const prepared = this.compileAndValidateFlow(params, false, payload);
         if ('ErrorMessage' in prepared) {
             return this.createNextStep('Failed', { errorMessage: prepared.ErrorMessage });
         }
@@ -1784,14 +1785,15 @@ export class FlowAgentType extends BaseAgentType {
      */
     private compileAndValidateFlow<P>(
         params: ExecuteAgentParams<P>,
-        allowCustomStepPlaceholders: boolean = false
+        allowCustomStepPlaceholders: boolean = false,
+        startingPayload?: P
     ): { Spec: TaskGraphSpec; Excluded: FlowCompileResult['Excluded'] } | { ErrorMessage: string } {
         return CompileAndValidateFlowAgent(
             params.agent.ID,
             params.agent.Name,
             params.agent.Description ?? undefined,
             params.agent.Isolation,
-            { AllowCustomStepPlaceholders: allowCustomStepPlaceholders, Provider: params.provider, ContextUser: params.contextUser }
+            { AllowCustomStepPlaceholders: allowCustomStepPlaceholders, Provider: params.provider, ContextUser: params.contextUser, StartingPayload: startingPayload }
         );
     }
 

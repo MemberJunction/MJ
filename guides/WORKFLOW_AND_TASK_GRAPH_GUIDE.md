@@ -377,6 +377,21 @@ a separate implementation, so a mapping bug fixed in one is not automatically fi
 | `"results[]"` | **append**, auto-creating the list |
 | `"$message"` / `"$reasoning"` / `"$confidence"` | routed away from the payload to the run's own fields |
 
+### What the payload starts as
+
+A flow starts with the payload its run was given: `RunAgent`'s `payload`, the starting payload in the
+Workflows page's Run dialog, a scheduled job's `StartingPayload`, `mj ai agents run --payload`, or what
+a parent agent maps in. A dispatched run
+hands it to the starting steps as their input (`SeedStartingSteps`), and an in-run one carries it, so
+`payload.customer` reads the same either way. It must be an object of named values; a dispatched run
+refuses an array or a bare value rather than run without it.
+
+The run's `data` is separate. A record trigger's mapped fields arrive there: a mapping or a condition
+reads them as `data.<field>`, and a prompt template by name, as `{{ field }}`.
+
+A prompt template reads the payload as `{{ payload.customer }}`, or as `{{ payload | safe }}` for the
+whole of it as JSON. `_CURRENT_PAYLOAD` is the older name for the same value.
+
 ### Payload accumulates
 
 Each step hands on `{...everything it received, ...its own updates}`. A condition three steps
