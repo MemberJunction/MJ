@@ -1,6 +1,4 @@
 ---
-"@memberjunction/server-bootstrap-lite": minor
-"@memberjunction/server-bootstrap": minor
 "@memberjunction/actions-base": minor
 "@memberjunction/ai-mcp-server": minor
 "@memberjunction/ai-vector-dupe": minor
