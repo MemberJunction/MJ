@@ -196,15 +196,20 @@ function isDraftForApprovalUntrustedReplyAction(
     action: AgentAction
 ): boolean {
     const normalizedName = (actionEntity.Name || action.name || '').trim().toLowerCase();
-    if (normalizedName !== 'reply to inbound message') {
+    if (normalizedName !== 'reply to inbound message' && normalizedName !== 'draft inbox reply') {
         return false;
     }
     const payload = params.payload as
         | { _wakeContext?: { resumeState?: { untrustedSendersPolicy?: string } } }
         | null
         | undefined;
-    if (payload?._wakeContext?.resumeState?.untrustedSendersPolicy !== 'DraftForApproval') {
+    const draftAllowedByWake = payload?._wakeContext?.resumeState?.untrustedSendersPolicy === 'DraftForApproval';
+    const draftAllowedByEnvelope = params.CapabilityEnvelope?.AllowDraftForApproval === true;
+    if (!draftAllowedByWake && !draftAllowedByEnvelope) {
         return false;
+    }
+    if (normalizedName === 'draft inbox reply') {
+        return true;
     }
     const rawParams = action.params;
     if (rawParams && typeof rawParams === 'object') {
