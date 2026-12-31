@@ -291,6 +291,20 @@ Two metadata features matter especially when you're **ingesting data from third-
 - **[Soft Deletes Guide](SOFT_DELETES_GUIDE.md)** — Opt into `DeleteType='Soft'` and get filtered views + soft-delete stored procedures managed for you.
 - **[Full-Text Search Guide](../packages/MJCore/docs/FULL_TEXT_SEARCH_GUIDE.md)** — Native SQL full-text search wired into entities.
 
+### Adding columns to an entity you do not own
+
+Create your own entity that IS-A the one you want to extend, such as `Cat` IS-A `Pet`. `Cat` inherits
+`Pet`'s fields, and its [declared columns](../packages/CodeGenLib/README.md#declared-virtual-columns)
+live in your app's metadata file, so no release can overwrite them. Its expressions can use the
+inherited fields.
+
+`Cat` does not inherit a column `Pet` calculates in its view. It does inherit one declared with
+`Computed: true`, which is in `Pet`'s table. Otherwise declare the column on `Cat`.
+
+Only when the column must be on the original entity, declare it in your `additionalSchemaInfo.json`
+under that table. A release writes an entity's `Configuration` whole but never touches your file. After
+an upgrade that rewrites the view, run CodeGen to put the column back.
+
 ### 2. Code generation — the engine that ties it together
 
 CodeGen turns metadata into a working full-stack app and keeps everything synchronized as your schema evolves. One schema change fans out into every artifact your app needs:

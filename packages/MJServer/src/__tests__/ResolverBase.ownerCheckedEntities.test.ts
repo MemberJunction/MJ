@@ -25,4 +25,12 @@ describe('ResolverBase.MustLoadTruthFromDatabase for entities with owner checks 
     it('always loads a user routine, so its owner rule compares against the stored row', () => {
         expect(new Probe().MustLoad('MJ: User Routines')).toBe(true);
     });
+
+    it.each(['MJ: Entities', 'MJ: Entity Fields'])('always loads %s, so the rule on who may change a declared column compares against the stored row', (name) => {
+        expect(new Probe().MustLoad(name)).toBe(true);
+    });
+
+    it('uses complete OldValues for an entity without such a rule', () => {
+        expect(new Probe().MustLoad('MJ: Tags')).toBe(false);
+    });
 });

@@ -44,6 +44,8 @@ export interface CalendarField {
 export interface CalendarItem<TRecord extends CalendarRecordLike = CalendarRecordLike> {
   Record: TRecord;
   Start: Date;
+  /** Optional end timestamp preserved for timed Data-Viewing records. */
+  End?: Date;
   FirstDay: Date;
   LastDay: Date;
   AllDay: boolean;

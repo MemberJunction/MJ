@@ -162,6 +162,24 @@ export function ClearAllDataHooks(): void {
     }
 }
 
+const RECORD_READ_CHECK_GENERATION_KEY = '___MJ_RECORD_READ_CHECK_GENERATION___';
+
+/**
+ * Moves each time a server-side check on reading an entity's records, or a set of server-only fields,
+ * is registered or cleared.
+ * Whoever remembers an answer that depends on such checks compares this number.
+ */
+export function RecordReadCheckGeneration(): number {
+    return (globalStore()?.[RECORD_READ_CHECK_GENERATION_KEY] as number | undefined) ?? 0;
+}
+
+function advanceRecordReadCheckGeneration(): void {
+    const gos = globalStore();
+    if (gos) {
+        gos[RECORD_READ_CHECK_GENERATION_KEY] = RecordReadCheckGeneration() + 1;
+    }
+}
+
 function getOrCreateProtectedEntitySet(): Set<string> | null {
     const gos = globalStore();
     if (!gos) {
@@ -199,6 +217,7 @@ export function RegisterPostRunViewProtectedEntity(entityName: string): void {
         }
     }
     set.add(trimmed);
+    advanceRecordReadCheckGeneration();
 }
 
 /**
@@ -245,6 +264,7 @@ export function ClearPostRunViewProtectedEntities(): void {
     const gos = globalStore();
     if (gos) {
         gos[POST_RUNVIEW_PROTECTED_ENTITIES_KEY] = new Set<string>();
+        advanceRecordReadCheckGeneration();
     }
 }
 
@@ -383,6 +403,7 @@ export function RegisterEntitySingleRecordReadChecker(
     const map = getOrCreateSingleRecordReadCheckerMap();
     if (map) {
         map.set(normalized, checker);
+        advanceRecordReadCheckGeneration();
     }
 }
 
@@ -409,6 +430,7 @@ export function ClearEntitySingleRecordReadCheckers(): void {
     const gos = globalStore();
     if (gos) {
         gos[SINGLE_RECORD_READ_CHECKERS_KEY] = new Map<string, SingleRecordReadAuthorizationChecker>();
+        advanceRecordReadCheckGeneration();
     }
 }
 
@@ -524,6 +546,9 @@ export function RegisterServerOnlyEntityFields(
         existing.push(registration);
     }
     map.set(normalizedEntity, existing);
+    if (idx < 0) {
+        advanceRecordReadCheckGeneration();
+    }
 }
 
 /** True when at least one entity has registered server-only fields in this process. */
@@ -588,7 +613,8 @@ export function GetAlwaysHiddenSnapshotFields(entityName: string): ReadonlySet<s
 /** Clears all registered server-only entity field declarations. For testing only. */
 export function ClearServerOnlyEntityFields(): void {
     const gos = globalStore();
-    if (gos) {
+    if (gos && HasAnyRegisteredServerOnlyFields()) {
         gos[SERVER_ONLY_ENTITY_FIELDS_KEY] = new Map<string, ServerOnlyEntityFieldRegistration[]>();
+        advanceRecordReadCheckGeneration();
     }
 }

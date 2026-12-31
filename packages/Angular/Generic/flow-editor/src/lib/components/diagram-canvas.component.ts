@@ -232,13 +232,13 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
     this.updateOption({ ShowMinimap: this._showMinimap });
   }
 
-  private _showGrid = true;
+  private _showGrid: boolean | undefined;
   @Input()
   public get ShowGrid(): boolean {
-    return this._showGrid;
+    return this._showGrid ?? this._document?.ShowGrid ?? true;
   }
-  public set ShowGrid(value: boolean) {
-    this._showGrid = Boolean(value);
+  public set ShowGrid(value: boolean | undefined) {
+    this._showGrid = value === undefined ? undefined : Boolean(value);
     this.updateOption({ ShowGrid: this._showGrid });
   }
 
@@ -471,7 +471,7 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
       ShowToolbar: this._showToolbar,
       ShowPalette: this._showPalette,
       ShowMinimap: this._showMinimap,
-      ShowGrid: this._showGrid,
+      ...(this._showGrid !== undefined ? { ShowGrid: this._showGrid } : {}),
       ShowStatusBar: this._showStatusBar,
       GridSize: this._gridSize,
       RoutingStyle: this._routingStyle,

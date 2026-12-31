@@ -17,7 +17,12 @@ import {
   FormatIsoDateLocal,
   StartOfDay,
 } from '../engines/calendar-date.utils.js';
-import { ComputeCurrentTimePercent, FormatCalendarDateKey } from '../engines/calendar-layout.engine.js';
+import {
+  ComputeCurrentTimePercent,
+  FormatCalendarDateKey,
+  ResolveCalendarEventCardDensity,
+  type CalendarEventCardDensity,
+} from '../engines/calendar-layout.engine.js';
 import { CALENDAR_WEEK_DAYS, CalendarPlacementEngine } from '../engines/calendar-placement.engine.js';
 import {
   CalendarDomListenerBag,
@@ -394,7 +399,7 @@ function renderDataTimeSlotGrid(params: CalendarDataGridRenderParams, body: HTML
             : h === hour;
       });
       for (const item of slotItems) {
-        const pill = createDataEventPill(params, item, eventEls, { SpanCols: 1, ShowTime: true });
+        const pill = createDataEventPill(params, item, eventEls, { SpanCols: 1, ShowTime: true, TimedGrid: true });
         eventEls.push(pill);
         slot.appendChild(pill);
       }
@@ -529,7 +534,7 @@ function createDataEventPill(
   params: CalendarDataGridRenderParams,
   item: CalendarItem,
   eventEls: HTMLElement[],
-  opts: { SpanCols: number; ContinuesBefore?: boolean; ContinuesAfter?: boolean; ShowTime?: boolean },
+  opts: { SpanCols: number; ContinuesBefore?: boolean; ContinuesAfter?: boolean; ShowTime?: boolean; TimedGrid?: boolean },
 ): HTMLButtonElement {
   const evKey = params.ResolveItemKey(item, eventEls.length);
   const title = getAllowedFieldText(item.Record, params.TitleField, params.DeniedFields, evKey);
@@ -538,10 +543,29 @@ function createDataEventPill(
   const canDrag = params.AllowDragReschedule && !params.ReadOnly;
 
   const classes = ['mj-cal-event'];
+  let density: CalendarEventCardDensity | null = null;
+  if (opts.TimedGrid && !item.AllDay && opts.ShowTime) {
+    if (item.End && item.End.getTime() > item.Start.getTime()) {
+      const durationMin = Math.max(1, Math.round((item.End.getTime() - item.Start.getTime()) / 60_000));
+      density = ResolveCalendarEventCardDensity(durationMin);
+    } else {
+      density = 'short';
+    }
+    if (density === 'short') classes.push('mj-cal-event--short');
+    else if (density === 'compact') classes.push('mj-cal-event--compact');
+  }
   if (selected) classes.push('is-selected');
   if (opts.SpanCols > 1 || opts.ContinuesBefore || opts.ContinuesAfter) classes.push('mj-cal-event-span');
   if (opts.ContinuesBefore) classes.push('mj-cal-event-cont-before');
   if (opts.ContinuesAfter) classes.push('mj-cal-event-cont-after');
+
+  const startTimeText = !item.AllDay && opts.ShowTime ? TIME_FMT.format(item.Start) : null;
+  const endTimeText =
+    startTimeText && item.End && item.End.getTime() > item.Start.getTime()
+      ? TIME_FMT.format(item.End)
+      : null;
+  const timeRangeText = startTimeText ? (endTimeText ? `${startTimeText} – ${endTimeText}` : startTimeText) : null;
+  const accessibleTitle = timeRangeText ? `${title}, ${timeRangeText}` : title;
 
   const pill = CreateHtmlEl(params.Doc, 'button', {
     type: 'button',
@@ -549,8 +573,10 @@ function createDataEventPill(
     draggable: String(canDrag),
     'data-event-key': evKey,
     'data-span-cols': String(opts.SpanCols),
+    ...(density ? { 'data-density': density } : {}),
     'aria-pressed': String(selected),
-    title,
+    'aria-label': accessibleTitle,
+    title: accessibleTitle,
   });
   pill.style.setProperty('--mj-cal-item-color', color);
 

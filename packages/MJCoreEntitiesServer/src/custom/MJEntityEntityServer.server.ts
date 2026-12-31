@@ -4,9 +4,19 @@ import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { ReconcileFieldPermissions } from './fieldPermissionReconciler';
 import { ExistingFieldPermissionRow } from './fieldPermissionDelta';
 import { CallerIsOwner, RecordOwnerOnlyRefusal } from './ownerOnlyWrites';
+import { CompareConfigurationKey } from './configurationKeyChange';
+import { IsMetadataPushInProgress } from './seededMetadataPush';
 
 /** The refusal for a non-Owner who sets or clears `EnableFieldLevelSecurity`. */
 const FIELD_SECURITY_OWNER_ONLY = 'Only an Owner may turn field-level security on or off. It decides whether per-field rules apply to every role.';
+
+/** The refusal for a save, other than a metadata push, that changes `AdditionalSchemaInfo`. */
+const ADDITIONAL_SCHEMA_INFO_PUSH_ONLY =
+    'Only a metadata push (mj sync push) may add, change or remove Configuration.AdditionalSchemaInfo, because it carries SQL that runs on reads. ' +
+    "Edit the entity's file under /metadata and push it. Other Configuration settings can be saved here.";
+
+const CONFIGURATION_UNREADABLE =
+    'Configuration is not a JSON object, so AdditionalSchemaInfo cannot be checked. Correct the JSON and save again.';
 
 /**
  * Server-side `MJ: Entities` entity — the runtime half of field-security lifecycle management.
@@ -38,6 +48,8 @@ export class MJEntityEntityServer extends MJEntityEntityExtended {
      * as the caller and turning it off stops every rule applying, so the flag is an access decision
      * like the rules themselves, which are Owner-only (see `ownerOnlyWrites.ts`). Refusing the flag
      * up front also keeps a non-Owner's toggle from failing halfway, after the flag had saved.
+     *
+     * `Configuration.AdditionalSchemaInfo` may only be written by a metadata push.
      */
     public override Validate(): ValidationResult {
         const result = super.Validate();
@@ -48,6 +60,10 @@ export class MJEntityEntityServer extends MJEntityEntityExtended {
                 this.EnableFieldLevelSecurity,
                 ValidationErrorType.Failure
             ));
+        }
+        const schemaInfoRefusal = this.additionalSchemaInfoRefusal();
+        if (schemaInfoRefusal) {
+            result.Errors.push(new ValidationErrorInfo('Configuration', schemaInfoRefusal, this.Configuration, ValidationErrorType.Failure));
         }
         result.Success = result.Success && result.Errors.length === 0;
         return result;
@@ -62,7 +78,11 @@ export class MJEntityEntityServer extends MJEntityEntityExtended {
     }
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
-        // ReplayOnly skips Validate(), so the flag rule is checked here for that path.
+        // ReplayOnly skips Validate(), so both rules are checked here for that path.
+        const schemaInfoRefusal = options?.ReplayOnly ? this.additionalSchemaInfoRefusal() : null;
+        if (schemaInfoRefusal) {
+            return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', schemaInfoRefusal);
+        }
         if (options?.ReplayOnly && this.isChangingFieldSecurity() && !CallerIsOwner(this.ActiveUser)) {
             return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', FIELD_SECURITY_OWNER_ONLY);
         }
@@ -80,6 +100,20 @@ export class MJEntityEntityServer extends MJEntityEntityExtended {
             await this.snapshotFieldPermissions(provider);
             return true;
         });
+    }
+
+    /** Why this save may not proceed, or null when it is a push or leaves `AdditionalSchemaInfo` as stored. */
+    private additionalSchemaInfoRefusal(): string | null {
+        if (IsMetadataPushInProgress()) {
+            return null;
+        }
+        const field = this.GetFieldByName('Configuration');
+        const stored: string | null = this.IsSaved ? field?.OldValue : null;
+        const change = CompareConfigurationKey(stored, field?.Value ?? null, 'AdditionalSchemaInfo');
+        if (change === 'Unchanged') {
+            return null;
+        }
+        return change === 'Changed' ? ADDITIONAL_SCHEMA_INFO_PUSH_ONLY : CONFIGURATION_UNREADABLE;
     }
 
     /**

@@ -254,10 +254,16 @@ export class AIAssistantPanelComponent extends BaseAngularComponent implements O
 
     public OnOpenEntityRecord(event: { entityName: string; compositeKey: CompositeKey }): void {
         try {
-            this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey);
+            this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey, {
+                Provider: this.ProviderToUse,
+            });
         } catch (err) {
             LogError(`AIAssistantPanel.OnOpenEntityRecord: ${err instanceof Error ? err.message : String(err)}`);
         }
+    }
+
+    public OnOpenApp(event: { AppNameOrID: string; NavItemName?: string; QueryParams?: Record<string, string> }): void {
+        void this.navigationService.OpenAppFromChat(event);
     }
 
     public OnNavigationRequest(event: NavigationRequest): void {
@@ -266,7 +272,9 @@ export class AIAssistantPanelComponent extends BaseAngularComponent implements O
 
     public OnTaskClicked(task: MJTaskEntity): void {
         try {
-            this.navigationService.OpenEntityRecord('MJ: Tasks', CompositeKey.FromID(task.ID));
+            this.navigationService.OpenEntityRecord('MJ: Tasks', CompositeKey.FromID(task.ID), {
+                Provider: this.ProviderToUse,
+            });
         } catch (err) {
             LogError(`AIAssistantPanel.OnTaskClicked: ${err instanceof Error ? err.message : String(err)}`);
         }

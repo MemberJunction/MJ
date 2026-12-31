@@ -1,4 +1,5 @@
 import { Component } from '@angular/core';
+import { By } from '@angular/platform-browser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EntityFieldInfo, EntityInfo } from '@memberjunction/core';
 import type { MJUserViewEntityExtended, MJViewTypeEntity } from '@memberjunction/core-entities';
@@ -15,6 +16,7 @@ import {
   ViewTypeEngine,
 } from '../view-types';
 import { ViewWorkspaceComponent } from '../view-workspace/view-workspace.component';
+import { AggregateSetupDialogComponent } from '../aggregate-setup-dialog/aggregate-setup-dialog.component';
 import { ViewConfigPanelComponent, type ViewSaveEvent } from './view-config-panel.component';
 
 const GRID_VT_ID = '964FF5F8-E907-42F8-97F7-ED9988FAB5F2';
@@ -115,7 +117,7 @@ function makeEntity(): EntityInfo {
       },
     ] as unknown as EntityFieldInfo[],
   });
-  Object.defineProperty(entity, 'GetDeniedReadFields', {
+  Object.defineProperty(entity, 'GetEffectiveDeniedReadFields', {
     value: () => new Set<string>(),
     configurable: true,
   });
@@ -221,6 +223,20 @@ function makeSavedView(overrides: TestSavedViewOverrides = {}): MJUserViewEntity
     ...overrides,
   } as unknown as MJUserViewEntityExtended;
 }
+
+describe('ViewConfigPanelComponent — the totals dialog', () => {
+  it('is told which fields the current user may not read', () => {
+    const entity = makeEntity();
+    vi.spyOn(entity, 'GetEffectiveDeniedReadFields').mockReturnValue(new Set(['amount']));
+    const fixture = renderComponentFixture(ViewConfigPanelComponent, {
+      imports: [EntityViewerModule],
+      inputs: { Provider: createFakeProvider(), Entity: entity, IsOpen: true },
+    });
+    const dialog: AggregateSetupDialogComponent = fixture.debugElement.query(By.directive(AggregateSetupDialogComponent)).componentInstance;
+
+    expect([...dialog.DeniedFields]).toEqual(['amount']);
+  });
+});
 
 describe('ViewConfigPanelComponent (DOM)', () => {
   afterEach(() => {

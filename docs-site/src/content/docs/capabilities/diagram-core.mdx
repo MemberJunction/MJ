@@ -15,9 +15,12 @@ description: Framework-agnostic L0/L1 diagramming engine and interactive SVG can
 - **L1 Interactive Canvas (`@memberjunction/diagram-core/dom`)** — `MJDiagramCanvasController`:
   - Built-in stencil shapes (`process`, `decision`, `start-end`, `database`, `note`, `swimlane`, `group`, `custom`), cursor-anchored wheel zoom, pan, scalable dot grid, marquee selection, magnetic snap guides, minimap, optional palette/toolbar, cancelable `Before*`/`After*` events, and WCAG 2.1 AA keyboard navigation + screen-reader announcements.
   - Styled exclusively with `--mj-*` semantic design tokens for automatic light and dark mode fidelity.
-- **L2 Angular Components (`@memberjunction/ng-flow-editor`)** — Standalone `<mj-diagram-canvas>` mounting `MJDiagramCanvasController` directly, alongside `<mj-flow-editor>` delegating all routing, layout, viewport, port placement, and history math to `@memberjunction/diagram-core`.
+- **L1R / L2R React 19 Components (`@memberjunction/diagram-react`)** — `<MJDiagramCanvas />`, `<MJDiagramStudio />`, `<SchemaEntityPicker />`, `<SchemaDriftBanner />`, and live-binding hooks rendering byte-equivalent visuals from the same `DiagramDocument` v2 JSON.
+- **L2A Angular Components (`@memberjunction/ng-diagram-studio` & `@memberjunction/ng-flow-editor`)** — Standalone `<mj-diagram-studio>` (Edit / Suggest / Clean Preview, per-document Canvas Grid, `+ Add Live Data`) and `<mj-diagram-canvas>` mounting `MJDiagramCanvasController` directly, alongside `<mj-flow-editor>` delegating all routing, layout, viewport, port placement, and history math to `@memberjunction/diagram-core`.
 
 ## Deep-Dive Guides
 
+- **[MJ Diagrams Guide](../../guides/mj-diagrams/)** — End-to-end guide to MJ Diagrams inside Library: sovereign `MJ: Artifacts` JSON + CRDT storage, geometric stencils, Canvas Grid, Live Data-Bound ERDs & FLS Org Charts, AI-native two-way diagramming, and Angular + React 19 parity.
 - **[Diagram Core Guide](../../guides/diagram-core/)** — Complete L0 headless API, L1 Vanilla DOM / React / Svelte integration, WCAG keyboard contract, and Angular `<mj-diagram-canvas>` usage with live light/dark diagrams.
+- **[Editable Custom ERDs & Live Data-Bound Diagrams Guide](../../guides/editable-erd-and-live-data-diagrams/)** — Editable ERDs with incremental layout protection, Live FLS-Enforced Org Charts, and React 19 parity.
 - **[UI Layering Guide](../../guides/ui-layering/)** — L0 → L1 → L2 → L3 architecture standards across MemberJunction UI packages.

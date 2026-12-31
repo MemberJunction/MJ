@@ -450,6 +450,7 @@ function collectDiagramOpsTargetSnapshot(
                 const metaRecord = ExtractDiagramMetaRecord(doc);
                 const metaSnapshot: Record<string, unknown> = { ID: doc.ID };
                 for (const field of DIAGRAM_META_MUTABLE_KEYS) {
+                    if ((field === 'ShowGrid' || field === 'InitialViewport') && metaRecord[field] === undefined) continue;
                     metaSnapshot[field] = metaRecord[field] ?? null;
                 }
                 targets['meta'] = metaSnapshot;

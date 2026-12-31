@@ -155,6 +155,7 @@ export interface ProjectedFrozenPaintItem {
 /** Closed metadata container inside `ProjectedFrozenDiagramScene.Primitives`. */
 export interface ProjectedFrozenScenePrimitives {
     PageName: string;
+    ShowGrid?: boolean;
 }
 
 /**
@@ -203,7 +204,7 @@ const ALLOWED_SCENE_ROOT_KEYS: ReadonlySet<string> = new Set([
     'Title', 'Bounds', 'Width', 'Height', 'Theme', 'Groups', 'Nodes', 'Edges',
     'Annotations', 'Cards', 'Elements', 'Primitives',
 ]);
-const ALLOWED_PRIMITIVES_KEYS: ReadonlySet<string> = new Set(['PageName']);
+const ALLOWED_PRIMITIVES_KEYS: ReadonlySet<string> = new Set(['PageName', 'ShowGrid']);
 
 const ALLOWED_RECT_KEYS: ReadonlySet<string> = new Set(['X', 'Y', 'Width', 'Height']);
 const ALLOWED_THEME_KEYS: ReadonlySet<string> = new Set([
@@ -848,6 +849,7 @@ function sanitizeNativeDiagramForFreeze(rawDoc: DiagramDocument, titleOverride?:
         Direction: normalized.Direction,
         DefaultRouting: normalized.DefaultRouting,
         GridSize: normalized.GridSize,
+        ...(normalized.ShowGrid !== undefined ? { ShowGrid: normalized.ShowGrid } : {}),
         Pages: (normalized.Pages ?? []).map((p) => ({
             ID: p.ID,
             Name: sanitizePlainLabel(p.Name, 'Page'),
@@ -1110,6 +1112,7 @@ function convertSceneToClosedFrozenDto(
         Elements: elements,
         Primitives: {
             PageName: sanitizePlainLabel(identity.PageName, identity.PageID),
+            ...(scene.ShowGrid !== undefined ? { ShowGrid: scene.ShowGrid } : {}),
         },
     };
 }
@@ -1318,7 +1321,8 @@ export function ValidateProjectedFrozenDiagramScene(
         return { Valid: false, ErrorMessage: 'Frozen diagram scene Width/Height must match Bounds.' };
     }
     if (!isPlainRecord(parsed.Primitives) || !hasOnlyAllowedKeys(parsed.Primitives, ALLOWED_PRIMITIVES_KEYS)
-        || typeof parsed.Primitives.PageName !== 'string') {
+        || typeof parsed.Primitives.PageName !== 'string'
+        || (parsed.Primitives.ShowGrid !== undefined && typeof parsed.Primitives.ShowGrid !== 'boolean')) {
         return { Valid: false, ErrorMessage: 'Frozen diagram scene Primitives metadata is invalid.' };
     }
 

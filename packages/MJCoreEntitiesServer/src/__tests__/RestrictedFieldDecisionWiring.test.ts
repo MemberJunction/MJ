@@ -61,6 +61,7 @@ function makeEntity(): EntityInfo {
         { Name: 'ID', DisplayNameOrName: 'ID', IsPrimaryKey: true, HasFieldPermissions: false, TSType: EntityFieldTSType.String },
         { Name: 'Salary', DisplayNameOrName: 'Annual Compensation', Description: 'Base annual salary', IsPrimaryKey: false, HasFieldPermissions: true, TSType: EntityFieldTSType.Number }
     ] as unknown as EntityFieldInfo[];
+    const deniedRead = vi.fn((user: UserInfo) => new Set(user.ID === 'contractor' ? ['salary'] : []));
     return {
         ID: 'entity-emp',
         Name: 'Employees',
@@ -70,7 +71,11 @@ function makeEntity(): EntityInfo {
         Fields: fields,
         FieldLevelSecurityApplies: true,
         GetUserPermisions: vi.fn().mockReturnValue({ CanRead: true }),
-        GetDeniedReadFields: vi.fn((user: UserInfo) => new Set(user.ID === 'contractor' ? ['salary'] : []))
+        GetDeniedReadFields: deniedRead,
+        // No declared column here, so the effective read set is the FLS set, as on EntityInfo.
+        EffectiveReadFieldSecurityApplies: true,
+        GetEffectiveDeniedReadFields: deniedRead,
+        IsReadRestrictable: (f: EntityFieldInfo) => f.HasFieldPermissions
     } as unknown as EntityInfo;
 }
 

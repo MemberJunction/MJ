@@ -228,6 +228,74 @@ describe('ApplicationManager — Notetaker org governance (Notetaker.Enabled)', 
     expect(manager.GetActiveApp()?.ID).toBe(home.ID);
   });
 
+  it('CancelPendingAppSwitch prevents a suspended OnActivate from committing a superseded app switch (R3 H1)', async () => {
+    const manager = createManager();
+    await (manager as unknown as InternalAppManager).loadApplications();
+    const home = manager.GetAppById('11111111-1111-4111-8111-111111111111')!;
+    const other = manager.GetAppById(NOTETAKER_APPLICATION_ID)!;
+    await manager.SetActiveApp(home.ID);
+
+    let resumeOtherActivate!: () => void;
+    vi.spyOn(other, 'OnActivate').mockImplementationOnce(
+      () => new Promise<void>(resolve => { resumeOtherActivate = resolve; })
+    );
+    const otherDeactivated = vi.spyOn(other, 'OnDeactivate');
+    const homeReactivated = vi.spyOn(home, 'OnActivate');
+
+    const pending = manager.SetActiveApp(other.ID);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Newer navigation in Home cancels the pending app switch while other.OnActivate() is suspended
+    manager.CancelPendingAppSwitch();
+
+    resumeOtherActivate();
+    await pending;
+
+    expect(manager.GetActiveApp()?.ID).toBe(home.ID);
+    expect(otherDeactivated).toHaveBeenCalledTimes(1);
+    expect(homeReactivated).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not double-activate Home on reselect or deactivate a destination owned by a newer switch (R4 M1)', async () => {
+    const manager = createManager();
+    await (manager as unknown as InternalAppManager).loadApplications();
+    const home = manager.GetAppById('11111111-1111-4111-8111-111111111111')!;
+    const other = manager.GetAppById(NOTETAKER_APPLICATION_ID)!;
+    await manager.SetActiveApp(home.ID);
+
+    // Case 1: Reselecting Home while switch to other is suspended calls home.OnActivate() exactly ONCE
+    let releaseFirst!: () => void;
+    vi.spyOn(other, 'OnActivate').mockImplementationOnce(
+      () => new Promise<void>(resolve => { releaseFirst = resolve; })
+    );
+    const homeActivate = vi.spyOn(home, 'OnActivate');
+    const firstSwitch = manager.SetActiveApp(other.ID);
+    await Promise.resolve();
+    await Promise.resolve();
+    await manager.SetActiveApp(home.ID);
+    releaseFirst();
+    await firstSwitch;
+    expect(homeActivate).toHaveBeenCalledTimes(1);
+
+    // Case 2: Second switch to the same destination must not be deactivated when the superseded switch unwinds
+    let releaseSlow!: () => void;
+    vi.spyOn(other, 'OnActivate').mockImplementationOnce(
+      () => new Promise<void>(resolve => { releaseSlow = resolve; })
+    );
+    const otherDeactivate = vi.spyOn(other, 'OnDeactivate');
+    const slowSwitch = manager.SetActiveApp(other.ID);
+    await Promise.resolve();
+    await Promise.resolve();
+    await manager.SetActiveApp(other.ID);
+    expect(manager.GetActiveApp()?.ID).toBe(other.ID);
+    otherDeactivate.mockClear();
+    releaseSlow();
+    await slowSwitch;
+    expect(otherDeactivate).not.toHaveBeenCalled();
+    expect(manager.GetActiveApp()?.ID).toBe(other.ID);
+  });
+
   it('persists adopted org-enabled session apps across ApplyInstanceConfiguration and syncFromEngine', async () => {
     const scopedAppId = '22222222-2222-4222-8222-222222222222';
     const manager = new ApplicationManager();
@@ -253,5 +321,35 @@ describe('ApplicationManager — Notetaker org governance (Notetaker.Enabled)', 
 
     userEngine.DataChange$.next({ config: { EntityName: 'MJ: User Applications' } });
     expect(manager.GetAppById(scopedAppId)?.Name).toBe('ScopedApp');
+  });
+
+  it('deactivates an app that becomes org-disabled during its own suspended OnActivate and restores currentApp (R5 M1)', async () => {
+    const manager = createManager();
+    await (manager as unknown as InternalAppManager).loadApplications();
+    const home = manager.GetAppById('11111111-1111-4111-8111-111111111111')!;
+    const ntApp = manager.GetAppById(NOTETAKER_APPLICATION_ID)!;
+    await manager.SetActiveApp(home.ID);
+
+    let resolveNtActivate!: () => void;
+    vi.spyOn(ntApp, 'OnActivate').mockImplementationOnce(
+      () => new Promise<void>(resolve => { resolveNtActivate = resolve; })
+    );
+    const ntDeactivate = vi.spyOn(ntApp, 'OnDeactivate');
+    const homeReactivate = vi.spyOn(home, 'OnActivate');
+
+    const switchPromise = manager.SetActiveApp(NOTETAKER_APPLICATION_ID);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Org disables Notetaker while Notetaker.OnActivate() is still awaiting
+    instanceConfigFlags[NOTETAKER_ENABLED_CONFIG_KEY] = false;
+    manager.ApplyInstanceConfiguration();
+
+    resolveNtActivate();
+    await switchPromise;
+
+    expect(ntDeactivate).toHaveBeenCalledTimes(1);
+    expect(homeReactivate).toHaveBeenCalledTimes(1);
+    expect(manager.GetActiveApp()?.ID).toBe(home.ID);
   });
 });

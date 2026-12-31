@@ -10493,8 +10493,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const commonClauses: string[] = [`DeletionState = 'Active'`];
 
     const threadsEntityMeta = provider.EntityByName('MJ: Inbox Threads');
-    const threadDeniedReadFields = threadsEntityMeta?.FieldLevelSecurityApplies
-      ? threadsEntityMeta.GetDeniedReadFields(user)
+    const threadDeniedReadFields = threadsEntityMeta?.EffectiveReadFieldSecurityApplies
+      ? threadsEntityMeta.GetEffectiveDeniedReadFields(user)
       : new Set<string>();
 
     if (filters.UserViewID && filters.UserViewID.trim()) {
@@ -11053,7 +11053,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         return true;
       }
       const entInfo = typeof provider.EntityByID === 'function' ? provider.EntityByID(entId) : undefined;
-      const deniedFields = entInfo?.FieldLevelSecurityApplies ? entInfo.GetDeniedReadFields(user) : new Set<string>();
+      const deniedFields = entInfo?.EffectiveReadFieldSecurityApplies ? entInfo.GetEffectiveDeniedReadFields(user) : new Set<string>();
       const reqFields = Array.isArray(obj['Fields'])
         ? (obj['Fields'] as unknown[]).filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
         : [];
@@ -11462,8 +11462,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     await semanticService.EnsureAutoConfigured(provider, user);
     const canReadMessagesForSemantic = this.canReadEntity(provider, user, 'MJ: Inbox Messages');
     const messagesEntityForFls = provider.EntityByName('MJ: Inbox Messages');
-    const messageDeniedReadFields = messagesEntityForFls?.FieldLevelSecurityApplies
-      ? messagesEntityForFls.GetDeniedReadFields(user)
+    const messageDeniedReadFields = messagesEntityForFls?.EffectiveReadFieldSecurityApplies
+      ? messagesEntityForFls.GetEffectiveDeniedReadFields(user)
       : new Set<string>();
     const callerCanReadMessageBody = canReadMessagesForSemantic && !messageDeniedReadFields.has('bodyplaintext');
     const callerCanReadMessageSubject = canReadMessagesForSemantic && !messageDeniedReadFields.has('subject');
@@ -25073,10 +25073,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
   private getDeniedReadFields(provider: IMetadataProvider, user: UserInfo, entityName: string): Set<string> {
     const entityInfo = provider.EntityByName(entityName);
-    if (!entityInfo || !entityInfo.FieldLevelSecurityApplies) {
+    if (!entityInfo || !entityInfo.EffectiveReadFieldSecurityApplies) {
       return new Set<string>();
     }
-    return entityInfo.GetDeniedReadFields(user);
+    return entityInfo.GetEffectiveDeniedReadFields(user);
   }
 
   private getDeniedUpdateFields(provider: IMetadataProvider, user: UserInfo, entityName: string): Set<string> {

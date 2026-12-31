@@ -74,6 +74,7 @@ describe('Diagram review, import, card slots, and structural diff (PR1-S36 / §2
                     value: [...new Set([...opts.pkNames, ...opts.fields])].map((n) => ({
                         Name: n,
                         IsPrimaryKey: opts.pkNames.includes(n),
+                        DeclaredColumnRecord: { Kind: 'None' },
                     })),
                     enumerable: true,
                 },

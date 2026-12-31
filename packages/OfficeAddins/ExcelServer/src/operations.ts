@@ -294,7 +294,7 @@ function buildSafeViewExtraFilter(entity: EntityInfo, user: UserInfo, rawFilter:
     }
 
     const clauses = masked.split(/\s+\bAND\b\s+/i);
-    const denied = entity.GetDeniedReadFields ? entity.GetDeniedReadFields(user) : new Set<string>();
+    const denied = entity.GetEffectiveDeniedReadFields ? entity.GetEffectiveDeniedReadFields(user) : new Set<string>();
     const safeClauses: string[] = [];
 
     for (const maskedClause of clauses) {

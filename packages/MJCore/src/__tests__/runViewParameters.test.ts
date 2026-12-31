@@ -111,12 +111,14 @@ describe('RunViewParametersKey & RunViewParams.Parameters', () => {
             BaseView: 'vwUsers',
             BaseTable: 'User',
             FieldLevelSecurityApplies: true,
+            EffectiveReadFieldSecurityApplies: true,
             Fields: [
                 { Name: 'ID', CodeName: 'ID' },
                 { Name: 'Status', CodeName: 'Status' },
                 { Name: 'Salary', CodeName: 'Salary' },
             ],
             GetDeniedReadFields: () => new Set(['salary']),
+            GetEffectiveDeniedReadFields: () => new Set(['salary']),
         } as unknown as EntityInfo;
 
         // On SQL Server, @Salary is always lexed as a T-SQL variable token.

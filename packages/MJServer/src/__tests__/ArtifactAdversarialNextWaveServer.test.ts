@@ -294,6 +294,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
                 PrimaryKeys: [{ Name: 'ID', CodeName: 'ID' }],
                 TrackRecordChanges: false,
                 FieldLevelSecurityApplies: false,
+                get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
             }) as EntityInfo;
 
         const provider: IMetadataProvider & IRunViewProvider = {
@@ -1433,6 +1434,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
             PrimaryKeys: [{ Name: 'ID', CodeName: 'ID' }],
             TrackRecordChanges: false,
             FieldLevelSecurityApplies: false,
+            get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
         } as EntityInfo;
         const mappingProvider: IMetadataProvider & IRunViewProvider = {
             Entities: [guestLinkEntityInfo],

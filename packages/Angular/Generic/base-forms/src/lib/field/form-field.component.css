@@ -1018,6 +1018,15 @@
   flex: 1;
 }
 
+.mj-fk-name-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  color: var(--mj-status-error);
+  font-size: 12px;
+}
+
 .mj-fk-retry {
   display: inline-flex;
   align-items: center;
