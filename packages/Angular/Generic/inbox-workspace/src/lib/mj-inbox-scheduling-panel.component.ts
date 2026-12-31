@@ -188,9 +188,57 @@ export class MJInboxSchedulingPanelComponent
 
   private hasLoadedBookingLinks = false;
   private hasLoadedAvailability = false;
+  private loadedAvailabilityScopeKey: string | null = null;
+  private loadedPreviewScopeKey: string | null = null;
+  private pendingPreviewScopeKey: string | null = null;
+
+  private computeCurrentAvailabilityScopeKey(): string {
+    const colleagueIds = this.SelectedColleagues.map((c) => c.ID.trim().toLowerCase())
+      .sort()
+      .join(',');
+    return `${this.SelectedDateIso}|${this.TimeZone}|${this.teamPerspective}|${this.teamDurationMinutes}|${colleagueIds}`;
+  }
 
   public get HasLiveAvailabilityAccounts(): boolean {
     return Boolean(this.teamModel && this.teamModel.Accounts.length > 0);
+  }
+
+  /**
+   * True on initial empty load OR when loading a different availability scope (date, timezone,
+   * perspective, duration, or colleague set) so stale busy/free slots from another scope are never clickable.
+   */
+  public get IsInitialLoadingAvailability(): boolean {
+    if (!this.IsLoadingAvailability) return false;
+    const isSameScope =
+      this.loadedAvailabilityScopeKey !== null &&
+      this.loadedAvailabilityScopeKey === this.computeCurrentAvailabilityScopeKey();
+    if (!isSameScope) return true;
+    return !this.HasLiveAvailabilityAccounts && this.DiscoverableAccounts.length === 0;
+  }
+
+  /** True during stale-while-revalidate refresh of the same availability scope. */
+  public get IsRefreshingAvailability(): boolean {
+    return this.IsLoadingAvailability && !this.IsInitialLoadingAvailability;
+  }
+
+  /** True only on initial empty load before any booking links have rendered. */
+  public get IsInitialLoadingBookingLinks(): boolean {
+    return this.IsLoadingBookingLinks && this.BookingLinks.length === 0;
+  }
+
+  /** True during stale-while-revalidate refresh when booking links are already visible. */
+  public get IsRefreshingBookingLinks(): boolean {
+    return this.IsLoadingBookingLinks && this.BookingLinks.length > 0;
+  }
+
+  /**
+   * True while loading preview slots for a newly selected link OR a changed duration/timezone
+   * so stale slots from another duration or timezone cannot be booked.
+   */
+  public get ShowPreviewSlotsSkeleton(): boolean {
+    if (!this.IsLoadingPreviewSlots) return false;
+    if (!this.bookingModel) return true;
+    return this.loadedPreviewScopeKey === null || this.loadedPreviewScopeKey !== this.pendingPreviewScopeKey;
   }
 
   public get IsLiveBadgeActive(): boolean {
@@ -200,12 +248,12 @@ export class MJInboxSchedulingPanelComponent
   }
 
   public get ShowLiveTeamScheduler(): boolean {
-    return !this.IsLoadingAvailability && !this.AvailabilityError && this.HasLiveAvailabilityAccounts;
+    return !this.IsInitialLoadingAvailability && !this.AvailabilityError && this.HasLiveAvailabilityAccounts;
   }
 
   public get DataSourceBadge(): string {
     if (this._activeSubView === 'booking') {
-      if (this.IsLoadingBookingLinks) {
+      if (this.IsInitialLoadingBookingLinks) {
         return 'Loading booking links…';
       }
       if (this.BookingLinksError) {
@@ -214,7 +262,7 @@ export class MJInboxSchedulingPanelComponent
       const n = this.BookingLinks.length;
       return n === 0 ? 'No booking links configured' : `${n} live booking ${n === 1 ? 'link' : 'links'}`;
     }
-    if (this.IsLoadingAvailability) {
+    if (this.IsInitialLoadingAvailability) {
       return 'Loading live availability…';
     }
     if (this.AvailabilityError) {
@@ -344,6 +392,7 @@ export class MJInboxSchedulingPanelComponent
     if (!this.ProviderToUse) {
       this.IsLoadingAvailability = false;
       this.AvailabilityError = null;
+      this.loadedAvailabilityScopeKey = null;
       this.teamModel = null;
       this.destroyTeamController();
       this.cdr.markForCheck();
@@ -394,6 +443,7 @@ export class MJInboxSchedulingPanelComponent
         }
         this.IsLoadingAvailability = false;
         this.AvailabilityError = errMsg;
+        this.loadedAvailabilityScopeKey = null;
         this.teamModel = null;
         this.destroyTeamController();
         this.cdr.markForCheck();
@@ -407,6 +457,7 @@ export class MJInboxSchedulingPanelComponent
       }
       this.IsLoadingAvailability = false;
       this.AvailabilityError = err instanceof Error ? err.message : 'Unable to load live availability.';
+      this.loadedAvailabilityScopeKey = null;
       this.teamModel = null;
       this.destroyTeamController();
       this.cdr.markForCheck();
@@ -706,6 +757,7 @@ export class MJInboxSchedulingPanelComponent
 
   public async SelectBookingLinkForPreview(link: MJSchedulingEventTypeEntity): Promise<void> {
     this.SelectedBookingLink = link;
+    this.loadedPreviewScopeKey = null;
     this.bookingModel = null;
     this.cdr.markForCheck();
     await this.loadLivePreviewSlotsForLink(link, link.DefaultDurationMinutes, this.TimeZone);
@@ -714,6 +766,8 @@ export class MJInboxSchedulingPanelComponent
   public CloseBookingLinkPreview(): void {
     ++this.previewLoadSeq;
     this.IsLoadingPreviewSlots = false;
+    this.loadedPreviewScopeKey = null;
+    this.pendingPreviewScopeKey = null;
     this.SelectedBookingLink = null;
     this.bookingModel = null;
     this.destroyBookingController();
@@ -768,6 +822,7 @@ export class MJInboxSchedulingPanelComponent
       IsDispatching: false,
     });
     this.teamModel = model;
+    this.loadedAvailabilityScopeKey = this.computeCurrentAvailabilityScopeKey();
     this.DiscoverableAccounts = channelsOutput
       ? ExtractDiscoverableCalendarAccounts(channelsOutput, model.Accounts)
       : [];
@@ -888,7 +943,7 @@ export class MJInboxSchedulingPanelComponent
   }
 
   private async dispatchTeamBooking(slot: SchedulingSlotCandidate): Promise<void> {
-    if (!this.ProviderToUse || !this.teamModel) {
+    if (!this.ProviderToUse || !this.teamModel || this.IsLoadingAvailability) {
       return;
     }
     const inviteeEmail = this.DispatchInviteeEmail.trim() || this.SelectedColleagues[0]?.Email || '';
@@ -1085,6 +1140,8 @@ export class MJInboxSchedulingPanelComponent
       return;
     }
     const seq = ++this.previewLoadSeq;
+    const scopeKey = `${link.ID.trim().toLowerCase()}|${durationMinutes}|${timeZone}`;
+    this.pendingPreviewScopeKey = scopeKey;
     this.IsLoadingPreviewSlots = true;
     this.cdr.markForCheck();
 
@@ -1133,6 +1190,7 @@ export class MJInboxSchedulingPanelComponent
       PreviousModel: this.bookingModel,
     });
     this.bookingModel = model;
+    this.loadedPreviewScopeKey = scopeKey;
     this.IsLoadingPreviewSlots = false;
     this.syncBookingController(model);
     this.cdr.markForCheck();
@@ -1219,7 +1277,7 @@ export class MJInboxSchedulingPanelComponent
   }
 
   private async confirmBookingFromLivePreview(): Promise<void> {
-    if (!this.ProviderToUse || !this.bookingModel || !this.SelectedBookingLink) {
+    if (!this.ProviderToUse || !this.bookingModel || !this.SelectedBookingLink || this.IsLoadingPreviewSlots) {
       return;
     }
     const chosenSlot = this.bookingModel.SelectedSlotIso;

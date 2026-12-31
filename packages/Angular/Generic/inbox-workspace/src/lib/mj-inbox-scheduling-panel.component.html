@@ -124,10 +124,15 @@
       <button
         type="button"
         class="mj-sched-btn mj-sched-btn--sm"
+        data-testid="sched-refresh-availability-btn"
         [disabled]="IsLoadingAvailability"
         (click)="RefreshLiveAvailability()"
       >
-        <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
+        <i
+          class="fa-solid fa-arrows-rotate"
+          [class.fa-spin]="IsRefreshingAvailability"
+          aria-hidden="true"
+        ></i>
         Refresh
       </button>
       <button
@@ -151,7 +156,7 @@
     </div>
   }
 
-  @if (DiscoverableAccounts.length > 0 && !IsLoadingAvailability) {
+  @if (DiscoverableAccounts.length > 0 && !IsInitialLoadingAvailability) {
     <div class="mj-sched-discover-card" data-testid="sched-discoverable-accounts">
       <div class="mj-sched-discover-header">
         <span class="mj-sched-discover-title">
@@ -181,7 +186,7 @@
     </div>
   }
 
-  @if (IsLoadingAvailability) {
+  @if (IsInitialLoadingAvailability) {
     <div class="mj-sched-skeleton-grid" data-testid="sched-availability-skeleton" aria-busy="true" aria-label="Loading unified availability">
       <div class="mj-sched-skeleton-card">
         <div class="mj-sched-skeleton-line mj-sched-skeleton-line--title"></div>
@@ -285,10 +290,15 @@
       <button
         type="button"
         class="mj-sched-btn mj-sched-btn--sm"
+        data-testid="sched-refresh-booking-links-btn"
         [disabled]="IsLoadingBookingLinks"
         (click)="LoadBookingLinks()"
       >
-        <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
+        <i
+          class="fa-solid fa-arrows-rotate"
+          [class.fa-spin]="IsRefreshingBookingLinks"
+          aria-hidden="true"
+        ></i>
         Refresh
       </button>
       <button
@@ -438,7 +448,7 @@
     </div>
   }
 
-  @if (IsLoadingBookingLinks) {
+  @if (IsInitialLoadingBookingLinks) {
     <div class="mj-sched-skeleton-card" data-testid="sched-booking-skeleton" aria-busy="true" aria-label="Loading booking links">
       <div class="mj-sched-skeleton-line mj-sched-skeleton-line--title"></div>
       <div class="mj-sched-skeleton-line mj-sched-skeleton-line--block"></div>
@@ -564,14 +574,14 @@
         </button>
       </div>
     }
-    @if (IsLoadingPreviewSlots) {
+    @if (ShowPreviewSlotsSkeleton) {
       <div class="mj-sched-skeleton-line mj-sched-skeleton-line--block" aria-busy="true"></div>
     }
     <div
       #bookingHost
       class="mj-sched-panel-host"
       data-scheduling-host="booking"
-      [hidden]="!SelectedBookingLink || IsLoadingPreviewSlots"
+      [hidden]="!SelectedBookingLink || ShowPreviewSlotsSkeleton"
     ></div>
   </div>
 </div>

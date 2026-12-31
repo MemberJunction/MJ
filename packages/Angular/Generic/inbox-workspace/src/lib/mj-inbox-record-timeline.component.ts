@@ -95,8 +95,10 @@ export class MJInboxRecordTimelineComponent extends BaseAngularComponent impleme
   private requestSeq = 0;
   private scheduledLoadSeq = 0;
   private loadScheduled = false;
+  private loadedTargetKey: string | null = null;
 
   public IsLoading = false;
+  public IsRefreshing = false;
   public AccessDeniedReason: string | null = null;
   public Snapshots: InboxRecordTimelineItem[] = [];
 
@@ -154,23 +156,37 @@ export class MJInboxRecordTimelineComponent extends BaseAngularComponent impleme
     }
 
     if (!targetEntityName || !targetRecordID) {
+      this.loadedTargetKey = null;
       this.Snapshots = [];
       this.AccessDeniedReason = null;
       this.IsLoading = false;
+      this.IsRefreshing = false;
       this.cdr.markForCheck();
       return;
     }
 
-    this.Snapshots = [];
-    this.IsLoading = true;
-    this.AccessDeniedReason = null;
+    const provider = this.resolveProvider();
+    const userKey = (provider?.CurrentUser?.ID ?? '').trim().toLowerCase();
+    const targetKey = `${userKey}::${targetEntityName.toLowerCase()}::${targetRecordID.toLowerCase()}`;
+    const isSameTargetRefresh =
+      this.loadedTargetKey === targetKey && this.Snapshots.length > 0 && !this.AccessDeniedReason;
+    if (isSameTargetRefresh) {
+      this.IsRefreshing = true;
+      this.IsLoading = false;
+    } else {
+      this.Snapshots = [];
+      this.IsLoading = true;
+      this.IsRefreshing = false;
+      this.AccessDeniedReason = null;
+    }
     this.cdr.markForCheck();
 
-    const provider = this.resolveProvider();
     if (!provider) {
       if (this.isCurrentRequest(seq, targetEntityName, targetRecordID)) {
+        this.loadedTargetKey = null;
         this.Snapshots = [];
         this.IsLoading = false;
+        this.IsRefreshing = false;
         this.cdr.markForCheck();
       }
       return;
@@ -183,9 +199,11 @@ export class MJInboxRecordTimelineComponent extends BaseAngularComponent impleme
         return;
       }
       if (!res.Allowed) {
+        this.loadedTargetKey = null;
         this.Snapshots = [];
         this.AccessDeniedReason = res.Reason ?? 'Access denied for this record timeline.';
       } else {
+        this.loadedTargetKey = targetKey;
         this.Snapshots = res.Items;
         this.AccessDeniedReason = null;
       }
@@ -193,11 +211,13 @@ export class MJInboxRecordTimelineComponent extends BaseAngularComponent impleme
       if (!this.isCurrentRequest(seq, targetEntityName, targetRecordID)) {
         return;
       }
+      this.loadedTargetKey = null;
       this.Snapshots = [];
       this.AccessDeniedReason = error instanceof Error ? error.message : String(error);
     } finally {
       if (this.isCurrentRequest(seq, targetEntityName, targetRecordID)) {
         this.IsLoading = false;
+        this.IsRefreshing = false;
         this.cdr.markForCheck();
       }
     }
@@ -213,9 +233,11 @@ export class MJInboxRecordTimelineComponent extends BaseAngularComponent impleme
   private onTargetChanged(): void {
     if (this.destroyed) return;
     this.requestSeq++;
+    this.loadedTargetKey = null;
     this.Snapshots = [];
     this.AccessDeniedReason = null;
     this.IsLoading = Boolean(this.entityName && this.recordID);
+    this.IsRefreshing = false;
     this.cdr.markForCheck();
     this.scheduleCoalescedLoad();
   }
