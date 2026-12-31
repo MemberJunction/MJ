@@ -11,7 +11,7 @@
  */
 
 import crypto from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export const RUN_STATES = Object.freeze({
@@ -87,12 +87,7 @@ export class ReceiptStore {
         const payload = JSON.stringify({ pid: process.pid, token, acquiredAt: new Date().toISOString() }) + '\n';
         for (let attempt = 0; attempt < 2; attempt++) {
             try {
-                const fd = openSync(lockPath, 'wx', 0o600);
-                try {
-                    writeFileSync(fd, payload, 'utf8');
-                } finally {
-                    closeSync(fd);
-                }
+                writeFileSync(lockPath, payload, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
                 return token;
             } catch (err) {
                 if (err?.code !== 'EEXIST') throw err;
@@ -103,8 +98,7 @@ export class ReceiptStore {
                 const reapGuardPath = `${lockPath}.reap`;
                 let reapGuardAcquired = false;
                 try {
-                    const reapFd = openSync(reapGuardPath, 'wx', 0o600);
-                    closeSync(reapFd);
+                    writeFileSync(reapGuardPath, '', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
                     reapGuardAcquired = true;
                     const existing = JSON.parse(readFileSync(lockPath, 'utf8'));
                     if (typeof existing?.pid === 'number' && existing.pid > 0 && existing.pid !== process.pid) {
@@ -114,12 +108,7 @@ export class ReceiptStore {
                             if (killErr?.code === 'ESRCH') {
                                 unlinkSync(lockPath);
                                 // Immediately claim the fresh lock while STILL holding reapGuardPath
-                                const claimFd = openSync(lockPath, 'wx', 0o600);
-                                try {
-                                    writeFileSync(claimFd, payload, 'utf8');
-                                } finally {
-                                    closeSync(claimFd);
-                                }
+                                writeFileSync(lockPath, payload, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
                                 return token;
                             }
                         }
