@@ -303,6 +303,16 @@ describe('Cursor / offset mapping', () => {
 });
 
 describe('Atomic edit helpers', () => {
+    it('delete helpers never orphan half of a surrogate pair', () => {
+        expect(DeleteBackwardAtSourceOffset('a😀b', 2)).toEqual({ Text: 'ab', Cursor: 1 });
+        expect(DeleteForwardAtSourceOffset('a😀b', 2)).toEqual({ Text: 'ab', Cursor: 1 });
+    });
+
+    it('fractional offsets that floor to the same point are a collapsed insert', () => {
+        const text = `a ${REC} b`;
+        expect(ReplaceSourceRange(text, 5.1, 5.9, 'X').Text).toBe(`a ${REC}X b`);
+    });
+
     it('collapsed replace inserts at a boundary and never widens over a chip or emoji', () => {
         const text = `a ${REC} b`;
         const mid = 2 + Math.floor(REC.length / 2);

@@ -20,7 +20,7 @@ import {
     SearchLinkableEntities,
     SearchLinkableRecords,
     type InAppLinkPickerItem,
-} from './inline-link-search';
+} from '@memberjunction/entity-forms-core';
 
 /** Which list the picker shows. */
 export type InAppLinkPickerMode = 'records' | 'apps';
@@ -138,7 +138,8 @@ export class MjInlineLinkPickerComponent extends BaseAngularComponent implements
     }
 
     ngAfterViewInit(): void {
-        queueMicrotask(() => this.SearchInputRef?.nativeElement.focus());
+        // preventScroll: focusing must not scroll the page (which would trip the scroll-dismiss).
+        queueMicrotask(() => this.SearchInputRef?.nativeElement.focus({ preventScroll: true }));
     }
 
     ngOnDestroy(): void {

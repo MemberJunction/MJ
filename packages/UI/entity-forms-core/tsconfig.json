@@ -22,6 +22,7 @@
     "node_modules",
     "dist",
     "vitest.config.ts",
+    "src/inline-links-dom/**/*.ts",
     "src/**/*.test.ts",
     "src/**/__tests__/**"
   ]

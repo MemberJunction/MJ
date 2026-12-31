@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { SerializeAppLinkToken, SerializeMentionToken, SerializeRecordLinkToken } from '@memberjunction/global';
 import { MjInlineLinkTextComponent } from './inline-link-text.component';
-import type { AppChipClickedEventArgs, RecordChipClickedEventArgs } from './inline-link-model';
+import type { AppChipClickedEventArgs, RecordChipClickedEventArgs } from '@memberjunction/entity-forms-core';
 
 function fakeProvider(): IMetadataProvider {
     const accounts = { Name: 'Accounts', DisplayNameOrName: 'Accounts', Icon: 'fa-solid fa-building', PrimaryKeys: [{ Name: 'ID' }] };

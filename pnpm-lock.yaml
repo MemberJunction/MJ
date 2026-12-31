@@ -7448,6 +7448,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.8
         version: link:../../../MJCoreEntities
+      '@memberjunction/entity-forms-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/entity-forms-core
       '@memberjunction/forms-core':
         specifier: 6.3.0-edge.8
         version: link:../../../UI/forms-core
@@ -21259,6 +21262,9 @@ importers:
       '@types/node':
         specifier: 24.10.11
         version: 24.10.11
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
       rimraf:
         specifier: ^5.0.10
         version: 5.0.10

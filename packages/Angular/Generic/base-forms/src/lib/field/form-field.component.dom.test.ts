@@ -1507,6 +1507,40 @@ describe('MjFormFieldComponent — inline in-app link chips (DOM)', () => {
     expect(chip.getAttribute('role')).toBeNull();
   });
 
+  it('hosts that cannot route app navigation (enableAppLinks=false) render app chips inert', () => {
+    const { f, nav } = renderLinks(`${APP} ${REC}`, { FormContext: { enableAppLinks: false } });
+    const [appChip, recChip] = queryAll(f, '.mj-ilink-chip') as HTMLElement[];
+    appChip.click();
+    expect(nav).toHaveLength(0);
+    expect(appChip.getAttribute('role')).toBeNull();
+    recChip.click();
+    expect(nav.map(n => n.Kind)).toEqual(['record']);
+  });
+
+  it('a linked record label containing HTML / Markdown never flips the field into rich rendering', () => {
+    const hostile = SerializeRecordLinkToken('Accounts', '<b>Acme</b> <i>Corp</i> [docs](https://x.example)', { AccountID: 'a1' });
+    const { f } = renderLinks(`Note ${hostile}`);
+    expect(query(f, 'mj-inline-link-text')).not.toBeNull();
+    expect(query(f, '.mj-ilink-chip b')).toBeNull();
+    expect(text(f, '.mj-ilink-chip__label')).toContain('<b>Acme</b>');
+  });
+
+  it('code fields never chipify tokens', () => {
+    const f = render({ Record: makeWidget({ Description: `x ${REC}` }), FieldName: 'Description', Type: 'code', Provider: linkProvider() });
+    expect(query(f, 'mj-inline-link-text')).toBeNull();
+  });
+
+  it('@ in a CRLF textarea hands the correct raw offset to the chip editor', () => {
+    const { f } = renderLinks('line1\r\nline2 ', { EditMode: true });
+    const area = query(f, 'textarea.mj-forms-field-input--textarea') as HTMLTextAreaElement;
+    area.setSelectionRange(12, 12); // textarea.value normalizes \r\n → \n (length 12)
+    area.dispatchEvent(new KeyboardEvent('keydown', { key: '@', bubbles: true, cancelable: true }));
+    f.detectChanges();
+    const editor = f.debugElement.query((d) => d.name === 'mj-inline-link-editor').componentInstance as MjInlineLinkEditorComponent;
+    editor.OnPicked(REC);
+    expect(f.componentInstance.Record.Get('Description')).toBe(`line1\r\nline2 ${REC} `);
+  });
+
   it('app chip activation bubbles an app Navigate event (host routes via NavigationService)', () => {
     const { f, nav } = renderLinks(APP);
     (query(f, '.mj-ilink-chip') as HTMLElement).click();

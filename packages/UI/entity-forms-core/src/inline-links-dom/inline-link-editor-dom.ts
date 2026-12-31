@@ -3,10 +3,37 @@ import {
     SplitInAppLinkSegments,
     type InAppLinkToken,
 } from '@memberjunction/global';
-import type { InAppLinkChipView } from './inline-link-model';
 
 /**
- * Pure DOM helpers for `<mj-inline-link-editor>`: hydrate stored text into a contenteditable
+ * Presentation an editor chip needs (structurally identical to the L2
+ * `EditorChipView` in `@memberjunction/entity-forms-core`, declared here so this L1 DOM
+ * controller stays free of MJ core dependencies).
+ */
+export interface EditorChipView {
+    /** BEM modifier for the token kind, e.g. `mj-ilink-chip--record`. */
+    KindClass: string;
+    /** Font Awesome icon classes. */
+    IconClass: string;
+    /** Visible chip text. */
+    Label: string;
+    /** Tooltip / accessible description. */
+    Title: string;
+    /** Whether activating the chip navigates somewhere. */
+    Navigable: boolean;
+}
+
+/** True when the pointer/keyboard event asks for a new tab (Ctrl/Cmd/Shift-click or middle click). */
+export function IsOpenInNewTabGesture(event: MouseEvent | KeyboardEvent | null | undefined): boolean {
+    if (!event) {
+        return false;
+    }
+    const middle = 'button' in event && event.button === 1;
+    return Boolean(event.ctrlKey || event.metaKey || event.shiftKey || middle);
+}
+
+/**
+ * L1 framework-agnostic DOM controller helpers for inline-link chip editors (the Angular
+ * `<mj-inline-link-editor>` mounts these; React / Svelte hosts can too): hydrate stored text into a contenteditable
  * surface (text nodes + atomic chip spans), serialize it back byte-for-byte, and map DOM caret
  * points ⇄ source offsets. Chips carry their exact raw token in {@link CHIP_TOKEN_ATTR}, so a
  * load → edit-elsewhere → save cycle never rewrites a token. No `innerHTML` anywhere.
@@ -38,14 +65,18 @@ export function ClosestEditorChip(node: Node | null, root: Node): HTMLElement | 
     return null;
 }
 
-/** Builds one atomic, non-editable chip element (text-bound label, optional remove button). */
-export function BuildEditorChipElement(doc: Document, token: InAppLinkToken, view: InAppLinkChipView, removable: boolean): HTMLElement {
+/**
+ * Builds one atomic, non-editable chip element (text-bound label, optional remove button).
+ * `linksEnabled = false` renders it inert-looking (no navigable affordance or open hint).
+ */
+export function BuildEditorChipElement(doc: Document, token: InAppLinkToken, view: EditorChipView, removable: boolean, linksEnabled = true): HTMLElement {
     const chip = doc.createElement('span');
-    chip.className = `mj-ilink-chip ${view.KindClass}${view.Navigable ? ' mj-ilink-chip--navigable' : ''}`;
+    const navigable = linksEnabled && view.Navigable;
+    chip.className = `mj-ilink-chip ${view.KindClass}${navigable ? ' mj-ilink-chip--navigable' : ''}`;
     chip.setAttribute('contenteditable', 'false');
     chip.setAttribute(CHIP_TOKEN_ATTR, token.RawToken);
     chip.setAttribute('data-ilink-kind', token.Kind);
-    chip.setAttribute('title', view.Navigable ? `${view.Title} — Ctrl/⌘+click to open` : view.Title);
+    chip.setAttribute('title', navigable ? `${view.Title} — Ctrl/⌘+click to open` : view.Title);
     chip.setAttribute('aria-label', view.Title);
 
     const icon = doc.createElement('i');
@@ -76,8 +107,9 @@ export function BuildEditorChipElement(doc: Document, token: InAppLinkToken, vie
 export function RenderEditorContent(
     root: HTMLElement,
     value: string,
-    resolveView: (token: InAppLinkToken) => InAppLinkChipView,
-    removable: boolean
+    resolveView: (token: InAppLinkToken) => EditorChipView,
+    removable: boolean,
+    isLinkEnabled: (token: InAppLinkToken) => boolean = () => true
 ): WeakMap<HTMLElement, InAppLinkToken> {
     const doc = root.ownerDocument;
     const tokens = new WeakMap<HTMLElement, InAppLinkToken>();
@@ -86,7 +118,7 @@ export function RenderEditorContent(
         if (seg.Kind === 'text') {
             frag.append(doc.createTextNode(seg.Text));
         } else {
-            const chip = BuildEditorChipElement(doc, seg.Token, resolveView(seg.Token), removable);
+            const chip = BuildEditorChipElement(doc, seg.Token, resolveView(seg.Token), removable, isLinkEnabled(seg.Token));
             tokens.set(chip, seg.Token);
             frag.append(chip);
         }
@@ -249,8 +281,14 @@ export function PlaceCaretAtSourceOffset(root: HTMLElement, sourceOffset: number
         pos += len;
     }
     if (!placed) {
-        range.selectNodeContents(root);
-        range.collapse(false);
+        // Past the end: sit at the end of the content, never after the trailing placeholder <br>.
+        const last = root.lastChild;
+        if (last && last.nodeType === 1 && isTaggedPlaceholder(last as Element)) {
+            range.setStartBefore(last);
+        } else {
+            range.selectNodeContents(root);
+            range.collapse(false);
+        }
     }
     range.collapse(true);
     const sel = doc.getSelection();

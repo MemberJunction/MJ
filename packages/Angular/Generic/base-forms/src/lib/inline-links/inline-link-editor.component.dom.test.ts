@@ -3,8 +3,8 @@ import { TestBed } from '@angular/core/testing';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { SerializeAppLinkToken, SerializeRecordLinkToken } from '@memberjunction/global';
 import { MjInlineLinkEditorComponent } from './inline-link-editor.component';
-import { CHIP_TOKEN_ATTR, GetSourceSelection, IsCanonicalEditorContent, PlaceCaretAtSourceOffset, SerializeEditorNodes, SourceOffsetOfPoint } from './inline-link-editor-dom';
-import type { RecordChipClickedEventArgs } from './inline-link-model';
+import { CHIP_TOKEN_ATTR, GetSourceSelection, IsCanonicalEditorContent, PlaceCaretAtSourceOffset, SerializeEditorNodes, SourceOffsetOfPoint } from '@memberjunction/entity-forms-core/inline-links-dom';
+import type { RecordChipClickedEventArgs } from '@memberjunction/entity-forms-core';
 
 function fakeProvider(): IMetadataProvider {
     const accounts = { Name: 'Accounts', DisplayNameOrName: 'Accounts', Icon: 'fa-solid fa-building', PrimaryKeys: [{ Name: 'ID' }] };
@@ -187,17 +187,6 @@ describe('MjInlineLinkEditorComponent (DOM)', () => {
         expect(cmp.PickerOpen).toBe(true); // "@" on the empty last line is a word start
     });
 
-    it('serializes browser block lines, keeping blank <div><br></div> lines', () => {
-        const host = document.createElement('div');
-        const line = (child: Node) => { const d = document.createElement('div'); d.appendChild(child); return d; };
-        host.append(document.createTextNode('hi'), line(document.createElement('br')), line(document.createTextNode('bye')));
-        expect(SerializeEditorNodes(host)).toBe('hi\n\nbye');
-        const blocks = document.createElement('div');
-        blocks.append(line(document.createTextNode('a')), line(document.createElement('br')), line(document.createElement('br')), line(document.createTextNode('b')));
-        expect(SerializeEditorNodes(blocks)).toBe('a\n\n\nb');
-        expect(IsCanonicalEditorContent(host)).toBe(false);
-    });
-
     it('re-renders browser-injected blocks back to canonical text + chips on input', () => {
         const { surface, emitted } = render(`hi ${REC}`);
         const div = document.createElement('div');
@@ -292,6 +281,49 @@ describe('MjInlineLinkEditorComponent (DOM)', () => {
         expect(cmp.PickerOpen).toBe(true); // the capture-phase outside listener ignores its own toggle
         btn.click();
         expect(cmp.PickerOpen).toBe(false);
+    });
+
+    it('never re-renders mid-IME-composition; syncs on compositionend', () => {
+        const { surface, emitted, keydown } = render('hi');
+        PlaceCaretAtSourceOffset(surface, 2);
+        keydown('Enter');
+        surface.dispatchEvent(new CompositionEvent('compositionstart'));
+        (surface.firstChild as Text).data = 'hi\nか';
+        const textNode = surface.firstChild;
+        surface.dispatchEvent(new InputEvent('input', { isComposing: true }));
+        expect(surface.firstChild).toBe(textNode); // DOM untouched while composing
+        expect(emitted).toEqual(['hi\n']);
+        surface.dispatchEvent(new CompositionEvent('compositionend'));
+        expect(emitted).toEqual(['hi\n', 'hi\nか']);
+    });
+
+    it('an external Value change closes the picker and forgets the stale caret', () => {
+        const { fixture, surface, keydown, cmp, emitted } = render('hello world');
+        PlaceCaretAtSourceOffset(surface, 6);
+        keydown('@');
+        expect(cmp.PickerOpen).toBe(true);
+        fixture.componentRef.setInput('Value', 'new');
+        fixture.detectChanges();
+        expect(cmp.PickerOpen).toBe(false);
+        cmp.OpenPicker('records');
+        cmp.OnPicked(REC);
+        expect(emitted[emitted.length - 1]).toBe(`new ${REC} `); // appended, not inserted at stale offset 6
+    });
+
+    it('AppLinksEnabled=false makes app chips inert while record chips stay live', () => {
+        const { fixture, surface, cmp } = render(`${APP} ${REC}`);
+        fixture.componentRef.setInput('AppLinksEnabled', false);
+        fixture.detectChanges();
+        const apps: unknown[] = [];
+        const recs: unknown[] = [];
+        cmp.AppChipClicked.subscribe(e => apps.push(e));
+        cmp.RecordChipClicked.subscribe(e => recs.push(e));
+        const [appChip, recChip] = Array.from(surface.querySelectorAll<HTMLElement>('.mj-ilink-chip'));
+        expect(appChip.classList.contains('mj-ilink-chip--navigable')).toBe(false);
+        appChip.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+        recChip.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+        expect(apps).toHaveLength(0);
+        expect(recs).toHaveLength(1);
     });
 
     it('Disabled hides the toolbar and makes the surface read-only (no remove buttons)', () => {

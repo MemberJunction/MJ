@@ -1,0 +1,83 @@
+// @vitest-environment jsdom
+import { describe, it, expect } from 'vitest';
+import { ParseInAppLinkTokens, SerializeRecordLinkToken, type InAppLinkToken } from '@memberjunction/global';
+import {
+    CHIP_TOKEN_ATTR,
+    IsCanonicalEditorContent,
+    IsOpenInNewTabGesture,
+    PLACEHOLDER_BREAK_ATTR,
+    PlaceCaretAtSourceOffset,
+    RenderEditorContent,
+    SerializeEditorNodes,
+    SourceOffsetOfPoint,
+    type EditorChipView,
+} from './index.js';
+
+const REC = SerializeRecordLinkToken('Accounts', 'Acme', { ID: 'a1' });
+const view = (t: InAppLinkToken): EditorChipView => ({ KindClass: `mj-ilink-chip--${t.Kind}`, IconClass: 'fa-solid fa-file', Label: t.DisplayLabel, Title: t.DisplayLabel, Navigable: true });
+
+function surface(value: string, linksEnabled = true): HTMLDivElement {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    RenderEditorContent(root, value, view, true, () => linksEnabled);
+    return root;
+}
+
+describe('inline-link editor DOM controller (L1)', () => {
+    it('round-trips text + chips byte-for-byte with no innerHTML', () => {
+        const value = `Hi ${REC}\nbye <b>x</b>`;
+        const root = surface(value);
+        expect(root.querySelectorAll(`[${CHIP_TOKEN_ATTR}]`)).toHaveLength(1);
+        expect(root.querySelector('b')).toBeNull(); // markup stays text
+        expect(SerializeEditorNodes(root)).toBe(value);
+        expect(IsCanonicalEditorContent(root)).toBe(true);
+    });
+
+    it('tags the trailing placeholder <br>; it never serializes, and a stale one is non-canonical', () => {
+        const root = surface('line\n');
+        expect((root.lastChild as Element).hasAttribute(PLACEHOLDER_BREAK_ATTR)).toBe(true);
+        expect(SerializeEditorNodes(root)).toBe('line\n');
+        (root.firstChild as Text).data = 'line\nx';
+        expect(SerializeEditorNodes(root)).toBe('line\nx');
+        expect(IsCanonicalEditorContent(root)).toBe(false);
+    });
+
+    it('a point past the trailing placeholder maps to the end (not +1)', () => {
+        const root = surface('line\n');
+        expect(SourceOffsetOfPoint(root, root, root.childNodes.length)).toBe(5);
+    });
+
+    it('an out-of-range caret lands before the trailing placeholder', () => {
+        const root = surface('line\n');
+        const range = PlaceCaretAtSourceOffset(root, 99);
+        expect(range.startContainer === root ? range.startOffset : -1).toBeLessThan(root.childNodes.length);
+    });
+
+    it('serializes browser block lines, keeping blank <div><br></div> lines', () => {
+        const host = document.createElement('div');
+        const line = (child: Node) => { const d = document.createElement('div'); d.appendChild(child); return d; };
+        host.append(document.createTextNode('hi'), line(document.createElement('br')), line(document.createTextNode('bye')));
+        expect(SerializeEditorNodes(host)).toBe('hi\n\nbye');
+        expect(IsCanonicalEditorContent(host)).toBe(false);
+    });
+
+    it('unknown (dragged / cloned) chips are non-canonical', () => {
+        const root = surface(`a ${REC}`);
+        const known = new Set(Array.from(root.querySelectorAll<HTMLElement>(`[${CHIP_TOKEN_ATTR}]`)));
+        root.appendChild(root.querySelector(`[${CHIP_TOKEN_ATTR}]`)!.cloneNode(true));
+        expect(IsCanonicalEditorContent(root, el => known.has(el))).toBe(false);
+    });
+
+    it('disabled links render without the navigable affordance', () => {
+        const chip = surface(REC, false).querySelector('.mj-ilink-chip') as HTMLElement;
+        expect(chip.classList.contains('mj-ilink-chip--navigable')).toBe(false);
+        expect(chip.getAttribute('title')).not.toContain('click to open');
+    });
+
+    it('detects new-tab gestures', () => {
+        expect(IsOpenInNewTabGesture(new MouseEvent('click', { ctrlKey: true }))).toBe(true);
+        expect(IsOpenInNewTabGesture(new MouseEvent('auxclick', { button: 1 }))).toBe(true);
+        expect(IsOpenInNewTabGesture(new KeyboardEvent('keydown', { key: 'Enter' }))).toBe(false);
+        expect(ParseInAppLinkTokens(REC).Tokens).toHaveLength(1);
+    });
+});

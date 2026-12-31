@@ -454,7 +454,10 @@ export function ParseInAppLinkTokens(text: string | null | undefined, options?: 
     const kinds = options?.Kinds ? new Set<InAppLinkTokenKind>(options.Kinds) : null;
     const drafts: TokenDraft[] = [];
     for (const c of resolveOverlaps(candidates)) {
-        if (!c.Token || IsIndexInCodeRange(c.Start, codeRanges)) {
+        // JSON openers inside code were already skipped by the brace scanner (exactly like Chat's
+        // ParseSpecialContent); Chat additionally drops app chips that start in code. Wiki scanners
+        // filter code ranges themselves.
+        if (!c.Token || (c.Token.Kind === 'app' && IsIndexInCodeRange(c.Start, codeRanges))) {
             continue;
         }
         if (kinds && !kinds.has(c.Token.Kind)) {
@@ -628,11 +631,11 @@ export function InsertAtSourceOffset(text: string, sourceOffset: number, inserti
  * cover any token it partially overlaps (tokens are never split) and off surrogate pairs.
  */
 export function ReplaceSourceRange(text: string, start: number, end: number, replacement: string): InAppLinkEditResult {
-    if (start === end) {
-        return InsertAtSourceOffset(text, start, replacement); // collapsed caret: insert, never widen over a chip / emoji
-    }
     let s = clamp(Math.min(start, end), text.length);
     let e = clamp(Math.max(start, end), text.length);
+    if (s === e) {
+        return InsertAtSourceOffset(text, s, replacement); // collapsed caret: insert, never widen over a chip / emoji
+    }
     const parsed = ParseInAppLinkTokens(text);
     const startToken = FindTokenAtSourceOffset(parsed, s);
     const endToken = FindTokenAtSourceOffset(parsed, e);
@@ -677,7 +680,8 @@ export function RemoveInAppLinkToken(text: string, token: Pick<InAppLinkToken, '
  * the previous code point (an entire emoji surrogate pair, never half of one).
  */
 export function DeleteBackwardAtSourceOffset(text: string, sourceOffset: number): InAppLinkEditResult {
-    const o = clamp(sourceOffset, text.length);
+    // A caret inside a surrogate pair sits "after" that code point, so Backspace removes it whole.
+    const o = SnapToCodePointBoundary(text, clamp(sourceOffset, text.length), 'after');
     if (o === 0) {
         return { Text: text, Cursor: 0 };
     }
@@ -695,7 +699,8 @@ export function DeleteBackwardAtSourceOffset(text: string, sourceOffset: number)
  * otherwise the next code point.
  */
 export function DeleteForwardAtSourceOffset(text: string, sourceOffset: number): InAppLinkEditResult {
-    const o = clamp(sourceOffset, text.length);
+    // A caret inside a surrogate pair sits "before" that code point, so Delete removes it whole.
+    const o = SnapToCodePointBoundary(text, clamp(sourceOffset, text.length), 'before');
     if (o >= text.length) {
         return { Text: text, Cursor: text.length };
     }

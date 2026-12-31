@@ -1,9 +1,9 @@
 import { LogError, RunView, type EntityInfo, type IMetadataProvider } from '@memberjunction/core';
 import { SerializeAppLinkToken, SerializeRecordLinkToken } from '@memberjunction/global';
-import { NormalizeChipIconClass } from './inline-link-model';
+import { NormalizeChipIconClass } from './inline-link-model.js';
 
 /**
- * Data side of the shared `@` / "+ Link Record / App" picker. Pure functions over an explicit
+ * L2 data side of the shared `@` / "+ Link Record / App" picker (framework-agnostic). Pure functions over an explicit
  * `IMetadataProvider` (multi-provider safe); metadata lookups are cache-only, record search is a
  * single `RunView` scoped to the chosen entity.
  */
@@ -83,8 +83,25 @@ export function SearchLinkableApps(provider: IMetadataProvider, query: string, l
         }));
 }
 
-function rowLabel(row: Record<string, unknown>, entity: EntityInfo, pkMap: Record<string, string | number>): string {
+/**
+ * The entity's name field when the current user may read it under field-level security —
+ * otherwise `undefined`, so the search falls back to (readable) primary keys instead of
+ * failing outright (sorting / selecting an unreadable field rejects the whole RunView).
+ */
+function readableNameField(entity: EntityInfo, provider: IMetadataProvider): string | undefined {
     const nameField = entity.NameField?.Name;
+    if (!nameField) {
+        return undefined;
+    }
+    try {
+        const user = provider.CurrentUser;
+        return user && entity.IsFieldReadableByUser(nameField, user) ? nameField : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function rowLabel(row: Record<string, unknown>, nameField: string | undefined, pkMap: Record<string, string | number>): string {
     const name = nameField ? row[nameField] : undefined;
     if (typeof name === 'string' && name.trim()) {
         return name.trim();
@@ -115,13 +132,13 @@ export async function SearchLinkableRecords(
     if (!entity || entity.PrimaryKeys.length === 0) {
         return [];
     }
-    const nameField = entity.NameField?.Name;
+    const nameField = readableNameField(entity, provider);
     const fields = Array.from(new Set([...entity.PrimaryKeys.map(pk => pk.Name), ...(nameField ? [nameField] : [])]));
     try {
         const result = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>({
             EntityName: entity.Name,
             UserSearchString: query.trim() || undefined,
-            OrderBy: nameField,
+            OrderBy: nameField ? `[${nameField}]` : undefined, // bracket-quoted: names may hold spaces / reserved words
             Fields: fields,
             MaxRows: limit,
             ResultType: 'simple',
@@ -135,7 +152,7 @@ export async function SearchLinkableRecords(
             return pk ? [{
                 Kind: 'record' as const,
                 Key: `record:${entity.Name}:${JSON.stringify(pk)}`,
-                Label: rowLabel(row, entity, pk),
+                Label: rowLabel(row, nameField, pk),
                 Sublabel: entity.DisplayNameOrName,
                 IconClass: NormalizeChipIconClass(entity.Icon, 'fa-solid fa-file-lines'),
                 EntityName: entity.Name,

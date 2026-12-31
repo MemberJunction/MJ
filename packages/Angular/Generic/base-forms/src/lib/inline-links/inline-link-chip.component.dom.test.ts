@@ -4,7 +4,7 @@ import type { IMetadataProvider } from '@memberjunction/core';
 import { ParseInAppLinkTokens, SerializeAppLinkToken, SerializeMentionToken, SerializeRecordLinkToken, type InAppLinkToken } from '@memberjunction/global';
 import { MjInlineLinkChipComponent } from './inline-link-chip.component';
 import { MjRecordPreviewPopoverService } from '../preview-popover/record-preview-popover.service';
-import type { AppChipClickedEventArgs, RecordChipClickedEventArgs } from './inline-link-model';
+import type { AppChipClickedEventArgs, RecordChipClickedEventArgs } from '@memberjunction/entity-forms-core';
 
 /** Minimal metadata fake: one entity whose PK is NOT named `ID`, one application. */
 function fakeProvider(): IMetadataProvider {

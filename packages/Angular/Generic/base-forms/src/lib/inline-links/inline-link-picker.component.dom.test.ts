@@ -5,7 +5,7 @@ import { SerializeAppLinkToken, SerializeRecordLinkToken } from '@memberjunction
 import { MjInlineLinkPickerComponent } from './inline-link-picker.component';
 
 function fakeProvider(): IMetadataProvider {
-    const readable = { GetUserPermisions: () => ({ CanRead: true }), IncludeInAPI: true };
+    const readable = { GetUserPermisions: () => ({ CanRead: true }), IncludeInAPI: true, IsFieldReadableByUser: () => true };
     const accounts = {
         ...readable, Name: 'Accounts', DisplayNameOrName: 'Accounts', Icon: 'fa-building',
         PrimaryKeys: [{ Name: 'AccountID' }], NameField: { Name: 'Name' },

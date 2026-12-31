@@ -28,6 +28,7 @@ const CORPUS: string[] = [
     '@{"type":"record","entityName":"javascript:alert(1)","ID":"1"}',
     '[[javascript:alert(1)|1|Click]] [[file:///etc/passwd|1|x]] [[Accounts|5|Safe]]',
     'hi @{{"type":"agent","id":"1","name":"Bob"}} there',
+    '@{ broken\n`@{"type":"record","entityName":"Accounts","ID":"1","name":"Acme"}`',
     '@{"type":"app","app":"file:///etc/passwd"} [[app:java script:alert(1)|x]]',
     `emoji 👋🏽 ${SerializeRecordLinkToken('Accounts', 'Café 😀', { ID: 'x' })} ${SerializeAppLinkToken({ AppNameOrID: 'CRM' })}`,
 ];

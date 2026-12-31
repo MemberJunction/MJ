@@ -6,12 +6,12 @@ import type { FormNavigationEvent } from '../types/navigation-events';
 import {
     AppChipClickedEventArgs,
     BuildChipActivation,
-    IsOpenInNewTabGesture,
     RecordChipClickedEventArgs,
     ResolveInAppLinkChipView,
     ResolveRecordChipCompositeKey,
     type InAppLinkChipView,
-} from './inline-link-model';
+} from '@memberjunction/entity-forms-core';
+import { IsOpenInNewTabGesture } from '@memberjunction/entity-forms-core/inline-links-dom';
 
 let chipInstanceCounter = 0;
 

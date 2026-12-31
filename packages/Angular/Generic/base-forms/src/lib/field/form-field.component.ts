@@ -5,11 +5,11 @@ import { HtmlEditorComponent, HtmlEditorConfig, HtmlEditorContentChangeEvent, Ht
 import { ViewToggleOption } from '@memberjunction/ng-ui-components';
 import { BaseEntity, EntityInfo, EntityFieldInfo, EntityFieldTSType, CompositeKey, KeyValuePair, RunView, LogError, CoerceImageSrc, IsInlineImageDataUri, CoerceRawImageBase64ToDataUri, MaxStoredImageChars, MaxInlineImageBytes, FormatByteSize, ParseCssHexColor, PrettyPrintJson, IsDateOnlySQLType, FormatDateOnly, DocumentNumberingEngine } from '@memberjunction/core';
 import { BaseEngineRegistry } from '@memberjunction/core';
-import { ValidationErrorInfo, HighlightSearchMatches, detectRichTextFormat, RichTextFormat, UUIDsEqual, HasInAppLinkTokens } from '@memberjunction/global';
+import { ValidationErrorInfo, HighlightSearchMatches, detectRichTextFormat, RichTextFormat, UUIDsEqual, HasInAppLinkTokens, SplitInAppLinkSegments, ParseInAppLinkTokens } from '@memberjunction/global';
 import { FormContext } from '../types/form-types';
 import { FormNavigationEvent } from '../types/navigation-events';
 import { MjInlineLinkEditorComponent } from '../inline-links/inline-link-editor.component';
-import type { AppChipClickedEventArgs, RecordChipClickedEventArgs } from '../inline-links/inline-link-model';
+import type { AppChipClickedEventArgs, RecordChipClickedEventArgs } from '@memberjunction/entity-forms-core';
 import { FORM_SECTION_FIELD_HOST, SectionRelevantFormContextChanged } from '../section-indicators/form-section-field-host';
 import { FormFieldEditCoordinator } from '../form-field-edit.coordinator';
 import {
@@ -179,6 +179,11 @@ interface FKColumnPlan {
   IconFieldName: string | null;
   /** Entity-level icon (`EntityInfo.Icon`) used when there's no per-row icon field. */
   EntityIcon: string | null;
+}
+
+/** `text` with every in-app link token replaced by a space (for content-format detection only). */
+function withoutInAppLinkTokens(text: string): string {
+  return SplitInAppLinkSegments(ParseInAppLinkTokens(text)).map(seg => (seg.Kind === 'text' ? seg.Text : ' ')).join('');
 }
 
 /**
@@ -688,6 +693,11 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
    */
   get RecordLinksEnabled(): boolean {
     return this.FormContext?.enableRecordLinks !== false;
+  }
+
+  /** Whether inline app-navigation chips are interactive (host must route `Kind: 'app'`). */
+  get AppLinksEnabled(): boolean {
+    return this.RecordLinksEnabled && this.FormContext?.enableAppLinks !== false;
   }
 
   // ---- Deprecated camelCase aliases (backward compat) ----
@@ -3707,9 +3717,9 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     return this._inlineLinkCacheResult;
   }
 
-  /** Read mode: render the plain value through `<mj-inline-link-text>` chips. */
+  /** Read mode: render the plain value through `<mj-inline-link-text>` chips (never for code fields). */
   get ShowInlineLinkText(): boolean {
-    return this.InlineLinks !== 'off' && this.HasInlineLinkTokens;
+    return this.InlineLinks !== 'off' && this.Type !== 'code' && this.HasInlineLinkTokens;
   }
 
   /**
@@ -3759,14 +3769,29 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     const end = ta.selectionEnd ?? start;
     if (start !== end || (start > 0 && !/\s/.test(ta.value.charAt(start - 1)))) return;
     event.preventDefault();
-    this.switchToInlineLinkEditor(start, true);
+    this.switchToInlineLinkEditor(this.textareaOffsetToSource(start), true);
+  }
+
+  /**
+   * Maps a `<textarea>` offset to the stored value. `textarea.value` normalizes `\r\n` to `\n`
+   * (one code unit), while the record value — and the chip editor that takes over — keep `\r\n`.
+   */
+  private textareaOffsetToSource(textareaOffset: number): number {
+    const raw = typeof this.Value === 'string' ? this.Value : '';
+    let normalized = 0;
+    let i = 0;
+    while (i < raw.length && normalized < textareaOffset) {
+      i += raw.charCodeAt(i) === 13 && raw.charCodeAt(i + 1) === 10 ? 2 : 1; // \r\n counts as one
+      normalized++;
+    }
+    return i;
   }
 
   /** "+ Link Record / App" under the plain textarea. */
   OnTextareaLinkButton(textarea: HTMLTextAreaElement): void {
     // An unfocused textarea reports selectionStart = 0 — append instead of prepending.
     const focused = textarea.ownerDocument.activeElement === textarea;
-    this.switchToInlineLinkEditor(focused ? textarea.selectionStart : textarea.value.length, false);
+    this.switchToInlineLinkEditor(this.textareaOffsetToSource(focused ? textarea.selectionStart : textarea.value.length), false);
   }
 
   private switchToInlineLinkEditor(atSourceOffset: number, fromAt: boolean): void {
@@ -3842,13 +3867,18 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   private _detectCacheValue: string | null = null;
   private _detectCacheResult: RichTextFormat = 'plain';
 
-  /** Memoized content detection so the getter stays cheap under OnPush change detection. */
+  /**
+   * Memoized content detection so the getter stays cheap under OnPush change detection. In-app
+   * link tokens are excluded from detection: a linked record's *label* (stored inside the token)
+   * must never flip a plain field into HTML / Markdown rendering — chips stay text-bound.
+   */
   private detectFormat(): RichTextFormat {
     const raw = this.Value;
     const text = raw == null ? '' : String(raw);
-    if (text !== this._detectCacheValue) {
-      this._detectCacheValue = text;
-      this._detectCacheResult = detectRichTextFormat(text);
+    const key = this.InlineLinks === 'off' ? `off:${text}` : text;
+    if (key !== this._detectCacheValue) {
+      this._detectCacheValue = key;
+      this._detectCacheResult = detectRichTextFormat(this.InlineLinks !== 'off' && HasInAppLinkTokens(text) ? withoutInAppLinkTokens(text) : text);
     }
     return this._detectCacheResult;
   }

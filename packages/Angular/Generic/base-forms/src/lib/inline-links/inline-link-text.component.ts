@@ -8,7 +8,7 @@ import {
 } from '@memberjunction/global';
 import type { FormNavigationEvent } from '../types/navigation-events';
 import { MjInlineLinkChipComponent } from './inline-link-chip.component';
-import type { AppChipClickedEventArgs, RecordChipClickedEventArgs } from './inline-link-model';
+import type { AppChipClickedEventArgs, RecordChipClickedEventArgs } from '@memberjunction/entity-forms-core';
 
 /**
  * Read-mode renderer for multi-line text containing MJ in-app link tokens. Plain text keeps its
@@ -32,7 +32,7 @@ import type { AppChipClickedEventArgs, RecordChipClickedEventArgs } from './inli
                         [Token]="seg.Token"
                         [Provider]="Provider"
                         [EnablePreview]="EnablePreview"
-                        [Interactive]="LinksEnabled"
+                        [Interactive]="LinksEnabled && (seg.Token.Kind !== 'app' || AppLinksEnabled)"
                         (RecordChipClicked)="RecordChipClicked.emit($event)"
                         (AppChipClicked)="AppChipClicked.emit($event)"
                         (Navigate)="Navigate.emit($event)"></mj-inline-link-chip>
@@ -76,6 +76,9 @@ export class MjInlineLinkTextComponent extends BaseAngularComponent {
 
     /** When false, chips render inert (no activation / preview) — e.g. dialog & slide-in forms. */
     @Input() LinksEnabled = true;
+
+    /** When false, app-navigation chips render inert (host cannot route `Kind: 'app'`). */
+    @Input() AppLinksEnabled = true;
 
     @Output() RecordChipClicked = new EventEmitter<RecordChipClickedEventArgs>();
     @Output() AppChipClicked = new EventEmitter<AppChipClickedEventArgs>();

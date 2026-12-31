@@ -2,12 +2,11 @@ import { CompositeKey, type EntityInfo, type IMetadataProvider, type KeyValuePai
 import { UUIDsEqual, type InAppLinkToken } from '@memberjunction/global';
 
 /**
- * Shared, router-free model for inline in-app link chips (records, apps, mentions).
- *
- * Used by every chip surface — read-mode `<mj-inline-link-text>`, the `<mj-inline-link-editor>`
- * contenteditable editor, and anything else that wants identical chip visuals (icon, label,
- * tooltip, kind class) and identical record-key resolution. The token grammar itself lives in
- * `@memberjunction/global` (`ParseInAppLinkTokens`) — this file only adds MJ-metadata awareness.
+ * L2 (framework-agnostic, MJ-metadata-aware) model for inline in-app link chips — records, apps,
+ * mentions. Every chip surface (the Angular `<mj-inline-link-*>` components in
+ * `@memberjunction/ng-base-forms`, React / Svelte forms, MobileApp) resolves identical visuals
+ * (icon, label, tooltip, kind class) and identical record keys from here. The token grammar lives
+ * in `@memberjunction/global` (`ParseInAppLinkTokens`); this module only adds metadata awareness.
  */
 
 /** Fired when the user activates a record chip. The host (L4) decides how to open it. */
@@ -54,6 +53,9 @@ export interface InAppLinkChipView {
     Navigable: boolean;
 }
 
+/** Fallback icon for mention kinds without a dedicated one. */
+const DEFAULT_MENTION_ICON = 'fa-solid fa-at';
+
 const MENTION_ICONS: Readonly<Record<string, string>> = {
     agent: 'fa-solid fa-robot',
     user: 'fa-solid fa-user',
@@ -98,9 +100,10 @@ function safeEntity(provider: IMetadataProvider | null | undefined, entityName: 
 
 /**
  * Builds the entity's real composite key from a record token's key map. Matches each primary-key
- * field by name; a single-PK entity also accepts a lone value under any name (wiki tokens store
- * `[[Entity|42]]` as `{ ID: '42' }` even when the PK column is not named `ID`). Returns `null`
- * when the entity is unknown or any PK part is missing.
+ * field by name; a single-PK entity also accepts the conventional `ID` / `id` key (wiki tokens store
+ * `[[Entity|42]]` as `{ ID: '42' }` even when the PK column is not named `ID`) — exactly Chat's
+ * fallback, so an unrelated sibling field is never mistaken for the key. Returns `null` when the
+ * entity is unknown or any PK part is missing.
  */
 export function ResolveRecordChipCompositeKey(token: InAppLinkToken, provider: IMetadataProvider | null | undefined): CompositeKey | null {
     if (token.Kind !== 'record' || !token.Keys) {
@@ -112,11 +115,9 @@ export function ResolveRecordChipCompositeKey(token: InAppLinkToken, provider: I
         return null;
     }
     const keys = token.Keys;
-    const values = Object.values(keys);
     const pairs: KeyValuePair[] = [];
     for (const pk of pks) {
-        const direct = keys[pk.Name] ?? (pk.Name === 'ID' ? keys['id'] : undefined);
-        const value = direct ?? (pks.length === 1 && values.length === 1 ? values[0] : undefined);
+        const value = keys[pk.Name] ?? (pks.length === 1 || pk.Name === 'ID' ? keys['ID'] ?? keys['id'] : undefined);
         if (value == null || value === '') {
             return null;
         }
@@ -164,20 +165,11 @@ export function ResolveInAppLinkChipView(token: InAppLinkToken, provider: IMetad
     }
     return {
         KindClass: `mj-ilink-chip--${token.Kind}`,
-        IconClass: MENTION_ICONS[token.Kind] ?? MENTION_ICONS['mention'],
+        IconClass: MENTION_ICONS[token.Kind] ?? DEFAULT_MENTION_ICON,
         Label: token.RenderedText,
         Title: token.RenderedText,
         Navigable: false,
     };
-}
-
-/** True when the pointer/keyboard event asks for a new tab (Ctrl/Cmd/Shift-click or middle click). */
-export function IsOpenInNewTabGesture(event: MouseEvent | KeyboardEvent | null | undefined): boolean {
-    if (!event) {
-        return false;
-    }
-    const middle = 'button' in event && event.button === 1;
-    return Boolean(event.ctrlKey || event.metaKey || event.shiftKey || middle);
 }
 
 /** Converts a chip activation into the matching event args, or `null` when the chip is not navigable. */

@@ -33,7 +33,7 @@ import {
     RecordChipClickedEventArgs,
     ResolveInAppLinkChipView,
     ResolveRecordChipCompositeKey,
-} from './inline-link-model';
+} from '@memberjunction/entity-forms-core';
 import {
     CHIP_REMOVE_ATTR,
     ClosestEditorChip,
@@ -42,7 +42,7 @@ import {
     PlaceCaretAtSourceOffset,
     RenderEditorContent,
     SerializeEditorNodes,
-} from './inline-link-editor-dom';
+} from '@memberjunction/entity-forms-core/inline-links-dom';
 import { MjInlineLinkPickerComponent, type InAppLinkPickerAnchor, type InAppLinkPickerMode } from './inline-link-picker.component';
 
 /** Approximate picker width used to keep the popover inside the viewport. */
@@ -82,7 +82,9 @@ const PICKER_HEIGHT_PX = 380;
                 [attr.aria-disabled]="Disabled ? 'true' : null"
                 [attr.data-testid]="TestId"
                 [attr.data-placeholder]="Placeholder"
-                (input)="OnInput()"
+                (input)="OnInput($event)"
+                (compositionstart)="OnCompositionStart()"
+                (compositionend)="OnCompositionEnd()"
                 (keydown)="OnKeydown($event)"
                 (keyup)="RememberCaret()"
                 (mouseup)="RememberCaret()"
@@ -99,7 +101,7 @@ const PICKER_HEIGHT_PX = 380;
                         (click)="TogglePicker(linkButton)">
                         <i class="fa-solid fa-plus" aria-hidden="true"></i> Link Record / App
                     </button>
-                    <span class="mj-ilink-editor__hint">Type &#64; to link · Ctrl/⌘+click a chip to open</span>
+                    <span class="mj-ilink-editor__hint">Type &#64; to link{{ LinksEnabled ? ' · Ctrl/⌘+click a chip to open' : '' }}</span>
                 </div>
             }
             @if (PickerOpen) {
@@ -116,6 +118,9 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     private readonly previewSourceId = `mj-ilink-editor-${Math.random().toString(36).slice(2)}`;
     private _value = '';
     private _disabled = false;
+    private _linksEnabled = true;
+    private _appLinksEnabled = true;
+    private composing = false;
     private chipTokens = new WeakMap<HTMLElement, InAppLinkToken>();
     private lastCaret: number | null = null;
     private pendingInsertAt: number | null = null;
@@ -132,6 +137,11 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
             return;
         }
         this._value = next;
+        // An external value (restore, merge, record switch) invalidates any caret / pending insert.
+        this.lastCaret = null;
+        if (this.PickerOpen) {
+            this.closePicker();
+        }
         if (this.SurfaceRef) {
             this.render();
         }
@@ -163,10 +173,39 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     }
 
     /**
-     * When false, chips are inert: no Ctrl/⌘+click activation and no hover preview (e.g. forms in
-     * dialogs / slide-ins, which disable record links). Editing still works.
+     * When false, chips are inert: no Ctrl/⌘+click activation, no hover preview and no "open"
+     * affordance (e.g. forms in dialogs / slide-ins, which disable record links). Editing still works.
      */
-    @Input() LinksEnabled = true;
+    @Input()
+    public set LinksEnabled(value: boolean) {
+        const next = value !== false;
+        if (next === this._linksEnabled) {
+            return;
+        }
+        this._linksEnabled = next;
+        if (this.SurfaceRef) {
+            this.render();
+        }
+    }
+    public get LinksEnabled(): boolean {
+        return this._linksEnabled;
+    }
+
+    /** When false, app-navigation chips are inert (the host cannot route `Kind: 'app'`). */
+    @Input()
+    public set AppLinksEnabled(value: boolean) {
+        const next = value !== false;
+        if (next === this._appLinksEnabled) {
+            return;
+        }
+        this._appLinksEnabled = next;
+        if (this.SurfaceRef) {
+            this.render();
+        }
+    }
+    public get AppLinksEnabled(): boolean {
+        return this._appLinksEnabled;
+    }
 
     /** Emits the exact stored text after every edit. */
     @Output() ValueChange = new EventEmitter<string>();
@@ -239,7 +278,21 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
 
     // ── Event handlers ──────────────────────────────────────────────────────
 
-    public OnInput(): void {
+    public OnInput(event?: Event): void {
+        // Never re-render mid-IME-composition (CJK, dead keys) — it would abort the composition.
+        if (this.composing || (typeof InputEvent !== 'undefined' && event instanceof InputEvent && event.isComposing)) {
+            return;
+        }
+        this.syncFromDom();
+        this.RememberCaret();
+    }
+
+    public OnCompositionStart(): void {
+        this.composing = true;
+    }
+
+    public OnCompositionEnd(): void {
+        this.composing = false;
         this.syncFromDom();
         this.RememberCaret();
     }
@@ -369,7 +422,8 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
             this.surface,
             this._value,
             t => ResolveInAppLinkChipView(t, this.ProviderToUse),
-            !this.Disabled
+            !this.Disabled,
+            t => this.isTokenLinkEnabled(t)
         );
     }
 
@@ -433,8 +487,16 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
         return r.cloneContents();
     }
 
+    /** Whether `token`'s chip is interactive under the current host capabilities. */
+    private isTokenLinkEnabled(token: InAppLinkToken): boolean {
+        return this.LinksEnabled && (token.Kind !== 'app' || this.AppLinksEnabled);
+    }
+
     private activateChip(chip: HTMLElement, openInNewTab: boolean): void {
         const token = this.chipTokens.get(chip);
+        if (token && !this.isTokenLinkEnabled(token)) {
+            return;
+        }
         const args = token ? BuildChipActivation(token, this.ProviderToUse, openInNewTab) : null;
         if (args instanceof RecordChipClickedEventArgs) {
             this.RecordChipClicked.emit(args);
