@@ -1091,6 +1091,18 @@ Generates an import manifest that prevents tree-shaking of `@RegisterClass` deco
 | `resolveEntityImportPackage(related, owning)` | Package to **import** a peer class from; throws if a foreign schema is unmapped |
 | `thisEmitEntityPackageName(owning)` | The npm package this CodeGen run writes |
 
+### Row-Level Security Enforcement Reconciliation
+
+`src/Database/reconcileRLSEnforcement.ts` coordinates deterministic RLS filter classification, `Entity.RecordAccessModel` invariant enforcement, live catalog verification, transactional DDL application/drop, and declarative closure/access-policy trigger reconciliation across SQL Server and PostgreSQL:
+
+| Export | Description |
+|--------|-------------|
+| `ReconcileRLSEnforcement(provider, currentUser, config?, sqlOutputDir?, conn?, options?)` | Runs filter classification, `RecordAccessModel` transition checks, live policy hash/integrity comparison, atomic per-entity DDL apply/drop (with automatic filter downgrade on DB rejection), and declarative trigger reconciliation |
+| `CheckDBLoginRLSExemption(conn, activePlatform, bypassRoleName?, options?)` | Verifies that the connected database login is exempt (`mj_rls_bypass` / `BYPASSRLS` / superuser) before enforcing or enabling policies |
+| `LoadLiveRLSEnforcementState(conn, activePlatform, bypassRoleName?, coreSchemaName?)` | Introspects active RLS policy hashes, view wrapper hashes, index signatures, and catalog integrity violations |
+| `EnforceRecordAccessModelInvariant(entities, options)` | Ensures entities with an active `Allow` `ReadRLSFilterID` never remain on `RecordAccessModel = 'Catalog'` (transitions to `'LegacyRowFilter'` only) |
+| `EntityHasActiveReadRLSFilter(entity)` | Predicate returning `true` when an entity carries at least one non-`Deny` `CanRead` permission with a `ReadRLSFilterID` |
+
 ## Dependencies
 
 This package depends on:
@@ -1315,38 +1327,6 @@ VALUES (..., (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM ...), 'SummaryID', 1,
 ```
 
 Both statements go to the CodeGen_Run capture, so a migration replays them with the same entity ID. The entity is then added to its schema's application, gets the default permissions, and joins the new-entity list so its class, GraphQL type and form are generated in the same run.
-
-### Default Entity Permissions (and Per-Schema Overrides)
-
-When CodeGen creates a new table-backed or virtual entity, it seeds `EntityPermission` rows from `newEntityDefaults.PermissionDefaults`. Out of the box, `Developer` and `Integration` receive full CRUD access while the `UI` role is **not** auto-granted read access on newly created entities. This conservative global default protects core/system schemas (`${mj_core_schema}`) and any schema that has not explicitly opted into end-user UI exposure.
-
-To give an application schema its own baseline without widening core/system entities, configure `newEntityDefaults.PermissionDefaultsBySchema` in `mj.config.cjs` (matched case-insensitively; supports the `${mj_core_schema}` placeholder):
-
-```javascript
-newEntityDefaults: {
-  PermissionDefaultsBySchema: [
-    {
-      SchemaName: 'orders',
-      Permissions: [
-        { RoleName: 'UI', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: false },
-        { RoleName: 'Developer', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true },
-        { RoleName: 'Integration', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true },
-      ],
-    },
-    {
-      SchemaName: 'internal_audit',
-      AutoAddPermissionsForNewEntities: false,
-    },
-  ],
-}
-```
-
-Precedence (highest to lowest):
-1. Per-table `"AutoAddPermissions": false` in `additionalSchemaInfo` (suppresses all default permission inserts for that table)
-2. Matching entry in `newEntityDefaults.PermissionDefaultsBySchema` (omitted fields inherit from global `PermissionDefaults`)
-3. Global `newEntityDefaults.PermissionDefaults`
-
-Materialized query virtual entities honor the schema's resolved role list while remaining strictly read-only and intersected across all source entities' read permissions.
 
 If another entity already uses the `EntityName` (compared without case, like `UQ_Entity_Name`), the entry is skipped with an error before anything is written, so the capture never holds an INSERT that fails. A name derived from `ViewName` gets a `__<schema>` suffix instead, like a table-backed entity.
 
