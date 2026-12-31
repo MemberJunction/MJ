@@ -21,7 +21,14 @@ export class MJMCPServerConnectionEntityServer extends MJMCPServerConnectionEnti
             'MCP server connection',
             () => super.Save(options),
             (provider, systemUser, creator) => this.buildCreatorGrant(provider, systemUser, creator),
+            () => this.captureRecordState(),
         );
+    }
+
+    /** Captures this record's in-memory state; the returned function puts it back after a rolled-back write. */
+    private captureRecordState(): () => void {
+        const snapshot = this.CaptureSaveRollbackSnapshot();
+        return () => this.RestoreSaveRollbackSnapshot(snapshot);
     }
 
     private async buildCreatorGrant(provider: IMetadataProvider, systemUser: UserInfo, creator: UserInfo): Promise<BaseEntity> {

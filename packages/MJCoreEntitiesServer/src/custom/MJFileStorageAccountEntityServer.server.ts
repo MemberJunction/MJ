@@ -25,6 +25,7 @@ export class MJFileStorageAccountEntityServer extends MJFileStorageAccountEntity
             'file storage account',
             () => super.Save(options),
             (provider, systemUser, creator) => this.buildCreatorGrant(provider, systemUser, creator),
+            () => this.captureRecordState(),
         );
     }
 
@@ -38,7 +39,14 @@ export class MJFileStorageAccountEntityServer extends MJFileStorageAccountEntity
                 RecordLabel: 'file storage account',
             },
             () => super.Delete(options),
+            () => this.captureRecordState(),
         );
+    }
+
+    /** Captures this record's in-memory state; the returned function puts it back after a rolled-back write. */
+    private captureRecordState(): () => void {
+        const snapshot = this.CaptureSaveRollbackSnapshot();
+        return () => this.RestoreSaveRollbackSnapshot(snapshot);
     }
 
     private async buildCreatorGrant(provider: IMetadataProvider, systemUser: UserInfo, creator: UserInfo): Promise<BaseEntity> {

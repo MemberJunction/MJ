@@ -23,6 +23,14 @@ const db = vi.hoisted(() => ({
     deleters: new Set<string>(),
     /** When set, the parent record's own delete is refused for this reason. */
     refuseRecordDelete: null as string | null,
+    /** When set, a grant's delete is refused for this reason. */
+    refuseGrantDelete: null as string | null,
+    /** When set, the transaction's commit fails with this database error and rolls back. */
+    commitError: null as string | null,
+    /** When false, reading the grants fails. */
+    grantReadSucceeds: true,
+    /** The parameters of every grant read. */
+    reads: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('@memberjunction/global', async (importOriginal) => ({
@@ -46,12 +54,14 @@ vi.mock('@memberjunction/core-entities', async () => {
         'MJ: AI Skills': [{ Table: 'MJ: AI Skill Permissions', Column: 'SkillID' }],
     };
 
+    type Group = { Enqueue(entity: object, label: string): void; CancelPendingTransaction(e: object): boolean };
     function makeBase(entityName: string, defs: FieldDef[]) {
         class StandIn {
             public IsSaved = false;
             public ContextCurrentUser: UserInfo | undefined = undefined;
             public ProviderToUse: object = {};
-            public TransactionGroup: { Queue: string[]; CancelPendingTransaction(e: object): boolean } | null = null;
+            public TransactionGroup: Group | null = null;
+            public EntityInfo = new core.EntityInfo({ Name: entityName, DisplayName: entityName.replace('MJ: ', '') });
             public LatestResult: { Message: string; CompleteMessage: string } | undefined = undefined;
             private readonly fields = new Map<string, InstanceType<typeof core.EntityField>>();
             constructor() {
@@ -61,6 +71,19 @@ vi.mock('@memberjunction/core-entities', async () => {
             }
             public GetFieldByName(name: string) {
                 return this.fields.get(name) ?? null;
+            }
+            public get PrimaryKey() {
+                const key = new core.CompositeKey();
+                key.LoadFromSimpleObject({ ID: this.GetFieldByName('ID')!.Value });
+                return key;
+            }
+            /** Mirrors BaseEntity: a successful delete resets the record, and a snapshot puts it back. */
+            public CaptureSaveRollbackSnapshot() {
+                return { IsSaved: this.IsSaved, ID: this.GetFieldByName('ID')!.Value };
+            }
+            public RestoreSaveRollbackSnapshot(snapshot: { IsSaved: boolean; ID: unknown }): void {
+                this.IsSaved = snapshot.IsSaved;
+                this.GetFieldByName('ID')!.Value = snapshot.ID;
             }
             public MarkLoaded(): void {
                 this.IsSaved = true;
@@ -83,8 +106,12 @@ vi.mock('@memberjunction/core-entities', async () => {
             }
             public async Delete(): Promise<boolean> {
                 const id = String(this.GetFieldByName('ID')!.Value);
+                if (!references[entityName] && db.refuseGrantDelete) {
+                    this.RegisterResultHistoryEntry({ Message: db.refuseGrantDelete });
+                    return false;
+                }
                 if (this.TransactionGroup) {
-                    this.TransactionGroup.Queue.push(`${entityName} ${id}`);
+                    this.TransactionGroup.Enqueue(this, `${entityName} ${id}`);
                     return true;
                 }
                 return this.deleteNow(id);
@@ -107,6 +134,8 @@ vi.mock('@memberjunction/core-entities', async () => {
                 }
                 db.tables[entityName] = (db.tables[entityName] ?? []).filter((r) => String(r.ID).toLowerCase() !== id.toLowerCase());
                 db.log.push(`deleted ${entityName} ${id}`);
+                this.IsSaved = false;
+                this.GetFieldByName('ID')!.Value = null;
                 return true;
             }
         }
@@ -174,7 +203,12 @@ function makeProvider() {
             db.log.push('begin');
             return {
                 IsNested: false,
-                Commit: async () => { db.log.push('commit'); },
+                Commit: async () => {
+                    db.log.push('commit');
+                    if (db.commitError) {
+                        throw new Error(db.commitError);
+                    }
+                },
                 Rollback: async () => {
                     db.tables = JSON.parse(snapshot);
                     db.log.push('rollback');
@@ -190,6 +224,10 @@ let provider: ReturnType<typeof makeProvider>;
 function stubRunView(): void {
     vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
         RunView: async (params: { EntityName: string; ExtraFilter?: string; ResultType?: string }, user: UserInfo) => {
+            db.reads.push({ ...params });
+            if (!db.grantReadSucceeds) {
+                return { Success: false, ErrorMessage: 'the permission view timed out', Results: [] };
+            }
             const match = (params.ExtraFilter ?? '').match(/^(\w+) = '([^']+)'$/);
             const rows = (db.tables[params.EntityName] ?? []).filter(
                 (r) => !match || String(r[match[1]]).toLowerCase() === match[2].toLowerCase(),
@@ -205,6 +243,10 @@ beforeEach(() => {
     db.log = [];
     db.deleters = new Set([owner.ID, developer.ID]);
     db.refuseRecordDelete = null;
+    db.refuseGrantDelete = null;
+    db.commitError = null;
+    db.grantReadSucceeds = true;
+    db.reads = [];
     provider = makeProvider();
     vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
     vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation((u) => u?.ID === systemUser.ID);
@@ -223,10 +265,29 @@ function skillGrant(id: string, values: Row): Row {
     return { ID: id, SkillID: SKILL, Type: 'Everyone', UserID: null, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false, ...values };
 }
 
-type Deletable = Loadable & { Delete(): Promise<boolean>; TransactionGroup: { Queue: string[]; CancelPendingTransaction(e: object): boolean } | null };
+/** A transaction group's pending queue, as far as the delete helper reads and changes it. */
+class FakeGroup {
+    public Items: Array<{ BaseEntity: object; OperationType: 'Delete'; Label: string }> = [];
+    public get Queue(): string[] {
+        return this.Items.map((item) => item.Label);
+    }
+    public Enqueue(entity: object, label: string): void {
+        this.Items.push({ BaseEntity: entity, OperationType: 'Delete', Label: label });
+    }
+    public GetAllPendingItemsSnapshot() {
+        return [...this.Items];
+    }
+    public CancelPendingTransaction(entity: object): boolean {
+        const before = this.Items.length;
+        this.Items = this.Items.filter((item) => item.BaseEntity !== entity);
+        return this.Items.length < before;
+    }
+}
+
+type Deletable = Loadable & { Delete(): Promise<boolean>; TransactionGroup: FakeGroup | null; IsSaved: boolean; ID: string | null };
 
 function loadedRecord(kind: 'storage' | 'skill', user: UserInfo): Deletable {
-    const record = (kind === 'storage' ? new MJFileStorageAccountEntityServer() : new MJAISkillEntityServer()) as object as Deletable & { ID: string };
+    const record = (kind === 'storage' ? new MJFileStorageAccountEntityServer() : new MJAISkillEntityServer()) as object as Deletable;
     record.ID = kind === 'storage' ? ACCOUNT : SKILL;
     record.MarkLoaded();
     record.ContextCurrentUser = user;
@@ -308,17 +369,107 @@ describe('when the record itself may not be deleted', () => {
         expect(db.tables[SKILL_PERMS]).toHaveLength(1);
         expect(db.tables['MJ: AI Skills']).toHaveLength(1);
         expect(db.log.at(-1)).toBe('rollback');
+        expect(db.log).not.toContain('commit');
     });
 });
 
 describe('inside a transaction group', () => {
     it('queues the grant deletes in the same group ahead of the record', async () => {
         seed([storageGrant('g-own', { UserID: developer.ID, CanWrite: true }), storageGrant('g-all', { Type: 'Everyone' })]);
-        const group = { Queue: [] as string[], CancelPendingTransaction: vi.fn(() => true) };
+        const group = new FakeGroup();
         const record = loadedRecord('storage', developer);
         record.TransactionGroup = group;
 
         expect(await record.Delete()).toBe(true);
         expect(group.Queue).toEqual([`${STORAGE_PERMS} g-own`, `${STORAGE_PERMS} g-all`, `MJ: File Storage Accounts ${ACCOUNT}`]);
+    });
+
+    it('does not queue a grant the caller already queued for delete in the group', async () => {
+        const rows = [storageGrant('g-own', { UserID: developer.ID, CanWrite: true }), storageGrant('g-all', { Type: 'Everyone' })];
+        seed(rows);
+        const group = new FakeGroup();
+        const callerCopy = loadPermission(STORAGE_PERMS, rows[0], developer, provider);
+        group.Enqueue(callerCopy, `${STORAGE_PERMS} g-own`);
+        const record = loadedRecord('storage', developer);
+        record.TransactionGroup = group;
+
+        expect(await record.Delete()).toBe(true);
+        expect(group.Queue).toEqual([`${STORAGE_PERMS} g-own`, `${STORAGE_PERMS} g-all`, `MJ: File Storage Accounts ${ACCOUNT}`]);
+    });
+
+    it('takes the grant deletes it queued back out of the group when a later grant is refused', async () => {
+        seed([storageGrant('g-own', { UserID: developer.ID, CanWrite: true }), storageGrant('g-all', { Type: 'Everyone' })]);
+        const group = new FakeGroup();
+        const record = loadedRecord('storage', developer);
+        record.TransactionGroup = group;
+        let deletes = 0;
+        db.refuseGrantDelete = null;
+        const realDelete = MJFileStorageAccountPermissionEntityServer.prototype.Delete;
+        vi.spyOn(MJFileStorageAccountPermissionEntityServer.prototype, 'Delete').mockImplementation(async function (this: MJFileStorageAccountPermissionEntityServer) {
+            deletes++;
+            db.refuseGrantDelete = deletes === 2 ? 'The grant is locked' : null;
+            return realDelete.call(this);
+        });
+
+        expect(await record.Delete()).toBe(false);
+        expect(record.LatestResult?.Message).toContain('The grant is locked');
+        expect(group.Queue).toEqual([]);
+    });
+});
+
+describe('when part of the delete fails', () => {
+    it('reads every grant, however many there are', async () => {
+        seed([storageGrant('g-own', { UserID: developer.ID, CanWrite: true })]);
+
+        expect(await loadedRecord('storage', developer).Delete()).toBe(true);
+        expect(db.reads).toEqual([expect.objectContaining({ EntityName: STORAGE_PERMS, IgnoreMaxRows: true })]);
+    });
+
+    it('refuses the delete when the grants cannot be read', async () => {
+        seed([storageGrant('g-own', { UserID: developer.ID, CanWrite: true })]);
+        db.grantReadSucceeds = false;
+
+        const record = loadedRecord('storage', developer);
+        expect(await record.Delete()).toBe(false);
+        expect(record.LatestResult?.Message).toContain('could not be removed: the permission view timed out');
+        expect(db.tables['MJ: File Storage Accounts']).toHaveLength(1);
+        expect(db.log).toEqual(['begin', 'rollback']);
+    });
+
+    it('refuses the delete and keeps the record when a grant delete is refused', async () => {
+        seed([storageGrant('g-own', { UserID: developer.ID, CanWrite: true })]);
+        db.refuseGrantDelete = 'The grant is locked';
+
+        const record = loadedRecord('storage', developer);
+        expect(await record.Delete()).toBe(false);
+        expect(record.LatestResult?.Message).toContain('could not be removed: The grant is locked');
+        expect(db.tables['MJ: File Storage Accounts']).toHaveLength(1);
+        expect(db.tables[STORAGE_PERMS]).toHaveLength(1);
+        expect(db.log).not.toContain('commit');
+    });
+
+    it('reports a commit that fails on a reference as the record delete would, without throwing', async () => {
+        seed([storageGrant('g-own', { UserID: developer.ID, CanWrite: true })]);
+        db.commitError =
+            'update or delete on table "FileStorageAccount" violates foreign key constraint "FK_AIAgent_DefaultStorageAccountID" on table "AIAgent"';
+
+        const record = loadedRecord('storage', developer);
+        expect(await record.Delete()).toBe(false);
+        expect(record.LatestResult?.Message).toBe("This File Storage Account can't be deleted because other records still reference it.");
+        expect(db.log.slice(-2)).toEqual(['commit', 'rollback']);
+        expect(db.tables['MJ: File Storage Accounts']).toHaveLength(1);
+        expect(db.tables[STORAGE_PERMS]).toHaveLength(1);
+        // The record's own delete reset it; the rollback puts it back as the database still holds it.
+        expect(record.IsSaved).toBe(true);
+        expect(record.ID).toBe(ACCOUNT);
+    });
+
+    it('runs one delete when Delete() is called twice at once', async () => {
+        seed([storageGrant('g-own', { UserID: developer.ID, CanWrite: true })]);
+
+        const record = loadedRecord('storage', developer);
+        expect(await Promise.all([record.Delete(), record.Delete()])).toEqual([true, true]);
+        expect(provider.BeginEntityTransaction).toHaveBeenCalledTimes(1);
+        expect(db.tables['MJ: File Storage Accounts']).toEqual([]);
     });
 });

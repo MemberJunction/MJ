@@ -1,5 +1,7 @@
 import {
+    ApplyCallerSafeWriteFailure,
     BaseEntity,
+    BaseEntityResult,
     EntityField,
     IEntityDataProvider,
     IMetadataProvider,
@@ -147,6 +149,36 @@ export function RefusePermissionMutationWithMessage(
     message: string,
 ): boolean {
     RecordOwnerOnlyRefusal(entity, op, message);
+    return false;
+}
+
+/**
+ * Captures the record's in-memory state and returns a function that puts it back. Called before
+ * the record's own write, so a transaction that rolls back afterwards (a failed commit) leaves the
+ * record as the database still holds it.
+ */
+export type RecordStateCapture = () => () => void;
+
+/**
+ * Records a failed create or delete on the entity's result history in the form its caller may
+ * see — a plain sentence for a unique-key or foreign-key violation, the database's message
+ * without the executed SQL otherwise — and returns false. Used where a database error surfaces
+ * outside the record's own write, such as a constraint the database checks only at commit. The
+ * caller logs the original error.
+ */
+export function RecordCallerSafeWriteFailure(entity: BaseEntity, op: 'create' | 'delete', error: unknown): boolean {
+    const result = new BaseEntityResult();
+    result.Success = false;
+    result.Type = op;
+    result.StartedAt = new Date();
+    ApplyCallerSafeWriteFailure(result, error, {
+        EntityInfo: entity.EntityInfo,
+        User: entity.ContextCurrentUser,
+        Operation: op === 'delete' ? 'delete' : 'save',
+        Entities: AsMetadataProvider(entity.ProviderToUse)?.Entities ?? [entity.EntityInfo],
+    });
+    result.EndedAt = new Date();
+    entity.RegisterResultHistoryEntry(result);
     return false;
 }
 

@@ -34,6 +34,13 @@ export class MJAISkillEntityServer extends MJAISkillEntity {
             this.ID,
             { PermissionEntityName: 'MJ: AI Skill Permissions', ParentIDColumn: 'SkillID', RecordLabel: 'AI skill' },
             () => super.Delete(options),
+            () => this.captureRecordState(),
         );
+    }
+
+    /** Captures this record's in-memory state; the returned function puts it back after a rolled-back write. */
+    private captureRecordState(): () => void {
+        const snapshot = this.CaptureSaveRollbackSnapshot();
+        return () => this.RestoreSaveRollbackSnapshot(snapshot);
     }
 }

@@ -7,7 +7,12 @@ import {
     WellKnownUserSource,
 } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
-import { AsMetadataProvider, RefusePermissionMutationWithMessage } from './permissionEntityGuards';
+import {
+    AsMetadataProvider,
+    RecordCallerSafeWriteFailure,
+    RecordStateCapture,
+    RefusePermissionMutationWithMessage,
+} from './permissionEntityGuards';
 
 /**
  * Deleting a record whose permission rows reference it without a cascading foreign key (an AI
@@ -21,7 +26,13 @@ import { AsMetadataProvider, RefusePermissionMutationWithMessage } from './permi
  * refused record delete rolls the grant deletes back.
  *
  * Inside the caller's transaction group, the grant deletes are queued in the same group ahead of
- * the record's own delete, so the group's commit or rollback covers all of them.
+ * the record's own delete, so the group's commit or rollback covers all of them. A grant the caller
+ * already queued for delete in that group is not queued a second time.
+ *
+ * `Delete()` never throws: a failure that surfaces outside the record's own delete — on PostgreSQL
+ * a foreign key checked only at commit, most often — is recorded on the entity in the same
+ * caller-safe form the record's own delete would have used, and the record's in-memory state is
+ * put back as it was before the delete. Concurrent calls on one entity share one delete.
  */
 
 /** Describes the permission rows that reference a record. */
@@ -39,6 +50,9 @@ class PermissionRowDeleteError extends Error {}
 
 /** Thrown inside the transaction when the record's own delete is refused, so the grant deletes roll back. */
 class RecordDeleteRefused extends Error {}
+
+/** The delete in flight for each entity, so concurrent calls share it as `BaseEntity.Delete()` does. */
+const deletesInFlight = new WeakMap<BaseEntity, Promise<boolean>>();
 
 /** Loads every permission row on the record as entity objects owned by the system user. */
 async function loadPermissionRows(entity: BaseEntity, config: PermissionRowsConfig, recordId: string): Promise<BaseEntity[]> {
@@ -78,6 +92,19 @@ async function deletePermissionRows(entity: BaseEntity, rows: BaseEntity[], queu
     }
 }
 
+/** Drops the grants whose delete is already queued in the entity's transaction group. */
+function withoutQueuedDeletes(entity: BaseEntity, config: PermissionRowsConfig, rows: BaseEntity[]): BaseEntity[] {
+    const group = entity.TransactionGroup;
+    if (!group) {
+        return rows;
+    }
+    const queuedKeys = group
+        .GetAllPendingItemsSnapshot()
+        .filter((item) => item.OperationType === 'Delete' && item.BaseEntity.EntityInfo?.Name === config.PermissionEntityName)
+        .map((item) => item.BaseEntity.PrimaryKey);
+    return rows.filter((row) => !queuedKeys.some((key) => key.Equals(row.PrimaryKey)));
+}
+
 /** Takes queued grant deletes back out of the caller's transaction group after a failure. */
 function cancelQueuedDeletes(entity: BaseEntity, queued: BaseEntity[]): void {
     const group = entity.TransactionGroup;
@@ -100,18 +127,40 @@ function callerMayDelete(entity: BaseEntity): boolean {
 
 /**
  * Runs the record's own delete together with the deletion of every permission row that references
- * it. Returns false — with the reason recorded on the entity — when either part is refused.
+ * it. Returns false — with the reason recorded on the entity — when either part is refused or the
+ * transaction cannot be committed; never throws.
  *
  * @param entity - The record being deleted.
  * @param recordId - The record's ID, which the permission rows reference.
  * @param config - Which permission rows reference the record.
  * @param deleteRecord - The record's own delete (`super.Delete(options)` from the subclass).
+ * @param captureState - Captures the record's in-memory state for a rollback after its delete ran.
  */
-export async function DeleteWithPermissionRows(
+export function DeleteWithPermissionRows(
     entity: BaseEntity,
     recordId: string | null | undefined,
     config: PermissionRowsConfig,
     deleteRecord: () => Promise<boolean>,
+    captureState: RecordStateCapture,
+): Promise<boolean> {
+    const inFlight = deletesInFlight.get(entity);
+    if (inFlight) {
+        return inFlight;
+    }
+    const run = deleteRecordAndGrants(entity, recordId, config, deleteRecord, captureState).finally(() => {
+        deletesInFlight.delete(entity);
+    });
+    deletesInFlight.set(entity, run);
+    return run;
+}
+
+/** One delete of the record and its grants; see {@link DeleteWithPermissionRows}. */
+async function deleteRecordAndGrants(
+    entity: BaseEntity,
+    recordId: string | null | undefined,
+    config: PermissionRowsConfig,
+    deleteRecord: () => Promise<boolean>,
+    captureState: RecordStateCapture,
 ): Promise<boolean> {
     if (!entity.IsSaved || !recordId || !callerMayDelete(entity)) {
         // Nothing to clean up, or the caller may not delete the record: the record's own delete
@@ -119,10 +168,11 @@ export async function DeleteWithPermissionRows(
         return deleteRecord();
     }
     const queued: BaseEntity[] = [];
+    const restoreState = captureState();
     try {
         return await RunInEntityTransaction(entity.ProviderToUse, async () => {
             const rows = await loadPermissionRows(entity, config, recordId);
-            await deletePermissionRows(entity, rows, queued);
+            await deletePermissionRows(entity, withoutQueuedDeletes(entity, config, rows), queued);
             if (!(await deleteRecord())) {
                 throw new RecordDeleteRefused();
             }
@@ -130,14 +180,23 @@ export async function DeleteWithPermissionRows(
         });
     } catch (err: unknown) {
         cancelQueuedDeletes(entity, queued);
-        if (err instanceof RecordDeleteRefused) {
-            return false; // the record's own delete already recorded its reason on the entity
-        }
-        if (!(err instanceof PermissionRowDeleteError)) {
-            throw err;
-        }
-        const message = `The ${config.RecordLabel} was not deleted because its access grants could not be removed: ${err.message}`;
+        return recordDeleteFailure(entity, config, err, restoreState);
+    }
+}
+
+/** Records why the delete failed on the entity and returns false. */
+function recordDeleteFailure(entity: BaseEntity, config: PermissionRowsConfig, err: unknown, restoreState: () => void): boolean {
+    if (err instanceof RecordDeleteRefused) {
+        return false; // the record's own delete already recorded its reason on the entity
+    }
+    // The record's delete may have run and reset the record before the transaction failed.
+    restoreState();
+    const detail = err instanceof Error ? err.message : String(err);
+    if (err instanceof PermissionRowDeleteError) {
+        const message = `The ${config.RecordLabel} was not deleted because its access grants could not be removed: ${detail}`;
         LogError(message);
         return RefusePermissionMutationWithMessage(entity, 'delete', message);
     }
+    LogError(`The ${config.RecordLabel} was not deleted: ${detail}`);
+    return RecordCallerSafeWriteFailure(entity, 'delete', err);
 }
