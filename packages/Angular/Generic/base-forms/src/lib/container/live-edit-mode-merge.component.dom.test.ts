@@ -22,6 +22,7 @@ import { MJConfirmDialogComponent } from '@memberjunction/ng-ui-components';
 
 @Component({ standalone: true, selector: 'mj-form-toolbar', template: '' })
 class ToolbarStub {
+    @Input() Provider: unknown;
     @Input() Record: unknown;
     @Input() EditMode = false;
     @Input() UserCanEdit = false;
@@ -54,6 +55,7 @@ class ToolbarStub {
     @Input() HasCustomSectionOrder = false;
     @Input() HideEmptySections = true;
     @Input() HideableEmptyCount = 0;
+    @Input() ShowManageForm = false;
     @Input() Variants: unknown;
     @Input() CurrentVariantID: unknown;
     @Input() FormModeSwitch: FormModeSwitch | null = null;
@@ -61,6 +63,7 @@ class ToolbarStub {
     @Input() ItemOverrides: unknown;
     @Input() FormComponent: unknown;
     @Input() ChromeLayout = 'accordion';
+    @Output() ManageFormRequested = new EventEmitter<void>();
     @Output() HideEmptySectionsChange = new EventEmitter<boolean>();
     @Output() ResetViewRequested = new EventEmitter<void>();
 }
