@@ -48,6 +48,7 @@
     "@memberjunction/generic-database-provider": "6.3.0-edge.8",
     "@memberjunction/global": "6.3.0-edge.8",
     "@memberjunction/inbox-core": "6.3.0-edge.8",
+    "@memberjunction/meeting-providers": "6.3.0-edge.8",
     "@memberjunction/scheduling-core": "6.3.0-edge.8",
     "@memberjunction/pii-protection": "6.3.0-edge.8",
     "@memberjunction/search-engine": "6.3.0-edge.8",
