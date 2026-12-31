@@ -62,8 +62,18 @@ describe('EvaluateServerExternalEmailVerification', () => {
     expect(result.Allowed).toBe(false);
   });
 
-  it('applies the rule when the settings are missing', () => {
+  it('leaves the rule off when the settings are missing', () => {
     const result = EvaluateServerExternalEmailVerification({ Payload: { email: EMAIL }, UserHandling: undefined, ProviderName: 'other' });
+    expect(result.Allowed).toBe(true);
+  });
+
+  it('leaves the rule off when requireVerifiedEmail is omitted', () => {
+    const result = EvaluateServerExternalEmailVerification({ Payload: { email: EMAIL }, UserHandling: { verifiedEmailOptionalProviders: [] }, ProviderName: 'other' });
+    expect(result.Allowed).toBe(true);
+  });
+
+  it('still refuses a token marked not verified when the settings are missing', () => {
+    const result = EvaluateServerExternalEmailVerification({ Payload: { email: EMAIL, email_verified: false }, UserHandling: undefined, ProviderName: 'other' });
     expect(result.Allowed).toBe(false);
   });
 

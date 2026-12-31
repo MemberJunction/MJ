@@ -123,7 +123,7 @@ export interface VerifiedEmailUserHandling {
 export interface ServerExternalEmailVerificationInput {
   /** Signature-checked token payload. */
   readonly Payload: JwtPayload | Record<string, unknown>;
-  /** The server's `userHandling` settings. Missing settings mean the rule is on. */
+  /** The server's `userHandling` settings. Missing settings mean the rule is off. */
   readonly UserHandling: VerifiedEmailUserHandling | undefined;
   /** Registered auth provider name, if known. */
   readonly ProviderName?: string;
@@ -161,7 +161,7 @@ export function EvaluateServerExternalEmailVerification(input: ServerExternalEma
   if (status === false) {
     return { Allowed: false, Reason: 'the identity provider marks the email address as not verified' };
   }
-  if (input.UserHandling?.requireVerifiedEmail === false || status === true) {
+  if (input.UserHandling?.requireVerifiedEmail !== true || status === true) {
     return { Allowed: true };
   }
   if (IsOptionalVerifiedProvider(input.UserHandling, input.ProviderName, input.Issuer)) {
