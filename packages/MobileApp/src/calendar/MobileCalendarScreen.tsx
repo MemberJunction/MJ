@@ -1,17 +1,23 @@
 import { CreateMobileCalendarStyles } from './mobile-calendar-screen.styles';
 /**
- * @fileoverview Option A Mobile User Calendar screen (Agenda + Day views, 5-day workweek strip,
- * source visibility chips, Up Next spotlight with 1-tap Join, Meeting Prep Dossier sheet,
- * and Create/Edit Event modal). Powered 100% by shared L0 engines from
- * `@memberjunction/calendar-core` and {@link MobileCalendarStore}. Zero hardcoded colors.
+ * @fileoverview Mobile User Calendar screen (Agenda, Day, Week, and Month views,
+ * 5-day workweek strip, source visibility chips, Up Next spotlight with 1-tap Join,
+ * Meeting Prep Dossier sheet, and Create/Edit Event modal). Powered 100% by shared L0
+ * engines from `@memberjunction/calendar-core` (`CalendarWindowCache`, `LayoutTimedEventsForDay`,
+ * `BuildMiniMonthGrid`, `BuildAgendaDayGroups`, `ComputeMyDaySummary`, `ComputeCurrentTimePercent`)
+ * and {@link MobileCalendarStore}. Zero hardcoded colors.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { UUIDsEqual } from '@memberjunction/global';
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, Pressable, ScrollView, Text, View } from 'react-native';
 import {
     AddCalendarDays,
     BuildAgendaDayGroups,
+    BuildMiniMonthGrid,
+    CALENDAR_WEEK_DAYS,
+    CalendarPlacementEngine,
+    ComputeCurrentTimePercent,
     ComputeMyDaySummary,
     ComputeWorkweekDateKeys,
     DEFAULT_CALENDAR_GRID_END_HOUR,
@@ -41,10 +47,27 @@ import {
 } from '@/calendar/MobileCalendarEventSheet';
 import { MobileCreateEventModal } from '@/calendar/MobileCreateEventModal';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
-import { Type, type MobileColorPalette } from '@/theme/tokens';
+import type { MobileColorPalette } from '@/theme/tokens';
+
+/** Threshold (minutes) at or below which timed blocks render on one crisp horizontal line. */
+export const SHORT_EVENT_SINGLE_LINE_MAX_MINUTES = 35;
+
+/** Returns true when a timed calendar block should render as a crisp single-line row (zero clipping). */
+export function IsShortCalendarEventBlock(durationMinutes: number): boolean {
+    return durationMinutes <= SHORT_EVENT_SINGLE_LINE_MAX_MINUTES;
+}
+
+/** Formats a short start clock label (e.g. `9:30 AM`) for compact single-line calendar blocks. */
+export function FormatCompactEventClock(iso: string): string {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+}
 
 export interface MobileCalendarScreenProps {
     readonly ShowHeader?: boolean;
+    /** Clears {@link MobileCalendarStore}'s in-memory `CalendarWindowCache` on unmount (default `true`). */
+    readonly ClearCacheOnUnmount?: boolean;
     /** Optional initial event ID to open directly (e.g., from `calendar/:eventKey` deep link). */
     readonly InitialEventID?: string | null;
     /** Optional fixture sources (for deterministic tests / preview mode). */
@@ -75,8 +98,14 @@ export interface MobileCalendarScreenProps {
     readonly OnLoadDossier?: (event: CalendarEventModel) => Promise<CalendarEventDossierModel | null>;
 }
 
-const DAY_GRID_HOUR_HEIGHT_PX = 56;
-const LIVE_CLOCK_TICK_MS = 30_000; // 30s tick so Happening Now / Up Next stay fresh across boundaries // crisp touch-friendly hourly grid row height
+const DAY_GRID_HOUR_HEIGHT_PX = 60; // 1 px per minute so 30-min blocks are exactly 30px tall
+const LIVE_CLOCK_TICK_MS = 30_000; // 30s tick so Happening Now / Up Next stay fresh across boundaries
+const CALENDAR_MODE_TABS: ReadonlyArray<{ readonly Mode: MobileCalendarViewMode; readonly Label: string }> = [
+    { Mode: 'agenda', Label: 'Agenda' },
+    { Mode: 'day', Label: 'Day' },
+    { Mode: 'week', Label: 'Week' },
+    { Mode: 'month', Label: 'Month' },
+];
 
 function resolveSourceAccent(slot: CalendarSourceSummary['ColorSlot'], Colors: MobileColorPalette): string {
     switch (slot) {
@@ -96,6 +125,7 @@ function resolveSourceAccent(slot: CalendarSourceSummary['ColorSlot'], Colors: M
 
 export function MobileCalendarScreen({
     ShowHeader = true,
+    ClearCacheOnUnmount = true,
     InitialEventID = null,
     InitialSources,
     InitialEvents,
@@ -152,6 +182,13 @@ export function MobileCalendarScreen({
         }
     }, [isFixtureMode, store.Loaded, store.Loading]);
 
+    useEffect(() => {
+        if (isFixtureMode || !ClearCacheOnUnmount) return undefined;
+        return () => {
+            MobileCalendarStore.Instance.ClearWindowCache();
+        };
+    }, [isFixtureMode, ClearCacheOnUnmount]);
+
     const sources = isFixtureMode ? (InitialSources ?? []) : store.Sources;
     const events = isFixtureMode ? fixtureEvents : store.Events;
     const incompleteSources = isFixtureMode ? (injectedIncomplete ?? []) : store.IncompleteSources;
@@ -203,7 +240,7 @@ export function MobileCalendarScreen({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [InitialEventID, isCompositeDeepLink, isFixtureMode]);
 
-    // Bare external IDs (`calendar/evt-icf-42`) defer until the initial event window has finished
+    // Bare external IDs (`calendar/evt-42`) defer until the initial event window has finished
     // loading so cold-start deep links never prematurely fail and get marked consumed.
     useEffect(() => {
         if (!InitialEventID || isCompositeDeepLink) return;
@@ -282,6 +319,49 @@ export function MobileCalendarScreen({
     const dayPositionedEvents = useMemo(
         () => LayoutTimedEventsForDay(visibleEvents, anchorDateKey),
         [visibleEvents, anchorDateKey],
+    );
+    const weekPositionedByDay = useMemo(
+        () =>
+            workweekKeys.map((dayKey) => ({
+                DateKey: dayKey,
+                Positioned: LayoutTimedEventsForDay(visibleEvents, dayKey),
+            })),
+        [workweekKeys, visibleEvents],
+    );
+    const monthGridCells = useMemo(() => {
+        const anchorDt = ParseCalendarDateKey(anchorDateKey);
+        return BuildMiniMonthGrid(
+            anchorDt.getFullYear(),
+            anchorDt.getMonth(),
+            todayKey,
+            anchorDateKey,
+            visibleEvents,
+        );
+    }, [anchorDateKey, todayKey, visibleEvents]);
+    const currentTimePct = useMemo(
+        () => ComputeCurrentTimePercent(anchorDateKey, now),
+        [anchorDateKey, now],
+    );
+
+    const handleStepNavigation = useCallback(
+        (direction: -1 | 1) => {
+            const shifted =
+                viewMode === 'month'
+                    ? FormatCalendarDateKey(
+                          CalendarPlacementEngine.ShiftAnchor(
+                              'month',
+                              ParseCalendarDateKey(anchorDateKey),
+                              direction,
+                          ),
+                      )
+                    : AddCalendarDays(
+                          anchorDateKey,
+                          viewMode === 'day' ? direction : direction * 7,
+                      );
+            if (isFixtureMode) setFixtureAnchor(shifted);
+            else MobileCalendarStore.Instance.SetAnchorDateKey(shifted);
+        },
+        [anchorDateKey, viewMode, isFixtureMode],
     );
 
     const handleSetAnchor = useCallback(
@@ -483,9 +563,8 @@ export function MobileCalendarScreen({
         if (isFixtureMode) return true;
         if (!store.Loaded || store.Error) return false;
         const reqStartMs = ParseCalendarDateKey(anchorDateKey).getTime();
-        const reqEndMs = ParseCalendarDateKey(
-            AddCalendarDays(anchorDateKey, viewMode === 'agenda' ? 7 : 1),
-        ).getTime();
+        const spanDays = viewMode === 'agenda' ? 7 : viewMode === 'week' ? 5 : 1;
+        const reqEndMs = ParseCalendarDateKey(AddCalendarDays(anchorDateKey, spanDays)).getTime();
         const winStartMs = store.LoadedWindowStartIso ? Date.parse(store.LoadedWindowStartIso) : Number.NaN;
         const winEndMs = store.LoadedWindowEndIso ? Date.parse(store.LoadedWindowEndIso) : Number.NaN;
         if (Number.isFinite(winStartMs) && Number.isFinite(winEndMs)) {
@@ -560,19 +639,19 @@ export function MobileCalendarScreen({
                     </Pressable>
                 ) : null}
                 <View style={styles.segmented} testID="calendar-view-toggle">
-                    {(['agenda', 'day'] as const).map((mode) => {
-                        const active = viewMode === mode;
+                    {CALENDAR_MODE_TABS.map(({ Mode, Label }) => {
+                        const active = viewMode === Mode;
                         return (
                             <Pressable
-                                key={mode}
-                                testID={`calendar-mode-${mode}`}
+                                key={Mode}
+                                testID={`calendar-mode-${Mode}`}
                                 accessibilityRole="tab"
                                 accessibilityState={{ selected: active }}
-                                onPress={() => handleSetViewMode(mode)}
+                                onPress={() => handleSetViewMode(Mode)}
                                 style={[styles.segBtn, active && styles.segBtnActive]}
                             >
                                 <Text style={[styles.segLabel, active && styles.segLabelActive]}>
-                                    {mode === 'agenda' ? 'Agenda' : 'Day'}
+                                    {Label}
                                 </Text>
                             </Pressable>
                         );
@@ -582,8 +661,14 @@ export function MobileCalendarScreen({
                     <Pressable
                         testID="calendar-prev-btn"
                         accessibilityRole="button"
-                        accessibilityLabel="Previous week"
-                        onPress={() => handleSetAnchor(AddCalendarDays(anchorDateKey, -7))}
+                        accessibilityLabel={
+                            viewMode === 'day'
+                                ? 'Previous day'
+                                : viewMode === 'month'
+                                  ? 'Previous month'
+                                  : 'Previous week'
+                        }
+                        onPress={() => handleStepNavigation(-1)}
                         style={styles.arrowBtn}
                     >
                         <Icons.ChevronLeft size={16} color={Colors.ink2} />
@@ -591,8 +676,14 @@ export function MobileCalendarScreen({
                     <Pressable
                         testID="calendar-next-btn"
                         accessibilityRole="button"
-                        accessibilityLabel="Next week"
-                        onPress={() => handleSetAnchor(AddCalendarDays(anchorDateKey, 7))}
+                        accessibilityLabel={
+                            viewMode === 'day'
+                                ? 'Next day'
+                                : viewMode === 'month'
+                                  ? 'Next month'
+                                  : 'Next week'
+                        }
+                        onPress={() => handleStepNavigation(1)}
                         style={styles.arrowBtn}
                     >
                         <Icons.ChevronRight size={16} color={Colors.ink2} />
@@ -813,6 +904,133 @@ export function MobileCalendarScreen({
                             })
                         )}
                     </View>
+                ) : viewMode === 'month' ? (
+                    <View style={styles.monthView} testID="calendar-month-view">
+                        <Text style={styles.monthHeading}>
+                            {ParseCalendarDateKey(anchorDateKey).toLocaleDateString('en-US', {
+                                month: 'long',
+                                year: 'numeric',
+                            })}
+                        </Text>
+                        <View style={styles.monthDowRow}>
+                            {CALENDAR_WEEK_DAYS.map((dow) => (
+                                <Text key={dow} style={styles.monthDowLabel}>
+                                    {dow}
+                                </Text>
+                            ))}
+                        </View>
+                        <View style={styles.monthGrid}>
+                            {monthGridCells.map((cell) => (
+                                <Pressable
+                                    key={cell.DateKey}
+                                    testID={`calendar-month-cell-${cell.DateKey}`}
+                                    onPress={() => {
+                                        handleSetAnchor(cell.DateKey);
+                                        handleSetViewMode('day');
+                                    }}
+                                    style={[
+                                        styles.monthCell,
+                                        cell.IsSelected && styles.monthCellSelected,
+                                        !cell.IsCurrentMonth && styles.monthCellOtherMonth,
+                                    ]}
+                                >
+                                    <Text
+                                        style={[
+                                            styles.monthCellDay,
+                                            cell.IsToday && styles.monthCellTodayText,
+                                            cell.IsSelected && styles.monthCellSelectedText,
+                                        ]}
+                                    >
+                                        {cell.DayNumber}
+                                    </Text>
+                                    {cell.EventCount > 0 ? (
+                                        <View style={styles.monthDotRow}>
+                                            <View
+                                                style={[
+                                                    styles.monthEventDot,
+                                                    cell.IsSelected && styles.monthEventDotSelected,
+                                                ]}
+                                            />
+                                            {cell.EventCount > 1 ? (
+                                                <Text
+                                                    style={[
+                                                        styles.monthCountText,
+                                                        cell.IsSelected && styles.monthCellSelectedText,
+                                                    ]}
+                                                >
+                                                    {cell.EventCount}
+                                                </Text>
+                                            ) : null}
+                                        </View>
+                                    ) : null}
+                                </Pressable>
+                            ))}
+                        </View>
+                    </View>
+                ) : viewMode === 'week' ? (
+                    <View style={styles.weekView} testID="calendar-week-view">
+                        <View style={[styles.timelineCanvas, { height: gridTotalHeight }]}>
+                            {gridHours.map((hour, idx) => (
+                                <View
+                                    key={hour}
+                                    style={[
+                                        styles.hourLineRow,
+                                        { top: idx * DAY_GRID_HOUR_HEIGHT_PX },
+                                    ]}
+                                >
+                                    <Text style={styles.hourLabel}>
+                                        {hour === 12 ? '12 PM' : hour > 12 ? `${hour - 12} PM` : `${hour} AM`}
+                                    </Text>
+                                    <View style={styles.hourRule} />
+                                </View>
+                            ))}
+                            <View style={styles.weekColumnsLayer}>
+                                {weekPositionedByDay.map(({ DateKey, Positioned }) => (
+                                    <View
+                                        key={DateKey}
+                                        style={styles.weekDayColumn}
+                                        testID={`calendar-week-col-${DateKey}`}
+                                    >
+                                        {Positioned.map((pos) => {
+                                            const accent = resolveSourceAccent(pos.Event.ColorSlot, Colors);
+                                            const isShort = IsShortCalendarEventBlock(pos.DurationMinutes);
+                                            const widthPct = 100 / Math.max(1, pos.ColumnCount);
+                                            const leftPct = pos.ColumnIndex * widthPct;
+                                            return (
+                                                <Pressable
+                                                    key={pos.Event.ID}
+                                                    testID={`calendar-week-event-${pos.Event.ExternalEventID}`}
+                                                    onPress={() => handleOpenEvent(pos.Event)}
+                                                    style={[
+                                                        styles.dayEventBlock,
+                                                        isShort && styles.dayEventBlockShort,
+                                                        {
+                                                            top: `${pos.TopPercent}%`,
+                                                            height: `${Math.max(4, pos.HeightPercent)}%`,
+                                                            left: `${leftPct}%`,
+                                                            width: `${Math.max(20, widthPct - 2)}%`,
+                                                            borderLeftColor: accent,
+                                                        },
+                                                    ]}
+                                                >
+                                                    <Text
+                                                        style={
+                                                            isShort
+                                                                ? styles.dayBlockTitleCompact
+                                                                : styles.dayBlockTitle
+                                                        }
+                                                        numberOfLines={1}
+                                                    >
+                                                        {pos.Event.Subject}
+                                                    </Text>
+                                                </Pressable>
+                                            );
+                                        })}
+                                    </View>
+                                ))}
+                            </View>
+                        </View>
+                    </View>
                 ) : (
                     <View style={styles.dayView} testID="calendar-day-view">
                         {dayAllDayEvents.length > 0 ? (
@@ -849,33 +1067,72 @@ export function MobileCalendarScreen({
                                 </View>
                             ))}
 
+                            {currentTimePct !== null ? (
+                                <View
+                                    testID="calendar-current-time-line"
+                                    style={[styles.nowLine, { top: `${currentTimePct}%` }]}
+                                />
+                            ) : null}
+
                             <View style={styles.timelineEventsLayer}>
                                 {dayPositionedEvents.map((pos) => {
                                     const accent = resolveSourceAccent(pos.Event.ColorSlot, Colors);
+                                    const isShort = IsShortCalendarEventBlock(pos.DurationMinutes);
                                     const widthPct = 100 / Math.max(1, pos.ColumnCount);
                                     const leftPct = pos.ColumnIndex * widthPct;
+                                    const compactClock = FormatCompactEventClock(pos.Event.StartIso);
                                     return (
                                         <Pressable
                                             key={pos.Event.ID}
                                             testID={`calendar-day-event-${pos.Event.ExternalEventID}`}
+                                            accessibilityHint={
+                                                isShort ? 'single-line-compact' : 'multi-line-standard'
+                                            }
                                             onPress={() => handleOpenEvent(pos.Event)}
                                             style={[
                                                 styles.dayEventBlock,
+                                                isShort && styles.dayEventBlockShort,
                                                 {
                                                     top: `${pos.TopPercent}%`,
-                                                    height: `${Math.max(4.5, pos.HeightPercent)}%`,
+                                                    height: `${Math.max(4, pos.HeightPercent)}%`,
                                                     left: `${leftPct}%`,
                                                     width: `${widthPct - 1}%`,
                                                     borderLeftColor: accent,
                                                 },
                                             ]}
                                         >
-                                            <Text style={styles.dayBlockTitle} numberOfLines={1}>
-                                                {pos.Event.Subject}
-                                            </Text>
-                                            <Text style={styles.dayBlockMeta} numberOfLines={1}>
-                                                {pos.Event.Location || pos.Event.ProviderLabel}
-                                            </Text>
+                                            {isShort ? (
+                                                <View
+                                                    style={styles.dayBlockInlineRow}
+                                                    testID={`calendar-day-event-inline-${pos.Event.ExternalEventID}`}
+                                                >
+                                                    <Text
+                                                        style={styles.dayBlockTitleCompact}
+                                                        numberOfLines={1}
+                                                    >
+                                                        {pos.Event.Subject}
+                                                    </Text>
+                                                    {compactClock ? (
+                                                        <Text
+                                                            style={styles.dayBlockInlineTime}
+                                                            numberOfLines={1}
+                                                        >
+                                                            {compactClock}
+                                                        </Text>
+                                                    ) : null}
+                                                </View>
+                                            ) : (
+                                                <>
+                                                    <Text style={styles.dayBlockTitle} numberOfLines={1}>
+                                                        {pos.Event.Subject}
+                                                    </Text>
+                                                    <Text style={styles.dayBlockMeta} numberOfLines={1}>
+                                                        {compactClock
+                                                            ? `${compactClock} · ${pos.Event.Location || pos.Event.ProviderLabel}`
+                                                            : pos.Event.Location || pos.Event.ProviderLabel}
+                                                    </Text>
+                                                </>
+                                            )}
                                         </Pressable>
                                     );
                                 })}

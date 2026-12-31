@@ -18,6 +18,7 @@ import { useSyncExternalStore } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { BaseSingleton, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import type { InboxDensity, InboxViewKey } from '@memberjunction/inbox-core';
 import {
     CommitInboxTriageActionToMJ,
     LoadInboxThreadByIdFromMJ,
@@ -26,6 +27,11 @@ import {
     type LoadInboxThreadByIdResult,
     type LoadInboxThreadsResult,
 } from '@/data/services/inbox';
+import {
+    ExtractMobileInboxCalendarPrefs,
+    LoadMobileInboxUserSettings,
+    SaveMobileInboxUserSettingsPatch,
+} from '@/data/services/mobile-inbox-user-settings';
 import {
     CommitUnifiedInboxTriageActionToMJ,
     DetectInboxCapabilities,
@@ -99,6 +105,16 @@ export interface MobileInboxStoreSnapshot {
     readonly UnifiedInboxUnreadCount: number;
     /** Live unread count for Notifications (`MJ: User Notifications`). */
     readonly NotificationsUnreadCount: number;
+    /** Persisted unread-only stream filter (`InboxUserSettings.Stream.UnreadOnly`). */
+    readonly UnreadOnly: boolean;
+    /** Persisted attachments-only stream filter (`InboxUserSettings.Stream.HasAttachmentsOnly`). */
+    readonly HasAttachmentsOnly: boolean;
+    /** Persisted row density (`InboxUserSettings.Layout.Density`). */
+    readonly Density: InboxDensity;
+    /** Persisted active navigation view (`InboxUserSettings.Stream.ActiveView`). */
+    readonly ActiveView: InboxViewKey;
+    /** Persisted scheduling surface state (`InboxUserSettings.Calendar.SchedulingOpen`). */
+    readonly SchedulingOpen: boolean;
 }
 
 type StoreListener = () => void;
@@ -126,6 +142,11 @@ function createInitialSnapshot(): MobileInboxStoreSnapshot {
         HasNotifications: false,
         UnifiedInboxUnreadCount: 0,
         NotificationsUnreadCount: 0,
+        UnreadOnly: false,
+        HasAttachmentsOnly: false,
+        Density: 'comfortable',
+        ActiveView: 'inbox',
+        SchedulingOpen: false,
     };
 }
 
@@ -264,7 +285,10 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         this.publishSnapshot({ ...this.snapshot, Loading: true, Error: null });
         try {
             const caps = DetectInboxCapabilities(provider);
-            const loadResults = await this.fetchSourceSlices(caps, provider, contextUser);
+            const [loadResults] = await Promise.all([
+                this.fetchSourceSlices(caps, provider, contextUser),
+                this.HydrateUserSettings(provider, contextUser).catch(() => undefined),
+            ]);
             if (seq !== this.refreshSeq) return;
 
             this.unifiedInboxCache = loadResults.Unified;
@@ -326,6 +350,11 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
                 HasNotifications: hasNotifications,
                 UnifiedInboxUnreadCount: ComputeInboxUnreadCount(this.unifiedInboxCache.Threads),
                 NotificationsUnreadCount: ComputeInboxUnreadCount(this.notificationsCache.Threads),
+                UnreadOnly: this.snapshot.UnreadOnly,
+                HasAttachmentsOnly: this.snapshot.HasAttachmentsOnly,
+                Density: this.snapshot.Density,
+                ActiveView: this.snapshot.ActiveView,
+                SchedulingOpen: this.snapshot.SchedulingOpen,
             });
         } catch (err) {
             if (seq !== this.refreshSeq) return;
@@ -340,12 +369,99 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         }
     }
 
-    /** Updates the active filter chip (`all`, `unread`, `shared`, `external`). */
+    /** Hydrates persisted Inbox stream/layout preferences from `UserInfoEngine.Instance`. */
+    public async HydrateUserSettings(
+        provider?: IMetadataProvider,
+        contextUser?: UserInfo,
+    ): Promise<void> {
+        const gen = this.storeGen;
+        const settings = await LoadMobileInboxUserSettings(provider, contextUser);
+        if (gen !== this.storeGen) return;
+        const prefs = ExtractMobileInboxCalendarPrefs(settings);
+        const nextActiveFilter: InboxFilter =
+            prefs.UnreadOnly && this.snapshot.State.ActiveFilter === 'all'
+                ? 'unread'
+                : !prefs.UnreadOnly && this.snapshot.State.ActiveFilter === 'unread'
+                  ? 'all'
+                  : this.snapshot.State.ActiveFilter;
+        const nextState = SetInboxFilter(this.snapshot.State, nextActiveFilter);
+        this.publishSnapshot({
+            ...this.snapshot,
+            State: nextState,
+            UnreadOnly: prefs.UnreadOnly,
+            HasAttachmentsOnly: prefs.HasAttachmentsOnly,
+            Density: prefs.Density,
+            ActiveView: prefs.ActiveView,
+            SchedulingOpen: prefs.SchedulingOpen,
+        });
+    }
+
+    /** Updates the active filter chip (`all`, `unread`, `outlook`, `teams`, `slack`, `shared`, `external`). */
     public SetFilter(filter: InboxFilter): void {
         const nextState = SetInboxFilter(this.snapshot.State, filter);
-        if (nextState !== this.snapshot.State) {
-            this.publishSnapshot({ ...this.snapshot, State: nextState });
+        const nextUnreadOnly = filter === 'unread';
+        const unreadChanged = this.snapshot.UnreadOnly !== nextUnreadOnly;
+        if (nextState !== this.snapshot.State || unreadChanged) {
+            this.publishSnapshot({
+                ...this.snapshot,
+                State: nextState,
+                UnreadOnly: nextUnreadOnly,
+            });
+            if (unreadChanged) {
+                void SaveMobileInboxUserSettingsPatch({ UnreadOnly: nextUnreadOnly });
+            }
         }
+    }
+
+    /** Toggles `UnreadOnly` and persists to `UserInfoEngine.Instance` (`INBOX_USER_SETTINGS_KEY`). */
+    public SetUnreadOnly(enabled: boolean): void {
+        const nextFilter: InboxFilter = enabled
+            ? 'unread'
+            : this.snapshot.State.ActiveFilter === 'unread'
+              ? 'all'
+              : this.snapshot.State.ActiveFilter;
+        const nextState = SetInboxFilter(this.snapshot.State, nextFilter);
+        if (this.snapshot.UnreadOnly === enabled && nextState === this.snapshot.State) return;
+        this.publishSnapshot({
+            ...this.snapshot,
+            State: nextState,
+            UnreadOnly: enabled,
+        });
+        void SaveMobileInboxUserSettingsPatch({ UnreadOnly: enabled });
+    }
+
+    /** Toggles `HasAttachmentsOnly` and persists to `UserInfoEngine.Instance` (`INBOX_USER_SETTINGS_KEY`). */
+    public SetHasAttachmentsOnly(enabled: boolean): void {
+        if (this.snapshot.HasAttachmentsOnly === enabled) return;
+        this.publishSnapshot({
+            ...this.snapshot,
+            HasAttachmentsOnly: enabled,
+        });
+        void SaveMobileInboxUserSettingsPatch({ HasAttachmentsOnly: enabled });
+    }
+
+    /** Updates list row density (`comfortable` | `compact`) and persists to `UserInfoEngine.Instance`. */
+    public SetDensity(density: InboxDensity): void {
+        if (this.snapshot.Density === density) return;
+        this.publishSnapshot({
+            ...this.snapshot,
+            Density: density,
+        });
+        void SaveMobileInboxUserSettingsPatch({ Density: density });
+    }
+
+    /** Updates persisted active navigation view (`inbox` | `calendar` | ...) in `UserInfoEngine.Instance`. */
+    public SetActiveView(view: InboxViewKey, schedulingOpen: boolean = false): void {
+        if (this.snapshot.ActiveView === view && this.snapshot.SchedulingOpen === schedulingOpen) return;
+        this.publishSnapshot({
+            ...this.snapshot,
+            ActiveView: view,
+            SchedulingOpen: schedulingOpen,
+        });
+        void SaveMobileInboxUserSettingsPatch({
+            ActiveView: view,
+            SchedulingOpen: schedulingOpen,
+        });
     }
 
     /** Highlights a deep-linked thread key without discarding loaded threads. */

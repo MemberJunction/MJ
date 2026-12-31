@@ -1,5 +1,5 @@
 /**
- * @fileoverview Comprehensive Option A Mobile Unified Inbox + User Calendars test suite
+ * @fileoverview Comprehensive Mobile Unified Inbox + User Calendars test suite
  * verifying Functional, Security/Multi-Tenant Isolation, Performance, and Light/Dark Token
  * compliance across `@memberjunction/inbox-core/calendar` + `@memberjunction/mobile-app`.
  */
@@ -97,7 +97,7 @@ import { ThemeProvider } from '@/theme/ThemeContext';
 const FIXED_NOW = new Date('2026-10-14T09:15:00-05:00');
 const FIXED_DATE_KEY = FormatCalendarDateKey(FIXED_NOW);
 
-function buildIcfOptionAThreads(): InboxThreadItem[] {
+function buildSampleInboxThreads(): InboxThreadItem[] {
     return [
         {
             ThreadKey: '11111111-aaaa-4aaa-8aaa-111111111111',
@@ -229,7 +229,7 @@ function withTheme(element: React.ReactElement): React.ReactElement {
     return createElement(ThemeProvider, null, element);
 }
 
-describe('PR 3 Mobile App Option A — Calendar Store, Security Isolation & Plugin', () => {
+describe('Mobile Unified Calendar — Store, Security Isolation & Plugin', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         const mockProvider = {
@@ -433,7 +433,7 @@ describe('PR 3 Mobile App Option A — Calendar Store, Security Isolation & Plug
     });
 });
 
-describe('PR 3 Mobile App Option A — Unified Inbox, Swipe Trays, Today Strip, Invite RSVP & Connected Records Sheet', () => {
+describe('Mobile Unified Inbox — Swipe Trays, Today Strip, Invite RSVP & Connected Records Sheet', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         MobileCalendarStore.Instance.Reset();
@@ -442,7 +442,7 @@ describe('PR 3 Mobile App Option A — Unified Inbox, Swipe Trays, Today Strip, 
     });
 
     it('renders Today Strip, channel filter chips, search bar, swipe trays, Undo banner, and Zero-Agent-Coupling', async () => {
-        const threads = buildIcfOptionAThreads();
+        const threads = buildSampleInboxThreads();
         const sources = CreateIcfCalendarFixtureSources();
         const events = CreateIcfCalendarFixtureEvents(FIXED_DATE_KEY);
         const onJoin = vi.fn();
@@ -509,9 +509,9 @@ describe('PR 3 Mobile App Option A — Unified Inbox, Swipe Trays, Today Strip, 
         });
         expect(renderer.root.findAllByProps({ testID: `inbox-thread-${threads[0]!.ThreadKey}` })).toHaveLength(1);
 
-        // Switch to integrated Calendar mode via header button
+        // Switch to integrated Calendar mode via the single 3-way Inbox | Calendar | Scheduling switcher
         await TestRenderer.act(async () => {
-            (renderer.root.findByProps({ testID: 'inbox-header-calendar-btn' }).props['onPress'] as () => void)();
+            (renderer.root.findByProps({ testID: 'inbox-surface-tab-calendar' }).props['onPress'] as () => void)();
         });
         expect(renderer.root.findByProps({ testID: 'mobile-inbox-calendar-mode' })).toBeTruthy();
         expect(renderer.root.findByProps({ testID: 'mobile-calendar-screen' })).toBeTruthy();
@@ -520,7 +520,7 @@ describe('PR 3 Mobile App Option A — Unified Inbox, Swipe Trays, Today Strip, 
     });
 
     it('renders inline Meeting Invite RSVP + Conflict strip, Propose Time draft injection, Attachment modal, and Connected Records Sheet (Confirm Link leftmost)', async () => {
-        const thread = buildIcfOptionAThreads()[0]!;
+        const thread = buildSampleInboxThreads()[0]!;
         const onRespond = vi.fn();
         const onConfirm = vi.fn();
         const onOpen = vi.fn();
@@ -693,7 +693,7 @@ describe('PR 3 Mobile App Option A — Unified Inbox, Swipe Trays, Today Strip, 
     it('renders Calendar Agenda & Day views and Connected Records sheet cleanly in both Light and Dark mode with zero hardcoded hex colors', async () => {
         const sources = CreateIcfCalendarFixtureSources();
         const events = CreateIcfCalendarFixtureEvents(FIXED_DATE_KEY);
-        const threads = buildIcfOptionAThreads();
+        const threads = buildSampleInboxThreads();
 
         for (const mode of ['light', 'dark'] as const) {
             SetAppearance(mode);
@@ -730,17 +730,21 @@ describe('PR 3 Mobile App Option A — Unified Inbox, Swipe Trays, Today Strip, 
             sheet.unmount();
         }
 
-        // Static guard: ZERO hardcoded hex color literals in all new/modified Option A UI files
+        // Static guard: ZERO hardcoded hex color literals in all Inbox, Calendar & Scheduling UI files
         const filesToAudit = [
             'src/calendar/MobileCalendarScreen.tsx',
+            'src/calendar/mobile-calendar-screen.styles.ts',
             'src/calendar/MobileCalendarEventSheet.tsx',
             'src/calendar/MobileCreateEventModal.tsx',
             'src/inbox/MobileInboxScreen.tsx',
+            'src/inbox/mobile-inbox-screen.styles.ts',
             'src/inbox/MobileInboxSwipeRow.tsx',
             'src/inbox/MobileInboxTodayStrip.tsx',
             'src/inbox/MobileConnectedRecordsSheet.tsx',
             'src/inbox/MobileThreadInviteAndAttachments.tsx',
             'src/inbox/MobileInboxThreadDetail.tsx',
+            'src/scheduling/MobileSchedulingScreen.tsx',
+            'src/scheduling/mobile-scheduling-screen.styles.ts',
         ];
         const hexRe = /#[0-9a-fA-F]{3,8}\b/g;
         for (const rel of filesToAudit) {
@@ -937,7 +941,7 @@ describe('PR 3 Astra R1 Regression Proofs (C1, H1-H8, M1-M3)', () => {
     });
 
     it('H3: starring a thread in MobileInboxThreadDetail preserves unsent replyText', async () => {
-        const thread = buildIcfOptionAThreads()[0]!;
+        const thread = buildSampleInboxThreads()[0]!;
         let renderer!: TestRendererInstance;
         const renderWithThread = async (t: InboxThreadItem) => {
             const el = withTheme(
@@ -1202,9 +1206,9 @@ describe('PR 3 Astra R2 Regression Proofs (H1-H9)', () => {
         cal.unmount();
 
         const cancelledThread: InboxThreadItem = {
-            ...buildIcfOptionAThreads()[0]!,
+            ...buildSampleInboxThreads()[0]!,
             MeetingInvite: {
-                ...buildIcfOptionAThreads()[0]!.MeetingInvite!,
+                ...buildSampleInboxThreads()[0]!.MeetingInvite!,
                 IsCancelled: true,
                 CanRespond: false,
             },
@@ -1331,7 +1335,7 @@ describe('PR 3 Astra R2 Regression Proofs (H1-H9)', () => {
     });
 
     it('H9: failed connected-record link feedback rolls back ONLY that link without discarding concurrent archive / PendingUndo', async () => {
-        const threads = buildIcfOptionAThreads();
+        const threads = buildSampleInboxThreads();
         const linkWithId = { ...threads[0]!.LinkedEntities[0]!, LinkID: 'link-live-842' };
         const t0: InboxThreadItem = { ...threads[0]!, LinkedEntities: [linkWithId] };
         const inboxStore = MobileInboxStore.Instance;
@@ -1486,7 +1490,7 @@ describe('PR 3 Astra R3 Exact Regression Proofs (host, link, rollback, window)',
 
             const testID =
                 scenario === 'host'
-                    ? 'inbox-header-calendar-btn'
+                    ? 'inbox-surface-tab-calendar'
                     : scenario === 'link'
                       ? 'mobile-calendar-event-sheet'
                       : 'calendar-loading-state';

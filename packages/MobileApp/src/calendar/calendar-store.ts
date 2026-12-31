@@ -1,17 +1,26 @@
 /**
  * @fileoverview Reactive singleton store powering Mobile App User Calendars (both the
- * collapsible Today strip inside Unified Inbox and the full Agenda/Day Calendar surface).
+ * collapsible Today strip inside Unified Inbox and the full Agenda/Day/Week/Month Calendar surface).
  *
- * Consumes pure L0 engines from `@memberjunction/calendar-core` (zero duplicated
- * calendar math or conflict logic), monotonic request-generation & session-generation guards,
- * pending-window reload on mutation invalidation, field-level optimistic RSVP with revisioned
- * rollback, and out-of-window deep-link resolution.
+ * Consumes pure L0 engines from `@memberjunction/calendar-core` (`CalendarWindowCache`,
+ * `BuildCalendarCacheScopeKey`, `ComputeAdjacentPrefetchWindows`, `ComputeCalendarVisibleWindow`,
+ * `ComputeFetchWindowForMode`, `ComputeMyDaySummary` — zero duplicated calendar math, caching,
+ * or conflict logic), persists `CalendarViewMode` and `HiddenCalendarSourceIDs` via
+ * `UserInfoEngine.Instance` (`INBOX_USER_SETTINGS_KEY`), and enforces monotonic request-generation
+ * & session-generation guards, pending-window reload on mutation invalidation, field-level
+ * optimistic RSVP with revisioned rollback, and out-of-window deep-link resolution.
  */
 
 import { useSyncExternalStore } from 'react';
+import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { BaseSingleton, UUIDsEqual } from '@memberjunction/global';
 import {
     AddCalendarDays,
+    BuildCalendarCacheScopeKey,
+    CalendarWindowCache,
+    ComputeAdjacentPrefetchWindows,
+    ComputeCalendarVisibleWindow,
+    ComputeFetchWindowForMode,
     ComputeMyDaySummary,
     FormatCalendarDateKey,
     ParseCalendarDateKey,
@@ -19,9 +28,12 @@ import {
     type CalendarEventDossierModel,
     type CalendarEventModel,
     type CalendarIncompleteSourceModel,
+    type CalendarMode,
     type CalendarResponseStatus,
     type CalendarRsvpAction,
     type CalendarSourceSummary,
+    type CalendarWindowCacheStats,
+    type CalendarWindowFetchResult,
 } from '@memberjunction/calendar-core';
 import {
     CancelMobileCalendarEventInMJ,
@@ -33,11 +45,17 @@ import {
     UpdateMobileCalendarEventInMJ,
     type MobileCalendarMutationResult,
 } from '@/data/services/mobile-calendar';
+import {
+    ExtractMobileInboxCalendarPrefs,
+    LoadMobileInboxUserSettings,
+    SaveMobileInboxUserSettingsPatch,
+} from '@/data/services/mobile-inbox-user-settings';
 
-export type MobileCalendarViewMode = 'agenda' | 'day';
+export type MobileCalendarViewMode = CalendarMode;
 
 const CALENDAR_WINDOW_LOOKBACK_DAYS = 7; // 1 week lookback for mobile agenda scrolling
 const CALENDAR_WINDOW_LOOKAHEAD_DAYS = 21; // 3 weeks lookahead for mobile agenda & upcoming strip
+const ADJACENT_PREFETCH_DEBOUNCE_MS = 120; // avoids speculative background fetches while rapidly swiping weeks/months
 
 export interface MobileCalendarStoreSnapshot {
     readonly Available: boolean;
@@ -96,12 +114,28 @@ function mapRsvpActionToStatus(action: CalendarRsvpAction): CalendarResponseStat
     }
 }
 
-function windowBoundsForAnchor(anchorDateKey: string): { StartIso: string; EndIso: string } {
+function windowBoundsForAnchor(
+    anchorDateKey: string,
+    mode: MobileCalendarViewMode = 'agenda',
+): { StartIso: string; EndIso: string; StartMs: number; EndMs: number } {
+    if (mode === 'month' || mode === 'week' || mode === 'day') {
+        const win = ComputeFetchWindowForMode(mode, anchorDateKey);
+        return {
+            StartIso: win.StartIso,
+            EndIso: win.EndIso,
+            StartMs: win.StartMs,
+            EndMs: win.EndMs,
+        };
+    }
     const startKey = AddCalendarDays(anchorDateKey, -CALENDAR_WINDOW_LOOKBACK_DAYS);
     const endKey = AddCalendarDays(anchorDateKey, CALENDAR_WINDOW_LOOKAHEAD_DAYS);
+    const startDate = ParseCalendarDateKey(startKey);
+    const endDate = ParseCalendarDateKey(endKey);
     return {
-        StartIso: ParseCalendarDateKey(startKey).toISOString(),
-        EndIso: ParseCalendarDateKey(endKey).toISOString(),
+        StartIso: startDate.toISOString(),
+        EndIso: endDate.toISOString(),
+        StartMs: startDate.getTime(),
+        EndMs: endDate.getTime(),
     };
 }
 
@@ -121,10 +155,13 @@ function parseCompositeEventKey(eventKey: string): {
 export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
     private snapshot: MobileCalendarStoreSnapshot = buildInitialSnapshot();
     private readonly listeners = new Set<StoreListener>();
+    /** Instance-scoped in-memory L0 window cache — cleared on unmount (`ClearWindowCache`) and user switch (`Reset`). */
+    private readonly windowCache = new CalendarWindowCache();
     private sessionGen = 0;
     private listRequestGen = 0;
     private dossierRequestGen = 0;
     private pendingWindow: { StartIso: string; EndIso: string } | null = null;
+    private prefetchTimer: ReturnType<typeof setTimeout> | null = null;
     private readonly rsvpRevisionByEvent = new Map<string, number>();
     private responseSeq = 0;
     private readonly authoritativeResponseByEvent = new Map<string, CalendarResponseStatus>();
@@ -132,6 +169,7 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
     private readonly lastConfirmedRsvpRevByEvent = new Map<string, number>();
     private readonly pendingRsvpStatusByEvent = new Map<string, CalendarResponseStatus>();
     private readonly cancelledEventKeys = new Set<string>();
+    private lastKnownUserId: string | null = null;
 
     protected constructor() {
         super();
@@ -152,12 +190,25 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
         };
     }
 
+    /** Clears only the in-memory {@link CalendarWindowCache} and cancels pending prefetches (e.g., on screen unmount). */
+    public ClearWindowCache(): void {
+        this.cancelScheduledPrefetch();
+        this.windowCache.Clear();
+    }
+
+    /** Returns live diagnostics from the instance-scoped {@link CalendarWindowCache}. */
+    public GetWindowCacheStats(): CalendarWindowCacheStats {
+        return this.windowCache.GetStats();
+    }
+
     /** Resets all state & invalidates every in-flight read/mutation (on sign-out / workspace switch). */
     public Reset(): void {
         this.sessionGen++;
         this.listRequestGen++;
         this.dossierRequestGen++;
         this.pendingWindow = null;
+        this.cancelScheduledPrefetch();
+        this.windowCache.Clear();
         this.rsvpRevisionByEvent.clear();
         this.responseSeq = 0;
         this.authoritativeResponseByEvent.clear();
@@ -165,8 +216,53 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
         this.lastConfirmedRsvpRevByEvent.clear();
         this.pendingRsvpStatusByEvent.clear();
         this.cancelledEventKeys.clear();
+        this.lastKnownUserId = null;
         this.snapshot = buildInitialSnapshot();
         this.emit();
+    }
+
+    private buildCurrentScopeKey(
+        sources: readonly CalendarSourceSummary[] = this.snapshot.Sources,
+        provider?: IMetadataProvider,
+    ): string {
+        const md = provider ?? Metadata.Provider;
+        const userId = md?.CurrentUser?.ID ?? null;
+        if (this.lastKnownUserId && userId && !UUIDsEqual(this.lastKnownUserId, userId)) {
+            this.windowCache.Clear();
+        }
+        if (userId) {
+            this.lastKnownUserId = userId;
+        }
+        return BuildCalendarCacheScopeKey({
+            UserID: userId,
+            AccountIDs: sources.map((s) => s.AccountID),
+            CalendarSourceIDs: sources.map((s) => s.SourceID),
+        });
+    }
+
+    /** Hydrates `CalendarViewMode` and `HiddenCalendarSourceIDs` from `UserInfoEngine.Instance`. */
+    public async HydrateUserSettings(
+        provider?: IMetadataProvider,
+        contextUser?: UserInfo,
+    ): Promise<void> {
+        const session = this.sessionGen;
+        const settings = await LoadMobileInboxUserSettings(provider, contextUser);
+        if (session !== this.sessionGen) return;
+        const prefs = ExtractMobileInboxCalendarPrefs(settings);
+        const nextViewMode: MobileCalendarViewMode = prefs.CalendarViewMode;
+        const nextHidden = [...prefs.HiddenCalendarSourceIDs];
+        const viewChanged = this.snapshot.ViewMode !== nextViewMode;
+        const hiddenChanged =
+            this.snapshot.HiddenSourceIDs.length !== nextHidden.length ||
+            this.snapshot.HiddenSourceIDs.some((id, idx) => !UUIDsEqual(id, nextHidden[idx]));
+        if (viewChanged || hiddenChanged) {
+            this.snapshot = {
+                ...this.snapshot,
+                ViewMode: nextViewMode,
+                HiddenSourceIDs: nextHidden,
+            };
+            this.emit();
+        }
     }
 
 
@@ -200,13 +296,32 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
         if (this.snapshot.ViewMode === mode) return;
         this.snapshot = { ...this.snapshot, ViewMode: mode };
         this.emit();
+        void SaveMobileInboxUserSettingsPatch({ CalendarViewMode: mode });
+        if (this.snapshot.Loaded) {
+            const visible = ComputeCalendarVisibleWindow(mode, this.snapshot.AnchorDateKey);
+            const winStartMs = this.snapshot.LoadedWindowStartIso
+                ? Date.parse(this.snapshot.LoadedWindowStartIso)
+                : Number.NaN;
+            const winEndMs = this.snapshot.LoadedWindowEndIso
+                ? Date.parse(this.snapshot.LoadedWindowEndIso)
+                : Number.NaN;
+            const alreadyCovered =
+                Number.isFinite(winStartMs) &&
+                Number.isFinite(winEndMs) &&
+                visible.StartMs >= winStartMs &&
+                visible.EndMs <= winEndMs;
+            if (!alreadyCovered) {
+                const { StartIso, EndIso } = windowBoundsForAnchor(this.snapshot.AnchorDateKey, mode);
+                void this.LoadWindow(StartIso, EndIso);
+            }
+        }
     }
 
     public SetAnchorDateKey(dateKey: string): void {
         if (this.snapshot.AnchorDateKey === dateKey) return;
         this.snapshot = { ...this.snapshot, AnchorDateKey: dateKey };
         this.emit();
-        const { StartIso, EndIso } = windowBoundsForAnchor(dateKey);
+        const { StartIso, EndIso } = windowBoundsForAnchor(dateKey, this.snapshot.ViewMode);
         void this.LoadWindow(StartIso, EndIso);
     }
 
@@ -217,14 +332,19 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
             : [...this.snapshot.HiddenSourceIDs, sourceID];
         this.snapshot = { ...this.snapshot, HiddenSourceIDs: nextHidden };
         this.emit();
+        void SaveMobileInboxUserSettingsPatch({ HiddenCalendarSourceIDs: nextHidden });
     }
 
-    /** Loads sources and current anchor window events from MJAPI. */
+    /** Loads sources, user preferences, and current anchor window events from MJAPI (invalidating cached windows). */
     public async Refresh(): Promise<void> {
         const session = this.sessionGen;
+        this.windowCache.InvalidateScope(this.buildCurrentScopeKey());
         this.snapshot = { ...this.snapshot, Loading: true, Error: null };
         this.emit();
-        const srcRes = await ListMobileCalendarSourcesFromMJ();
+        const [srcRes] = await Promise.all([
+            ListMobileCalendarSourcesFromMJ(),
+            this.HydrateUserSettings().catch(() => undefined),
+        ]);
         if (session !== this.sessionGen) return;
 
         if (!srcRes.Available) {
@@ -256,24 +376,80 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
             Error: null,
         };
         this.emit();
-        const { StartIso, EndIso } = windowBoundsForAnchor(this.snapshot.AnchorDateKey);
-        await this.LoadWindow(StartIso, EndIso);
+        const { StartIso, EndIso } = windowBoundsForAnchor(
+            this.snapshot.AnchorDateKey,
+            this.snapshot.ViewMode,
+        );
+        await this.LoadWindow(StartIso, EndIso, { BypassCache: true });
     }
 
-    /** Loads events for `[startIso, endIso]` using monotonic request-gen + session-gen guards. */
-    public async LoadWindow(startIso: string, endIso: string): Promise<void> {
+    /**
+     * Loads events for `[startIso, endIso]` using L0 {@link CalendarWindowCache} (instant cache
+     * hits + silent adjacent window prefetch via {@link ComputeAdjacentPrefetchWindows}) alongside
+     * monotonic request-gen + session-gen guards.
+     */
+    public async LoadWindow(
+        startIso: string,
+        endIso: string,
+        options?: { readonly BypassCache?: boolean },
+    ): Promise<void> {
         const session = this.sessionGen;
         const reqGen = ++this.listRequestGen;
         const reqSeq = ++this.responseSeq;
+        const startMs = Date.parse(startIso);
+        const endMs = Date.parse(endIso);
+        const scopeKey = this.buildCurrentScopeKey();
+        const hasValidBounds = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs;
+
+        if (!options?.BypassCache && hasValidBounds) {
+            const cached = this.windowCache.GetCoveredEvents(scopeKey, startMs, endMs);
+            if (cached.Hit) {
+                this.pendingWindow = null;
+                this.applyLoadedWindowEvents(
+                    startIso,
+                    endIso,
+                    cached.Events,
+                    this.snapshot.Sources,
+                    cached.IncompleteSources,
+                    reqSeq,
+                );
+                this.scheduleAdjacentPrefetch(session, scopeKey, startMs, endMs);
+                return;
+            }
+        }
+
         this.pendingWindow = { StartIso: startIso, EndIso: endIso };
         this.snapshot = { ...this.snapshot, Loading: true, Error: null };
         this.emit();
 
-        const res = await ListMobileCalendarEventsFromMJ(startIso, endIso);
+        let serviceAvailable = true;
+        const fetchFromServer = async (): Promise<CalendarWindowFetchResult> => {
+            const res = await ListMobileCalendarEventsFromMJ(startIso, endIso);
+            serviceAvailable = res.Available;
+            return {
+                Success: res.Available && res.Success,
+                ErrorMessage: res.Error ?? undefined,
+                Events: [...res.Events],
+                Sources: [...res.Sources],
+                IncompleteSources: [...res.IncompleteSources],
+            };
+        };
+
+        const result: CalendarWindowFetchResult = hasValidBounds
+            ? await this.windowCache.GetOrFetchWindow(scopeKey, startMs, endMs, fetchFromServer, {
+                  BypassCache: options?.BypassCache,
+                  ShouldCacheResult: (r) =>
+                      serviceAvailable &&
+                      session === this.sessionGen &&
+                      r.Success !== false &&
+                      (!r.IncompleteSources || r.IncompleteSources.length === 0),
+              })
+            : await fetchFromServer();
+
         if (session !== this.sessionGen || reqGen !== this.listRequestGen) return;
         this.pendingWindow = null;
 
-        if (!res.Available) {
+        if (!serviceAvailable) {
             this.snapshot = {
                 ...this.snapshot,
                 Available: false,
@@ -284,25 +460,55 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
             this.emit();
             return;
         }
-        if (!res.Success) {
+        if (result.Success === false) {
             this.snapshot = {
                 ...this.snapshot,
                 Available: true,
                 Loaded: true,
                 Loading: false,
-                Error: res.Error ?? 'Unable to load calendar events.',
+                Error: result.ErrorMessage ?? 'Unable to load calendar events.',
             };
             this.emit();
             return;
         }
 
-        const mergedSources = res.Sources.length > 0 ? res.Sources : this.snapshot.Sources;
-        const filteredEvents = res.Events.filter((e) => !this.cancelledEventKeys.has(e.ID.toLowerCase())).map((evt) => {
-            const key = evt.ID.toLowerCase();
-            const effectiveStatus = this.recordAuthoritativeResponse(key, evt.ResponseStatus, reqSeq);
-            const displayStatus = this.pendingRsvpStatusByEvent.get(key) ?? effectiveStatus;
-            return displayStatus === evt.ResponseStatus ? evt : { ...evt, ResponseStatus: displayStatus };
-        });
+        const mergedSources =
+            result.Sources && result.Sources.length > 0 ? result.Sources : this.snapshot.Sources;
+        this.applyLoadedWindowEvents(
+            startIso,
+            endIso,
+            result.Events,
+            mergedSources,
+            result.IncompleteSources ?? [],
+            reqSeq,
+        );
+
+        const isComplete = !result.IncompleteSources || result.IncompleteSources.length === 0;
+        if (hasValidBounds && isComplete) {
+            const postScopeKey = this.buildCurrentScopeKey(mergedSources);
+            if (postScopeKey !== scopeKey) {
+                this.windowCache.StoreWindow(postScopeKey, startMs, endMs, result.Events, []);
+            }
+            this.scheduleAdjacentPrefetch(session, postScopeKey, startMs, endMs);
+        }
+    }
+
+    private applyLoadedWindowEvents(
+        startIso: string,
+        endIso: string,
+        rawEvents: readonly CalendarEventModel[],
+        mergedSources: readonly CalendarSourceSummary[],
+        incompleteSources: readonly CalendarIncompleteSourceModel[],
+        reqSeq: number,
+    ): void {
+        const filteredEvents = rawEvents
+            .filter((e) => !this.cancelledEventKeys.has(e.ID.toLowerCase()))
+            .map((evt) => {
+                const key = evt.ID.toLowerCase();
+                const effectiveStatus = this.recordAuthoritativeResponse(key, evt.ResponseStatus, reqSeq);
+                const displayStatus = this.pendingRsvpStatusByEvent.get(key) ?? effectiveStatus;
+                return displayStatus === evt.ResponseStatus ? evt : { ...evt, ResponseStatus: displayStatus };
+            });
         const activeDossier = this.snapshot.ActiveDossier;
         const matchedDossierEvent = activeDossier
             ? filteredEvents.find((e) => UUIDsEqual(e.ID, activeDossier.Event.ID))
@@ -339,11 +545,92 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
             Events: filteredEvents,
             MyDayEvents: coversToday ? filteredEvents : this.snapshot.MyDayEvents,
             ActiveDossier: syncedActiveDossier,
-            IncompleteSources: res.IncompleteSources,
+            IncompleteSources: incompleteSources,
             LoadedWindowStartIso: startIso,
             LoadedWindowEndIso: endIso,
         };
         this.emit();
+    }
+
+    private cancelScheduledPrefetch(): void {
+        if (this.prefetchTimer !== null) {
+            clearTimeout(this.prefetchTimer);
+            this.prefetchTimer = null;
+        }
+    }
+
+    /**
+     * Immediately warms adjacent windows around the currently loaded window using
+     * {@link ComputeAdjacentPrefetchWindows} and {@link CalendarWindowCache.PrefetchWindow}.
+     */
+    public async PrefetchAdjacentForCurrentWindow(): Promise<void> {
+        const startIso = this.snapshot.LoadedWindowStartIso;
+        const endIso = this.snapshot.LoadedWindowEndIso;
+        if (!startIso || !endIso) return;
+        const startMs = Date.parse(startIso);
+        const endMs = Date.parse(endIso);
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return;
+        await this.executeAdjacentPrefetch(
+            this.sessionGen,
+            this.buildCurrentScopeKey(),
+            startMs,
+            endMs,
+        );
+    }
+
+    private scheduleAdjacentPrefetch(
+        session: number,
+        scopeKey: string,
+        anchorStartMs: number,
+        anchorEndMs: number,
+    ): void {
+        this.cancelScheduledPrefetch();
+        this.prefetchTimer = setTimeout(() => {
+            this.prefetchTimer = null;
+            if (session !== this.sessionGen) return;
+            void this.executeAdjacentPrefetch(session, scopeKey, anchorStartMs, anchorEndMs);
+        }, ADJACENT_PREFETCH_DEBOUNCE_MS);
+    }
+
+    private async executeAdjacentPrefetch(
+        session: number,
+        scopeKey: string,
+        anchorStartMs: number,
+        anchorEndMs: number,
+    ): Promise<void> {
+        const adjacent = ComputeAdjacentPrefetchWindows(
+            this.snapshot.ViewMode,
+            anchorStartMs,
+            anchorEndMs,
+        );
+        await Promise.all(
+            adjacent.map((win) =>
+                this.windowCache.PrefetchWindow(
+                    scopeKey,
+                    win.StartMs,
+                    win.EndMs,
+                    async (): Promise<CalendarWindowFetchResult> => {
+                        if (session !== this.sessionGen) {
+                            return { Success: false, Events: [] };
+                        }
+                        const res = await ListMobileCalendarEventsFromMJ(win.StartIso, win.EndIso);
+                        return {
+                            Success: res.Available && res.Success,
+                            ErrorMessage: res.Error ?? undefined,
+                            Events: [...res.Events],
+                            Sources: [...res.Sources],
+                            IncompleteSources: [...res.IncompleteSources],
+                        };
+                    },
+                    {
+                        ShouldCacheResult: (r) =>
+                            session === this.sessionGen &&
+                            r.Success !== false &&
+                            (!r.IncompleteSources || r.IncompleteSources.length === 0),
+                    },
+                ),
+            ),
+        );
     }
 
     /** Loads the read-only Meeting Prep Dossier with monotonic dossier-gen + session-gen guards. */
@@ -495,7 +782,7 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
         };
         this.emit();
 
-        const { StartIso, EndIso } = windowBoundsForAnchor(targetAnchor);
+        const { StartIso, EndIso } = windowBoundsForAnchor(targetAnchor, this.snapshot.ViewMode);
         void this.LoadWindow(StartIso, EndIso);
         return { Event: safeDossier.Event, Error: null };
     }
@@ -514,6 +801,7 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
             const evtKey = res.Event.ID.toLowerCase();
             this.cancelledEventKeys.delete(evtKey);
             this.recordAuthoritativeResponse(evtKey, res.Event.ResponseStatus, ++this.responseSeq);
+            this.windowCache.InvalidateEvent(this.buildCurrentScopeKey(), res.Event);
             this.reconcileMutation('create', res.Event);
         }
         return res;
@@ -521,6 +809,11 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
 
     public async UpdateEvent(draft: CalendarEventDraftInput): Promise<MobileCalendarMutationResult> {
         const session = this.sessionGen;
+        const scopeKey = this.buildCurrentScopeKey();
+        const previousEvent = draft.ExistingEventID
+            ? this.snapshot.Events.find((e) => UUIDsEqual(e.ID, draft.ExistingEventID)) ??
+              this.windowCache.FindEventByID(scopeKey, draft.ExistingEventID)
+            : null;
         const res = await UpdateMobileCalendarEventInMJ(draft);
         if (session !== this.sessionGen) return res;
         if (res.Success && res.Event) {
@@ -529,6 +822,7 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
                 res.Event.ResponseStatus,
                 ++this.responseSeq,
             );
+            this.windowCache.InvalidateEvent(scopeKey, res.Event, previousEvent);
             this.reconcileMutation('update', res.Event);
         }
         return res;
@@ -551,6 +845,7 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
             this.cancelledEventKeys.add(evtKey);
             this.pendingRsvpStatusByEvent.delete(evtKey);
             this.rsvpRevisionByEvent.set(evtKey, (this.rsvpRevisionByEvent.get(evtKey) ?? 0) + 1);
+            this.windowCache.InvalidateEvent(this.buildCurrentScopeKey(), event);
             this.reconcileMutation('cancel', event);
         }
         return res;
@@ -634,6 +929,7 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
                 this.lastConfirmedRsvpRevByEvent.set(evtKey, rev);
                 const confirmSeq = ++this.responseSeq;
                 const confirmedStatus = this.recordAuthoritativeResponse(evtKey, nextStatus, confirmSeq);
+                this.windowCache.InvalidateEvent(this.buildCurrentScopeKey(), event);
                 if (isLatestRev || !this.pendingRsvpStatusByEvent.has(evtKey)) {
                     this.reconcileRsvpMutation(event.ID, confirmedStatus);
                     return res;
@@ -690,7 +986,7 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
         this.emit();
 
         if (pendingToReload) {
-            void this.LoadWindow(pendingToReload.StartIso, pendingToReload.EndIso);
+            void this.LoadWindow(pendingToReload.StartIso, pendingToReload.EndIso, { BypassCache: true });
         }
     }
 
@@ -739,7 +1035,7 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
         this.emit();
 
         if (pendingToReload) {
-            void this.LoadWindow(pendingToReload.StartIso, pendingToReload.EndIso);
+            void this.LoadWindow(pendingToReload.StartIso, pendingToReload.EndIso, { BypassCache: true });
         }
     }
 

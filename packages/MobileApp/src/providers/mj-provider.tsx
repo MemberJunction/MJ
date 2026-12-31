@@ -42,6 +42,7 @@ import { MobileApprovalsStore } from '@/components/home/approvals-store';
 import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
 import { MobileCalendarStore } from '@/calendar/calendar-store';
 import { MobileInboxStore } from '@/inbox/inbox-store';
+import { MobileSchedulingStore } from '@/scheduling/scheduling-store';
 import { UseTheme } from '@/theme/ThemeContext';
 import { EndAuth0Session } from '@/auth/auth0-session';
 import { MarkFreshLoginRequired } from '@/auth/fresh-login';
@@ -470,6 +471,7 @@ async function clearUserSessionState(teardownProvider: boolean): Promise<void> {
     ResetModalityCache();
     MobileInboxStore.Instance.Reset();
     MobileCalendarStore.Instance.Reset();
+    MobileSchedulingStore.Instance.Reset();
     MobileApprovalsStore.Instance.Reset();
     try {
         ConversationsRuntime.Instance.Dispose();
