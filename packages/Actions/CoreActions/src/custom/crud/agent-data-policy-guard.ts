@@ -321,7 +321,8 @@ export class AgentDataPolicyGuard {
 
     /**
      * Returns true when `fieldName` is read-denied for the caller (either by role FLS
-     * `entityInfo.GetDeniedReadFields(contextUser)` or by active agent policy `deniedFieldPatterns`).
+     * `entityInfo.GetEffectiveDeniedReadFields(contextUser)`, which includes hidden
+     * declared columns, or by active agent policy `deniedFieldPatterns`).
      */
     public static IsFieldReadDeniedForCaller(input: {
         fieldName: string;
@@ -331,8 +332,8 @@ export class AgentDataPolicyGuard {
     }): boolean {
         const normalized = input.fieldName.trim();
         if (!normalized) return false;
-        if (input.entityInfo && input.contextUser && typeof input.entityInfo.GetDeniedReadFields === 'function') {
-            const roleDenied = input.entityInfo.GetDeniedReadFields(input.contextUser);
+        if (input.entityInfo && input.contextUser && typeof input.entityInfo.GetEffectiveDeniedReadFields === 'function') {
+            const roleDenied = input.entityInfo.GetEffectiveDeniedReadFields(input.contextUser);
             const targetLower = normalized.toLowerCase();
             for (const f of roleDenied) {
                 if (f.trim().toLowerCase() === targetLower) {
@@ -446,8 +447,8 @@ export class AgentDataPolicyGuard {
         const hasRoleDeniedFields = [input.entityInfo, ...subqueryEntities.values()].some((ent) =>
             Boolean(
                 contextUser &&
-                    typeof ent.GetDeniedReadFields === 'function' &&
-                    ent.GetDeniedReadFields(contextUser).size > 0
+                    typeof ent.GetEffectiveDeniedReadFields === 'function' &&
+                    ent.GetEffectiveDeniedReadFields(contextUser).size > 0
             )
         );
         const hasAnyDeniedFields = patternList.length > 0 || hasRoleDeniedFields;

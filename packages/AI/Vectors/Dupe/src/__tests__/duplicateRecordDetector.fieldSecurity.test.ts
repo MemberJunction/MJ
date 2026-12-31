@@ -14,10 +14,12 @@ const { mockRunViewFn } = vi.hoisted(() => ({
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
     const actual = await importOriginal<Record<string, unknown>>();
+    // Metadata.Provider reads the global object store, which EntityInfo reaches for record-name lookups.
+    const globalObjectStore: Record<string, unknown> = {};
     return {
         ...actual,
         RegisterClass: () => () => { /* no-op */ },
-        MJGlobal: { Instance: { ClassFactory: { CreateInstance: vi.fn() } } },
+        MJGlobal: { Instance: { ClassFactory: { CreateInstance: vi.fn() }, GetGlobalObjectStore: () => globalObjectStore } },
     };
 });
 
@@ -145,5 +147,46 @@ describe('DuplicateRecordDetector field-level security', () => {
         const map = detector.SourceMetadata([sourceRecord({ ID: 'e1', Name: 'Ada', Salary: '250000' })]);
 
         expect(JSON.parse(map.get('e1') ?? '{}')).toEqual({ Entity: 'Employees', Name: 'Ada' });
+    });
+});
+
+/**
+ * An entity with a declared column and no field security of its own: its `RecordName` column is
+ * withheld from the caller, as a real entity reports it for a user denied a value
+ * the column reads. Only the effective denied set names the column.
+ */
+function entityActions(withhold: boolean): EntityInfo {
+    const info = new EntityInfo({
+        ID: 'E-2', Name: 'Entity Actions', Permissions: [],
+        Fields: [
+            { ID: 'FT-ID', EntityID: 'E-2', Name: 'ID', Entity: 'Entity Actions', Type: 'nvarchar', IsPrimaryKey: true },
+            { ID: 'FT-Label', EntityID: 'E-2', Name: 'Label', Entity: 'Entity Actions', Type: 'nvarchar', Sequence: 1 },
+            { ID: 'FT-RecordName', EntityID: 'E-2', Name: 'RecordName', Entity: 'Entity Actions', Type: 'nvarchar', IsVirtual: true, Sequence: 2 },
+        ],
+    });
+    if (withhold) {
+        Object.defineProperty(info, 'HasDeclaredColumns', { get: () => true, configurable: true });
+        info.GetDeclaredColumnWithheldFields = () => new Set(['recordname']);
+    }
+    return info;
+}
+
+describe('DuplicateRecordDetector withheld declared columns', () => {
+    async function candidateMetadata(info: EntityInfo): Promise<Record<string, string> | undefined> {
+        const detector = new ProbeDetector();
+        detector.CurrentUser = staffUser as UserInfo;
+        detector.Response = {
+            success: true, message: '',
+            data: { matches: [{ id: 'm2', score: 0.9, metadata: { RecordID: 'ID|ea2', Entity: 'Entity Actions', Label: 'shown', RecordName: 'Secret Action Name' } }] },
+        };
+        const source = { EntityInfo: info, PrimaryKey: CompositeKey.FromKeyValuePair('ID', 'ea1'), Get: () => undefined } as unknown as BaseEntity;
+        const [result] = await detector.Query([source]);
+        return result.Duplicates.Duplicates[0]?.VectorMetadata;
+    }
+
+    it('removes a declared column withheld from the caller from candidates\' vector metadata', async () => {
+        expect(entityActions(true).FieldLevelSecurityApplies).toBe(false);
+        expect(await candidateMetadata(entityActions(true))).toEqual({ RecordID: 'ID|ea2', Entity: 'Entity Actions', Label: 'shown' });
+        expect(await candidateMetadata(entityActions(false))).toHaveProperty('RecordName', 'Secret Action Name');
     });
 });

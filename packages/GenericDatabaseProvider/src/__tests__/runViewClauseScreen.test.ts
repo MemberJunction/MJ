@@ -70,10 +70,12 @@ function readableEntity(
         ExternalDataSourceID: null,
         UserViewMaxRows: 0,
         EnableFieldLevelSecurity: (scope.DeniedFields?.length ?? 0) > 0,
+        EffectiveReadFieldSecurityApplies: (scope.DeniedFields?.length ?? 0) > 0,
         FullTextSearchEnabled: false,
         GetUserPermisions: () => ({ CanRead: true }),
         GetEffectiveRowFilterWhereClause: () => scope.RowFilter ?? '',
         GetDeniedReadFields: () => new Set(scope.DeniedFields ?? []),
+        GetEffectiveDeniedReadFields: () => new Set(scope.DeniedFields ?? []),
     } as unknown as EntityInfo;
 }
 

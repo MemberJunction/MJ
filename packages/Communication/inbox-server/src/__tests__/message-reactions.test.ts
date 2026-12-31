@@ -152,6 +152,7 @@ function createInMemoryInboxProvider(tables: Record<string, Array<Record<string,
     entitiesByName.set(name.toLowerCase(), {
       Name: name,
       FieldLevelSecurityApplies: false,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
       Fields: [],
       CheckPermissions: () => true,
     });

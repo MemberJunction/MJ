@@ -15,6 +15,7 @@ import {
     ComputeTableBodyBox,
     type DiagramScenePath,
 } from '../scene-geometry.js';
+import { GetDiagramStencilIcon, type DiagramStencilIconKind, type DiagramStencilIconPrimitive } from '../stencil-icons.js';
 import type {
     DiagramAnnotation,
     DiagramBadge,
@@ -30,10 +31,8 @@ import { CreateHtmlElement, CreateSvgElement } from './dom-helpers.js';
 const MIN_STENCIL_WIDTH_PX = 40; // Prevents degenerate SVG viewBox on very narrow shapes.
 /** Default fallback shape height (px) for miniature stencil rendering. */
 const MIN_STENCIL_HEIGHT_PX = 32; // Prevents degenerate SVG viewBox on very short shapes.
-/** Palette glyph SVG width (px) matching `.mj-diagram-palette-glyph`. */
-const PALETTE_GLYPH_WIDTH_PX = 22; // Compact 22x16 icon frame in the stencil palette sidebar.
-/** Palette glyph SVG height (px) matching `.mj-diagram-palette-glyph`. */
-const PALETTE_GLYPH_HEIGHT_PX = 16; // Compact 22x16 icon frame in the stencil palette sidebar.
+/** Palette glyph SVG frame size (px) matching the 16x16 L0 stencil icon grid. */
+const PALETTE_GLYPH_SIZE_PX = 16; // Crisp 16x16 vector icon frame in the stencil palette sidebar.
 
 /** Extended stencil kinds rendered directly through L0 `BuildDiagramShapePaths`. */
 const RICH_STENCIL_SET: ReadonlySet<DiagramShapeKind> = new Set<DiagramShapeKind>([
@@ -474,55 +473,55 @@ function buildAnnotationBody(
     return wrap;
 }
 
-/** Builds a compact vector stencil glyph for the palette sidebar using shared L0 shape paths. */
-export function CreateRichStencilGlyph(doc: Document, kind: DiagramShapeKind): HTMLElement {
+/** Builds a crisp 16x16 vector stencil glyph for the palette sidebar from the L0 icon catalog. */
+export function CreateRichStencilGlyph(doc: Document, kind: DiagramStencilIconKind): HTMLElement {
+    const spec = GetDiagramStencilIcon(kind);
     const wrap = CreateHtmlElement(doc, 'span', 'mj-diagram-palette-glyph');
     const svg = CreateSvgElement(doc, 'svg', {
-        viewBox: `0 0 ${PALETTE_GLYPH_WIDTH_PX} ${PALETTE_GLYPH_HEIGHT_PX}`,
-        width: PALETTE_GLYPH_WIDTH_PX,
-        height: PALETTE_GLYPH_HEIGHT_PX,
+        viewBox: spec.ViewBox,
+        width: PALETTE_GLYPH_SIZE_PX,
+        height: PALETTE_GLYPH_SIZE_PX,
+        fill: 'none',
+        stroke: 'currentColor',
+        'stroke-width': 1.4,
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
         'aria-hidden': 'true',
     });
-    const rect = { X: 1, Y: 1, Width: PALETTE_GLYPH_WIDTH_PX - 2, Height: PALETTE_GLYPH_HEIGHT_PX - 2 };
-    if (kind === 'swimlane' || kind === 'group') {
-        svg.appendChild(
-            CreateSvgElement(doc, 'rect', {
-                fill: 'none',
-                stroke: 'currentColor',
-                'stroke-width': 1.5,
-                x: 1.5,
-                y: 1.5,
-                width: PALETTE_GLYPH_WIDTH_PX - 3,
-                height: PALETTE_GLYPH_HEIGHT_PX - 3,
-                rx: 2,
-                ...(kind === 'group' ? { 'stroke-dasharray': '3 2' } : {}),
-            }),
-        );
-        svg.appendChild(
-            CreateSvgElement(doc, 'line', {
-                stroke: 'currentColor',
-                'stroke-width': 1.3,
-                x1: 1.5,
-                y1: 5.5,
-                x2: PALETTE_GLYPH_WIDTH_PX - 1.5,
-                y2: 5.5,
-            }),
-        );
-    } else {
-        const paths = BuildDiagramShapePaths(kind, rect, 'none', 'currentColor', 'currentColor', 'none');
-        for (const p of paths) {
-            if (p.Stroke === 'none' || p.StrokeWidth <= 0) continue;
-            svg.appendChild(
-                CreateSvgElement(doc, 'path', {
-                    d: p.PathD,
-                    fill: 'none',
-                    stroke: 'currentColor',
-                    'stroke-width': 1.4,
-                    ...(p.StrokeDasharray ? { 'stroke-dasharray': '2 2' } : {}),
-                }),
-            );
-        }
+    for (const prim of spec.Primitives) {
+        svg.appendChild(createStencilIconPrimitive(doc, prim));
     }
     wrap.appendChild(svg);
     return wrap;
+}
+
+function createStencilIconPrimitive(doc: Document, prim: DiagramStencilIconPrimitive): SVGElement {
+    switch (prim.Tag) {
+        case 'path':
+            return CreateSvgElement(doc, 'path', {
+                d: prim.D,
+                ...(prim.Dasharray ? { 'stroke-dasharray': prim.Dasharray } : {}),
+            });
+        case 'rect':
+            return CreateSvgElement(doc, 'rect', {
+                x: prim.X,
+                y: prim.Y,
+                width: prim.Width,
+                height: prim.Height,
+                ...(prim.Rx !== undefined ? { rx: prim.Rx } : {}),
+                ...(prim.Dasharray ? { 'stroke-dasharray': prim.Dasharray } : {}),
+            });
+        case 'circle':
+            return CreateSvgElement(doc, 'circle', { cx: prim.Cx, cy: prim.Cy, r: prim.R });
+        case 'ellipse':
+            return CreateSvgElement(doc, 'ellipse', { cx: prim.Cx, cy: prim.Cy, rx: prim.Rx, ry: prim.Ry });
+        case 'line':
+            return CreateSvgElement(doc, 'line', {
+                x1: prim.X1,
+                y1: prim.Y1,
+                x2: prim.X2,
+                y2: prim.Y2,
+                ...(prim.Dasharray ? { 'stroke-dasharray': prim.Dasharray } : {}),
+            });
+    }
 }

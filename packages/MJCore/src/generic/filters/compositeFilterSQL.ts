@@ -343,14 +343,14 @@ export class CompositeFilterSQLCompiler {
 
     private static resolveDeniedFields(entityInfo: EntityInfo, user?: UserInfo): ReadonlySet<string> {
         const serverOnly = entityInfo ? GetDeniedServerOnlyFields(entityInfo.Name) : new Set<string>();
-        const fls =
-            user && entityInfo?.FieldLevelSecurityApplies && typeof entityInfo.GetDeniedReadFields === 'function'
-                ? entityInfo.GetDeniedReadFields(user)
+        const denied =
+            user && entityInfo?.EffectiveReadFieldSecurityApplies && typeof entityInfo.GetEffectiveDeniedReadFields === 'function'
+                ? entityInfo.GetEffectiveDeniedReadFields(user)
                 : null;
         if (serverOnly.size === 0) {
-            return fls ?? new Set<string>();
+            return denied ?? new Set<string>();
         }
-        const merged = new Set<string>(fls ?? []);
+        const merged = new Set<string>(denied ?? []);
         for (const f of serverOnly) {
             merged.add(f);
         }

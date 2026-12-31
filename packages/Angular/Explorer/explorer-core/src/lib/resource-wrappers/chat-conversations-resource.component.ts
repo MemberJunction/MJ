@@ -7,7 +7,7 @@ import { ResolveDeepLinkParam } from './chat-deeplink-params.js';
 import { ResolveChatSearchRoute } from './chat-search-routing.js';
 import { BuildExportArtifactLink } from './chat-export-artifact-link.js';
 import { ResolveComposeEmailDraft, BuildComposeEmailFallbackNotice } from './compose-email-fallback.js';
-import { ConversationChatAreaComponent, ConversationListComponent, ConversationStreamingService, ActiveTasksService, UICommandHandlerService, ConversationBridgeService, ConversationAgentService, HomeConversationService, SearchResult, ActionableCommandRequest, ExportArtifactLinkTarget, AgentPreviewDataService, type AgentPreviewActionEvent } from '@memberjunction/ng-conversations';
+import { ConversationChatAreaComponent, ConversationListComponent, ConversationStreamingService, ActiveTasksService, UICommandHandlerService, ConversationBridgeService, ConversationAgentService, HomeConversationService, SearchResult, ActionableCommandRequest, ExportArtifactLinkTarget, AgentPreviewDataService, type AgentPreviewActionEvent, type OpenAppNavigationEvent } from '@memberjunction/ng-conversations';
 import { DefaultAgentResolver } from '@memberjunction/conversations-runtime';
 import { PendingAttachment } from '@memberjunction/ng-composer';
 import { MentionAutocompleteService, LibraryPrefetchService } from '@memberjunction/ng-conversations';
@@ -84,6 +84,7 @@ import { debounceTime, filter, take } from 'rxjs/operators';
           @if (currentUser) {
             <mj-conversation-chat-area
               #chatArea
+              [Provider]="ProviderToUse"
               [environmentId]="environmentId"
               [currentUser]="currentUser"
               [conversationId]="selectedConversationId"
@@ -107,6 +108,7 @@ import { debounceTime, filter, take } from 'rxjs/operators';
               (pendingMessageRequested)="onPendingMessageRequested($event)"
               (artifactLinkClicked)="onArtifactLinkClicked($event)"
               (openEntityRecord)="onOpenEntityRecord($event)"
+              (OpenApp)="OnOpenApp($event)"
               (ConfigureAgentBindings)="OnConfigureAgentBindings($event)"
               (navigationRequest)="onNavigationRequest($event)"
               [composerAgentMention]="pendingComposerAgentMention"
@@ -1756,7 +1758,9 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
    * Uses NavigationService to open the record in a new tab.
    */
   OnOpenEntityRecord(event: {entityName: string; compositeKey: CompositeKey}): void {
-    this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey);
+    this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey, {
+      Provider: this.ProviderToUse,
+    });
   }
 
   /**
@@ -1970,6 +1974,11 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   /** @deprecated Use {@link OnOpenEntityRecord}. */
   onOpenEntityRecord(event: {entityName: string; compositeKey: CompositeKey}): void {
     return this.OnOpenEntityRecord(event);
+  }
+
+  /** Opens an application directly when a user clicks an inline App Navigation chip in Chat. */
+  public async OnOpenApp(event: OpenAppNavigationEvent): Promise<void> {
+    await this.navigationService.OpenAppFromChat(event);
   }
 
   /**

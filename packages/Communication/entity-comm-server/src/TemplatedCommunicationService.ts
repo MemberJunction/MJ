@@ -977,8 +977,8 @@ export class TemplatedCommunicationService
     rows: Record<string, unknown>[],
     contextUser: UserInfo,
   ): Record<string, unknown>[] {
-    if (!entityInfo.FieldLevelSecurityApplies) return rows;
-    const denied = entityInfo.GetDeniedReadFields(contextUser);
+    if (!entityInfo.EffectiveReadFieldSecurityApplies) return rows;
+    const denied = entityInfo.GetEffectiveDeniedReadFields(contextUser);
     if (denied.size === 0) return rows;
     return rows.map((row) =>
       Object.fromEntries(

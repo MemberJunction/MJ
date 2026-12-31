@@ -4523,7 +4523,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
 
     /**
      * Viewer-scoped authorized ERD schema metadata snapshot for Feature A (`+ Add from Schema / Entities`
-     * and non-blocking Schema Drift checks). Excludes entities without `CanRead` and fields in `GetDeniedReadFields`.
+     * and non-blocking Schema Drift checks). Excludes entities without `CanRead` and fields in `GetEffectiveDeniedReadFields`.
      */
     @Query(() => ResolveDiagramErdMetadataOutput)
     async ResolveDiagramErdMetadata(

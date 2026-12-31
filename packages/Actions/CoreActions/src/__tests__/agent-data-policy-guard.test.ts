@@ -170,6 +170,10 @@ function makeEntityInfo(
         GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
         GetEffectiveRowFilterWhereClause: () => '',
         GetDeniedReadFields: () => new Set<string>(),
+        // The real EntityInfo with no declared column: the effective set IS the field-security set.
+        GetEffectiveDeniedReadFields(): Set<string> {
+            return this.GetDeniedReadFields();
+        },
     } as unknown as EntityInfo;
 }
 

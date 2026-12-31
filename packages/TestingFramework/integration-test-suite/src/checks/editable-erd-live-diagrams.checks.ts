@@ -162,11 +162,13 @@ async function checkDiagramGraphQLResolvers(): Promise<void> {
         Name: 'Common: People',
         SchemaName: '__mj_BizAppsCommon',
         FieldLevelSecurityApplies: true,
+        EffectiveReadFieldSecurityApplies: true,
         Fields: peopleFields,
         PrimaryKeys: [peopleFields[0]],
         FirstPrimaryKey: peopleFields[0],
         GetUserPermisions: () => ({ CanRead: true }),
         GetDeniedReadFields: (u: UserInfo) => (UUIDsEqual(u.ID, restrictedUser.ID) ? new Set(['phone']) : new Set<string>()),
+        GetEffectiveDeniedReadFields: (u: UserInfo) => (UUIDsEqual(u.ID, restrictedUser.ID) ? new Set(['phone']) : new Set<string>()),
     } as unknown as EntityInfo;
 
     const secretEntity = {
@@ -178,7 +180,9 @@ async function checkDiagramGraphQLResolvers(): Promise<void> {
         FirstPrimaryKey: { ID: 's-id', Name: 'ID', IsPrimaryKey: true },
         GetUserPermisions: (u: UserInfo) => ({ CanRead: UUIDsEqual(u.ID, ownerUser.ID) }),
         FieldLevelSecurityApplies: true,
+        EffectiveReadFieldSecurityApplies: true,
         GetDeniedReadFields: () => new Set<string>(),
+        GetEffectiveDeniedReadFields: () => new Set<string>(),
     } as unknown as EntityInfo;
 
     const mockProvider = {

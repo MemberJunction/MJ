@@ -53,7 +53,7 @@ const cosShowcaseItems = existsSync(path.join(REPO_ROOT, 'guides/CHIEF_OF_STAFF_
   ? [{ label: 'Chief of Staff Showcase ↗', link: '/chief-of-staff/' }]
   : [];
 const capabilityItems = [
-  { label: 'Docs, Sheets & Slides', slug: 'capabilities/docs-sheets-slides', src: 'guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md' },
+  { label: 'Docs, Sheets, Slides & Diagrams', slug: 'capabilities/docs-sheets-slides', src: 'guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md' },
   { label: 'Workflow Studio & Agent Manager', slug: 'capabilities/workflows-and-agent-manager', src: 'guides/WORKFLOWS_FOR_BUSINESS_USERS.md' },
   { label: 'Diagramming Core', slug: 'capabilities/diagram-core', src: 'guides/DIAGRAM_CORE_GUIDE.md' },
   { label: 'Unified Inbox & Connected Accounts', slug: 'capabilities/unified-inbox', src: 'guides/UNIFIED_INBOX_GUIDE.md' },

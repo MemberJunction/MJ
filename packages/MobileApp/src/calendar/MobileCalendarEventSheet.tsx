@@ -1,5 +1,5 @@
 /**
- * @fileoverview Option A native bottom sheet for Calendar Event Meeting Prep Dossier.
+ * @fileoverview Native bottom sheet for Calendar Event Meeting Prep Dossier.
  * Displays civil-date / local-time schedule, live cross-calendar conflict warning,
  * 1-tap Join Meeting (strict `https:` validation), capability-gated Edit / Cancel / RSVP
  * with rollback error banner, attendees, linked MJ records, and related Inbox threads.
