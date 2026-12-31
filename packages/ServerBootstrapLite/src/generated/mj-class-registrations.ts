@@ -1602,13 +1602,14 @@ import {
     WorkflowValidateServerOperation,
 } from '@memberjunction/task-graph';
 
-// @memberjunction/scheduling-engine (21 classes)
+// @memberjunction/scheduling-engine (22 classes)
 import {
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
     AgentRunSweepScheduledJobDriver,
     AgentScheduledJobDriver,
     EvaluateSampledAgentRunsDriver,
+    InboxBackgroundSyncScheduledJobDriver,
     IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
     MaterializationRefreshScheduledJobDriver,
@@ -2106,7 +2107,7 @@ import {
     XMLParserAction,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/inbox-server (110 classes)
+// @memberjunction/inbox-server (112 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2130,6 +2131,7 @@ import {
     ExplainInboxThreadTriageAction,
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
+    GetInboxBriefingSummaryAction,
     GetInboxThreadAction,
     GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
@@ -2189,6 +2191,7 @@ import {
     InboxSearchServerOperation,
     InboxSendDraftServerOperation,
     InboxSendMessageServerOperation,
+    InboxServiceBackgroundSyncExecutor,
     InboxSetStarredServerOperation,
     InboxSetThreadTagsServerOperation,
     InboxSimulateTriagePlanServerOperation,
@@ -3640,6 +3643,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     AgentRunSweepScheduledJobDriver,
     AgentScheduledJobDriver,
     EvaluateSampledAgentRunsDriver,
+    InboxBackgroundSyncScheduledJobDriver,
     IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
     MaterializationRefreshScheduledJobDriver,
@@ -3779,11 +3783,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJMLOutputBindingEntityServer,
     MJMLPredictionUnitEntityServer,
     MJMLSearchStrategyComparisonEntityServer,
-    MJMLTrainingPipelineEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJMLTrainingPipelineEntityServer,
     MJMLTrainingSnapshotEntityServer,
     MJMaterializedResultEntityServer,
     MJMetadataOverrideEntityServer,
@@ -3983,11 +3987,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetViewTypeSchemaAction,
     GetWeatherAction,
     Get_AI_Model_Cost_Action,
-    GitHubAddCommentAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GitHubAddCommentAction,
     GitHubCommitFilesAndCreatePRAction,
     GitHubCommitFilesToBranchAction,
     GitHubCreateOrUpdateIssueAction,
@@ -4157,6 +4161,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ExplainInboxThreadTriageAction,
     FindMutualMeetingTimesAction,
     FindUnifiedAvailabilityAction,
+    GetInboxBriefingSummaryAction,
     GetInboxThreadAction,
     GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
@@ -4186,12 +4191,12 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxGetFrontDoorContextServerOperation,
     InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
-    InboxGetUnifiedAvailabilityServerOperation,
-    InboxGetViewCountsServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    InboxGetUnifiedAvailabilityServerOperation,
+    InboxGetViewCountsServerOperation,
     InboxGraphContributor,
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
@@ -4220,6 +4225,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxSearchServerOperation,
     InboxSendDraftServerOperation,
     InboxSendMessageServerOperation,
+    InboxServiceBackgroundSyncExecutor,
     InboxSetStarredServerOperation,
     InboxSetThreadTagsServerOperation,
     InboxSimulateTriagePlanServerOperation,
@@ -4346,7 +4352,6 @@ const CLASS_REGISTRATIONS_9: any[] = [
     HelloWorldHandler,
 ];
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,
@@ -4364,7 +4369,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1952;
+export const CLASS_REGISTRATIONS_COUNT = 1955;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

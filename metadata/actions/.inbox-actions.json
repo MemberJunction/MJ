@@ -1921,5 +1921,131 @@
       "lastModified": "2026-12-29T23:37:13.605Z",
       "checksum": "0ba722e596b6343ff3d6438ee79610a0a7ab0b4f01ef47fbd58f6249819434ec"
     }
+  },
+  {
+    "fields": {
+      "Name": "Get Inbox Briefing Summary",
+      "Description": "Deterministic zero-LLM briefing contributor returning the calling user's recent unread, urgent, and high-priority Unified Inbox threads, per-channel counts, sync freshness, and accounts needing re-authentication within HorizonDays (strictly honoring RLS, FLS, and agent connected-account bindings).",
+      "DriverClass": "Get Inbox Briefing Summary",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-inbox",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HorizonDays",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of days back to include recent overnight/active inbox highlights (default 2, max 30).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B0E9B694-5AF5-449C-8B53-743E27747030"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T00:24:40.300Z",
+            "checksum": "0d572ccd6b0a5892b8d64136552363560626b2ab4e1f80238c3244d94a54450d"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxItems",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum number of thread highlights to include (default 15, max 50).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "32F1D40A-BFC6-4858-9830-2CF1BBDE5E84"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T00:24:40.311Z",
+            "checksum": "fb05d7e5c2a0352758b8398763c32c2e01e41d7129931adf592430161b025c53"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BriefingSummaryJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Structured Inbox briefing summary including counts, recent highlights, channel breakdown, sync freshness, and reauth alerts.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "50715B16-4808-4BD0-8A55-617A494EAE42"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T00:24:40.330Z",
+            "checksum": "7ab95c504acf97086cdcacc86ba4c5195422f01be722be82d5c2d3f0bd55c1ef"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BindingRequestJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Populated on AGENT_NOT_BOUND with AgentID and UnboundAccounts hints for 1-click Connected Accounts binding approval.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "51FC8ED7-BA06-4B3E-BD37-C907167A0A0F"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T00:24:40.341Z",
+            "checksum": "921dc3f871e14ba06eedbd17f490f9f7a5d5993318c6f8cf9b2dde77cca2f565"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Briefing summary assembled successfully."
+          },
+          "primaryKey": {
+            "ID": "3A85D601-02E7-4BCE-A4F8-683DBFAF7D19"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T00:24:40.350Z",
+            "checksum": "213edc1eba96ff0adde09eed59ab8282b017d99fe11009ba1b18b932a155b495"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_BOUND",
+            "IsSuccess": false,
+            "Description": "Connected Inbox accounts exist for this user but none are actively bound to the calling agent."
+          },
+          "primaryKey": {
+            "ID": "EE97732A-447E-433D-9C32-57D9C7B59564"
+          },
+          "sync": {
+            "lastModified": "2026-12-31T00:24:40.356Z",
+            "checksum": "87747eb55534f5f93795fcb77ff558c9925aa69e8cc13c2b5c3a5402a8e6878f"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "FEDE3D2B-9A71-4EAE-9CCC-725D212D993C"
+    },
+    "sync": {
+      "lastModified": "2026-12-31T00:24:40.267Z",
+      "checksum": "6fad444fdc85d56b43140c91169140053191025bd8af3f19ed130a50251fa60b"
+    }
   }
 ]

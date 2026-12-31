@@ -1584,6 +1584,9 @@ describe('Adversarial hardening regressions (H1, H2, H3, H5, M1, M3, M5, L2, L3)
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.includes('gmail.googleapis.com/gmail/v1/users/me/profile')) {
+        return new Response(JSON.stringify({ emailAddress: 'claire@cheese-federation.org', historyId: '1000' }), { status: 200 });
+      }
       if (url.includes('gmail.googleapis.com/gmail/v1/users/me/labels')) {
         return new Response(
           JSON.stringify({

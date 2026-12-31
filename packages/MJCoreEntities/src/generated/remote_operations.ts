@@ -1792,6 +1792,8 @@ export interface InboxSubmitLinkFeedbackInput {
 export interface InboxSyncAccountInput {
   AccountID: string;
   ForceFullSync?: boolean;
+  /** When true, executes under server-enforced automatic foreground mode (honors inbound capability, reauth pause, and retry/cooldown deadlines). */
+  Automatic?: boolean;
 }
 
 /** Output of `Inbox.SyncAccount`. */
@@ -1800,6 +1802,11 @@ export interface InboxSyncAccountOutput {
   AccountID: string;
   SyncedThreads: number;
   SyncedMessages: number;
+  AlreadyInProgress?: boolean;
+  HealthStatus?: string;
+  RetryAfterSeconds?: number;
+  ReauthNotified?: boolean;
+  NextBackgroundSyncAt?: string | null;
   ErrorMessage?: string;
 }
 
@@ -5572,7 +5579,7 @@ export class InboxSyncAccountOperation extends BaseRemotableOperation<InboxSyncA
     public readonly OperationKey = "Inbox.SyncAccount";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_bc8fb4517ce7b4d5";
+    public readonly ContractFingerprint = "ro_fp_ba7978d835ddc3f3";
 }
 
 // ============================================================

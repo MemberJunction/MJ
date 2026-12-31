@@ -63317,6 +63317,50 @@ export class MJInboxAccount_ {
     @MaxLength(36)
     AgentID?: string;
         
+    @Field({nullable: true, description: "Unique worker/invocation lease token currently holding the atomic sync lease for this account (NULL when idle)."}) 
+    @MaxLength(150)
+    SyncLeaseOwner?: string;
+        
+    @Field({nullable: true, description: "UTC expiration timestamp of the active sync lease; expired leases are automatically eligible for crash-recovery takeover."}) 
+    SyncLeaseExpiresAt?: Date;
+        
+    @Field({nullable: true, description: "UTC timestamp of the most recent scheduled background sync attempt for this account."}) 
+    LastBackgroundSyncAt?: Date;
+        
+    @Field({nullable: true, description: "Next eligible UTC timestamp for scheduled background sync (NULL = immediately eligible unless HealthStatus is Reauth Required)."}) 
+    NextBackgroundSyncAt?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Consecutive transient sync failure count driving exponential backoff; reset to 0 on healthy sync or re-authentication."}) 
+    ConsecutiveSyncErrors?: number;
+        
+    @Field({nullable: true, description: "UTC timestamp when the owner was notified once that this account requires re-authentication; cleared automatically on re-auth or healthy sync."}) 
+    ReauthNotifiedAt?: Date;
+        
+    @Field(() => Boolean, {nullable: true, description: "Durable flag set atomically when entering a Reauth Required episode so notification delivery retries independently until delivered or re-authenticated."}) 
+    ReauthNotificationPending?: boolean;
+        
+    @Field({nullable: true, description: "Snapshot of the linked UserConnectedAccount.ConnectedAt captured when entering Reauth Required so background reconciliation detects missed reconnect resets."}) 
+    LastReauthEpisodeConnectedAt?: Date;
+        
+    @Field({nullable: true, description: "Immutable UUID identifying the active Reauth Required episode for idempotent once-only delivery and reconnect fencing (NULL when healthy)."}) 
+    @MaxLength(36)
+    ReauthEpisodeID?: string;
+        
+    @Field({nullable: true, description: "Expiring UTC delivery claim timestamp preventing overlapping workers from sending duplicate reauth notifications for the same episode."}) 
+    ReauthNotificationClaimExpiresAt?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Monotonic revision incremented on every sync policy, cursor reset, or interval change to fence stale in-flight sync commits."}) 
+    SyncConfigRevision?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Monotonic counter incremented strictly on explicit SyncCursorJSON resets so interval-only config edits never confuse a first-sync null cursor with a reset."}) 
+    CursorResetRevision?: number;
+        
+    @Field({nullable: true, description: "Authoritative provider Retry-After cooldown deadline preserved independently of sync policy or interval edits."}) 
+    ProviderRetryAfterUntil?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Optional per-account background sync interval override in minutes (1..1440; honored when Inbox.BackgroundSyncAllowUserOverride is true and clamped to Inbox.BackgroundSyncMinIntervalMinutes)."}) 
+    BackgroundSyncIntervalMinutes?: number;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     ChannelType?: string;
@@ -63368,19 +63412,10 @@ export class CreateMJInboxAccountInput {
     AddressOrHandle: string | null;
 
     @Field({ nullable: true })
-    SyncCursorJSON: string | null;
-
-    @Field({ nullable: true })
     SyncPolicyJSON: string | null;
 
     @Field({ nullable: true })
     HealthStatus?: string;
-
-    @Field({ nullable: true })
-    LastSyncError: string | null;
-
-    @Field({ nullable: true })
-    LastSyncedAt: Date | null;
 
     @Field(() => Boolean, { nullable: true })
     IsActive?: boolean;
@@ -63423,19 +63458,10 @@ export class UpdateMJInboxAccountInput {
     AddressOrHandle?: string | null;
 
     @Field({ nullable: true })
-    SyncCursorJSON?: string | null;
-
-    @Field({ nullable: true })
     SyncPolicyJSON?: string | null;
 
     @Field({ nullable: true })
     HealthStatus?: string;
-
-    @Field({ nullable: true })
-    LastSyncError?: string | null;
-
-    @Field({ nullable: true })
-    LastSyncedAt?: Date | null;
 
     @Field(() => Boolean, { nullable: true })
     IsActive?: boolean;

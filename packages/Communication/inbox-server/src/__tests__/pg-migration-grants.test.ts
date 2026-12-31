@@ -120,7 +120,28 @@ const ALL_INBOX_ENTITIES: ReadonlyArray<InboxEntityDescriptor> = [
   },
 ];
 
-const GUARDED_OUTBOX_PROCS = ['spInboxClaimMessageForSend', 'spInboxCancelMessageByState'] as const;
+const GUARDED_OUTBOX_PROCS = [
+  'spInboxClaimMessageForSend',
+  'spInboxCancelMessageByState',
+] as const;
+
+const GUARDED_SYNC_LEASE_PROCS = [
+  'spInboxAcquireAccountSyncLease',
+  'spInboxRenewAccountSyncLease',
+  'spInboxReleaseAccountSyncLease',
+  'spInboxAssertAccountSyncLeaseHeld',
+  'spInboxCommitAccountSyncBookkeeping',
+  'spInboxClaimReauthNotificationDelivery',
+  'spInboxAssertReauthClaimHeld',
+  'spInboxMarkReauthNotificationDelivered',
+  'spInboxResetAccountAfterReconnect',
+  'spInboxUpdateAccountSyncConfig',
+] as const;
+
+const ALL_GUARDED_INBOX_PROCS = [
+  ...GUARDED_OUTBOX_PROCS,
+  ...GUARDED_SYNC_LEASE_PROCS,
+] as const;
 
 interface ObjectPrivileges {
   select: Set<AppRole>;
@@ -543,7 +564,7 @@ function collectSourceTsFiles(dir: string): string[] {
 }
 
 function allInboxTargetObjects(): string[] {
-  const targets: string[] = [...GUARDED_OUTBOX_PROCS];
+  const targets: string[] = [...ALL_GUARDED_INBOX_PROCS];
   for (const entity of ALL_INBOX_ENTITIES) {
     targets.push(entity.tableName, entity.viewName, entity.spCreate, entity.spUpdate, entity.spDelete);
   }
@@ -646,7 +667,9 @@ describe('PostgreSQL & SQL Server Inbox migration role grants & guarded outbox s
     const ssFinal = replaySqlServerGrants(ssMigrations, allInboxTargetObjects());
     const pgFinal = replayPostgresGrants(pgMigrations, allInboxTargetObjects());
 
-    for (const procName of GUARDED_OUTBOX_PROCS) {
+    // R2-L03: Assert BOTH SQL Server and PostgreSQL positive AND negative grants on EVERY guarded Inbox procedure
+    // (outbox + all 7 background sync lease/bookkeeping/reauth/config stored procedures)!
+    for (const procName of ALL_GUARDED_INBOX_PROCS) {
       const ssPriv = ssFinal.get(procName)!;
       expect(ssPriv.execute.has('cdp_UI'), `SS ${procName} must grant EXECUTE to cdp_UI`).toBe(true);
       expect(ssPriv.execute.has('cdp_Developer'), `SS ${procName} must revoke EXECUTE from cdp_Developer`).toBe(false);
@@ -658,8 +681,12 @@ describe('PostgreSQL & SQL Server Inbox migration role grants & guarded outbox s
       expect(pgPriv.execute.has('cdp_Integration'), `PG ${procName} must revoke EXECUTE from cdp_Integration`).toBe(false);
     }
 
-    // Verify SQL Server migration uses static T-SQL (no sp_executesql / dynamic EXEC) so ownership chaining applies.
-    const ss0700 = ssMigrations.find((m) => m.name.includes('V202612250700'))!;
+    // Verify SQL Server V202612310005 migration uses static T-SQL (no sp_executesql / dynamic EXEC) across its entire hand-written section.
+    const ss310005 = ssMigrations.find((m) => m.name.includes('V202612310005'));
+    expect(ss310005, 'V202612310005 SQL Server migration must exist').toBeDefined();
+    const ss310005HandWritten = ss310005!.sql.split(/-- CODEGEN /i)[0] ?? ss310005!.sql;
+    expect(ss310005HandWritten).not.toMatch(/\bsp_executesql\b|\bEXEC\s*\(|\bEXECUTE\s*\(/i);
+        const ss0700 = ssMigrations.find((m) => m.name.includes('V202612250700'))!;
     expect(ss0700).toBeDefined();
     expect(ss0700.sql).not.toMatch(/\bsp_executesql\b/i);
     expect(ss0700.sql).not.toMatch(/\bEXEC\s*\(/i);
@@ -676,6 +703,10 @@ describe('PostgreSQL & SQL Server Inbox migration role grants & guarded outbox s
         content,
         `Raw UPDATE against InboxMessage found in ${path.relative(REPO_ROOT, filePath)} — must call spInboxClaimMessageForSend / spInboxCancelMessageByState instead`,
       ).not.toMatch(/\bUPDATE\b[^;\n]*\bInboxMessage\b/i);
+      expect(
+        content,
+        `Raw UPDATE against InboxAccount found in ${path.relative(REPO_ROOT, filePath)} — must call spInbox*AccountSyncLease instead`,
+      ).not.toMatch(/\bUPDATE\b[^;\n]*\bInboxAccount\b/i);
     }
   });
 
@@ -724,6 +755,23 @@ describe('PostgreSQL & SQL Server Inbox migration role grants & guarded outbox s
           `Migration ${currentName} dropped cdp_UI EXECUTE on ${procName}`,
         ).toBe(true);
       }
+      if (currentName >= 'V202612310005') {
+        for (const procName of GUARDED_SYNC_LEASE_PROCS) {
+          const priv = stateAfter.get(procName);
+          expect(
+            priv?.execute.has('cdp_UI'),
+            `Migration ${currentName} dropped cdp_UI EXECUTE on ${procName}`,
+          ).toBe(true);
+          expect(
+            priv?.execute.has('cdp_Developer'),
+            `Migration ${currentName} granted cdp_Developer EXECUTE on ${procName}`,
+          ).toBe(false);
+          expect(
+            priv?.execute.has('cdp_Integration'),
+            `Migration ${currentName} granted cdp_Integration EXECUTE on ${procName}`,
+          ).toBe(false);
+        }
+      }
     }
   });
 
@@ -757,5 +805,81 @@ describe('PostgreSQL & SQL Server Inbox migration role grants & guarded outbox s
     expect(afterBad.get('vwInboxAccounts')?.select.has('cdp_UI')).toBe(false);
     expect(afterBad.get('InboxAccount')?.insert.has('cdp_UI')).toBe(false);
     expect(afterBad.get('spInboxClaimMessageForSend')?.execute.has('cdp_UI')).toBe(false);
+  });
+
+  it('R3-H01, R3-M02 & R3-L06: verifies PG dependency replay preserves matview indexes and raises on function failure, strips all 17 operational columns from SS/PG generic CRUD, and syncs PG EntityIndex metadata', () => {
+    const ssMigrations = loadSqlServerMigrationsFromInboxCore();
+    const pgMigrations = loadPgMigrationsFromInboxCore();
+    const ss310005 = ssMigrations.find((m) => m.name.includes('V202612310005'));
+    const pg310005 = pgMigrations.find((m) => m.name.includes('V202612310005'));
+    expect(ss310005).toBeDefined();
+    expect(pg310005).toBeDefined();
+
+    // R3-H01 / R4-H10: PG _vw_regen_deps replay preserves matview indexes, captures composite-type/row-arg/transitive routines recursively, and raises on restore failure
+    expect(pg310005!.sql).toMatch(/SELECT[\s\S]{0,300}indexes_sql[\s\S]{0,200}FROM _vw_regen_deps/i);
+    expect(pg310005!.sql).not.toMatch(/RAISE NOTICE 'Could not recreate dependent function/i);
+    expect(pg310005!.sql).toMatch(/RAISE EXCEPTION 'Failed to restore dependent function/i);
+    expect(pg310005!.sql).toMatch(/WITH RECURSIVE\s+target_views\s*\(view_oid,\s*reltype_oid\)/i);
+    expect(pg310005!.sql).toMatch(/target_types\s*\(type_oid\)/i);
+    expect(pg310005!.sql).toMatch(/dep_procs\s*\(fn_oid,\s*depth\)/i);
+    expect(pg310005!.sql).toMatch(/proargtypes|proallargtypes/i);
+    expect(pg310005!.sql).toMatch(/d\.refclassid\s*=\s*'pg_proc'::regclass/i);
+    // R4-H05: Guarded spInboxAssertReauthClaimHeld exists in both SQL Server & PostgreSQL
+    expect(ss310005!.sql).toContain('spInboxAssertReauthClaimHeld');
+    expect(pg310005!.sql).toContain('spInboxAssertReauthClaimHeld');
+
+    // R4-H07: Both SQL Server and PG ship TR_InboxAccount_GuardOperationalUpdate preserving live HealthStatus and bumping SyncConfigRevision on generic updates
+    expect(ss310005!.sql).toContain('TR_InboxAccount_GuardOperationalUpdate');
+    expect(pg310005!.sql).toContain('TR_InboxAccount_GuardOperationalUpdate');
+
+    // R4-M10: PG unconditional cdp_UI column SELECT grant covers ReauthEpisodeID, ReauthNotificationClaimExpiresAt, CursorResetRevision, and UserConnectedAccount columns
+    expect(pg310005!.sql).toContain('"ReauthEpisodeID"');
+    expect(pg310005!.sql).toContain('"ReauthNotificationClaimExpiresAt"');
+    expect(pg310005!.sql).toContain('"CursorResetRevision"');
+    expect(pg310005!.sql).toMatch(/GRANT SELECT \("ID", "Status", "ConnectedAt"\) ON TABLE "__mj"\."UserConnectedAccount" TO "cdp_UI"/);
+
+    // R3-L06: PG migration synchronizes EntityIndex & EntityIndexField for both new InboxAccount indexes
+    expect(pg310005!.sql).toContain('IDX_InboxAccount_BackgroundSyncDue');
+    expect(pg310005!.sql).toContain('IDX_InboxAccount_ReauthReconcile');
+    expect(pg310005!.sql).toMatch(/INSERT INTO __mj\."EntityIndex"/i);
+    expect(pg310005!.sql).toMatch(/INSERT INTO __mj\."EntityIndexField"/i);
+
+    // R3-M02: Both SQL Server and PG spCreateInboxAccount & spUpdateInboxAccount exclude all 17 server-owned operational columns
+    const strippedOps = [
+      'SyncCursorJSON',
+      'LastSyncError',
+      'LastSyncedAt',
+      'SyncLeaseOwner',
+      'SyncLeaseExpiresAt',
+      'LastBackgroundSyncAt',
+      'NextBackgroundSyncAt',
+      'ConsecutiveSyncErrors',
+      'ReauthNotifiedAt',
+      'ReauthNotificationPending',
+      'LastReauthEpisodeConnectedAt',
+      'ReauthEpisodeID',
+      'ReauthNotificationClaimExpiresAt',
+      'BackgroundSyncIntervalMinutes',
+      'SyncConfigRevision',
+      'CursorResetRevision',
+      'ProviderRetryAfterUntil',
+    ];
+    const ssCreateMatch = ss310005!.sql.match(/CREATE PROCEDURE[\s\S]*?spCreateInboxAccount[\s\S]*?\bAS\b/i);
+    const ssUpdateMatch = ss310005!.sql.match(/CREATE PROCEDURE[\s\S]*?spUpdateInboxAccount[\s\S]*?\bAS\b/i);
+    const pgCreateMatch = pg310005!.sql.match(/CREATE OR REPLACE FUNCTION "?__mj"?\."spCreateInboxAccount"\([\s\S]*?\)\s*RETURNS/i);
+    const pgUpdateMatch = pg310005!.sql.match(/CREATE OR REPLACE FUNCTION "?__mj"?\."spUpdateInboxAccount"\([\s\S]*?\)\s*RETURNS/i);
+    expect(ssCreateMatch, 'SS spCreateInboxAccount signature').not.toBeNull();
+    expect(ssUpdateMatch, 'SS spUpdateInboxAccount signature').not.toBeNull();
+    expect(pgCreateMatch, 'PG spCreateInboxAccount signature').not.toBeNull();
+    expect(pgUpdateMatch, 'PG spUpdateInboxAccount signature').not.toBeNull();
+
+    for (const col of strippedOps) {
+      const ssParam = new RegExp(`@${col}\\b`, 'i');
+      const pgParam = new RegExp(`\\bp_${col}\\b`, 'i');
+      expect(ssCreateMatch![0], `SS spCreateInboxAccount must omit @${col}`).not.toMatch(ssParam);
+      expect(ssUpdateMatch![0], `SS spUpdateInboxAccount must omit @${col}`).not.toMatch(ssParam);
+      expect(pgCreateMatch![0], `PG spCreateInboxAccount must omit p_${col}`).not.toMatch(pgParam);
+      expect(pgUpdateMatch![0], `PG spUpdateInboxAccount must omit p_${col}`).not.toMatch(pgParam);
+    }
   });
 });
