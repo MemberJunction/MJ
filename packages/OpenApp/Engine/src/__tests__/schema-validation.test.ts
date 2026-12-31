@@ -305,10 +305,10 @@ describe('CreateAppSchema — dialect-aware identifier quoting', () => {
     });
 
     it('PostgreSQL quotes with "double quotes"', async () => {
-        const { provider, executeSql } = makeMockProvider([[]], 'postgresql');
+        const { provider, executeSql } = makeMockProvider([[], [{ OwnerName: 'mj_codegen', IsMember: true }]], 'postgresql');
         const result = await CreateAppSchema('bcsaas', provider);
         expect(result.Success).toBe(true);
-        expect(executeSql.mock.calls[1][0] as string).toBe('CREATE SCHEMA "bcsaas"');
+        expect(executeSql.mock.calls[2][0] as string).toBe('CREATE SCHEMA "bcsaas" AUTHORIZATION "mj_codegen"');
     });
 });
 
@@ -465,32 +465,33 @@ describe('CreateAppSchema — SQL Server schema owner (#4756)', () => {
         expect(result.ErrorMessage).toContain('boom');
     });
 
-    it('PostgreSQL issues no owner probe, creates the schema, and grants runtime role privileges', async () => {
-        const { provider, executeSql } = makeMockProvider([[]], 'postgresql');
+    it('PostgreSQL never queries the SQL Server catalog, creates the schema, and grants runtime role privileges', async () => {
+        const { provider, executeSql } = makeMockProvider([[], [{ OwnerName: 'mj_codegen', IsMember: true }]], 'postgresql');
         const result = await CreateAppSchema('bcsaas', provider, { CoreSchema: '__mj' });
         expect(result.Success).toBe(true);
         expect(result.Warning).toBeUndefined();
-        expect(executeSql).toHaveBeenCalledTimes(4);
-        expect(executeSql.mock.calls[1][0] as string).toBe('CREATE SCHEMA "bcsaas"');
-        const grantSql = executeSql.mock.calls[2][0] as string;
+        expect(executeSql).toHaveBeenCalledTimes(5);
+        expect(executeSql.mock.calls[2][0] as string).toBe('CREATE SCHEMA "bcsaas" AUTHORIZATION "mj_codegen"');
+        const grantSql = executeSql.mock.calls[3][0] as string;
         expect(grantSql).toContain('pg_catalog.pg_roles');
         expect(grantSql).toContain('GRANT USAGE ON SCHEMA');
         expect(grantSql).toContain('ALTER DEFAULT PRIVILEGES IN SCHEMA');
         for (const call of executeSql.mock.calls) {
             expect(call[0] as string).not.toContain('sys.schemas');
+            expect(call[0] as string).not.toContain('HAS_PERMS_BY_NAME');
         }
     });
 });
 
 describe('CreateAppSchema & EnsurePostgreSQLAppSchemaPrivileges — PostgreSQL runtime role grants', () => {
     it('grants USAGE and ALTER DEFAULT PRIVILEGES for cdp_* roles guarded by pg_roles after CREATE SCHEMA', async () => {
-        const { provider, executeSql } = makeMockProvider([[]], 'postgresql');
+        const { provider, executeSql } = makeMockProvider([[], [{ OwnerName: 'mj_codegen', IsMember: true }]], 'postgresql');
         const result = await CreateAppSchema('__mj_MyApp', provider);
         expect(result.Success).toBe(true);
-        expect(executeSql).toHaveBeenCalledTimes(4);
-        expect(executeSql.mock.calls[1][0] as string).toBe('CREATE SCHEMA "__mj_myapp"');
+        expect(executeSql).toHaveBeenCalledTimes(5);
+        expect(executeSql.mock.calls[2][0] as string).toBe('CREATE SCHEMA "__mj_myapp" AUTHORIZATION "mj_codegen"');
 
-        const grantSql = executeSql.mock.calls[2][0] as string;
+        const grantSql = executeSql.mock.calls[3][0] as string;
         expect(grantSql).toContain("'__mj_myapp'");
         expect(grantSql).toContain('pg_catalog.pg_roles');
         expect(grantSql).toContain("'cdp_Developer'");

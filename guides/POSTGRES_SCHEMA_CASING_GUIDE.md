@@ -112,6 +112,41 @@ The value flows manifest → DB:
    `CanonicalSchemaName` from the `OpenApp` record for any `SchemaInfo` row where it's still NULL,
    joined **case-insensitively** (`LOWER(si.SchemaName) = LOWER(app.SchemaName)`), filling NULLs only.
    This is **catalog-only** — CodeGen never reads `mj-app.json`.
+3. **Non-Open-App schemas (`MJ: Schema Info` metadata-sync declaration)** — schemas that are not
+   installed as an Open App (so they have no `OpenApp` row) declare their canonical casing in the
+   database via `mj sync push`. Add a metadata folder (for example `metadata/schema-info/`) with:
+   - `.mj-sync.json` naming the target entity:
+     ```json
+     {
+       "entity": "MJ: Schema Info",
+       "filePattern": "**/.*.json"
+     }
+     ```
+   - A record file such as `.schema-info.json` whose `primaryKey` looks up the schema by
+     `SchemaName` and supplies the required `EntityIDMin`/`EntityIDMax` range on `?create`:
+     ```json
+     [
+       {
+         "fields": {
+           "SchemaName": "crm",
+           "CanonicalSchemaName": "CRM"
+         },
+         "primaryKey": {
+           "ID": "@lookup:MJ: Schema Info.SchemaName=crm?create&EntityIDMin=100000&EntityIDMax=199999"
+         }
+       }
+     ]
+     ```
+   - **Existing vs. fresh databases:** on an install where CodeGen already registered the schema
+     (with `CanonicalSchemaName` NULL), `@lookup:MJ: Schema Info.SchemaName=crm` resolves to the
+     existing row and updates `CanonicalSchemaName` in place (avoiding a unique-constraint failure
+     on `IX_SchemaInfo` and preserving the existing `EntityIDMin`/`EntityIDMax` range). On a fresh
+     database before the first `mj codegen` run, `?create&EntityIDMin=...&EntityIDMax=...` creates
+     the row with the two required `NOT NULL` columns and then sets `CanonicalSchemaName`.
+   - **Physical casing:** on PostgreSQL, `SchemaName` must be the lowercase physical schema name
+     (e.g. `"crm"`, not `"CRM"`) so `spUpdateSchemaInfoFromDatabase` matches it (`LEFT JOIN` on
+     `SchemaName`) instead of inserting a second, NULL row. Neither `spUpdateSchemaInfoFromDatabase`
+     nor the Open App backfill overwrites a non-NULL `CanonicalSchemaName`.
 
 > **Sequencing:** at install time the `SchemaInfo` row usually doesn't exist yet (it's materialized
 > by CodeGen's proc, which INSERTs it with `CanonicalSchemaName` NULL). So the canonical value
