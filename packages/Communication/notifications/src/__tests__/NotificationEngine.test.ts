@@ -2,7 +2,7 @@
  * Unit tests for the Communication/notifications package.
  * Tests: delivery channel resolution, type lookup, error handling.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ---------------------------------------------------------------------------
 // Mocks
@@ -113,11 +113,13 @@ vi.mock('@memberjunction/communication-engine', () => ({
       Config: vi.fn().mockResolvedValue(undefined),
       SendSingleMessage: vi.fn().mockResolvedValue({ Success: true }),
       Providers: [{ Name: 'SendGrid' }, { Name: 'MSGraph' }, { Name: 'Twilio' }, { Name: 'Expo Push' }],
+      BaseMessageTypes: [],
     },
   },
 }));
 
 vi.mock('@memberjunction/communication-types', () => ({
+  MaskPhoneNumber: (value: string) => '*'.repeat(Math.max(0, value.length - 4)) + value.slice(-4),
   Message: class {
     From = '';
     To = '';
@@ -1174,5 +1176,119 @@ describe('NotificationEngine — Push channel routing, ExpoPushProvider dispatch
 
     engine.UnregisterDesktopOSDispatcher('WebSocketPushBridge');
     expect(engine.DesktopOSDispatchers).toHaveLength(0);
+  });
+});
+
+describe('NotificationEngine — SMS provider chain and fallback (BYOC)', () => {
+  const contextUser = { ID: 'user-1' } as InstanceType<typeof import('@memberjunction/core').UserInfo>;
+  const smsType = { ID: 'type-sms', Name: 'SMS Alert', SMSTemplateID: 'tmpl-sms-1' };
+  const SMS_BASE = 'base-sms-id';
+  let engine: NotificationEngine;
+  let send: ReturnType<typeof vi.fn>;
+  let comm: { Providers: unknown[]; BaseMessageTypes: unknown[] };
+  let originalProviders: unknown[];
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    engine = new NotificationEngine();
+    NotificationEngine.SMSProviderName = undefined;
+    NotificationEngine.SMSProviderNames = undefined;
+    NotificationEngine.SMSMessageTypeName = undefined;
+    delete process.env.NOTIFICATION_SMS_PROVIDER;
+    delete process.env.NOTIFICATION_SMS_PROVIDERS;
+    delete process.env.NOTIFICATION_SMS_MESSAGE_TYPE;
+    const { TemplateEngineServer } = await import('@memberjunction/templates');
+    (TemplateEngineServer.Instance as unknown as { Templates: Array<{ ID: string; Name: string }> }).Templates = [{ ID: 'tmpl-sms-1', Name: 'Alert SMS' }];
+    const { CommunicationEngine } = await import('@memberjunction/communication-engine');
+    comm = CommunicationEngine.Instance as unknown as { Providers: unknown[]; BaseMessageTypes: unknown[] };
+    originalProviders = comm.Providers;
+    comm.BaseMessageTypes = [{ ID: SMS_BASE, Type: 'SMS' }];
+    send = CommunicationEngine.Instance.SendSingleMessage as unknown as ReturnType<typeof vi.fn>;
+  });
+
+  afterEach(() => {
+    comm.Providers = originalProviders;
+    comm.BaseMessageTypes = [];
+  });
+
+  const sendSMS = () =>
+    (engine as unknown as { sendSMS(p: unknown, t: unknown, u: unknown): Promise<boolean> }).sendSMS(
+      { userId: 'user-1', typeNameOrId: 'SMS Alert', title: 't', message: 'm' }, smsType, contextUser);
+
+  const providersTried = (): string[] => send.mock.calls.map((c) => c[0] as string);
+
+  it('keeps Twilio as the default when it is the only configured SMS provider', async () => {
+    expect(await sendSMS()).toBe(true);
+    expect(providersTried()).toEqual(['Twilio']);
+    expect(send.mock.calls[0][1]).toBe('Standard SMS');
+  });
+
+  it('falls back down an explicit chain and sends a fresh Message to each provider', async () => {
+    comm.Providers = [{ Name: 'Twilio' }, { Name: 'Telnyx' }, { Name: 'SignalWire' }];
+    NotificationEngine.SMSProviderNames = ['Telnyx', 'SignalWire', 'Twilio'];
+    send.mockResolvedValueOnce({ Success: false, Error: 'Telnyx API error (HTTP 503)' }).mockRejectedValueOnce(new Error('network down')).mockResolvedValueOnce({ Success: true });
+    expect(await sendSMS()).toBe(true);
+    expect(providersTried()).toEqual(['Telnyx', 'SignalWire', 'Twilio']);
+    expect(send.mock.calls[0][2]).not.toBe(send.mock.calls[1][2]);
+  });
+
+  it('reads the comma-separated NOTIFICATION_SMS_PROVIDERS list and matches names case-insensitively', async () => {
+    comm.Providers = [{ Name: 'Twilio' }, { Name: 'Telnyx' }];
+    process.env.NOTIFICATION_SMS_PROVIDERS = ' telnyx , TWILIO ';
+    await sendSMS();
+    expect(providersTried()).toEqual(['Telnyx']);
+  });
+
+  it('stops on a compliance block instead of trying another carrier', async () => {
+    comm.Providers = [{ Name: 'Telnyx' }, { Name: 'Twilio' }];
+    NotificationEngine.SMSProviderNames = ['Telnyx', 'Twilio'];
+    send.mockResolvedValueOnce({ Success: false, ComplianceBlocked: true, Error: 'Opted out' });
+    expect(await sendSMS()).toBe(false);
+    expect(providersTried()).toEqual(['Telnyx']);
+  });
+
+  it('returns false (without throwing) when every provider fails', async () => {
+    comm.Providers = [{ Name: 'Telnyx' }, { Name: 'Twilio' }];
+    NotificationEngine.SMSProviderNames = ['Telnyx', 'Twilio'];
+    send.mockResolvedValue({ Success: false, Error: 'nope' });
+    expect(await sendSMS()).toBe(false);
+    expect(providersTried()).toEqual(['Telnyx', 'Twilio']);
+    send.mockResolvedValue({ Success: true });
+  });
+
+  it('auto-discovers SMS-capable fallbacks behind Twilio when nothing is configured, using each provider\'s SMS message type', async () => {
+    comm.Providers = [
+      { Name: 'SendGrid', MessageTypes: [{ Name: 'Email', CommunicationBaseMessageTypeID: 'base-email' }] },
+      { Name: 'Telnyx', Status: 'Active', MessageTypes: [{ Name: 'Telnyx SMS', CommunicationBaseMessageTypeID: SMS_BASE.toUpperCase() }] },
+      { Name: 'SignalWire', Status: 'Disabled', MessageTypes: [{ Name: 'Standard SMS', CommunicationBaseMessageTypeID: SMS_BASE }] },
+      { Name: 'Twilio' },
+    ];
+    send.mockResolvedValueOnce({ Success: false, Error: 'Twilio down' });
+    expect(await sendSMS()).toBe(true);
+    expect(send.mock.calls.map((c) => [c[0], c[1]])).toEqual([['Twilio', 'Standard SMS'], ['Telnyx', 'Telnyx SMS']]);
+  });
+
+  it('honours a configured SMS message type', async () => {
+    NotificationEngine.SMSMessageTypeName = 'Transactional SMS';
+    await sendSMS();
+    expect(send.mock.calls[0][1]).toBe('Transactional SMS');
+  });
+
+  it('keeps the original error when the only configured provider does not exist', async () => {
+    process.env.NOTIFICATION_SMS_PROVIDER = 'Vonage';
+    await expect(sendSMS()).rejects.toThrow("Notification provider 'Vonage' (from NOTIFICATION_SMS_PROVIDER) is not a configured Communication Provider.");
+    delete process.env.NOTIFICATION_SMS_PROVIDER;
+  });
+
+  it('skips unknown names in a list but still sends through the known ones', async () => {
+    NotificationEngine.SMSProviderNames = ['Vonage', 'Twilio'];
+    expect(await sendSMS()).toBe(true);
+    expect(providersTried()).toEqual(['Twilio']);
+  });
+
+  it('ResolveSMSProvider stays backward compatible', () => {
+    expect(NotificationEngine.ResolveSMSProvider().name).toBe('Twilio');
+    NotificationEngine.SMSProviderName = 'Telnyx';
+    expect(NotificationEngine.ResolveSMSProvider()).toEqual({ name: 'Telnyx', setting: 'mj.config.cjs notifications.smsProvider' });
   });
 });

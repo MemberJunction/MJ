@@ -2470,6 +2470,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   NotificationEngine.EmailProviderName = configInfo.notifications?.emailProvider;
   NotificationEngine.EmailSenderID = configInfo.notifications?.emailSenderId;
   NotificationEngine.SMSProviderName = configInfo.notifications?.smsProvider;
+  NotificationEngine.SMSProviderNames = configInfo.notifications?.smsProviders;
+  NotificationEngine.SMSMessageTypeName = configInfo.notifications?.smsMessageType;
   NotificationEngine.PushProviderName = configInfo.notifications?.pushProvider;
 
   // Wire multi-channel notification delivery for Metadata Override alerts and run the universal

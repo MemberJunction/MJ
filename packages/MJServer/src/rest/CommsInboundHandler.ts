@@ -36,6 +36,7 @@ import {
 import {
     BaseCommunicationProvider,
     InboundBinaryAttachment,
+    IsSmsCarrierProviderKey,
     ParseNotificationResult,
     ProviderCredentialsBase,
     StoredInboundAttachmentRef,
@@ -574,8 +575,8 @@ function inferChannelFromProviderAndSubscription(
             return { Channel: 'Messaging', BaseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.MESSAGING };
         }
     }
-    const key = providerKey.trim().toLowerCase();
-    if (key === 'twilio') {
+    // No subscription says which channel this is: SMS carriers (Twilio, Telnyx, SignalWire, …) are SMS, the rest email.
+    if (IsSmsCarrierProviderKey(providerKey)) {
         return { Channel: 'SMS', BaseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.SMS };
     }
     return { Channel: 'Email', BaseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL };

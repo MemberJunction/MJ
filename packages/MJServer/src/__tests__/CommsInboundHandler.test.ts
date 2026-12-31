@@ -111,6 +111,53 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
         );
     });
 
+    it.each(['telnyx', 'signalwire'])('BYO carrier %s: fails closed on a bad signature and files a subscription-less inbound as SMS', async (carrier) => {
+        const enqueued: CommsInboundWorkPayload[] = [];
+        let signatureValid = false;
+
+        await withApp(
+            async (providerKey, credentialId) => ({
+                ProviderKey: providerKey,
+                CommunicationProviderID: PROVIDER_ID,
+                ProviderInstance: makeFakeProvider({
+                    Success: true,
+                    SignatureValid: signatureValid,
+                    Notifications: [
+                        {
+                            Kind: 'message',
+                            ChangeType: 'created',
+                            MessageIDs: ['msg-1'],
+                            Identifier: '+15550001111',
+                            Message: { From: '+15559998888', To: '+15550001111', Body: 'Wake up' },
+                        },
+                    ],
+                }),
+                CredentialID: credentialId,
+                Credentials: {},
+                Subscriptions: [],
+            }),
+            async (items) => {
+                enqueued.push(...items);
+            },
+            async (baseUrl) => {
+                const request = () =>
+                    fetch(`${baseUrl}/comms/inbound/${carrier}/${CRED_ID}`, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: '{"data":{"event_type":"message.received"}}',
+                    });
+                expect((await request()).status).toBe(401);
+                expect(enqueued).toHaveLength(0);
+
+                signatureValid = true;
+                expect((await request()).status).toBe(202);
+                expect(enqueued).toHaveLength(1);
+                expect(enqueued[0].Channel).toBe('SMS');
+                expect(enqueued[0].ProviderKey).toBe(carrier);
+            }
+        );
+    });
+
     it('does NOT force disableEnvironmentFallback on Twilio so TWILIO_PHONE_NUMBER env fallback still works', async () => {
         const parseSpy = vi.fn(async () => ({
             Success: true,
