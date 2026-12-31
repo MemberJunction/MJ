@@ -1241,7 +1241,7 @@ function extractBodyFromViewDefinition(def: string, platform: ActivePlatform): s
     }
     const strippedHeader = stripLeadingSQLCommentsAndWhitespace(def);
     const headerMatch =
-        /^CREATE\s+(?:OR\s+ALTER\s+)?VIEW\s+(?:\[[^\]]+\]|"[^"]+"|[^\s.(]+)(?:\s*\.\s*(?:\[[^\]]+\]|"[^"]+"|[^\s.(]+))?(?:\s*\([^)]*\))?/i.exec(
+        /^CREATE\s+(?:OR\s+ALTER\s+)?VIEW\s+(?:\[(?:[^\]]|\]\])+\]|"(?:[^"]|"")+"|[^\s.(]+)(?:\s*\.\s*(?:\[(?:[^\]]|\]\])+\]|"(?:[^"]|"")+"|[^\s.(]+))?(?:\s*\([^)]*\))?/i.exec(
             strippedHeader
         );
     if (!headerMatch) {
