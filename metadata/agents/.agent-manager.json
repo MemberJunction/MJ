@@ -875,7 +875,7 @@
         },
         {
           "_comments": [
-            "DEPRECATED & DISABLED. A Flow agent cannot run as a sub-agent — the runtime refuses it (FlowAgentType.DetermineInitialStep rejects params.parentRun). Superseded by the 'Load Agent Spec' action, which Agent Manager now calls directly. Kept as a Disabled record (the runtime's Status==='Active' sub-agent filter excludes it) because MetadataSync is update-only and will not delete an omitted record."
+            "DEPRECATED & DISABLED. A Flow agent cannot run as a sub-agent \u2014 the runtime refuses it (FlowAgentType.DetermineInitialStep rejects params.parentRun). Superseded by the 'Load Agent Spec' action, which Agent Manager now calls directly. Kept as a Disabled record (the runtime's Status==='Active' sub-agent filter excludes it) because MetadataSync is update-only and will not delete an omitted record."
           ],
           "fields": {
             "ParentID": "@parent:ID",
@@ -997,18 +997,6 @@
           "sync": {
             "lastModified": "2026-12-29T23:38:12.896Z",
             "checksum": "d66082907b3522b03c03f53f55eea1d7d8395b0e137882308453c9758e7093d4"
-          }
-        }
-      ],
-      "MJ: AI Agent Skills": [
-        {
-          "fields": {
-            "AgentID": "@parent:ID",
-            "SkillID": "@lookup:MJ: AI Skills.Name=Agent Instance Setup",
-            "Status": "Active"
-          },
-          "primaryKey": {
-            "ID": "9A4F1C32-7B12-4A90-8E22-510C93B71A04"
           }
         }
       ]
