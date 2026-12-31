@@ -9,19 +9,23 @@ import {
 const EMAIL = 'owner@corp.example';
 
 describe('ReadTokenEmailVerifiedStatus', () => {
-  it.each([null, '', '   '])('treats a present email_verified claim of %j as not verified', (value) => {
+  it.each([null, '', '   '])('treats an email_verified claim of %j as omitted', (value) => {
+    expect(ReadTokenEmailVerifiedStatus({ email: EMAIL, email_verified: value })).toBeUndefined();
+  });
+
+  it.each([null, '', '   '])('treats an xms_edov claim of %j as omitted', (value) => {
+    expect(ReadTokenEmailVerifiedStatus({ email: EMAIL, xms_edov: value })).toBeUndefined();
+  });
+
+  it('uses the other claim when one is blank', () => {
+    expect(ReadTokenEmailVerifiedStatus({ email: EMAIL, email_verified: true, xms_edov: null })).toBe(true);
+  });
+
+  it.each([0, '0', 'nope', {}])('treats an unrecognised email_verified value %j as not verified', (value) => {
     expect(ReadTokenEmailVerifiedStatus({ email: EMAIL, email_verified: value })).toBe(false);
   });
 
-  it.each([null, '', '   '])('treats a present xms_edov claim of %j as not verified', (value) => {
-    expect(ReadTokenEmailVerifiedStatus({ email: EMAIL, xms_edov: value })).toBe(false);
-  });
-
-  it('treats a present but unreadable claim as not verified even when the other claim is true', () => {
-    expect(ReadTokenEmailVerifiedStatus({ email: EMAIL, email_verified: true, xms_edov: null })).toBe(false);
-  });
-
-  it('returns undefined only when both claims are absent', () => {
+  it('returns undefined when both claims are absent', () => {
     expect(ReadTokenEmailVerifiedStatus({ email: EMAIL })).toBeUndefined();
   });
 
@@ -29,9 +33,21 @@ describe('ReadTokenEmailVerifiedStatus', () => {
     expect(ReadTokenEmailVerifiedStatus({ email: EMAIL, email_verified: 'true' })).toBe(true);
   });
 
-  it('refuses a present but unreadable claim even when no verified email is required', () => {
+  it('admits a blank claim when no verified email is required', () => {
     const result = EvaluateTokenEmailPolicy({ email: EMAIL, email_verified: null }, { email: EMAIL },
       { Required: false, AllowMissingClaim: false, VerifiedInternalIdentity: false });
+    expect(result.Claims).not.toBeNull();
+  });
+
+  it('refuses an unrecognised claim value even when no verified email is required', () => {
+    const result = EvaluateTokenEmailPolicy({ email: EMAIL, email_verified: 'nope' }, { email: EMAIL },
+      { Required: false, AllowMissingClaim: false, VerifiedInternalIdentity: false });
+    expect(result.Claims).toBeNull();
+  });
+
+  it('refuses a blank claim when a verified email is required', () => {
+    const result = EvaluateTokenEmailPolicy({ email: EMAIL, email_verified: '' }, { email: EMAIL },
+      { Required: true, AllowMissingClaim: false, VerifiedInternalIdentity: false });
     expect(result.Claims).toBeNull();
   });
 });
