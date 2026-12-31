@@ -13030,6 +13030,9 @@ importers:
       '@memberjunction/inbox-core':
         specifier: 6.3.0-edge.8
         version: link:../../UI/inbox-core
+      '@memberjunction/meeting-providers':
+        specifier: 6.3.0-edge.8
+        version: link:../../MeetingProviders
       '@memberjunction/pii-protection':
         specifier: 6.3.0-edge.8
         version: link:../../PIIProtection/Core
