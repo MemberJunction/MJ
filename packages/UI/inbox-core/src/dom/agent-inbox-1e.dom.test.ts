@@ -10,7 +10,7 @@ import {
   type InboxThreadModel,
   type InboxWorkspaceData,
 } from '../index.js';
-import { MJInboxWorkspaceController } from '../dom/workspace.controller.js';
+import { MJInboxWorkspaceController } from './workspace.controller.js';
 
 const EMAIL_CHANNEL_ID = '11111111-1111-4111-8111-111111111111';
 const PERSONAL_ACCOUNT_ID = '22222222-2222-4222-8222-222222222201';
