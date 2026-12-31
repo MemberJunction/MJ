@@ -301,14 +301,14 @@ module.exports = {
   },
   limits: {
     ResourceGuards: {
-      MaxViewRows: 10_000,
+      MaxViewRows: 100_000,
       MaxQueryRows: 10_000,
     },
   },
 };
 ```
 
-There is no "off" value: each setting takes a positive number. To effectively remove a limit, set a very high one. The `usage` names are case-sensitive, and MJServer ignores names that it doesn't recognize.
+Setting `MaxViewRows`, `MaxQueryRows`, `MaxResultBytes`, `MaxBatchItems` or `MaxBatchBytes` to `0` turns that one limit off; the others still apply. For example, `MaxViewRows: 0` lets a view return any number of rows, but the response is still bounded by `MaxResultBytes` (16 MiB) unless that is set to `0` too. `MaxVectorBatchSize` and the `usage` settings take a positive number. The `usage` names are case-sensitive, and MJServer ignores names that it doesn't recognize.
 
 #### A user hit a limit: which setting to raise
 
@@ -318,7 +318,8 @@ There is no "off" value: each setting takes a positive number. To effectively re
 | `Message could not be authorized` from **Send Single Message** (result code `MESSAGE_REFUSED`). The server log gives the reason: `Usage limit exceeded: daily message recipient limit.` | `usage.DailyRecipients` | `100` |
 | The same message, with `Recipient policy refused this message.` in the server log | Not a limit. `usage.AllowedDomains` or `usage.AllowedRecipients` doesn't allow the address. | n/a |
 | The same message, with no reason in the server log | Not a limit. An address isn't valid, or the action ran without a user. | n/a |
-| `Resource limit exceeded.` or `Read limit exceeded. Request a smaller page or batch.` | The matching `limits.ResourceGuards` value in the next table | see below |
+| `Read limit exceeded: ...`, naming the setting in brackets (for example `Read limit exceeded: view result exceeded the 100,000-row limit (MaxViewRows). Request a smaller page.`) | That `limits.ResourceGuards` setting (see [Read limits](#read-limits)) | see below |
+| `Resource limit exceeded.` (a batch with too many views or queries) or `GraphQL document exceeds maximum read batch size of 100.` | `limits.ResourceGuards.MaxBatchItems` | `100` |
 | `Embedding batch limit exceeded.` | `limits.ResourceGuards.MaxVectorBatchSize` | `500` |
 | `Usage limit exceeded: maximum concurrent AI requests (10).` | None. Each user can have 10 direct AI calls running at once. | `10` |
 | `Usage accounting is unavailable.` in the server log | Not a limit. Redis is configured or required (`usage.RequireRedis`) but can't be reached. | n/a |
@@ -341,12 +342,24 @@ These apply to reads that a client requests through GraphQL, REST, MCP or A2A. T
 
 | `limits.ResourceGuards` setting | Default | Limits |
 |---|---|---|
-| `MaxViewRows` | `10_000` | Rows from one view. Asking for more is refused. So is a view that has more rows, unless the request sets `MaxRows` or the entity sets `UserViewMaxRows`; those return one page. |
-| `MaxQueryRows` | `10_000` | Rows from one query |
+| `MaxViewRows` | `100_000` | Rows from one view, and from one saved query. Asking for more is refused. So is a view that has more rows, unless the request sets `MaxRows` or the entity sets `UserViewMaxRows`; those return one page. When the entity's `UserViewMaxRows` cuts a result short and the request set no `MaxRows`, the result has `RowLimitApplied: true`. |
+| `MaxQueryRows` | `10_000` | Rows from one ad-hoc SQL query. Saved queries use `MaxViewRows`. |
 | `MaxResultBytes` | `16 * 1024 * 1024` | Size of one result |
 | `MaxBatchItems` | `100` | Views or queries in one request |
 | `MaxBatchBytes` | `32 * 1024 * 1024` | Combined size of the results of one request |
 | `MaxVectorBatchSize` | `500` | Texts in one `EmbedText` call |
+
+`0` turns any of these off except `MaxVectorBatchSize`. The messages a client sees when a read is refused:
+
+| Setting | Message |
+|---|---|
+| `MaxViewRows` | `Read limit exceeded: view result exceeded the 100,000-row limit (MaxViewRows). Request a smaller page.` |
+| `MaxQueryRows` | `Read limit exceeded: query result exceeded the 10,000-row limit (MaxQueryRows). Request a smaller page.` |
+| `MaxResultBytes` | `Read limit exceeded: response exceeded the 16 MiB single-result byte limit (MaxResultBytes). Request fewer columns or a smaller page.` |
+| `MaxBatchItems` | `Read limit exceeded: batch exceeded the 100-item limit (MaxBatchItems). Split the request into smaller batches.` A batch refused before it starts returns `Resource limit exceeded.`, and a GraphQL document with too many reads is refused with `GraphQL document exceeds maximum read batch size of 100.` (code `OPERATION_LIMIT_EXCEEDED`). |
+| `MaxBatchBytes` | `Read limit exceeded: batch exceeded the 32 MiB aggregate byte limit (MaxBatchBytes). Request fewer columns or split the batch.` |
+
+The numbers in the messages are the configured values.
 
 ### Debugging GraphQL requests
 
@@ -1108,7 +1121,17 @@ Every operation requires the caller to be an Owner or to hold the `Communication
 | `rateLimiting.routes.commsUnsubscribe` | `{ enabled: true, windowMs: 60000, maxRequests: 300 }` | Per-IP limit on `/comms/unsubscribe*`, `/comms/preferences/*`, `/comms/confirm/*` |
 | `rateLimiting.routes.comms` | none | Fallback for the three groups above, field by field: a field a group sets wins, then a field set here, then the group's default |
 
-The per-route limiters apply even when the global `rateLimiting.enabled` switch is off. Starting in 6.3, `rateLimiting.enabled` defaults to `true` (`global`: `1200` req/60s, `graphql`: `600` req/60s keyed per authenticated user/API key or client IP, `auth`: `15` failed attempts/15m on credential-exchange `POST` endpoints only; `/healthcheck`, `GET /auth/login-screen`, and `GET /auth/providers` are excluded). Set `rateLimiting.trustProxy` when deploying behind a reverse proxy/load balancer, or `rateLimiting: { enabled: false }` to disable global rate limiting. Exceeded limits return `HTTP 429 Too Many Requests` with standard `RateLimit-*` headers.
+The per-route limiters apply even when the global `rateLimiting.enabled` switch is off. Starting in 6.3, `rateLimiting.enabled` defaults to `true` and turns on three limiters:
+
+| Limiter | Default | Counted per | When |
+|---|---|---|---|
+| `rateLimiting.global` | `1200` requests / 60 s | client IP | Every request, GraphQL included, before sign-in. `/healthcheck` and requests with the system API key (`x-mj-api-key`) are not counted. |
+| `rateLimiting.graphql` | `600` requests / 60 s | signed-in user (the verified user ID) | GraphQL requests, after sign-in. Users who share an IP each have their own allowance. The anonymous guest-meeting operations are counted per client IP; the system API key is not counted. |
+| `rateLimiting.auth` | `15` failed attempts / 15 min | client IP | Failed `POST` requests to the credential-exchange endpoints (`/auth/dev-login`, `/auth/magic-link*`, `/magic-link/redeem*`, `/oauth/token`). `GET /auth/login-screen` and `GET /auth/providers` are not counted. |
+
+CORS preflight (`OPTIONS`) requests are not counted. A request over a limit receives `HTTP 429 Too Many Requests` with standard `RateLimit-*` headers and the `rateLimiting.global.message` body (`Too many requests, please try again later`); the response carries the CORS headers from the `cors` settings, so a browser on another origin can read it. Set `rateLimiting: { enabled: false }` to turn the three limiters off.
+
+`rateLimiting.trustProxy` is passed to Express's [`trust proxy`](https://expressjs.com/en/guide/behind-proxies.html) setting, and applies whether or not the limiters are on. Behind a reverse proxy or load balancer, every request otherwise appears to come from the proxy's address, and all clients share one per-IP allowance. Set it to the number of proxies in front of MJAPI (`1` for a single load balancer), to Express's list of trusted addresses or subnets (`'loopback'`, `'10.0.0.0/8'`), or to `true` to trust every hop — only when MJAPI can be reached through the proxy alone, because a client connecting directly can then choose its own `X-Forwarded-For`. Leave it unset when clients connect to MJAPI directly.
 
 For SQL Server TLS, `DB_TRUST_SERVER_CERTIFICATE` / `dbTrustServerCertificate` now parses strictly (`"false"`, `"0"`, `"no"`, `"off"`, `'N'` all resolve to `false` / `'N'`). When unset on SQL Server in 6.3, it defaults to `'Y'` with a startup warning for backwards compatibility and will flip to `false` (`'N'`) in MJ v7. A request over the
 limit receives `429`.

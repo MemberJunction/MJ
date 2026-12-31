@@ -7,8 +7,6 @@ import {
     EntityInfo,
     FieldSecurityError,
     IMetadataProvider,
-    IsAnonymousUserIdentity,
-    IsSystemUserIdentity,
     LoadRecordPassingReadHooks,
     LogError,
     ProjectEntityValueRowsForUser,
@@ -20,6 +18,7 @@ import { ClientClauseScreen, RunWithReadLimitsBudget, UserCache } from "@memberj
 import { PIIPolicyConfigurationError, PIIStage2FailedClosedError, PIIScrubPolicy } from '@memberjunction/pii-protection';
 import { a2aServerSettings } from './config.js';
 import { RunViewForClient } from './viewQueryFailure.js';
+import { IsAllowedA2APrincipal } from './A2APrincipal.js';
 
 export interface OperationResult {
     success: boolean;  // case-violation-ok-legacy-back-compat: the A2A protocol wire shape — these field names ARE the protocol, serialized to every A2A client
@@ -83,7 +82,7 @@ export class EntityOperations {
             LogError('EntityOperations', 'Constructor', this.identityError);
             return null;
         }
-        if (!user.IsActive || IsSystemUserIdentity(user) || IsAnonymousUserIdentity(user)) {
+        if (!IsAllowedA2APrincipal(user)) {
             this.identityError = `A2A entity operations are disabled: the configured user ${email} is inactive or a built-in System/Anonymous principal.`;
             LogError('EntityOperations', 'Constructor', this.identityError);
             return null;

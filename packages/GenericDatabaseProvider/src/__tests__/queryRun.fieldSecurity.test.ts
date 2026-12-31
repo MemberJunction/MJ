@@ -933,7 +933,7 @@ describe('ad-hoc SQL run in-process reads only what the caller may read unscoped
         const result = await provider.Run({ SQL: 'SELECT ID FROM vwProjects' }, staff);
         expect(result.Success).toBe(false);
         expect(provider.Executed).toEqual([`SELECT TOP ${defaultMaxRows + 1} ID FROM vwProjects`]);
-        expect(result.ErrorMessage).toBe('Resource limit exceeded.');
+        expect(result.ErrorMessage).toBe('Read limit exceeded: query result exceeded the 10,000-row limit (MaxQueryRows). Request a smaller page.');
         expect(result.Results).toEqual([]);
     });
 

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MarkServerMintedCredential } from '@memberjunction/core-entities';
-import { MJMagicLinkInviteEntityServer } from '../custom/MJMagicLinkInviteEntityServer.server.js';
+import { MarkServiceManagedInviteUpdate, MJMagicLinkInviteEntityServer } from '../custom/MJMagicLinkInviteEntityServer.server.js';
 
 const minted = new WeakSet<object>();
 
@@ -96,5 +96,20 @@ describe('MJMagicLinkInviteEntityServer', () => {
 
         const ownerRevoke = makeInvite({ callerId: otherId, isOwner: true, storedCreatorId: creatorId, status: 'Revoked' });
         expect(await ownerRevoke.Save()).toBe(true);
+    });
+
+    it('allows a service-managed update to extend, reactivate, or change another issuer\'s invite, once', async () => {
+        const extend = makeInvite({ callerId: otherId, storedCreatorId: creatorId, expiresAt: new Date('2031-01-01') });
+        MarkServiceManagedInviteUpdate(extend);
+        expect(await extend.Save()).toBe(true);
+        expect(await extend.Save()).toBe(false);
+
+        const reactivate = makeInvite({ storedStatus: 'Expired', oldStatus: 'Expired', status: 'Active', expiresAt: new Date('2031-01-01') });
+        MarkServiceManagedInviteUpdate(reactivate);
+        expect(await reactivate.Save()).toBe(true);
+
+        const changeRole = makeInvite({ dirtyCols: ['RoleID'] });
+        MarkServiceManagedInviteUpdate(changeRole);
+        expect(await changeRole.Save()).toBe(false);
     });
 });

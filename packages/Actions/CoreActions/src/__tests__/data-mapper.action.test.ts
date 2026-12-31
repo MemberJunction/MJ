@@ -76,7 +76,9 @@ describe('Data Mapper', () => {
             const result = await mapData(template, {}, 'string');
 
             expect(result.Success).toBe(false);
-            expect(result.Message).toContain('external template loading');
+            // The shared nunjucks sandbox checks every parse, so it refuses the template-loading tag
+            // before the Data Mapper's own check sees the tree; either refusal is correct.
+            expect(result.Message).toMatch(/external template loading|(Include|Import|FromImport|Extends) is not supported in templates/);
         });
     });
 

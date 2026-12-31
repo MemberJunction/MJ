@@ -18,7 +18,8 @@ function formatBytesLimit(bytes: number | undefined): string {
 }
 
 function buildReadLimitMessage(kind: ReadLimitKind, limit?: number): string {
-    const formatted = limit != null && Number.isFinite(limit) ? limit.toLocaleString('en-US') : 'configured';
+    // A limit of 0 means "no limit", so it is never printed as the number that was exceeded.
+    const formatted = limit != null && Number.isFinite(limit) && limit > 0 ? limit.toLocaleString('en-US') : 'configured';
     switch (kind) {
         case 'view_rows':
             return `Read limit exceeded: view result exceeded the ${formatted}-row limit (MaxViewRows). Request a smaller page.`;
@@ -117,8 +118,16 @@ export class ReadLimits {
         private readonly enforced = true,
     ) {}
 
-    private effectiveLimit(configured: number): number {
+    /**
+     * The ceiling a configured read limit stands for: `0` turns the limit off (`Infinity`), any
+     * other value is the limit itself.
+     */
+    public static EffectiveLimit(configured: number): number {
         return configured === 0 ? Infinity : configured;
+    }
+
+    private effectiveLimit(configured: number): number {
+        return ReadLimits.EffectiveLimit(configured);
     }
 
     public AssertBatchSize(size: number): void {

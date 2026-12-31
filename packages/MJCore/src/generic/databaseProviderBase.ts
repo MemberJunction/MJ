@@ -22,6 +22,7 @@ import { DocumentNumberingEngine } from "./documentNumberingEngine";
 import { CrossEntityPolicyEngine } from "./crossEntityPolicyEngine";
 import { GetDataHooks, PostRunViewHook } from "./dataHooks";
 import { RLSSessionContext } from "./rlsSessionIdentity";
+import { WellKnownUserSource } from "./wellKnownUserSource";
 import { EntityRecordNameLookup } from "./entityRecordNameLookup";
 
 // Re-export PlatformSQL types from their canonical location for backward compatibility
