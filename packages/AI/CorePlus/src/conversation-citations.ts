@@ -132,14 +132,23 @@ export function ParseMessageCitations(text: string): ParsedCitationsResult {
 
     // 1. Scan @{...} special content tokens first so any [[...]] text embedded inside an app chip
     //    label, form payload, or other structured token is never double-scanned as a phantom citation.
+    //    Uses an advancing cursor over the ordered `wikiAppNavRanges` so overlap checks stay O(N).
     const specialTokens = ConversationUtility.ParseSpecialContent(text);
     const occupiedSpecialRanges: Array<{ Start: number; End: number }> = [];
+    let appNavCursor = 0;
     for (const token of specialTokens) {
         if (IsIndexInCodeRange(token.startIndex, codeRanges)) continue;
-        const insideWikiAppNav = wikiAppNavRanges.some(
-            r => token.startIndex >= r.Start && token.endIndex <= r.End
-        );
-        if (insideWikiAppNav) continue;
+        while (appNavCursor < wikiAppNavRanges.length && wikiAppNavRanges[appNavCursor].End <= token.startIndex) {
+            appNavCursor++;
+        }
+        const containingAppNav = wikiAppNavRanges[appNavCursor];
+        if (
+            containingAppNav &&
+            token.startIndex >= containingAppNav.Start &&
+            token.endIndex <= containingAppNav.End
+        ) {
+            continue;
+        }
         occupiedSpecialRanges.push({ Start: token.startIndex, End: token.endIndex });
 
         if (token.mode !== 'mention') continue;
@@ -168,13 +177,21 @@ export function ParseMessageCitations(text: string): ParsedCitationsResult {
     }
 
     // 2. Scan wiki-style citations: [[EntityName|RecordID|DisplayName]] and [[EntityName|RecordID]]
-    //    skipping any range already enclosed in a structured @{...} token.
+    //    skipping any range already enclosed in a structured @{...} token via an O(N) advancing cursor.
     const wikiMatches = ScanWikiCitationTokens(text, codeRanges);
+    let specialCursor = 0;
     for (const match of wikiMatches) {
-        const overlapsSpecial = occupiedSpecialRanges.some(
-            r => match.StartIndex < r.End && match.EndIndex > r.Start
-        );
-        if (overlapsSpecial) continue;
+        while (specialCursor < occupiedSpecialRanges.length && occupiedSpecialRanges[specialCursor].End <= match.StartIndex) {
+            specialCursor++;
+        }
+        const overlappingSpecial = occupiedSpecialRanges[specialCursor];
+        if (
+            overlappingSpecial &&
+            match.StartIndex < overlappingSpecial.End &&
+            match.EndIndex > overlappingSpecial.Start
+        ) {
+            continue;
+        }
 
         candidates.push({
             StartIndex: match.StartIndex,

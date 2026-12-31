@@ -466,7 +466,12 @@ export function BuildBraceScanIndex(text: string): BraceScanIndex {
         }
 
         if (ch === '{') {
-            stack.push(i);
+            // Only start tracking at an actual `@{` token prefix (or nested `{` inside one) so
+            // unrelated literal braces in surrounding prose or code cannot open string mode and
+            // mask subsequent valid mentions.
+            if (stack.length > 0 || (i > 0 && text[i - 1] === '@')) {
+                stack.push(i);
+            }
         } else if (ch === '}' && stack.length > 0) {
             const openIdx = stack.pop()!;
             matching[openIdx] = i;

@@ -73,12 +73,22 @@ function createService(opts?: { shift?: boolean; existingTab?: { id: string } | 
   service: NavigationService;
   stubs: ServiceStubs;
 } {
+  const openedTabs = new Map<string, { id: string; title: string; resourceRecordId?: string; configuration?: Record<string, unknown> }>();
+  const recordOpenedTab = (id: string, req: TabRequest): string => {
+    openedTabs.set(id, {
+      id,
+      title: req?.Title ?? 'Widget',
+      resourceRecordId: req?.ResourceRecordId,
+      configuration: req?.Configuration as Record<string, unknown> | undefined,
+    });
+    return id;
+  };
   const stubs: ServiceStubs = {
-    openTab: vi.fn(() => 'tab-opened'),
-    openTabForced: vi.fn(() => 'tab-forced'),
+    openTab: vi.fn((req: TabRequest) => recordOpenedTab('tab-opened', req)),
+    openTabForced: vi.fn((req: TabRequest) => recordOpenedTab('tab-forced', req)),
     setActiveTab: vi.fn(),
     updateTabTitle: vi.fn(),
-    getTab: vi.fn((id: string) => ({ id, title: 'Widget' })),
+    getTab: vi.fn((id: string) => openedTabs.get(id) ?? { id, title: 'Widget' }),
     updateTabConfiguration: vi.fn(),
   };
   const service = Object.create(NavigationService.prototype) as NavigationService;

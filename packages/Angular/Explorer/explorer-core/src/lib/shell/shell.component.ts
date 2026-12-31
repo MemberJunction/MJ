@@ -3059,6 +3059,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         newRecordValues: nrv,
         recordSource: 'none',
         formMode,
+        Provider: this.ProviderToUse,
       });
       return true;
     }

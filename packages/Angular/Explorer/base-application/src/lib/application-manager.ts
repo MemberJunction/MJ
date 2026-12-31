@@ -43,6 +43,10 @@ export class ApplicationManager {
   private activeAppSwitchToken = 0;
   /** Token of the app switch that has not finished yet, or null. */
   private pendingAppSwitchToken: number | null = null;
+  /** Application ID targeted by the currently pending switch, if any. */
+  private pendingAppSwitchTargetId: string | null = null;
+  /** True only when an external CancelPendingAppSwitch() expects the unwinding switch to reactivate currentApp. */
+  private pendingAppSwitchReactivatesCurrent = false;
   private userAppConfigs$ = new BehaviorSubject<UserAppConfig[]>([]);
   private activeApp$ = new BehaviorSubject<BaseApplication | null>(null);
   private loading$ = new BehaviorSubject<boolean>(false);
@@ -610,11 +614,15 @@ export class ApplicationManager {
 
     const switchToken = ++this.activeAppSwitchToken;
     this.pendingAppSwitchToken = switchToken;
+    this.pendingAppSwitchTargetId = newApp.ID;
+    this.pendingAppSwitchReactivatesCurrent = false;
     try {
       await this.runAppSwitch(currentApp, newApp, switchToken);
     } finally {
       if (this.pendingAppSwitchToken === switchToken) {
         this.pendingAppSwitchToken = null;
+        this.pendingAppSwitchTargetId = null;
+        this.pendingAppSwitchReactivatesCurrent = false;
       }
     }
   }
@@ -630,6 +638,8 @@ export class ApplicationManager {
     }
     this.activeAppSwitchToken++;
     this.pendingAppSwitchToken = null;
+    this.pendingAppSwitchTargetId = null;
+    this.pendingAppSwitchReactivatesCurrent = true;
   }
 
   /** Cancels an unfinished switch away from `currentApp`; does nothing when no switch is pending. */
@@ -639,6 +649,9 @@ export class ApplicationManager {
     }
     this.activeAppSwitchToken++;
     this.pendingAppSwitchToken = null;
+    this.pendingAppSwitchTargetId = null;
+    // This caller explicitly reactivates `currentApp` below, so the unwinding switch must not duplicate it.
+    this.pendingAppSwitchReactivatesCurrent = false;
     await currentApp.OnActivate();
   }
 
@@ -650,7 +663,8 @@ export class ApplicationManager {
     }
 
     if (switchToken !== this.activeAppSwitchToken || !this.isApplicationEnabledByOrg(newApp.ID)) {
-      if (this.pendingAppSwitchToken === null && currentApp && this.activeApp$.value === currentApp) {
+      if (this.pendingAppSwitchReactivatesCurrent && this.pendingAppSwitchToken === null && currentApp && this.activeApp$.value === currentApp) {
+        this.pendingAppSwitchReactivatesCurrent = false;
         await currentApp.OnActivate();
       }
       return;
@@ -660,8 +674,15 @@ export class ApplicationManager {
     await newApp.OnActivate();
 
     if (switchToken !== this.activeAppSwitchToken || !this.isApplicationEnabledByOrg(newApp.ID)) {
-      await newApp.OnDeactivate();
-      if (this.pendingAppSwitchToken === null && currentApp && this.activeApp$.value === currentApp) {
+      // Only deactivate `newApp` when it is neither currently active nor the destination of a newer switch.
+      const ownedByActiveOrPending =
+        this.activeApp$.value === newApp ||
+        (this.pendingAppSwitchTargetId != null && UUIDsEqual(this.pendingAppSwitchTargetId, newApp.ID));
+      if (!ownedByActiveOrPending) {
+        await newApp.OnDeactivate();
+      }
+      if (this.pendingAppSwitchReactivatesCurrent && this.pendingAppSwitchToken === null && currentApp && this.activeApp$.value === currentApp) {
+        this.pendingAppSwitchReactivatesCurrent = false;
         await currentApp.OnActivate();
       }
       return;

@@ -257,6 +257,45 @@ describe('ApplicationManager — Notetaker org governance (Notetaker.Enabled)', 
     expect(homeReactivated).toHaveBeenCalledTimes(1);
   });
 
+  it('does not double-activate Home on reselect or deactivate a destination owned by a newer switch (R4 M1)', async () => {
+    const manager = createManager();
+    await (manager as unknown as InternalAppManager).loadApplications();
+    const home = manager.GetAppById('11111111-1111-4111-8111-111111111111')!;
+    const other = manager.GetAppById(NOTETAKER_APPLICATION_ID)!;
+    await manager.SetActiveApp(home.ID);
+
+    // Case 1: Reselecting Home while switch to other is suspended calls home.OnActivate() exactly ONCE
+    let releaseFirst!: () => void;
+    vi.spyOn(other, 'OnActivate').mockImplementationOnce(
+      () => new Promise<void>(resolve => { releaseFirst = resolve; })
+    );
+    const homeActivate = vi.spyOn(home, 'OnActivate');
+    const firstSwitch = manager.SetActiveApp(other.ID);
+    await Promise.resolve();
+    await Promise.resolve();
+    await manager.SetActiveApp(home.ID);
+    releaseFirst();
+    await firstSwitch;
+    expect(homeActivate).toHaveBeenCalledTimes(1);
+
+    // Case 2: Second switch to the same destination must not be deactivated when the superseded switch unwinds
+    let releaseSlow!: () => void;
+    vi.spyOn(other, 'OnActivate').mockImplementationOnce(
+      () => new Promise<void>(resolve => { releaseSlow = resolve; })
+    );
+    const otherDeactivate = vi.spyOn(other, 'OnDeactivate');
+    const slowSwitch = manager.SetActiveApp(other.ID);
+    await Promise.resolve();
+    await Promise.resolve();
+    await manager.SetActiveApp(other.ID);
+    expect(manager.GetActiveApp()?.ID).toBe(other.ID);
+    otherDeactivate.mockClear();
+    releaseSlow();
+    await slowSwitch;
+    expect(otherDeactivate).not.toHaveBeenCalled();
+    expect(manager.GetActiveApp()?.ID).toBe(other.ID);
+  });
+
   it('persists adopted org-enabled session apps across ApplyInstanceConfiguration and syncFromEngine', async () => {
     const scopedAppId = '22222222-2222-4222-8222-222222222222';
     const manager = new ApplicationManager();

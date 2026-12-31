@@ -5,7 +5,7 @@ import { DashboardNavigationOptions, NavigationOptions, SwitchToAppOptions } fro
 import type { DrilldownNavigateRequest, NewRecordNavigationOptions } from './navigation.interfaces';
 import { IsRecordTabsStyle, RECORDS_RESOURCE_TYPE, FORM_MODE_QUERY_PARAM, IsRecordsTabConfiguration, RecordSourceContext, GetRecordSourceContext, TruncateRecordOriginChain } from './record-open-style';
 import { CompositeKey, Metadata, IsNewEntityRecordUrlId, LogError } from '@memberjunction/core';
-import type { PlatformSQL } from '@memberjunction/core';
+import type { IMetadataProvider, PlatformSQL } from '@memberjunction/core';
 import { fromEvent, BehaviorSubject, Subject, Subscription, Observable, combineLatest } from 'rxjs';
 import type { AppContextSnapshot } from '@memberjunction/ai-core-plus';
 import { map, distinctUntilChanged, filter, scan } from 'rxjs/operators';
@@ -241,7 +241,11 @@ export class NavigationService implements OnDestroy {
    * the `Open*` methods directly. Returns `true` when navigation may proceed, `false` if canceled.
    */
   public CheckBeforeNavigate(target: BeforeNavigateTarget): boolean {
-    return this.allowNavigation({ Target: target });
+    const op = this.beginNavigationOperation();
+    if (!this.allowNavigation({ Target: target }, op)) {
+      return false;
+    }
+    return !this.isOperationStale(op);
   }
 
   /**
@@ -1175,14 +1179,9 @@ export class NavigationService implements OnDestroy {
           }
           const liveTab = this.workspaceManager.GetTab(tabId);
           // Only retitle if the tab STILL hosts this exact entity + record (a reused preview
-          // tab in classic mode may have moved on to a different record while the lookup ran).
-          const tabCarriesRecordIdentity = Boolean(
-            liveTab?.resourceRecordId ||
-            liveTab?.configuration?.['Entity'] ||
-            liveTab?.configuration?.['entity'] ||
-            liveTab?.configuration?.['recordId']
-          );
-          if (liveTab && (!tabCarriesRecordIdentity || RecordTabShowsRecord(liveTab, { EntityName: entityName, RecordId: recordId }))) {
+          // tab in classic mode may have moved on to a different record or non-record page while
+          // the async record-name lookup ran).
+          if (liveTab && RecordTabShowsRecord(liveTab, { EntityName: entityName, RecordId: recordId })) {
             this.workspaceManager.UpdateTabTitle?.(tabId, formattedTitle);
           }
         })
@@ -1288,7 +1287,7 @@ export class NavigationService implements OnDestroy {
       }
       return context;
     }
-    return this.captureSourceContext(origin);
+    return this.captureSourceContext(origin, options?.Provider);
   }
 
   /**
@@ -1297,7 +1296,7 @@ export class NavigationService implements OnDestroy {
    * isn't itself a record) the nav page they were on. Rendered by the
    * breadcrumb strip as "App › Page › Record".
    */
-  private captureSourceContext(origin?: RecordTabOrigin): Record<string, unknown> {
+  private captureSourceContext(origin?: RecordTabOrigin, provider?: IMetadataProvider | null): Record<string, unknown> {
     const activeApp = origin?.App ?? this.appManager.GetActiveApp();
     if (!activeApp) {
       return {};
@@ -1319,7 +1318,7 @@ export class NavigationService implements OnDestroy {
       const parentRecordId = activeTab.resourceRecordId || activeTab.configuration?.['recordId'];
       if (typeof parentEntity === 'string' && typeof parentRecordId === 'string' && parentRecordId) {
         context['sourceTabId'] = activeTab.id;
-        const md = Metadata.Provider; // global-provider-ok: navigation service shell singleton resolves parent entity and cached record names using global metadata cache
+        const md = provider ?? Metadata.Provider; // global-provider-ok: navigation service shell singleton resolves parent entity and cached record names using caller provider or global metadata cache
         const parentEntityInfo = md?.EntityByName(parentEntity);
         const parentKey = typeof CompositeKey?.FromURLSegment === 'function' ? CompositeKey.FromURLSegment(parentEntityInfo, parentRecordId) : new CompositeKey();
         const cachedParentName = md ? md.GetCachedRecordNameOnlyIfCached(parentEntity, parentKey) : undefined;
@@ -1375,10 +1374,16 @@ export class NavigationService implements OnDestroy {
     if (!app) {
       return false;
     }
+    const op = this.beginNavigationOperation();
     const navItems = await app.GetNavItems();
+    if (this.isOperationStale(op)) {
+      return false;
+    }
     const home = navItems.find(i => i.isDefault) ?? navItems[0];
-    const switched = await this.SwitchToApp(appId, home?.Label);
-    if (!switched) {
+    const switched = await this.SwitchToApp(appId, home?.Label, undefined, {
+      CancelSignal: op.AbortController.signal,
+    });
+    if (!switched || this.isOperationStale(op)) {
       return false;
     }
     const tabId = this.workspaceManager.GetActiveTabId();
@@ -1393,9 +1398,12 @@ export class NavigationService implements OnDestroy {
     }
     if (Object.keys(clear).length > 0) {
       this.applyQueryParamsToTab(tabId, clear);
+      if (this.isOperationStale(op) || !this.verifyDestinationTabOwnership(tabId, appId)) {
+        return false;
+      }
     }
     this.NotifyQueryParamsChanged(tabId, {}, true);
-    return true;
+    return !this.isOperationStale(op);
   }
 
   /**
@@ -1435,6 +1443,7 @@ export class NavigationService implements OnDestroy {
         sourceTab.configuration?.['Entity'] === origin.sourceRecordEntity &&
         sourceTab.resourceRecordId === origin.sourceRecordId;
       if (sourceTab && stillParent) {
+        const op = this.beginNavigationOperation();
         if (!this.allowNavigation({
           Target: {
             Kind: 'entity-record',
@@ -1443,7 +1452,7 @@ export class NavigationService implements OnDestroy {
             RecordId: origin.sourceRecordId,
             Label: sourceTab.title
           }
-        })) {
+        }, op) || this.isOperationStale(op)) {
           return;
         }
         this.workspaceManager.SetActiveTab(sourceTab.id);
@@ -1484,6 +1493,7 @@ export class NavigationService implements OnDestroy {
         (!origin.sourceAppId || UUIDsEqual(sourceTab.applicationId, origin.sourceAppId)) &&
         samePage;
       if (sourceTab && stillSourcePage) {
+        const op = this.beginNavigationOperation();
         if (!this.allowNavigation({
           Target: {
             Kind: 'nav-item',
@@ -1492,7 +1502,7 @@ export class NavigationService implements OnDestroy {
             Label: origin.sourceNavLabel ?? sourceTab.title,
             Options: origin.sourceQueryParams ? { queryParams: origin.sourceQueryParams } : undefined
           }
-        })) {
+        }, op) || this.isOperationStale(op)) {
           return;
         }
         // Restore the tab's query params to the capture-time snapshot BEFORE
@@ -1509,6 +1519,9 @@ export class NavigationService implements OnDestroy {
         Object.assign(restore, origin.sourceQueryParams ?? {});
         if (Object.keys(restore).length > 0) {
           this.applyQueryParamsToTab(sourceTab.id, restore);
+          if (this.isOperationStale(op)) {
+            return;
+          }
         }
         // FORCE delivery: the component's state may have drifted while its
         // last-delivered params already equal the snapshot — the reactive
@@ -1516,11 +1529,17 @@ export class NavigationService implements OnDestroy {
         // dashboard's home instead of the captured section).
         if (origin.sourceQueryParams && Object.keys(origin.sourceQueryParams).length > 0) {
           this.NotifyQueryParamsChanged(sourceTab.id, origin.sourceQueryParams, true);
+          if (this.isOperationStale(op)) {
+            return;
+          }
         }
         // Set the app context first so the shell's nav renders the right
         // app the moment the tab activates (activation alone would also
         // flip it, but explicit sequencing avoids a visible two-step).
         await this.appManager.SetActiveApp(sourceTab.applicationId);
+        if (this.isOperationStale(op) || !this.verifyDestinationTabOwnership(sourceTab.id, sourceTab.applicationId)) {
+          return;
+        }
         this.workspaceManager.SetActiveTab(sourceTab.id);
         return;
       }
@@ -2358,7 +2377,7 @@ export class NavigationService implements OnDestroy {
           targetTabId = this.openNavItemInternal(appId, navItem, app.GetColor(), undefined, op);
         }
 
-        if (!this.verifyDestinationTabOwnership(targetTabId, appId)) {
+        if (this.isOperationStale(op) || !this.verifyDestinationTabOwnership(targetTabId, appId)) {
           return false;
         }
 
@@ -2370,7 +2389,7 @@ export class NavigationService implements OnDestroy {
             return false;
           }
         }
-        return true;
+        return !this.isOperationStale(op);
       }
       if (switchOptions?.RequireNavItemMatch) {
         return false;
@@ -2401,7 +2420,7 @@ export class NavigationService implements OnDestroy {
       }
     }
 
-    if (!this.verifyDestinationTabOwnership(targetTabId, appId)) {
+    if (this.isOperationStale(op) || !this.verifyDestinationTabOwnership(targetTabId, appId)) {
       return false;
     }
 
@@ -2412,7 +2431,7 @@ export class NavigationService implements OnDestroy {
         return false;
       }
     }
-    return true;
+    return !this.isOperationStale(op);
   }
 
   /**

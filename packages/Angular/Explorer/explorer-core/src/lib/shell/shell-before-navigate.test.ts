@@ -328,4 +328,29 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
     invalidate.call(shell);
     expect(nav.ShiftClickOpensNewTab).toBe(false);
   });
+
+  it('keeps a newer shell OnAppSwitch when an older chat OpenAppFromChat resolves afterward (R4 H1)', async () => {
+    const inbox = createApp('app-1', 'Inbox');
+    const data = createApp('app-2', 'Data Explorer');
+    const { nav, manager, appManager } = createNavigationService([data, inbox]);
+    const shell = createShell(nav, manager, appManager);
+
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    inbox.GetNavItems = async () => {
+      await gate;
+      return [NAV_ITEM];
+    };
+
+    const pending = nav.OpenAppFromChat({
+      AppNameOrID: 'Inbox',
+      NavItemName: NAV_ITEM.Label,
+    });
+
+    await shell.OnAppSwitch(data.ID);
+    release();
+
+    expect(await pending).toBe(false);
+    expect(appManager.GetActiveApp()).toBe(data);
+  });
 });

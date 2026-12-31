@@ -317,4 +317,22 @@ describe('App Navigation Chips — parsing, sanitization & plain-text conversion
         expect(parsed.Citations).toHaveLength(0);
         expect(parsed.Occurrences).toHaveLength(0);
     });
+
+    it('keeps ParseMessageCitations strictly linear on large alternating JSON and bracket chip streams and ignores prose braces (R4 M5/L2)', () => {
+        const pairs = Array.from({ length: 4000 }, (_, i) =>
+            `@{type:"app", app:"Inbox", label:"App ${i}"} [[app:Inbox|Link ${i}]]`
+        ).join(' ');
+        const start = performance.now();
+        const parsedLarge = ParseMessageCitations(pairs);
+        const elapsedMs = performance.now() - start;
+        expect(parsedLarge.Citations).toHaveLength(0);
+        expect(elapsedMs).toBeLessThan(150);
+
+        // Unmatched literal prose brace + quote must never mask a subsequent valid mention/citation
+        const proseWithBrace =
+            'Use { "example without closing brace and then see @{"type":"record","entityName":"MJ: Users","ID":"u-7","name":"Bob"}';
+        const parsedProse = ParseMessageCitations(proseWithBrace);
+        expect(parsedProse.Citations).toHaveLength(1);
+        expect(parsedProse.Citations[0].DisplayName).toBe('Bob');
+    });
 });
