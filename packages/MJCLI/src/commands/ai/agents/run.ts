@@ -59,7 +59,7 @@ export default class AgentsRun extends Command {
       description: 'Show detailed execution information',
     }),
     timeout: Flags.integer({
-      description: 'Execution timeout in milliseconds',
+      description: 'Cancel the run after this many milliseconds and exit with an error',
       default: 300000, // 5 minutes
     }),
   };

@@ -88,8 +88,8 @@ export interface GenerateManifestOptions {
 
     /**
      * When true (the default), compares manifest-imported packages against the
-     * app's `package.json` dependencies and automatically adds any that are
-     * missing. This prevents `MODULE_NOT_FOUND` errors after npm publish, since
+     * app's `package.json` dependencies and peerDependencies, and automatically
+     * adds any declared in neither to `dependencies`. This prevents `MODULE_NOT_FOUND` errors after npm publish, since
      * transitive packages discovered during the dependency walk may not be
      * declared as direct dependencies.
      *
@@ -1601,9 +1601,9 @@ interface DependencyReconciliationResult {
 
 /**
  * Compares the set of packages imported by the manifest against the app's
- * declared `dependencies` in package.json. Any manifest-imported package that
- * is not already a direct dependency is added using the version from its
- * resolved package.json on disk.
+ * declared `dependencies` and `peerDependencies` in package.json. Any
+ * manifest-imported package declared in neither is added to `dependencies`
+ * using the version from its resolved package.json on disk.
  *
  * This prevents `MODULE_NOT_FOUND` errors when packages are published to npm,
  * since transitive dependencies may not be resolvable without explicit
@@ -1619,11 +1619,15 @@ function reconcileDependencies(
     const pkgText = fs.readFileSync(pkgPath, 'utf-8');
     const pkg = JSON.parse(pkgText);
     const currentDeps: Record<string, string> = pkg.dependencies || {};
+    // A peer is declared too: the host installs it. Adding it to `dependencies` at the version on
+    // disk would make every host on a later release install a second copy, and two copies of an
+    // MJ or Open App package split the ClassFactory registry.
+    const declared: Record<string, string> = { ...(pkg.peerDependencies || {}), ...currentDeps };
 
-    const missing = findMissingDependencies(manifestPackages, currentDeps, depTree);
+    const missing = findMissingDependencies(manifestPackages, declared, depTree);
 
     if (Object.keys(missing).length === 0) {
-        log('All manifest-imported packages are already declared as dependencies.');
+        log('All manifest-imported packages are already declared as dependencies or peerDependencies.');
         return { Added: {}, Changed: false };
     }
 

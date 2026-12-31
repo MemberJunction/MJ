@@ -27829,10 +27829,6 @@ export class MJCalendarAvailabilityAccount_ {
     @MaxLength(100)
     OwnerUser?: string;
         
-    @Field({nullable: true}) 
-    @MaxLength(200)
-    InboxAccount?: string;
-        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -64630,10 +64626,6 @@ export class MJInboxEntityLink_ {
     _mj__UpdatedAt: Date;
         
     @Field({nullable: true}) 
-    @MaxLength(500)
-    Message?: string;
-        
-    @Field({nullable: true}) 
     @MaxLength(100)
     ResolvedForUser?: string;
         
@@ -65426,10 +65418,6 @@ export class MJInboxMessage_ {
     RuleEvaluationJSON?: string;
         
     @Field({nullable: true}) 
-    @MaxLength(200)
-    Account?: string;
-        
-    @Field({nullable: true}) 
     @MaxLength(100)
     OwnerUser?: string;
         
@@ -66168,10 +66156,6 @@ export class MJInboxThread_ {
         
     @Field() 
     _mj__UpdatedAt: Date;
-        
-    @Field({nullable: true}) 
-    @MaxLength(200)
-    Account?: string;
         
     @Field({nullable: true}) 
     @MaxLength(100)
