@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "48df3b9d",
-  "RecordedAt": "2026-12-28T09:58:47.235Z",
+  "RecordedAt": "2026-12-31T09:50:11.641Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Dismiss the Welcome tour modal first so we can interact with the top bar.",
+      "Instruction": "Dismiss the Welcome to MemberJunction tour modal by clicking 'Not now' so we can access the application switcher.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -40,7 +40,7 @@
       }
     },
     {
-      "Instruction": "The welcome tour modal is dismissed. Now I will click the application switcher dropdown next to the logo (element [2]) to switch to Data Explorer.",
+      "Instruction": "The welcome modal is dismissed. Next, I will click the application switcher dropdown next to the logo to switch to Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -65,7 +65,7 @@
       }
     },
     {
-      "Instruction": "The application switcher is open. I will click 'Data Explorer' (element [13]) to switch to Data Explorer.",
+      "Instruction": "The application switcher is open and 'Data Explorer' is visible at index 13. I will click it to switch to Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -94,7 +94,7 @@
       }
     },
     {
-      "Instruction": "Data Explorer has finished loading. I will click the 'Queries' tab in the top bar (element [6]) to open the Queries section.",
+      "Instruction": "We are in Data Explorer. I will click the 'Queries' link in the top bar (index 6) to open the Queries section.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -122,7 +122,32 @@
       }
     },
     {
-      "Instruction": "We're on the Queries section. A 'Guided Tour' popup is covering the lower part of the page. I'll dismiss it with 'Not now' so I can work with the query panel. Next I'll click the '+' (New Query) icon ",
+      "Instruction": "We are in Data Explorer -> Queries. I will click the '+' (New Query) icon in the query panel header (index 18) to open the New Query drawer for checkpoint 1 (create-drawer).",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 163,
+            "YMin": 185,
+            "XMax": 189,
+            "YMax": 211
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "The New Query drawer is open, showing Name, Category, Status, Reusable, Description, and SQL editor. I will set checkpointReached to 'create-drawer', dismiss the Guided Tour modal, and fill in the Nam",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -148,32 +173,7 @@
       }
     },
     {
-      "Instruction": "Guided tour popup is dismissed. I will click the '+' (New Query) icon in the QUERIES panel header (element [18]) to open the New Query drawer for checkpoint (1) create-drawer.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "New Query",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/button[1]",
-          "BoundingBox": {
-            "XMin": 163,
-            "YMin": 185,
-            "XMax": 189,
-            "YMax": 211
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
-      }
-    },
-    {
-      "Instruction": "The New Query drawer is open and renders Name, Category dropdown, Status dropdown, Reusable checkbox, Description, and SQL code editor. I will record checkpoint 'create-drawer', enter 'CU Regression T",
+      "Instruction": "The New Query drawer is open, showing Name, Category, Status, Reusable, Description, and SQL editor. I will set checkpointReached to 'create-drawer', dismiss the Guided Tour modal, and fill in the Nam",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "type",
@@ -193,16 +193,15 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The New Query drawer is open and renders Name, Category dropdown, Status dropdown, Reusable checkbox, Description, and SQL code editor. I will record checkpoint 'create-drawer', enter 'CU Regression T",
+      "Instruction": "The New Query drawer is open, showing Name, Category, Status, Reusable, Description, and SQL editor. I will set checkpointReached to 'create-drawer', dismiss the Guided Tour modal, and fill in the Nam",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "type",
-        "Text": "SELECT 1 AS TestValue",
+        "Text": "SELECT 1 AS Test",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
@@ -221,7 +220,7 @@
       }
     },
     {
-      "Instruction": "Both Name and SQL are filled in, and the Save button is enabled. I will click Save (element [37]) to save the new query and close the drawer.",
+      "Instruction": "Name and SQL are filled in. I will click the Save button (index 42) to save the new query and complete the create-drawer checkpoint.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -246,7 +245,7 @@
       }
     },
     {
-      "Instruction": "The new query 'CU Regression Test Query' was saved and is now selected. Next, I will click the 'Edit Query' button (element [29]) to open the Edit Query drawer for checkpoint (2) edit-drawer.",
+      "Instruction": "CU Regression Test Query is saved and open, completing create-drawer. Next, I will click the Edit Query button (index 29) to open the Edit Query drawer for checkpoint 2 (edit-drawer).",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "click",
@@ -268,10 +267,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
-      }
+      },
+      "CheckpointsSeen": [
+        "create-drawer"
+      ]
     },
     {
-      "Instruction": "The Edit Query drawer is open and pre-populated with the query's Name ('CU Regression Test Query'), SQL ('SELECT 1 AS TestValue'), Category, and Status fields. I will record checkpoint 'edit-drawer' a",
+      "Instruction": "The Edit Query drawer is open and pre-populated with Name ('CU Regression Test Query'), SQL ('SELECT 1 AS Test'), Category, and Status. This completes checkpoint 2 (edit-drawer). I will close the draw",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "click",
@@ -296,7 +298,7 @@
       }
     },
     {
-      "Instruction": "The Edit Query drawer is now closed. Next, for checkpoint (3) name-required-validation, I will click the '+' (New Query) button (element [18]) to open the New Query drawer.",
+      "Instruction": "The Edit Query drawer is closed. I will click the '+' (New Query) button (index 18) to open the New Query drawer for checkpoint 3 (name-required-validation).",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "click",
@@ -321,11 +323,11 @@
       }
     },
     {
-      "Instruction": "The New Query drawer is open with Name empty. The Save button appears dimmed/disabled. This satisfies name-required-validation. Next I'll type a name to make the drawer dirty for the discard-confirm c",
+      "Instruction": "The New Query drawer is open with Name blank and the Save button disabled/dimmed. This satisfies the 'name-required-validation' checkpoint. Next, I will type a name into the Query Name field (index 43",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "type",
-        "Text": "Draft query",
+        "Text": "Dirty Test",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
@@ -346,7 +348,7 @@
       }
     },
     {
-      "Instruction": "The New Query drawer is dirty with 'Draft query' in Name. I will click the Close ('X') button (element [42]) to trigger the discard-unsaved-changes confirmation prompt for checkpoint (4) unsaved-disca",
+      "Instruction": "The New Query drawer is open with Name blank and the Save button disabled/dimmed. This satisfies the 'name-required-validation' checkpoint. Next, I will type a name into the Query Name field (index 43",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "click",
@@ -366,12 +368,11 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The 'You have unsaved changes. Discard them?' confirmation dialog is now visible, satisfying checkpoint (4) unsaved-discard-confirm. I will record the checkpoint and click 'Confirm' (element [52]) to ",
+      "Instruction": "The 'You have unsaved changes. Discard them?' confirmation dialog is displayed, completing checkpoint 4 (unsaved-discard-confirm). I will click Confirm (index 52) to discard the changes and close the ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "click",
@@ -397,7 +398,7 @@
       }
     },
     {
-      "Instruction": "The New Query drawer is now closed. For checkpoint (5) category-scoped-new, I will hover over the 'Accounting' category folder header (element [41]) to reveal its per-category '+' (New query in Accoun",
+      "Instruction": "The New Query drawer is closed. Now for checkpoint 5 (category-scoped-new), I will hover over the 'Accounting' category folder header (index 41) to reveal its per-category '+' (New query in Accounting",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "hover",
@@ -420,7 +421,7 @@
       }
     },
     {
-      "Instruction": "Hovering over the Accounting category folder header revealed the 'New query in Accounting' ('+') button (element [28]). I will click it to open the New Query drawer and verify that Accounting is pre-s",
+      "Instruction": "Hovering over the Accounting folder revealed the 'New query in Accounting' ('+') button (index 28). I will click it to open the New Query drawer with Accounting pre-selected.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "click",
@@ -454,7 +455,6 @@
   ],
   "EndCheckpoints": [
     "category-scoped-new",
-    "create-drawer",
     "edit-drawer",
     "name-required-validation",
     "unsaved-discard-confirm"

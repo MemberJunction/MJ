@@ -1,0 +1,101 @@
+{
+  "TestId": "6B3A9B07-8FAB-4987-8C84-586E402BACB9",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "820b5257",
+  "RecordedAt": "2026-12-31T10:30:20.427Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The Library workspace has loaded cleanly. I will click the 'Create New' button (index 16) in the Library toolbar as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/library/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create New",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-library-resource[1]/mj-library-workspace[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[6]",
+          "BoundingBox": {
+            "XMin": 1130,
+            "YMin": 111,
+            "XMax": 1256,
+            "YMax": 144
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/Library"
+      }
+    },
+    {
+      "Instruction": "The Create in Library dialog opened from the Create New button. The goal's next step is to select the Diagram option. The 'MJ Diagram' card is visible in the Blank tab at the right side of the dialog.",
+      "UrlBefore": "http://localhost:4200/app/library/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "MJ Diagram\nMulti-page stencils, connectors, Brand Kits & live data cards",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-library-resource[1]/mj-library-workspace[1]/mj-library-create-dialog[1]/mj-dialog[1]/div[1]/div[1]/div[2]/div[1]/div[2]/button[4]",
+          "Scope": "dialog:Create in Library",
+          "BoundingBox": {
+            "XMin": 644,
+            "YMin": 279,
+            "XMax": 956,
+            "YMax": 355
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/Library"
+      }
+    },
+    {
+      "Instruction": "MJ Diagram is selected and the Title field updated to 'Untitled Diagram'. Now I will click '+ Create & Open in Studio' (index 58) to create and open the new diagram artifact.",
+      "UrlBefore": "http://localhost:4200/app/library/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create & Open in Studio",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-library-resource[1]/mj-library-workspace[1]/mj-library-create-dialog[1]/mj-dialog[1]/div[1]/div[1]/mj-dialog-actions[1]/div[1]/button[1]",
+          "Scope": "dialog:Create in Library",
+          "BoundingBox": {
+            "XMin": 320,
+            "YMin": 621,
+            "XMax": 563,
+            "YMax": 665
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/Library"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}
