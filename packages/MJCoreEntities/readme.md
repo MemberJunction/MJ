@@ -589,6 +589,13 @@ Permission levels are hierarchical: **Owner** > **Edit** > **View**. The engine 
 - Forwards an explicit `contextUser?: UserInfo` and `provider?: IMetadataProvider` to every `GetEntityObject`, `RunView`, and entity permission check (denying promotion when the user lacks Read + Update permissions on the host entity).
 - Performs compensating rollback if `v1` version or link persistence fails, and handles `UQ_RecordArtifact_Record_Artifact_Role` unique collisions idempotently by returning the existing link (`LinkReusedExisting: true`).
 
+### `ArtifactLockValidation`
+
+`src/custom/ArtifactLockValidation.ts` validates content and `Configuration` mutations against Markdown block/heading locks, Slide Deck slide/region locks (`Locked`, `LockedByUserID`, `AllowEditors`), and Spreadsheet protected ranges (`ProtectedRanges`):
+
+- `ValidateArtifactContentMutationAgainstLocks(currentContent, nextContent, actorUserId?, isOwner?, options?)` returns `{ Allowed, Reason? }` (`ArtifactLockValidationResult`), evaluating both primary `Content` and optional `currentConfiguration` / `nextConfiguration` (`ArtifactLockValidationOptions`), enforcing unique `SlideID`/`RegionID`/`SheetID`/`RangeID` identifiers, preventing non-owner lock spoofing or overlapping range hijacking, blocking structural row/column/sort/merge edits affecting protected ranges, and indexing sparse/wide protected ranges for fast cell-diff checks.
+- `MakePreParsedWorkbookCacheKey(content, configuration?)` produces an unambiguous composite cache key for `options.preParsedWorkbooks` so `.xlsx` payloads paired with different JSON `Configuration` overrides never share cached `WorkbookSpec` instances.
+
 ## View Filter Architecture
 
 The `UserViewEntityExtended` converts structured filter JSON into SQL WHERE clauses:
