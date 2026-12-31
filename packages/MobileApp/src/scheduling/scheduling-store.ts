@@ -60,6 +60,7 @@ export class MobileSchedulingStore extends BaseSingleton<MobileSchedulingStore> 
     private readonly listeners = new Set<StoreListener>();
     private sessionGen = 0;
     private requestGen = 0;
+    private userPinnedDate = false;
 
     protected constructor() {
         super();
@@ -70,6 +71,14 @@ export class MobileSchedulingStore extends BaseSingleton<MobileSchedulingStore> 
     }
 
     public GetSnapshot(): MobileSchedulingStoreSnapshot {
+        // Compute today dynamically while unpinned & unloaded so staying alive past midnight
+        // never leaves the store frozen on yesterday's singleton-creation date.
+        if (!this.userPinnedDate && !this.snapshot.Loaded) {
+            const todayIso = FormatCalendarDateKey(new Date());
+            if (this.snapshot.DateIso !== todayIso) {
+                this.snapshot = { ...this.snapshot, DateIso: todayIso };
+            }
+        }
         return this.snapshot;
     }
 
@@ -84,18 +93,24 @@ export class MobileSchedulingStore extends BaseSingleton<MobileSchedulingStore> 
     public Reset(): void {
         this.sessionGen++;
         this.requestGen++;
+        this.userPinnedDate = false;
         this.snapshot = buildInitialSnapshot();
         this.emit();
     }
 
     /** Injects a deterministic snapshot for unit tests. */
     public SetSnapshotForTesting(patch: Partial<MobileSchedulingStoreSnapshot>): void {
+        if (patch.DateIso !== undefined) {
+            this.userPinnedDate = true;
+        }
         this.snapshot = { ...this.snapshot, ...patch };
         this.emit();
     }
 
     /** Updates the target availability date (`YYYY-MM-DD`) and refreshes live slots. */
     public SetDateIso(dateIso: string): void {
+        const todayIso = FormatCalendarDateKey(new Date());
+        this.userPinnedDate = dateIso !== todayIso;
         if (this.snapshot.DateIso === dateIso) return;
         this.snapshot = { ...this.snapshot, DateIso: dateIso };
         this.emit();
@@ -114,13 +129,21 @@ export class MobileSchedulingStore extends BaseSingleton<MobileSchedulingStore> 
     public async Refresh(provider?: IMetadataProvider, contextUser?: UserInfo): Promise<void> {
         const session = this.sessionGen;
         const reqGen = ++this.requestGen;
-        this.snapshot = { ...this.snapshot, Loading: true, Error: null };
+        const effectiveDateIso = this.userPinnedDate
+            ? this.snapshot.DateIso
+            : FormatCalendarDateKey(new Date());
+        this.snapshot = {
+            ...this.snapshot,
+            DateIso: effectiveDateIso,
+            Loading: true,
+            Error: null,
+        };
         this.emit();
 
         const [availRes, typesRes] = await Promise.all([
             LoadMobileUnifiedAvailabilityFromMJ(
                 {
-                    DateIso: this.snapshot.DateIso,
+                    DateIso: effectiveDateIso,
                     DurationMinutes: this.snapshot.DurationMinutes,
                     Perspective: 'Owner',
                 },

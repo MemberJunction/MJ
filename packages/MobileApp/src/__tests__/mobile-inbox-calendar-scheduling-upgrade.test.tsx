@@ -46,16 +46,22 @@ import {
 } from '@/calendar/MobileCalendarScreen';
 import { MOBILE_CALENDAR_REMOTE_OPS } from '@/data/services/mobile-calendar';
 import {
+    DEFAULT_MOBILE_CALENDAR_VIEW_MODE,
     ExtractMobileInboxCalendarPrefs,
+    FlushMobileInboxUserSettings,
     LoadMobileInboxUserSettings,
     MergeMobileInboxCalendarPrefs,
+    QueueMobileInboxUserSettingsPatch,
+    ResetMobileInboxUserSettingsWriter,
     SaveMobileInboxUserSettingsPatch,
 } from '@/data/services/mobile-inbox-user-settings';
 import {
     BuildBookingLinkUrl,
     MJ_SCHEDULING_EVENT_TYPES_ENTITY,
     MOBILE_SCHEDULING_REMOTE_OPS,
+    ResolvePublicBookingBaseUrl,
 } from '@/data/services/mobile-scheduling';
+import { Env } from '@/config/env';
 import { SetAppearance } from '@/data/preferences';
 import { MobileInboxStore } from '@/inbox/inbox-store';
 import { MobileInboxScreen } from '@/inbox/MobileInboxScreen';
@@ -318,6 +324,7 @@ describe('UserInfoEngine Inbox & Calendar preferences round-trip', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         settingsBag.clear();
+        ResetMobileInboxUserSettingsWriter();
         const mockProvider = {
             CurrentUser: testUser,
             EntityByName: () => null,
@@ -342,6 +349,7 @@ describe('UserInfoEngine Inbox & Calendar preferences round-trip', () => {
     });
 
     afterEach(() => {
+        ResetMobileInboxUserSettingsWriter();
         vi.restoreAllMocks();
         MobileInboxStore.Instance.Reset();
         MobileCalendarStore.Instance.Reset();
@@ -416,6 +424,158 @@ describe('UserInfoEngine Inbox & Calendar preferences round-trip', () => {
         expect(merged.Calendar.SchedulingOpen).toBe(true);
         expect(merged.Calendar.ViewMode).toBe('week');
         expect(merged.Layout.CalendarViewMode).toBe('week');
+    });
+
+    it('N1: tapping Inbox on Mobile preserves desktop ActiveView folder keys (sent, archive) instead of overwriting them', async () => {
+        const seed = ParseInboxUserSettings(null);
+        seed.Stream.ActiveView = 'sent';
+        seed.Calendar.SchedulingOpen = false;
+        settingsBag.set(INBOX_USER_SETTINGS_KEY, SerializeInboxUserSettings(seed));
+
+        const debouncedSpy = vi
+            .spyOn(UserInfoEngine.Instance, 'SetSettingDebounced')
+            .mockImplementation((key: string, value: string) => {
+                settingsBag.set(key, value);
+            });
+
+        await MobileInboxStore.Instance.HydrateUserSettings();
+        expect(MobileInboxStore.Instance.GetSnapshot().ActiveView).toBe('sent');
+
+        // Tapping Inbox while desktop ActiveView is 'sent' must be a no-op (must NOT overwrite with 'inbox')
+        MobileInboxStore.Instance.SetSurfaceMode('inbox');
+        await FlushMobileInboxUserSettings();
+        expect(MobileInboxStore.Instance.GetSnapshot().ActiveView).toBe('sent');
+        expect(debouncedSpy).not.toHaveBeenCalled();
+
+        // Switching to Scheduling and back to Inbox preserves 'sent'
+        MobileInboxStore.Instance.SetSurfaceMode('scheduling');
+        await FlushMobileInboxUserSettings();
+        expect(MobileInboxStore.Instance.GetSnapshot().ActiveView).toBe('sent');
+        expect(MobileInboxStore.Instance.GetSnapshot().SchedulingOpen).toBe(true);
+
+        MobileInboxStore.Instance.SetSurfaceMode('inbox');
+        await FlushMobileInboxUserSettings();
+        expect(MobileInboxStore.Instance.GetSnapshot().ActiveView).toBe('sent');
+        expect(MobileInboxStore.Instance.GetSnapshot().SchedulingOpen).toBe(false);
+        expect(ParseInboxUserSettings(settingsBag.get(INBOX_USER_SETTINGS_KEY)).Stream.ActiveView).toBe('sent');
+
+        // Switching to Calendar and back to Inbox restores 'sent'
+        MobileInboxStore.Instance.SetSurfaceMode('calendar');
+        await FlushMobileInboxUserSettings();
+        expect(MobileInboxStore.Instance.GetSnapshot().ActiveView).toBe('calendar');
+
+        MobileInboxStore.Instance.SetSurfaceMode('inbox');
+        await FlushMobileInboxUserSettings();
+        expect(MobileInboxStore.Instance.GetSnapshot().ActiveView).toBe('sent');
+        expect(ParseInboxUserSettings(settingsBag.get(INBOX_USER_SETTINGS_KEY)).Stream.ActiveView).toBe('sent');
+    });
+
+    it('N2: coalesces rapid toggles through single-writer SetSettingDebounced and serializes concurrent SaveMobileInboxUserSettingsPatch calls', async () => {
+        const debouncedSpy = vi
+            .spyOn(UserInfoEngine.Instance, 'SetSettingDebounced')
+            .mockImplementation((key: string, value: string) => {
+                settingsBag.set(key, value);
+            });
+
+        // Rapid synchronous burst of 3 UI toggles must coalesce into ONE SetSettingDebounced write!
+        const p1 = QueueMobileInboxUserSettingsPatch({ UnreadOnly: true });
+        const p2 = QueueMobileInboxUserSettingsPatch({ HasAttachmentsOnly: true });
+        const p3 = QueueMobileInboxUserSettingsPatch({ Density: 'compact' });
+        await Promise.all([p1, p2, p3]);
+
+        expect(debouncedSpy).toHaveBeenCalledTimes(1);
+        const coalesced = ParseInboxUserSettings(settingsBag.get(INBOX_USER_SETTINGS_KEY));
+        expect(coalesced.Stream.UnreadOnly).toBe(true);
+        expect(coalesced.Stream.HasAttachmentsOnly).toBe(true);
+        expect(coalesced.Layout.Density).toBe('compact');
+
+        // Concurrent immediate saves must execute strictly sequentially (max 1 in-flight SetSetting)
+        let inFlight = 0;
+        let maxInFlight = 0;
+        vi.spyOn(UserInfoEngine.Instance, 'SetSetting').mockImplementation(
+            async (key: string, value: string) => {
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                await new Promise((r) => setTimeout(r, 10));
+                settingsBag.set(key, value);
+                inFlight -= 1;
+                return true;
+            },
+        );
+
+        await Promise.all([
+            SaveMobileInboxUserSettingsPatch({ CalendarViewMode: 'month' }),
+            SaveMobileInboxUserSettingsPatch({ HiddenCalendarSourceIDs: ['src-a'] }),
+        ]);
+        expect(maxInFlight).toBe(1);
+        const finalSettings = ParseInboxUserSettings(settingsBag.get(INBOX_USER_SETTINGS_KEY));
+        expect(finalSettings.Calendar.ViewMode).toBe('month');
+        expect(finalSettings.Calendar.HiddenCalendarSourceIDs).toEqual(['src-a']);
+    });
+
+    it('N3: guards in-flight background HydrateUserSettings so user edits made while loading are never overwritten', async () => {
+        const staleServer = ParseInboxUserSettings(null);
+        staleServer.Layout.Density = 'comfortable';
+        staleServer.Stream.UnreadOnly = true;
+        staleServer.Stream.HasAttachmentsOnly = false;
+        staleServer.Calendar.ViewMode = 'day';
+        staleServer.Layout.CalendarViewMode = 'day';
+        staleServer.Calendar.HiddenCalendarSourceIDs = [];
+        settingsBag.set(INBOX_USER_SETTINGS_KEY, SerializeInboxUserSettings(staleServer));
+
+        let releaseConfig!: () => void;
+        const configGate = new Promise<void>((resolve) => {
+            releaseConfig = resolve;
+        });
+        vi.spyOn(UserInfoEngine.Instance, 'Loaded', 'get').mockReturnValue(false);
+        const slowProvider = {
+            CurrentUser: testUser,
+            ProviderType: 'Network',
+            EntityByName: () => null,
+            Entities: [],
+            RunViews: vi.fn(),
+        } as unknown as IMetadataProvider;
+        Metadata.Provider = slowProvider;
+        vi.spyOn(UserInfoEngine.Instance, 'Config').mockImplementation(() => configGate);
+        vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+
+        const calHydrate = MobileCalendarStore.Instance.HydrateUserSettings(slowProvider, testUser);
+        const inboxHydrate = MobileInboxStore.Instance.HydrateUserSettings(slowProvider, testUser);
+
+        // User changes preferences while background hydration is still in flight
+        MobileCalendarStore.Instance.SetViewMode('month');
+        MobileCalendarStore.Instance.ToggleSourceVisibility('src-user-hidden');
+        MobileInboxStore.Instance.SetDensity('compact');
+        MobileInboxStore.Instance.SetHasAttachmentsOnly(true);
+        MobileInboxStore.Instance.SetFilter('outlook');
+
+        releaseConfig();
+        await Promise.all([calHydrate, inboxHydrate]);
+
+        // Stale server values MUST NOT overwrite any choice the user just made
+        expect(MobileCalendarStore.Instance.GetSnapshot().ViewMode).toBe('month');
+        expect(MobileCalendarStore.Instance.GetSnapshot().HiddenSourceIDs).toEqual([
+            'src-user-hidden',
+        ]);
+        expect(MobileInboxStore.Instance.GetSnapshot().Density).toBe('compact');
+        expect(MobileInboxStore.Instance.GetSnapshot().HasAttachmentsOnly).toBe(true);
+        expect(MobileInboxStore.Instance.GetSnapshot().State.ActiveFilter).toBe('outlook');
+        expect(MobileInboxStore.Instance.GetSnapshot().UnreadOnly).toBe(false);
+    });
+
+    it('N4: unifies default calendar view mode to week across Extract, Merge, store, and L0 ParseInboxUserSettings', () => {
+        expect(DEFAULT_MOBILE_CALENDAR_VIEW_MODE).toBe('week');
+        const empty = ParseInboxUserSettings(null);
+        expect(empty.Layout.CalendarViewMode).toBe('week');
+        expect(empty.Calendar.ViewMode).toBe('week');
+        const stripped = {
+            ...empty,
+            Layout: { ...empty.Layout, CalendarViewMode: undefined as unknown as 'week' },
+            Calendar: { ...empty.Calendar, ViewMode: undefined as unknown as 'week' },
+        };
+        expect(ExtractMobileInboxCalendarPrefs(stripped).CalendarViewMode).toBe('week');
+        expect(MergeMobileInboxCalendarPrefs(stripped, {}).Calendar.ViewMode).toBe('week');
+        expect(MobileCalendarStore.Instance.GetSnapshot().ViewMode).toBe('week');
     });
 });
 
@@ -612,49 +772,38 @@ describe('Real live Mobile Scheduling & honest empty states', () => {
         MobileSchedulingStore.Instance.Reset();
     });
 
-    it('hydrates live unified availability + published booking links, copies/shares links, and has zero mock data', async () => {
+    it('B1: ResolvePublicBookingBaseUrl requires explicit EXPO_PUBLIC_MJ_API_BASE_URL (never derives from graphqlUrl) and hides Copy/Share when absent', async () => {
+        // Without explicit EXPO_PUBLIC_MJ_API_BASE_URL, base URL is empty even though Env.graphqlUrl is populated
+        expect(Env.graphqlUrl).toContain('/graphql');
+        expect(ResolvePublicBookingBaseUrl()).toBe('');
+        expect(BuildBookingLinkUrl('riley-chen', 'intro-30')).toEqual({
+            BookingPath: '/book/riley-chen/intro-30',
+            BookingUrl: null,
+        });
+        // With explicit MJAPI base URL including MJAPI_BASE_PATH, full URL preserves the base path
+        expect(BuildBookingLinkUrl('riley-chen', 'intro-30', 'https://app.example.org/api/')).toEqual({
+            BookingPath: '/book/riley-chen/intro-30',
+            BookingUrl: 'https://app.example.org/api/book/riley-chen/intro-30',
+        });
+
         remoteOpSpy.mockResolvedValue({
             Success: true,
             Output: {
                 Success: true,
                 DateIso: FIXED_DATE_KEY,
                 TimeZone: 'America/Chicago',
-                Accounts: [
-                    {
-                        ID: 'avail-1',
-                        ProviderKey: 'MSGraph',
-                        AccountIdentifier: 'riley@example.org',
-                        CalendarID: 'primary',
-                        DisplayName: 'Work Outlook',
-                        IncludeInFreeBusy: true,
-                        AvailabilityScope: 'Both',
-                        ConflictCheckOnly: false,
-                        IsDefaultWriteTarget: true,
-                        HealthStatus: 'Healthy',
-                        LastSyncedAtIso: '2026-10-14T14:00:00.000Z',
-                    },
-                ],
+                Accounts: [],
                 BusyBlocks: [],
-                RecommendedSlots: [
-                    {
-                        StartIso: '2026-10-14T15:00:00.000Z',
-                        EndIso: '2026-10-14T15:30:00.000Z',
-                        DurationMinutes: 30,
-                        Score: 95,
-                        Label: '10:00 AM – 10:30 AM',
-                        Note: 'Best morning opening',
-                    },
-                ],
+                RecommendedSlots: [],
             },
         });
-
         runViewSpy.mockResolvedValue({
             Success: true,
             Results: [
                 {
                     ID: 'et-1',
                     Name: 'Intro Discovery Call',
-                    Description: '30-minute walkthrough and scoping.',
+                    Description: '30-minute walkthrough.',
                     ProfileSlug: 'riley-chen',
                     EventSlug: 'intro-30',
                     HostMode: 'OneOnOne',
@@ -666,42 +815,200 @@ describe('Real live Mobile Scheduling & honest empty states', () => {
         });
 
         await MobileSchedulingStore.Instance.Refresh();
-        expect(remoteOpSpy).toHaveBeenCalledWith(
-            MOBILE_SCHEDULING_REMOTE_OPS.GetUnifiedAvailability,
-            expect.objectContaining({ DurationMinutes: 30, Perspective: 'Owner' }),
-        );
+        expect(MobileSchedulingStore.Instance.GetSnapshot().EventTypes[0]?.BookingUrl).toBeNull();
 
-        const onCopy = vi.fn();
-        const onShare = vi.fn();
         let renderer!: TestRendererInstance;
         await TestRenderer.act(async () => {
             renderer = TestRenderer.create(
-                withTheme(
-                    createElement(MobileSchedulingScreen, {
-                        FixedNow: FIXED_NOW,
-                        OnCopyLink: onCopy,
-                        OnShareLink: onShare,
-                    }),
-                ),
+                withTheme(createElement(MobileSchedulingScreen, { FixedNow: FIXED_NOW })),
             );
         });
 
-        expect(renderer.root.findByProps({ testID: 'scheduling-event-type-intro-30' })).toBeTruthy();
-        expect(renderer.root.findByProps({ testID: 'scheduling-account-avail-1' })).toBeTruthy();
-        expect(renderer.root.findByProps({ testID: 'scheduling-slot-0' })).toBeTruthy();
-
-        const expectedUrl = BuildBookingLinkUrl('riley-chen', 'intro-30').BookingUrl;
-        await TestRenderer.act(async () => {
-            await (renderer.root.findByProps({ testID: 'scheduling-copy-link-intro-30' }).props['onPress'] as () => Promise<void>)();
-        });
-        expect(onCopy).toHaveBeenCalledWith(expectedUrl, 'Intro Discovery Call');
-
-        await TestRenderer.act(async () => {
-            await (renderer.root.findByProps({ testID: 'scheduling-share-link-intro-30' }).props['onPress'] as () => Promise<void>)();
-        });
-        expect(onShare).toHaveBeenCalledTimes(1);
+        // Copy Link and Share buttons MUST be hidden when public booking base URL is absent
+        expect(
+            renderer.root.findAllByProps({ testID: 'scheduling-copy-link-intro-30' }),
+        ).toHaveLength(0);
+        expect(
+            renderer.root.findAllByProps({ testID: 'scheduling-share-link-intro-30' }),
+        ).toHaveLength(0);
+        expect(
+            renderer.root.findByProps({ testID: 'scheduling-link-unconfigured-intro-30' }),
+        ).toBeTruthy();
 
         renderer.unmount();
+    });
+
+    it('hydrates live unified availability + published booking links, copies/shares links when EXPO_PUBLIC_MJ_API_BASE_URL is configured, and catches failed clipboard writes cleanly', async () => {
+        const mutableEnv = Env as { MjApiBaseUrl: string };
+        const prevBaseUrl = mutableEnv.MjApiBaseUrl;
+        mutableEnv.MjApiBaseUrl = 'https://booking.example.org/mjapi/';
+        try {
+            remoteOpSpy.mockResolvedValue({
+                Success: true,
+                Output: {
+                    Success: true,
+                    DateIso: FIXED_DATE_KEY,
+                    TimeZone: 'America/Chicago',
+                    Accounts: [
+                        {
+                            ID: 'avail-1',
+                            ProviderKey: 'MSGraph',
+                            AccountIdentifier: 'riley@example.org',
+                            CalendarID: 'primary',
+                            DisplayName: 'Work Outlook',
+                            IncludeInFreeBusy: true,
+                            AvailabilityScope: 'Both',
+                            ConflictCheckOnly: false,
+                            IsDefaultWriteTarget: true,
+                            HealthStatus: 'Healthy',
+                            LastSyncedAtIso: '2026-10-14T14:00:00.000Z',
+                        },
+                    ],
+                    BusyBlocks: [],
+                    RecommendedSlots: [
+                        {
+                            StartIso: '2026-10-14T15:00:00.000Z',
+                            EndIso: '2026-10-14T15:30:00.000Z',
+                            DurationMinutes: 30,
+                            Score: 95,
+                            Label: '10:00 AM – 10:30 AM',
+                            Note: 'Best morning opening',
+                        },
+                    ],
+                },
+            });
+
+            runViewSpy.mockResolvedValue({
+                Success: true,
+                Results: [
+                    {
+                        ID: 'et-1',
+                        Name: 'Intro Discovery Call',
+                        Description: '30-minute walkthrough and scoping.',
+                        ProfileSlug: 'riley-chen',
+                        EventSlug: 'intro-30',
+                        HostMode: 'OneOnOne',
+                        DefaultDurationMinutes: 30,
+                        LocationMode: 'AutoConference',
+                        Status: 'Published',
+                    },
+                ],
+            });
+
+            await MobileSchedulingStore.Instance.Refresh();
+            expect(remoteOpSpy).toHaveBeenCalledWith(
+                MOBILE_SCHEDULING_REMOTE_OPS.GetUnifiedAvailability,
+                expect.objectContaining({ DurationMinutes: 30, Perspective: 'Owner' }),
+            );
+
+            const onCopy = vi.fn();
+            const onShare = vi.fn();
+            let renderer!: TestRendererInstance;
+            await TestRenderer.act(async () => {
+                renderer = TestRenderer.create(
+                    withTheme(
+                        createElement(MobileSchedulingScreen, {
+                            FixedNow: FIXED_NOW,
+                            OnCopyLink: onCopy,
+                            OnShareLink: onShare,
+                        }),
+                    ),
+                );
+            });
+
+            expect(
+                renderer.root.findByProps({ testID: 'scheduling-event-type-intro-30' }),
+            ).toBeTruthy();
+            expect(renderer.root.findByProps({ testID: 'scheduling-account-avail-1' })).toBeTruthy();
+            expect(renderer.root.findByProps({ testID: 'scheduling-slot-0' })).toBeTruthy();
+
+            const expectedUrl = 'https://booking.example.org/mjapi/book/riley-chen/intro-30';
+            expect(BuildBookingLinkUrl('riley-chen', 'intro-30').BookingUrl).toBe(expectedUrl);
+
+            await TestRenderer.act(async () => {
+                await (
+                    renderer.root.findByProps({ testID: 'scheduling-copy-link-intro-30' }).props[
+                        'onPress'
+                    ] as () => Promise<void>
+                )();
+            });
+            expect(onCopy).toHaveBeenCalledWith(expectedUrl, 'Intro Discovery Call');
+
+            await TestRenderer.act(async () => {
+                await (
+                    renderer.root.findByProps({ testID: 'scheduling-share-link-intro-30' }).props[
+                        'onPress'
+                    ] as () => Promise<void>
+                )();
+            });
+            expect(onShare).toHaveBeenCalledTimes(1);
+
+            renderer.unmount();
+
+            // Verify failed clipboard writes are caught cleanly without setting 'Copied'
+            const failingCopy = vi.fn().mockRejectedValue(new Error('Clipboard denied'));
+            await TestRenderer.act(async () => {
+                renderer = TestRenderer.create(
+                    withTheme(
+                        createElement(MobileSchedulingScreen, {
+                            FixedNow: FIXED_NOW,
+                            OnCopyLink: failingCopy,
+                        }),
+                    ),
+                );
+            });
+            await TestRenderer.act(async () => {
+                await (
+                    renderer.root.findByProps({ testID: 'scheduling-copy-link-intro-30' }).props[
+                        'onPress'
+                    ] as () => Promise<void>
+                )();
+            });
+            expect(failingCopy).toHaveBeenCalledTimes(1);
+            expect(
+                collectText(renderer.root.findByProps({ testID: 'scheduling-copy-link-intro-30' })),
+            ).toContain('Copy Link');
+            renderer.unmount();
+        } finally {
+            mutableEnv.MjApiBaseUrl = prevBaseUrl;
+        }
+    });
+
+    it('computes scheduling DateIso dynamically across midnight instead of freezing at store creation', async () => {
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(new Date('2026-10-14T23:55:00Z'));
+            MobileSchedulingStore.Instance.Reset();
+            expect(MobileSchedulingStore.Instance.GetSnapshot().DateIso).toBe(
+                FormatCalendarDateKey(new Date('2026-10-14T23:55:00Z')),
+            );
+
+            // Advance clock across midnight into the next day without recreating the singleton
+            vi.setSystemTime(new Date('2026-10-16T12:00:00Z'));
+            const nextDayKey = FormatCalendarDateKey(new Date('2026-10-16T12:00:00Z'));
+            expect(MobileSchedulingStore.Instance.GetSnapshot().DateIso).toBe(nextDayKey);
+
+            remoteOpSpy.mockResolvedValue({
+                Success: true,
+                Output: {
+                    Success: true,
+                    DateIso: nextDayKey,
+                    TimeZone: 'UTC',
+                    Accounts: [],
+                    BusyBlocks: [],
+                    RecommendedSlots: [],
+                },
+            });
+            runViewSpy.mockResolvedValue({ Success: true, Results: [] });
+
+            await MobileSchedulingStore.Instance.Refresh();
+            expect(remoteOpSpy).toHaveBeenCalledWith(
+                MOBILE_SCHEDULING_REMOTE_OPS.GetUnifiedAvailability,
+                expect.objectContaining({ DateIso: nextDayKey }),
+            );
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('renders honest real empty states when no booking links or connected calendars exist (ZERO mock fixtures)', async () => {

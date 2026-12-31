@@ -29,8 +29,9 @@ import {
 } from '@/data/services/inbox';
 import {
     ExtractMobileInboxCalendarPrefs,
+    FlushMobileInboxUserSettings,
     LoadMobileInboxUserSettings,
-    SaveMobileInboxUserSettingsPatch,
+    QueueMobileInboxUserSettingsPatch,
 } from '@/data/services/mobile-inbox-user-settings';
 import {
     CommitUnifiedInboxTriageActionToMJ,
@@ -165,6 +166,14 @@ function resolveThreadSource(
 }
 
 /**
+ * Returns true when `view` is a desktop Explorer folder key (e.g. `sent`, `archive`, `starred`,
+ * `needsReply`, `snoozed`, `attachments`) that Mobile does not render as a separate surface tab.
+ */
+function isDesktopInboxFolderView(view: InboxViewKey): boolean {
+    return view !== 'inbox' && view !== 'calendar';
+}
+
+/**
  * Process-wide reactive Unified Inbox store backed by `BaseSingleton`.
  */
 export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
@@ -190,6 +199,15 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
     private notificationsCache: SourceSliceCache = createEmptySourceSlice();
     private customCommitHandler: InboxTriageCommitHandler | null = null;
     private customMarkReadHandler: InboxMarkReadHandler | null = null;
+    /** Preserves desktop Explorer folder keys (e.g. `sent`/`archive`) across Mobile surface taps. */
+    private lastDesktopInboxView: InboxViewKey | null = null;
+    /** Per-field revision counters preventing stale background hydration from overwriting user edits. */
+    private filterRev = 0;
+    private unreadOnlyRev = 0;
+    private hasAttachmentsOnlyRev = 0;
+    private densityRev = 0;
+    private activeViewRev = 0;
+    private schedulingOpenRev = 0;
 
     public constructor() {
         super();
@@ -375,29 +393,57 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         contextUser?: UserInfo,
     ): Promise<void> {
         const gen = this.storeGen;
+        const capturedFilterRev = this.filterRev;
+        const capturedUnreadRev = this.unreadOnlyRev;
+        const capturedAttachmentsRev = this.hasAttachmentsOnlyRev;
+        const capturedDensityRev = this.densityRev;
+        const capturedActiveViewRev = this.activeViewRev;
+        const capturedSchedulingOpenRev = this.schedulingOpenRev;
+
         const settings = await LoadMobileInboxUserSettings(provider, contextUser);
         if (gen !== this.storeGen) return;
+
         const prefs = ExtractMobileInboxCalendarPrefs(settings);
+        const applyFilter = this.filterRev === capturedFilterRev;
+        const applyUnread = this.unreadOnlyRev === capturedUnreadRev;
+        const applyAttachments = this.hasAttachmentsOnlyRev === capturedAttachmentsRev;
+        const applyDensity = this.densityRev === capturedDensityRev;
+        const applyActiveView = this.activeViewRev === capturedActiveViewRev;
+        const applySchedulingOpen = this.schedulingOpenRev === capturedSchedulingOpenRev;
+
+        if (applyActiveView && isDesktopInboxFolderView(prefs.ActiveView)) {
+            this.lastDesktopInboxView = prefs.ActiveView;
+        }
+
+        const nextUnreadOnly = applyUnread ? prefs.UnreadOnly : this.snapshot.UnreadOnly;
         const nextActiveFilter: InboxFilter =
-            prefs.UnreadOnly && this.snapshot.State.ActiveFilter === 'all'
-                ? 'unread'
-                : !prefs.UnreadOnly && this.snapshot.State.ActiveFilter === 'unread'
-                  ? 'all'
-                  : this.snapshot.State.ActiveFilter;
+            applyFilter && applyUnread
+                ? prefs.UnreadOnly && this.snapshot.State.ActiveFilter === 'all'
+                    ? 'unread'
+                    : !prefs.UnreadOnly && this.snapshot.State.ActiveFilter === 'unread'
+                      ? 'all'
+                      : this.snapshot.State.ActiveFilter
+                : this.snapshot.State.ActiveFilter;
         const nextState = SetInboxFilter(this.snapshot.State, nextActiveFilter);
         this.publishSnapshot({
             ...this.snapshot,
             State: nextState,
-            UnreadOnly: prefs.UnreadOnly,
-            HasAttachmentsOnly: prefs.HasAttachmentsOnly,
-            Density: prefs.Density,
-            ActiveView: prefs.ActiveView,
-            SchedulingOpen: prefs.SchedulingOpen,
+            UnreadOnly: nextUnreadOnly,
+            HasAttachmentsOnly: applyAttachments
+                ? prefs.HasAttachmentsOnly
+                : this.snapshot.HasAttachmentsOnly,
+            Density: applyDensity ? prefs.Density : this.snapshot.Density,
+            ActiveView: applyActiveView ? prefs.ActiveView : this.snapshot.ActiveView,
+            SchedulingOpen: applySchedulingOpen
+                ? prefs.SchedulingOpen
+                : this.snapshot.SchedulingOpen,
         });
     }
 
     /** Updates the active filter chip (`all`, `unread`, `outlook`, `teams`, `slack`, `shared`, `external`). */
     public SetFilter(filter: InboxFilter): void {
+        this.filterRev += 1;
+        this.unreadOnlyRev += 1;
         const nextState = SetInboxFilter(this.snapshot.State, filter);
         const nextUnreadOnly = filter === 'unread';
         const unreadChanged = this.snapshot.UnreadOnly !== nextUnreadOnly;
@@ -408,13 +454,15 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
                 UnreadOnly: nextUnreadOnly,
             });
             if (unreadChanged) {
-                void SaveMobileInboxUserSettingsPatch({ UnreadOnly: nextUnreadOnly });
+                void QueueMobileInboxUserSettingsPatch({ UnreadOnly: nextUnreadOnly });
             }
         }
     }
 
-    /** Toggles `UnreadOnly` and persists to `UserInfoEngine.Instance` (`INBOX_USER_SETTINGS_KEY`). */
+    /** Toggles `UnreadOnly` and persists via debounced single-writer `UserInfoEngine` persistence. */
     public SetUnreadOnly(enabled: boolean): void {
+        this.filterRev += 1;
+        this.unreadOnlyRev += 1;
         const nextFilter: InboxFilter = enabled
             ? 'unread'
             : this.snapshot.State.ActiveFilter === 'unread'
@@ -427,41 +475,127 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             State: nextState,
             UnreadOnly: enabled,
         });
-        void SaveMobileInboxUserSettingsPatch({ UnreadOnly: enabled });
+        void QueueMobileInboxUserSettingsPatch({ UnreadOnly: enabled });
     }
 
-    /** Toggles `HasAttachmentsOnly` and persists to `UserInfoEngine.Instance` (`INBOX_USER_SETTINGS_KEY`). */
+    /** Toggles `HasAttachmentsOnly` and persists via debounced single-writer `UserInfoEngine` persistence. */
     public SetHasAttachmentsOnly(enabled: boolean): void {
+        this.hasAttachmentsOnlyRev += 1;
         if (this.snapshot.HasAttachmentsOnly === enabled) return;
         this.publishSnapshot({
             ...this.snapshot,
             HasAttachmentsOnly: enabled,
         });
-        void SaveMobileInboxUserSettingsPatch({ HasAttachmentsOnly: enabled });
+        void QueueMobileInboxUserSettingsPatch({ HasAttachmentsOnly: enabled });
     }
 
-    /** Updates list row density (`comfortable` | `compact`) and persists to `UserInfoEngine.Instance`. */
+    /** Updates list row density (`comfortable` | `compact`) and persists via debounced single-writer `UserInfoEngine` persistence. */
     public SetDensity(density: InboxDensity): void {
+        this.densityRev += 1;
         if (this.snapshot.Density === density) return;
         this.publishSnapshot({
             ...this.snapshot,
             Density: density,
         });
-        void SaveMobileInboxUserSettingsPatch({ Density: density });
+        void QueueMobileInboxUserSettingsPatch({ Density: density });
     }
 
-    /** Updates persisted active navigation view (`inbox` | `calendar` | ...) in `UserInfoEngine.Instance`. */
-    public SetActiveView(view: InboxViewKey, schedulingOpen: boolean = false): void {
-        if (this.snapshot.ActiveView === view && this.snapshot.SchedulingOpen === schedulingOpen) return;
+    /**
+     * Persists a top-level Mobile surface switch (`inbox` | `calendar` | `scheduling`) without
+     * overwriting a desktop Explorer folder key (such as `sent`, `archive`, or `starred`) in
+     * shared `InboxUserSettings.Stream.ActiveView`.
+     */
+    public SetSurfaceMode(mode: 'inbox' | 'calendar' | 'scheduling'): void {
+        this.activeViewRev += 1;
+        this.schedulingOpenRev += 1;
+
+        if (mode === 'scheduling') {
+            if (this.snapshot.SchedulingOpen) return;
+            this.publishSnapshot({
+                ...this.snapshot,
+                SchedulingOpen: true,
+            });
+            void QueueMobileInboxUserSettingsPatch({ SchedulingOpen: true });
+            return;
+        }
+
+        if (mode === 'calendar') {
+            if (isDesktopInboxFolderView(this.snapshot.ActiveView)) {
+                this.lastDesktopInboxView = this.snapshot.ActiveView;
+            }
+            if (this.snapshot.ActiveView === 'calendar' && !this.snapshot.SchedulingOpen) return;
+            this.publishSnapshot({
+                ...this.snapshot,
+                ActiveView: 'calendar',
+                SchedulingOpen: false,
+            });
+            void QueueMobileInboxUserSettingsPatch({
+                ActiveView: 'calendar',
+                SchedulingOpen: false,
+            });
+            return;
+        }
+
+        // mode === 'inbox': preserve any desktop Explorer folder key instead of overwriting with 'inbox'.
+        const currentView = this.snapshot.ActiveView;
+        const targetView: InboxViewKey = isDesktopInboxFolderView(currentView)
+            ? currentView
+            : currentView === 'calendar'
+              ? (this.lastDesktopInboxView ?? 'inbox')
+              : 'inbox';
+        const viewChanged = currentView !== targetView;
+        const schedulingChanged = this.snapshot.SchedulingOpen;
+        if (!viewChanged && !schedulingChanged) return;
         this.publishSnapshot({
             ...this.snapshot,
-            ActiveView: view,
+            ActiveView: targetView,
+            SchedulingOpen: false,
+        });
+        if (viewChanged) {
+            void QueueMobileInboxUserSettingsPatch({
+                ActiveView: targetView,
+                SchedulingOpen: false,
+            });
+        } else {
+            void QueueMobileInboxUserSettingsPatch({ SchedulingOpen: false });
+        }
+    }
+
+    /**
+     * Updates persisted active navigation view in `UserInfoEngine.Instance`.
+     * Preserves desktop folder keys (`sent`, `archive`, `starred`, etc.) when Mobile requests `'inbox'`.
+     */
+    public SetActiveView(view: InboxViewKey, schedulingOpen: boolean = false): void {
+        this.activeViewRev += 1;
+        this.schedulingOpenRev += 1;
+        const currentView = this.snapshot.ActiveView;
+        if (isDesktopInboxFolderView(view)) {
+            this.lastDesktopInboxView = view;
+        } else if (view === 'calendar' && isDesktopInboxFolderView(currentView)) {
+            this.lastDesktopInboxView = currentView;
+        }
+        const effectiveView: InboxViewKey =
+            view === 'inbox' && isDesktopInboxFolderView(currentView)
+                ? currentView
+                : view === 'inbox' && currentView === 'calendar' && this.lastDesktopInboxView
+                  ? this.lastDesktopInboxView
+                  : view;
+        const viewChanged = this.snapshot.ActiveView !== effectiveView;
+        const schedulingChanged = this.snapshot.SchedulingOpen !== schedulingOpen;
+        if (!viewChanged && !schedulingChanged) return;
+        this.publishSnapshot({
+            ...this.snapshot,
+            ActiveView: effectiveView,
             SchedulingOpen: schedulingOpen,
         });
-        void SaveMobileInboxUserSettingsPatch({
-            ActiveView: view,
-            SchedulingOpen: schedulingOpen,
-        });
+        if (viewChanged) {
+            void QueueMobileInboxUserSettingsPatch({
+                ActiveView: effectiveView,
+                SchedulingOpen: schedulingOpen,
+            });
+        } else {
+            void QueueMobileInboxUserSettingsPatch({ SchedulingOpen: schedulingOpen });
+        }
     }
 
     /** Highlights a deep-linked thread key without discarding loaded threads. */
@@ -921,6 +1055,13 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         this.notificationsCache = createEmptySourceSlice();
         this.customCommitHandler = null;
         this.customMarkReadHandler = null;
+        this.lastDesktopInboxView = null;
+        this.filterRev = 0;
+        this.unreadOnlyRev = 0;
+        this.hasAttachmentsOnlyRev = 0;
+        this.densityRev = 0;
+        this.activeViewRev = 0;
+        this.schedulingOpenRev = 0;
         this.publishSnapshot(createInitialSnapshot());
     }
 
@@ -1318,6 +1459,7 @@ export function SubscribeInboxBackgroundFlush(
     const subscription = AppState.addEventListener('change', (nextState: AppStateStatus) => {
         if (nextState === 'background' || nextState === 'inactive') {
             void MobileInboxStore.Instance.FlushPendingCommit();
+            void FlushMobileInboxUserSettings().catch(() => undefined);
         } else if (
             nextState === 'active' &&
             (lastState === 'background' || lastState === 'inactive')

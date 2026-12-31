@@ -123,6 +123,12 @@ export const CreateMobileSchedulingStyles = (Colors: MobileColorPalette) =>
         },
         linkMetaText: { fontSize: 11.5, color: Colors.ink3, fontWeight: Type.medium },
         linkPathText: { fontSize: 11.5, color: Colors.brand, fontWeight: Type.medium },
+        linkUnconfiguredText: {
+            fontSize: 11.5,
+            color: Colors.ink3,
+            marginTop: 4,
+            lineHeight: 16,
+        },
         linkActions: {
             flexDirection: 'row',
             alignItems: 'center',

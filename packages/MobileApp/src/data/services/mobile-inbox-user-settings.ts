@@ -11,7 +11,7 @@
 
 import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     INBOX_USER_SETTINGS_KEY,
     ParseInboxUserSettings,
@@ -22,6 +22,12 @@ import {
     type InboxViewKey,
 } from '@memberjunction/inbox-core';
 
+/**
+ * Canonical default calendar view mode shared across MobileApp and L0 `ParseInboxUserSettings`
+ * (`@memberjunction/inbox-core`).
+ */
+export const DEFAULT_MOBILE_CALENDAR_VIEW_MODE: CalendarMode = 'week';
+
 /** Subset of unified {@link InboxUserSettings} surfaced and updated on MobileApp. */
 export interface MobileInboxCalendarPrefs {
     readonly UnreadOnly: boolean;
@@ -31,6 +37,36 @@ export interface MobileInboxCalendarPrefs {
     readonly CalendarViewMode: CalendarMode;
     readonly HiddenCalendarSourceIDs: readonly string[];
     readonly SchedulingOpen: boolean;
+}
+
+interface UserSettingsWriterState {
+    PendingPatch: Partial<MobileInboxCalendarPrefs> | null;
+    Queue: Promise<void>;
+    Gen: number;
+}
+
+const writerStateByUser = new Map<string, UserSettingsWriterState>();
+
+function getOrCreateWriterState(userId: string): UserSettingsWriterState {
+    const key = NormalizeUUID(userId);
+    let state = writerStateByUser.get(key);
+    if (!state) {
+        state = { PendingPatch: null, Queue: Promise.resolve(), Gen: 0 };
+        writerStateByUser.set(key, state);
+    }
+    return state;
+}
+
+/**
+ * Invalidates and clears any queued mobile settings patches (e.g. on sign-out, user switch,
+ * or test teardown) so writes never bleed across users.
+ */
+export function ResetMobileInboxUserSettingsWriter(): void {
+    for (const state of writerStateByUser.values()) {
+        state.Gen += 1;
+        state.PendingPatch = null;
+    }
+    writerStateByUser.clear();
 }
 
 function resolveProvider(provider?: IMetadataProvider): IMetadataProvider | null {
@@ -102,7 +138,10 @@ export function ExtractMobileInboxCalendarPrefs(
         HasAttachmentsOnly: Boolean(settings.Stream?.HasAttachmentsOnly),
         Density: settings.Layout?.Density === 'compact' ? 'compact' : 'comfortable',
         ActiveView: settings.Stream?.ActiveView ?? 'inbox',
-        CalendarViewMode: settings.Calendar?.ViewMode ?? settings.Layout?.CalendarViewMode ?? 'agenda',
+        CalendarViewMode:
+            settings.Calendar?.ViewMode ??
+            settings.Layout?.CalendarViewMode ??
+            DEFAULT_MOBILE_CALENDAR_VIEW_MODE,
         HiddenCalendarSourceIDs: [...(settings.Calendar?.HiddenCalendarSourceIDs ?? [])],
         SchedulingOpen: Boolean(settings.Calendar?.SchedulingOpen),
     };
@@ -121,7 +160,7 @@ export function MergeMobileInboxCalendarPrefs(
         patch.CalendarViewMode ??
         base.Calendar?.ViewMode ??
         base.Layout?.CalendarViewMode ??
-        'week';
+        DEFAULT_MOBILE_CALENDAR_VIEW_MODE;
     const nextHiddenSourceIds =
         patch.HiddenCalendarSourceIDs !== undefined
             ? [...patch.HiddenCalendarSourceIDs]
@@ -176,16 +215,17 @@ export async function LoadMobileInboxUserSettings(
         return ParseInboxUserSettings(null);
     }
     const raw = engine.GetSetting(INBOX_USER_SETTINGS_KEY, user);
-    return ParseInboxUserSettings(raw);
+    const parsed = ParseInboxUserSettings(raw);
+    const pending = writerStateByUser.get(NormalizeUUID(user.ID))?.PendingPatch;
+    return pending ? MergeMobileInboxCalendarPrefs(parsed, pending) : parsed;
 }
 
 /**
- * Persists a partial mobile Inbox/Calendar preference patch into `MJ: User Settings`
- * (`INBOX_USER_SETTINGS_KEY`) via `UserInfoEngine.Instance`, preserving all existing Web Explorer
- * fields losslessly. Returns the updated {@link InboxUserSettings} on success or `null` when
- * signed out / unavailable.
+ * Queues a partial mobile Inbox/Calendar preference patch through a per-user single-writer
+ * queue and persists via `UserInfoEngine.SetSettingDebounced`, coalescing rapid UI toggles
+ * so concurrent first-time saves can never create duplicate `MJ: User Settings` rows.
  */
-export async function SaveMobileInboxUserSettingsPatch(
+export function QueueMobileInboxUserSettingsPatch(
     patch: Partial<MobileInboxCalendarPrefs>,
     provider?: IMetadataProvider,
     contextUser?: UserInfo,
@@ -193,24 +233,135 @@ export async function SaveMobileInboxUserSettingsPatch(
     const md = resolveProvider(provider);
     const user = resolveCurrentUser(md ?? undefined, contextUser);
     if (!user) {
-        return null;
+        return Promise.resolve(null);
+    }
+    const state = getOrCreateWriterState(user.ID);
+    const gen = state.Gen;
+    state.PendingPatch = state.PendingPatch
+        ? { ...state.PendingPatch, ...patch }
+        : { ...patch };
+
+    const task = state.Queue.then(async (): Promise<InboxUserSettings | null> => {
+        if (state.Gen !== gen || !state.PendingPatch) {
+            return null;
+        }
+        const engine = resolveUserInfoEngine(provider);
+        if (!engine) {
+            return null;
+        }
+        const ready = await ensureUserInfoEngineReady(engine, md, user);
+        if (!ready || state.Gen !== gen) {
+            return null;
+        }
+        // Drain after `ensureUserInfoEngineReady` so rapid toggles arriving while the
+        // engine warms up coalesce into one single merged write.
+        const drained = state.PendingPatch;
+        if (!drained) {
+            return null;
+        }
+        state.PendingPatch = null;
+        try {
+            const rawBase = engine.GetSetting(INBOX_USER_SETTINGS_KEY, user);
+            const base = ParseInboxUserSettings(rawBase);
+            const merged = MergeMobileInboxCalendarPrefs(base, drained);
+            const serialized = SerializeInboxUserSettings(merged);
+            if (typeof engine.SetSettingDebounced === 'function') {
+                engine.SetSettingDebounced(INBOX_USER_SETTINGS_KEY, serialized, user);
+                return ParseInboxUserSettings(serialized);
+            }
+            const saved = await engine.SetSetting(INBOX_USER_SETTINGS_KEY, serialized, user);
+            return saved ? ParseInboxUserSettings(serialized) : null;
+        } catch {
+            return null;
+        }
+    });
+    state.Queue = task.then(
+        () => undefined,
+        () => undefined,
+    );
+    return task;
+}
+
+/**
+ * Flushes any queued single-writer preference patches and `UserInfoEngine` debounced writes
+ * so pending toggles are durably persisted before sign-out or app backgrounding.
+ */
+export async function FlushMobileInboxUserSettings(
+    provider?: IMetadataProvider,
+    contextUser?: UserInfo,
+): Promise<void> {
+    const md = resolveProvider(provider);
+    const user = resolveCurrentUser(md ?? undefined, contextUser);
+    if (user) {
+        const state = writerStateByUser.get(NormalizeUUID(user.ID));
+        if (state) {
+            await state.Queue;
+        }
     }
     const engine = resolveUserInfoEngine(provider);
-    if (!engine) {
-        return null;
+    if (engine && typeof engine.FlushPendingSettings === 'function') {
+        await engine.FlushPendingSettings();
     }
-    const ready = await ensureUserInfoEngineReady(engine, md, user);
-    if (!ready) {
-        return null;
+}
+
+/**
+ * Persists a partial mobile Inbox/Calendar preference patch immediately into `MJ: User Settings`
+ * (`INBOX_USER_SETTINGS_KEY`) via `UserInfoEngine.Instance`, serialized through the per-user
+ * single-writer queue so concurrent first-time saves never create duplicate rows and all
+ * existing Web Explorer fields are preserved losslessly.
+ */
+export function SaveMobileInboxUserSettingsPatch(
+    patch: Partial<MobileInboxCalendarPrefs>,
+    provider?: IMetadataProvider,
+    contextUser?: UserInfo,
+): Promise<InboxUserSettings | null> {
+    const md = resolveProvider(provider);
+    const user = resolveCurrentUser(md ?? undefined, contextUser);
+    if (!user) {
+        return Promise.resolve(null);
     }
-    try {
-        const rawBase = engine.GetSetting(INBOX_USER_SETTINGS_KEY, user);
-        const base = ParseInboxUserSettings(rawBase);
-        const merged = MergeMobileInboxCalendarPrefs(base, patch);
-        const serialized = SerializeInboxUserSettings(merged);
-        const saved = await engine.SetSetting(INBOX_USER_SETTINGS_KEY, serialized, user);
-        return saved ? ParseInboxUserSettings(serialized) : null;
-    } catch {
-        return null;
-    }
+    const state = getOrCreateWriterState(user.ID);
+    const gen = state.Gen;
+
+    const task = state.Queue.then(async (): Promise<InboxUserSettings | null> => {
+        if (state.Gen !== gen) {
+            return null;
+        }
+        const engine = resolveUserInfoEngine(provider);
+        if (!engine) {
+            return null;
+        }
+        const ready = await ensureUserInfoEngineReady(engine, md, user);
+        if (!ready || state.Gen !== gen) {
+            return null;
+        }
+        // Flush any earlier debounced write on the engine first so its timer cannot later
+        // overwrite this immediate save with a stale snapshot.
+        if (engine.HasPendingSettings && typeof engine.FlushPendingSettings === 'function') {
+            await engine.FlushPendingSettings();
+            if (state.Gen !== gen) {
+                return null;
+            }
+        }
+        const queued = state.PendingPatch;
+        state.PendingPatch = null;
+        const effectivePatch: Partial<MobileInboxCalendarPrefs> = queued
+            ? { ...queued, ...patch }
+            : patch;
+        try {
+            const rawBase = engine.GetSetting(INBOX_USER_SETTINGS_KEY, user);
+            const base = ParseInboxUserSettings(rawBase);
+            const merged = MergeMobileInboxCalendarPrefs(base, effectivePatch);
+            const serialized = SerializeInboxUserSettings(merged);
+            const saved = await engine.SetSetting(INBOX_USER_SETTINGS_KEY, serialized, user);
+            return saved ? ParseInboxUserSettings(serialized) : null;
+        } catch {
+            return null;
+        }
+    });
+    state.Queue = task.then(
+        () => undefined,
+        () => undefined,
+    );
+    return task;
 }

@@ -65,6 +65,7 @@ Following **[`UI_LAYERING_GUIDE.md`](UI_LAYERING_GUIDE.md)**, MobileApp never re
 - **Scheduling (`MobileSchedulingScreen` + `MobileSchedulingStore`):**
   - **100% live data (zero demo or mock fixtures):**
     - Queries **`'MJ: Scheduling Event Types'`** (`OwnerUserID = CurrentUser.ID AND Status = 'Published'`) via `RunView` and constructs public `/book/:profileSlug/:eventSlug` URLs with 1-tap **Copy Link** (`expo-clipboard`, primary action leftmost) and native **Share** (`Share.share`).
+    - **Required public booking base URL (`EXPO_PUBLIC_MJ_API_BASE_URL`):** Public booking URLs are built strictly from `EXPO_PUBLIC_MJ_API_BASE_URL` (including any custom `MJAPI_BASE_PATH` prefix) and are **never** derived from `EXPO_PUBLIC_MJ_GRAPHQL_URL`. When `EXPO_PUBLIC_MJ_API_BASE_URL` is unset, MobileApp hides the **Copy Link** and **Share** buttons and displays a configuration hint so external invitees never receive a 404 link.
     - Calls **`Inbox.GetUnifiedAvailability`** (`InboxGetUnifiedAvailabilityOperation`) via `IRemoteOperationProvider.RouteOperation` with caller IANA timezone, selected date, and duration (`15m | 30m | 45m | 60m`) to display connected calendar health pills and tap-to-copy ranked open meeting slots.
   - Displays clear, honest empty states when the user has no published booking links or no connected calendars.
 
@@ -100,7 +101,7 @@ Mobile Inbox and Calendar user preferences are persisted exclusively in **`MJ: U
   - `Layout.CalendarViewMode` & `Calendar.ViewMode` (`'agenda' | 'day' | 'week' | 'month'`)
   - `Calendar.HiddenCalendarSourceIDs`
   - `Calendar.SchedulingOpen`
-- **Lossless merge with MJ Explorer:** Every write reads the latest persisted JSON from `UserInfoEngine.Instance`, parses it through `ParseInboxUserSettings`, merges only the changed mobile fields via `MergeMobileInboxCalendarPrefs`, serializes via `SerializeInboxUserSettings`, and saves via `UserInfoEngine.Instance.SetSetting(INBOX_USER_SETTINGS_KEY, ...)`. Desktop-only settings (pane widths, triage steering, undo-send delay, auto-mark-read dwell) remain completely intact.
+- **Lossless merge & single-writer debounced sync with MJ Explorer:** Every UI preference toggle flows through a per-user single-writer queue (`QueueMobileInboxUserSettingsPatch`) that coalesces rapid toggles and saves via `UserInfoEngine.Instance.SetSettingDebounced(INBOX_USER_SETTINGS_KEY, ...)` (flushed on backgrounding and sign-out) so rapid first-time toggles can never create duplicate `MJ: User Settings` rows. Writes read the latest persisted JSON from `UserInfoEngine.Instance`, parse through `ParseInboxUserSettings`, merge only changed mobile fields via `MergeMobileInboxCalendarPrefs`, and serialize via `SerializeInboxUserSettings`. Desktop-only settings (pane widths, triage steering, undo-send delay, auto-mark-read dwell) and desktop folder views (`sent`, `archive`, `starred`, etc.) remain completely intact.
 
 ---
 
@@ -145,7 +146,7 @@ node scripts/verify-mobile-preview.mjs --json --require-bundle
 ### Prerequisites
 - Node 22+ and `pnpm` (always run `pnpm install` at the repository root)
 - Running MJAPI (default `http://localhost:4000/graphql` on iOS Simulator, `http://10.0.2.2:4000/graphql` on Android Emulator)
-- Copy `packages/MobileApp/.env.example` to `packages/MobileApp/.env` and configure your MJAPI URL and OAuth provider
+- Copy `packages/MobileApp/.env.example` to `packages/MobileApp/.env` and configure your MJAPI URL, OAuth provider, and (if using Mobile Scheduling Copy/Share booking links) `EXPO_PUBLIC_MJ_API_BASE_URL` (including any `MJAPI_BASE_PATH` prefix)
 
 ### Daily Commands
 

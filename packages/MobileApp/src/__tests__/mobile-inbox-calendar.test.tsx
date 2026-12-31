@@ -720,6 +720,10 @@ describe('Mobile Unified Inbox — Swipe Trays, Today Strip, Invite RSVP & Conne
                     ),
                 );
             });
+            expect(cal.root.findByProps({ testID: 'calendar-week-view' })).toBeTruthy();
+            await TestRenderer.act(async () => {
+                (cal.root.findByProps({ testID: 'calendar-mode-agenda' }).props['onPress'] as () => void)();
+            });
             expect(cal.root.findByProps({ testID: 'calendar-agenda-view' })).toBeTruthy();
             await TestRenderer.act(async () => {
                 (cal.root.findByProps({ testID: 'calendar-mode-day' }).props['onPress'] as () => void)();

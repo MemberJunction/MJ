@@ -46,9 +46,10 @@ import {
     type MobileCalendarMutationResult,
 } from '@/data/services/mobile-calendar';
 import {
+    DEFAULT_MOBILE_CALENDAR_VIEW_MODE,
     ExtractMobileInboxCalendarPrefs,
     LoadMobileInboxUserSettings,
-    SaveMobileInboxUserSettingsPatch,
+    QueueMobileInboxUserSettingsPatch,
 } from '@/data/services/mobile-inbox-user-settings';
 
 export type MobileCalendarViewMode = CalendarMode;
@@ -93,7 +94,7 @@ function buildInitialSnapshot(): MobileCalendarStoreSnapshot {
         LoadedWindowStartIso: null,
         LoadedWindowEndIso: null,
         AnchorDateKey: FormatCalendarDateKey(new Date()),
-        ViewMode: 'agenda',
+        ViewMode: DEFAULT_MOBILE_CALENDAR_VIEW_MODE,
         HiddenSourceIDs: [],
         ActiveDossier: null,
         DossierLoading: false,
@@ -116,7 +117,7 @@ function mapRsvpActionToStatus(action: CalendarRsvpAction): CalendarResponseStat
 
 function windowBoundsForAnchor(
     anchorDateKey: string,
-    mode: MobileCalendarViewMode = 'agenda',
+    mode: MobileCalendarViewMode = DEFAULT_MOBILE_CALENDAR_VIEW_MODE,
 ): { StartIso: string; EndIso: string; StartMs: number; EndMs: number } {
     if (mode === 'month' || mode === 'week' || mode === 'day') {
         const win = ComputeFetchWindowForMode(mode, anchorDateKey);
@@ -170,6 +171,9 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
     private readonly pendingRsvpStatusByEvent = new Map<string, CalendarResponseStatus>();
     private readonly cancelledEventKeys = new Set<string>();
     private lastKnownUserId: string | null = null;
+    /** Per-field revision counters preventing stale background hydration from overwriting user edits. */
+    private viewModeRev = 0;
+    private hiddenSourcesRev = 0;
 
     protected constructor() {
         super();
@@ -217,6 +221,8 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
         this.pendingRsvpStatusByEvent.clear();
         this.cancelledEventKeys.clear();
         this.lastKnownUserId = null;
+        this.viewModeRev = 0;
+        this.hiddenSourcesRev = 0;
         this.snapshot = buildInitialSnapshot();
         this.emit();
     }
@@ -246,11 +252,19 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
         contextUser?: UserInfo,
     ): Promise<void> {
         const session = this.sessionGen;
+        const capturedViewModeRev = this.viewModeRev;
+        const capturedHiddenSourcesRev = this.hiddenSourcesRev;
         const settings = await LoadMobileInboxUserSettings(provider, contextUser);
         if (session !== this.sessionGen) return;
         const prefs = ExtractMobileInboxCalendarPrefs(settings);
-        const nextViewMode: MobileCalendarViewMode = prefs.CalendarViewMode;
-        const nextHidden = [...prefs.HiddenCalendarSourceIDs];
+        const applyViewMode = this.viewModeRev === capturedViewModeRev;
+        const applyHiddenSources = this.hiddenSourcesRev === capturedHiddenSourcesRev;
+        const nextViewMode: MobileCalendarViewMode = applyViewMode
+            ? prefs.CalendarViewMode
+            : this.snapshot.ViewMode;
+        const nextHidden = applyHiddenSources
+            ? [...prefs.HiddenCalendarSourceIDs]
+            : this.snapshot.HiddenSourceIDs;
         const viewChanged = this.snapshot.ViewMode !== nextViewMode;
         const hiddenChanged =
             this.snapshot.HiddenSourceIDs.length !== nextHidden.length ||
@@ -293,10 +307,11 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
     }
 
     public SetViewMode(mode: MobileCalendarViewMode): void {
+        this.viewModeRev += 1;
         if (this.snapshot.ViewMode === mode) return;
         this.snapshot = { ...this.snapshot, ViewMode: mode };
         this.emit();
-        void SaveMobileInboxUserSettingsPatch({ CalendarViewMode: mode });
+        void QueueMobileInboxUserSettingsPatch({ CalendarViewMode: mode });
         if (this.snapshot.Loaded) {
             const visible = ComputeCalendarVisibleWindow(mode, this.snapshot.AnchorDateKey);
             const winStartMs = this.snapshot.LoadedWindowStartIso
@@ -326,13 +341,14 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
     }
 
     public ToggleSourceVisibility(sourceID: string): void {
+        this.hiddenSourcesRev += 1;
         const exists = this.snapshot.HiddenSourceIDs.some((id) => UUIDsEqual(id, sourceID));
         const nextHidden = exists
             ? this.snapshot.HiddenSourceIDs.filter((id) => !UUIDsEqual(id, sourceID))
             : [...this.snapshot.HiddenSourceIDs, sourceID];
         this.snapshot = { ...this.snapshot, HiddenSourceIDs: nextHidden };
         this.emit();
-        void SaveMobileInboxUserSettingsPatch({ HiddenCalendarSourceIDs: nextHidden });
+        void QueueMobileInboxUserSettingsPatch({ HiddenCalendarSourceIDs: nextHidden });
     }
 
     /** Loads sources, user preferences, and current anchor window events from MJAPI (invalidating cached windows). */

@@ -78,8 +78,6 @@ export function MobileSchedulingScreen({
 
     const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-    const todayKey = useMemo(() => FormatCalendarDateKey(FixedNow ?? new Date()), [FixedNow]);
-
     useEffect(() => {
         if (!store.Loaded && !store.Loading) {
             void MobileSchedulingStore.Instance.Refresh();
@@ -94,20 +92,29 @@ export function MobileSchedulingScreen({
 
     const handleCopyText = useCallback(
         async (key: string, text: string, label: string) => {
-            if (OnCopyLink) {
-                await OnCopyLink(text, label);
-            } else {
-                await Clipboard.setStringAsync(text);
+            try {
+                if (OnCopyLink) {
+                    await OnCopyLink(text, label);
+                } else {
+                    await Clipboard.setStringAsync(text);
+                }
+                setCopiedKey(key);
+            } catch {
+                // Clipboard write unavailable or rejected on device; avoid marking as copied.
             }
-            setCopiedKey(key);
         },
         [OnCopyLink],
     );
 
     const handleShareLink = useCallback(
         async (item: MobileSchedulingEventTypeItem) => {
+            if (!item.BookingUrl) return;
             if (OnShareLink) {
-                await OnShareLink(item);
+                try {
+                    await OnShareLink(item);
+                } catch {
+                    // Caller-provided share handler failed or cancelled.
+                }
                 return;
             }
             try {
@@ -175,7 +182,11 @@ export function MobileSchedulingScreen({
                             <Pressable
                                 testID="scheduling-today-btn"
                                 accessibilityRole="button"
-                                onPress={() => MobileSchedulingStore.Instance.SetDateIso(todayKey)}
+                                onPress={() =>
+                                    MobileSchedulingStore.Instance.SetDateIso(
+                                        FormatCalendarDateKey(FixedNow ?? new Date()),
+                                    )
+                                }
                                 style={styles.todayBtn}
                             >
                                 <Text style={styles.todayBtnText}>Today</Text>
@@ -305,50 +316,60 @@ export function MobileSchedulingScreen({
                                                     {item.BookingPath}
                                                 </Text>
                                             </View>
-                                            {/* Primary action button (Copy Link) is ALWAYS leftmost */}
-                                            <View style={styles.linkActions}>
-                                                <Pressable
-                                                    testID={`scheduling-copy-link-${item.EventSlug}`}
-                                                    accessibilityRole="button"
-                                                    onPress={() =>
-                                                        void handleCopyText(
-                                                            `link:${item.ID}`,
-                                                            item.BookingUrl,
-                                                            item.Name,
-                                                        )
-                                                    }
-                                                    style={styles.primaryBtn}
-                                                >
-                                                    {isCopied ? (
-                                                        <Icons.Check
+                                            {/* Primary action button (Copy Link) is ALWAYS leftmost; hidden unless explicit public base URL is configured */}
+                                            {item.BookingUrl ? (
+                                                <View style={styles.linkActions}>
+                                                    <Pressable
+                                                        testID={`scheduling-copy-link-${item.EventSlug}`}
+                                                        accessibilityRole="button"
+                                                        onPress={() =>
+                                                            void handleCopyText(
+                                                                `link:${item.ID}`,
+                                                                item.BookingUrl!,
+                                                                item.Name,
+                                                            )
+                                                        }
+                                                        style={styles.primaryBtn}
+                                                    >
+                                                        {isCopied ? (
+                                                            <Icons.Check
+                                                                size={13}
+                                                                color={Colors.inverse}
+                                                            />
+                                                        ) : (
+                                                            <Icons.Copy
+                                                                size={13}
+                                                                color={Colors.inverse}
+                                                            />
+                                                        )}
+                                                        <Text style={styles.primaryBtnText}>
+                                                            {isCopied ? 'Copied' : 'Copy Link'}
+                                                        </Text>
+                                                    </Pressable>
+                                                    <Pressable
+                                                        testID={`scheduling-share-link-${item.EventSlug}`}
+                                                        accessibilityRole="button"
+                                                        onPress={() => void handleShareLink(item)}
+                                                        style={styles.secondaryBtn}
+                                                    >
+                                                        <Icons.ExternalLink
                                                             size={13}
-                                                            color={Colors.inverse}
+                                                            color={Colors.ink}
                                                         />
-                                                    ) : (
-                                                        <Icons.Copy
-                                                            size={13}
-                                                            color={Colors.inverse}
-                                                        />
-                                                    )}
-                                                    <Text style={styles.primaryBtnText}>
-                                                        {isCopied ? 'Copied' : 'Copy Link'}
-                                                    </Text>
-                                                </Pressable>
-                                                <Pressable
-                                                    testID={`scheduling-share-link-${item.EventSlug}`}
-                                                    accessibilityRole="button"
-                                                    onPress={() => void handleShareLink(item)}
-                                                    style={styles.secondaryBtn}
+                                                        <Text style={styles.secondaryBtnText}>
+                                                            Share
+                                                        </Text>
+                                                    </Pressable>
+                                                </View>
+                                            ) : (
+                                                <Text
+                                                    style={styles.linkUnconfiguredText}
+                                                    testID={`scheduling-link-unconfigured-${item.EventSlug}`}
                                                 >
-                                                    <Icons.ExternalLink
-                                                        size={13}
-                                                        color={Colors.ink}
-                                                    />
-                                                    <Text style={styles.secondaryBtnText}>
-                                                        Share
-                                                    </Text>
-                                                </Pressable>
-                                            </View>
+                                                    Public booking URL not configured — set
+                                                    EXPO_PUBLIC_MJ_API_BASE_URL to copy or share.
+                                                </Text>
+                                            )}
                                         </View>
                                     );
                                 })

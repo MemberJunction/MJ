@@ -41,6 +41,7 @@ import {
     UseMobileCalendarStore,
     type MobileCalendarViewMode,
 } from '@/calendar/calendar-store';
+import { DEFAULT_MOBILE_CALENDAR_VIEW_MODE } from '@/data/services/mobile-inbox-user-settings';
 import {
     FormatMobileEventSchedule,
     MobileCalendarEventSheet,
@@ -131,7 +132,7 @@ export function MobileCalendarScreen({
     InitialEvents,
     FixedNow,
     InitialAnchorDateKey,
-    InitialViewMode = 'agenda',
+    InitialViewMode = DEFAULT_MOBILE_CALENDAR_VIEW_MODE,
     IncompleteSources: injectedIncomplete,
     OnOpenRecord,
     OnJoinMeeting,

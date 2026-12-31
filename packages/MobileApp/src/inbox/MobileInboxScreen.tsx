@@ -448,14 +448,10 @@ export function MobileInboxScreen({
             userSwitchedModeRef.current = true;
             setActiveMode(mode);
             if (!isFixtureMode) {
-                if (mode === 'scheduling') {
-                    MobileInboxStore.Instance.SetActiveView(storeSnapshot.ActiveView, true);
-                } else {
-                    MobileInboxStore.Instance.SetActiveView(mode, false);
-                }
+                MobileInboxStore.Instance.SetSurfaceMode(mode);
             }
         },
-        [isFixtureMode, storeSnapshot.ActiveView],
+        [isFixtureMode],
     );
 
     const handleToggleAttachmentsOnly = useCallback(() => {

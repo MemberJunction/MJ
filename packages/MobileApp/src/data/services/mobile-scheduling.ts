@@ -21,6 +21,11 @@ import {
     type RemoteOpResult,
     type UserInfo,
 } from '@memberjunction/core';
+import type {
+    InboxGetUnifiedAvailabilityInput,
+    InboxGetUnifiedAvailabilityOutput,
+    MJSchedulingEventTypeEntityType,
+} from '@memberjunction/core-entities';
 import { EscapeSQLString } from '@memberjunction/global';
 import { Env } from '@/config/env';
 import { ResolveDeviceTimeZone } from '@/data/services/mobile-calendar';
@@ -36,38 +41,23 @@ export const MJ_SCHEDULING_EVENT_TYPES_ENTITY = 'MJ: Scheduling Event Types';
 /** Supported quick-pick meeting durations (minutes) in Mobile Scheduling. */
 export type MobileSchedulingDurationMinutes = 15 | 30 | 45 | 60;
 
+/** Host mode union derived from generated `MJSchedulingEventTypeEntityType['HostMode']`. */
+export type MobileSchedulingHostMode = MJSchedulingEventTypeEntityType['HostMode'];
+
 /** Connected calendar account participating in unified availability. */
-export interface MobileAvailabilityAccount {
-    readonly ID: string;
-    readonly ProviderKey: string;
-    readonly AccountIdentifier: string;
-    readonly CalendarID: string;
-    readonly DisplayName: string;
-    readonly IncludeInFreeBusy: boolean;
-    readonly AvailabilityScope: string;
-    readonly ConflictCheckOnly: boolean;
-    readonly IsDefaultWriteTarget: boolean;
-    readonly HealthStatus: string;
-    readonly LastSyncedAtIso: string | null;
-}
+export type MobileAvailabilityAccount = Readonly<
+    InboxGetUnifiedAvailabilityOutput['Accounts'][number]
+>;
 
 /** Busy time block returned by `InboxGetUnifiedAvailabilityOperation`. */
-export interface MobileAvailabilityBusyBlock {
-    readonly StartIso: string;
-    readonly EndIso: string;
-    readonly Status: string;
-    readonly Scope: string;
-}
+export type MobileAvailabilityBusyBlock = Readonly<
+    InboxGetUnifiedAvailabilityOutput['BusyBlocks'][number]
+>;
 
 /** Ranked open meeting slot returned by `InboxGetUnifiedAvailabilityOperation`. */
-export interface MobileAvailabilitySlot {
-    readonly StartIso: string;
-    readonly EndIso: string;
-    readonly DurationMinutes: number;
-    readonly Score: number;
-    readonly Label: string;
-    readonly Note: string;
-}
+export type MobileAvailabilitySlot = Readonly<
+    InboxGetUnifiedAvailabilityOutput['RecommendedSlots'][number]
+>;
 
 /** Normalized result of calling `Inbox.GetUnifiedAvailability`. */
 export interface MobileUnifiedAvailabilityResult {
@@ -88,12 +78,13 @@ export interface MobileSchedulingEventTypeItem {
     readonly Description: string | null;
     readonly ProfileSlug: string;
     readonly EventSlug: string;
-    readonly HostMode: 'OneOnOne' | 'Collective' | 'RoundRobin';
+    readonly HostMode: MobileSchedulingHostMode;
     readonly DefaultDurationMinutes: number;
     readonly LocationMode: string;
     readonly Status: string;
     readonly BookingPath: string;
-    readonly BookingUrl: string;
+    /** Full public booking URL when `EXPO_PUBLIC_MJ_API_BASE_URL` (or explicit base) is configured; `null` otherwise. */
+    readonly BookingUrl: string | null;
 }
 
 /** Normalized result of querying `'MJ: Scheduling Event Types'`. */
@@ -102,23 +93,6 @@ export interface MobileSchedulingEventTypesResult {
     readonly Success: boolean;
     readonly EventTypes: readonly MobileSchedulingEventTypeItem[];
     readonly Error: string | null;
-}
-
-interface RawUnifiedAvailabilityInput {
-    DateIso: string;
-    TimeZone: string;
-    Perspective: 'Owner' | 'Colleague';
-    DurationMinutes: number;
-}
-
-interface RawUnifiedAvailabilityOutput {
-    Success?: boolean;
-    ErrorMessage?: string;
-    DateIso?: string;
-    TimeZone?: string;
-    Accounts?: MobileAvailabilityAccount[];
-    BusyBlocks?: MobileAvailabilityBusyBlock[];
-    RecommendedSlots?: MobileAvailabilitySlot[];
 }
 
 interface RawSchedulingEventTypeRow {
@@ -161,40 +135,43 @@ function isUnknownOperation<T>(res: RemoteOpResult<T>): boolean {
     );
 }
 
-/** Derives the public booking origin from explicit override, `MjApiBaseUrl`, or `graphqlUrl` origin. */
+/**
+ * Resolves the public booking base URL strictly from an explicit override or
+ * `EXPO_PUBLIC_MJ_API_BASE_URL` (`Env.MjApiBaseUrl`).
+ *
+ * Never derives `/book` from `Env.graphqlUrl` because `MJAPI_BASE_PATH` and
+ * `GRAPHQL_ROOT_PATH` are independent — guessing from the GraphQL origin would drop
+ * `MJAPI_BASE_PATH` and generate 404 links for external invitees. Returns `''` when unset.
+ */
 export function ResolvePublicBookingBaseUrl(explicitBaseUrl?: string | null): string {
     const explicit = explicitBaseUrl?.trim();
     if (explicit) return explicit.replace(/\/+$/, '');
     const apiBase = Env.MjApiBaseUrl.trim();
     if (apiBase) return apiBase.replace(/\/+$/, '');
-    const gql = Env.graphqlUrl.trim();
-    if (gql) {
-        try {
-            return new URL(gql).origin;
-        } catch {
-            // Fall through to relative path when URL is malformed.
-        }
-    }
     return '';
 }
 
-/** Builds a clean public booking path & URL (`/book/:profileSlug/:eventSlug`). */
+/**
+ * Builds a clean public booking path (`/book/:profileSlug/:eventSlug`) and full URL when an
+ * explicit public base URL (`EXPO_PUBLIC_MJ_API_BASE_URL` or explicit override) is configured.
+ * `BookingUrl` is `null` when no explicit base URL is configured.
+ */
 export function BuildBookingLinkUrl(
     profileSlug: string,
     eventSlug: string,
     baseUrl?: string | null,
-): { readonly BookingPath: string; readonly BookingUrl: string } {
+): { readonly BookingPath: string; readonly BookingUrl: string | null } {
     const cleanProfile = encodeURIComponent(profileSlug.trim());
     const cleanEvent = encodeURIComponent(eventSlug.trim());
     const path = `/book/${cleanProfile}/${cleanEvent}`;
     const origin = ResolvePublicBookingBaseUrl(baseUrl);
     return {
         BookingPath: path,
-        BookingUrl: origin ? `${origin}${path}` : path,
+        BookingUrl: origin ? `${origin}${path}` : null,
     };
 }
 
-function normalizeHostMode(raw: string | null | undefined): 'OneOnOne' | 'Collective' | 'RoundRobin' {
+function normalizeHostMode(raw: string | null | undefined): MobileSchedulingHostMode {
     if (raw === 'Collective' || raw === 'RoundRobin') return raw;
     return 'OneOnOne';
 }
@@ -232,8 +209,8 @@ export async function LoadMobileUnifiedAvailabilityFromMJ(
 
     try {
         const res = await op.RouteOperation<
-            RawUnifiedAvailabilityInput,
-            RawUnifiedAvailabilityOutput
+            InboxGetUnifiedAvailabilityInput,
+            Partial<InboxGetUnifiedAvailabilityOutput>
         >(
             MOBILE_SCHEDULING_REMOTE_OPS.GetUnifiedAvailability,
             {
