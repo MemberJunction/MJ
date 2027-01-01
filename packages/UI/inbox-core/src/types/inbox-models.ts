@@ -1924,6 +1924,8 @@ export interface InboxThreadModel extends InboxRecordSources {
   Snippet: string;
   SenderName: string;
   SenderAddress: string;
+  /** Optional external provider user ID (e.g. Microsoft Entra / Teams AAD user ID) for primary sender avatar resolution. */
+  SenderExternalUserID?: string | null;
   /** Direction of the latest non-draft message driving `Snippet` (`'Inbound' | 'Outbound'`). */
   LastMessageDirection?: 'Inbound' | 'Outbound' | null;
   /** ISO timestamp of the latest inbound non-draft message (used by `BumpOnOwnReply` sorting). */

@@ -18,7 +18,6 @@ import {
   type InboxChatQuotedReplyModel,
 } from '../engines/chat-stream.engine.js';
 import { ResolveThreadChannelContext } from '../engines/channel-context.engine.js';
-import { IsUuidIdentifier } from '../engines/compose-reply.engine.js';
 import { GetLatestRealInboxMessage } from '../engines/stream-state.engine.js';
 import type {
   InboxMessageModel,
@@ -35,6 +34,7 @@ import {
   ExtractInitials,
   InboxIdsEqual,
   ResolveAvatarToneIndex,
+  ResolveMessageSenderAvatarLookupId,
 } from './dom-helpers.js';
 import {
   AppendProviderQuickReactionButtons,
@@ -355,13 +355,10 @@ function buildAuthorAvatar(
       : 'mj-inbox-avatar mj-inbox-channel-reply-avatar',
     ExtractInitials(displayName),
   );
-  avatar.dataset['tone'] = String(ResolveAvatarToneIndex(message.SenderAddress || displayName));
-  const lookupId =
-    (message.SenderAddress && !IsUuidIdentifier(message.SenderAddress) && message.SenderAddress.includes('@')
-      ? message.SenderAddress
-      : null) ??
-    message.SenderExternalUserID ??
-    null;
+  avatar.dataset['tone'] = String(
+    ResolveAvatarToneIndex(message.SenderAddress || message.SenderExternalUserID || displayName),
+  );
+  const lookupId = ResolveMessageSenderAvatarLookupId(message, ctx.Thread);
   AttachLazyAvatarPhoto(avatar, ctx.Thread.AccountID, lookupId, ctx.ResolveParticipantAvatar, displayName);
   return avatar;
 }
