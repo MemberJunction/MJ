@@ -10,6 +10,7 @@ import { ClaimRedeemComponent } from './lib/identity-claims/claim-redeem.compone
 import { OfficeConnectComponent } from './lib/office/office-connect.component';
 import { PublicArtifactGuestComponent } from './lib/public-guest/public-artifact-guest.component';
 import { PublicMeetingGuestComponent } from './lib/public-guest/public-meeting-guest.component';
+import { PublicBookingGuestComponent } from './lib/public-guest/public-booking-guest.component';
 import { OFFICE_CONNECT_ROUTE_PATH } from '@memberjunction/excel-addin';
 import {
   CHAT_COLLECTIONS_ROUTE,
@@ -809,7 +810,8 @@ const routes: Routes = [
   // rather than the main application.
   {
     path: 'oauth/callback',
-    component: OAuthCallbackComponent
+    component: OAuthCallbackComponent,
+    data: { standalonePage: true },
   },
 
   // Identity-claim redemption landing page — the target of claim emails'
@@ -828,24 +830,47 @@ const routes: Routes = [
   // component for the same library-routing reason.
   {
     path: OFFICE_CONNECT_ROUTE_PATH,
-    component: OfficeConnectComponent
+    component: OfficeConnectComponent,
+    data: { standalonePage: true },
   },
 
   // External guest artifact share route (NW-1) — standalone route activated via Magic Link
   // `#token=<jwt>` redemption redirect; resolves the Frozen snapshot via ResolveGuestArtifactSnapshot.
   {
     path: 'guest/artifact',
-    component: PublicArtifactGuestComponent
+    component: PublicArtifactGuestComponent,
+    data: { standalonePage: true },
   },
 
   // External guest meeting routes — standalone routes accessible without full Explorer auth chrome.
   {
     path: 'meet/:code',
-    component: PublicMeetingGuestComponent
+    component: PublicMeetingGuestComponent,
+    data: { standalonePage: true },
   },
   {
     path: 'guest/meet',
-    component: PublicMeetingGuestComponent
+    component: PublicMeetingGuestComponent,
+    data: { standalonePage: true },
+  },
+
+  // Public & Team Booking Links — standalone unauthenticated routes (`/book/:profileSlug/:eventSlug`,
+  // `/book/manage/:token`). `book/manage/:token` MUST precede `book/:profileSlug/:eventSlug` so
+  // `manage` is never parsed as a profile slug. Works identically for anonymous and signed-in users.
+  {
+    path: 'book/manage/:token',
+    component: PublicBookingGuestComponent,
+    data: { standalonePage: true, skipExplorerAuthInit: true },
+  },
+  {
+    path: 'book/:profileSlug/:eventSlug',
+    component: PublicBookingGuestComponent,
+    data: { standalonePage: true, skipExplorerAuthInit: true },
+  },
+  {
+    path: 'book',
+    component: PublicBookingGuestComponent,
+    data: { standalonePage: true, skipExplorerAuthInit: true },
   },
 
   // App-scoped resource routes (new pattern)

@@ -2,6 +2,7 @@ import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-bas
 import { BaseAction } from "@memberjunction/actions";
 import { RegisterClass } from "@memberjunction/global";
 import nunjucks from "nunjucks";
+import { HardenNunjucksRuntime } from "@memberjunction/nunjucks-sandbox";
 import { JSONParamHelper } from "../utilities/json-param-helper";
 import { AssertMappingTemplateSafe } from "./mapping-template-guard";
 
@@ -68,6 +69,7 @@ export class DataMapperAction extends BaseAction {
     constructor() {
         super();
         // Initialize Nunjucks with custom filters
+        HardenNunjucksRuntime();
         this.nunjucksEnv = new nunjucks.Environment();
         this.removeFunctionGlobals(this.nunjucksEnv);
         this.setupCustomFilters();
@@ -144,6 +146,7 @@ export class DataMapperAction extends BaseAction {
             let activeEnv = this.nunjucksEnv;
             if (strictVariables) {
                 // Create a new environment with strict settings
+                HardenNunjucksRuntime();
                 activeEnv = new nunjucks.Environment(undefined, { throwOnUndefined: true });
                 this.removeFunctionGlobals(activeEnv);
                 // Copy filters from the main environment
@@ -270,6 +273,7 @@ export class DataMapperAction extends BaseAction {
     /** Single choke point for rendering caller-supplied template strings — validates first. */
     private renderTemplate(env: nunjucks.Environment, template: string, data: unknown): string {
         AssertMappingTemplateSafe(template);
+        HardenNunjucksRuntime();
         return env.renderString(template, data);
     }
 

@@ -57,7 +57,7 @@ import { RunWithRequestSessionId, StampProviderOriginSessionId } from './request
 import { v4 as uuidv4 } from 'uuid';
 import e from 'express';
 import type { RequestHandler, Request, Response, NextFunction } from 'express';
-import { DatabaseProviderBase, UserInfo, GetDiagnosticContext, RLSSessionContext, type IMetadataProvider, type MagicLinkScope, type RemoteOpPrincipalClass, type ReturningVisitorContext, type WidgetGuestContext } from '@memberjunction/core';
+import { DatabaseProviderBase, IsAnonymousUserIdentity, IsSystemUserIdentity, UserInfo, GetDiagnosticContext, RLSSessionContext, type IMetadataProvider, type MagicLinkScope, type RemoteOpPrincipalClass, type ReturningVisitorContext, type WidgetGuestContext } from '@memberjunction/core';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '@memberjunction/postgresql-dataprovider';
 import { GenericDatabaseProvider, RunWithServerRequestCache } from '@memberjunction/generic-database-provider';
@@ -473,6 +473,19 @@ export const GetUserPayload = async (
         // Use cached user if available, otherwise fall back to the validation result
         const resolvedUser = cachedUser || validationResult.User;
 
+        // Built-in System, Anonymous, and inactive accounts cannot authenticate via user API keys (mj_sk_*).
+        // Server-to-server system calls must use the deployment x-mj-api-key header.
+        const scheduledSystemEmails = configInfo.scheduledJobs?.systemUserEmail
+          ? [configInfo.scheduledJobs.systemUserEmail]
+          : [];
+        if (
+          !resolvedUser.IsActive ||
+          IsSystemUserIdentity(resolvedUser, scheduledSystemEmails) ||
+          IsAnonymousUserIdentity(resolvedUser)
+        ) {
+          throw new AuthenticationError('Invalid API key');
+        }
+
         // ALWAYS clone before stamping per-session state: the resolved user is
         // very often the SHARED UserCache instance, and stamping it in place
         // leaks one session's row-filter bindings / acting context to every
@@ -778,7 +791,18 @@ export const GetUserPayload = async (
     }
     const loginEmail = ResolveUserLookupEmail(screened.Claims, userEmailMap);
     const email = loginEmail.LookupEmail;
-    
+
+    const scheduledSystemEmails = configInfo.scheduledJobs?.systemUserEmail
+      ? [configInfo.scheduledJobs.systemUserEmail]
+      : [];
+    const isValidAnonymousMagicLink = isMagicLink === true && payload['mj_anon'] === true;
+    if (IsSystemUserIdentity(email, scheduledSystemEmails)) {
+      throw new AuthenticationError('System principal cannot authenticate via bearer token');
+    }
+    if (IsAnonymousUserIdentity(email) && !isValidAnonymousMagicLink) {
+      throw new AuthenticationError('Anonymous principal requires a valid anonymous magic-link session');
+    }
+
     const userRecord = await VerifyUserRecord(
       email, 
       userInfo.firstName, 
@@ -786,6 +810,15 @@ export const GetUserPayload = async (
       requestDomain, 
       readWriteDataSource
     );
+
+    if (userRecord) {
+      if (IsSystemUserIdentity(userRecord, scheduledSystemEmails)) {
+        throw new AuthenticationError('System principal cannot authenticate via bearer token');
+      }
+      if (IsAnonymousUserIdentity(userRecord) && !isValidAnonymousMagicLink) {
+        throw new AuthenticationError('Anonymous principal requires a valid anonymous magic-link session');
+      }
+    }
 
     if (!userRecord) {
       if (IsInviteOnlyMode(configInfo.userHandling)) {

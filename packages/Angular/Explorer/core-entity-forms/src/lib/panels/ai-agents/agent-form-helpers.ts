@@ -598,9 +598,9 @@ export interface LatestRunStepOverlay {
 /**
  * The agent-level access shown on the Overview badge.
  * - `loading` — not checked yet.
- * - `open` — root agent with no permission rows: every user can view and run it.
- * - `private` — derived agent with no permission rows: only its owner can use it.
- * - `restricted` — permission rows limit access to the owner and the users/roles they name.
+ * - `open` — an `Everyone` grant: every signed-in user can use it at that grant's level.
+ * - `private` — no permission rows: only its owner can use it, whether root or derived.
+ * - `restricted` — user and role rows limit access to the owner and the users/roles they name.
  * - `unknown` — the permission rows could not be read, so nothing is claimed.
  */
 export type AgentAccessBadgeState = 'loading' | 'open' | 'private' | 'restricted' | 'unknown';
@@ -628,8 +628,8 @@ export function AccessBadgeStateFor(kind: AgentDefaultAccessKind): AgentAccessBa
 
 const ACCESS_BADGES: Record<AgentAccessBadgeState, AgentAccessBadge> = {
     loading: { Label: 'Checking access…', Icon: 'fa-solid fa-spinner fa-spin', Title: 'Loading who can use this agent' },
-    open: { Label: 'Open to everyone', Icon: 'fa-solid fa-lock-open', Title: 'No permission records: every user can view and run this agent' },
-    private: { Label: 'Private to owner', Icon: 'fa-solid fa-user-lock', Title: 'No permission records on a derived agent: only its owner can use it' },
+    open: { Label: 'Open to everyone', Icon: 'fa-solid fa-lock-open', Title: 'An Everyone grant lets every signed-in user use this agent' },
+    private: { Label: 'Private to owner', Icon: 'fa-solid fa-user-lock', Title: 'No permission records: only its owner can use this agent' },
     restricted: { Label: 'Restricted access', Icon: 'fa-solid fa-lock', Title: 'Permission records limit who can use this agent' },
     unknown: {
         Label: 'Access unknown',

@@ -67,6 +67,7 @@ import {
   GetInternalRLSSessionStampSkipMode,
   MarkInternalRLSSessionStampSkip,
   RLSSessionStamp,
+  WellKnownUserSource,
   type RowFilterParameterBinder,
   type RLSStampAttachment,
   type RLSStampScope,
@@ -149,6 +150,7 @@ import { SQLServerDialect, SQLDialect } from '@memberjunction/sql-dialect';
 import { RewriteEffectivePrincipalsViewToMSTVF, SQLSERVER_MSTVF_NAME, SQLSERVER_SESSION_USER_ID_EXPR } from './rlsEnforcementDriver.js';
 import { ExecuteWithDeadlockRetry } from './deadlockRetry';
 import { BuildSQLServerDeclaredRelationReferencesSQL } from './declaredRelationReferenceSQL';
+import { BuildSQLServerRLSCatalogStampSQL, BuildSQLServerRLSViewGraphSQL } from './rlsViewGraphSQL';
 
 interface SQLServerRLSMstvfCapability {
   readonly canBypassOrOwner: boolean;
@@ -1517,6 +1519,55 @@ export class SQLServerDataProvider
     return ParseDeclaredRelationReferenceRows(rows ?? []);
   }
 
+  protected override async LoadRLSViewGraph(): Promise<import('@memberjunction/generic-database-provider').RLSViewGraphRawData | null> {
+    const rows = (await this.ExecuteSQL(
+      BuildSQLServerRLSViewGraphSQL(),
+      undefined,
+      MarkInternalRLSSessionStampSkip({ description: 'load RLS view dependency graph', ignoreLogging: true }, 'clear-only'),
+      this.CurrentUser
+    )) as Array<{
+      CatalogStamp?: string;
+      EdgesJson?: string;
+      PoliciesJson?: string;
+      AnnotationsJson?: string;
+      ReadableSchemasJson?: string;
+      UnreadablePolicySchemasJson?: string;
+    }> | undefined;
+    const row = rows?.[0];
+    if (!row || !row.CatalogStamp) {
+      return null;
+    }
+    const readableSchemasRaw = row.ReadableSchemasJson
+      ? (JSON.parse(row.ReadableSchemasJson) as Array<{ SchemaName?: string }>)
+      : [];
+    const unreadablePolicySchemasRaw = row.UnreadablePolicySchemasJson
+      ? (JSON.parse(row.UnreadablePolicySchemasJson) as Array<{ SchemaName?: string }>)
+      : [];
+    return {
+      Platform: 'sqlserver',
+      CatalogStamp: String(row.CatalogStamp),
+      Edges: row.EdgesJson ? JSON.parse(row.EdgesJson) : [],
+      Policies: row.PoliciesJson ? JSON.parse(row.PoliciesJson) : [],
+      Annotations: row.AnnotationsJson ? JSON.parse(row.AnnotationsJson) : [],
+      ReadableSchemas: readableSchemasRaw
+        .map(s => s.SchemaName)
+        .filter((s): s is string => typeof s === 'string' && s.trim().length > 0),
+      UnreadablePolicySchemas: unreadablePolicySchemasRaw
+        .map(s => s.SchemaName)
+        .filter((s): s is string => typeof s === 'string' && s.trim().length > 0),
+    };
+  }
+
+  protected override async LoadRLSCatalogStamp(): Promise<string | null> {
+    const rows = (await this.ExecuteSQL(
+      BuildSQLServerRLSCatalogStampSQL(),
+      undefined,
+      MarkInternalRLSSessionStampSkip({ description: 'probe RLS view catalog stamp', ignoreLogging: true }, 'clear-only'),
+      this.CurrentUser
+    )) as Array<{ CatalogStamp?: string }> | undefined;
+    return rows?.[0]?.CatalogStamp ? String(rows[0].CatalogStamp) : null;
+  }
+
   public override async IntrospectLiveRLSEnforcementState(
     bypassRoleName: string = 'mj_rls_bypass',
     options?: RLSLiveIntrospectionOptions
@@ -2234,7 +2285,10 @@ export class SQLServerDataProvider
         // each field in f must be processed
         if (sSQL.length > 0) sSQL += ' UNION ALL ';
 
-        const sourceObject = this.resolveDependencySourceObject(entity, [f.Name, f.EntityIDFieldName]);
+        const sourceObject = contextUser && !WellKnownUserSource.Instance.IsSystemUser(contextUser) && entity.BaseView
+          ? entity.BaseView
+          : this.resolveDependencySourceObject(entity, [f.Name, f.EntityIDFieldName]);
+        const rlsClause = this.BuildDependencyReadSecurityClause(entity, sourceObject, contextUser);
         const recordIDPredicate =
           bareValue && bareValue !== targetRecordID
             ? `[${f.Name}] IN ('${targetRecordID}', '${bareValue}')`
@@ -2258,7 +2312,7 @@ export class SQLServerDataProvider
                             [${entity.SchemaName}].[${sourceObject}]
                         WHERE
                             [${f.EntityIDFieldName}] = '${targetEntity.ID}' AND
-                            ${recordIDPredicate}`;
+                            ${recordIDPredicate}${rlsClause}`;
       });
     });
     return sSQL;
@@ -2292,7 +2346,10 @@ export class SQLServerDataProvider
 
       const pksToProject = relatedEntityInfo.PrimaryKeys?.length ? relatedEntityInfo.PrimaryKeys : entityInfo.PrimaryKeys;
       const primaryKeySelectString = `CONCAT(${pksToProject.map((pk) => `'${pk.Name}|', CAST([${pk.Name}] AS NVARCHAR(MAX))`).join(`,'${CompositeKey.DefaultFieldDelimiter}',`)})`;
-      const sourceObject = this.resolveDependencySourceObject(relatedEntityInfo, [entityDependency.FieldName]);
+      const sourceObject = contextUser && !WellKnownUserSource.Instance.IsSystemUser(contextUser) && relatedEntityInfo.BaseView
+        ? relatedEntityInfo.BaseView
+        : this.resolveDependencySourceObject(relatedEntityInfo, [entityDependency.FieldName]);
+      const rlsClause = this.BuildDependencyReadSecurityClause(relatedEntityInfo, sourceObject, contextUser);
 
       if (sSQL.length > 0) sSQL += ' UNION ALL ';
       sSQL += `SELECT
@@ -2305,7 +2362,7 @@ export class SQLServerDataProvider
                     FROM
                         [${relatedEntityInfo.SchemaName}].[${sourceObject}]
                     WHERE
-                        [${entityDependency.FieldName}] = ${this.GetRecordDependencyLinkSQL(entityDependency, entityInfo, relatedEntityInfo, compositeKey)}`;
+                        [${entityDependency.FieldName}] = ${this.GetRecordDependencyLinkSQL(entityDependency, entityInfo, relatedEntityInfo, compositeKey)}${rlsClause}`;
     }
     return sSQL;
   }

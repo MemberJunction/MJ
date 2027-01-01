@@ -19,7 +19,24 @@
       "IconClass": "fa-solid fa-broom"
     },
     "relatedEntities": {
-      "MJ: AI Agent Prompts": []
+      "MJ: AI Agent Prompts": [],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "26EE691E-6D49-43C7-B135-D677FEA0F80C"
+          }
+        }
+      ]
     },
     "primaryKey": {
       "ID": "A4998A55-C023-47B4-9A20-1FC965F4B5D3"

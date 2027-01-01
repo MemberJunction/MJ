@@ -25,6 +25,11 @@ import { ExtractApplicationIds } from './migration-application-ids.js';
 import { CleanupAppMetadataOverrides, HasAnyAppMetadataOverrides } from './metadata-override-cleanup.js';
 import { CreateAppTempDir } from './temp-dir.js';
 import { RunAppMigrations, type SkywayDatabaseConfig } from './migration-runner.js';
+import {
+  CatalogSnapshotTakenAfterPriorAttemptNote,
+  TryBackfillNewlyAddedCatalogAgentAndSkillPermissions,
+  TrySnapshotExistingCatalogAgentsAndSkills,
+} from './catalog-permission-backfill.js';
 import { AddAppPackages, RemoveAppPackages, RunPackageInstallAsync, BumpPrefixedDependencies, PreflightAppPackages, ListPackageStepFiles, type AppPackageGroups, type PackageManagerOptions, type PackageManagerType, type VersionStrategy, type WorkspaceTarget } from './package-manager.js';
 import { RestoreFileSnapshot, SnapshotFiles } from './file-snapshot.js';
 import { ResolveClientPackagePath } from './workspace-paths.js';
@@ -261,6 +266,11 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
 
   const { Callbacks } = context;
   const installMutatedEntities = new Set<string>();
+  const preCatalogSnapshot = await TrySnapshotExistingCatalogAgentsAndSkills(
+    context.DatabaseProvider,
+    context.ContextUser,
+    (msg) => Callbacks?.OnWarn?.('Permissions', msg),
+  );
   let createdAppId: string | undefined;
   let manifest: MJAppManifest | undefined;
   // Downloaded before migrations run so a rollback needs no network (#3506); removed in `finally`.
@@ -529,6 +539,15 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
       await SetAppStep(context.ContextUser, createdAppId!, 'HooksRun');
     }
 
+    // Never fails the install: problems come back as warnings for the result.
+    const permissionWarnings = await TryBackfillNewlyAddedCatalogAgentAndSkillPermissions(
+      context.DatabaseProvider,
+      preCatalogSnapshot,
+      context.ContextUser,
+      (msg) => Callbacks?.OnWarn?.('Permissions', msg),
+      CatalogSnapshotTakenAfterPriorAttemptNote(isResume || existingApp?.Status === 'Error', manifest.name),
+    );
+
     // The install is complete (status is already 'Active'/'Disabled'). Clear the resume
     // checkpoint now that there's nothing left to resume, then write the audit history
     // entry. The history entry is an audit record — a failure to write it must NOT throw
@@ -583,6 +602,7 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
       MutatedEntityNames: Array.from(installMutatedEntities),
       Status: finalStatus,
       ...(npmInstallWarning ? { PackageInstallFailed: true } : {}),
+      ...(permissionWarnings.length > 0 ? { Warnings: permissionWarnings } : {}),
     };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -1311,6 +1331,11 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
 
   const { Callbacks } = context;
   const upgradeMutatedEntities = new Set<string>();
+  const preUpgradeCatalogSnapshot = await TrySnapshotExistingCatalogAgentsAndSkills(
+    context.DatabaseProvider,
+    context.ContextUser,
+    (msg) => Callbacks?.OnWarn?.('Permissions', msg),
+  );
   let upgradeAppId: string | undefined;
   let manifest: MJAppManifest | undefined;
   let previousVersion = '';
@@ -1750,6 +1775,14 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
       }
     }
 
+    // Never fails the upgrade: problems come back as warnings for the result.
+    const upgradePermissionWarnings = await TryBackfillNewlyAddedCatalogAgentAndSkillPermissions(
+      context.DatabaseProvider,
+      preUpgradeCatalogSnapshot,
+      context.ContextUser,
+      (msg) => Callbacks?.OnWarn?.('Permissions', msg),
+      CatalogSnapshotTakenAfterPriorAttemptNote(isIncompleteUpgrade, manifest.name),
+    );
     // Finalize settled status and clear the resume checkpoint in one write.
     await UpdateAppRecord(context.ContextUser, existingApp.ID, {
       Version: manifest.version,
@@ -1791,6 +1824,7 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
       MutatedEntityNames: Array.from(upgradeMutatedEntities),
       Status: upgradeFinalStatus,
       ...(npmInstallWarning ? { PackageInstallFailed: true } : {}),
+      ...(upgradePermissionWarnings.length > 0 ? { Warnings: upgradePermissionWarnings } : {}),
     };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);

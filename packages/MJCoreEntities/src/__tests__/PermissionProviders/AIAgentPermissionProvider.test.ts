@@ -33,6 +33,9 @@ vi.mock('@memberjunction/core', async () => {
     }
     return {
         PermissionProviderBase: buildPermissionProviderBase(MockRunView),
+        IsAnonymousPrincipal: (u: { ID?: string; IsMagicLinkAnonymous?: boolean; WidgetGuestContext?: unknown } | null | undefined) =>
+            !u || u.ID?.toUpperCase() === '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' || u.IsMagicLinkAnonymous === true || Boolean(u.WidgetGuestContext),
+        IsOwnerOrSystemUser: (u: { Type?: string } | null | undefined) => u?.Type?.trim().toLowerCase() === 'owner',
         LogError: vi.fn(),
         LogStatus: vi.fn(),
         UserInfo: class {},

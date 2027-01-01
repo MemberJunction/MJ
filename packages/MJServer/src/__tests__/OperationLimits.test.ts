@@ -3,6 +3,7 @@ import { buildSchema, GraphQLError, parse, validate } from 'graphql';
 import { describe, expect, it, vi } from 'vitest';
 import buildApolloServer from '../apolloServer/index.js';
 import { GetOrCreateReadLimits } from '@memberjunction/generic-database-provider';
+import { LimitsConfigResolver } from '@memberjunction/core';
 import { CreateOperationLimitRules, type OperationLimits } from '../apolloServer/OperationLimits.js';
 
 vi.mock('../config.js', () => ({ enableIntrospection: false, configInfo: { graphqlQueryLimits: { MaxAliases: 1 } } }));
@@ -27,6 +28,18 @@ describe('CreateOperationLimitRules', () => {
         const items = Array.from({ length: 51 }, () => '1').join(',');
         expect(check(query(items))).toHaveLength(0);
         expect(check(query(`${items},2`))[0].extensions.code).toBe('OPERATION_LIMIT_EXCEEDED');
+    });
+
+    it('treats MaxBatchItems of 0 as no batch limit', () => {
+        LimitsConfigResolver.Instance.RegisterMjConfigLimits({ ResourceGuards: { MaxBatchItems: 0 } });
+        try {
+            expect(LimitsConfigResolver.Instance.ReadPolicy.MaxBatchItems).toBe(0);
+            expect(check('{ RunView }')).toHaveLength(0);
+            const items = Array.from({ length: 500 }, () => '1').join(',');
+            expect(check(`{ RunViews(input: [${items}]) }`)).toHaveLength(0);
+        } finally {
+            LimitsConfigResolver.Instance.ClearMjConfigLimits();
+        }
     });
 
     it('shares a budget across async root resolvers and isolates concurrent operations', async () => {

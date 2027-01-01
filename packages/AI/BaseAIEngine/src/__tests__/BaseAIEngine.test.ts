@@ -1737,6 +1737,11 @@ describe('AIEngineBase', () => {
                     OwnerUserID: 'owner-1',
                 },
             ]);
+            // Every agent carries an Everyone run grant, so only status, exposure and mode filter the list.
+            set('_agentPermissions', ['a-qb', 'a-rrw', 'a-sub-only', 'a-disabled'].map((AgentID) => ({
+                AgentID, Type: 'Everyone', UserID: null, RoleID: null,
+                CanView: true, CanRun: true, CanEdit: false, CanDelete: false,
+            })));
 
             const user = { ID: 'user-1', UserRoles: [] } as never;
             const first = AIEngineBase.Instance.GetUserRunnableAgentDirectory(user);
@@ -1789,7 +1794,18 @@ describe('AIEngineBase', () => {
             ]);
             set('_agentPermissions', [
                 {
+                    AgentID: 'a-public',
+                    Type: 'Everyone',
+                    UserID: null,
+                    RoleID: null,
+                    CanView: true,
+                    CanRun: true,
+                    CanEdit: false,
+                    CanDelete: false,
+                },
+                {
                     AgentID: 'a-restricted',
+                    Type: 'Role',
                     UserID: null,
                     RoleID: 'role-admin',
                     CanView: true,
@@ -1807,6 +1823,27 @@ describe('AIEngineBase', () => {
 
             const adminDir = AIEngineBase.Instance.GetUserRunnableAgentDirectory(adminUser);
             expect(adminDir.map(a => a.Name)).toEqual(['Public Agent', 'Restricted Agent']);
+        });
+
+        it('excludes an agent with no permission rows from everyone but its owner', () => {
+            set('_agents', [
+                {
+                    ID: 'a-private',
+                    Name: 'Private Agent',
+                    Description: 'No grants',
+                    Status: 'Active',
+                    ParentID: null,
+                    ExposeAsAction: true,
+                    InvocationMode: 'Any',
+                    OwnerUserID: 'owner-1',
+                },
+            ]);
+
+            const strangerDir = AIEngineBase.Instance.GetUserRunnableAgentDirectory({ ID: 'user-regular', UserRoles: [] } as never);
+            expect(strangerDir).toEqual([]);
+
+            const ownerDir = AIEngineBase.Instance.GetUserRunnableAgentDirectory({ ID: 'owner-1', UserRoles: [] } as never);
+            expect(ownerDir.map(a => a.Name)).toEqual(['Private Agent']);
         });
     });
 });

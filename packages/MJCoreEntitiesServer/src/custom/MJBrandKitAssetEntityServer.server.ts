@@ -170,12 +170,61 @@ export function DetectImageMagicType(bytes: Buffer): string | null {
     ) {
         return 'image/avif';
     }
-    // SVG: leading whitespace/BOM/XML decl followed by <svg
-    const head = bytes.subarray(0, Math.min(bytes.length, 512)).toString('utf8').trimStart();
-    if (/^(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(head)) {
+    // SVG: leading whitespace/BOM/XML decl/comments followed by <svg (linear O(n) scan, zero regex)
+    const head = bytes.subarray(0, Math.min(bytes.length, 512)).toString('utf8');
+    if (isSvgHeader(head)) {
         return 'image/svg+xml';
     }
     return null;
+}
+
+function isAsciiWhitespace(code: number): boolean {
+    return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c;
+}
+
+/**
+ * Linear O(n) check for an SVG document header (optional UTF-8 BOM, whitespace,
+ * optional `<?xml ...>` declaration, and zero or more `<!-- ... -->` comments followed by `<svg`).
+ */
+function isSvgHeader(head: string): boolean {
+    const len = head.length;
+    let pos = 0;
+
+    if (pos < len && head.charCodeAt(pos) === 0xfeff) {
+        pos++;
+    }
+
+    const skipWs = (): void => {
+        while (pos < len && isAsciiWhitespace(head.charCodeAt(pos))) {
+            pos++;
+        }
+    };
+
+    skipWs();
+
+    if (head.slice(pos, pos + 5).toLowerCase() === '<?xml') {
+        const xmlEnd = head.indexOf('>', pos + 5);
+        if (xmlEnd === -1) {
+            return false;
+        }
+        pos = xmlEnd + 1;
+        skipWs();
+    }
+
+    while (head.startsWith('<!--', pos)) {
+        const commentEnd = head.indexOf('-->', pos + 4);
+        if (commentEnd === -1) {
+            return false;
+        }
+        pos = commentEnd + 3;
+        skipWs();
+    }
+
+    if (head.slice(pos, pos + 4).toLowerCase() !== '<svg' || pos + 4 >= len) {
+        return false;
+    }
+    const nextCode = head.charCodeAt(pos + 4);
+    return isAsciiWhitespace(nextCode) || nextCode === 0x3e /* '>' */ || nextCode === 0x2f /* '/' */;
 }
 
 /**

@@ -29,11 +29,17 @@ import { CountStorageAccountGrants, DescribeStorageAccountAccess, DescribeUnedit
 
 export type StorageAdminTab = 'accounts' | 'providers';
 
+/** A grant the account editor is about to create: Everyone, or one role. */
+interface GrantToAdd {
+  Type: Extract<MJFileStorageAccountPermissionEntity['Type'], 'Everyone' | 'Role'>;
+  RoleID: string | null;
+}
+
 export interface StorageAccountRow {
   account: MJFileStorageAccountEntity;
   provider?: MJFileStorageProviderEntity;
   credentialName?: string;
-  /** Who may use the account, e.g. `Everyone · 2 roles` or `All Users` when it has no grants. */
+  /** Who may use the account, e.g. `Everyone · 2 roles`, or `Owner Only (No Grants)` when it has none. */
   accessSummary: string;
 }
 
@@ -80,6 +86,8 @@ export class StorageAdminDialogComponent implements OnInit {
   public EditingAccountCredentialID: string = '';
   public EditingAccountIncludeInGlobalSearch: boolean = false;
   public EditingAccountSelectedRoleIDs: string[] = [];
+  /** Whether the account being edited grants read + write to every signed-in user. */
+  public EditingAccountGrantEveryone: boolean = false;
 
   // ── Delete Confirmation ─────────────────────────────────────────────
   public AccountToDelete: MJFileStorageAccountEntity | null = null;
@@ -187,7 +195,7 @@ export class StorageAdminDialogComponent implements OnInit {
     });
   }
 
-  /** The Everyone and User grants on the account being edited, which the role checklist leaves alone. */
+  /** The User grants on the account being edited, which this editor leaves alone. */
   public get EditingAccountUneditedGrantsNote(): string | null {
     const accountId = this.EditingAccount?.ID;
     if (!accountId) {
@@ -211,6 +219,7 @@ export class StorageAdminDialogComponent implements OnInit {
     this.EditingAccountCredentialID = '';
     this.EditingAccountIncludeInGlobalSearch = false;
     this.EditingAccountSelectedRoleIDs = [];
+    this.EditingAccountGrantEveryone = false;
     this.IsEditingAccount = true;
     this.cdr.markForCheck();
   }
@@ -227,6 +236,7 @@ export class StorageAdminDialogComponent implements OnInit {
       .filter((p) => UUIDsEqual(p.FileStorageAccountID, account.ID) && this.isManagedRoleGrant(p))
       .map((p) => p.RoleID)
       .filter((roleId): roleId is string => roleId !== null && roleId !== undefined);
+    this.EditingAccountGrantEveryone = this.findEveryoneGrant(account.ID) !== null;
 
     this.IsEditingAccount = true;
     this.cdr.markForCheck();
@@ -319,8 +329,8 @@ export class StorageAdminDialogComponent implements OnInit {
       // retry updates this record instead of creating a second account.
       this.EditingAccount = accountEntity;
 
-      // Sync Role Permissions
-      await this.syncAccountPermissions(accountEntity.ID, this.EditingAccountSelectedRoleIDs);
+      // Sync Everyone and Role Permissions
+      await this.syncAccountPermissions(accountEntity.ID, this.EditingAccountSelectedRoleIDs, this.EditingAccountGrantEveryone);
 
       // Force engine refresh
       await FileStorageEngineBase.Instance.Config(true);
@@ -341,35 +351,43 @@ export class StorageAdminDialogComponent implements OnInit {
   }
 
   /**
-   * Brings the account's Role-type grants in line with the roles checked in the editor.
+   * Brings the account's Everyone grant and Role-type grants in line with the editor.
    *
-   * This dialog manages Role-type grants only. User-type and Everyone-type grants (and any other
-   * grant type) are created elsewhere and are never read, changed or removed here. Role-type grants
-   * that stay selected are left as they are, so their existing CanRead/CanWrite flags are kept.
+   * This dialog manages the Everyone grant and Role-type grants. User-type grants are created
+   * elsewhere and are never read, changed or removed here. Role-type grants that stay selected, and
+   * an Everyone grant that stays on, are left as they are, so their CanRead/CanWrite flags are kept.
    *
    * Every add and remove is submitted as one transaction group, so either all of them apply or none
    * do. A record the client refuses to queue, or a failed submit, throws an Error whose message lists
    * the reasons reported by the affected records.
    */
-  private async syncAccountPermissions(accountId: string, desiredRoleIds: string[]): Promise<void> {
+  private async syncAccountPermissions(accountId: string, desiredRoleIds: string[], grantEveryone: boolean): Promise<void> {
     const roleGrants = this.AccountPermissions.filter(
       (p) => UUIDsEqual(p.FileStorageAccountID, accountId) && this.isManagedRoleGrant(p)
     );
+    const everyoneGrant = this.findEveryoneGrant(accountId);
     const grantsToRemove = ExcludeByUUIDs(roleGrants, desiredRoleIds, (p) => p.RoleID);
-    const roleIdsToAdd = ExcludeByUUIDs(desiredRoleIds, roleGrants.map((p) => p.RoleID), (roleId) => roleId);
-    if (grantsToRemove.length === 0 && roleIdsToAdd.length === 0) {
+    if (everyoneGrant && !grantEveryone) {
+      grantsToRemove.push(everyoneGrant);
+    }
+    const grantsToAdd: GrantToAdd[] = ExcludeByUUIDs(desiredRoleIds, roleGrants.map((p) => p.RoleID), (roleId) => roleId)
+      .map((roleId) => ({ Type: 'Role', RoleID: roleId }));
+    if (grantEveryone && !everyoneGrant) {
+      grantsToAdd.push({ Type: 'Everyone', RoleID: null });
+    }
+    if (grantsToRemove.length === 0 && grantsToAdd.length === 0) {
       return;
     }
 
     const tg = await this.ProviderToUse.CreateTransactionGroup();
     const queued: MJFileStorageAccountPermissionEntity[] = [];
     try {
-      const refusals = await this.queueRoleGrantChanges(tg, accountId, grantsToRemove, roleIdsToAdd, queued);
+      const refusals = await this.queueGrantChanges(tg, accountId, grantsToRemove, grantsToAdd, queued);
       if (refusals.length > 0) {
-        throw new Error(`Role access was not changed. ${refusals.join(' ')}`);
+        throw new Error(`Access was not changed. ${refusals.join(' ')}`);
       }
       if (!(await tg.Submit())) {
-        throw new Error(`Role access was not changed. ${this.describeSubmitFailure(queued)}`);
+        throw new Error(`Access was not changed. ${this.describeSubmitFailure(queued)}`);
       }
     } finally {
       // A grant left attached to this group would queue its next Save/Delete into a group that is
@@ -384,11 +402,11 @@ export class StorageAdminDialogComponent implements OnInit {
    * Queues the removals and additions into `tg`, appending every touched grant to `queued`.
    * Returns one message per grant the client refused to queue; an empty array means all queued.
    */
-  private async queueRoleGrantChanges(
+  private async queueGrantChanges(
     tg: TransactionGroupBase,
     accountId: string,
     grantsToRemove: MJFileStorageAccountPermissionEntity[],
-    roleIdsToAdd: string[],
+    grantsToAdd: GrantToAdd[],
     queued: MJFileStorageAccountPermissionEntity[]
   ): Promise<string[]> {
     const refusals: string[] = [];
@@ -399,8 +417,8 @@ export class StorageAdminDialogComponent implements OnInit {
         refusals.push(this.describeGrantFailure(grant, 'remove'));
       }
     }
-    for (const roleId of roleIdsToAdd) {
-      const grant = await this.createRoleGrant(accountId, roleId);
+    for (const toAdd of grantsToAdd) {
+      const grant = await this.createGrant(accountId, toAdd);
       grant.TransactionGroup = tg;
       queued.push(grant);
       if (!(await grant.Save())) {
@@ -410,32 +428,41 @@ export class StorageAdminDialogComponent implements OnInit {
     return refusals;
   }
 
+  /** The account's Everyone grant, or `null` when it has none (an account holds at most one). */
+  private findEveryoneGrant(accountId: string): MJFileStorageAccountPermissionEntity | null {
+    return this.AccountPermissions.find((p) => UUIDsEqual(p.FileStorageAccountID, accountId) && p.Type === 'Everyone') ?? null;
+  }
+
   /** True for a grant this dialog manages: a Role-type grant that names a role. */
   private isManagedRoleGrant(grant: MJFileStorageAccountPermissionEntity): boolean {
     return grant.Type === 'Role' && !!grant.RoleID;
   }
 
-  /** Builds an unsaved Role-type grant of `roleId` on the account. */
-  private async createRoleGrant(accountId: string, roleId: string): Promise<MJFileStorageAccountPermissionEntity> {
+  /** Builds an unsaved Everyone or Role-type grant on the account. */
+  private async createGrant(accountId: string, toAdd: GrantToAdd): Promise<MJFileStorageAccountPermissionEntity> {
     const md = this.ProviderToUse;
     const grant = await md.GetEntityObject<MJFileStorageAccountPermissionEntity>(
       'MJ: File Storage Account Permissions',
       md.CurrentUser
     );
     grant.FileStorageAccountID = accountId;
-    grant.Type = 'Role';
-    grant.RoleID = roleId;
-    // The editor offers a role checklist and nothing else, so read + write is the only grant shape
-    // it can express: checking a role means "this role may use the account".
+    grant.Type = toAdd.Type;
+    grant.RoleID = toAdd.RoleID;
+    grant.UserID = null;
+    // The editor offers on/off choices and nothing finer, so read + write is the only grant shape
+    // it can express: checking a role (or Everyone) means "they may use the account".
     grant.CanRead = true;
     grant.CanWrite = true;
     return grant;
   }
 
-  /** States which role grant could not be queued and why, in the record's own words. */
+  /** States which grant could not be queued and why, in the record's own words. */
   private describeGrantFailure(grant: MJFileStorageAccountPermissionEntity, action: 'add' | 'remove'): string {
-    const roleName = this.Roles.find((r) => UUIDsEqual(r.ID, grant.RoleID))?.Name ?? grant.RoleID;
     const reason = grant.LatestResult?.CompleteMessage?.trim().replace(/\.+$/, '') || 'the record reported no reason';
+    if (grant.Type === 'Everyone') {
+      return `Could not ${action} access for everyone: ${reason}.`;
+    }
+    const roleName = this.Roles.find((r) => UUIDsEqual(r.ID, grant.RoleID))?.Name ?? grant.RoleID;
     return `Could not ${action} access for role "${roleName}": ${reason}.`;
   }
 
@@ -468,18 +495,13 @@ export class StorageAdminDialogComponent implements OnInit {
     this.cdr.markForCheck();
 
     try {
-      const accountName = this.AccountToDelete.Name;
-      const accountId = this.AccountToDelete.ID;
+      const account = this.AccountToDelete;
+      const accountName = account.Name;
 
-      // Delete associated permissions first
-      const perms = this.AccountPermissions.filter((p) => UUIDsEqual(p.FileStorageAccountID, accountId));
-      for (const p of perms) {
-        await p.Delete();
-      }
-
-      const deleted = await this.AccountToDelete.Delete();
-      if (!deleted) {
-        throw new Error('Failed to delete storage account.');
+      // The server deletes the account's access grants together with the account, in one
+      // transaction, so a refused delete leaves both the account and its grants as they were.
+      if (!(await account.Delete())) {
+        throw new Error(this.describeDeleteFailure(account));
       }
 
       await FileStorageEngineBase.Instance.Config(true);
@@ -496,6 +518,14 @@ export class StorageAdminDialogComponent implements OnInit {
       this.IsDeleting = false;
       this.cdr.markForCheck();
     }
+  }
+
+  /** The reason the server gave for refusing an account delete. */
+  private describeDeleteFailure(account: MJFileStorageAccountEntity): string {
+    const reason = account.LatestResult?.CompleteMessage?.trim();
+    return reason
+      ? `The storage account was not deleted: ${reason}`
+      : 'The storage account was not deleted, and the server reported no reason.';
   }
 
   // ── Provider Management ─────────────────────────────────────────────

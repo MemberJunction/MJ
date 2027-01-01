@@ -4,6 +4,7 @@ import * as path from 'path';
 import { ParseLookupPairs, SplitLookupReference } from '../../../../../MetadataSync/src/lib/lookup-reference';
 import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import { UserInfo } from '@memberjunction/core';
+import type { MJAIAgentPermissionEntity } from '@memberjunction/core-entities';
 import { IsValidUUID, UUIDSet } from '@memberjunction/global';
 
 const REPO_ROOT = path.resolve(__dirname, '../../../../../..');
@@ -45,8 +46,11 @@ describe('Agent Manager metadata, prompt examples, rubric, and MJ Testing Framew
     });
 
     it('ships an instantiable root Flow template with no template-level instance cap', () => {
-        const [template] = readJson<Array<{ primaryKey: { ID: string }; fields: Record<string, string>; sync?: unknown }>>(
-            'metadata/agents/.flow-workflow-base-template.json');
+        type GrantRecord = { primaryKey: { ID: string }; fields: Record<string, string | boolean | null> };
+        const [template] = readJson<Array<{
+            primaryKey: { ID: string }; fields: Record<string, string>; sync?: unknown;
+            relatedEntities?: Record<string, GrantRecord[]>;
+        }>>('metadata/agents/.flow-workflow-base-template.json');
         expect(IsValidUUID(template.primaryKey.ID)).toBe(true);
         if (template.sync !== undefined) {
             const sync = template.sync as Record<string, unknown>;
@@ -58,11 +62,27 @@ describe('Agent Manager metadata, prompt examples, rubric, and MJ Testing Framew
             Status: 'Active', InstantiationMode: 'Required', ExposeAsAction: false,
         });
         expect(JSON.stringify(template)).not.toContain('maxInstancesPerUser');
-        expect(template).not.toHaveProperty('relatedEntities');
+        // Its only related records are one Everyone grant: with no permission rows only its owner
+        // could instantiate it.
+        expect(Object.keys(template.relatedEntities ?? {})).toEqual(['MJ: AI Agent Permissions']);
+        const grants = template.relatedEntities?.['MJ: AI Agent Permissions'] ?? [];
+        expect(grants).toHaveLength(1);
+        expect(grants[0].fields).toMatchObject({ Type: 'Everyone', CanRun: true, CanInstantiate: true, CanEdit: false, CanDelete: false });
+
         const agent = { ID: template.primaryKey.ID, BaseAgentID: null, OwnerUserID: null };
+        const permission = {
+            AgentID: agent.ID, Type: 'Everyone' as const, UserID: null, RoleID: null,
+            CanView: grants[0].fields['CanView'] === true, CanRun: grants[0].fields['CanRun'] === true,
+            CanEdit: grants[0].fields['CanEdit'] === true, CanDelete: grants[0].fields['CanDelete'] === true,
+            CanInstantiate: grants[0].fields['CanInstantiate'] === true,
+        } as MJAIAgentPermissionEntity;
         const user = Object.assign(new UserInfo(), { ID: '00000000-0000-4000-8000-000000000032' });
-        expect(AIAgentPermissionHelper.ComputeEffectivePermissionsSync(agent, [agent], [], user)).toMatchObject({
+        expect(AIAgentPermissionHelper.ComputeEffectivePermissionsSync(agent, [agent], [permission], user)).toMatchObject({
             canRun: true, canInstantiate: true, canEdit: false,
+        });
+        // Without that grant a signed-in user who does not own it can do nothing with it.
+        expect(AIAgentPermissionHelper.ComputeEffectivePermissionsSync(agent, [agent], [], user)).toMatchObject({
+            canRun: false, canInstantiate: false, canEdit: false,
         });
     });
 

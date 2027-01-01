@@ -1,6 +1,6 @@
 import { BaseSingleton, MJGlobal, MJEventType, IsValueEncrypted, ENCRYPTED_SENTINEL } from "@memberjunction/global";
 import { MetadataProviderFor } from "./infoProviderResolution";
-import { AggregateResult, DatasetItemFilterType, DatasetResultType, IMetadataProvider, ILocalStorageProvider, LocalStorageWriteOptions } from "./interfaces";
+import { AggregateResult, DatasetItemFilterType, DatasetResultType, IMetadataProvider, ILocalStorageProvider, LocalStorageWriteOptions, RunQueryResultFieldMetadata } from "./interfaces";
 import { InMemoryLocalStorageProvider } from "./InMemoryLocalStorageProvider";
 import { AggregateExpression, GetServerSecurityPredicates, RunViewParams, RunViewParametersKey, IsMaterializedDataSource, NormalizeAlternateBaseViewName } from "../views/runView";
 import { GetEffectiveAlternateBaseViewName } from "./alternateBaseViews";
@@ -312,11 +312,26 @@ export interface CachedRunViewResult {
 }
 
 /** A RunQuery result slot as stored. */
+/** Additional result metadata stored alongside cached RunQuery rows so hits match misses. */
+export interface CachedRunQueryMetadata {
+    appliedParameters?: Record<string, unknown>;
+    fields?: RunQueryResultFieldMetadata[];
+    pageNumber?: number;
+    pageSize?: number;
+    renderedSQL?: string;
+}
+
 interface CachedRunQueryData {
     results: unknown[];
     maxUpdatedAt: string;
     rowCount?: number;
     queryId?: string;
+    queryName?: string;
+    appliedParameters?: Record<string, unknown>;
+    fields?: RunQueryResultFieldMetadata[];
+    pageNumber?: number;
+    pageSize?: number;
+    renderedSQL?: string;
     /** User who executed the authorized miss that produced this slot (B43 tie-breaker). */
     warmedForUserID?: string;
     /** {@link QueryDefinitionSignature.Hash} the rows were computed under. Absent on older slots. */
@@ -335,6 +350,12 @@ export interface CachedRunQuerySlot {
     maxUpdatedAt: string;
     rowCount: number;
     queryId?: string;
+    queryName?: string;
+    appliedParameters?: Record<string, unknown>;
+    fields?: RunQueryResultFieldMetadata[];
+    pageNumber?: number;
+    pageSize?: number;
+    renderedSQL?: string;
     /** User who executed the authorized miss that produced this slot (B43 tie-breaker). */
     warmedForUserID?: string;
     /** The definition hash the slot was written under; undefined for slots written without one. */
@@ -4698,7 +4719,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         queryId?: string,
         ttlMs?: number,
         warmedForUserID?: string,
-        definition?: QueryDefinitionSignature
+        definition?: QueryDefinitionSignature,
+        metadata?: CachedRunQueryMetadata
     ): Promise<void> {
         if (!this._storageProvider || !this._config.enabled) return;
 
@@ -4708,7 +4730,19 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         // from cached metadata (runtime-created queries never are — the provider's Queries cache
         // does not refresh in-process): the warmer proved their permission by executing; anyone
         // ELSE falls through to an authorized execution rather than being served unchecked.
-        const data: CachedRunQueryData = { results, maxUpdatedAt, rowCount: actualRowCount, queryId, warmedForUserID };
+        const data: CachedRunQueryData = {
+            results,
+            maxUpdatedAt,
+            rowCount: actualRowCount,
+            queryId,
+            queryName: queryName || undefined,
+            ...(metadata?.appliedParameters !== undefined ? { appliedParameters: metadata.appliedParameters } : {}),
+            ...(metadata?.fields !== undefined ? { fields: metadata.fields } : {}),
+            ...(metadata?.pageNumber !== undefined ? { pageNumber: metadata.pageNumber } : {}),
+            ...(metadata?.pageSize !== undefined ? { pageSize: metadata.pageSize } : {}),
+            ...(metadata?.renderedSQL !== undefined ? { renderedSQL: metadata.renderedSQL } : {}),
+            warmedForUserID,
+        };
         if (definition) {
             if (!this.mayWriteUnderSchemaHold(LocalCacheManager.runQuerySubject(definition, queryName), definition.Hash)) {
                 LogStatusEx({ message: `[CACHE-WRITE-GATE] Skipping cache write for query "${queryName}" — its shared slots were found under a different definition`, verboseOnly: true });
@@ -4833,6 +4867,12 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
                     maxUpdatedAt: parsed.maxUpdatedAt,
                     rowCount: parsed.rowCount ?? parsed.results?.length ?? 0,
                     queryId: parsed.queryId,
+                    queryName: parsed.queryName,
+                    appliedParameters: parsed.appliedParameters,
+                    fields: parsed.fields,
+                    pageNumber: parsed.pageNumber,
+                    pageSize: parsed.pageSize,
+                    renderedSQL: parsed.renderedSQL,
                     // Pass-through, not optional garnish: the B43 gate serves an unresolvable-
                     // metadata slot ONLY to its warmer. Rebuilding this object without the field
                     // (the B38 omission pattern, which this session exists to stamp out — and

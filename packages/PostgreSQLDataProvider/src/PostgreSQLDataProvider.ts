@@ -33,6 +33,7 @@ import {
     LocalCacheManager,
     GetInternalRLSSessionStampSkipMode,
     MarkInternalRLSSessionStampSkip,
+    WellKnownUserSource,
     type RLSSessionStamp,
     type RLSStampAttachment,
     type RLSStampScope,
@@ -73,6 +74,7 @@ import type {
 } from '@memberjunction/generic-database-provider';
 import { WithRLSDigestSearchPath } from './rlsDigestSearchPath.js';
 import { BuildPostgreSQLDeclaredRelationReferencesSQL } from './declaredRelationReferenceSQL.js';
+import { BuildPostgreSQLRLSCatalogStampSQL, BuildPostgreSQLRLSViewGraphSQL } from './rlsViewGraphSQL.js';
 import {
     DescribeCatalogParameters, DescribeWrapperSQL, FieldDescriptionOf, MapPostgreSQLDescribeFields, POSTGRESQL_DESCRIBE_CATALOG_SQL, POSTGRESQL_DESCRIBE_TIMEOUT_MS,
     type PostgreSQLDescribeCatalogRow,
@@ -702,6 +704,61 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         return ParseDeclaredRelationReferenceRows(rows ?? []);
     }
 
+    protected override async LoadRLSViewGraph(): Promise<import('@memberjunction/generic-database-provider').RLSViewGraphRawData | null> {
+        // Guard with a short transaction-local lock_timeout so pg_get_viewdef inside the full
+        // graph query fails fast instead of deadlocking with concurrent RLS policy DDL; any
+        // failure falls back cleanly to per-user cache keys.
+        const client = await this._connectionManager.AcquireClient();
+        let row: {
+            CatalogStamp?: string;
+            EdgesJson?: string;
+            PoliciesJson?: string;
+            AnnotationsJson?: string;
+            CustomFunctionsJson?: string;
+        } | undefined;
+        try {
+            await client.query('BEGIN READ ONLY');
+            // Must stay well below PostgreSQL's 1000ms default deadlock_timeout so a concurrent
+            // RLS policy DDL never triggers deadlock detection and rolls back the DDL instead.
+            await client.query("SET LOCAL lock_timeout = '100ms'");
+            const result = await client.query<{
+                CatalogStamp?: string;
+                EdgesJson?: string;
+                PoliciesJson?: string;
+                AnnotationsJson?: string;
+                CustomFunctionsJson?: string;
+            }>(BuildPostgreSQLRLSViewGraphSQL());
+            await client.query('COMMIT');
+            row = result.rows?.[0];
+        } catch (err) {
+            await client.query('ROLLBACK').catch(() => {});
+            throw err;
+        } finally {
+            client.release();
+        }
+        if (!row || !row.CatalogStamp) {
+            return null;
+        }
+        return {
+            Platform: 'postgresql',
+            CatalogStamp: String(row.CatalogStamp),
+            Edges: row.EdgesJson ? JSON.parse(row.EdgesJson) : [],
+            Policies: row.PoliciesJson ? JSON.parse(row.PoliciesJson) : [],
+            Annotations: row.AnnotationsJson ? JSON.parse(row.AnnotationsJson) : [],
+            CustomFunctions: row.CustomFunctionsJson ? JSON.parse(row.CustomFunctionsJson) : [],
+        };
+    }
+
+    protected override async LoadRLSCatalogStamp(): Promise<string | null> {
+        const rows = await this.ExecuteSQL<{ CatalogStamp?: string }>(
+            BuildPostgreSQLRLSCatalogStampSQL(),
+            undefined,
+            MarkInternalRLSSessionStampSkip({ description: 'probe RLS view catalog stamp', ignoreLogging: true }, 'clear-only'),
+            this.CurrentUser
+        );
+        return rows?.[0]?.CatalogStamp ? String(rows[0].CatalogStamp) : null;
+    }
+
     public override async IntrospectLiveRLSEnforcementState(
         bypassRoleName: string = 'mj_rls_bypass',
         options?: RLSLiveIntrospectionOptions
@@ -874,7 +931,10 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 pkParts.push("'" + pk.Name + "' || '|' || CAST(" + pgDialect.QuoteIdentifier(pk.Name) + " AS TEXT)");
             }
             const primaryKeySelectString = pkParts.join(" || '" + CompositeKey.DefaultFieldDelimiter + "' || ");
-            const sourceObject = this.resolveDependencySourceObject(relatedEntityInfo, [dep.FieldName]);
+            const sourceObject = contextUser && !WellKnownUserSource.Instance.IsSystemUser(contextUser) && relatedEntityInfo.BaseView
+                ? relatedEntityInfo.BaseView
+                : this.resolveDependencySourceObject(relatedEntityInfo, [dep.FieldName]);
+            const rlsClause = this.BuildDependencyReadSecurityClause(relatedEntityInfo, sourceObject, contextUser);
             const pkLiteral = this.RenderPrimaryKeyLiteral(entityInfo.FirstPrimaryKey, compositeKey.GetValueByIndex(0), entityInfo.Name); // first-pk-ok: a foreign key targets a single column; quoting follows that FK target's type
 
             if (sSQL.length > 0) sSQL += ' UNION ALL ';
@@ -886,7 +946,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 + 'false AS "IsSoftLink", '
                 + 'NULL AS "EntityIDFieldName" '
                 + 'FROM ' + pgDialect.QuoteSchema(relatedEntityInfo.SchemaName, sourceObject) + ' '
-                + 'WHERE ' + pgDialect.QuoteIdentifier(dep.FieldName) + ' = ' + pkLiteral;
+                + 'WHERE ' + pgDialect.QuoteIdentifier(dep.FieldName) + ' = ' + pkLiteral + rlsClause;
         }
         return sSQL;
     }
@@ -925,7 +985,10 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
 
             entity.Fields.filter(f => f.EntityIDFieldName && f.EntityIDFieldName.length > 0).forEach(f => {
                 if (sSQL.length > 0) sSQL += ' UNION ALL ';
-                const sourceObject = this.resolveDependencySourceObject(entity, [f.Name, f.EntityIDFieldName]);
+                const sourceObject = contextUser && !WellKnownUserSource.Instance.IsSystemUser(contextUser) && entity.BaseView
+                    ? entity.BaseView
+                    : this.resolveDependencySourceObject(entity, [f.Name, f.EntityIDFieldName]);
+                const rlsClause = this.BuildDependencyReadSecurityClause(entity, sourceObject, contextUser);
                 const recordIDPredicate =
                     bareValue && bareValue !== targetRecordID
                         ? pgDialect.QuoteIdentifier(f.Name) + " IN ('" + targetRecordID + "', '" + bareValue + "')"
@@ -942,7 +1005,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                     + "'" + f.EntityIDFieldName + '\' AS "EntityIDFieldName" '
                     + 'FROM ' + pgDialect.QuoteSchema(entity.SchemaName, sourceObject) + ' '
                     + 'WHERE ' + pgDialect.QuoteIdentifier(f.EntityIDFieldName) + " = '" + targetEntity.ID + "'"
-                    + ' AND ' + recordIDPredicate;
+                    + ' AND ' + recordIDPredicate + rlsClause;
             });
         });
         return sSQL;

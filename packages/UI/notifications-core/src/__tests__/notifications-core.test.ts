@@ -61,7 +61,22 @@ describe('@memberjunction/notifications-core (L0)', () => {
     );
     expect(html.Kind).toBe('html');
     expect(html.Body).not.toContain('<script');
+    expect(html.Body).not.toContain('<');
+    expect(html.Body).not.toContain('>');
     expect(html.Preview).toContain('Hello @Alice');
+
+    // Regression: nested/obfuscated script & event handler payloads leave zero active markup
+    const obfuscated = ClassifyNotificationMessage(
+      '<div>Safe</div><scr<script>ipt>alert(1)</scr</script>ipt><img src="x" onerror="alert(2)"><script>bad()</script ><a href="javascript:alert(3)">Link</a>',
+    );
+    expect(obfuscated.Kind).toBe('html');
+    expect(obfuscated.Body).not.toContain('<');
+    expect(obfuscated.Body).not.toContain('>');
+    expect(obfuscated.Body).not.toContain('onerror');
+    expect(obfuscated.Body).not.toContain('javascript:');
+    expect(obfuscated.Body).not.toContain('bad()');
+    expect(obfuscated.Body).toContain('Safe');
+    expect(obfuscated.Body).toContain('Link');
 
     const md = ClassifyNotificationMessage('## Heading\nCheck [Budget](https://example.com) with `code`');
     expect(md.Kind).toBe('markdown');

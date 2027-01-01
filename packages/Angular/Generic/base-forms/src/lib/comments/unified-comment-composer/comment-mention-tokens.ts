@@ -1,4 +1,4 @@
-import { NormalizeUUID } from '@memberjunction/global';
+import { FindMatchingClosingBrace, NormalizeUUID } from '@memberjunction/global';
 
 /**
  * Target entity kind for an `@mention` inside a unified comment thread.
@@ -43,47 +43,6 @@ interface RawWireMentionPayload {
     type?: unknown;
     id?: unknown;
     name?: unknown;
-}
-
-/**
- * Finds the index of the closing `}` matching an opening `{` at `openBraceIndex`,
- * respecting JSON string literals (`"..."`) and backslash escapes (`\"`, `\\`, etc.).
- * Returns `-1` if no balanced closing brace is found.
- */
-function findMatchingClosingBrace(text: string, openBraceIndex: number): number {
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-
-    for (let i = openBraceIndex; i < text.length; i++) {
-        const ch = text[i];
-
-        if (inString) {
-            if (escaped) {
-                escaped = false;
-            } else if (ch === '\\') {
-                escaped = true;
-            } else if (ch === '"') {
-                inString = false;
-            }
-            continue;
-        }
-
-        if (ch === '"') {
-            inString = true;
-            continue;
-        }
-        if (ch === '{') {
-            depth++;
-        } else if (ch === '}') {
-            depth--;
-            if (depth === 0) {
-                return i;
-            }
-        }
-    }
-
-    return -1;
 }
 
 function parseWireMentionJson(jsonText: string): CommentMentionItem | null {
@@ -135,7 +94,8 @@ export function ParseCommentMentionTokens(text: string | null | undefined): Comm
             break;
         }
 
-        const closeIdx = findMatchingClosingBrace(input, triggerIdx + 1);
+        // Shared string/escape-aware brace matcher (single source of truth in @memberjunction/global)
+        const closeIdx = FindMatchingClosingBrace(input, triggerIdx + 1);
         if (closeIdx === -1) {
             cursor = triggerIdx + 2;
             continue;

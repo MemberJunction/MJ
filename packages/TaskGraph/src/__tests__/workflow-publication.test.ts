@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseProviderBase, type UserInfo, type RunViewParams } from '@memberjunction/core';
-import type { MJAIAgentEntity, MJActionEntity } from '@memberjunction/core-entities';
+import type { MJAIAgentEntity, MJAIAgentPermissionEntity, MJActionEntity } from '@memberjunction/core-entities';
 import { AgentSpecSync, FLOW_AGENT_TYPE_ID, FLOW_WORKFLOW_BASE_TEMPLATE_ID } from '@memberjunction/ai-agent-manager';
 import { WorkflowPreviewServerOperation } from '../preview/WorkflowPreviewServerOperation';
 import { AIDecisionRunner, AIPromptRunner, type AIDecisionRunResult, type ModelVendorCandidate } from '@memberjunction/ai-prompts';
@@ -95,7 +95,12 @@ function harness() {
     } as MJAIAgentEntity;
     const live = { ID: agent, TypeID: FLOW_AGENT_TYPE_ID, Status: 'Active', OwnerUserID: user.ID } as MJAIAgentEntity;
     const reader = new WorkflowDraftStore(provider, user);
-    const catalog = new WorkflowCatalog(reader, [template, live], [], [{ ID: action, Name: 'ICF' } as MJActionEntity], []);
+    // The shipped template's Everyone grant: a user may instantiate it only through a grant.
+    const templateGrant = {
+        AgentID: FLOW_WORKFLOW_BASE_TEMPLATE_ID, Type: 'Everyone', UserID: null, RoleID: null,
+        CanView: true, CanRun: true, CanInstantiate: true, CanEdit: false, CanDelete: false,
+    } as MJAIAgentPermissionEntity;
+    const catalog = new WorkflowCatalog(reader, [template, live], [templateGrant], [{ ID: action, Name: 'ICF' } as MJActionEntity], []);
     const draft = CreateWorkflowDraft({ Name: 'ICF', TypeID: FLOW_AGENT_TYPE_ID, Status: 'Disabled', BaseAgentID: template.ID });
     draft.StepsByID.cup = { Name: 'Cup', StepType: 'Human', StartingStep: true };
     const candidate = {

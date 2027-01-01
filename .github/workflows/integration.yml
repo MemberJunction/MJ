@@ -1252,21 +1252,22 @@ jobs:
           fi
           echo "RLS Stamping Census (SQL Server MJAPI): 0 unstamped SQL statements observed."
 
-      # Run DB-tier and Live-API-tier security/domain checks as independent steps with !cancelled()
-      # so a main-suite failure or DB-tier failure never masks the live-api tier. Uses the RLS-bypass
-      # provisioning login for raw-SQL fixture setup while MJAPI enforces RLS under mj_api_svc.
-      - name: Run DB security check harness tier
-        if: ${{ !cancelled() && matrix.worker == 'client' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+      # Run DB-tier security/domain checks sharded across the 3 server workers (each on its own
+      # isolated test_s1 DB with dependency-ordered world groups intact), and Live-API checks on
+      # the client worker alongside MJAPI. Using !cancelled() ensures a main-suite failure never
+      # masks harness regressions.
+      - name: Run DB security check harness tier (sharded)
+        if: ${{ !cancelled() && matrix.worker != 'client' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         env:
           DB_HOST: localhost
           DB_PORT: 1433
-          DB_DATABASE: test
+          DB_DATABASE: test_s1
           DB_USERNAME: mj_rls_codegen
           DB_PASSWORD: MjCodegen!Str0ngP@ss1
           DB_TRUST_SERVER_CERTIFICATE: 'true'
           MJ_API_DB_USERNAME: mj_api_svc
           MJ_API_DB_PASSWORD: MjApiSvc!Str0ngP@ss1
-        run: node test-harnesses/integration.mjs --tier db
+        run: node test-harnesses/integration.mjs --tier db --shard=${{ matrix.worker }}/3
 
       - name: Run Live-API security check harness tier
         if: ${{ !cancelled() && matrix.worker == 'client' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
@@ -1785,6 +1786,70 @@ jobs:
             exit 1
           fi
           echo "RLS Stamping Census (PostgreSQL MJAPI): 0 unstamped SQL statements observed."
+
+      # Dual-DBMS parity: run the sharded DB-tier security/domain checks across the 3 isolated
+      # PostgreSQL worker databases in parallel (preserving world-group dependency order within
+      # each shard), plus the Live-API tier against the live PostgreSQL MJAPI.
+      - name: Run DB security check harness tier (PostgreSQL, 3 parallel shards)
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        env:
+          DB_PLATFORM: postgresql
+          DB_HOST: localhost
+          DB_PORT: '5432'
+          DB_USERNAME: postgres
+          DB_PASSWORD: testpass
+          PG_HOST: localhost
+          PG_PORT: '5432'
+          PG_USERNAME: postgres
+          PG_PASSWORD: testpass
+          MJ_API_DB_USERNAME: mj_api_svc
+          MJ_API_DB_PASSWORD: MjApiSvc!Str0ngP@ss1
+          MJ_API_PG_USERNAME: mj_api_svc
+          MJ_API_PG_PASSWORD: MjApiSvc!Str0ngP@ss1
+        run: |
+          set -uo pipefail
+          PIDS=()
+          for n in 1 2 3; do
+            (
+              DB_DATABASE="test_s${n}" PG_DATABASE="test_s${n}" PGDATABASE="test_s${n}" \
+                node test-harnesses/integration.mjs --tier db --shard="${n}/3" > "/tmp/pg-harness-db-${n}.log" 2>&1
+            ) &
+            PIDS+=("$!")
+          done
+          OVERALL=0
+          for idx in 0 1 2; do
+            n=$((idx + 1))
+            if ! wait "${PIDS[$idx]}"; then
+              OVERALL=1
+            fi
+            echo "::group::PostgreSQL DB harness shard ${n}/3"
+            cat "/tmp/pg-harness-db-${n}.log" || true
+            echo "::endgroup::"
+          done
+          exit "$OVERALL"
+
+      - name: Run Live-API security check harness tier (PostgreSQL)
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        env:
+          DB_PLATFORM: postgresql
+          DB_HOST: localhost
+          DB_PORT: '5432'
+          DB_DATABASE: test
+          DB_USERNAME: postgres
+          DB_PASSWORD: testpass
+          PG_HOST: localhost
+          PG_PORT: '5432'
+          PG_DATABASE: test
+          PG_USERNAME: postgres
+          PG_PASSWORD: testpass
+          MJ_API_DB_USERNAME: mj_api_svc
+          MJ_API_DB_PASSWORD: MjApiSvc!Str0ngP@ss1
+          MJ_API_PG_USERNAME: mj_api_svc
+          MJ_API_PG_PASSWORD: MjApiSvc!Str0ngP@ss1
+          GRAPHQL_PORT: '4000'
+          MJAPI_URL: http://localhost:4000/
+          MJ_API_KEY: mj-integration-ci-${{ github.run_id }}
+        run: node test-harnesses/integration.mjs --tier live-api
 
       - name: Upload IT128 performance benchmark report (PostgreSQL)
         if: always()

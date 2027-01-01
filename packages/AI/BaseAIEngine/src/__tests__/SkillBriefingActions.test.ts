@@ -55,7 +55,12 @@ function buildBaseEngineWithFixtures(): {
         { ID: 'as-2', AgentID: 'agent-cos', SkillID: 'skill-planning', Status: 'Active' },
         { ID: 'as-3', AgentID: 'agent-cos', SkillID: 'skill-old', Status: 'Active' },
     ] as unknown as MJAIAgentSkillEntity[];
-    priv._skillPermissions = [];
+    // Each skill is open to every signed-in user through an Everyone run grant; with no rows a skill
+    // is usable by its creator only.
+    priv._skillPermissions = ['skill-tasks', 'skill-planning', 'skill-old'].map((SkillID) => ({
+        SkillID, Type: 'Everyone', UserID: null, RoleID: null,
+        CanView: true, CanRun: true, CanEdit: false, CanDelete: false,
+    }));
 
     const cosAgent = {
         ID: 'agent-cos',

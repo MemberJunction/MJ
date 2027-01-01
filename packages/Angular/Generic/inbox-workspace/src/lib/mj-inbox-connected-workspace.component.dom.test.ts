@@ -2621,8 +2621,10 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     expect(el.querySelector('mj-connect-account-dialog')).not.toBeNull();
     expect(comp.ConnectAccountDialogVisible).toBe(false);
 
-    // Click "+ Connect Account" from empty-state onboarding right inside Unified Inbox
-    const connectBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-onboarding-connect-cta"]');
+    // With 0 external accounts, the full 3-pane shell stays rendered with the subtle Connect Account banner + Left Rail Notifications channel
+    expect(el.querySelector('[data-testid="inbox-onboarding-empty"]')).toBeNull();
+    expect(el.querySelector('[data-testid="inbox-channel-notifications"]')).not.toBeNull();
+    const connectBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-banner-connect-btn"]');
     expect(connectBtn).not.toBeNull();
     connectBtn?.click();
     fixture.detectChanges();

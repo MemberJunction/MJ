@@ -1,0 +1,152 @@
+<div class="channel-picker" data-testid="channel-subscription-picker">
+  @if (IsLoading) {
+    <div class="channel-picker-loading" data-testid="channel-picker-loading">
+      <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+      <span>Loading channels...</span>
+    </div>
+  } @else {
+    @if (WarningMessage) {
+      <div class="channel-picker-notice" role="status" data-testid="channel-picker-notice">
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <span>{{ WarningMessage }}</span>
+      </div>
+    }
+
+    @if (ErrorMessage) {
+      <div class="channel-picker-error" role="alert" data-testid="channel-picker-error">
+        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+        <span>{{ ErrorMessage }}</span>
+      </div>
+    }
+
+    <div class="channel-picker-row">
+      <span class="channel-picker-label">Channel sync mode</span>
+      <div
+        class="channel-picker-segmented"
+        role="group"
+        [attr.aria-label]="'Channel sync mode' + (AccountLabel ? ' for ' + AccountLabel : '')"
+      >
+        @for (opt of ModeOptions; track opt.Value) {
+          <button
+            type="button"
+            class="channel-picker-seg-btn"
+            [class.is-active]="DraftSubscription.Mode === opt.Value"
+            [attr.aria-pressed]="DraftSubscription.Mode === opt.Value"
+            [attr.data-testid]="'channel-picker-mode-' + opt.Value"
+            [disabled]="IsSaving"
+            (click)="SelectMode(opt.Value)"
+          >
+            {{ opt.Label }}
+          </button>
+        }
+      </div>
+    </div>
+
+    <p class="channel-picker-hint" data-testid="channel-picker-hint">{{ ModeHintText }}</p>
+
+    @if (DraftSubscription.Mode !== 'none') {
+      <div class="channel-picker-row">
+        <span class="channel-picker-label">Message filter</span>
+        <div
+          class="channel-picker-segmented"
+          role="group"
+          [attr.aria-label]="'Message filter' + (AccountLabel ? ' for ' + AccountLabel : '')"
+        >
+          @for (opt of FilterOptions; track opt.Value) {
+            <button
+              type="button"
+              class="channel-picker-seg-btn"
+              [class.is-active]="DraftSubscription.FilterMode === opt.Value"
+              [attr.aria-pressed]="DraftSubscription.FilterMode === opt.Value"
+              [attr.data-testid]="'channel-picker-filter-' + opt.Value"
+              [disabled]="IsSaving"
+              (click)="SelectFilterMode(opt.Value)"
+            >
+              {{ opt.Label }}
+            </button>
+          }
+        </div>
+      </div>
+
+      <div class="channel-picker-search-wrap">
+        <i class="fa-solid fa-magnifying-glass channel-picker-search-icon" aria-hidden="true"></i>
+        <input
+          type="search"
+          class="channel-picker-search"
+          placeholder="Search channels or teams..."
+          aria-label="Search channels or teams"
+          data-testid="channel-picker-search"
+          [value]="SearchQuery"
+          (input)="OnSearchInput($event)"
+        />
+      </div>
+
+      @if (VisibleGroups.length === 0) {
+        <div class="channel-picker-empty" data-testid="channel-picker-empty">
+          @if (Channels.length === 0) {
+            No channels discovered for this account.
+          } @else {
+            No channels match "{{ SearchQuery }}".
+          }
+        </div>
+      } @else {
+        <div class="channel-picker-groups">
+          @for (group of VisibleGroups; track group.GroupName) {
+            <div class="channel-picker-group">
+              <div class="channel-picker-group-title">{{ group.GroupName }}</div>
+              <div class="channel-picker-grid">
+                @for (ch of group.Channels; track ch.ID) {
+                  <label class="channel-picker-item">
+                    <span class="channel-picker-item-left">
+                      <input
+                        type="checkbox"
+                        [attr.data-testid]="'channel-picker-checkbox-' + ch.ID"
+                        [checked]="IsChannelChecked(ch.ID)"
+                        [disabled]="IsSaving"
+                        (change)="OnToggleChannel(ch.ID, $event)"
+                      />
+                      @if (ch.IsPrivate) {
+                        <i class="fa-solid fa-lock channel-picker-item-icon" aria-hidden="true"></i>
+                      } @else {
+                        <i class="fa-solid fa-hashtag channel-picker-item-icon" aria-hidden="true"></i>
+                      }
+                      <span class="channel-picker-item-name">{{ ch.Name }}</span>
+                    </span>
+                    @if (ch.IsShared) {
+                      <span class="channel-picker-pill">Shared</span>
+                    }
+                  </label>
+                }
+              </div>
+            </div>
+          }
+        </div>
+      }
+    }
+
+    <div class="channel-picker-footer">
+      <button
+        type="button"
+        class="channel-picker-save-btn"
+        data-testid="channel-picker-save"
+        [disabled]="IsSaving"
+        (click)="Save()"
+      >
+        @if (IsSaving) {
+          Saving...
+        } @else {
+          Save Channels
+        }
+      </button>
+      <button
+        type="button"
+        class="channel-picker-cancel-btn"
+        data-testid="channel-picker-cancel"
+        [disabled]="IsSaving"
+        (click)="Cancel()"
+      >
+        Cancel
+      </button>
+    </div>
+  }
+</div>

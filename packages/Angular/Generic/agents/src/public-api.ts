@@ -8,6 +8,7 @@ export * from './lib/agents.module';
 // Services
 export * from './lib/services/agent-permissions.service';
 export * from './lib/services/skill-permissions.service';
+export * from './lib/services/permission-grantee';
 export * from './lib/services/create-agent.service';
 
 // Permissions Components

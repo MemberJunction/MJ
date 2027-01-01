@@ -148,6 +148,11 @@ describe('Wave 1 Notifications — Base URL, HMAC, Branded Email, Share Fan-Out 
             expect(IsSvgImageUrlOrMime('https://cdn.example.com/brand.svg?v=2')).toBe(true);
             expect(IsSvgImageUrlOrMime('https://cdn.example.com/brand.png', 'image/svg+xml')).toBe(true);
             expect(IsSvgImageUrlOrMime('https://cdn.example.com/brand.png', 'image/png')).toBe(false);
+            expect(IsSvgImageUrlOrMime('/assets/brand.svg#icon')).toBe(true);
+            expect(IsSvgImageUrlOrMime('/assets/brand.svgz?v=1#top')).toBe(true);
+            expect(IsSvgImageUrlOrMime('/assets/brand.png?fallback=logo.svg')).toBe(false);
+            // Regression: pathological repeated `.svg#` sequence completes in linear time
+            expect(IsSvgImageUrlOrMime(`/assets/brand.png?q=${'.svg#'.repeat(5000)}\n`)).toBe(false);
         });
     });
 

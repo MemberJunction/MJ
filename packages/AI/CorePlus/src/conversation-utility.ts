@@ -20,21 +20,22 @@ import {
     parseBase64DataUrl,
     createBase64DataUrl
 } from '@memberjunction/ai';
-import { UUIDsEqual } from '@memberjunction/global';
-import { CompositeKey, type KeyValuePair } from '@memberjunction/core';
-import {
-    FindMarkdownCodeRanges,
-    IsIndexInCodeRange,
-    ScanWikiCitationTokens,
-} from './conversation-citation-scanner';
 import {
     BuildBraceScanIndex,
+    ExtractRecordLinkKeys,
+    FindMarkdownCodeRanges,
     FindMatchingClosingBrace,
     FormatAppNavAgentContext,
+    IsIndexInCodeRange,
+    IsSafeInAppLinkIdentifier,
     NormalizeAppNavPayload,
     QuoteUnquotedJsonObjectKeys,
     ScanWikiAppNavTokens,
-} from './conversation-app-nav';
+    ScanWikiCitationTokens,
+    SerializeRecordLinkToken,
+    UUIDsEqual,
+} from '@memberjunction/global';
+import { CompositeKey, type KeyValuePair } from '@memberjunction/core';
 
 /**
  * Utility class for parsing and formatting special content in conversation messages
@@ -158,7 +159,9 @@ export class ConversationUtility {
     const replacements: Array<{ startIndex: number; endIndex: number; replacement: string }> = [];
 
     for (const token of tokens) {
-      if (this.isAppMentionToken(token) && IsIndexInCodeRange(token.startIndex, codeRanges)) {
+      // Never expand a token that starts inside markdown code (only reachable after an earlier
+      // unclosed `@{`) — matches the message renderer and the shared in-app link parser.
+      if (IsIndexInCodeRange(token.startIndex, codeRanges)) {
         continue;
       }
       let replacement = '';
@@ -212,7 +215,9 @@ export class ConversationUtility {
     const replacements: Array<{ startIndex: number; endIndex: number; replacement: string }> = [];
 
     for (const token of tokens) {
-      if (this.isAppMentionToken(token) && IsIndexInCodeRange(token.startIndex, codeRanges)) {
+      // Never expand a token that starts inside markdown code (only reachable after an earlier
+      // unclosed `@{`) — matches the message renderer and the shared in-app link parser.
+      if (IsIndexInCodeRange(token.startIndex, codeRanges)) {
         continue;
       }
       let replacement = '';
@@ -339,7 +344,7 @@ export class ConversationUtility {
    */
   public static ResolveRecordLinkLabel(content: MentionContent): string {
     const n = (content.name ?? '').trim();
-    return n || content.entityName || 'record';
+    return n || (content.entityName ?? '').trim() || 'record';
   }
 
   /**
@@ -491,27 +496,8 @@ export class ConversationUtility {
     name: string | null | undefined,
     primaryKey: Record<string, string | number>
   ): string {
-    const content: Record<string, unknown> = {
-      _mode: 'mention',
-      type: 'record',
-      entityName,
-    };
-    const trimmedName = (name ?? '').trim();
-    if (trimmedName) {
-      content.name = trimmedName;
-    }
-    const nested: Record<string, string | number> = {};
-    for (const [k, v] of Object.entries(primaryKey)) {
-      if ((ConversationUtility.RECORD_LINK_RESERVED_KEYS as readonly string[]).includes(k)) {
-        nested[k] = v;
-      } else {
-        content[k] = v;
-      }
-    }
-    if (Object.keys(nested).length > 0) {
-      content.keys = nested;
-    }
-    return `@${JSON.stringify(content)}`;
+    // Single source of truth: the shared in-app link serializer in @memberjunction/global
+    return SerializeRecordLinkToken(entityName, name, primaryKey);
   }
 
   /**
@@ -519,26 +505,8 @@ export class ConversationUtility {
    * and `id` as an alias for `ID`.
    */
   public static RecordLinkKeyMap(content: MentionContent): Record<string, string | number> {
-    const map: Record<string, string | number> = {};
-    if (content.keys && typeof content.keys === 'object') {
-      for (const [k, v] of Object.entries(content.keys)) {
-        if (v != null && v !== '') {
-          map[k] = v;
-        }
-      }
-    }
-    for (const [k, v] of Object.entries(content as unknown as Record<string, unknown>)) {
-      if ((ConversationUtility.RECORD_LINK_RESERVED_KEYS as readonly string[]).includes(k)) {
-        continue;
-      }
-      if (typeof v === 'string' || typeof v === 'number') {
-        map[k] = v;
-      }
-    }
-    if (map.ID == null && content.id) {
-      map.ID = content.id;
-    }
-    return map;
+    // Single source of truth: the shared in-app link key extractor in @memberjunction/global
+    return ExtractRecordLinkKeys({ ...content });
   }
 
   /**
@@ -880,7 +848,8 @@ export class ConversationUtility {
   private static isMentionContent(parsed: Record<string, unknown>): parsed is Record<string, unknown> & MentionContent {
     const type = parsed['type'];
     if (type === 'record') {
-      return typeof parsed['entityName'] === 'string' && parsed['entityName'].length > 0;
+      // Same identifier policy as the shared parser: no control chars, no javascript:/data:/vbscript:/file:.
+      return typeof parsed['entityName'] === 'string' && IsSafeInAppLinkIdentifier(parsed['entityName']);
     }
     return (
       typeof type === 'string' &&

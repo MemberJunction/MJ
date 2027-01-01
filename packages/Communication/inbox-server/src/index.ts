@@ -20,6 +20,7 @@ export * from './registries/base-channel-provider.js';
 export * from './registries/inbox-email-branching.js';
 export * from './registries/gmail-channel-provider.js';
 export * from './registries/slack-channel-provider.js';
+export * from './registries/teams-channels-provider.js';
 export * from './registries/local-json-multisource-helpers.js';
 export * from './entities/inbox-server-scope.js';
 export * from './entities/inbox-agent-binding-entity-guard.js';
@@ -73,11 +74,14 @@ import {
   RescheduleOrCancelBookingAction,
   ScheduleCalendarInviteAction,
 } from './scheduling/index.js';
+import { TeamsDelegatedChannelsInboxProvider } from './registries/teams-channels-provider.js';
 import {
   GetSharedInboxService,
   InboxGetNotificationServerOperation,
   InboxGetViewCountsServerOperation,
   InboxCheckAgentEmailAvailabilityServerOperation,
+  InboxListDiscoverableChannelsServerOperation,
+  InboxUpdateChannelSubscriptionServerOperation,
   InboxListFeedServerOperation,
   InboxPreviewNotificationEmailServerOperation,
   InboxSendTestNotificationEmailServerOperation,
@@ -187,7 +191,10 @@ export function LoadInboxServer(): void {
   LoadInboxCalendarOperations();
   void InboxGetViewCountsServerOperation;
   void InboxCheckAgentEmailAvailabilityServerOperation;
+  void InboxListDiscoverableChannelsServerOperation;
+  void InboxUpdateChannelSubscriptionServerOperation;
   void InboxSearchRecipientsServerOperation;
+  void TeamsDelegatedChannelsInboxProvider;
   void InboxServiceBackgroundSyncExecutor;
   void GetInboxBriefingSummaryAction;
   void SearchInboxMessagesAction;

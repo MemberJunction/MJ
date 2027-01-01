@@ -62,8 +62,11 @@ import { UserCache } from '@memberjunction/generic-database-provider';
 import { CompareSlackTs } from '@memberjunction/communication-engine';
 import {
   ApplyOptimisticMeetingRsvp,
+  ChannelSubscriptionConfigsEqual,
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
   InferAttachmentMimeType,
+  MergeChannelSubscriptionIntoSyncPolicy,
+  ParseChannelSubscriptionFromSyncPolicy,
   SniffSafeRasterImageMime,
   DeriveCanonicalReactionType,
   NormalizeMeetingInvite,
@@ -74,10 +77,13 @@ import {
   ResolveEffectiveAttachmentLimits,
   SanitizeOutboundAttachmentFileName,
   UNSUPPORTED_REACTION_CAPABILITIES,
+  ValidateChannelSubscriptionConfig,
   ValidateOutboundAttachmentMimeType,
   ValidateReactionAgainstCapabilities,
   ValidateSafeHttpsUrl,
+  type ChannelSubscriptionConfig,
   type InboxChannelType,
+  type InboxDiscoverableChannelModel,
   type InboxMeetingInviteModel,
   type InboxOutboundAttachmentLimits,
   type InboxReactionCapabilities,
@@ -1950,24 +1956,35 @@ function reactionUserMatchesActor(
   actor: { UserID?: string | null; Email?: string | null; Name?: string | null },
   allowPersonalSelfMarker: boolean,
 ): boolean {
+  const userIdLower = (userEntry.ID ?? '').trim().toLowerCase();
   const actorIdLower = (actor.UserID ?? '').trim().toLowerCase();
+  if (userIdLower.length > 0 && actorIdLower.length > 0) {
+    if (userIdLower === actorIdLower) return true;
+  }
+  const userEmailLower = (userEntry.Email ?? '').trim().toLowerCase();
   const actorEmailLower = (actor.Email ?? '').trim().toLowerCase();
-  const actorNameLower = (actor.Name ?? '').trim().toLowerCase();
-  if (actorIdLower.length > 0 && (userEntry.ID ?? '').trim().toLowerCase() === actorIdLower) {
+  if (userEmailLower.length > 0 && actorEmailLower.length > 0) {
+    if (userEmailLower === actorEmailLower) return true;
+  }
+  if (allowPersonalSelfMarker && userEntry.IsSelf === true) {
     return true;
   }
-  if (actorEmailLower.length > 0 && (userEntry.Email ?? '').trim().toLowerCase() === actorEmailLower) {
-    return true;
+  // Only fall back to display-name comparison when no concrete ID or email is present on the reactor
+  // so two distinct people sharing a display name (e.g. "Chris Lee") are never conflated (M6).
+  const hasConcreteIdentity = userIdLower.length > 0 || userEmailLower.length > 0;
+  if (!hasConcreteIdentity) {
+    const actorNameLower = (actor.Name ?? '').trim().toLowerCase();
+    if (actorNameLower.length > 0 && userEntry.Name.trim().toLowerCase() === actorNameLower) {
+      return true;
+    }
   }
-  if (actorNameLower.length > 0 && userEntry.Name.trim().toLowerCase() === actorNameLower) {
-    return true;
-  }
-  return allowPersonalSelfMarker && userEntry.IsSelf === true;
+  return false;
 }
 
 /**
- * Project persisted message reactions for a specific viewing principal so `ReactedByMe`
- * is always accurate per-caller on Org Shared mailboxes (H2) instead of leaking the last writer's state.
+ * Project persisted message reactions for a specific viewing principal so `ReactedByMe` and
+ * per-user `IsSelf` are always accurate per-caller on Org Shared and delegated mailboxes (H2/M1)
+ * instead of leaking the owner's or last writer's self-identity across callers.
  */
 export function ProjectReactionsForViewer(
   reactions: ReadonlyArray<InboxMessageReaction>,
@@ -1976,11 +1993,17 @@ export function ProjectReactionsForViewer(
 ): InboxMessageReaction[] {
   const allowPersonalSelfMarker = !options?.IsOrgShared;
   return reactions.map((item) => {
-    const matched = item.Users.some((u) => reactionUserMatchesActor(u, viewer, allowPersonalSelfMarker));
+    let matchedSelf = false;
+    const projectedUsers = item.Users.map((u) => {
+      const isSelf = !matchedSelf && reactionUserMatchesActor(u, viewer, allowPersonalSelfMarker);
+      if (isSelf) matchedSelf = true;
+      const { IsSelf: _staleSelf, ...rest } = u;
+      return isSelf ? { ...rest, IsSelf: true } : { ...rest };
+    });
     return {
       ...item,
-      Users: item.Users.map((u) => ({ ...u })),
-      ReactedByMe: matched || (allowPersonalSelfMarker && Boolean(item.ReactedByMe)),
+      Users: projectedUsers,
+      ReactedByMe: matchedSelf || (allowPersonalSelfMarker && Boolean(item.ReactedByMe)),
     };
   });
 }
@@ -1991,13 +2014,13 @@ export function ApplyMessageReactionToggle(
   reactionTypeOrEmoji: string,
   action: 'add' | 'remove',
   actor: { UserID?: string | null; Email?: string | null; Name: string },
-  options?: { MaxPerMessagePerUser?: number; IsOrgShared?: boolean },
+  options?: { MaxPerMessagePerUser?: number; IsOrgShared?: boolean; IsSharedNonOwner?: boolean },
 ): InboxMessageReaction[] {
   const emoji = NormalizeReactionEmoji(reactionTypeOrEmoji) || MapTeamsReactionTypeToEmoji(reactionTypeOrEmoji);
   const canonicalType = DeriveCanonicalReactionType(emoji) || NormalizeReactionTypeForTeams(reactionTypeOrEmoji);
   const typeLower = canonicalType.toLowerCase();
   const singlePerUser = options?.MaxPerMessagePerUser === 1;
-  const allowPersonalSelfMarker = !options?.IsOrgShared;
+  const allowPersonalSelfMarker = !options?.IsOrgShared && !options?.IsSharedNonOwner;
 
   const matchesActor = (u: { ID?: string; Email?: string; Name: string; IsSelf?: boolean }): boolean =>
     reactionUserMatchesActor(u, actor, allowPersonalSelfMarker);
@@ -2036,6 +2059,7 @@ export function ApplyMessageReactionToggle(
         ...(actor.Email?.trim() ? { Email: actor.Email.trim() } : {}),
         Name: actor.Name || 'You',
         ...(allowPersonalSelfMarker ? { IsSelf: true } : {}),
+        ReactedAt: new Date().toISOString(),
       });
       next.push({
         Emoji: item.Emoji || emoji,
@@ -2066,6 +2090,7 @@ export function ApplyMessageReactionToggle(
           ...(actor.Email?.trim() ? { Email: actor.Email.trim() } : {}),
           Name: actor.Name || 'You',
           ...(allowPersonalSelfMarker ? { IsSelf: true } : {}),
+          ReactedAt: new Date().toISOString(),
         },
       ],
       ReactedByMe: true,
@@ -2173,7 +2198,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       chRes.Results.filter((ct) => ct.UserConnectedAccountTypeID),
       (ct) => ct.UserConnectedAccountTypeID!,
     );
-    const teamsChannelTypes = chRes.Results.filter((ct) => ct.DriverClass === 'TeamsDelegatedChat');
+    const teamsChannelTypes = chRes.Results.filter(
+      (ct) => ct.DriverClass === 'TeamsDelegatedChat' || ct.DriverClass === 'TeamsDelegatedChannels',
+    );
     const ucaTypeCodeById = await this.loadConnectedAccountTypeCodes(provider, user, ucaRes.Results);
     let createdCount = 0;
 
@@ -2203,12 +2230,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         acct.DisplayLabel =
           ct.DriverClass === 'TeamsDelegatedChat'
             ? `${baseLabel} — Teams`
-            : uca.Label || uca.DisplayName || `${ct.DisplayName} (${uca.ExternalEmail ?? user.Email})`;
+            : ct.DriverClass === 'TeamsDelegatedChannels'
+              ? `${baseLabel} — Teams Channels`
+              : uca.Label || uca.DisplayName || `${ct.DisplayName} (${uca.ExternalEmail ?? user.Email})`;
         acct.AddressOrHandle = uca.ExternalEmail ?? user.Email;
         if (ct.DriverClass === 'OutlookGraph') {
           acct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['Inbox'] });
         } else if (ct.DriverClass === 'GmailOAuth') {
           acct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['INBOX'] });
+        } else if (ct.DriverClass === 'TeamsDelegatedChannels' || ct.DriverClass === 'Slack') {
+          // Opt-in default: newly auto-provisioned channel accounts start in 'none' mode so
+          // org-wide channels are never ingested silently until the user selects a subscription mode.
+          acct.SyncPolicyJSON = MergeChannelSubscriptionIntoSyncPolicy(null, {
+            Mode: 'none',
+            SuppressedChannelIDs: [],
+            SelectedChannelIDs: [],
+            FilterMode: 'all_messages',
+          });
         }
         acct.HealthStatus = 'Healthy';
         acct.IsActive = true;
@@ -2554,7 +2592,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (!channelType || !channelType.IsActive) {
       return { Success: true, DataUrl: null };
     }
-    if (channelType.DriverClass !== 'OutlookGraph' && channelType.DriverClass !== 'TeamsDelegatedChat') {
+    if (
+      channelType.DriverClass !== 'OutlookGraph' &&
+      channelType.DriverClass !== 'TeamsDelegatedChat' &&
+      channelType.DriverClass !== 'TeamsDelegatedChannels'
+    ) {
       return { Success: true, DataUrl: null };
     }
 
@@ -2588,7 +2630,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           provider,
           {
             ConnectedAccountID: account.UserConnectedAccountID!,
-            SkipMailboxScopeCheck: channelType.DriverClass === 'TeamsDelegatedChat',
+            SkipMailboxScopeCheck:
+              channelType.DriverClass === 'TeamsDelegatedChat' ||
+              channelType.DriverClass === 'TeamsDelegatedChannels',
           },
         );
         if (!token || !UUIDsEqual(token.ConnectedAccountID, account.UserConnectedAccountID!)) {
@@ -2855,13 +2899,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return { Success: false, MessageID: messageId, Reactions: [], ErrorMessage: 'Inbox account not found or inactive.' };
     }
     const isOrgShared = account.AccountScope === 'Org Shared';
+    const isSharedNonOwner = isSharedNonOwnerThread(access.Thread, user.ID, access.IsSharedGrant);
+    const stripOwnerSelfMarkers = isOrgShared || isSharedNonOwner;
     const viewerIdentity = {
       UserID: user.ID,
       Email: user.Email,
       Name: (user.Name ?? user.Email ?? 'You').trim(),
     };
     const projectForCaller = (list: ReadonlyArray<InboxMessageReaction>): InboxMessageReaction[] =>
-      ProjectReactionsForViewer(list, viewerIdentity, { IsOrgShared: isOrgShared });
+      ProjectReactionsForViewer(list, viewerIdentity, { IsOrgShared: stripOwnerSelfMarkers });
 
     if (msg.IsDraft) {
       return {
@@ -2929,7 +2975,6 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const freshMsg = (await this.loadMessageForReactionMutation(provider, user, msg.ID)) ?? msg;
     const currentReactions = parseReactionsFromMetadataJson(freshMsg.MetadataJSON);
     let updatedReactions = currentReactions;
-    const isSharedNonOwner = isSharedNonOwnerThread(access.Thread, user.ID, access.IsSharedGrant);
     const saved = await this.persistMessageMetadataJsonTransform(
       provider,
       user,
@@ -2941,7 +2986,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           validation.CanonicalEmoji,
           action,
           viewerIdentity,
-          { MaxPerMessagePerUser: reactionCaps.MaxPerMessagePerUser, IsOrgShared: isOrgShared },
+          {
+            MaxPerMessagePerUser: reactionCaps.MaxPerMessagePerUser,
+            IsOrgShared: isOrgShared,
+            IsSharedNonOwner: isSharedNonOwner,
+          },
         );
         return { reactions: updatedReactions };
       },
@@ -3309,6 +3358,204 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ErrorMessage: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  /**
+   * Discover channels the caller can subscribe to or suppress on a channel-based Inbox account
+   * (e.g. `TeamsDelegatedChannels`, `Slack`). Enforces strict caller-scoped account isolation.
+   */
+  public async ListDiscoverableChannels(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    accountId: string,
+  ): Promise<{
+    Success: boolean;
+    AccountID: string;
+    Channels: InboxDiscoverableChannelModel[];
+    Subscription: ChannelSubscriptionConfig;
+    AdminConsentRequired?: boolean;
+    MissingScopes?: string[];
+    WarningMessage?: string | null;
+    ErrorMessage?: string;
+  }> {
+    const account = await this.loadAccount(provider, user, accountId);
+    if (!account) {
+      return {
+        Success: false,
+        AccountID: accountId,
+        Channels: [],
+        Subscription: ParseChannelSubscriptionFromSyncPolicy(null),
+        ErrorMessage: 'Inbox account not found.',
+      };
+    }
+    const subscription = ParseChannelSubscriptionFromSyncPolicy(account.SyncPolicyJSON);
+    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+    if (!channelType) {
+      return {
+        Success: false,
+        AccountID: account.ID,
+        Channels: [],
+        Subscription: subscription,
+        ErrorMessage: 'Channel type not found.',
+      };
+    }
+    if (!channelType.IsActive) {
+      return {
+        Success: false,
+        AccountID: account.ID,
+        Channels: [],
+        Subscription: subscription,
+        ErrorMessage: `Channel type '${channelType.Name}' is inactive.`,
+      };
+    }
+    try {
+      const driver = this.ChannelRegistry.ResolveDriver(channelType);
+      const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+      const res = await driver.ListDiscoverableChannels(
+        this.buildChannelContext(provider, user, channelType, account, resolvedPolicy.EffectivePolicy.InternalDomains),
+      );
+      return {
+        Success: true,
+        AccountID: account.ID,
+        Channels: res.Channels,
+        Subscription: subscription,
+        ...(res.AdminConsentRequired ? { AdminConsentRequired: true } : {}),
+        ...(res.MissingScopes && res.MissingScopes.length > 0 ? { MissingScopes: res.MissingScopes } : {}),
+        ...(res.WarningMessage ? { WarningMessage: res.WarningMessage } : {}),
+      };
+    } catch (err) {
+      return {
+        Success: false,
+        AccountID: account.ID,
+        Channels: [],
+        Subscription: subscription,
+        ErrorMessage: SanitizeInboxSyncErrorMessage(err instanceof Error ? err.message : String(err)),
+      };
+    }
+  }
+
+  /**
+   * Persist validated {@link ChannelSubscriptionConfig} onto `MJ: Inbox Accounts.SyncPolicyJSON`
+   * with strict owner/shared-account authorization and atomic cursor reset when subscriptions change.
+   */
+  public async UpdateChannelSubscription(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      AccountID: string;
+      Subscription: unknown;
+      ResetCursor?: boolean;
+    },
+  ): Promise<{
+    Success: boolean;
+    AccountID: string;
+    Subscription?: ChannelSubscriptionConfig;
+    ErrorMessage?: string;
+  }> {
+    const account = await this.loadAccount(provider, user, input.AccountID);
+    if (!account) {
+      return { Success: false, AccountID: input.AccountID, ErrorMessage: 'Inbox account not found.' };
+    }
+    const isOwner = Boolean(account.OwnerUserID && UUIDsEqual(account.OwnerUserID, user.ID));
+    const canManageShared = account.AccountScope === 'Org Shared' && this.canSendFromAccount(user, account);
+    if (!isOwner && !canManageShared) {
+      return {
+        Success: false,
+        AccountID: input.AccountID,
+        ErrorMessage: 'You are not authorized to update this Inbox account.',
+      };
+    }
+
+    const validation = ValidateChannelSubscriptionConfig(input.Subscription);
+    if (validation.Valid === false) {
+      return {
+        Success: false,
+        AccountID: account.ID,
+        ErrorMessage: validation.Errors.join(' '),
+      };
+    }
+
+    const previousSubscription = ParseChannelSubscriptionFromSyncPolicy(account.SyncPolicyJSON);
+    const changed = !ChannelSubscriptionConfigsEqual(previousSubscription, validation.Config);
+    const nextPolicyJson = MergeChannelSubscriptionIntoSyncPolicy(account.SyncPolicyJSON, validation.Config);
+    const shouldResetCursor = Boolean(input.ResetCursor || changed);
+    const orgBgPolicy = await ResolveOrgBackgroundSyncPolicy(provider, user);
+    const nowDate = new Date();
+    const existingCooldownMs =
+      account.ProviderRetryAfterUntil instanceof Date
+        ? account.ProviderRetryAfterUntil.getTime()
+        : account.ProviderRetryAfterUntil
+          ? Date.parse(String(account.ProviderRetryAfterUntil))
+          : Number.NaN;
+    const activeCooldownDate =
+      Number.isFinite(existingCooldownMs) && existingCooldownMs > nowDate.getTime()
+        ? new Date(existingCooldownMs)
+        : null;
+
+    if (provider instanceof DatabaseProviderBase) {
+      try {
+        const systemUser = await this.resolveSystemUser(provider, user);
+        const expectedConfigRev = Number.isFinite(account.SyncConfigRevision) ? account.SyncConfigRevision : 0;
+        const cfgRes = await UpdateInboxAccountSyncConfig(provider, systemUser, {
+          AccountID: account.ID,
+          UpdateSyncPolicy: true,
+          SyncPolicyJSON: nextPolicyJson,
+          ResetCursor: shouldResetCursor,
+          UpdateBgInterval: false,
+          BackgroundSyncIntervalMinutes: account.BackgroundSyncIntervalMinutes ?? null,
+          UpdateIsActive: false,
+          UpdateNextBackgroundSyncAt: shouldResetCursor,
+          NextBackgroundSyncAt: shouldResetCursor ? activeCooldownDate : null,
+          ExpectedConfigRevision: expectedConfigRev,
+          RecalculateNextSyncFromInterval: false,
+          DefaultIntervalMinutes: orgBgPolicy.DefaultIntervalMinutes,
+          MinIntervalMinutes: orgBgPolicy.MinIntervalMinutes,
+          AllowUserOverride: orgBgPolicy.AllowUserOverride,
+        });
+        if (!cfgRes.Updated) {
+          return {
+            Success: false,
+            AccountID: account.ID,
+            ErrorMessage: cfgRes.Conflict
+              ? 'Account channel subscription was modified concurrently; please reload and retry.'
+              : (cfgRes.ErrorMessage ?? 'Failed to save channel subscription.'),
+          };
+        }
+        account.SyncPolicyJSON = nextPolicyJson;
+        applyInMemoryAccountSyncFields(account, {
+          ...(shouldResetCursor ? { SyncCursorJSON: null } : {}),
+          NextBackgroundSyncAt: cfgRes.NextBackgroundSyncAt,
+          SyncConfigRevision: cfgRes.SyncConfigRevision,
+          CursorResetRevision: cfgRes.CursorResetRevision,
+        });
+        return { Success: true, AccountID: account.ID, Subscription: validation.Config };
+      } catch (err) {
+        return {
+          Success: false,
+          AccountID: account.ID,
+          ErrorMessage: SanitizeInboxSyncErrorMessage(err instanceof Error ? err.message : String(err)),
+        };
+      }
+    }
+
+    account.SyncPolicyJSON = nextPolicyJson;
+    if (shouldResetCursor) {
+      applyInMemoryAccountSyncFields(account, {
+        SyncCursorJSON: null,
+        SyncConfigRevision: (Number.isFinite(account.SyncConfigRevision) ? account.SyncConfigRevision : 0) + 1,
+        CursorResetRevision: (Number.isFinite(account.CursorResetRevision) ? account.CursorResetRevision : 0) + 1,
+        NextBackgroundSyncAt: activeCooldownDate,
+      });
+    }
+    const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Accounts'], () => account.Save());
+    if (!saved) {
+      return {
+        Success: false,
+        AccountID: account.ID,
+        ErrorMessage: account.LatestResult?.CompleteMessage ?? 'Failed to save channel subscription.',
+      };
+    }
+    return { Success: true, AccountID: account.ID, Subscription: validation.Config };
   }
 
   /**
@@ -8802,6 +9049,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     HealthStatus?: MJInboxAccountEntity['HealthStatus'];
     RetryAfterSeconds?: number;
     ReauthNotified?: boolean;
+    AdminConsentRequired?: boolean;
+    MissingScopes?: string[];
+    ScopeStatusMessage?: string;
     NextBackgroundSyncAt?: string | null;
     ErrorMessage?: string;
   }> {
@@ -8928,6 +9178,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     HealthStatus?: MJInboxAccountEntity['HealthStatus'];
     RetryAfterSeconds?: number;
     ReauthNotified?: boolean;
+    AdminConsentRequired?: boolean;
+    MissingScopes?: string[];
+    ScopeStatusMessage?: string;
     NextBackgroundSyncAt?: string | null;
     ErrorMessage?: string;
   }> {
@@ -9046,7 +9299,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     const isAutomaticMode = mode === 'background' || mode === 'auto_foreground';
     // R2-M01 / R3-M07: Revalidate BOTH explicit job driver restrictions AND default inbound capability
-    // (excluding Slack outbound-only accounts) inside the lease against the freshly loaded channel.
+    // (excluding any drivers listed in INBOX_NON_INBOUND_DRIVER_CLASSES) inside the lease against the freshly loaded channel.
     if (
       (isAutomaticMode && !IsInboxDriverInboundCapable(channelType.DriverClass)) ||
       (options?.AllowedDriverClasses &&
@@ -9316,6 +9569,63 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     let reauthNotified = false;
     let nextBackgroundSyncAt: Date | null = null;
     let bookkeepingFailed = false;
+
+    // Graceful OAuth scope degradation (e.g. Teams Channels missing tenant-admin-consented
+    // ChannelMessage.Read.All / Team.ReadBasic.All): NEVER enter Reauth Required, NEVER send
+    // reauth notifications, and NEVER mark sibling channels (like Teams Messages) broken.
+    // Gently defer next background check (60m floor) so consent self-heals when granted.
+    if (syncResult.AdminConsentRequired && !hasPartialError && !hasIngestionErrors) {
+      const consentRecheckMinutes = Math.max(orgBgPolicy.DefaultIntervalMinutes, 60); // hourly consent re-check
+      const consentNextSyncAt = new Date(syncedAt.getTime() + consentRecheckMinutes * 60_000);
+      const safeConsentMsg = SanitizeInboxSyncErrorMessage(
+        syncResult.ScopeStatusMessage ??
+          'Administrator consent is required for channel permissions on this account.',
+      );
+      const consentCommit = await this.commitAccountSyncBookkeeping(provider, user, account, leaseHandle, {
+        ExpectedConfigRevision: capturedConfigRevision,
+        ExpectedCursorResetRevision: capturedCursorResetRevision,
+        ExpectedSyncPolicyJSON: preSyncPolicyJSON,
+        ExpectedConnectedAccountID: account.UserConnectedAccountID ?? null,
+        ExpectedConnectedAt: preSyncConn.ConnectedAt,
+        HealthStatus: 'Healthy',
+        UpdateLastSyncError: true,
+        LastSyncError: safeConsentMsg,
+        UpdateCursor: false,
+        SyncCursorJSON: nextCursor,
+        LastBackgroundSyncAt: mode === 'background' ? syncedAt : null,
+        UpdateNextBackgroundSyncAt: true,
+        NextBackgroundSyncAt: consentNextSyncAt,
+        ConsecutiveSyncErrors: 0,
+        ClearProviderRetryAfter: true,
+        EnterReauthEpisode: false,
+        OrgPolicy: orgBgPolicy,
+        Now: syncedAt,
+      });
+      if (consentCommit.LeaseLost) {
+        return {
+          Success: false,
+          SyncedThreads: syncResult.SyncedThreads,
+          SyncedMessages: syncResult.SyncedMessages,
+          LeaseLost: true,
+          ErrorMessage: 'Account sync lease lost during admin-consent bookkeeping commit.',
+        };
+      }
+      const resultingNext =
+        consentCommit.ResultingNextBackgroundSyncAt !== undefined
+          ? consentCommit.ResultingNextBackgroundSyncAt
+          : consentNextSyncAt;
+      return {
+        Success: true,
+        SyncedThreads: syncResult.SyncedThreads,
+        SyncedMessages: syncResult.SyncedMessages,
+        HealthStatus: 'Healthy',
+        ReauthNotified: false,
+        AdminConsentRequired: true,
+        MissingScopes: syncResult.MissingScopes ?? [],
+        ScopeStatusMessage: safeConsentMsg,
+        NextBackgroundSyncAt: resultingNext ? resultingNext.toISOString() : null,
+      };
+    }
 
     // R2-M18: Treat BOTH partial provider errors AND required ingestion failures as recoverable failures
     // (never stamping Healthy / ConsecutiveSyncErrors = 0 when ingestion failed!).
@@ -12446,21 +12756,22 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       } else if (isNoCacheThread && msg.MetadataJSON) {
         msg.MetadataJSON = ScrubNoCacheMetadataJsonString(msg.MetadataJSON).Value;
       }
-      // Project reactions per-viewer on Org Shared mailboxes so ReactedByMe never leaks across callers (H2).
-      if (account?.AccountScope === 'Org Shared' && Array.isArray(nextMeta['reactions'])) {
+      // Shared non-owners viewing a personal mailbox thread cannot RSVP on the owner's calendar,
+      // and must never inherit the mailbox owner's saved `IsSelf` / `ReactedByMe` markers (H2/M1).
+      const isPersonalSharedNonOwner =
+        account?.AccountScope !== 'Org Shared' &&
+        isSharedNonOwnerThread(rawThread, user.ID, IsSharedGrant);
+      if (Array.isArray(nextMeta['reactions'])) {
         const parsedReactions = parseReactionsFromMetadataJson(msg.MetadataJSON);
+        const stripOwnerSelfMarkers = account?.AccountScope === 'Org Shared' || isPersonalSharedNonOwner;
         const projected = ProjectReactionsForViewer(
           parsedReactions,
           { UserID: user.ID, Email: user.Email, Name: user.Name },
-          { IsOrgShared: true },
+          { IsOrgShared: stripOwnerSelfMarkers },
         );
         nextMeta['reactions'] = projected;
         msg.MetadataJSON = JSON.stringify(nextMeta);
       }
-      // Shared non-owners viewing a personal mailbox thread cannot RSVP on the owner's calendar.
-      const isPersonalSharedNonOwner =
-        account?.AccountScope !== 'Org Shared' &&
-        isSharedNonOwnerThread(rawThread, user.ID, IsSharedGrant);
       if (isPersonalSharedNonOwner && nextMeta['meetingInvite']) {
         const parsedInvite = parseMeetingInviteFromMetadataJson(msg.MetadataJSON);
         if (parsedInvite && parsedInvite.CanRespond) {
@@ -27541,7 +27852,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       params.composeTarget,
     );
     const audienceForClassification =
-      !isConversationTarget && params.driver.DriverClass !== 'TeamsDelegatedChat'
+      !isConversationTarget &&
+      params.driver.DriverClass !== 'TeamsDelegatedChat' &&
+      params.driver.DriverClass !== 'TeamsDelegatedChannels'
         ? normalizeStoredEmailDraftRecipients(finalValidated, effectiveInternalDomains)
         : finalValidated;
 
@@ -29073,12 +29386,24 @@ function parseReactionsFromMetadataJson(raw: string | null | undefined): InboxMe
             : '';
       if (!emoji) continue;
       const users = Array.isArray(rec.Users)
-        ? rec.Users.filter((u): u is Record<string, unknown> => Boolean(u && typeof u === 'object')).map((u) => ({
-            ...(typeof u.ID === 'string' && u.ID.trim() ? { ID: u.ID.trim() } : {}),
-            ...(typeof u.Email === 'string' && u.Email.trim() ? { Email: u.Email.trim() } : {}),
-            Name: typeof u.Name === 'string' && u.Name.trim() ? u.Name.trim() : 'Someone',
-            ...(u.IsSelf === true ? { IsSelf: true } : {}),
-          }))
+        ? rec.Users.filter((u): u is Record<string, unknown> => Boolean(u && typeof u === 'object')).map((u) => {
+            const id = typeof u.ID === 'string' && u.ID.trim() ? u.ID.trim() : undefined;
+            const email = typeof u.Email === 'string' && u.Email.trim() ? u.Email.trim() : undefined;
+            const name =
+              (typeof u.Name === 'string' && u.Name.trim()) ||
+              email ||
+              id ||
+              'Someone';
+            const reactedAt =
+              typeof u.ReactedAt === 'string' && u.ReactedAt.trim() ? u.ReactedAt.trim() : undefined;
+            return {
+              ...(id ? { ID: id } : {}),
+              ...(email ? { Email: email } : {}),
+              Name: name,
+              ...(u.IsSelf === true ? { IsSelf: true } : {}),
+              ...(reactedAt ? { ReactedAt: reactedAt } : {}),
+            };
+          })
         : [];
       const count = typeof rec.Count === 'number' && rec.Count >= 0 ? rec.Count : users.length;
       if (count <= 0) continue;

@@ -12,14 +12,15 @@
 
 import { IMetadataProvider, Metadata, UserInfo } from '@memberjunction/core';
 import { MJArtifactUseEntity } from '@memberjunction/core-entities';
-import { IsValidUUID, NormalizeUUID } from '@memberjunction/global';
 import {
     FindMarkdownCodeRanges,
     IsIndexInCodeRange,
+    IsValidUUID,
+    NormalizeUUID,
     ParseWikiCitationKeys,
     ScanWikiCitationTokens,
     type RawWikiCitationMatch,
-} from './conversation-citation-scanner';
+} from '@memberjunction/global';
 import { type MessageCitation } from './conversation-citations';
 import { ConversationUtility, type MentionContent } from './conversation-utility';
 

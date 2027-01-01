@@ -509,18 +509,24 @@ describe('Agent Instances & Prototype Inheritance Runtime', () => {
 
             // None of these are in mockEngine.Agents -> forces cold DB fallback path!
             const fakeProvider = {
-                RunView: vi.fn(async (params: { EntityName?: string; ExtraFilter?: string }) => {
+                RunView: vi.fn(async (params: { EntityName?: string; ExtraFilter?: string; Fields?: string[] }) => {
                     const entity = params.EntityName ?? '';
                     const filter = params.ExtraFilter ?? '';
                     if (entity === 'MJ: AI Agent Permissions') {
+                        const rows: Array<Record<string, string | boolean | null>> = [
+                            // Every signed-in user may run the root; with no rows it would be owner-only and close the whole chain.
+                            { AgentID: L1_DB, Type: 'Everyone', UserID: null, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false, CanInstantiate: true },
+                            // Carol (via SALES_ROLE_ID) can run L2_DB and L3_DEPT_DB, NOT L3_PRIVATE_DB (owned by Bob, 0 Carol ACLs)
+                            { AgentID: L2_DB, Type: 'Role', UserID: null, RoleID: SALES_ROLE_ID, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                            { AgentID: L3_DEPT_DB, Type: 'Role', UserID: null, RoleID: SALES_ROLE_ID, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                            { AgentID: L3_PRIVATE_DB, Type: 'User', UserID: USER_BOB_ID, RoleID: null, CanView: true, CanRun: true, CanEdit: true, CanDelete: false },
+                        ];
+                        // Return only the requested columns, as the database does, so a read that
+                        // leaves out `Type` cannot see the Everyone grant.
+                        const fields = params.Fields;
                         return {
                             Success: true,
-                            Results: [
-                                // Carol (via SALES_ROLE_ID) can run L2_DB and L3_DEPT_DB, NOT L3_PRIVATE_DB (owned by Bob, 0 Carol ACLs)
-                                { AgentID: L2_DB, UserID: null, RoleID: SALES_ROLE_ID, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
-                                { AgentID: L3_DEPT_DB, UserID: null, RoleID: SALES_ROLE_ID, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
-                                { AgentID: L3_PRIVATE_DB, UserID: USER_BOB_ID, RoleID: null, CanView: true, CanRun: true, CanEdit: true, CanDelete: false },
-                            ],
+                            Results: fields ? rows.map((r) => Object.fromEntries(fields.map((f) => [f, r[f]]))) : rows,
                         };
                     }
                     if (entity === 'MJ: Users') {
