@@ -5,6 +5,7 @@ export * from './SendToAudience';
 export * from './PayloadTemplateRenderer';
 export * from './CalendarEventLinks';
 export * from './DefaultCommunicationPrincipal';
+export * from './PrincipalEligibility';
 export * from './CommunicationSendService';
 export * from './CommsActivityWorker';
 export * from './InboundCommsTypes';

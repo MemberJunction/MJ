@@ -7,6 +7,8 @@ import type {
   MessagePayload,
   NormalizedActivityEvent,
   PrincipalAttributes,
+  PrincipalEligibilityContext,
+  PrincipalEligibilityDecision,
   PrincipalRecordRef,
   ResolvedEndpoint,
   SendingEnvelope,
@@ -93,6 +95,38 @@ export abstract class BaseCommunicationPrincipal {
     records: PrincipalRecordRef[],
     contextUser: UserInfo,
   ): Promise<Map<string, PrincipalAttributes>>;
+
+  /**
+   * Batch-checks whether each principal record is eligible to receive communications (for example
+   * refusing inactive, archived, merged, or deceased principals even when the caller supplies an
+   * explicit endpoint address or sends through `SendToAudience`).
+   *
+   * The context includes `MessageClass` (when known), so a driver decides eligibility per message
+   * class (for example refusing `Marketing` while allowing `Transactional`). Returned map keys use
+   * the same `PrincipalRecordKey(ref)` (`<EntityID lower-cased>:<RecordID>`) format as
+   * {@link ResolveEndpoints} (UUID record IDs are matched case-insensitively; non-UUID record IDs
+   * are matched case-sensitively); records omitted from the map are treated as eligible. An
+   * ineligible decision is a hard block across every enforcement mode (`Enforce`, `Shadow`, and
+   * `Off`).
+   *
+   * **Access control & privacy:** `SendToAudience` calls `CheckEligibility` before it reads
+   * recipient rows as the caller, and `Detail` is surfaced directly to the caller. Drivers must
+   * run data access as `contextUser` (respecting row- and field-level permissions) and keep
+   * `Detail` free of private facts or internal error details.
+   *
+   * The engine may pass an entire audience or dispatch chunk in a single call (with no per-call
+   * timeout, matching {@link ResolveEndpoints}), so drivers backed by SQL `IN (...)` clauses must
+   * chunk their queries internally.
+   *
+   * The default implementation returns an empty map and blocks nothing.
+   */
+  public async CheckEligibility(
+    _records: PrincipalRecordRef[],
+    _context: PrincipalEligibilityContext,
+    _contextUser: UserInfo,
+  ): Promise<Map<string, PrincipalEligibilityDecision>> {
+    return new Map();
+  }
 
   /**
    * Called once per recipient immediately before a message is finalized. Use the context's methods

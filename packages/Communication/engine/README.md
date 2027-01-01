@@ -180,8 +180,8 @@ sequenceDiagram
 | `SendMessages(provider, type, message, recipients, preview?, credentials?)` | Send to multiple recipients |
 | `CreateDraft(message, providerName, contextUser?, credentials?)` | Create a draft message |
 | `Send(params, contextUser?)` | Compliance-gated send to principals and endpoints |
-| `SendToAudience(params)` | Resolve an audience (`list`, `view`, `query`, or `ids`), subtract `ExcludeSources` (such as split-test holdouts), attach `PerRecipientCorrelation`, and either estimate (`PreviewOnly: true`) or dispatch |
-| `EvaluateEligibility(params, contextUser?)` | Run the compliance gate (including owner-principal inheritance for Agent endpoints and registered `BaseCommunicationConsentBridge` evaluators) without sending |
+| `SendToAudience(params)` | Resolve an audience (`list`, `view`, `query`, or `ids`), subtract `ExcludeSources` (such as split-test holdouts), filter ineligible principals via `BaseCommunicationPrincipal.CheckEligibility` (`PRINCIPAL_INELIGIBLE`), attach `PerRecipientCorrelation`, and either estimate (`PreviewOnly: true`) or dispatch |
+| `EvaluateEligibility(params, contextUser?)` | Run `BaseCommunicationPrincipal.CheckEligibility` (for both recipients and `Agent` endpoint `OwnerPrincipal`s) and the compliance gate (including owner-principal inheritance and registered `BaseCommunicationConsentBridge` evaluators) without sending |
 | `ResolveEndpoints(records, channelID, contextUser?)` | Resolve (and register) the endpoints of principal records |
 | `InitiateDoubleOptIn(params, contextUser)` | Record a `Pending` double opt-in preference, issue a single-use UUID v4 `ConfirmationToken`, and append a `CommunicationConsentAuditLog` entry |
 | `RecordPublicConsent(params, contextUser)` | Record a public opt-in or opt-out (such as from a form or landing page) with consent audit logging and consent bridge notification |
@@ -216,6 +216,7 @@ deployment requirements and the extension points; this section is the package's 
 | `ConsentModelRuleDriver`, `RequireDoubleOptInRuleDriver`, `ConsentEvidenceRuleDriver`, `ConsentExpiryRuleDriver`, `UnsubscribeMechanismRuleDriver`, `UnsubscribeHonorWindowRuleDriver`, `SenderIdentificationRuleDriver`, `QuietHoursRuleDriver`, `TrackingConsentRuleDriver` | The nine built-in rule drivers |
 | `ReadParamValue`, `ReadBooleanParam`, `ReadNumberParam`, `ReadStringParam` | Helpers for reading rule parameters in camelCase or PascalCase |
 | `DefaultCommunicationPrincipal` | Metadata-driven principal driver, used for any entity without its own |
+| `EvaluatePrincipalEligibilityBatch`, `AssertNoFatalPrincipalEligibilityError`, `PrincipalEligibilityCheckError` | Shared batch runner and fatal-error guard for `BaseCommunicationPrincipal.CheckEligibility` with `PrincipalRecordKey` normalization, `CommunicationEngineBase` auto-load, and per-entity error isolation |
 | `PrincipalRecordKey`, `NormalizeEndpointAddress`, `ComputeEndpointHash` | Keys, address normalization and the endpoint hash |
 | `CommsActivityWorker` | Applies `NormalizedActivityEvent`s: endpoint health, suppressions, opt-outs, audit log, activity rows, post-commit consent bridge batch fan-out (`NotifyConsentBridgesBatch`); `EraseEndpointPII()` |
 | `SuppressionListService` | Non-destructive delta sync of `MJ: Lists` members into `MJ: Communication Suppressions` strictly scoped by `CommunicationSuppressionListID` |

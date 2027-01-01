@@ -151,6 +151,8 @@ the `Preference Center`, and is either a `Double` opt-in or linked to a log. The
 | Reason | Meaning |
 |---|---|
 | `SenderNotFound` | No active sender matched the envelope (and no default sender exists). |
+| `PrincipalIneligible` | The entity's `BaseCommunicationPrincipal.CheckEligibility` hook returned `Eligible: false` for the recipient (or an `Agent` endpoint's `OwnerPrincipal`). Applied in every enforcement mode (`Enforce`, `Shadow`, `Off`) before endpoint creation, consent bridges, or gate rules. |
+| `PrincipalEligibilityError` | The entity's `CheckEligibility` hook threw, returned a non-`Map` or malformed decision, or named a custom `DriverClass` not registered in this process. Direct `EvaluateEligibility` calls isolate the failure to the affected entity group; `Send()`, `TemplatedCommunicationService.RenderAndSend()`, and `SendToAudience()` throw `PrincipalEligibilityCheckError` for the batch so work-queue chunks retry instead of dropping messages; `ProcessDueScheduledLogs` marks the message `Failed`, keeps its content (`DeferredPayload`), and does not retry it (matching any other error thrown during a sweep), while unregistered `Agent` owner drivers remain `Pending` with `ScheduledAt` pushed forward. |
 | `NoEndpoint`, `EndpointNotFound` | No address could be resolved for the recipient. |
 | `Hard Bounce`, `Invalid Address`, `Spam Complaint`, `Admin Block`, `User Unsubscribe`, `Policy` | The endpoint's status or a suppression with this reason. |
 | `Erased` | The endpoint was erased. |
@@ -171,7 +173,7 @@ value uses `CommunicationDispatchConfig.InstanceEnforcementMode`, then `Enforce`
 | `Shadow` | The message is sent. The gate's own result keeps the reason and a `Shadow mode: would have ...` detail, which the gate simulator shows; `Send()` and `EvaluateEligibility()` report the recipient as sendable and do not return or store that reason. |
 | `Off` | The message is sent with no reason recorded. |
 
-`Hard Bounce`, `Invalid Address`, `Erased` and `PreferenceRequired` blocks are applied in every mode.
+`Hard Bounce`, `Invalid Address`, `Erased`, `PreferenceRequired`, and `PrincipalIneligible` blocks are applied in every mode.
 
 ### What the dispatcher adds
 
@@ -829,8 +831,22 @@ export class MemberCommunicationPrincipal extends DefaultCommunicationPrincipal 
 
 Contract:
 
-- All three resolve methods are batch-shaped: take the whole array, run one query, return a map keyed by
-  `PrincipalRecordKey(ref)` (`<EntityID lower-cased>:<RecordID>`).
+- All three resolve methods and `CheckEligibility` are batch-shaped: take the whole array, run one query,
+  return a map keyed by `PrincipalRecordKey(ref)` (`<EntityID lower-cased>:<RecordID>`). The engine may pass
+  an entire audience or dispatch chunk in a single call, so drivers backed by SQL `IN (...)` clauses must
+  chunk internally.
+- `CheckEligibility(records, context, contextUser)` is optional (default returns an empty map and blocks
+  nothing). Return `{ Eligible: false, ReasonCode?, Detail? }` for inactive, archived, merged, or otherwise
+  ineligible records; omit eligible records. Keys are normalized via `PrincipalRecordKey(ref)` (UUID record
+  IDs case-insensitive, non-UUID record IDs case-sensitive); malformed decisions for requested records fail
+  closed with `InvalidReturn`, conflicting duplicate keys prefer `Eligible: false`, and unmatched keys log a
+  warning via `LogError`. Note that `SendToAudience` calls `CheckEligibility` before reading recipient rows
+  as the caller and `Detail` is surfaced to callers, so drivers must respect `contextUser` and keep `Detail`
+  free of private facts. Ineligible principals hard-block across `Enforce`, `Shadow`, and `Off` modes on
+  `EvaluateEligibility`, `Send`, `TemplatedCommunicationService.RenderAndSend`, `ProcessDueScheduledLogs`,
+  `SendToAudience`, `EntityCommunicationsEngine.RunEntityCommunication` (both compliance and default paths),
+  and the compliance gate simulator (`Communications.SimulateComplianceGate`). The check has no per-call
+  timeout (matching `ResolveEndpoints`).
 - `ResolveEndpoints` must return endpoints that exist in `MJ: Communication Endpoints`. If you implement it
   yourself, normalize with `NormalizeEndpointAddress`, look up by `ValueHash`, and create missing rows. The
   first endpoint returned for a record is the one used.
@@ -1186,7 +1202,7 @@ with the engine's provider and, when `ContextUser` is omitted, the engine's cont
 |---|---|
 | `TotalAudienceSize` | Records the `Source` resolved to, before exclusions |
 | `WillReceiveCount` | **Pre-gate candidates**: records left after exclusions whose `RecipientField` is non-empty. It is not a delivery count — addresses are not validated, and suppressions, preferences, consent bridges and regimes are evaluated afterwards, per recipient, by the gate. Read `SendResult` for what actually happened. |
-| `SkippedCount`, `Skipped` | `AudienceSkipDetail[]` with `Reason`: `EXCLUDED_BY_SOURCE` (removed by `ExcludeSources`), `MISSING_RECIPIENT_FIELD` (empty address) or `INVALID_RECIPIENT_FIELD` (reported for every record of an entity with a composite primary key, which `SendToAudience` does not support; it is not an address-format check) |
+| `SkippedCount`, `Skipped` | `AudienceSkipDetail[]` with `Reason`: `EXCLUDED_BY_SOURCE` (removed by `ExcludeSources`), `PRINCIPAL_INELIGIBLE` (refused by `BaseCommunicationPrincipal.CheckEligibility` before loading rows or creating endpoints), `MISSING_RECIPIENT_FIELD` (empty address) or `INVALID_RECIPIENT_FIELD` (reported for every record of an entity with a composite primary key, which `SendToAudience` does not support; it is not an address-format check) |
 | `ExcludedCount` | Records removed by `ExcludeSources`. **Present only when `ExcludeSources` was supplied** — treat a missing value as "no exclusion sources", not as zero excluded |
 | `Results` | `MessageResult[]` on the classic path; empty in preview and on the compliance path |
 | `SendResult` | The `CommunicationSendResult` on the compliance path |

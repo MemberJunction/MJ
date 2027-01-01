@@ -75,18 +75,23 @@ const state: {
   customersWithheld: [],
 };
 
-vi.mock('@memberjunction/global', () => ({
-  BaseSingleton: class {
-    static getInstance<T>(): T {
-      return new (this as unknown as new () => T)();
-    }
-  },
-  EscapeSQLString: (s: string) => s,
-  RegisterClass: () => () => {},
-  UUIDsEqual: (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase(),
-}));
+vi.mock('@memberjunction/global', async () => {
+  const actual = await vi.importActual<typeof import('@memberjunction/global')>('@memberjunction/global');
+  return {
+    ...actual,
+    BaseSingleton: class {
+      static getInstance<T>(): T {
+        return new (this as unknown as new () => T)();
+      }
+    },
+    EscapeSQLString: (s: string) => s,
+    RegisterClass: () => () => {},
+    UUIDsEqual: (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase(),
+  };
+});
 
-vi.mock('@memberjunction/core', () => {
+vi.mock('@memberjunction/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@memberjunction/core')>();
   const entities = [
     {
       ID: 'ent-customers',
@@ -116,6 +121,7 @@ vi.mock('@memberjunction/core', () => {
     },
   ];
   return {
+    ...actual,
     BaseEngine: class {
       protected TryThrowIfNotLoaded() {}
     },
@@ -155,97 +161,110 @@ vi.mock('@memberjunction/core', () => {
   };
 });
 
-vi.mock('@memberjunction/core-entities', () => ({}));
+vi.mock('@memberjunction/core-entities', async (importOriginal) => {
+  return importOriginal();
+});
 
-vi.mock('@memberjunction/communication-types', () => ({
-  CommunicationEngineBase: {
-    Instance: {
-      StartRun: vi.fn(async () => makeRun()),
-      EndRun: vi.fn().mockResolvedValue(true),
+vi.mock('@memberjunction/communication-types', async () => {
+  const actual = await vi.importActual<typeof import('@memberjunction/communication-types')>('@memberjunction/communication-types');
+  return {
+    ...actual,
+    CommunicationEngineBase: {
+      Instance: {
+        StartRun: vi.fn(async () => makeRun()),
+        EndRun: vi.fn().mockResolvedValue(true),
+      },
     },
-  },
-  Message: class {
-    Subject = '';
-    Body = '';
-    HTMLBody = '';
-    BodyTemplate = null;
-    HTMLBodyTemplate = null;
-    SubjectTemplate = null;
-    ContextData = {};
-  },
-  ProcessedMessage: class {
-    To = '';
-    ProcessedSubject = '';
-    ProcessedBody = '';
-    ProcessedHTMLBody = '';
-  },
-}));
+    Message: class {
+      Subject = '';
+      Body = '';
+      HTMLBody = '';
+      BodyTemplate = null;
+      HTMLBodyTemplate = null;
+      SubjectTemplate = null;
+      ContextData = {};
+    },
+    ProcessedMessage: class {
+      To = '';
+      ProcessedSubject = '';
+      ProcessedBody = '';
+      ProcessedHTMLBody = '';
+    },
+  };
+});
 
-vi.mock('@memberjunction/communication-engine', () => ({
-  CommunicationEngine: {
-    Instance: {
-      Loaded: true,
-      ContextUser: { ID: 'user-1' },
-      Config: vi.fn(),
-      Providers: [
-        {
-          ID: 'prov-sendgrid',
-          Name: 'SendGrid',
-          SupportsSending: true,
-          SupportsScheduledSending: true,
-          MessageTypes: [
-            {
-              ID: 'pmt-email',
-              Name: 'Email',
-              CommunicationBaseMessageTypeID: 'chan-email',
-              CommunicationBaseMessageType: 'Email',
-            },
-          ],
-        },
-      ],
-      EvaluateEligibility: vi.fn().mockImplementation(async (_params: EvaluateEligibilityParams) => {
-        callOrder.push('EvaluateEligibility');
-        return state.eligibilityResult;
-      }),
-      Send: vi.fn().mockImplementation(async (params: SendToPrincipalsParams): Promise<CommunicationSendResult> => {
-        callOrder.push('CommunicationEngine.Send');
-        capturedSendCalls.push(params);
-        return {
-          Success: true,
-          CommunicationRunID: 'run-v2-1',
-          IsAsyncRun: false,
-          TotalCount: params.Recipients.length,
-          QueuedCount: state.dryRun ? 0 : params.Recipients.filter((r) => !(state.sendFailFor && r.Endpoint?.Address === state.sendFailFor)).length,
-          DryRunCount: state.dryRun ? params.Recipients.length : 0,
-          BlockedCount: 0,
-          DeferredCount: 0,
-          Outcomes: params.Recipients.map((r) => ({
-            Principal: r.Principal,
-            Endpoint: {
-              CommunicationEndpointID: r.Endpoint?.CommunicationEndpointID ?? 'ep-1',
-              ChannelID: 'chan-email',
-              NormalizedValue: r.Endpoint?.Address ?? 'alice@example.com',
-              ValueHash: 'hash-1',
-              RawValue: r.Endpoint?.Address ?? 'alice@example.com',
-            },
-            Status: state.sendFailFor && r.Endpoint?.Address === state.sendFailFor ? 'Failed' : state.dryRun ? 'DryRun' : 'Sent',
-            Reason: state.sendFailFor && r.Endpoint?.Address === state.sendFailFor ? (state.sendFailReason ?? 'ProviderError') : undefined,
-            Detail: state.sendFailFor && r.Endpoint?.Address === state.sendFailFor ? 'mailbox full' : undefined,
-          })),
-        };
-      }),
+vi.mock('@memberjunction/communication-engine', async () => {
+  const actual = await vi.importActual<typeof import('@memberjunction/communication-engine')>('@memberjunction/communication-engine');
+  return {
+    AssertNoFatalPrincipalEligibilityError: actual.AssertNoFatalPrincipalEligibilityError,
+    PrincipalEligibilityCheckError: actual.PrincipalEligibilityCheckError,
+    PRINCIPAL_DRIVER_UNREGISTERED_DETAIL: actual.PRINCIPAL_DRIVER_UNREGISTERED_DETAIL,
+    PRINCIPAL_ELIGIBILITY_ERROR_DETAIL: actual.PRINCIPAL_ELIGIBILITY_ERROR_DETAIL,
+    CommunicationEngine: {
+      Instance: {
+        Loaded: true,
+        ContextUser: { ID: 'user-1' },
+        Config: vi.fn(),
+        Providers: [
+          {
+            ID: 'prov-sendgrid',
+            Name: 'SendGrid',
+            SupportsSending: true,
+            SupportsScheduledSending: true,
+            MessageTypes: [
+              {
+                ID: 'pmt-email',
+                Name: 'Email',
+                CommunicationBaseMessageTypeID: 'chan-email',
+                CommunicationBaseMessageType: 'Email',
+              },
+            ],
+          },
+        ],
+        EvaluateEligibility: vi.fn().mockImplementation(async (_params: EvaluateEligibilityParams) => {
+          callOrder.push('EvaluateEligibility');
+          return state.eligibilityResult;
+        }),
+        Send: vi.fn().mockImplementation(async (params: SendToPrincipalsParams): Promise<CommunicationSendResult> => {
+          callOrder.push('CommunicationEngine.Send');
+          capturedSendCalls.push(params);
+          return {
+            Success: true,
+            CommunicationRunID: 'run-v2-1',
+            IsAsyncRun: false,
+            TotalCount: params.Recipients.length,
+            QueuedCount: state.dryRun ? 0 : params.Recipients.filter((r) => !(state.sendFailFor && r.Endpoint?.Address === state.sendFailFor)).length,
+            DryRunCount: state.dryRun ? params.Recipients.length : 0,
+            BlockedCount: 0,
+            DeferredCount: 0,
+            Outcomes: params.Recipients.map((r) => ({
+              Principal: r.Principal,
+              Endpoint: {
+                CommunicationEndpointID: r.Endpoint?.CommunicationEndpointID ?? 'ep-1',
+                ChannelID: 'chan-email',
+                NormalizedValue: r.Endpoint?.Address ?? 'alice@example.com',
+                ValueHash: 'hash-1',
+                RawValue: r.Endpoint?.Address ?? 'alice@example.com',
+              },
+              Status: state.sendFailFor && r.Endpoint?.Address === state.sendFailFor ? 'Failed' : state.dryRun ? 'DryRun' : 'Sent',
+              Reason: state.sendFailFor && r.Endpoint?.Address === state.sendFailFor ? (state.sendFailReason ?? 'ProviderError') : undefined,
+              Detail: state.sendFailFor && r.Endpoint?.Address === state.sendFailFor ? 'mailbox full' : undefined,
+            })),
+          };
+        }),
+      },
     },
-  },
-  CommunicationSendService: class {
-    RecordRunChunkDone = recordRunChunkDone;
-  },
-  ProcessedMessageServer: class {
-    To = '';
-    ProcessedSubject = '';
-    ProcessedBody = '';
-    ProcessedHTMLBody = '';
-  },
-}));
+    CommunicationSendService: class {
+      RecordRunChunkDone = recordRunChunkDone;
+    },
+    ProcessedMessageServer: class {
+      To = '';
+      ProcessedSubject = '';
+      ProcessedBody = '';
+      ProcessedHTMLBody = '';
+    },
+  };
+});
 
 vi.mock('@memberjunction/templates', () => ({
   TemplateEngineServer: {
@@ -835,6 +854,183 @@ describe('TemplatedCommunicationService', () => {
     expect(inlineResult.IsAsyncRun).toBe(false);
     expect(capturedEnqueued).toHaveLength(0);
     expect(capturedSendCalls.length).toBeGreaterThan(0);
+  });
+
+  describe('principal eligibility error handling in RenderAndSend', () => {
+    it('throws PrincipalEligibilityCheckError (DriverThrow) when the eligibility driver throws', async () => {
+      state.eligibilityResult = {
+        Sendable: [],
+        Blocked: [
+          {
+            Principal: { EntityID: 'ent-customers', RecordID: 'cust-1' },
+            Reason: 'PrincipalEligibilityError',
+            Detail: 'Principal eligibility check could not be completed',
+            EligibilityErrorKind: 'DriverThrow',
+          },
+        ],
+      };
+
+      await expect(
+        service.RenderAndSend(
+          {
+            Envelope: { MessageClass: 'Operational', ChannelID: 'chan-email' },
+            EntityID: 'ent-customers',
+            Recipients: [{ Principal: { EntityID: 'ent-customers', RecordID: 'cust-1' } }],
+            Templates: { SubjectTemplateID: 'tpl-subj', BodyTemplateID: 'tpl-body' },
+            RenderMode: 'Inline',
+          },
+          MOCK_USER,
+        ),
+      ).rejects.toMatchObject({
+        name: 'PrincipalEligibilityCheckError',
+        Kind: 'DriverThrow',
+      });
+      expect(capturedRunViews).toHaveLength(0);
+      expect(capturedRenderContexts).toHaveLength(0);
+      expect(capturedSendCalls).toHaveLength(0);
+    });
+
+    it('throws PrincipalEligibilityCheckError (UnregisteredDriver) when a direct principal driver is unregistered', async () => {
+      state.eligibilityResult = {
+        Sendable: [],
+        Blocked: [
+          {
+            Principal: { EntityID: 'ent-customers', RecordID: 'cust-1' },
+            Reason: 'PrincipalEligibilityError',
+            Detail: 'Principal driver is not registered on this server',
+            EligibilityErrorKind: 'UnregisteredDriver',
+          },
+        ],
+      };
+
+      await expect(
+        service.RenderAndSend(
+          {
+            Envelope: { MessageClass: 'Operational', ChannelID: 'chan-email' },
+            EntityID: 'ent-customers',
+            Recipients: [{ Principal: { EntityID: 'ent-customers', RecordID: 'cust-1' } }],
+            Templates: { SubjectTemplateID: 'tpl-subj', BodyTemplateID: 'tpl-body' },
+            RenderMode: 'Inline',
+          },
+          MOCK_USER,
+        ),
+      ).rejects.toMatchObject({
+        name: 'PrincipalEligibilityCheckError',
+        Kind: 'UnregisteredDriver',
+      });
+      expect(capturedRunViews).toHaveLength(0);
+      expect(capturedSendCalls).toHaveLength(0);
+    });
+
+    it('throws PrincipalEligibilityCheckError when one entity fails alongside a healthy sendable entity instead of dropping the failing half', async () => {
+      state.eligibilityResult = {
+        Sendable: state.eligibilityResult.Sendable,
+        Blocked: [
+          {
+            Principal: { EntityID: 'ent-other', RecordID: 'other-1' },
+            Reason: 'PrincipalEligibilityError',
+            Detail: 'Principal eligibility check could not be completed',
+            EligibilityErrorKind: 'InvalidReturn',
+          },
+        ],
+      };
+
+      await expect(
+        service.RenderAndSend(
+          {
+            Envelope: { MessageClass: 'Operational', ChannelID: 'chan-email' },
+            EntityID: 'ent-customers',
+            Recipients: [
+              { Principal: { EntityID: 'ent-customers', RecordID: 'cust-1' } },
+              { Principal: { EntityID: 'ent-other', RecordID: 'other-1' } },
+            ],
+            Templates: { SubjectTemplateID: 'tpl-subj', BodyTemplateID: 'tpl-body' },
+            RenderMode: 'Inline',
+          },
+          MOCK_USER,
+        ),
+      ).rejects.toMatchObject({
+        name: 'PrincipalEligibilityCheckError',
+        Kind: 'InvalidReturn',
+      });
+      expect(capturedRunViews).toHaveLength(0);
+      expect(capturedSendCalls).toHaveLength(0);
+    });
+
+    it('keeps an Agent endpoint whose owner driver is unregistered Blocked without throwing while still rendering and sending healthy recipients', async () => {
+      state.eligibilityResult = {
+        Sendable: state.eligibilityResult.Sendable,
+        Blocked: [
+          {
+            Endpoint: {
+              CommunicationEndpointID: 'ep-agent-1',
+              ChannelID: 'chan-email',
+              NormalizedValue: 'agent@example.com',
+              ValueHash: 'hash-agent',
+              RawValue: 'agent@example.com',
+            },
+            Reason: 'PrincipalEligibilityError',
+            Detail: 'Principal driver is not registered on this server',
+            EligibilityErrorKind: 'UnregisteredDriver',
+          },
+        ],
+      };
+
+      const res = await service.RenderAndSend(
+        {
+          Envelope: { MessageClass: 'Operational', ChannelID: 'chan-email' },
+          EntityID: 'ent-customers',
+          Recipients: [
+            { Principal: { EntityID: 'ent-customers', RecordID: 'cust-1', RecordData: { FirstName: 'Alice' } } },
+            {
+              Principal: { EntityID: 'ent-customers', RecordID: 'cust-agent-1' },
+              Endpoint: { CommunicationEndpointID: 'ep-agent-1' },
+            },
+          ],
+          Templates: { SubjectTemplateID: 'tpl-subj', BodyTemplateID: 'tpl-body' },
+          RenderMode: 'Inline',
+        },
+        MOCK_USER,
+      );
+
+      expect(res.Success).toBe(true);
+      expect(res.BlockedCount).toBe(1);
+      expect(res.QueuedCount).toBe(1);
+      expect(capturedSendCalls).toHaveLength(1);
+      expect(res.Outcomes?.find((o) => o.Status === 'Blocked')).toMatchObject({
+        Reason: 'PrincipalEligibilityError',
+        Detail: 'Principal driver is not registered on this server',
+      });
+    });
+
+    it('RenderAndPreview also throws PrincipalEligibilityCheckError on a fatal eligibility error', async () => {
+      state.eligibilityResult = {
+        Sendable: [],
+        Blocked: [
+          {
+            Principal: { EntityID: 'ent-customers', RecordID: 'cust-1' },
+            Reason: 'PrincipalEligibilityError',
+            Detail: 'Principal eligibility check could not be completed',
+            EligibilityErrorKind: 'DriverThrow',
+          },
+        ],
+      };
+
+      await expect(
+        service.RenderAndPreview(
+          {
+            Envelope: { MessageClass: 'Operational', ChannelID: 'chan-email' },
+            EntityID: 'ent-customers',
+            Recipients: [{ Principal: { EntityID: 'ent-customers', RecordID: 'cust-1' } }],
+            Templates: { SubjectTemplateID: 'tpl-subj', BodyTemplateID: 'tpl-body' },
+          },
+          MOCK_USER,
+        ),
+      ).rejects.toMatchObject({
+        name: 'PrincipalEligibilityCheckError',
+        Kind: 'DriverThrow',
+      });
+    });
   });
 });
 

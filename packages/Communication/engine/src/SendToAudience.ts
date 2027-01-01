@@ -8,6 +8,8 @@ import {
   type Message,
   type MessagePayload,
   type MessageResult,
+  type PrincipalEligibilityContext,
+  type PrincipalRecordRef,
   type ProviderCredentialsBase,
   type RecipientSendTarget,
   type SendingEnvelope,
@@ -29,6 +31,11 @@ import {
 } from './DefaultCommunicationPrincipal';
 import { CommunicationEngine } from './Engine';
 import { FindTemplateReferencedNames, ResolveMessageTemplate } from './PayloadTemplateRenderer';
+import {
+  EvaluatePrincipalEligibilityBatch,
+  FormatPrincipalEligibilityErrorDetail,
+  PrincipalEligibilityCheckError,
+} from './PrincipalEligibility';
 
 const ENDPOINT_UPSERT_BATCH_SIZE = 200; // chunk size for batching IN-clause endpoint and endpoint-principal queries
 const LAST_SEEN_REFRESH_INTERVAL_MS = 86_400_000; // 24 hours between LastSeenAt refreshes on existing endpoint-principal links
@@ -136,7 +143,8 @@ async function assertAudienceTemplate(args: SendAudienceParams): Promise<void> {
 export type AudienceSkipReason =
   | 'MISSING_RECIPIENT_FIELD'
   | 'INVALID_RECIPIENT_FIELD'
-  | 'EXCLUDED_BY_SOURCE';
+  | 'EXCLUDED_BY_SOURCE'
+  | 'PRINCIPAL_INELIGIBLE';
 
 export interface AudienceSkipDetail {
   RecordID: string;
@@ -299,6 +307,67 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
       }
     }
     candidateIds = remaining;
+  }
+
+  if (candidateIds.length === 0) {
+    return {
+      TotalAudienceSize: total,
+      WillReceiveCount: 0,
+      SkippedCount: skipped.length,
+      ...(hasExcludeSources ? { ExcludedCount: excludedCount } : {}),
+      Skipped: skipped,
+      Results: [],
+      ...(args.PreviewOnly ? { PreviewRecipients: [] } : {}),
+      PreviewOnly: args.PreviewOnly === true,
+    };
+  }
+
+  // 2b. Check principal eligibility BEFORE loading recipient rows, PreviewOnly output,
+  //     resolveAndUpsertAudienceEndpoints (creating zero endpoints for ineligible principals),
+  //     or classic SendMessages dispatch.
+  if (entityInfo.ID) {
+    const refs: PrincipalRecordRef[] = candidateIds.map((id) => ({
+      EntityID: entityInfo.ID,
+      RecordID: normalizeAudienceRecordId(id, isUuidPk),
+    }));
+    const eligibilityContext: PrincipalEligibilityContext = {
+      ChannelID: args.Envelope?.ChannelID,
+      SenderID: args.Envelope?.SenderID,
+      PreferenceID: args.Envelope?.PreferenceID,
+      MessageClass: args.Envelope?.MessageClass ?? args.Message?.MessageClass,
+    };
+    const eligibility = await EvaluatePrincipalEligibilityBatch(
+      refs,
+      eligibilityContext,
+      args.ContextUser,
+      md,
+    );
+    const entityErr = eligibility.EntityErrors.get(entityInfo.ID.toLowerCase());
+    if (entityErr) {
+      throw new PrincipalEligibilityCheckError(
+        entityErr.Kind,
+        `${FormatPrincipalEligibilityErrorDetail(entityErr)} for entity '${resolved.EntityName}'`,
+        [entityInfo.ID],
+      );
+    }
+    if (eligibility.Decisions.size > 0) {
+      const eligibleIds: string[] = [];
+      for (let i = 0; i < candidateIds.length; i++) {
+        const rawId = candidateIds[i];
+        const ref = refs[i];
+        const dec = eligibility.Decisions.get(PrincipalRecordKey(ref, md));
+        if (dec && !dec.Eligible) {
+          skipped.push({
+            RecordID: rawId,
+            Reason: 'PRINCIPAL_INELIGIBLE',
+            Message: dec.Detail ?? dec.ReasonCode ?? 'Principal is not eligible to receive communications',
+          });
+        } else {
+          eligibleIds.push(rawId);
+        }
+      }
+      candidateIds = eligibleIds;
+    }
   }
 
   if (candidateIds.length === 0) {

@@ -526,8 +526,8 @@ export interface SendRecipientOutcome {
   Status: SendOutcomeStatus;
   /**
    * Short machine-readable cause for `Blocked` and `Failed` outcomes, such as a suppression reason,
-   * `ComplianceRegime`, `OptedOut`, `NoEndpoint`, `ObligationValidationFailed` or
-   * `LogCreationFailed`.
+   * `ComplianceRegime`, `PrincipalIneligible`, `PrincipalEligibilityError`, `OptedOut`, `NoEndpoint`,
+   * `ObligationValidationFailed` or `LogCreationFailed`.
    */
   Reason?: string;
   /** Human-readable explanation, or the provider's error text. */
@@ -648,6 +648,41 @@ export interface SendableRecipient {
   PrincipalAttributes?: PrincipalAttributes;
 }
 
+/**
+ * Context passed to {@link BaseCommunicationPrincipal.CheckEligibility} so a principal driver can
+ * evaluate recipient eligibility per channel, sender, preference, or message class.
+ */
+export interface PrincipalEligibilityContext {
+  /** `MJ: Communication Base Message Types` ID, when known. */
+  ChannelID?: string;
+  /** `MJ: Communication Senders` ID, when known. */
+  SenderID?: string;
+  /** `MJ: Communication Preferences` ID, when known. */
+  PreferenceID?: string;
+  /** Message class (`Transactional`, `Operational`, `Marketing`), when known. */
+  MessageClass?: MessageClass;
+}
+
+/**
+ * Per-record decision returned by {@link BaseCommunicationPrincipal.CheckEligibility}.
+ */
+export interface PrincipalEligibilityDecision {
+  /** `false` to hard-block sends to this principal across all enforcement modes. */
+  Eligible: boolean;
+  /**
+   * Open, driver-defined machine-readable reason code (for example `'PrincipalInactive'`,
+   * `'PrincipalArchived'`, `'PrincipalMerged'`, `'PrincipalDeceased'`). Intentionally `string`
+   * rather than a closed union because each principal driver defines its own domain lifecycle
+   * reasons.
+   */
+  ReasonCode?: string;
+  /** Optional human-readable explanation surfaced in `BlockedRecipient.Detail` / skip `Message`. */
+  Detail?: string;
+}
+
+/** Machine-readable classification of a `PrincipalEligibilityError` block. */
+export type PrincipalEligibilityErrorKind = 'DriverThrow' | 'InvalidReturn' | 'UnregisteredDriver';
+
 /** A recipient the gate will not send to. */
 export interface BlockedRecipient {
   /** The recipient's principal, when one was given. */
@@ -655,13 +690,19 @@ export interface BlockedRecipient {
   /** The endpoint that was evaluated. Absent when none could be resolved. */
   Endpoint?: ResolvedEndpoint;
   /**
-   * Machine-readable cause: `SenderNotFound`, `NoEndpoint`, `EndpointNotFound`, a {@link
-   * SuppressionReason}, `Erased`, `ComplianceRegime`, `PreferenceDisabled`, `MessageClassMismatch`,
-   * `DoubleOptInPending` or `OptedOut`.
+   * Machine-readable cause: `SenderNotFound`, `PrincipalIneligible`, `PrincipalEligibilityError`,
+   * `NoEndpoint`, `EndpointNotFound`, a {@link SuppressionReason}, `Erased`, `ComplianceRegime`,
+   * `PreferenceDisabled`, `MessageClassMismatch`, `DoubleOptInPending` or `OptedOut`.
    */
   Reason: string;
   /** Human-readable explanation. */
   Detail?: string;
+  /**
+   * Machine-readable failure kind set when `Reason === 'PrincipalEligibilityError'`, allowing
+   * callers (`Send`, `RenderAndSend`, `ProcessDueScheduledLogs`) to branch without matching `Detail`
+   * text.
+   */
+  EligibilityErrorKind?: PrincipalEligibilityErrorKind;
 }
 
 /** Recipients split by gate decision. Every input recipient appears in exactly one list. */

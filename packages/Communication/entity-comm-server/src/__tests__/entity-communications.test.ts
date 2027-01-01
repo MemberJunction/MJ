@@ -78,6 +78,9 @@ vi.mock('@memberjunction/communication-engine', () => ({
             SendMessages: vi.fn().mockResolvedValue([]),
         },
     },
+    EvaluatePrincipalEligibilityBatch: vi.fn().mockResolvedValue({ Decisions: new Map(), EntityErrors: new Map() }),
+    FormatPrincipalEligibilityErrorDetail: () => 'Principal eligibility check could not be completed',
+    PrincipalRecordKey: (ref: { EntityID: string; RecordID: string }) => `${ref.EntityID.toLowerCase()}:${ref.RecordID}`,
 }));
 
 vi.mock('@memberjunction/entity-communications-base', () => {

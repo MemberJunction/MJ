@@ -200,3 +200,34 @@ describe('CommunicationsNewMessageResource — InitialTemplateId', () => {
     expect(comp.SelectedTemplateID).toBe('tpl-3');
   });
 });
+
+describe('CommunicationsNewMessageResource — audience skip reasons', () => {
+  interface SkipReasonHelpers {
+    parseSkippedRecords(raw: unknown): Array<{ Reason: string }>;
+    groupSkippedByReason(records: Array<{ Reason: string }>): Array<{ Reason: string; Label: string; Count: number }>;
+  }
+
+  it('parses and groups PRINCIPAL_INELIGIBLE alongside existing skip reasons', () => {
+    const comp = createComposer();
+    const helpers = comp as unknown as SkipReasonHelpers;
+    const parsed = helpers.parseSkippedRecords([
+      { RecordID: 'r1', Reason: 'EXCLUDED_BY_SOURCE' },
+      { RecordID: 'r2', Reason: 'PRINCIPAL_INELIGIBLE' },
+      { RecordID: 'r3', Reason: 'PRINCIPAL_INELIGIBLE' },
+      { RecordID: 'r4', Reason: 'MISSING_RECIPIENT_FIELD' },
+      { RecordID: 'r5', Reason: 'UNKNOWN_REASON' },
+    ]);
+    expect(parsed).toEqual([
+      { Reason: 'EXCLUDED_BY_SOURCE' },
+      { Reason: 'PRINCIPAL_INELIGIBLE' },
+      { Reason: 'PRINCIPAL_INELIGIBLE' },
+      { Reason: 'MISSING_RECIPIENT_FIELD' },
+    ]);
+    const grouped = helpers.groupSkippedByReason(parsed);
+    expect(grouped).toEqual([
+      { Reason: 'EXCLUDED_BY_SOURCE', Label: 'Excluded by holdout source', Count: 1 },
+      { Reason: 'PRINCIPAL_INELIGIBLE', Label: 'Principal ineligible', Count: 2 },
+      { Reason: 'MISSING_RECIPIENT_FIELD', Label: 'Missing Email', Count: 1 },
+    ]);
+  });
+});
