@@ -68,7 +68,7 @@ export const INBOX_SERVICE_BACKGROUND_SYNC_EXECUTOR_KEY = 'InboxServiceBackgroun
 export const INBOX_BACKGROUND_SYNC_JOB_DRIVER_CLASS = 'InboxBackgroundSyncScheduledJobDriver';
 /** Lowercased channel driver classes lacking live inbound SyncAccount (H10). */
 export const INBOX_NON_INBOUND_DRIVER_CLASSES: ReadonlySet<string> = new Set([
-    'slack', // SlackInboxProvider.SyncAccount is outbound-only until live inbound Slack sync ships
+    // All active first-party drivers (including Slack) now implement inbound SyncAccount.
 ]);
 
 const REDACT_JSON_SECRET_REGEX =
@@ -1303,7 +1303,7 @@ async function resolveSystemUserForInboxDiscovery(
 
 /**
  * Discovers due active `MJ: Inbox Accounts` belonging to active inbound-capable
- * `MJ: Inbox Channel Types` (excluding outbound-only drivers like Slack), strictly ordered
+ * `MJ: Inbox Channel Types` (excluding any drivers listed in `INBOX_NON_INBOUND_DRIVER_CLASSES`), strictly ordered
  * most-overdue first (`NextBackgroundSyncAt ASC NULLS FIRST`, tie-broken by `ID ASC`).
  */
 export async function DiscoverDueInboxAccounts(params: {
