@@ -33,3 +33,8 @@ export {
 export {
   ParseBooleanEnv, parseBooleanEnv
 } from './env-utils';
+
+export {
+  ParseStrictBoolean,
+  StrictBoolean
+} from './strict-boolean';

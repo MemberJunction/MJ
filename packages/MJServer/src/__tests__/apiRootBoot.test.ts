@@ -69,7 +69,10 @@ vi.mock('../realtimeSessions/index.js', () => ({
     REALTIME_VERIFY_MOUNT_PATH: '/realtime/verify',
     RealtimeSessionVerificationService: { Instance: { IsEnabled: true } },
 }));
-vi.mock('@memberjunction/ai', () => ({ REALTIME_SDP_EXCHANGE_PATH: '/realtime/sdp-exchange' }));
+vi.mock('@memberjunction/ai', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@memberjunction/ai')>()),
+    REALTIME_SDP_EXCHANGE_PATH: '/realtime/sdp-exchange',
+}));
 // Records the options coreRoutes composes for the beacon so the production wiring is asserted, not assumed.
 const beaconRouterOptions = vi.hoisted((): EngagementBeaconRouterOptions[] => []);
 vi.mock('../visitors/EngagementBeaconRouter.js', () => ({

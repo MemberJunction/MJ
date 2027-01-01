@@ -45,6 +45,7 @@ vi.mock('@memberjunction/core', () => ({
 // Import after mocks
 // ---------------------------------------------------------------------------
 
+import { LogError } from '@memberjunction/core';
 import { LoadConfig, type ConfigInfo, type ComponentRegistrySettings } from '../config';
 
 // ---------------------------------------------------------------------------
@@ -136,5 +137,47 @@ describe('loadConfig', () => {
 
     const config = LoadConfig();
     expect(config.dbTrustServerCertificate).toBe('Y');
+  });
+
+  describe('dbTrustServerCertificate parsing', () => {
+    function loadWithTrustSetting(value?: boolean | string): ConfigInfo {
+      const config: Record<string, unknown> = {
+        databaseSettings: { connectionTimeout: 5000, requestTimeout: 10000 },
+        dbDatabase: 'TestDB',
+        dbUsername: 'admin',
+        dbPassword: 'secret',
+        mjCoreSchema: '__mj',
+      };
+      if (value !== undefined) {
+        config.dbTrustServerCertificate = value;
+      }
+      mockSearch.mockReturnValue({ config, filepath: '/mj.config.cjs', isEmpty: false });
+      return LoadConfig();
+    }
+
+    it("defaults to 'N' when the setting is unset", () => {
+      expect(loadWithTrustSetting().dbTrustServerCertificate).toBe('N');
+    });
+
+    it("defaults to 'N' when the setting is blank", () => {
+      expect(loadWithTrustSetting('  ').dbTrustServerCertificate).toBe('N');
+    });
+
+    it.each([
+      ['N', 'N'],
+      ['false', 'N'],
+      ['0', 'N'],
+      ['Y', 'Y'],
+      ['true', 'Y'],
+      ['1', 'Y'],
+    ])("parses the string '%s' as '%s'", (raw, expected) => {
+      expect(loadWithTrustSetting(raw).dbTrustServerCertificate).toBe(expected);
+    });
+
+    it('reports a value that is not a recognised boolean as a config error', () => {
+      const config = loadWithTrustSetting('sometimes');
+      expect(config).toBeUndefined();
+      expect(LogError).toHaveBeenCalledWith('Error parsing config file', null, expect.stringContaining('dbTrustServerCertificate'));
+    });
   });
 });

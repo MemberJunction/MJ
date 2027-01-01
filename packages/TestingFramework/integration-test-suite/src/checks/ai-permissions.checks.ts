@@ -7,10 +7,11 @@
  * helpers, `AIEngineBase` caches, and the unified providers are all provider-agnostic.
  *
  * DELIBERATE NON-OVERLAP with permission-engine.checks.ts (PE1–PE13):
- *   - PE6/PE7 pin the zero-grant OPEN(helper)-vs-CLOSED(provider) DIVERGENCE per resource type;
- *   - PE8 pins the skill pure core's grant-closes-default + user-grant hierarchy collapse;
+ *   - PE6/PE7 pin that the helper and the provider agree per resource type (closed with no rows,
+ *     open with an Everyone run grant);
+ *   - PE8 pins the skill pure core's no-rows / Everyone / foreign-row policy + user-grant hierarchy collapse;
  *   - PE5 pins the unified agent provider's null-resource refusal + stranger denial for ctx.User.
- * This bundle covers what those do NOT: the stranger-id fail-CLOSED behavior of the OPEN path
+ * This bundle covers what those do NOT: the stranger-id fail-CLOSED behavior of the helper path
  * (APM1), the ROLE-grant leg through UserRoles (APM2), the owner short-circuit outranking
  * restrictive rows (APM3), user+role OR-merge/union semantics (APM4), hierarchy monotonicity of
  * the accessible-set surfaces (APM5), and the seeded no-grant principal's EMPTINESS on the
@@ -88,6 +89,7 @@ async function makeUnsavedGrant(
     const p = await ctx.Provider.GetEntityObject<MJAISkillPermissionEntity>('MJ: AI Skill Permissions', ctx.User);
     p.NewRecord();
     p.SkillID = skillId;
+    p.Type = grant.userId ? 'User' : 'Role';
     p.UserID = grant.userId ?? null;
     p.RoleID = grant.roleId ?? null;
     p.CanView = grant.canView === true;
@@ -144,16 +146,16 @@ async function loadSeededNoGrantUser(ctx: IntegrationCheckContext): Promise<User
 export const AiPermissionsChecks: NamedCheck[] = [
     {
         Id: 'ai-permissions.APM1',
-        Name: 'APM1: DENY — a NONEXISTENT agent/skill id fails CLOSED on the open-by-default helper path',
+        Name: 'APM1: DENY — a NONEXISTENT agent/skill id fails CLOSED on the runtime helper path',
         Fn: async (ctx): Promise<void> => {
-            // The open default ("no grant rows → View+Run for everyone") must apply only to
-            // resources that EXIST. A helper that fell back to the open default for an unknown id
-            // would authorize Run against anything a caller invents. Both helpers document
-            // fail-closed-on-error; this pins it.
+            // A helper that granted anything for an unknown id would authorize Run against
+            // anything a caller invents. Both helpers document fail-closed-on-error; this pins it.
+            // The caller may be an Owner, who passes every real resource, so a nonexistent one must
+            // still refuse.
             await configuredAIEngine(ctx); // ensure the lookup failure is "not found", not "not loaded"
 
             const agentEff = await AIAgentPermissionHelper.GetEffectivePermissions(STRANGER_ID, ctx.User);
-            AssertEqual(agentEff.canView, false, 'unknown agent id yielded View — the open default leaked to a nonexistent resource (SECURITY)');
+            AssertEqual(agentEff.canView, false, 'unknown agent id yielded View to a nonexistent resource (SECURITY)');
             AssertEqual(agentEff.canRun, false, 'unknown agent id yielded Run (SECURITY)');
             AssertEqual(agentEff.canEdit, false, 'unknown agent id yielded Edit (SECURITY)');
             AssertEqual(agentEff.canDelete, false, 'unknown agent id yielded Delete (SECURITY)');
@@ -192,8 +194,7 @@ export const AiPermissionsChecks: NamedCheck[] = [
             AssertEqual(granted.canEdit, false, 'role-based Run grant ESCALATED to Edit (SECURITY)');
             AssertEqual(granted.canDelete, false, 'role-based Run grant ESCALATED to Delete (SECURITY)');
 
-            // 2. …and gives NOTHING to a member of a different role (the grant row also closes
-            //    the open default for them).
+            // 2. …and gives NOTHING to a member of a different role.
             const denied = AISkillPermissionHelper.ComputeEffectivePermissions(skill, [roleRunGrant], userWithRoleB);
             AssertEqual(denied.canView, false, 'a ROLE_A grant yielded View to a ROLE_B-only user (SECURITY)');
             AssertEqual(denied.canRun, false, 'a ROLE_A grant yielded Run to a ROLE_B-only user (SECURITY)');
@@ -213,8 +214,7 @@ export const AiPermissionsChecks: NamedCheck[] = [
         Name: 'APM3: the OWNER short-circuit outranks restrictive grant rows — grants cannot demote an owner',
         Fn: async (ctx): Promise<void> => {
             // Precedence pin: ownership is evaluated BEFORE the grant rows, so even a grant list
-            // that names only OTHER people (which closes the open default for everyone else)
-            // leaves the owner with everything. Evaluated as a synthetic principal whose ID is
+            // that names only OTHER people leaves the owner with everything. Evaluated as a synthetic principal whose ID is
             // the skill's real CreatedByUserID — no real user's session, no mutation.
             const engine = await configuredAIEngine(ctx);
             const owned = engine.Skills.find(s => s.CreatedByUserID != null && s.CreatedByUserID.trim().length > 0);
@@ -354,11 +354,19 @@ export const AiPermissionsChecks: NamedCheck[] = [
                     skipNote('APM6', `the '${Domain}' domain is not active in this deployment`);
                     continue;
                 }
+                // Everyone grants apply to every signed-in user, so the only resources this
+                // principal may see are those with an Everyone row.
+                const engine = await configuredAIEngine(ctx);
+                const openIds = new Set(
+                    (Domain === 'AI Agent Permissions'
+                        ? engine.AgentPermissions.filter(p => p.Type === 'Everyone').map(p => p.AgentID)
+                        : engine.SkillPermissions.filter(p => p.Type === 'Everyone').map(p => p.SkillID)
+                    ).map(id => id.toLowerCase()),
+                );
                 const inventory = await provider.GetUserResources(noGrant, ResourceType);
-                AssertEqual(inventory.length, 0,
-                    `${Domain}: GetUserResources reported ${inventory.length} grant(s) for the zero-grant principal — closed-path inventory leaked (SECURITY)`);
-                const unscoped = await provider.GetUserResources(noGrant);
-                AssertEqual(unscoped.length, 0, `${Domain}: unscoped GetUserResources leaked ${unscoped.length} row(s) for the zero-grant principal`);
+                const beyondEveryone = inventory.filter(p => !p.ResourceID || !openIds.has(p.ResourceID.toLowerCase()));
+                AssertEqual(beyondEveryone.length, 0,
+                    `${Domain}: GetUserResources reported ${beyondEveryone.length} resource(s) without an Everyone grant for the zero-grant principal`);
                 exercised++;
             }
 

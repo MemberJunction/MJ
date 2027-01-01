@@ -18,8 +18,8 @@ import { WebSocketClientTransport } from '@modelcontextprotocol/sdk/client/webso
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 
-import { Metadata, RunView, UserInfo, LogError, LogStatus, IMetadataProvider, WellKnownUserSource } from '@memberjunction/core';
-import { UUIDsEqual, BaseSingleton, IsValidUUID, EscapeSQLString } from '@memberjunction/global';
+import { Metadata, RunView, UserInfo, LogError, LogStatus, IMetadataProvider, WellKnownUserSource, IsAnonymousPrincipal, IsOwnerOrSystemUser } from '@memberjunction/core';
+import { UUIDsEqual, UUIDSet, BaseSingleton, IsValidUUID, EscapeSQLString } from '@memberjunction/global';
 import { CredentialEngine } from '@memberjunction/credentials';
 import {
     MJMCPServerEntity,
@@ -2392,12 +2392,15 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
     }
 
     /**
-     * Checks if user has permission for a connection.
+     * Checks if user has permission for a connection (default-deny).
      *
      * Permission logic:
-     * 1. If NO permission records exist for this connection, it's "open" - anyone can use it
-     * 2. If permission records exist, user must have an explicit grant (direct or via role)
-     * 3. Admins always have access
+     * 1. Owners and the MJ System user (`IsOwnerOrSystemUser`) always have access.
+     * 2. Loads all permission rows for the connection in a single query as the MJ System user;
+     *    fails closed (`false`) if the system user is unavailable, the query fails, or zero rows exist.
+     * 3. Matches `Type = 'Everyone'` (excluding anonymous principals), `UserID`, or `RoleID` in memory.
+     *    Role grants are matched against the user's roles, read from `MJ: User Roles` when the
+     *    `UserInfo` carries none (see {@link resolveCallerRoleIds}).
      */
     private async checkPermission(
         connectionId: string,
@@ -2405,48 +2408,46 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         permission: 'execute' | 'modify' | 'viewCredentials',
         provider?: IMetadataProvider
     ): Promise<boolean> {
-        if (!IsValidUUID(connectionId)) {
+        if (!IsValidUUID(connectionId) || !contextUser) {
             return false;
         }
         try {
-            // Admins always have access
-            const hasAdminRole = contextUser.UserRoles?.some(
-                role => role.Role?.toLowerCase() === 'admin' || role.Role?.toLowerCase() === 'administrator'
-            ) ?? false;
-            if (hasAdminRole) {
+            if (IsOwnerOrSystemUser(contextUser)) {
                 return true;
             }
 
-            const rv = RunView.FromMetadataProvider(provider);
-
-            // First, check if ANY permissions exist for this connection
-            const allPermissions = await rv.RunView<MCPConnectionPermission>({
-                EntityName: MCPClientManager.ENTITY_MCP_PERMISSIONS,
-                ExtraFilter: `MCPServerConnectionID = '${connectionId}'`,
-                ResultType: 'simple'
-            }, contextUser);
-
-            // If no permissions are configured for this connection, it's open to all
-            if (!allPermissions.Success || !allPermissions.Results || allPermissions.Results.length === 0) {
-                return true;
-            }
-
-            // Permissions exist - check if user has explicit access
-            const md = provider ?? new Metadata();
-            const userRolesSchema = md.EntityByName("MJ: User Roles")?.SchemaName ?? '__mj';
-            const userPermissions = await rv.RunView<MCPConnectionPermission>({
-                EntityName: MCPClientManager.ENTITY_MCP_PERMISSIONS,
-                ExtraFilter: `MCPServerConnectionID = '${connectionId}' AND (UserID = '${contextUser.ID}' OR RoleID IN (SELECT RoleID FROM [${userRolesSchema}].vwUserRoles WHERE UserID = '${contextUser.ID}'))`,
-                ResultType: 'simple'
-            }, contextUser);
-
-            if (!userPermissions.Success || !userPermissions.Results || userPermissions.Results.length === 0) {
-                // Permissions exist but user doesn't have any
+            const md = provider ?? Metadata.Provider;
+            const systemUser = await WellKnownUserSource.Instance.GetSystemUser(md);
+            if (!systemUser) {
+                LogError('[MCPClient] Permission check denied: unable to resolve MJ system user');
                 return false;
             }
 
-            // Check if any permission grants the requested access
-            for (const perm of userPermissions.Results) {
+            const rv = RunView.FromMetadataProvider(md);
+            const allPermissions = await rv.RunView<MCPConnectionPermission>({
+                EntityName: MCPClientManager.ENTITY_MCP_PERMISSIONS,
+                ExtraFilter: `MCPServerConnectionID = '${EscapeSQLString(connectionId)}'`,
+                IgnoreMaxRows: true,
+                ResultType: 'simple'
+            }, systemUser);
+
+            if (!allPermissions.Success || !allPermissions.Results || allPermissions.Results.length === 0) {
+                return false;
+            }
+
+            const isAnon = IsAnonymousPrincipal(contextUser);
+            const hasRoleGrants = allPermissions.Results.some(p => p.RoleID != null);
+            const userRoleIds = hasRoleGrants ? await this.resolveCallerRoleIds(contextUser, rv, systemUser) : new UUIDSet();
+
+            for (const perm of allPermissions.Results) {
+                const permType = (perm as MCPConnectionPermission & { Type?: string | null }).Type;
+                const matches =
+                    (permType === 'Everyone' && !isAnon) ||
+                    (perm.UserID != null && UUIDsEqual(perm.UserID, contextUser.ID)) ||
+                    (perm.RoleID != null && userRoleIds.Has(perm.RoleID));
+                if (!matches) {
+                    continue;
+                }
                 switch (permission) {
                     case 'execute':
                         if (perm.CanExecute) return true;
@@ -2465,6 +2466,33 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             LogError(`[MCPClient] Permission check failed: ${error}`);
             return false;
         }
+    }
+
+    /**
+     * The role IDs to match role grants against. A `UserInfo` built by hand or for an API key may
+     * arrive without its `UserRoles` loaded; for those the roles are read from `MJ: User Roles`
+     * (as the system user, since a user may not be able to read role assignments), so role grants
+     * still apply. When that read fails no role grant matches.
+     */
+    private async resolveCallerRoleIds(contextUser: UserInfo, rv: RunView, systemUser: UserInfo): Promise<UUIDSet> {
+        const loadedRoleIds = (contextUser.UserRoles ?? [])
+            .map(r => r.RoleID)
+            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+        if (loadedRoleIds.length > 0 || IsAnonymousPrincipal(contextUser)) {
+            return new UUIDSet(loadedRoleIds);
+        }
+        const roles = await rv.RunView<{ RoleID: string }>({
+            EntityName: 'MJ: User Roles',
+            ExtraFilter: `UserID = '${EscapeSQLString(contextUser.ID)}'`,
+            Fields: ['RoleID'],
+            IgnoreMaxRows: true,
+            ResultType: 'simple'
+        }, systemUser);
+        if (!roles.Success || !Array.isArray(roles.Results)) {
+            LogError(`[MCPClient] Could not read role assignments for user ${contextUser.ID}; role grants are not applied: ${roles.ErrorMessage ?? 'no result'}`);
+            return new UUIDSet();
+        }
+        return new UUIDSet(roles.Results.map(r => r.RoleID).filter((id): id is string => typeof id === 'string' && id.trim().length > 0));
     }
 
     /**

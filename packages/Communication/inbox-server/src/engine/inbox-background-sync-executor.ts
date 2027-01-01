@@ -45,6 +45,8 @@ export class InboxServiceBackgroundSyncExecutor extends BaseInboxBackgroundSyncE
       HealthStatus: res.HealthStatus,
       RetryAfterSeconds: res.RetryAfterSeconds,
       ReauthNotified: res.ReauthNotified,
+      AdminConsentRequired: res.AdminConsentRequired,
+      MissingScopes: res.MissingScopes,
       NextBackgroundSyncAt: res.NextBackgroundSyncAt,
       ErrorMessage: res.ErrorMessage,
     };

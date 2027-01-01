@@ -6,7 +6,8 @@
  * asks the REAL `StorageAccessEvaluator` (from `@memberjunction/storage`) for its declared access before a driver is
  * built, and applies the tracked-file rule to the objects it reads, signs, overwrites, moves or deletes. Only the data
  * layer behind the evaluator (the global provider's RunView/RunViews and the system-user lookup), the storage engine's
- * cache and the driver are faked — so "refused", "zero rows → open" and "tracked object" are decided by production code.
+ * cache and the driver are faked — so "refused", "zero rows → owner only", "Everyone → every signed-in user" and
+ * "tracked object" are decided by production code.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -59,9 +60,10 @@ import { STORAGE_ACCESS_DENIED_RESULT_CODE } from '../custom/files/base-file-sto
 import { BaseFileHandlerAction } from '../custom/utilities/base-file-handler';
 
 const PROVIDER_S3 = 'AAAAAAAA-0000-4000-8000-000000000001';
-const ACCOUNT_OPEN = 'BBBBBBBB-0000-4000-8000-000000000002';      // no permission rows → open (current rule)
+const ACCOUNT_OPEN = 'BBBBBBBB-0000-4000-8000-000000000002';      // Read+Write for Everyone (every signed-in user)
 const ACCOUNT_FINANCE = 'CCCCCCCC-0000-4000-8000-000000000003';   // Read+Write for the Finance role only
 const ACCOUNT_READONLY = 'DDDDDDDD-0000-4000-8000-000000000004';  // Read (no Write) for Everyone
+const ACCOUNT_PRIVATE = 'ABABABAB-0000-4000-8000-00000000000C';   // no permission rows → Owners and the system user only
 const ROLE_FINANCE = 'FFFFFFFF-0000-4000-8000-000000000006';
 const FILE_SECRET = '99999999-0000-4000-8000-000000000007';
 const FILE_MINE = '88888888-0000-4000-8000-000000000008';
@@ -72,9 +74,11 @@ function makeUser(id: string, roleIDs: string[]): UserInfo {
 const plainUser = makeUser('11111111-0000-4000-8000-000000000001', []);
 const financeUser = makeUser('22222222-0000-4000-8000-000000000002', [ROLE_FINANCE]);
 const systemUser = makeUser('33333333-0000-4000-8000-000000000003', []);
+const ownerUser = { ...makeUser('44444444-0000-4000-8000-000000000004', []), Type: 'Owner' } as unknown as UserInfo;
 
-const ACCOUNTS: Record<string, string> = { Open: ACCOUNT_OPEN, Finance: ACCOUNT_FINANCE, ReadOnly: ACCOUNT_READONLY };
+const ACCOUNTS: Record<string, string> = { Open: ACCOUNT_OPEN, Finance: ACCOUNT_FINANCE, ReadOnly: ACCOUNT_READONLY, Private: ACCOUNT_PRIVATE };
 const PERMISSIONS: StorageAccountPermissionRow[] = [
+    { FileStorageAccountID: ACCOUNT_OPEN, Type: 'Everyone', RoleID: null, UserID: null, CanRead: true, CanWrite: true },
     { FileStorageAccountID: ACCOUNT_FINANCE, Type: 'Role', RoleID: ROLE_FINANCE, UserID: null, CanRead: true, CanWrite: true },
     { FileStorageAccountID: ACCOUNT_READONLY, Type: 'Everyone', RoleID: null, UserID: null, CanRead: true, CanWrite: false },
 ];
@@ -215,11 +219,19 @@ describe('File Storage actions — the storage gate', () => {
             expect(mocks.engine.GetDriver).not.toHaveBeenCalled();
         });
 
-        it('lets the permitted role through, and a zero-row account is open (current rule)', async () => {
+        it('lets the permitted role through, and an Everyone grant lets any signed-in user through', async () => {
             const finance = await run(new GetDownloadUrlAction(), paramsFor(financeUser, { StorageAccount: 'Finance', ObjectName: 'q3.pdf' }));
             expect(finance.Success).toBe(true);
             const open = await run(new GetDownloadUrlAction(), paramsFor(plainUser, { StorageAccount: 'Open', ObjectName: 'public/a.pdf' }));
             expect(open.Success).toBe(true);
+        });
+
+        it('refuses a zero-row account to a signed-in user, and lets an Owner through', async () => {
+            const refused = await run(new GetDownloadUrlAction(), paramsFor(financeUser, { StorageAccount: 'Private', ObjectName: 'public/a.pdf' }));
+            expectAccountRefusal(refused);
+            expect(mocks.engine.GetDriver).not.toHaveBeenCalled();
+            const owner = await run(new GetDownloadUrlAction(), paramsFor(ownerUser, { StorageAccount: 'Private', ObjectName: 'public/a.pdf' }));
+            expect(owner.Success).toBe(true);
         });
     });
 

@@ -529,9 +529,9 @@ export const CODE_FALLBACK_LIMITS: Readonly<MJLimitsConfig> = {
         FastJudgeFailureFallback: 'ContinueWithWarning',
     },
     ResourceGuards: {
-        // Allow substantial interactive pages while bounding entity materialization.
-        MaxViewRows: 10_000,
-        // Give saved and ad-hoc queries the same ordinary page allowance.
+        // Allow substantial interactive pages and 100k UI exports while bounding entity materialization.
+        MaxViewRows: 100_000,
+        // Cap ad-hoc SQL queries at 10,000 rows; saved queries use MaxViewRows.
         MaxQueryRows: 10_000,
         // Bound wide rows to a 16 MiB serialized response.
         MaxResultBytes: 16 * 1024 * 1024,
@@ -698,6 +698,14 @@ export type LimitsKeyPath =
     | TaskGraphQueueKeyPath
     | LivenessKeyPath
     | StuckDetectorKeyPath;
+
+const NON_NEGATIVE_READ_LIMIT_KEYS: ReadonlySet<string> = new Set([
+    'MaxViewRows',
+    'MaxQueryRows',
+    'MaxResultBytes',
+    'MaxBatchItems',
+    'MaxBatchBytes',
+]);
 
 const RESOURCE_GUARD_KEYS: readonly ResourceGuardKey[] = [
     'MaxViewRows',
@@ -1124,6 +1132,13 @@ function readPositiveInteger(raw: LimitsInputValue): number | undefined {
     return Math.trunc(raw);
 }
 
+function readNonNegativeInteger(raw: LimitsInputValue): number | undefined {
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+        return undefined;
+    }
+    return Math.trunc(raw);
+}
+
 function readNullableNonNegativeNumber(raw: LimitsInputValue): number | null | undefined {
     if (raw === null) {
         return null;
@@ -1357,6 +1372,7 @@ function normalizeProgressDetectorOverride(raw: LimitsInputValue): MJLimitsProgr
 function normalizePositiveIntSection<K extends string>(
     raw: LimitsInputValue,
     keys: readonly K[],
+    nonNegativeKeys?: ReadonlySet<string>,
 ): Partial<Record<K, number>> | undefined {
     if (!isLimitsInputObject(raw)) {
         return undefined;
@@ -1364,7 +1380,10 @@ function normalizePositiveIntSection<K extends string>(
     const out: Partial<Record<K, number>> = {};
     for (const key of keys) {
         const camel = key.charAt(0).toLowerCase() + key.slice(1);
-        const val = readPositiveInteger(readObjectProperty(raw, [key, camel]));
+        const prop = readObjectProperty(raw, [key, camel]);
+        const val = nonNegativeKeys?.has(key)
+            ? readNonNegativeInteger(prop)
+            : readPositiveInteger(prop);
         if (val !== undefined) {
             out[key] = val;
         }
@@ -1409,7 +1428,11 @@ export function NormalizeLimitsInput(raw: LimitsInputValue): MJLimitsOverride {
     if (budgets) out.Budgets = budgets;
     const progressDetector = normalizeProgressDetectorOverride(readObjectProperty(raw, ['ProgressDetector', 'progressDetector']));
     if (progressDetector) out.ProgressDetector = progressDetector;
-    const resourceGuards = normalizePositiveIntSection(readObjectProperty(raw, ['ResourceGuards', 'resourceGuards']), RESOURCE_GUARD_KEYS);
+    const resourceGuards = normalizePositiveIntSection(
+        readObjectProperty(raw, ['ResourceGuards', 'resourceGuards']),
+        RESOURCE_GUARD_KEYS,
+        NON_NEGATIVE_READ_LIMIT_KEYS,
+    );
     if (resourceGuards) out.ResourceGuards = resourceGuards;
     const tuning = normalizePositiveIntSection(readObjectProperty(raw, ['Tuning', 'tuning']), TUNING_KEYS);
     if (tuning) out.Tuning = tuning;
@@ -1732,7 +1755,9 @@ export function ValidateLimitsConfig(config: MJLimitsConfig): LimitsValidationRe
         ['ProgressDetector.FastJudgeTimeoutMs', config.ProgressDetector.FastJudgeTimeoutMs],
         ['ProgressDetector.FastJudgeMinIntervalIterations', config.ProgressDetector.FastJudgeMinIntervalIterations],
         ['ProgressDetector.FastJudgeMaxInputChars', config.ProgressDetector.FastJudgeMaxInputChars],
-        ...RESOURCE_GUARD_KEYS.map((k): [LimitsKeyPath, number] => [`ResourceGuards.${k}`, config.ResourceGuards[k]]),
+        ...RESOURCE_GUARD_KEYS
+            .filter((k) => !NON_NEGATIVE_READ_LIMIT_KEYS.has(k))
+            .map((k): [LimitsKeyPath, number] => [`ResourceGuards.${k}`, config.ResourceGuards[k]]),
         ...TUNING_KEYS.map((k): [LimitsKeyPath, number] => [`Tuning.${k}`, config.Tuning[k]]),
         ...ISOLATION_NUMERIC_KEYS.map((k): [LimitsKeyPath, number] => [`Isolation.${k}`, config.Isolation[k]]),
         ...TASK_GRAPH_QUEUE_NUMERIC_KEYS.map((k): [LimitsKeyPath, number] => [`TaskGraphQueue.${k}`, config.TaskGraphQueue[k]]),
@@ -1749,6 +1774,11 @@ export function ValidateLimitsConfig(config: MJLimitsConfig): LimitsValidationRe
         ['Liveness.StreamChunkTouchThrottleMs', config.Liveness.StreamChunkTouchThrottleMs],
         ['Liveness.HttpHeadersTimeoutMs', config.Liveness.HttpHeadersTimeoutMs],
         ['Liveness.HttpBodyTimeoutMs', config.Liveness.HttpBodyTimeoutMs],
+        ['ResourceGuards.MaxViewRows', config.ResourceGuards.MaxViewRows],
+        ['ResourceGuards.MaxQueryRows', config.ResourceGuards.MaxQueryRows],
+        ['ResourceGuards.MaxResultBytes', config.ResourceGuards.MaxResultBytes],
+        ['ResourceGuards.MaxBatchItems', config.ResourceGuards.MaxBatchItems],
+        ['ResourceGuards.MaxBatchBytes', config.ResourceGuards.MaxBatchBytes],
     ];
     for (const [key, val] of nonNegativeLivenessChecks) {
         if (!Number.isFinite(val) || val < 0) {

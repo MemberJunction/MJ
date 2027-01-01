@@ -1,0 +1,95 @@
+/*
+ * Shared inline in-app link chip styles (records, apps, mentions).
+ * Used with ViewEncapsulation.None by <mj-inline-link-chip>, <mj-inline-link-text> and the
+ * imperatively-built chips inside <mj-inline-link-editor>, so every surface renders identical
+ * pills. Semantic --mj-* tokens only, so light/dark themes and white-labeling just work.
+ */
+.mj-ilink-chip {
+  --mj-ilink-accent: var(--mj-brand-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 0 7px;
+  margin: 0 1px;
+  border: 1px solid color-mix(in srgb, var(--mj-ilink-accent) 34%, var(--mj-border-subtle));
+  border-radius: var(--mj-radius-full, 9999px);
+  background: color-mix(in srgb, var(--mj-ilink-accent) 10%, var(--mj-bg-surface));
+  color: var(--mj-ilink-accent);
+  font-family: inherit;
+  font-size: 0.92em;
+  font-weight: 600;
+  line-height: 1.5;
+  vertical-align: baseline;
+  white-space: nowrap;
+  user-select: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.mj-ilink-chip__icon {
+  font-size: 0.85em;
+  opacity: 0.9;
+}
+
+.mj-ilink-chip__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mj-ilink-chip--record { --mj-ilink-accent: var(--mj-brand-primary); }
+.mj-ilink-chip--app { --mj-ilink-accent: var(--mj-text-violet); }
+.mj-ilink-chip--agent { --mj-ilink-accent: var(--mj-brand-primary); }
+.mj-ilink-chip--user { --mj-ilink-accent: var(--mj-text-link); }
+.mj-ilink-chip--entity,
+.mj-ilink-chip--query,
+.mj-ilink-chip--mention { --mj-ilink-accent: var(--mj-text-secondary); }
+
+.mj-ilink-chip--navigable {
+  cursor: pointer;
+}
+
+.mj-ilink-chip--navigable:hover {
+  background: color-mix(in srgb, var(--mj-ilink-accent) 18%, var(--mj-bg-surface-hover));
+  border-color: var(--mj-ilink-accent);
+}
+
+.mj-ilink-chip:focus-visible,
+.mj-ilink-chip__remove:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 1px;
+}
+
+.mj-ilink-chip--unavailable {
+  --mj-ilink-accent: var(--mj-text-muted);
+  border-style: dashed;
+}
+
+.mj-ilink-chip__remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-left: 1px;
+  padding: 0;
+  border: none;
+  border-radius: var(--mj-radius-full, 9999px);
+  background: transparent;
+  color: inherit;
+  font-size: 0.8em;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.mj-ilink-chip__remove:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--mj-ilink-accent) 22%, transparent);
+}
+
+/* Read-mode renderer: preserve newlines and wrap long words like the plain-text field value. */
+.mj-ilink-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--mj-text-primary);
+}

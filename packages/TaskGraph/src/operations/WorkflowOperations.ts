@@ -92,6 +92,10 @@ export class WorkflowSaveServerOperation extends WorkflowSaveOperation {
  */
 @RegisterClass(BaseRemotableOperation, 'Workflow.Validate')
 export class WorkflowValidateServerOperation extends WorkflowValidateOperation {
+    protected override async Authorize(_input: WorkflowSaveInput, user: UserInfo): Promise<boolean> {
+        return Boolean(user && user.ID && user.IsActive !== false);
+    }
+
     protected async InternalExecute(
         input: WorkflowSaveInput,
         _provider: IMetadataProvider,

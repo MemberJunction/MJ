@@ -1,12 +1,12 @@
 /**
- * Saving the storage account editor must change only the account's Role-type grants, atomically,
- * and must report a refused or failed write instead of announcing success.
+ * Saving the storage account editor must change only the account's Everyone grant and Role-type
+ * grants, atomically, and must report a refused or failed write instead of announcing success.
  *
- * The editor shows a role checklist and nothing else, so Role-type grants are the only grants it
- * manages. User-type and Everyone-type grants on the same account are made elsewhere; a save of
- * the editor must leave them exactly as they were, whatever the role selection.
+ * The editor shows an Everyone checkbox and a role checklist, so those are the only grants it
+ * manages. User-type grants on the same account are made elsewhere; a save of the editor must leave
+ * them exactly as they were. An Everyone grant that stays checked is left untouched as well.
  *
- * The role adds and removes go through one transaction group. Inside a group, a `Save()` or
+ * The adds and removes go through one transaction group. Inside a group, a `Save()` or
  * `Delete()` that returns `false` is a client-side refusal (that row is never queued), and
  * `Submit()` returning `false` is the server rejecting the whole group. Either case must surface
  * as an error notification carrying the records' own reasons, and must not emit `AccountsChanged`
@@ -34,7 +34,7 @@ const MOD = {
 };
 
 ExpectConsoleLines({
-  error: [/^\[StorageAdminDialogComponent\] Error saving account: Error: Role access was not changed\./],
+  error: [/^\[StorageAdminDialogComponent\] Error saving account: Error: Access was not changed\./],
 });
 
 const ACCOUNT_ID = 'acct-1';
@@ -116,6 +116,8 @@ function setup(opts: {
   created?: Array<FakeGrant | MJFileStorageAccountEntity>;
   newAccount?: boolean;
   submitReturns?: boolean;
+  /** The editor's Everyone checkbox; defaults to whether `existing` holds an Everyone grant, as when the editor opens. */
+  grantEveryone?: boolean;
 }): Harness {
   vi.spyOn(FileStorageEngineBase.Instance, 'Config').mockResolvedValue(undefined);
   const tg = { Submit: vi.fn().mockResolvedValue(opts.submitReturns ?? true) };
@@ -139,6 +141,7 @@ function setup(opts: {
   component.EditingAccountName = 'Corporate S3';
   component.EditingAccountProviderID = 'prov-1';
   component.EditingAccountSelectedRoleIDs = [...opts.selected];
+  component.EditingAccountGrantEveryone = opts.grantEveryone ?? opts.existing.some((g) => g.Type === 'Everyone');
   const notify = vi.spyOn(f.debugElement.injector.get(MJNotificationService), 'CreateSimpleNotification');
   const changed = vi.spyOn(component.AccountsChanged, 'emit');
   return { component, tg, provider, notify, changed };
@@ -163,7 +166,7 @@ describe('StorageAdminDialogComponent.SaveAccount — non-Role grants survive', 
     vi.restoreAllMocks();
   });
 
-  it('keeps User-type and Everyone-type grants when the role selection changes', async () => {
+  it('keeps User-type grants and a still-checked Everyone grant when the role selection changes', async () => {
     const userGrant = makeGrant('g-user', { type: 'User', userId: 'user-1', canWrite: true });
     const everyoneGrant = makeGrant('g-everyone', { type: 'Everyone' });
     const keptRole = makeGrant('g-admin', { type: 'Role', roleId: 'role-admin', canWrite: false });
@@ -190,7 +193,7 @@ describe('StorageAdminDialogComponent.SaveAccount — non-Role grants survive', 
     expect(h.changed).toHaveBeenCalledOnce();
   });
 
-  it('deletes nothing when the account has only User/Everyone grants and no roles are selected', async () => {
+  it('deletes nothing when the account has only User/Everyone grants, no roles are selected and Everyone stays checked', async () => {
     const userGrant = makeGrant('g-user', { type: 'User', userId: 'user-1' });
     const everyoneGrant = makeGrant('g-everyone', { type: 'Everyone' });
     const h = setup({ existing: [userGrant, everyoneGrant], selected: [] });
@@ -201,6 +204,55 @@ describe('StorageAdminDialogComponent.SaveAccount — non-Role grants survive', 
     expect(everyoneGrant.Delete).not.toHaveBeenCalled();
     expect(h.provider.CreateTransactionGroup).not.toHaveBeenCalled();
     expect(notificationsOfStyle(h.notify, 'success')).toHaveLength(1);
+  });
+});
+
+describe('StorageAdminDialogComponent.SaveAccount — the Everyone checkbox', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('adds one Everyone grant with read + write and no role or user when the box is checked', async () => {
+    const added = makeGrant('g-new', { type: 'Role' });
+    const h = setup({ existing: [], selected: [], created: [added], grantEveryone: true });
+
+    await h.component.SaveAccount();
+
+    expect(added).toMatchObject({ Type: 'Everyone', RoleID: null, UserID: null, CanRead: true, CanWrite: true, FileStorageAccountID: ACCOUNT_ID });
+    expect(added.Save).toHaveBeenCalledOnce();
+    expect(h.tg.Submit).toHaveBeenCalledOnce();
+    expect(notificationsOfStyle(h.notify, 'success')).toHaveLength(1);
+  });
+
+  it('removes the Everyone grant, and only it, when the box is cleared', async () => {
+    const userGrant = makeGrant('g-user', { type: 'User', userId: 'user-1' });
+    const everyoneGrant = makeGrant('g-everyone', { type: 'Everyone' });
+    const h = setup({ existing: [userGrant, everyoneGrant], selected: [], grantEveryone: false });
+
+    await h.component.SaveAccount();
+
+    expect(everyoneGrant.Delete).toHaveBeenCalledOnce();
+    expect(userGrant.Delete).not.toHaveBeenCalled();
+    expect(h.tg.Submit).toHaveBeenCalledOnce();
+  });
+
+  it('opens the editor with the box reflecting the account\'s Everyone grant', () => {
+    const everyoneGrant = makeGrant('g-everyone', { type: 'Everyone' });
+    const h = setup({ existing: [everyoneGrant], selected: [], grantEveryone: false });
+    h.component.StartEditAccount(makeAccount(ACCOUNT_ID));
+    expect(h.component.EditingAccountGrantEveryone).toBe(true);
+    h.component.StartCreateAccount();
+    expect(h.component.EditingAccountGrantEveryone).toBe(false);
+  });
+
+  it('reports a refused Everyone removal by name and does not submit the group', async () => {
+    const refused = makeGrant('g-everyone', { type: 'Everyone', writeReturns: false, message: 'You may not revoke this grant.' });
+    const h = setup({ existing: [refused], selected: [], grantEveryone: false });
+
+    await h.component.SaveAccount();
+
+    expect(h.tg.Submit).not.toHaveBeenCalled();
+    expectReportedFailure(h, /everyone.*You may not revoke this grant/);
   });
 });
 

@@ -1,7 +1,6 @@
-import { IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, IsOwnerOrSystemUser, LogError, UserInfo } from '@memberjunction/core';
 import { DispatchAgentRequestNotification, MJAIAgentRequestEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
-import { IsOwnerOrSystemUser } from '../canon/CanonGovernanceRequestHelpers';
 
 export interface AgentRequestLifecycleDispatchParams {
     readonly Request: MJAIAgentRequestEntity;

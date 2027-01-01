@@ -209,3 +209,14 @@ export class MJAPIKeyUsageLogEntity extends MockBaseEntity {
     get UserAgent(): string | null { return this['_data'].UserAgent as string | null; }
     set UserAgent(value: string | null) { this['_data'].UserAgent = value; }
 }
+
+const mintedMockCredentials = new WeakSet<object>();
+export function MarkServerMintedCredential(entity: object): void {
+    mintedMockCredentials.add(entity);
+}
+export function HasServerMintedCredential(entity: object): boolean {
+    return mintedMockCredentials.has(entity);
+}
+export function ConsumeServerMintedCredential(entity: object): boolean {
+    return mintedMockCredentials.delete(entity);
+}

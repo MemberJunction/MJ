@@ -27,6 +27,7 @@
     "@memberjunction/ai-provider-bundle": "6.3.0-edge.8",
     "@memberjunction/core-entities": "6.3.0-edge.8",
     "@memberjunction/global": "6.3.0-edge.8",
+    "@memberjunction/nunjucks-sandbox": "6.3.0-edge.8",
     "nunjucks": "3.2.4"
   },
   "repository": {

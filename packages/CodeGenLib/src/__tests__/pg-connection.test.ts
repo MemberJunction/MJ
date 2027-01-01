@@ -15,6 +15,7 @@
  *    `PGConnection()` rebuilds
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type * as ConfigModule from '@memberjunction/config';
 
 // ─── Mocks: keep heavy real deps out of the test process ─────────────────
 //
@@ -67,7 +68,9 @@ vi.mock('@memberjunction/generic-database-provider', () => ({
     resolveDbPlatformFromEnv: vi.fn().mockReturnValue('postgresql'),
 }));
 
-vi.mock('@memberjunction/config', () => ({
+vi.mock('@memberjunction/config', async (importOriginal) => ({
+    // The real strict parser, so config schemas built at import time parse as they do in production.
+    StrictBoolean: (await importOriginal<typeof ConfigModule>()).StrictBoolean,
     mergeConfigs: vi.fn((...configs: unknown[]) => Object.assign({}, ...configs)),
     parseBooleanEnv: vi.fn(() => false),
 }));

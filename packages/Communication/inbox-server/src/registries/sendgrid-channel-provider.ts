@@ -73,12 +73,19 @@ export interface SendGridInboundIngestOptions {
     ShouldSkipTrustRating?: () => Promise<boolean> | boolean;
     /** Optional injectable decision executor for deterministic testing. */
     TrustRatingDecisionExecutor?: InboxDecisionExecutor;
+    /**
+     * Optional ISO timestamp written into `MetadataJSON.agentWakeClaimedAt` atomically at row
+     * insert time so concurrent duplicate deliveries arriving during async trust rating cannot
+     * see an unclaimed row and trigger a second wake (H-1).
+     */
+    InitialWakeClaimedAt?: string | null;
 }
 
 /** Result returned by `SendGridInboxChannelProvider.IngestInboundEmail`. */
 export interface SendGridInboundIngestResult {
     SyncResult: InboxChannelSyncResult;
     MessageID: string | null;
+    Duplicate: boolean;
     TrustState: InboxMessageTrustState;
     SanitizerResult: InboxTier0SanitizeResult;
     TrustRatingFact?: UntrustedTrustRatingFact;
@@ -93,6 +100,33 @@ function generateRfc5322MessageId(fromAddress: string): string {
 
 function computeThreadOriginHash(threadId: string): string {
     return crypto.createHash('sha256').update(threadId, 'utf8').digest('hex').slice(0, 16);
+}
+
+/**
+ * Computes a canonical deterministic `ProviderMessageID` for an inbound SendGrid email so
+ * concurrent or retried deliveries carrying the same RFC 5322 `Message-ID` map to the exact same
+ * key protected by `UQ_InboxMessage_Account_ProviderMessage(AccountID, ProviderMessageID)`.
+ */
+export function ComputeCanonicalSendGridProviderMessageId(
+    message: Pick<InboundCommsMessage, 'ProviderMessageID' | 'InternetMessageID' | 'To'>
+): string {
+    const internetId = message.InternetMessageID?.trim().toLowerCase() ?? '';
+    const recipient = (message.To ?? '').trim().toLowerCase();
+    if (internetId) {
+        return recipient ? `${internetId}::rcpt:${recipient}` : internetId;
+    }
+    return message.ProviderMessageID.trim();
+}
+
+function isUniqueConstraintErrorMessage(errMsg: string | undefined): boolean {
+    if (!errMsg) return false;
+    return (
+        /UQ_InboxMessage_Account_ProviderMessage/i.test(errMsg) ||
+        /Violation of UNIQUE KEY constraint/i.test(errMsg) ||
+        /Cannot insert duplicate key/i.test(errMsg) ||
+        /duplicate key value violates unique constraint/i.test(errMsg) ||
+        /\b(?:error|code|sqlstate)\s*[:=#]?\s*(?:2627|2601|23505)\b/i.test(errMsg)
+    );
 }
 
 /**
@@ -228,9 +262,10 @@ export class SendGridInboxChannelProvider extends AudienceAwareChannelProviderBa
             ScanStatus: (att.Blocked === true ? 'Blocked' : 'Not Scanned') as 'Blocked' | 'Not Scanned',
         }));
 
+        const canonicalProviderMsgId = ComputeCanonicalSendGridProviderMessageId(message);
         const syncItem: NormalizedSyncItem = {
             ProviderThreadID: providerThreadId,
-            ProviderMessageID: message.ProviderMessageID,
+            ProviderMessageID: canonicalProviderMsgId,
             InternetMessageID: message.InternetMessageID ?? null,
             InReplyTo: message.InReplyTo ?? null,
             References: message.References ? [...message.References] : undefined,
@@ -250,16 +285,25 @@ export class SendGridInboxChannelProvider extends AudienceAwareChannelProviderBa
             HasExplicitReadState: true,
             IsArchived: false,
             OutboundVerified: false,
+            // Stamp TrustState/SanitizerStatus atomically at insert time (zero brief default-'Trusted' window, H-1).
+            TrustState: trustState,
+            SanitizerStatus: sanitizerResult.SanitizerStatus,
+            SanitizerSummaryJSON: JSON.stringify(sanitizerResult.Summary),
+            RuleEvaluationJSON: options.RuleEvaluationJSON ?? null,
             CursorTimestampMs: Number.isFinite(receivedMs) ? receivedMs : Date.now(),
             ExtraMetadata: {
                 inboundCommsProviderKey: message.ProviderKey,
+                originalProviderMessageID: message.ProviderMessageID,
                 senderAuthVerified: options.SenderAuthVerified,
                 senderAuthDetail: message.SenderAuthDetail ?? null,
                 loopSuppressed: message.LoopSuppressed === true,
                 loopSuppressionReason: message.LoopSuppressionReason ?? null,
                 hasQuotedOrForwardedText: sanitizerResult.HasQuotedOrForwardedText,
+                sanitizerStatus: sanitizerResult.SanitizerStatus,
+                trustState,
                 sanitizedPlainText: sanitizerResult.SanitizedPlainText,
                 sanitizedSubject: sanitizerResult.SanitizedSubject,
+                ...(options.InitialWakeClaimedAt ? { agentWakeClaimedAt: options.InitialWakeClaimedAt } : {}),
                 ...(message.CommunicationLogID ? { communicationLogID: message.CommunicationLogID } : {}),
             },
         };
@@ -270,9 +314,29 @@ export class SendGridInboxChannelProvider extends AudienceAwareChannelProviderBa
             'SendGridInboxChannelProvider.IngestInboundEmail'
         );
 
+        const hitConcurrentUniqueConstraint =
+            syncResult.SyncedMessages === 0 &&
+            syncResult.NewMessageIDs.length === 0 &&
+            isUniqueConstraintErrorMessage(syncResult.ErrorMessage);
+
+        const isDuplicate =
+            hitConcurrentUniqueConstraint ||
+            (!syncResult.ErrorMessage &&
+                syncResult.SyncedMessages === 0 &&
+                syncResult.NewMessageIDs.length === 0);
+
+        const normalizedSyncResult: InboxChannelSyncResult = hitConcurrentUniqueConstraint
+            ? {
+                  SyncedThreads: syncResult.SyncedThreads,
+                  SyncedMessages: syncResult.SyncedMessages,
+                  NextCursorJSON: syncResult.NextCursorJSON,
+                  NewMessageIDs: syncResult.NewMessageIDs,
+              }
+            : syncResult;
+
         let trustRatingFact: UntrustedTrustRatingFact | undefined;
         let effectiveRuleEvaluationJson = options.RuleEvaluationJSON ?? null;
-        if (trustState === 'Untrusted' || trustState === 'Quarantined') {
+        if (!isDuplicate && (trustState === 'Untrusted' || trustState === 'Quarantined')) {
             try {
                 trustRatingFact = await RateUntrustedInboxMessageFactsOnly({
                     SenderAddress: message.From,
@@ -298,7 +362,7 @@ export class SendGridInboxChannelProvider extends AudienceAwareChannelProviderBa
         }
 
         const messageId = syncResult.NewMessageIDs[0] ?? null;
-        if (messageId) {
+        if (messageId && effectiveRuleEvaluationJson !== (options.RuleEvaluationJSON ?? null)) {
             await this.stampMessageTrustAndSanitizerMetadata(
                 ctx,
                 messageId,
@@ -309,8 +373,9 @@ export class SendGridInboxChannelProvider extends AudienceAwareChannelProviderBa
         }
 
         return {
-            SyncResult: syncResult,
+            SyncResult: normalizedSyncResult,
             MessageID: messageId,
+            Duplicate: isDuplicate,
             TrustState: trustState,
             SanitizerResult: sanitizerResult,
             TrustRatingFact: trustRatingFact,
@@ -536,17 +601,11 @@ export class SendGridInboxChannelProvider extends AudienceAwareChannelProviderBa
                 );
                 const msg = res.Success ? res.Results?.[0] : undefined;
                 if (!msg) return;
-                const mutable = msg as unknown as {
-                    TrustState: string;
-                    SanitizerStatus: string;
-                    SanitizerSummaryJSON: string | null;
-                    RuleEvaluationJSON: string | null;
-                };
-                mutable.TrustState = trustState;
-                mutable.SanitizerStatus = sanitizerResult.SanitizerStatus;
-                mutable.SanitizerSummaryJSON = JSON.stringify(sanitizerResult.Summary);
+                msg.TrustState = trustState;
+                msg.SanitizerStatus = sanitizerResult.SanitizerStatus;
+                msg.SanitizerSummaryJSON = JSON.stringify(sanitizerResult.Summary);
                 if (ruleEvaluationJson !== null) {
-                    mutable.RuleEvaluationJSON = ruleEvaluationJson;
+                    msg.RuleEvaluationJSON = ruleEvaluationJson;
                 }
                 const saved = await msg.Save();
                 if (!saved) {

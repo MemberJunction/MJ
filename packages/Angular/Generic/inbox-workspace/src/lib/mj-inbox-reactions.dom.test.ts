@@ -252,4 +252,153 @@ describe('InboxRemoteDataAdapter ReactionCapabilities hydration & DOM enforcemen
       host.remove();
     }
   });
+
+  it('preserves rich reactor metadata and legacy count-only fallbacks through InboxRemoteDataAdapter into the reaction hover card', async () => {
+    vi.spyOn(InboxGetThreadOperation.prototype, 'Execute').mockResolvedValue({
+      Success: true,
+      Output: {
+        Found: true,
+        ThreadJSON: JSON.stringify({
+          ID: THR_OUTLOOK_ID,
+          AccountID: ACCT_OUTLOOK_ID,
+          Subject: 'Comte Aging Notes',
+          Status: 'Open',
+          IsRead: true,
+        }),
+        MessagesJSON: JSON.stringify([
+          {
+            ID: MSG_OUTLOOK_ID,
+            ThreadID: THR_OUTLOOK_ID,
+            MessageKind: 'Original',
+            Direction: 'Inbound',
+            SourceChannelKind: 'Email',
+            SenderName: 'Marco Bellini',
+            SenderAddress: 'marco@cheese-federation.org',
+            RecipientsJSON: '[]',
+            Subject: 'Comte Aging Notes',
+            BodyPlainText: 'Aged 18 months in Jura caves.',
+            ReceivedAt: '2026-12-30T15:00:00.000Z',
+            IsDraft: false,
+            MetadataJSON: JSON.stringify({
+              reactions: [
+                {
+                  Emoji: '👍',
+                  ReactionType: 'like',
+                  Count: 2,
+                  ReactedByMe: true,
+                  Users: [
+                    { Name: 'Marco Bellini', Email: 'marco@cheese-federation.org', ReactedAt: '2026-12-30T15:05:00.000Z' },
+                    { Name: 'Claire Dubois', Email: 'claire@cheese-federation.org', IsSelf: true, ReactedAt: '2026-12-30T15:10:00.000Z' },
+                  ],
+                },
+                {
+                  Emoji: '🎉',
+                  ReactionType: 'celebrate',
+                  Count: 3,
+                },
+              ],
+            }),
+          },
+        ]),
+        LinksJSON: '[]',
+        ReanchoredLinksJSON: '[]',
+        TagsJSON: '[]',
+        ReactionCapabilitiesJSON: JSON.stringify({
+          Supported: true,
+          AllowedEmojis: OUTLOOK_EMAIL_ALLOWED_EMOJIS,
+          SupportsRemove: true,
+        }),
+      },
+    } as Awaited<ReturnType<InboxGetThreadOperation['Execute']>>);
+
+    const adapter = new InboxRemoteDataAdapter(makeMockProvider());
+    const hydrated = await adapter.HydrateThread(
+      {
+        ID: THR_OUTLOOK_ID,
+        AccountID: ACCT_OUTLOOK_ID,
+        ChannelTypeID: CT_OUTLOOK_ID,
+        ChannelDisplayName: 'Outlook',
+        ChannelDriverClass: 'OutlookGraph',
+        ChannelCategory: 'FirstParty',
+        ChannelShape: 'Mail',
+        SourceChannelKind: 'Email',
+        Subject: 'Comte Aging Notes',
+        Snippet: 'Aged 18 months',
+        SenderName: 'Marco Bellini',
+        SenderAddress: 'marco@cheese-federation.org',
+        Participants: [],
+        LastActivityAt: '2026-12-30T15:00:00.000Z',
+        Status: 'Open',
+        IsRead: true,
+        IsStarred: false,
+        NeedsReply: false,
+        IsExternalAudience: false,
+        HasSentMessage: false,
+        MessageCount: 1,
+        MessagesPerHour: 1,
+        MentionsCurrentUser: false,
+        Tags: [],
+        EntityLinks: [],
+        Messages: [],
+      },
+      [
+        {
+          ID: ACCT_OUTLOOK_ID,
+          ChannelTypeID: CT_OUTLOOK_ID,
+          ChannelTypeName: 'OutlookGraph',
+          DriverClass: 'OutlookGraph',
+          Category: 'FirstParty',
+          DisplayLabel: 'Claire Outlook',
+          AddressOrHandle: 'claire@cheese-federation.org',
+          AccountScope: 'Personal',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+      ],
+      ['cheese-federation.org'],
+    );
+
+    expect(hydrated.Messages[0]!.Reactions).toHaveLength(2);
+    expect(hydrated.Messages[0]!.Reactions![0]!.Users[1]).toMatchObject({
+      Name: 'Claire Dubois',
+      Email: 'claire@cheese-federation.org',
+      IsSelf: true,
+      ReactedAt: '2026-12-30T15:10:00.000Z',
+    });
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: hydrated,
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      ReactionHoverDelayMs: 0,
+      ReactionCloseDelayMs: 0,
+    });
+    ctrl.Mount(host);
+
+    try {
+      const likePill = host.querySelector<HTMLButtonElement>(
+        `[data-testid="inbox-reaction-pill-${MSG_OUTLOOK_ID}-like"]`,
+      );
+      expect(likePill).not.toBeNull();
+      likePill!.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+
+      const hovercard = host.querySelector<HTMLElement>(
+        `[data-testid="inbox-reaction-hovercard-${MSG_OUTLOOK_ID}"]`,
+      );
+      expect(hovercard).not.toBeNull();
+      const rows = Array.from(hovercard!.querySelectorAll<HTMLElement>('[data-testid="inbox-reaction-hc-row"]'));
+      expect(rows[0]!.dataset['self']).toBe('true');
+      expect(rows[0]!.textContent).toContain('You');
+      expect(rows[1]!.textContent).toContain('Marco Bellini');
+
+      // Legacy count-only 🎉 pill opens fallback text cleanly via the hovercard tab.
+      hovercard!.querySelector<HTMLButtonElement>('[data-testid="inbox-reaction-hc-tab-celebrate"]')!.click();
+      const updated = host.querySelector<HTMLElement>(`[data-testid="inbox-reaction-hovercard-${MSG_OUTLOOK_ID}"]`)!;
+      expect(updated.querySelector('[data-testid="inbox-reaction-hc-fallback"]')?.textContent).toBe('3 people reacted');
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
 });

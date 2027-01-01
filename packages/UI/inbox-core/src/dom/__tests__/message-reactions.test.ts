@@ -343,7 +343,7 @@ describe('Provider-capability-driven Message Reactions DOM behavior', () => {
     try {
       const pill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-reaction-pill-msg-thr-noremove-like"]');
       expect(pill).not.toBeNull();
-      expect(pill?.disabled).toBe(true);
+      expect(pill?.getAttribute('aria-disabled')).toBe('true');
 
       const quickBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-quick-react-msg-thr-noremove-like"]');
       expect(quickBtn?.disabled).toBe(true);
@@ -405,10 +405,14 @@ describe('Provider-capability-driven Message Reactions DOM behavior', () => {
       const celebratePill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-reaction-pill-msg-thr-teams-m1-celebrate"]');
       expect(celebratePill).not.toBeNull();
       expect(celebratePill?.disabled).toBe(false);
+      expect(celebratePill?.getAttribute('aria-disabled')).toBeNull();
 
       const firePill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-reaction-pill-msg-thr-teams-m1-🔥"]');
       expect(firePill).not.toBeNull();
-      expect(firePill?.disabled).toBe(true);
+      expect(firePill?.getAttribute('aria-disabled')).toBe('true');
+      // Clicking an aria-disabled pill does NOT invoke onToggle.
+      firePill!.click();
+      expect(onToggle).not.toHaveBeenCalled();
 
       // Click remove on legacy 🎉, then immediately click 👍 while first request is still in flight -> M2 blocks overlapping click!
       celebratePill!.click();

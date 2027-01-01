@@ -964,6 +964,12 @@ export class RunViewResult {
   @Field(() => Int, { nullable: true })
   TotalRowCount: number;
 
+  @Field(() => Boolean, {
+    nullable: true,
+    description: 'True when the entity row cap (UserViewMaxRows) cut the result short and the caller set no MaxRows; absent when the rows returned are complete or are the requested page.'
+  })
+  RowLimitApplied?: boolean;
+
   @Field(() => Int, { nullable: true })
   ExecutionTime: number;
 
@@ -1011,6 +1017,12 @@ export class RunViewGenericResult {
 
   @Field(() => Int, { nullable: true })
   TotalRowCount: number;
+
+  @Field(() => Boolean, {
+    nullable: true,
+    description: 'True when the entity row cap (UserViewMaxRows) cut the result short and the caller set no MaxRows; absent when the rows returned are complete or are the requested page.'
+  })
+  RowLimitApplied?: boolean;
 
   @Field(() => Int, { nullable: true })
   ExecutionTime: number;
@@ -1253,6 +1265,7 @@ export class RunViewResolver extends ResolverBase {
         UserViewRunID: rawData?.UserViewRunID,
         RowCount: rawData?.RowCount,
         TotalRowCount: rawData?.TotalRowCount,
+        RowLimitApplied: rawData?.RowLimitApplied,
         ExecutionTime: rawData?.ExecutionTime,
         Success: rawData?.Success,
         ErrorMessage: viewResultMessage(rawData),
@@ -1301,6 +1314,7 @@ export class RunViewResolver extends ResolverBase {
         UserViewRunID: rawData?.UserViewRunID,
         RowCount: rawData?.RowCount,
         TotalRowCount: rawData?.TotalRowCount,
+        RowLimitApplied: rawData?.RowLimitApplied,
         ExecutionTime: rawData?.ExecutionTime,
         Success: rawData?.Success,
         ErrorMessage: viewResultMessage(rawData),
@@ -1359,6 +1373,7 @@ export class RunViewResolver extends ResolverBase {
         UserViewRunID: rawData?.UserViewRunID,
         RowCount: rawData?.RowCount,
         TotalRowCount: rawData?.TotalRowCount,
+        RowLimitApplied: rawData?.RowLimitApplied,
         ExecutionTime: rawData?.ExecutionTime,
         Success: rawData?.Success,
         ErrorMessage: viewResultMessage(rawData),
@@ -1438,6 +1453,7 @@ export class RunViewResolver extends ResolverBase {
           UserViewRunID: data?.UserViewRunID,
           RowCount: data?.RowCount,
           TotalRowCount: data?.TotalRowCount,
+          RowLimitApplied: data?.RowLimitApplied,
           ExecutionTime: data?.ExecutionTime,
           Success: data?.Success,
           ErrorMessage: viewResultMessage(data),
@@ -1805,6 +1821,7 @@ export class RunViewResolver extends ResolverBase {
       UserViewRunID?: string;
       RowCount?: number;
       TotalRowCount?: number;
+      RowLimitApplied?: boolean;
       ExecutionTime?: number;
       Success?: boolean;
       ErrorMessage?: string;
@@ -1822,6 +1839,7 @@ export class RunViewResolver extends ResolverBase {
       UserViewRunID: rawData?.UserViewRunID,
       RowCount: rawData?.RowCount,
       TotalRowCount: rawData?.TotalRowCount,
+      RowLimitApplied: rawData?.RowLimitApplied,
       ExecutionTime: rawData?.ExecutionTime,
       Success: rawData?.Success ?? false,
       ErrorMessage: viewResultMessage(rawData),

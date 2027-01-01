@@ -34,7 +34,7 @@ describe('StorageAdminDialogComponent.FilteredAccountRows', () => {
         const rows = dialog().FilteredAccountRows;
         expect(rows.map(r => [r.account.Name, r.provider?.Name ?? null, r.credentialName ?? null, r.accessSummary])).toEqual([
             ['Archive', 'Azure Blob', 'Prod key', 'Everyone · 2 roles · 1 user'],
-            ['Scratch', null, null, 'All Users'],
+            ['Scratch', null, null, 'Owner Only (No Grants)'],
         ]);
     });
 

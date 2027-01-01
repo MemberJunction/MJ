@@ -119,6 +119,7 @@ export * from './custom/office/OdfOpenDocumentAdapter';
 export * from './custom/office/PptxPatchAdapter';
 export * from './custom/office/XlsxCommentSyncAdapter';
 export { AuthorizationCheckServerOperation, LoadAuthorizationCheckOperation } from './custom/operations/AuthorizationCheckOperation';
+export * from './custom/ServerMintedRecords';
 
 export * from './artifact-extraction/artifact-extract-rules';
 export * from './artifact-extraction/artifact-extractor';

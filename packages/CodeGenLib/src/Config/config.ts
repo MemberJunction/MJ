@@ -11,7 +11,7 @@ import path from 'path';
 import { logStatus } from '../Misc/status_logging';
 import { LogError, DatabasePlatform } from '@memberjunction/core';
 import { resolveDbPlatformFromEnv } from '@memberjunction/generic-database-provider';
-import { mergeConfigs, parseBooleanEnv } from '@memberjunction/config';
+import { mergeConfigs, parseBooleanEnv, StrictBoolean } from '@memberjunction/config';
 import { ParseExcludeTableEntry } from '../Database/exclude-tables';
 
 /** Global configuration explorer for finding MJ config files */
@@ -881,10 +881,7 @@ export const ConfigInfoSchema = z.object({
   codeGenPassword: z.string(),
   dbDatabase: z.string(),
   dbInstanceName: z.string().nullish(),
-  dbTrustServerCertificate: z.coerce
-    .boolean()
-    .default(false)
-    .transform((v) => (v ? 'Y' : 'N')),
+  dbTrustServerCertificate: StrictBoolean().transform((v) => (v === undefined ? undefined : v ? 'Y' : 'N')),
   /**
    * **Legacy** — SQL Server request timeout in milliseconds applied to the
    * CodeGen connection pool. Set in `mj.config.cjs` or via the
@@ -1152,7 +1149,9 @@ export const DEFAULT_CODEGEN_CONFIG: Partial<ConfigInfo> = {
   codeGenLogin: _resolveConnEnv('PG_USERNAME', 'CODEGEN_DB_USERNAME', ''),
   codeGenPassword: _resolveConnEnv('PG_PASSWORD', 'CODEGEN_DB_PASSWORD', ''),
   dbInstanceName: process.env.DB_INSTANCE_NAME,
-  dbTrustServerCertificate: parseBooleanEnv(process.env.DB_TRUST_SERVER_CERTIFICATE) ? 'Y' : 'N',
+  dbTrustServerCertificate: (process.env.DB_TRUST_SERVER_CERTIFICATE?.trim()
+    ? process.env.DB_TRUST_SERVER_CERTIFICATE
+    : undefined) as 'Y' | 'N' | undefined,
   dbRequestTimeout: process.env.MJ_CODEGEN_REQUEST_TIMEOUT
     ? parseInt(process.env.MJ_CODEGEN_REQUEST_TIMEOUT, 10)
     : undefined,
@@ -1303,6 +1302,9 @@ const configParsing = ConfigInfoSchema.safeParse(mergedConfig);
 // about at the moment it built DEFAULT_CODEGEN_CONFIG.
 if (configParsing.data) {
   ApplyPlatformDependentEnvVars(configParsing.data, configSearchResult?.config ?? {});
+  if (configParsing.data.dbTrustServerCertificate === undefined) {
+    configParsing.data.dbTrustServerCertificate = configParsing.data.dbPlatform === 'postgresql' ? 'N' : 'Y';
+  }
 }
 
 /**
@@ -1350,6 +1352,16 @@ export function InitializeConfig(cwd: string): ConfigInfo {
   // the config file (not via env), which `_resolveConnEnv()` could not have
   // known about at the moment it built DEFAULT_CODEGEN_CONFIG.
   ApplyPlatformDependentEnvVars(config, userConfigResult?.config ?? {});
+  if (config.dbTrustServerCertificate === undefined) {
+    if (config.dbPlatform === 'sqlserver') {
+      config.dbTrustServerCertificate = 'Y';
+      console.warn(
+        '[SECURITY] DB_TRUST_SERVER_CERTIFICATE / dbTrustServerCertificate is unset; defaulting to true (\'Y\') on SQL Server in 6.3 for backwards compatibility. Set DB_TRUST_SERVER_CERTIFICATE=false for verified TLS; the unset default will flip to false in MJ v7.'
+      );
+    } else {
+      config.dbTrustServerCertificate = 'N';
+    }
+  }
 
   // Update the module-level configInfo so that helpers like
   // resolveEntityPackageName(), resolveEntityImportPackage() and

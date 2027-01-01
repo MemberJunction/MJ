@@ -16,10 +16,13 @@
  *       is refused, and a save of another Configuration key succeeds.
  *
  * FIXTURES: Setup creates three roles with read grants, a row filter, one application with a role,
- * one entity action with an invocation, enables field security on `MJ: Applications` and
- * `MJ: Actions`, and makes the columns under test user-searchable (none ships that way, so a search
- * could not reach them for anyone). The three users exist in memory only. Teardown removes all of
- * it and restores the flags and the Configuration values DC5 touches.
+ * one entity action with an invocation, and denies `Name` on `MJ: Applications` and `MJ: Actions`
+ * to one role. A source entity without field security gets it switched on for the run; one that
+ * already has it (`MJ: Actions` ships that way) keeps its flag and its rules, and the three roles
+ * get their own rules beside them. Setup also makes the columns under test user-searchable (none
+ * ships that way, so a search could not reach them for anyone). The three users exist in memory
+ * only. Teardown removes all of it, including every field rule of the three roles, and restores
+ * the flags and the Configuration values DC5 touches.
  */
 import { CompositeKey, DatabaseProviderBase, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
 import type { BaseEntity, EntityInfo, RunViewParams } from '@memberjunction/core';
@@ -30,6 +33,7 @@ import type {
     MJEntityActionInvocationEntity,
     MJEntityEntity,
     MJEntityFieldEntity,
+    MJEntityFieldPermissionEntity,
     MJEntityPermissionEntity,
     MJRoleEntity,
     MJRowLevelSecurityFilterEntity,
@@ -37,7 +41,7 @@ import type {
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
-import { FieldOf, Q, QuoteIdent, QuoteTable, SetRule } from './fls-enforcement.checks';
+import { FieldOf, Q, QuoteIdent, QuoteTable, RestrictableFields, SetRule } from './fls-enforcement.checks';
 
 const APP_ROLES = 'MJ: Application Roles';
 const ENTITY_ACTIONS = 'MJ: Entity Actions';
@@ -88,7 +92,7 @@ interface Fixture {
     ApplicationRoleID?: string;
     EntityActionID?: string;
     InvocationID?: string;
-    /** Entities whose field security this run switched on. */
+    /** Entities whose field security this run switched on (not those that already had it). */
     SecuredEntities: string[];
     /** Entity field IDs this run made searchable. */
     SearchableFieldIDs: string[];
@@ -247,11 +251,61 @@ async function setFieldSecurity(ctx: IntegrationCheckContext, entityName: string
     await mustSave(record, `setting field security on ${entityName} to ${enabled}`);
 }
 
-/** Switches field security on for the source entities and denies their `Name` to the field-denied role. */
+/**
+ * Sets one field rule for a fixture role, creating it or updating the one the role already holds.
+ * Only fixture roles are passed, so no shipped rule is ever changed.
+ */
+async function setRoleFieldRule(
+    ctx: IntegrationCheckContext,
+    fieldId: string,
+    roleId: string,
+    read: MJEntityFieldPermissionEntity['ReadAccess'],
+): Promise<void> {
+    const c = (name: string): string => QuoteIdent(ctx, name);
+    const rows = await Q<{ ID: string }>(ctx,
+        `SELECT ${c('ID')} FROM ${QuoteTable(ctx, 'EntityFieldPermission')} ` +
+        `WHERE ${c('EntityFieldID')} = '${fieldId}' AND ${c('RoleID')} = '${roleId}'`);
+    const rule = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>('MJ: Entity Field Permissions', ctx.User);
+    if (rows.length > 0) {
+        Assert(await rule.Load(rows[0].ID), `failed to load field rule ${rows[0].ID}`);
+    } else {
+        rule.NewRecord();
+        rule.EntityFieldID = fieldId;
+        rule.RoleID = roleId;
+        rule.UpdateAccess = 'No Access';
+        rule.CreateAccess = 'No Access';
+    }
+    rule.ReadAccess = read;
+    await mustSave(rule, `setting read ${read} on field ${fieldId} for role ${roleId}`);
+}
+
+/**
+ * For an entity that already has field security: leaves the flag and every existing rule alone,
+ * and gives the three fixture roles their own rules — `Allow` read on every restrictable field,
+ * except `Name`, which the field-denied role is denied. Teardown deletes these rules by role.
+ */
+async function ruleConfiguredEntity(ctx: IntegrationCheckContext, fx: Fixture, entityName: string): Promise<void> {
+    const entity = entityOf(ctx, entityName);
+    const nameField = FieldOf(entity, 'Name');
+    for (const [key, roleId] of Object.entries(fx.RoleIDs)) {
+        for (const field of RestrictableFields(entity)) {
+            const denied = key === 'FieldDenied' && UUIDsEqual(field.ID, nameField.ID);
+            await setRoleFieldRule(ctx, field.ID, roleId, denied ? 'Deny' : 'Allow');
+        }
+    }
+}
+
+/**
+ * Denies the source entities' `Name` to the field-denied role. An entity without field security
+ * gets it switched on for the run (and off again in teardown); one that already has it keeps its
+ * configuration, and only the fixture roles' rules are added.
+ */
 async function denySourceNames(ctx: IntegrationCheckContext, fx: Fixture): Promise<void> {
     for (const entityName of SOURCE_ENTITIES) {
-        Assert(!entityOf(ctx, entityName).EnableFieldLevelSecurity,
-            `'${entityName}' already has field security enabled; refusing to change a configured entity`);
+        if (entityOf(ctx, entityName).EnableFieldLevelSecurity) {
+            await ruleConfiguredEntity(ctx, fx, entityName);
+            continue;
+        }
         fx.SecuredEntities.push(entityName);
         await setFieldSecurity(ctx, entityName, true);
         await ctx.Provider.Refresh();
@@ -393,6 +447,8 @@ async function teardown(ctx: IntegrationCheckContext): Promise<void> {
         ['ApplicationEntity', `${column('ApplicationID')} IN (${tagged('Application')})`],
         ['ApplicationSetting', `${column('ApplicationID')} IN (${tagged('Application')})`],
         ['Application', byTag],
+        // Field rules first: a rule needs its role's entity permission, and the role itself.
+        ['EntityFieldPermission', `${column('RoleID')} IN (${tagged('Role')})`],
         ['EntityPermission', `${column('RoleID')} IN (${tagged('Role')})`],
         ['RowLevelSecurityFilter', byTag],
         ['Role', byTag],

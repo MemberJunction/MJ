@@ -146,8 +146,10 @@ Permissions are enforced consistently at **both** the application layer (`AIAgen
 
 | Agent Kind | 0 `MJ: AI Agent Permissions` Rows | ≥ 1 `MJ: AI Agent Permissions` Rows |
 | --- | --- | --- |
-| **Root / Catalog Agent** (`BaseAgentID == null`) | **Public** (`CanView = true`, `CanRun = true`) | `OwnerUserID` + matching `RoleID` / `UserID` ACL rows |
-| **Derived Instance** (`BaseAgentID != null`) | **Private to `OwnerUserID`** (hidden from all other users) | `OwnerUserID` + matching `RoleID` / `UserID` ACL rows (enables team-shared derived agents) |
+| **Root / Catalog Agent** (`BaseAgentID == null`) | **Private to `OwnerUserID`** (plus Owner-type users and the system user) | `OwnerUserID` + matching `Everyone` / `RoleID` / `UserID` ACL rows |
+| **Derived Instance** (`BaseAgentID != null`) | **Private to `OwnerUserID`** (hidden from all other users) | `OwnerUserID` + matching `Everyone` / `RoleID` / `UserID` ACL rows (enables team-shared derived agents) |
+
+Every permission row has a `Type`: `Everyone` (every signed-in user — anonymous and guest sessions never match; `UserID` and `RoleID` both null), `Role`, or `User`. A catalog agent that everyone should be able to use carries an explicit `Everyone` row (shipped agents include one); an agent with no rows is never open. Removing an agent's `Everyone` row narrows it to its owner and the users and roles it still names — and, through the ancestor rule below, stops every agent built on it from running for anyone who loses Run on it.
 
 ### Ancestor `CanRun` Invariant (Fail-Closed)
 
@@ -157,20 +159,18 @@ Evaluating `CanRun` on any derived agent walks every ancestor in its `BaseAgentI
 
 ```mermaid
 flowchart TD
-    Req["Check Access: User U on Agent A"] --> IsAdmin{"Owner or<br/>Admin Role?"}
+    Req["Check Access: User U on Agent A"] --> IsAdmin{"Owner-type user<br/>or system user?"}
     IsAdmin -->|Yes| AllowAll["Allow: CanView, CanRun,<br/>CanEdit, CanDelete"]
     IsAdmin -->|No| SQLRLS["SQL RLS Filter (UI Role)<br/>Read: UserAccessibleAIAgents<br/>Write/Delete: UserOwnedDerivedAIAgents"]
     SQLRLS --> OwnACL{"Agent A has<br/>AIAgentPermission rows?"}
-    OwnACL -->|No & BaseAgentID IS NULL| Pub["Public Root:<br/>CanView + CanRun"]
-    OwnACL -->|No & BaseAgentID IS NOT NULL| OwnerCheck{"A.OwnerUserID == U.ID?"}
+    OwnACL -->|No| OwnerCheck{"A.OwnerUserID == U.ID?"}
     OwnerCheck -->|Yes| OwnerPriv["Private Owner Access:<br/>CanView + CanRun + CanEdit + CanDelete"]
     OwnerCheck -->|No| Deny["DENY (Hidden)"]
-    OwnACL -->|Yes| MatchACL{"U is Owner OR matches<br/>UserID/RoleID ACL row?"}
+    OwnACL -->|Yes| MatchACL{"U is Owner OR matches an Everyone<br/>(signed-in) / UserID / RoleID ACL row?"}
     MatchACL -->|No| Deny
     MatchACL -->|Yes| AncCheck{"BaseAgentID != null?<br/>Check CanRun on EVERY ancestor"}
-    Pub --> Ready["CanView / CanRun Granted"]
     OwnerPriv --> AncCheck
-    AncCheck -->|All ancestors CanRun| Ready
+    AncCheck -->|All ancestors CanRun| Ready["CanView / CanRun Granted"]
     AncCheck -->|Any ancestor denied / missing / cycle| RevokeRun["CanRun = FALSE (Fail-Closed)"]
 ```
 
@@ -180,7 +180,7 @@ Seeded in `metadata/row-level-security-filters/.agent-instance-rls-filters.json`
 
 | Filter Name | Entity Permission Slot | SQL Predicate Semantics |
 | --- | --- | --- |
-| **`UserAccessibleAIAgents`** | `MJ: AI Agents` → `ReadRLSFilterID` (`UI` role) | Allows rows where `OwnerUserID = '{{UserID}}'`, OR (`BaseAgentID IS NULL` with zero `AIAgentPermission` rows), OR an explicit `AIAgentPermission` row grants `CanView`/`CanRun`/`CanEdit`/`CanDelete` to `{{UserID}}` or one of their `UserRole`s, OR the user is `Owner` / Admin role. |
+| **`UserAccessibleAIAgents`** | `MJ: AI Agents` → `ReadRLSFilterID` (`UI` role) | Allows rows where `OwnerUserID = '{{UserID}}'`, OR an `AIAgentPermission` row grants `CanView`/`CanRun`/`CanEdit`/`CanDelete`/`CanInstantiate` through `Type = 'Everyone'` (never to the anonymous user or an anonymous session), to `{{UserID}}`, or to one of their `UserRole`s, OR the user is an `Owner`-type user or the system user. An agent with no rows is visible only to its owner. |
 | **`UserOwnedDerivedAIAgents`** | `MJ: AI Agents` → `UpdateRLSFilterID` & `DeleteRLSFilterID` (`UI` role) | Restricts non-Owner updates and deletes strictly to rows where `BaseAgentID IS NOT NULL AND OwnerUserID = '{{UserID}}'` (admins/Owners bypass). |
 
 ### Server-Side Entity Sandbox Guards (`@memberjunction/core-entities-server`)

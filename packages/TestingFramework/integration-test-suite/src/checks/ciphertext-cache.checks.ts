@@ -15,7 +15,7 @@
  * fixture row's `__mj_UpdatedAt` is moved forward, as a peer's newer save would move it: an engine
  * skips a payload whose versions match what it holds.
  */
-import { LocalCacheManager, RunView } from '@memberjunction/core';
+import { DatabaseProviderBase, LocalCacheManager, RunView } from '@memberjunction/core';
 import type { CacheChangedEvent, CacheRowDeltaPayload, RunViewParams } from '@memberjunction/core';
 import { MJCredentialEntity } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
@@ -124,13 +124,30 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
 
 async function checkCt0TableHoldsCiphertext(ctx: IntegrationCheckContext): Promise<void> {
     const f = fx();
-    Assert(ctx.Pool != null, 'CT0: the server transport did not supply a SQL pool');
     const info = ctx.Provider.EntityByName(ENTITY);
     Assert(info != null, `CT0: ${ENTITY} not in metadata`);
-    const result = await ctx.Pool!.request().query<{ v: string }>(
-        `SELECT [${FIELD}] AS v FROM [${info!.SchemaName}].[${info!.BaseTable}] WHERE ID = '${f.RecordID}'`
-    );
-    const stored = String(result.recordset[0]?.v ?? '');
+    let stored = '';
+    if (ctx.Pool) {
+        const result = await ctx.Pool.request().query<{ v: string }>(
+            `SELECT [${FIELD}] AS v FROM [${info!.SchemaName}].[${info!.BaseTable}] WHERE ID = '${f.RecordID}'`
+        );
+        stored = String(result.recordset[0]?.v ?? '');
+    } else if (ctx.Provider instanceof DatabaseProviderBase) {
+        const isPG = ctx.Provider.PlatformKey === 'postgresql';
+        const sql = isPG
+            ? `SELECT "${FIELD}" AS v FROM "${info!.SchemaName}"."${info!.BaseTable}" WHERE "ID" = '${f.RecordID}'`
+            : `SELECT [${FIELD}] AS v FROM [${info!.SchemaName}].[${info!.BaseTable}] WHERE [ID] = '${f.RecordID}'`;
+        const rows = await ctx.Provider.ExecuteSQL<{ v: string }>(
+            sql,
+            undefined,
+            { description: 'CT0 inspect raw stored ciphertext column' },
+            ctx.User
+        );
+        stored = String(rows?.[0]?.v ?? '');
+    } else {
+        Assert(false, 'CT0: the server transport did not supply a SQL pool or database provider');
+    }
+    Assert(stored.length > 0, `CT0: expected a non-empty raw stored value for ${ENTITY} record ${f.RecordID}`);
     Assert(!stored.includes(f.ApiKey), 'CT0: the plaintext secret is stored in the table');
     Assert(IsValueEncrypted(stored), `CT0: the stored value does not look encrypted: ${stored.slice(0, 24)}`);
 }

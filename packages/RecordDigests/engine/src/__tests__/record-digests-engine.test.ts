@@ -659,10 +659,11 @@ describe('Wave 3 security, version-level authorization, CAS, and disambiguation 
 
     it('H21: ResolveDisambiguation refuses to overwrite an already-resolved candidate and does not persist changes', async () => {
         const { vi } = await import('vitest');
-        const { WellKnownUserSource } = await import('@memberjunction/core');
+        const { WellKnownUserSource, UserInfo } = await import('@memberjunction/core');
         const { RecordDigestEngine } = await import('../RecordDigestEngine.js');
         const { RecordDigestSecurityService } = await import('../RecordDigestSecurityService.js');
-        const user = { ID: 'u-1', Type: 'Owner', UserRoles: [] } as never;
+        // A real UserInfo, so IsOwner reflects Type: resolving disambiguations is limited to Owners, builders and root-entity editors.
+        const user = new UserInfo(null, { ID: 'u-1', Type: 'Owner', UserRoles: [] });
         const sysUser = { ID: 'sys-1', Type: 'Owner', UserRoles: [] } as never;
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
         vi.spyOn(RecordDigestSecurityService, 'AssertDigestReadAccess').mockResolvedValue({ Authorized: true });
@@ -694,6 +695,46 @@ describe('Wave 3 security, version-level authorization, CAS, and disambiguation 
         );
         expect(out.Resolved).toBe(false);
         expect(out.RemainingPendingCount).toBe(0);
+        expect(saveSpy).not.toHaveBeenCalled();
+        vi.restoreAllMocks();
+    });
+
+    it('H21: ResolveDisambiguation refuses a caller who is not an Owner, a builder or an editor of the root entity', async () => {
+        const { vi } = await import('vitest');
+        const { WellKnownUserSource, UserInfo } = await import('@memberjunction/core');
+        const { RecordDigestEngine } = await import('../RecordDigestEngine.js');
+        const { RecordDigestSecurityService } = await import('../RecordDigestSecurityService.js');
+        const reader = new UserInfo(null, { ID: 'u-2', Type: 'User', UserRoles: [] });
+        const sysUser = { ID: 'sys-1', Type: 'Owner', UserRoles: [] } as never;
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        vi.spyOn(RecordDigestSecurityService, 'AssertDigestReadAccess').mockResolvedValue({ Authorized: true });
+
+        const saveSpy = vi.fn(async () => true);
+        const digestRow = {
+            ID: '11111111-1111-4111-8111-111111111198',
+            DocumentID: '22222222-2222-4222-8222-222222222298',
+            RecordDigestTypeID: '33333333-3333-4333-8333-333333333398',
+            PendingDisambiguationsJSON: JSON.stringify([
+                { CandidateID: 'cand-1', CandidateTitle: 'Open', Status: 'Pending', ConfidenceScore: 0.7 },
+            ]),
+            Load: async () => true,
+            Save: saveSpy,
+        };
+        const provider = {
+            ProviderType: 'Database',
+            CurrentUser: reader,
+            EntityByID: () => undefined,
+            GetEntityObject: vi.fn(async (name: string) => {
+                if (name === 'MJ: Record Digests') return digestRow;
+                return { ID: 'mock-id', Load: async () => true };
+            }),
+        } as never;
+
+        await expect(RecordDigestEngine.Instance.ResolveDisambiguation(
+            { RecordDigestID: digestRow.ID, CandidateID: 'cand-1', Decision: 'ConfirmSame' },
+            reader,
+            provider,
+        )).rejects.toThrow(/requires Builder role or Update permission/);
         expect(saveSpy).not.toHaveBeenCalled();
         vi.restoreAllMocks();
     });
@@ -741,10 +782,11 @@ describe('Wave 3 security, version-level authorization, CAS, and disambiguation 
 
     it('H21: concurrent conflicting ResolveDisambiguation calls serialize so at most one succeeds', async () => {
         const { vi } = await import('vitest');
-        const { WellKnownUserSource } = await import('@memberjunction/core');
+        const { WellKnownUserSource, UserInfo } = await import('@memberjunction/core');
         const { RecordDigestEngine } = await import('../RecordDigestEngine.js');
         const { RecordDigestSecurityService } = await import('../RecordDigestSecurityService.js');
-        const user = { ID: 'u-1', Type: 'Owner', UserRoles: [] } as never;
+        // A real UserInfo, so IsOwner reflects Type: resolving disambiguations is limited to Owners, builders and root-entity editors.
+        const user = new UserInfo(null, { ID: 'u-1', Type: 'Owner', UserRoles: [] });
         const sysUser = { ID: 'sys-1', Type: 'Owner', UserRoles: [] } as never;
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
         vi.spyOn(RecordDigestSecurityService, 'AssertDigestReadAccess').mockResolvedValue({ Authorized: true });

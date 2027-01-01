@@ -4144,10 +4144,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       clearInterval(this.presenceHeartbeatTimer);
       this.presenceHeartbeatTimer = null;
     }
-    for (const cleanup of this.presenceCleanupFns) {
-      cleanup();
+    if (this.presenceCleanupFns) {
+      for (const cleanup of this.presenceCleanupFns) {
+        cleanup();
+      }
+      this.presenceCleanupFns.length = 0;
     }
-    this.presenceCleanupFns.length = 0;
     if (this.recentlyClosedDesktopTabs) {
       this.recentlyClosedDesktopTabs.length = 0;
     }
@@ -5289,9 +5291,22 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     localStorage.removeItem('claims');
   }
 
-  private readonly notificationPresenceSessionId = `mj-client-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  private readonly notificationPresenceSessionId = `mj-client-${ShellComponent.generatePresenceSessionToken()}`;
   private presenceCleanupFns: Array<() => void> = [];
   private presenceHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
+  private static generatePresenceSessionToken(): string {
+    const cryptoObj = globalThis.crypto;
+    if (typeof cryptoObj?.randomUUID === 'function') {
+      return cryptoObj.randomUUID();
+    }
+    if (typeof cryptoObj?.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      cryptoObj.getRandomValues(bytes);
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    return `${Date.now().toString(36)}`;
+  }
 
   /**
    * Fetches client-safe Web Push / privacy floor config (`GetNotificationClientConfig`), syncs any

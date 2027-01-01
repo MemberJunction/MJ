@@ -37,14 +37,15 @@ export function ResolvePublicOperationError(input: OperationFailureInput): Publi
     }
     if (code === 'UNAUTHENTICATED' || error?.name === 'AuthenticationError') return failure('UNAUTHENTICATED');
     if (code === 'FORBIDDEN' || error?.name === 'AuthorizationError') return failure('FORBIDDEN');
+    if (code === 'ENCRYPTION_KEY_UNAVAILABLE') return failure('ENCRYPTION_KEY_UNAVAILABLE');
+    if (code === 'RESOURCE_LIMIT_EXCEEDED' || refusal?.Code === 'RESOURCE_LIMIT_EXCEEDED') {
+        if (error && IsClientSafeRefusal(error) && error.message) {
+            return { Code: 'RESOURCE_LIMIT_EXCEEDED', Message: error.message };
+        }
+        return failure('RESOURCE_LIMIT_EXCEEDED');
+    }
     if (error && (error.name === FieldSecurityError.ErrorName || IsClientSafeRefusal(error))) {
         return { Code: 'FORBIDDEN', Message: error.message };
-    }
-    if (code === 'ENCRYPTION_KEY_UNAVAILABLE' || refusal?.Code === 'ENCRYPTION_KEY_UNAVAILABLE') {
-        return failure('ENCRYPTION_KEY_UNAVAILABLE');
-    }
-    if (code === 'RESOURCE_LIMIT_EXCEEDED' || refusal?.Code === 'RESOURCE_LIMIT_EXCEEDED') {
-        return failure('RESOURCE_LIMIT_EXCEEDED');
     }
     if (refusal) return { Code: refusal.Code, Message: refusal.Message };
     if (input.Operation === 'View') return failure('VIEW_EXECUTION_FAILED');

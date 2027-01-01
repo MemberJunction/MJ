@@ -32,6 +32,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 // returns a passing result so the subclass's added exclusivity check is what's under test.
 vi.mock('@memberjunction/core-entities', () => {
     class MockMJAISkillPermissionEntity {
+        public Type: 'Everyone' | 'Role' | 'User' = 'Role';
         public RoleID: string | null = null;
         public UserID: string | null = null;
         public Validate(): ValidationResult {
@@ -45,39 +46,44 @@ vi.mock('@memberjunction/core-entities', () => {
 
 import { MJAISkillPermissionEntityServer } from '../custom/MJAISkillPermissionEntityServer.server';
 
-function makeEntity(fields: { RoleID?: string | null; UserID?: string | null }): MJAISkillPermissionEntityServer {
+function makeEntity(fields: { Type?: 'Everyone' | 'Role' | 'User'; RoleID?: string | null; UserID?: string | null }): MJAISkillPermissionEntityServer {
     const entity = new MJAISkillPermissionEntityServer();
+    entity.Type = fields.Type ?? (fields.UserID ? 'User' : 'Role');
     entity.RoleID = fields.RoleID ?? null;
     entity.UserID = fields.UserID ?? null;
     return entity;
 }
 
-describe('MJAISkillPermissionEntityServer.Validate — grantee exclusivity', () => {
+describe('MJAISkillPermissionEntityServer.Validate — 3-way grantee exclusivity', () => {
     it('FAILS when BOTH RoleID and UserID are set', () => {
-        const result = makeEntity({ RoleID: 'ROLE-1', UserID: 'USER-1' }).Validate();
+        const result = makeEntity({ Type: 'Role', RoleID: 'ROLE-1', UserID: 'USER-1' }).Validate();
         expect(result.Success).toBe(false);
-        const err = result.Errors.find((e) => e.Source === 'RoleID/UserID');
-        expect(err).toBeDefined();
-        expect(err!.Type).toBe(ValidationErrorType.Failure);
+        expect(result.Errors.some((e) => e.Type === ValidationErrorType.Failure)).toBe(true);
     });
 
-    it('FAILS when NEITHER RoleID nor UserID is set', () => {
-        const result = makeEntity({ RoleID: null, UserID: null }).Validate();
+    it('FAILS when Type=Role and NEITHER RoleID nor UserID is set', () => {
+        const result = makeEntity({ Type: 'Role', RoleID: null, UserID: null }).Validate();
         expect(result.Success).toBe(false);
-        const err = result.Errors.find((e) => e.Source === 'RoleID/UserID');
-        expect(err).toBeDefined();
-        expect(err!.Type).toBe(ValidationErrorType.Failure);
+        expect(result.Errors.some((e) => e.Type === ValidationErrorType.Failure)).toBe(true);
     });
 
-    it('PASSES with only UserID set (no grantee error)', () => {
-        const result = makeEntity({ UserID: 'USER-1' }).Validate();
+    it('PASSES with Type=Everyone and both RoleID/UserID null', () => {
+        const result = makeEntity({ Type: 'Everyone', RoleID: null, UserID: null }).Validate();
         expect(result.Success).toBe(true);
-        expect(result.Errors.some((e) => e.Source === 'RoleID/UserID')).toBe(false);
     });
 
-    it('PASSES with only RoleID set (no grantee error)', () => {
-        const result = makeEntity({ RoleID: 'ROLE-1' }).Validate();
+    it('FAILS with Type=Everyone when RoleID or UserID is set', () => {
+        expect(makeEntity({ Type: 'Everyone', RoleID: 'ROLE-1' }).Validate().Success).toBe(false);
+        expect(makeEntity({ Type: 'Everyone', UserID: 'USER-1' }).Validate().Success).toBe(false);
+    });
+
+    it('PASSES with Type=User and only UserID set', () => {
+        const result = makeEntity({ Type: 'User', UserID: 'USER-1' }).Validate();
         expect(result.Success).toBe(true);
-        expect(result.Errors.some((e) => e.Source === 'RoleID/UserID')).toBe(false);
+    });
+
+    it('PASSES with Type=Role and only RoleID set', () => {
+        const result = makeEntity({ Type: 'Role', RoleID: 'ROLE-1' }).Validate();
+        expect(result.Success).toBe(true);
     });
 });
