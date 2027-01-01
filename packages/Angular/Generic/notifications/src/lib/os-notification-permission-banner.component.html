@@ -10,7 +10,7 @@
         <div class="os-notif-banner-title">{{ TitleText }}</div>
         @if (Permission === 'denied') {
           <p class="os-notif-banner-desc">
-            Blocked in browser settings. Allow notifications from the address bar site settings to receive alerts when away from this tab.
+            Blocked in {{ DeniedRecoveryTip.BrowserName }}. {{ DeniedRecoveryTip.Steps }}
           </p>
         } @else {
           <p class="os-notif-banner-desc">
@@ -70,7 +70,7 @@
             </p>
           } @else if (Permission === 'denied') {
             <p class="os-notif-settings-desc">
-              Notifications are blocked in your browser settings. Open site permissions in your address bar to allow notifications, then return to this tab.
+              Notifications are blocked in {{ DeniedRecoveryTip.BrowserName }}. {{ DeniedRecoveryTip.Steps }}
             </p>
           } @else if (Permission === 'unsupported') {
             <p class="os-notif-settings-desc">
@@ -117,5 +117,55 @@
         }
       </div>
     </section>
+
+    @if (ShowWebPushControls) {
+      <section class="os-notif-settings-card os-notif-webpush-card"
+               aria-label="Background browser push settings">
+        <div class="os-notif-settings-main">
+          <div class="os-notif-settings-icon" [attr.data-tone]="WebPushSubscribed ? 'success' : 'neutral'" aria-hidden="true">
+            <i class="fa-solid fa-cloud-arrow-down"></i>
+          </div>
+          <div class="os-notif-settings-copy">
+            <div class="os-notif-settings-heading">
+              <h4>Background push (when tab is closed)</h4>
+              <span class="os-notif-status-pill" [attr.data-tone]="WebPushSubscribed ? 'success' : 'neutral'">
+                {{ WebPushSubscribed ? 'Subscribed' : 'Not subscribed' }}
+              </span>
+            </div>
+            @if (WebPushSubscribed) {
+              <p class="os-notif-settings-desc">
+                Active on <strong>{{ CurrentBrowserDeviceLabel }}</strong>. Alerts can reach this browser even when MemberJunction tabs are closed.
+              </p>
+            } @else {
+              <p class="os-notif-settings-desc">
+                Subscribe this browser ({{ CurrentBrowserDeviceLabel }}) via Web Push so urgent alerts arrive even when all tabs are closed.
+              </p>
+            }
+            @if (WebPushError) {
+              <p class="os-notif-settings-error" role="alert">{{ WebPushError }}</p>
+            }
+          </div>
+        </div>
+        <div class="os-notif-settings-controls">
+          @if (WebPushSubscribed) {
+            <button type="button"
+                    class="os-notif-btn os-notif-btn--outline"
+                    [disabled]="WebPushBusy"
+                    (click)="OnUnsubscribeWebPushClick()">
+              <i class="fa-solid fa-bell-slash" aria-hidden="true"></i>
+              <span>{{ WebPushBusy ? 'Updating...' : 'Unsubscribe This Browser' }}</span>
+            </button>
+          } @else {
+            <button type="button"
+                    class="os-notif-btn os-notif-btn--primary"
+                    [disabled]="WebPushBusy || Permission === 'denied'"
+                    (click)="OnEnableWebPushClick()">
+              <i class="fa-solid fa-bolt" aria-hidden="true"></i>
+              <span>{{ WebPushBusy ? 'Subscribing...' : 'Enable Background Push' }}</span>
+            </button>
+          }
+        </div>
+      </section>
+    }
   }
 }

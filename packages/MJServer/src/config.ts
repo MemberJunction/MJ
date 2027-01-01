@@ -252,6 +252,13 @@ const notificationsSchema = z.object({
   smsProviders: z.array(z.string()).optional(),
   smsMessageType: z.string().optional(),
   pushProvider: z.string().optional(),
+  webPushProvider: z.string().optional(),
+  webPush: z.object({
+    subject: z.string().optional(),
+    publicKey: z.string().optional(),
+    privateKey: z.string().optional(),
+    ttlSeconds: z.number().int().positive().optional(),
+  }).optional(),
   appBaseUrl: z.string().optional(),
   allowFallbackEmailWithoutTemplate: z.boolean().optional(),
   minPrivacyMode: z.enum(['Full', 'TitleOnly', 'Generic']).optional(),

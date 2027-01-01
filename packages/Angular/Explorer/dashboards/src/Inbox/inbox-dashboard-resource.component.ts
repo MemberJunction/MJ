@@ -61,10 +61,12 @@ const MY_CONNECTED_ACCOUNTS_APP_ID = '8FE5E5AC-46AD-4101-BE62-CF48F0C639B1';
   host: {
     'data-mj-ui-layer': 'L4A',
     'data-mj-ui-name': 'mj-inbox-dashboard-resource',
-    style: 'display:block;width:100%;height:100%;min-height:0;',
+    style: 'display:flex;flex-direction:column;width:100%;height:100%;min-height:0;',
   },
   template: `
+    <mj-os-notification-permission-banner Mode="banner" />
     <mj-inbox-connected-workspace
+      style="flex:1;min-height:0;display:block;"
       #workspace
       [Provider]="ProviderToUse"
       [DocumentUrls]="DocumentUrls"

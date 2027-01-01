@@ -90,8 +90,10 @@ export class MJExplorerAppModule {
     // switch. The module is always loaded (so the toast component injection
     // works), but `enabled: false` means no actual worker is registered and
     // SwUpdate.isEnabled returns false.
-    const swModule = MJServiceWorkerModule.forRoot({
-      enabled: !!(environment.production && environment.enableServiceWorker)
+    const useWebPushWorker = environment.enableWebPush === true;
+    const swModule = MJServiceWorkerModule.ForRoot({
+      enabled: !!(environment.production && (environment.enableServiceWorker || useWebPushWorker)),
+      scriptPath: useWebPushWorker ? 'mj-push-sw.js' : 'ngsw-worker.js',
     });
 
     return {

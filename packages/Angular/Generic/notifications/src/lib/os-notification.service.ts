@@ -71,8 +71,35 @@ interface StoredOSNotificationPrefs {
     Enabled?: boolean;
 }
 
-const MAX_DEVICE_TOKEN_LENGTH = 400; // Matches MJ: User Push Devices DeviceToken nvarchar(400) schema limit
+const MAX_DEVICE_TOKEN_LENGTH = 1000; // Matches MJ: User Push Devices DeviceToken nvarchar(1000) / varchar(1000) schema limit
 const BASE64_PADDING_MODULUS = 4; // RFC 4648 base64url padding block size (4 characters per 3-byte quantum)
+const MAX_USER_AGENT_LENGTH = 255; // Matches MJ: User Push Devices UserAgent nvarchar(255) schema limit
+
+/** Server-provided Web Push bootstrap configuration (from `GetNotificationClientConfig`). */
+export interface WebPushClientConfig {
+    readonly WebPushEnabled: boolean;
+    readonly VapidPublicKey: string | null;
+    readonly MinPrivacyMode?: 'Full' | 'TitleOnly' | 'Generic';
+}
+
+/** Pure helper returning a concise human-readable browser/OS device label from a User-Agent string. */
+export function DetectBrowserDeviceLabel(userAgent: string | null | undefined): string {
+    const ua = typeof userAgent === 'string' ? userAgent : '';
+    let browser = 'Web Browser';
+    if (/Edg\//i.test(ua)) browser = 'Edge';
+    else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Chrome';
+    else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+    else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
+
+    let os = '';
+    if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
+    else if (/Android/i.test(ua)) os = 'Android';
+    else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+    else if (/Windows/i.test(ua)) os = 'Windows';
+    else if (/Linux/i.test(ua)) os = 'Linux';
+
+    return os ? `${browser} on ${os}` : browser;
+}
 
 /**
  * Generic Angular OS-level notification service implementing/wrapping the L0
@@ -97,6 +124,12 @@ export class OSNotificationService implements IOSNotificationHostAdapter, OnDest
     private readonly permissionState$ = new BehaviorSubject<OSNotificationPermission>('default');
     private readonly bannerDismissed$ = new BehaviorSubject<boolean>(false);
     private readonly enabledPreference$ = new BehaviorSubject<boolean>(true);
+    private readonly webPushSubscribed$ = new BehaviorSubject<boolean>(false);
+    private readonly webPushConfig$ = new BehaviorSubject<WebPushClientConfig>({
+        WebPushEnabled: false,
+        VapidPublicKey: null,
+        MinPrivacyMode: 'Full',
+    });
     private readonly click$ = new Subject<OSNotificationClickEvent>();
 
     private readonly adapterClickUnsubscribe: OSNotificationUnsubscribe;
@@ -117,6 +150,12 @@ export class OSNotificationService implements IOSNotificationHostAdapter, OnDest
 
     /** Observable stream indicating whether the user has OS notifications enabled on this profile. */
     public readonly EnabledPreference$: Observable<boolean> = this.enabledPreference$.asObservable();
+
+    /** Observable stream indicating whether this browser currently holds an active Web Push subscription. */
+    public readonly WebPushSubscribed$: Observable<boolean> = this.webPushSubscribed$.asObservable();
+
+    /** Observable stream of server-provided Web Push / privacy floor config. */
+    public readonly WebPushConfig$: Observable<WebPushClientConfig> = this.webPushConfig$.asObservable();
 
     /** Observable stream of OS notification click events (body or action buttons). */
     public readonly Click$: Observable<OSNotificationClickEvent> = this.click$.asObservable();
@@ -162,6 +201,25 @@ export class OSNotificationService implements IOSNotificationHostAdapter, OnDest
         return this.enabledPreference$.value;
     }
 
+    /** Synchronous snapshot of whether this browser is currently subscribed to Web Push. */
+    public get IsWebPushSubscribed(): boolean {
+        return this.webPushSubscribed$.value;
+    }
+
+    /** Synchronous snapshot of server Web Push configuration (`GetNotificationClientConfig`). */
+    public get CurrentWebPushConfig(): WebPushClientConfig {
+        return this.webPushConfig$.value;
+    }
+
+    /** Stores server-provided Web Push VAPID public config (never private key). */
+    public ConfigureWebPush(config: WebPushClientConfig): void {
+        this.webPushConfig$.next({
+            WebPushEnabled: config.WebPushEnabled === true && Boolean(config.VapidPublicKey?.trim()),
+            VapidPublicKey: config.VapidPublicKey?.trim() || null,
+            MinPrivacyMode: config.MinPrivacyMode ?? 'Full',
+        });
+    }
+
     /** Queries the underlying host adapter for current OS permission state and updates `PermissionState$`. */
     public async GetPermissionState(): Promise<OSNotificationPermission> {
         const state = await this.adapter.GetPermissionState();
@@ -179,14 +237,19 @@ export class OSNotificationService implements IOSNotificationHostAdapter, OnDest
 
     /**
      * Prompts the user for OS notification permission (must be called from an explicit user gesture).
-     * Automatically clears banner dismissal and enables preference when granted.
+     * Automatically clears banner dismissal, enables preference, and subscribes to closed-tab
+     * Browser Web Push when permission is granted and server VAPID config is available (skipped on Electron).
      */
-    public async RequestPermission(): Promise<OSNotificationPermission> {
+    public async RequestPermission(webPushOptions?: WebPushSubscribeOptions): Promise<OSNotificationPermission> {
         const state = await this.adapter.RequestPermission();
         this.permissionState$.next(state);
         if (state === 'granted') {
             this.enabledPreference$.next(true);
             this.savePreferencesToEngine();
+            const wpCfg = this.webPushConfig$.value;
+            if (this.HostKind !== 'electron' && wpCfg.WebPushEnabled && wpCfg.VapidPublicKey) {
+                void this.SubscribeWebPush(wpCfg.VapidPublicKey, webPushOptions);
+            }
         }
         return state;
     }
@@ -301,11 +364,18 @@ export class OSNotificationService implements IOSNotificationHostAdapter, OnDest
     /**
      * Subscribes the active Service Worker to Web Push using the given VAPID public key and
      * persists the subscription into `MJ: User Push Devices` (`Platform = 'Web'`, `Provider = 'WebPush'`).
+     * Never registers Web Push inside Electron (native desktop alerts are used instead).
      */
     public async SubscribeWebPush(
         vapidPublicKey: string,
         options?: WebPushSubscribeOptions
     ): Promise<WebPushSubscribeResult> {
+        if (this.HostKind === 'electron') {
+            return {
+                Success: false,
+                ErrorMessage: 'Web Push is disabled inside DesktopApp; native Electron notifications are used instead.',
+            };
+        }
         const trimmedKey = typeof vapidPublicKey === 'string' ? vapidPublicKey.trim() : '';
         if (!trimmedKey) {
             return { Success: false, ErrorMessage: 'VAPID public key is required.' };
@@ -339,11 +409,79 @@ export class OSNotificationService implements IOSNotificationHostAdapter, OnDest
                 applicationServerKey: expectedKeyBytes,
             });
 
-            return await this.saveWebPushSubscription(subscription, options);
+            const savedResult = await this.saveWebPushSubscription(subscription, options);
+            if (savedResult.Success) {
+                this.webPushSubscribed$.next(true);
+            }
+            return savedResult;
         } catch (error: unknown) {
             const message = error instanceof Error ? error.message : String(error);
             LogError(`[OSNotificationService] Web Push subscription failed: ${message}`);
             return { Success: false, ErrorMessage: message };
+        }
+    }
+
+    /**
+     * Silently checks whether the browser already holds a Web Push subscription (or permission is
+     * already granted with VAPID enabled) and syncs `LastSeenAt` / rotated keys without prompting.
+     */
+    public async SyncExistingWebPushSubscription(options?: WebPushSubscribeOptions): Promise<boolean> {
+        if (this.HostKind === 'electron') {
+            this.webPushSubscribed$.next(false);
+            return false;
+        }
+        const swContainer = this.doc?.defaultView?.navigator?.serviceWorker;
+        if (!swContainer || typeof swContainer.getRegistration !== 'function') {
+            this.webPushSubscribed$.next(false);
+            return false;
+        }
+        try {
+            const registration = await swContainer.getRegistration();
+            const existing = await registration?.pushManager?.getSubscription();
+            const wpCfg = this.webPushConfig$.value;
+            if (existing && wpCfg.WebPushEnabled && wpCfg.VapidPublicKey) {
+                const res = await this.SubscribeWebPush(wpCfg.VapidPublicKey, options);
+                this.webPushSubscribed$.next(res.Success);
+                return res.Success;
+            }
+            this.webPushSubscribed$.next(Boolean(existing));
+            return Boolean(existing);
+        } catch {
+            this.webPushSubscribed$.next(false);
+            return false;
+        }
+    }
+
+    /**
+     * Unsubscribes this browser's Service Worker from Web Push and marks the corresponding
+     * `MJ: User Push Devices` row `IsActive = false` (called on sign-out and Settings revoke).
+     */
+    public async UnsubscribeWebPush(options?: { Provider?: IMetadataProvider }): Promise<boolean> {
+        if (this.HostKind === 'electron') {
+            this.webPushSubscribed$.next(false);
+            return true;
+        }
+        const swContainer = this.doc?.defaultView?.navigator?.serviceWorker;
+        if (!swContainer || typeof swContainer.getRegistration !== 'function') {
+            this.webPushSubscribed$.next(false);
+            return true;
+        }
+        try {
+            const registration = await swContainer.getRegistration();
+            const existing = await registration?.pushManager?.getSubscription();
+            const endpoint = existing?.endpoint?.trim() ?? '';
+            if (existing) {
+                await existing.unsubscribe();
+            }
+            this.webPushSubscribed$.next(false);
+            if (endpoint) {
+                await this.deactivateWebPushDevice(endpoint, options?.Provider);
+            }
+            return true;
+        } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : String(error);
+            LogError(`[OSNotificationService] Web Push unsubscribe failed: ${message}`);
+            return false;
         }
     }
 
@@ -391,8 +529,13 @@ export class OSNotificationService implements IOSNotificationHostAdapter, OnDest
         device.LastSeenAt = new Date();
         device.LastError = null;
         device.LastErrorAt = null;
-        if (options?.DeviceName) {
-            device.DeviceName = options.DeviceName;
+        const userAgent = this.doc?.defaultView?.navigator?.userAgent ?? '';
+        const resolvedDeviceName = options?.DeviceName?.trim() || DetectBrowserDeviceLabel(userAgent);
+        if (resolvedDeviceName) {
+            device.DeviceName = resolvedDeviceName;
+        }
+        if (userAgent.trim()) {
+            device.UserAgent = userAgent.trim().slice(0, MAX_USER_AGENT_LENGTH);
         }
         if (options?.AppSlug) {
             device.AppSlug = options.AppSlug;
@@ -413,6 +556,30 @@ export class OSNotificationService implements IOSNotificationHostAdapter, OnDest
             Endpoint: endpoint,
             DeviceId: device.ID,
         };
+    }
+
+    private async deactivateWebPushDevice(endpoint: string, providerOverride?: IMetadataProvider): Promise<void> {
+        const provider = providerOverride ?? Metadata.Provider;
+        const currentUser = provider?.CurrentUser;
+        if (!provider || !currentUser?.ID) {
+            return;
+        }
+        const rv = RunView.FromMetadataProvider(provider);
+        const result = await rv.RunView<MJUserPushDeviceEntity>({
+            EntityName: 'MJ: User Push Devices',
+            ExtraFilter: `UserID = '${EscapeSQLString(currentUser.ID)}' AND Provider = 'WebPush' AND DeviceToken = '${EscapeSQLString(endpoint)}' AND IsActive = 1`,
+            ResultType: 'entity_object',
+        });
+        if (!result.Success || !result.Results) {
+            return;
+        }
+        for (const device of result.Results) {
+            device.IsActive = false;
+            const saved = await device.Save();
+            if (!saved) {
+                LogError(`[OSNotificationService] Failed to deactivate WebPush device ${device.ID}: ${device.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
+        }
     }
 
     private async findOrCreateWebPushDevice(

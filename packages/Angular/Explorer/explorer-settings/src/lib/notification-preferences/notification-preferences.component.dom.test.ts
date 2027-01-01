@@ -25,7 +25,7 @@ class AlertStub {
 
 const agentCompletion = {
   ID: 'type-1', Name: 'Agent Completion', Description: 'An agent finished', Priority: 1, Icon: null, Color: null, AutoExpireDays: null,
-  AllowUserPreference: true, DefaultInApp: true, DefaultEmail: false, DefaultSMS: false, DefaultPush: false, DefaultMessaging: false,
+  AllowUserPreference: true, DefaultInApp: true, DefaultEmail: false, DefaultSMS: false, DefaultPush: false, DefaultDesktopOS: false, DefaultMessaging: false,
 };
 
 /** A new preference record as the faked provider hands it out. */
@@ -33,7 +33,7 @@ function newPreference() {
   return {
     UserID: '', NotificationTypeID: '', Enabled: false,
     InAppEnabled: null as boolean | null, EmailEnabled: null as boolean | null, SMSEnabled: null as boolean | null,
-    PushEnabled: null as boolean | null, MessagingEnabled: null as boolean | null,
+    PushEnabled: null as boolean | null, DesktopOSEnabled: null as boolean | null, MessagingEnabled: null as boolean | null,
     TransactionGroup: null as unknown,
     Save: vi.fn().mockResolvedValue(true),
   };
@@ -72,16 +72,29 @@ function createStubOSNotificationService(initialPermission: PermissionState = 'd
   const permission$ = new BehaviorSubject<PermissionState>(initialPermission);
   const dismissed$ = new BehaviorSubject<boolean>(false);
   const enabled$ = new BehaviorSubject<boolean>(true);
+  const webPushSubscribed$ = new BehaviorSubject<boolean>(false);
+  const webPushConfig$ = new BehaviorSubject<{ WebPushEnabled: boolean; VapidPublicKey: string | null; MinPrivacyMode: 'Full' | 'TitleOnly' | 'Generic' }>({
+    WebPushEnabled: false,
+    VapidPublicKey: null,
+    MinPrivacyMode: 'Full',
+  });
   return {
     HostKind: 'browser' as const,
     PermissionState$: permission$,
     BannerDismissed$: dismissed$,
     EnabledPreference$: enabled$,
+    WebPushSubscribed$: webPushSubscribed$,
+    WebPushConfig$: webPushConfig$,
+    get CurrentWebPushConfig() {
+      return webPushConfig$.value;
+    },
     RefreshPermissionState: vi.fn(async () => permission$.value),
     RequestPermission: vi.fn(async () => {
       permission$.next('granted');
       return 'granted' as PermissionState;
     }),
+    SubscribeWebPush: vi.fn().mockResolvedValue({ Success: true }),
+    UnsubscribeWebPush: vi.fn().mockResolvedValue(true),
     DismissBanner: vi.fn(() => dismissed$.next(true)),
     SetEnabledPreference: vi.fn((val: boolean) => enabled$.next(val)),
     Dispatch: vi.fn().mockResolvedValue({ Delivered: true, NotificationId: 'test' }),
@@ -120,31 +133,34 @@ describe('NotificationPreferencesComponent (DOM)', () => {
     const provider = providerThatSaves(newPreference());
     const fixture = await render(provider);
     const channels = queryAll(fixture, '.channel-checkbox span').map((e) => e.textContent?.trim());
-    expect(channels).toEqual(['In-App', 'Email', 'SMS', 'Push', 'Chat Apps']);
+    expect(channels).toEqual(['In-App', 'Email', 'SMS', 'Desktop / Browser OS', 'Mobile Push', 'Chat Apps']);
     expect(config).toHaveBeenCalledWith(false, undefined, provider);
   });
 
-  it('hides the Chat Apps channel when the server has no chat app while keeping Push visible', async () => {
+  it('hides the Chat Apps channel when the server has no chat app while keeping Desktop/Browser OS and Mobile Push visible', async () => {
     stubChatApps([]);
     const fixture = await render(providerThatSaves(newPreference()));
     const channels = queryAll(fixture, '.channel-checkbox span').map((e) => e.textContent?.trim());
-    expect(channels).toEqual(['In-App', 'Email', 'SMS', 'Push']);
+    expect(channels).toEqual(['In-App', 'Email', 'SMS', 'Desktop / Browser OS', 'Mobile Push']);
   });
 
   it('hides the Chat Apps channel when the server cannot list its chat apps', async () => {
     stubChatApps(null);
     const fixture = await render(providerThatSaves(newPreference()));
     const channels = queryAll(fixture, '.channel-checkbox span').map((e) => e.textContent?.trim());
-    expect(channels).toEqual(['In-App', 'Email', 'SMS', 'Push']);
+    expect(channels).toEqual(['In-App', 'Email', 'SMS', 'Desktop / Browser OS', 'Mobile Push']);
   });
 
-  it('saves the Push choice as the PushEnabled preference and reverts on cancel', async () => {
+  it('saves Desktop / Browser OS (DesktopOSEnabled) and Mobile Push (PushEnabled) independently and reverts on cancel', async () => {
     stubChatApps([]);
     const preference = newPreference();
     const fixture = await render(providerThatSaves(preference));
-    const pushCheckbox = queryAll(fixture, '.channel-checkbox input')[3] as HTMLInputElement;
+    const checkboxes = queryAll(fixture, '.channel-checkbox input') as HTMLInputElement[];
+    const desktopOSCheckbox = checkboxes[3];
+    const mobilePushCheckbox = checkboxes[4];
 
-    pushCheckbox.click();
+    desktopOSCheckbox.click();
+    mobilePushCheckbox.click();
     await fixture.whenStable();
     expect(fixture.componentInstance.HasChanges).toBe(true);
 
@@ -152,15 +168,63 @@ describe('NotificationPreferencesComponent (DOM)', () => {
     cancelButton.click();
     await fixture.whenStable();
     expect(fixture.componentInstance.HasChanges).toBe(false);
+    expect(fixture.componentInstance.ViewModels[0].desktopOSEnabled).toBe(false);
     expect(fixture.componentInstance.ViewModels[0].pushEnabled).toBe(false);
 
-    pushCheckbox.click();
+    desktopOSCheckbox.click();
     await fixture.whenStable();
     await fixture.componentInstance.save();
 
-    expect(preference.PushEnabled).toBe(true);
+    expect(preference.DesktopOSEnabled).toBe(true);
+    expect(preference.PushEnabled).toBe(false);
     expect(preference.Enabled).toBe(true);
     expect(preference.Save).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders Delivery/Privacy/Quiet Hours controls and persists changes via UserInfoEngine', async () => {
+    stubChatApps([]);
+    const setSettingSpy = vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => {});
+    const fixture = await render(providerThatSaves(newPreference()));
+
+    fixture.componentInstance.DeliveryPrefs.PrivacyMode = 'TitleOnly';
+    fixture.componentInstance.OnPauseForOneHour();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.IsAlertsPaused).toBe(true);
+    expect(setSettingSpy).toHaveBeenCalledWith(
+      'mj.notifications.deliveryPrefs.v1',
+      expect.stringContaining('"PrivacyMode":"TitleOnly"'),
+    );
+
+    fixture.componentInstance.OnResumeAlerts();
+    expect(fixture.componentInstance.IsAlertsPaused).toBe(false);
+  });
+
+  it('renders Registered Devices and revokes a device by setting IsActive = false', async () => {
+    stubChatApps([]);
+    const fakeDevice = {
+      ID: 'dev-web-1',
+      DeviceName: 'Chrome on macOS',
+      Platform: 'Web',
+      Provider: 'WebPush',
+      NotificationPrivacyMode: null as string | null,
+      IsActive: true,
+      Save: vi.fn().mockResolvedValue(true),
+    };
+    const provider = providerThatSaves(newPreference());
+    (provider as unknown as { RunView: ReturnType<typeof vi.fn> }).RunView = vi.fn().mockResolvedValue({
+      Success: true,
+      Results: [fakeDevice],
+    });
+    const fixture = await render(provider);
+
+    expect(fixture.componentInstance.RegisteredDevices).toHaveLength(1);
+    expect(fixture.nativeElement.textContent).toContain('Chrome on macOS');
+
+    await fixture.componentInstance.OnRevokeDevice(fakeDevice as unknown as import('@memberjunction/core-entities').MJUserPushDeviceEntity);
+    expect(fakeDevice.IsActive).toBe(false);
+    expect(fakeDevice.Save).toHaveBeenCalledTimes(1);
+    expect(fixture.componentInstance.RegisteredDevices).toHaveLength(0);
   });
 
   it('renders the OS notification permission status card in Settings mode across permission states', async () => {
@@ -183,7 +247,7 @@ describe('NotificationPreferencesComponent (DOM)', () => {
     stubChatApps(['Teams']);
     const preference = newPreference();
     const fixture = await render(providerThatSaves(preference));
-    const chatApps = queryAll(fixture, '.channel-checkbox input')[4] as HTMLInputElement;
+    const chatApps = queryAll(fixture, '.channel-checkbox input')[5] as HTMLInputElement;
 
     chatApps.click();
     await fixture.whenStable();
@@ -211,7 +275,7 @@ describe('NotificationPreferencesComponent (DOM)', () => {
     (provider as unknown as { CreateTransactionGroup: () => Promise<unknown> }).CreateTransactionGroup = async () => ({ Submit: submit });
 
     const fixture = await render(provider);
-    const chatApps = queryAll(fixture, '.channel-checkbox input')[4] as HTMLInputElement;
+    const chatApps = queryAll(fixture, '.channel-checkbox input')[5] as HTMLInputElement;
     chatApps.click();
     await fixture.whenStable();
     await fixture.componentInstance.save();

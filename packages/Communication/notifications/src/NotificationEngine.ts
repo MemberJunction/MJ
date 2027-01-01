@@ -10,7 +10,7 @@ import {
 } from '@memberjunction/core-entities';
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { CommunicationEngine, ResolveNotificationCommunicationSender } from '@memberjunction/communication-engine';
-import { MaskPhoneNumber, Message } from '@memberjunction/communication-types';
+import { MaskPhoneNumber, Message, type ProviderCredentialsBase } from '@memberjunction/communication-types';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
   SendNotificationParams,
@@ -107,6 +107,18 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   /** Communication provider that sends mobile push notifications. Order: this property, `NOTIFICATION_PUSH_PROVIDER`, `Expo Push`. */
   public static PushProviderName: string | undefined;
 
+  /** Communication provider that sends Browser Web Push notifications. Order: this property, `NOTIFICATION_WEB_PUSH_PROVIDER`, `Web Push`. */
+  public static WebPushProviderName: string | undefined;
+
+  /**
+   * Optional VAPID credentials for Browser Web Push (`mj.config.cjs` `notifications.webPush`).
+   * Falls back to `VAPID_SUBJECT` / `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` env vars when unset.
+   * NEVER expose `privateKey` to clients.
+   */
+  public static WebPushCredentials:
+    | (ProviderCredentialsBase & { subject?: string; publicKey?: string; privateKey?: string; ttlSeconds?: number })
+    | undefined;
+
   /**
    * Optional admin org-wide minimum lock-screen / OS banner privacy floor (Decision A4):
    * `'Full' | 'TitleOnly' | 'Generic'`. Configured via `mj.config.cjs` `notifications.minPrivacyMode`
@@ -182,6 +194,28 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   /** The push provider name in effect, and the setting it came from (for error messages). */
   public static ResolvePushProvider(): { name: string; setting: string } {
     return ResolveProviderSetting(NotificationEngine.PushProviderName, 'notifications.pushProvider', 'NOTIFICATION_PUSH_PROVIDER', 'Expo Push');
+  }
+
+  /** The Web Push provider name in effect, and the setting it came from (for error messages). */
+  public static ResolveWebPushProvider(): { name: string; setting: string } {
+    return ResolveProviderSetting(
+      NotificationEngine.WebPushProviderName,
+      'notifications.webPushProvider',
+      'NOTIFICATION_WEB_PUSH_PROVIDER',
+      'Web Push',
+    );
+  }
+
+  /** Returns the resolved VAPID public configuration safe to expose to authenticated clients (never privateKey). */
+  public static ResolveWebPushClientConfig(): { WebPushEnabled: boolean; VapidPublicKey: string | null } {
+    const subject = (NotificationEngine.WebPushCredentials?.subject ?? process.env.VAPID_SUBJECT ?? '').trim();
+    const publicKey = (NotificationEngine.WebPushCredentials?.publicKey ?? process.env.VAPID_PUBLIC_KEY ?? '').trim();
+    const privateKey = (NotificationEngine.WebPushCredentials?.privateKey ?? process.env.VAPID_PRIVATE_KEY ?? '').trim();
+    const enabled = subject.length > 0 && publicKey.length > 0 && privateKey.length > 0;
+    return {
+      WebPushEnabled: enabled,
+      VapidPublicKey: enabled ? publicKey : null,
+    };
   }
 
   /** Resolves the admin org-wide minimum privacy floor (Decision A4), defaulting to `'Full'`. */
@@ -640,14 +674,14 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
         }
       }
 
-      // 10. Forward to registered desktop/browser OS notification dispatchers - fire and forget
+      // 10. Forward to registered desktop/browser OS notification dispatchers & closed-tab Web Push (Decision A1/A2/A5)
       if (channels.desktopOS) {
         if (quietEval.Suppressed) {
           LogStatus(
             `[NotificationEngine] Suppressing desktopOS alerts for user ${params.userId} (type '${type.Name}'): ${quietEval.Reason}.`,
           );
         } else {
-          result.desktopOSSent = this.startDesktopOS(
+          const dispatcherAccepted = this.startDesktopOS(
             params,
             type,
             deliveryUser,
@@ -661,6 +695,23 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
               DesktopActive: presence.DesktopConnected,
             },
           );
+          let webPushStarted = false;
+          // Decision A5: suppress closed-tab Browser Web Push while DesktopApp is actively connected
+          if (!presence.DesktopConnected && NotificationEngine.ResolveWebPushClientConfig().WebPushEnabled) {
+            webPushStarted = true;
+            this.DispatchPushNotifications(
+              params,
+              type,
+              deliveryUser,
+              result.inAppNotificationId,
+              deliveryPrefs,
+              'web',
+            ).catch((error) => {
+              const errorMessage = error instanceof Error ? error.message : String(error);
+              LogError(`Web Push delivery failed for notification type ${type.Name}: ${errorMessage}`);
+            });
+          }
+          result.desktopOSSent = dispatcherAccepted || webPushStarted;
         }
       }
 
@@ -1339,6 +1390,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     deliveryUser: UserInfo,
     inAppNotificationId?: string,
     preloadedDeliveryPrefs?: UserNotificationDeliveryPreferences,
+    targetScope: 'mobile' | 'web' | 'all' = 'mobile',
   ): Promise<PushDispatchResult> {
     const summary: PushDispatchResult = {
       Attempted: 0,
@@ -1352,14 +1404,23 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     }
 
     const devices = await this.loadUserPushDevices(params.userId, deliveryUser);
-    const allExpoDevices = devices.filter((d) => d.Provider === 'Expo' && Boolean(d.DeviceToken?.trim()));
-    const activeExpoDevices = allExpoDevices.filter((d) => d.IsActive);
-    const legacyTokens = allExpoDevices.length === 0
-      ? await this.loadLegacyPushTokens(params.userId, deliveryUser)
-      : [];
+    const includeMobile = targetScope === 'mobile' || targetScope === 'all';
+    const includeWeb = targetScope === 'web' || targetScope === 'all';
 
-    if (activeExpoDevices.length === 0 && legacyTokens.length === 0) {
-      LogStatus(`[NotificationEngine] No active push devices registered for user ${params.userId} (type '${type.Name}').`);
+    const allExpoDevices = includeMobile
+      ? devices.filter((d) => d.Provider === 'Expo' && Boolean(d.DeviceToken?.trim()))
+      : [];
+    const activeExpoDevices = allExpoDevices.filter((d) => d.IsActive);
+    const activeWebPushDevices = includeWeb
+      ? devices.filter((d) => d.Provider === 'WebPush' && d.IsActive && Boolean(d.DeviceToken?.trim()))
+      : [];
+    const legacyTokens =
+      includeMobile && allExpoDevices.length === 0
+        ? await this.loadLegacyPushTokens(params.userId, deliveryUser)
+        : [];
+
+    if (activeExpoDevices.length === 0 && activeWebPushDevices.length === 0 && legacyTokens.length === 0) {
+      LogStatus(`[NotificationEngine] No active push devices registered for user ${params.userId} (type '${type.Name}', scope '${targetScope}').`);
       return summary;
     }
 
@@ -1372,39 +1433,63 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     if (!commEngine.Loaded) {
       await commEngine.Config(false, commContextUser);
     }
-    const providerName = this.requireConfiguredProvider(commEngine, NotificationEngine.ResolvePushProvider());
 
-    for (const device of activeExpoDevices) {
-      const effectivePrivacy = ResolveEffectivePrivacyMode(
-        deliveryPrefs.PrivacyMode,
-        device.NotificationPrivacyMode,
-        orgMinPrivacy,
-      );
-      await this.dispatchToPushDevice(
-        device,
-        providerName,
-        commEngine,
-        params,
-        type,
-        commContextUser,
-        summary,
-        inAppNotificationId,
-        effectivePrivacy,
-      );
+    if (activeExpoDevices.length > 0 || legacyTokens.length > 0) {
+      const providerName = this.requireConfiguredProvider(commEngine, NotificationEngine.ResolvePushProvider());
+      for (const device of activeExpoDevices) {
+        const effectivePrivacy = ResolveEffectivePrivacyMode(
+          deliveryPrefs.PrivacyMode,
+          device.NotificationPrivacyMode,
+          orgMinPrivacy,
+        );
+        await this.dispatchToPushDevice(
+          device,
+          providerName,
+          commEngine,
+          params,
+          type,
+          commContextUser,
+          summary,
+          inAppNotificationId,
+          effectivePrivacy,
+        );
+      }
+      const legacyPrivacy = ResolveEffectivePrivacyMode(deliveryPrefs.PrivacyMode, null, orgMinPrivacy);
+      for (const token of legacyTokens) {
+        await this.dispatchToLegacyPushToken(
+          token,
+          providerName,
+          commEngine,
+          params,
+          type,
+          commContextUser,
+          summary,
+          inAppNotificationId,
+          legacyPrivacy,
+        );
+      }
     }
-    const legacyPrivacy = ResolveEffectivePrivacyMode(deliveryPrefs.PrivacyMode, null, orgMinPrivacy);
-    for (const token of legacyTokens) {
-      await this.dispatchToLegacyPushToken(
-        token,
-        providerName,
-        commEngine,
-        params,
-        type,
-        commContextUser,
-        summary,
-        inAppNotificationId,
-        legacyPrivacy,
-      );
+
+    if (activeWebPushDevices.length > 0) {
+      const webPushProviderName = this.requireConfiguredProvider(commEngine, NotificationEngine.ResolveWebPushProvider());
+      for (const device of activeWebPushDevices) {
+        const effectivePrivacy = ResolveEffectivePrivacyMode(
+          deliveryPrefs.PrivacyMode,
+          device.NotificationPrivacyMode,
+          orgMinPrivacy,
+        );
+        await this.dispatchToWebPushDevice(
+          device,
+          webPushProviderName,
+          commEngine,
+          params,
+          type,
+          commContextUser,
+          summary,
+          inAppNotificationId,
+          effectivePrivacy,
+        );
+      }
     }
 
     return summary;
@@ -1600,6 +1685,56 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     }
 
     const errorMessage = sendResult?.Error || 'Push delivery failed with no provider error message';
+    summary.Errors.push(`Device ${device.ID} (${device.Platform}): ${errorMessage}`);
+    await this.recordPushDeviceFailure(device, errorMessage, summary);
+  }
+
+  /** Dispatches a single Web Push (VAPID) alert to a registered browser `MJ: User Push Devices` row. */
+  private async dispatchToWebPushDevice(
+    device: MJUserPushDeviceEntity,
+    providerName: string,
+    commEngine: CommunicationEngine,
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+    commContextUser: UserInfo,
+    summary: PushDispatchResult,
+    inAppNotificationId?: string,
+    privacyMode: NotificationPrivacyMode = 'Full',
+  ): Promise<void> {
+    summary.Attempted += 1;
+    const message = this.buildPushMessage(device.DeviceToken, params, type, inAppNotificationId, privacyMode);
+    const existingCtx = (message.ContextData ?? {}) as Record<string, unknown>;
+    const normalizedTag = inAppNotificationId
+      ? `mj-notif:${inAppNotificationId.trim().toLowerCase()}`
+      : undefined;
+    const priority = normalizePriorityForSave(params.priority ?? type.DefaultPriority ?? 'Normal');
+    message.ContextData = {
+      ...existingCtx,
+      webPushSubscription: device.SubscriptionData ?? null,
+      ...(normalizedTag ? { webPushTag: normalizedTag } : {}),
+      pushPriority: priority === 'High' ? 'high' : priority === 'Low' ? 'low' : 'normal',
+    };
+
+    const webPushCreds = NotificationEngine.WebPushCredentials
+      ? { ...NotificationEngine.WebPushCredentials }
+      : undefined;
+    const sendResult = await commEngine.SendSingleMessage(
+      providerName,
+      'Push',
+      message,
+      undefined,
+      false,
+      webPushCreds,
+      commContextUser,
+    );
+
+    if (sendResult?.Success === true) {
+      summary.Succeeded += 1;
+      await this.clearPushDeviceErrorIfPresent(device);
+      return;
+    }
+
+    const errorMessage = sendResult?.Error || 'Web Push delivery failed with no provider error message';
     summary.Errors.push(`Device ${device.ID} (${device.Platform}): ${errorMessage}`);
     await this.recordPushDeviceFailure(device, errorMessage, summary);
   }
@@ -1880,9 +2015,18 @@ function defaultUnrefScheduler(delayMs: number, callback: () => void): () => voi
   return () => clearTimeout(timer);
 }
 
-/** True when a push provider error indicates the recipient device token is no longer registered. */
+/** True when a push provider error indicates the recipient device token or Web Push subscription is no longer registered. */
 function isDeviceNotRegisteredError(errorMessage: string | null | undefined): boolean {
-  return Boolean(errorMessage && errorMessage.toLowerCase().includes('devicenotregistered'));
+  if (!errorMessage) {
+    return false;
+  }
+  const lower = errorMessage.toLowerCase();
+  return (
+    lower.includes('devicenotregistered') ||
+    lower.includes('webpushsubscriptionexpired') ||
+    lower.includes('http 410') ||
+    lower.includes('http 404')
+  );
 }
 
 /**

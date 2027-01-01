@@ -1,15 +1,43 @@
 import { ChangeDetectorRef, Component, OnInit, inject } from '@angular/core';
-import { LogError, Metadata } from '@memberjunction/core';
+import { LogError, RunView } from '@memberjunction/core';
 import {
   MessagingAppEngine,
   MJUserNotificationTypeEntity,
   MJUserNotificationPreferenceEntity,
+  MJUserPushDeviceEntity,
   UserInfoEngine,
 } from '@memberjunction/core-entities';
 import { SharedService } from '@memberjunction/ng-shared';
-import { UUIDsEqual } from '@memberjunction/global';
+import { OSNotificationService } from '@memberjunction/ng-notifications';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+
+type DevicePrivacyMode = NonNullable<MJUserPushDeviceEntity['NotificationPrivacyMode']>;
+
+const DELIVERY_PREFS_SETTING_KEY = 'mj.notifications.deliveryPrefs.v1';
+const PAUSE_ONE_HOUR_MS = 60 * 60 * 1000; // 1-hour quick snooze duration for OS & Mobile Push alerts
+
+interface DeliveryPrefsModel {
+  QuietHours: {
+    Enabled: boolean;
+    StartLocalTime: string;
+    EndLocalTime: string;
+    Timezone: string;
+    AllowHighPriorityBypass: boolean;
+  };
+  PausedUntilIso: string | null;
+  PrivacyMode: DevicePrivacyMode;
+  SmartActiveDeviceSuppression: {
+    Enabled: boolean;
+    GraceWindowSeconds: number;
+  };
+  DesktopResident: {
+    KeepRunningInBackground: boolean;
+    LaunchAtLogin: boolean;
+  };
+}
+
 /**
  * View model for managing notification preferences in the UI.
  * Combines notification type definition with user's current preferences and change tracking.
@@ -25,8 +53,10 @@ interface NotificationPreferenceViewModel {
   emailEnabled: boolean;
   /** Current state: SMS notifications enabled */
   smsEnabled: boolean;
-  /** Current state: Mobile/Web push notifications (Push channel) enabled */
+  /** Current state: Mobile push notifications (Push channel — iOS/Android) enabled */
   pushEnabled: boolean;
+  /** Current state: Desktop / Browser OS notifications (Electron + Browser + Web Push) enabled */
+  desktopOSEnabled: boolean;
   /** Current state: chat app direct messages (Messaging channel) enabled */
   messagingEnabled: boolean;
   /** Whether this preference has been modified by the user */
@@ -37,8 +67,10 @@ interface NotificationPreferenceViewModel {
   originalEmailEnabled: boolean;
   /** Original value for rollback: SMS enabled state */
   originalSmsEnabled: boolean;
-  /** Original value for rollback: Push enabled state */
+  /** Original value for rollback: Mobile push enabled state */
   originalPushEnabled: boolean;
+  /** Original value for rollback: Desktop / Browser OS enabled state */
+  originalDesktopOSEnabled: boolean;
   /** Original value for rollback: chat app direct messages enabled state */
   originalMessagingEnabled: boolean;
 }
@@ -106,9 +138,33 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
   }
 
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly osNotifications = inject(OSNotificationService, { optional: true });
+
+  /** Active push device registrations owned by the current user (`MJ: User Push Devices`). */
+  public RegisteredDevices: MJUserPushDeviceEntity[] = [];
+  public LoadingDevices = false;
+  public RevokingDeviceId: string | null = null;
+
+  /** Per-user delivery ergonomics persisted via `UserInfoEngine` (`mj.notifications.deliveryPrefs.v1`). */
+  public DeliveryPrefs: DeliveryPrefsModel = this.createDefaultDeliveryPrefs();
+
+  /** Org-wide minimum lock-screen privacy floor reported by the server (`GetNotificationClientConfig`). */
+  public get OrgMinPrivacyMode(): DevicePrivacyMode {
+    return this.osNotifications?.CurrentWebPushConfig?.MinPrivacyMode ?? 'Full';
+  }
+
+  /** True when disruptive alerts are currently snoozed/paused. */
+  public get IsAlertsPaused(): boolean {
+    if (!this.DeliveryPrefs.PausedUntilIso) {
+      return false;
+    }
+    const ms = Date.parse(this.DeliveryPrefs.PausedUntilIso);
+    return Number.isFinite(ms) && ms > Date.now();
+  }
 
   constructor(private sharedService: SharedService) {
-    super();}
+    super();
+  }
 
   /**
    * Angular lifecycle hook - initializes the component by loading notification preferences.
@@ -154,6 +210,7 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
         const emailEnabled = existingPref?.EmailEnabled ?? type.DefaultEmail ?? false;
         const smsEnabled = existingPref?.SMSEnabled ?? type.DefaultSMS ?? false;
         const pushEnabled = existingPref?.PushEnabled ?? type.DefaultPush ?? false;
+        const desktopOSEnabled = existingPref?.DesktopOSEnabled ?? type.DefaultDesktopOS ?? false;
         const messagingEnabled = existingPref?.MessagingEnabled ?? type.DefaultMessaging ?? false;
 
         return {
@@ -163,17 +220,21 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
           emailEnabled,
           smsEnabled,
           pushEnabled,
+          desktopOSEnabled,
           messagingEnabled,
           changed: false,
           originalInAppEnabled: inAppEnabled,
           originalEmailEnabled: emailEnabled,
           originalSmsEnabled: smsEnabled,
           originalPushEnabled: pushEnabled,
+          originalDesktopOSEnabled: desktopOSEnabled,
           originalMessagingEnabled: messagingEnabled,
         };
       });
 
+      this.loadDeliveryPreferencesFromEngine();
       this.ChatAppNames = await chatAppNames;
+      await this.loadRegisteredDevices();
       this.Loading = false;
     } catch (error: unknown) {
       this.Loading = false;
@@ -216,6 +277,7 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
       vm.emailEnabled !== vm.originalEmailEnabled ||
       vm.smsEnabled !== vm.originalSmsEnabled ||
       vm.pushEnabled !== vm.originalPushEnabled ||
+      vm.desktopOSEnabled !== vm.originalDesktopOSEnabled ||
       vm.messagingEnabled !== vm.originalMessagingEnabled;
     this.HasChanges = this.ViewModels.some((v) => v.changed);
   }
@@ -252,13 +314,20 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
         }
 
         // Set Enabled based on whether any channel is enabled
-        pref.Enabled = vm.inAppEnabled || vm.emailEnabled || vm.smsEnabled || vm.pushEnabled || vm.messagingEnabled;
+        pref.Enabled =
+          vm.inAppEnabled ||
+          vm.emailEnabled ||
+          vm.smsEnabled ||
+          vm.pushEnabled ||
+          vm.desktopOSEnabled ||
+          vm.messagingEnabled;
 
         // Set the boolean channel fields
         pref.InAppEnabled = vm.inAppEnabled;
         pref.EmailEnabled = vm.emailEnabled;
         pref.SMSEnabled = vm.smsEnabled;
         pref.PushEnabled = vm.pushEnabled;
+        pref.DesktopOSEnabled = vm.desktopOSEnabled;
         pref.MessagingEnabled = vm.messagingEnabled;
         pref.TransactionGroup = transGroup;
         const queued = await pref.Save();
@@ -279,6 +348,7 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
           vm.originalEmailEnabled = vm.emailEnabled;
           vm.originalSmsEnabled = vm.smsEnabled;
           vm.originalPushEnabled = vm.pushEnabled;
+          vm.originalDesktopOSEnabled = vm.desktopOSEnabled;
           vm.originalMessagingEnabled = vm.messagingEnabled;
           vm.changed = false;
         });
@@ -308,10 +378,193 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
       vm.emailEnabled = vm.originalEmailEnabled;
       vm.smsEnabled = vm.originalSmsEnabled;
       vm.pushEnabled = vm.originalPushEnabled;
+      vm.desktopOSEnabled = vm.originalDesktopOSEnabled;
       vm.messagingEnabled = vm.originalMessagingEnabled;
       vm.changed = false;
     });
     this.HasChanges = false;
+  }
+
+  /** Persists updated Quiet Hours / Privacy Mode / Smart Suppression via UserInfoEngine. */
+  public OnDeliveryPrefsChange(): void {
+    try {
+      UserInfoEngine.Instance.SetSettingDebounced(
+        DELIVERY_PREFS_SETTING_KEY,
+        JSON.stringify(this.DeliveryPrefs),
+      );
+    } catch (error: unknown) {
+      LogError(`Failed to persist delivery preferences: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Temporarily pauses OS and Mobile Push notifications for 1 hour. */
+  public OnPauseForOneHour(): void {
+    this.DeliveryPrefs.PausedUntilIso = new Date(Date.now() + PAUSE_ONE_HOUR_MS).toISOString();
+    this.OnDeliveryPrefsChange();
+  }
+
+  /** Clears any active pause/snooze immediately. */
+  public OnResumeAlerts(): void {
+    this.DeliveryPrefs.PausedUntilIso = null;
+    this.OnDeliveryPrefsChange();
+  }
+
+  /** Updates the per-device lock-screen privacy override on a registered push device. */
+  public async OnDevicePrivacyChange(
+    device: MJUserPushDeviceEntity,
+    rawMode: string,
+  ): Promise<void> {
+    const nextMode: MJUserPushDeviceEntity['NotificationPrivacyMode'] =
+      rawMode === 'Full' || rawMode === 'TitleOnly' || rawMode === 'Generic' ? rawMode : null;
+    device.NotificationPrivacyMode = nextMode;
+    const saved = await device.Save();
+    if (saved) {
+      this.sharedService.CreateSimpleNotification('Device privacy setting updated', 'success', 2000);
+    } else {
+      this.sharedService.CreateSimpleNotification(
+        `Failed to update device privacy: ${device.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+        'error',
+        3000,
+      );
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Revokes a registered push device by marking `IsActive = false`. */
+  public async OnRevokeDevice(device: MJUserPushDeviceEntity): Promise<void> {
+    this.RevokingDeviceId = device.ID;
+    this.cdr.markForCheck();
+    try {
+      device.IsActive = false;
+      const saved = await device.Save();
+      if (saved) {
+        this.RegisteredDevices = this.RegisteredDevices.filter((d) => !UUIDsEqual(d.ID, device.ID));
+        this.sharedService.CreateSimpleNotification('Device revoked from push notifications', 'success', 2500);
+      } else {
+        this.sharedService.CreateSimpleNotification(
+          `Failed to revoke device: ${device.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+          'error',
+          3000,
+        );
+      }
+    } finally {
+      this.RevokingDeviceId = null;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Returns a Font Awesome icon class for a registered push device's platform. */
+  public GetDevicePlatformIcon(platform: MJUserPushDeviceEntity['Platform']): string {
+    switch (platform) {
+      case 'iOS':
+      case 'Android':
+        return 'fa-solid fa-mobile-screen-button';
+      case 'Desktop':
+        return 'fa-solid fa-desktop';
+      case 'Web':
+      default:
+        return 'fa-solid fa-globe';
+    }
+  }
+
+  private async loadRegisteredDevices(): Promise<void> {
+    const userId = this.ProviderToUse?.CurrentUser?.ID;
+    if (!userId) {
+      this.RegisteredDevices = [];
+      return;
+    }
+    this.LoadingDevices = true;
+    try {
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const res = await rv.RunView<MJUserPushDeviceEntity>({
+        EntityName: 'MJ: User Push Devices',
+        ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND IsActive=1`,
+        OrderBy: 'LastSeenAt DESC',
+        ResultType: 'entity_object',
+      });
+      this.RegisteredDevices = res.Success && Array.isArray(res.Results) ? res.Results : [];
+    } catch {
+      this.RegisteredDevices = [];
+    } finally {
+      this.LoadingDevices = false;
+    }
+  }
+
+  private loadDeliveryPreferencesFromEngine(): void {
+    const defaults = this.createDefaultDeliveryPrefs();
+    try {
+      const raw = UserInfoEngine.Instance.GetSetting(DELIVERY_PREFS_SETTING_KEY);
+      if (!raw) {
+        this.DeliveryPrefs = defaults;
+        return;
+      }
+      const parsed = JSON.parse(raw) as Partial<DeliveryPrefsModel>;
+      this.DeliveryPrefs = {
+        QuietHours: {
+          Enabled: parsed.QuietHours?.Enabled === true,
+          StartLocalTime: parsed.QuietHours?.StartLocalTime || defaults.QuietHours.StartLocalTime,
+          EndLocalTime: parsed.QuietHours?.EndLocalTime || defaults.QuietHours.EndLocalTime,
+          Timezone: parsed.QuietHours?.Timezone || defaults.QuietHours.Timezone,
+          AllowHighPriorityBypass: parsed.QuietHours?.AllowHighPriorityBypass === true,
+        },
+        PausedUntilIso: typeof parsed.PausedUntilIso === 'string' ? parsed.PausedUntilIso : null,
+        PrivacyMode:
+          parsed.PrivacyMode === 'Full' || parsed.PrivacyMode === 'TitleOnly' || parsed.PrivacyMode === 'Generic'
+            ? parsed.PrivacyMode
+            : defaults.PrivacyMode,
+        SmartActiveDeviceSuppression: {
+          Enabled:
+            typeof parsed.SmartActiveDeviceSuppression?.Enabled === 'boolean'
+              ? parsed.SmartActiveDeviceSuppression.Enabled
+              : defaults.SmartActiveDeviceSuppression.Enabled,
+          GraceWindowSeconds:
+            typeof parsed.SmartActiveDeviceSuppression?.GraceWindowSeconds === 'number'
+              ? parsed.SmartActiveDeviceSuppression.GraceWindowSeconds
+              : defaults.SmartActiveDeviceSuppression.GraceWindowSeconds,
+        },
+        DesktopResident: {
+          KeepRunningInBackground:
+            typeof parsed.DesktopResident?.KeepRunningInBackground === 'boolean'
+              ? parsed.DesktopResident.KeepRunningInBackground
+              : defaults.DesktopResident.KeepRunningInBackground,
+          LaunchAtLogin:
+            typeof parsed.DesktopResident?.LaunchAtLogin === 'boolean'
+              ? parsed.DesktopResident.LaunchAtLogin
+              : defaults.DesktopResident.LaunchAtLogin,
+        },
+      };
+    } catch {
+      this.DeliveryPrefs = defaults;
+    }
+  }
+
+  private createDefaultDeliveryPrefs(): DeliveryPrefsModel {
+    let detectedTz = 'UTC';
+    try {
+      detectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    } catch {
+      detectedTz = 'UTC';
+    }
+    return {
+      QuietHours: {
+        Enabled: false,
+        StartLocalTime: '22:00',
+        EndLocalTime: '07:00',
+        Timezone: detectedTz,
+        AllowHighPriorityBypass: false,
+      },
+      PausedUntilIso: null,
+      PrivacyMode: 'Full',
+      SmartActiveDeviceSuppression: {
+        Enabled: true,
+        GraceWindowSeconds: 60,
+      },
+      DesktopResident: {
+        KeepRunningInBackground: true,
+        LaunchAtLogin: false,
+      },
+    };
   }
 
   /**
