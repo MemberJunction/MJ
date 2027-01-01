@@ -319,6 +319,41 @@ describe('ProjectFormModalComponent (DOM) — live preview, prefill, and inline 
     expect(chip.querySelector('.fa-flask')).not.toBeNull();
   });
 
+  it('prevents premature horizontal/vertical clipping of project names in live preview chip and name input', () => {
+    const longProjectName = 'Global Enterprise Architecture & Q2 Planning';
+    const f = renderComponentFixture(ProjectFormModalComponent, {
+      imports: [CommonModule, FormsModule],
+      declarations: [ProjectFormModalComponent, StubDialogComponent, StubDialogActionsComponent],
+      inputs: {
+        environmentId: 'env1',
+        currentUser,
+        InitialName: longProjectName,
+        dialogRef: { Close: vi.fn() } as unknown as MJDialogRef,
+        Provider: { EntityByName: () => folderEntity(true) } as unknown as IMetadataProvider
+      },
+    });
+    const el = f.nativeElement as HTMLElement;
+    const chip = el.querySelector('[data-testid="project-live-preview-chip"]') as HTMLElement;
+    const previewName = chip.querySelector('.preview-name') as HTMLElement;
+    const nameInput = el.querySelector('#projectName') as HTMLInputElement;
+
+    expect(previewName.textContent?.trim()).toBe(longProjectName);
+    expect(previewName.getAttribute('title')).toBe(longProjectName);
+
+    const chipStyles = getComputedStyle(chip);
+    const previewNameStyles = getComputedStyle(previewName);
+    const inputStyles = getComputedStyle(nameInput);
+
+    expect(chipStyles.maxWidth).toBe('100%');
+    expect(['0', '0px']).toContain(chipStyles.minWidth);
+    expect(chipStyles.lineHeight).toBe('1.4');
+    expect(['0', '0px']).toContain(previewNameStyles.minWidth);
+    expect(previewNameStyles.lineHeight).toBe('1.4');
+    expect(previewNameStyles.textOverflow).toBe('ellipsis');
+    expect(inputStyles.boxSizing).toBe('border-box');
+    expect(inputStyles.lineHeight).toBe('1.45');
+  });
+
   it('confirms inline deletion in Edit mode, calls ConversationEngine.DeleteProject, and emits ProjectDeleted', async () => {
     const deleteSpy = vi.fn().mockResolvedValue(true);
     vi.spyOn(ConversationEngine, 'Instance', 'get').mockReturnValue({

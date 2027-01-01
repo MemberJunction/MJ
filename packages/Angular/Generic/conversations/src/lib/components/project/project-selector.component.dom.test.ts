@@ -313,4 +313,37 @@ describe('ProjectSelectorComponent (DOM) — Assign to Project Command Palette',
     expect(queryAll(f, '[data-testid="assign-project-row"]')).toHaveLength(3);
     errorSpy.mockRestore();
   });
+
+  it('renders project names unclipped with full-height line-height, min-width:0 flex shrinking, and full-name tooltips', async () => {
+    const longName = 'Enterprise Q2 Product Launch & Global GTM Planning';
+    runViewsSpy.mockResolvedValueOnce([
+      {
+        Success: true,
+        Results: [
+          makeProject({ ID: 'p-long', Name: longName, Description: 'Cross-functional rollout planning' }),
+        ],
+      },
+      { Success: true, Results: [makeConv('c-1', 'p-long')] },
+    ]);
+
+    const f = await renderPalette({ SelectedProjectId: 'p-long' });
+
+    const rowName = query(f, '.assign-row-name') as HTMLElement;
+    expect(rowName.textContent?.trim()).toBe(longName);
+    expect(rowName.getAttribute('title')).toBe(longName);
+    const rowNameStyles = getComputedStyle(rowName);
+    expect(rowNameStyles.lineHeight).toBe('1.4');
+    expect(['0', '0px']).toContain(rowNameStyles.minWidth);
+    expect(rowNameStyles.textOverflow).toBe('ellipsis');
+
+    const removeLabel = query(f, '.assign-remove-label') as HTMLElement;
+    expect(removeLabel.getAttribute('title')).toBe(`Remove from ${longName}`);
+    expect(getComputedStyle(removeLabel).lineHeight).toBe('1.4');
+
+    const checkBadge = query(f, '.assign-check') as HTMLElement;
+    expect(getComputedStyle(checkBadge).flexShrink).toBe('0');
+
+    const createText = query(f, '.assign-create-text') as HTMLElement;
+    expect(getComputedStyle(createText).lineHeight).toBe('1.4');
+  });
 });

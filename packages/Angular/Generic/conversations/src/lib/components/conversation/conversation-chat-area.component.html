@@ -112,7 +112,7 @@
               [ngClass]="ActiveProjectColorClass"
               data-testid="chat-header-project-pill"
               (click)="openProjectSelector()"
-              title="Click to assign or change Project">
+              [attr.title]="(ActiveProject?.Name || conversation!.Project || 'Project') + ' — click to change Project'">
               <i class="fa-solid {{ ActiveProjectIcon }}" aria-hidden="true"></i>
               <span>{{ ActiveProject?.Name || conversation!.Project || 'Project' }}</span>
               <i class="fa-solid fa-chevron-down project-tag-caret" aria-hidden="true"></i>
