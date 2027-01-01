@@ -2,7 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EMPTY } from 'rxjs';
 import { ChangeDetectorRef } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { RunView } from '@memberjunction/core';
+import {
+  RunView,
+  type ApplicationInfo,
+  type IMetadataProvider,
+  type RunViewResult,
+} from '@memberjunction/core';
 import { MJEventType, MJGlobal } from '@memberjunction/global';
 import { ArtifactFileService } from '@memberjunction/ng-artifacts';
 import { NavigationService } from '@memberjunction/ng-shared';
@@ -11,17 +16,43 @@ import { INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID } from '@memberjunction/inbox-core'
 import { InboxDashboardResourceComponent } from './inbox-dashboard-resource.component';
 import { INBOX_APPLICATION_ID } from './inbox-record-openers';
 
+type MockApplicationStub = Pick<ApplicationInfo, 'ID' | 'Name' | 'Path'>;
+type MockMetadataProviderStub = Pick<IMetadataProvider, 'Applications' | 'EntityByName'>;
+
+function toMetadataProvider(stub: MockMetadataProviderStub): IMetadataProvider {
+  return stub as unknown as IMetadataProvider;
+}
+
+function toApplications(apps: MockApplicationStub[]): ApplicationInfo[] {
+  return apps as unknown as ApplicationInfo[];
+}
+
+function createRunViewResult<T>(results: T[]): RunViewResult<T> {
+  return {
+    Success: true,
+    Results: results,
+    RowCount: results.length,
+    TotalRowCount: results.length,
+    ExecutionTime: 0,
+    ErrorMessage: '',
+  } satisfies Pick<
+    RunViewResult<T>,
+    'Success' | 'Results' | 'RowCount' | 'TotalRowCount' | 'ExecutionTime' | 'ErrorMessage'
+  >;
+}
+
 class TestableInboxDashboardResource extends InboxDashboardResourceComponent {
   public MockQueryParams: Record<string, string> = {};
-  public MockApplications: Array<{ ID: string; Name: string; Path?: string }> = [];
+  public MockApplications: MockApplicationStub[] = [];
   public readonly UpdateQueryParamsSpy = vi.fn();
   public readonly NotifyLoadCompleteSpy = vi.fn();
 
-  public override get ProviderToUse() {
-    return {
-      Applications: this.MockApplications,
+  public override get ProviderToUse(): IMetadataProvider {
+    const stub = {
+      Applications: toApplications(this.MockApplications),
       EntityByName: () => undefined,
-    } as never;
+    } satisfies Pick<IMetadataProvider, 'Applications' | 'EntityByName'>;
+    return toMetadataProvider(stub);
   }
 
   protected override GetQueryParams(): Record<string, string> {
@@ -253,10 +284,9 @@ describe('InboxDashboardResourceComponent — notifications deep-link & session 
     );
 
     // 2. Valid SourceConversationDetailID resolves ConversationID and opens Chat
-    runViewSpy.mockResolvedValueOnce({
-      Success: true,
-      Results: [{ ConversationID: '44444444-0001-4000-8000-000000000001' }],
-    } as never);
+    runViewSpy.mockResolvedValueOnce(
+      createRunViewResult([{ ConversationID: '44444444-0001-4000-8000-000000000001' }]),
+    );
     await comp.OnNotificationNavigateRequested({
       Kind: 'conversation',
       MessageID: '11111111-1111-4111-8111-111111111111',
@@ -267,9 +297,9 @@ describe('InboxDashboardResourceComponent — notifications deep-link & session 
     });
 
     // 3. Stale async lookup race (HIGH-2): user selects another notification while inbox lookup is in flight
-    let resolveLookup!: (value: unknown) => void;
+    let resolveLookup!: (value: RunViewResult) => void;
     runViewSpy.mockImplementationOnce(
-      () => new Promise((resolve) => { resolveLookup = resolve; }) as never,
+      () => new Promise<RunViewResult>((resolve) => { resolveLookup = resolve; }),
     );
     comp.SelectedNotificationID = 'notif-A';
     const pendingNav = comp.OnNotificationNavigateRequested({
@@ -278,7 +308,7 @@ describe('InboxDashboardResourceComponent — notifications deep-link & session 
     });
     // User switches to notif-B before RunView completes
     comp.OnNotificationSelected('notif-B');
-    resolveLookup({ Success: true, Results: [{ ThreadID: 'stale-thread-id' }] });
+    resolveLookup(createRunViewResult([{ ThreadID: 'stale-thread-id' }]));
     await pendingNav;
     expect(comp.SelectedNotificationID).toBe('notif-B');
     expect(comp.SelectedThreadID).not.toBe('stale-thread-id');
