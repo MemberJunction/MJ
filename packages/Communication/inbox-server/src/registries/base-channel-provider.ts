@@ -110,6 +110,7 @@ import {
   ValidateSafeHttpsUrl,
   type InboxAttachmentKind,
   type InboxChannelType,
+  type InboxDiscoverableChannelModel,
   type InboxMeetingInviteModel,
   type InboxReactionCapabilities,
 } from '@memberjunction/inbox-core';
@@ -358,7 +359,7 @@ function getTeamsStaleUnreadCursorMap(): UUIDMap<TeamsStaleUnreadCursor> {
 }
 
 /** Graph v1.0 base URL for delegated Microsoft Teams chat API calls. */
-const GRAPH_V1_BASE_URL = 'https://graph.microsoft.com/v1.0';
+export const GRAPH_V1_BASE_URL = 'https://graph.microsoft.com/v1.0';
 
 function getPendingLocalReadPushMap(): UUIDMap<Set<symbol>> {
   const store = GetGlobalObjectStore();
@@ -1218,6 +1219,8 @@ export interface InboxMessageReactionUser {
   Name: string;
   /** Stable self-identity flag set during personal-mailbox sync so identity mismatches still allow removal. */
   IsSelf?: boolean;
+  /** Optional ISO-8601 timestamp when this user added the reaction. */
+  ReactedAt?: string;
 }
 
 /** Canonical message emoji reaction aggregate persisted in `MJ: Inbox Messages.MetadataJSON`. */
@@ -1360,6 +1363,20 @@ export interface InboxChannelSyncResult {
   ErrorHealthStatus?: MJInboxAccountEntity['HealthStatus'];
   /** Optional provider Retry-After delay in seconds when HTTP 429 throttling occurred. */
   RetryAfterSeconds?: number;
+  /** True when the provider lacks tenant-admin-consented OAuth scopes (e.g. Teams `ChannelMessage.Read.All`). */
+  AdminConsentRequired?: boolean;
+  /** Missing delegated OAuth scopes reported during graceful scope degradation. */
+  MissingScopes?: string[];
+  /** Human-readable non-fatal status message describing missing scopes / admin consent requirements. */
+  ScopeStatusMessage?: string;
+}
+
+/** Result returned by {@link BaseInboxChannelProvider.ListDiscoverableChannels}. */
+export interface InboxDiscoverableChannelsProviderResult {
+  Channels: InboxDiscoverableChannelModel[];
+  AdminConsentRequired?: boolean;
+  MissingScopes?: string[];
+  WarningMessage?: string;
 }
 
 /**
@@ -1378,7 +1395,8 @@ export interface InboxReplyAudience {
 export type InboxComposeTarget =
   | { Source: 'Email' }
   | { Source: 'Slack'; ChannelID: string; ThreadTs?: string | null }
-  | { Source: 'Teams'; ChatID: string };
+  | { Source: 'Teams'; ChatID: string }
+  | { Source: 'TeamsChannel'; TeamID: string; ChannelID: string };
 
 /** Explicit Calendar RSVP decision for Calendar event threads. */
 export type InboxCalendarRsvpResponse = 'Accept' | 'TentativelyAccept' | 'Decline';
@@ -1633,6 +1651,7 @@ export function DeriveSourceChannelKind(
 ): MJInboxMessageEntity['SourceChannelKind'] {
   switch (channelType.DriverClass) {
     case 'TeamsDelegatedChat':
+    case 'TeamsDelegatedChannels':
       return 'Teams';
     case 'Slack':
       return 'Slack';
@@ -1679,7 +1698,7 @@ export function ResolveSourceChannelKind(options: {
   ChannelType?: Pick<MJInboxChannelTypeEntity, 'DriverClass' | 'Name'> | null;
 }): MJInboxMessageEntity['SourceChannelKind'] {
   if (options.ComposeTarget) {
-    return options.ComposeTarget.Source;
+    return options.ComposeTarget.Source === 'TeamsChannel' ? 'Teams' : options.ComposeTarget.Source;
   }
   if (options.ThreadMessages && options.ThreadMessages.length > 0) {
     const nonDraft = [...options.ThreadMessages].reverse().find((m) => !m.IsDraft && m.SourceChannelKind);
@@ -2188,6 +2207,16 @@ export abstract class BaseInboxChannelProvider {
     _ctx: InboxChannelProviderContext,
   ): Promise<InboxAccountFolderInfo[]> {
     return [];
+  }
+
+  /**
+   * Optional channel discovery hook for channel-based providers (e.g. Teams Channels, Slack)
+   * returning all channels the user can subscribe to or suppress via `ChannelSubscriptionConfig`.
+   */
+  public async ListDiscoverableChannels(
+    _ctx: InboxChannelProviderContext,
+  ): Promise<InboxDiscoverableChannelsProviderResult> {
+    return { Channels: [] };
   }
 
   /**
@@ -3225,7 +3254,11 @@ function shouldRefreshTeamsThreadSubject(
   sourceChannelKind: MJInboxMessageEntity['SourceChannelKind'] | undefined,
   authoritativeSubject: boolean | undefined,
 ): boolean {
-  if (driverClass !== 'TeamsDelegatedChat' && sourceChannelKind !== 'Teams') {
+  if (
+    driverClass !== 'TeamsDelegatedChat' &&
+    driverClass !== 'TeamsDelegatedChannels' &&
+    sourceChannelKind !== 'Teams'
+  ) {
     return false;
   }
   const nextTrimmed = candidateSubject.trim();
@@ -3551,6 +3584,15 @@ export function ReconcileSharedMailboxReactionsOnSync(
 }
 
 /** Shared persistence helper for upserting synced messages into `MJ: Inbox Threads` & `MJ: Inbox Messages`. */
+export async function UpsertSyncedMessage(
+  ctx: Parameters<typeof upsertSyncedMessage>[0],
+  data: Parameters<typeof upsertSyncedMessage>[1],
+  syncBatchMemo?: Parameters<typeof upsertSyncedMessage>[2],
+  txHooks?: Parameters<typeof upsertSyncedMessage>[3],
+): ReturnType<typeof upsertSyncedMessage> {
+  return upsertSyncedMessage(ctx, data, syncBatchMemo, txHooks);
+}
+
 async function upsertSyncedMessage(
   ctx: InboxChannelProviderContext,
   data: {
@@ -3588,6 +3630,14 @@ async function upsertSyncedMessage(
      */
     OutboundVerified?: boolean;
     ExtraMetadata?: Record<string, unknown>;
+    /** Optional insert-time trust classification (prevents brief default `'Trusted'` window on inbound rows). */
+    TrustState?: MJInboxMessageEntity['TrustState'];
+    /** Optional insert-time sanitizer status (prevents brief default `'Clean'` window on inbound rows). */
+    SanitizerStatus?: MJInboxMessageEntity['SanitizerStatus'];
+    /** Optional insert-time serialized Tier-0 sanitizer summary JSON. */
+    SanitizerSummaryJSON?: MJInboxMessageEntity['SanitizerSummaryJSON'];
+    /** Optional insert-time serialized rule/policy evaluation JSON. */
+    RuleEvaluationJSON?: MJInboxMessageEntity['RuleEvaluationJSON'];
     /** When explicitly provided (e.g. tenant-aware Teams chat membership), overrides domain-only external inference. */
     AuthoritativeIsExternal?: boolean;
     /** Optional external participants list to persist in `MJ: Inbox Threads.ExternalParticipantsJSON`. */
@@ -3625,7 +3675,9 @@ async function upsertSyncedMessage(
     DEFAULT_SUBJECT_MAX_LENGTH,
   );
   const isTeamsChannel =
-    ctx.ChannelType.DriverClass === 'TeamsDelegatedChat' || data.SourceChannelKind === 'Teams';
+    ctx.ChannelType.DriverClass === 'TeamsDelegatedChat' ||
+    ctx.ChannelType.DriverClass === 'TeamsDelegatedChannels' ||
+    data.SourceChannelKind === 'Teams';
 
   const isVerifiedOutbound = data.Direction === 'Outbound' && data.OutboundVerified !== false;
   const effectiveIsRead = isVerifiedOutbound ? true : Boolean(data.IsRead);
@@ -4262,6 +4314,18 @@ async function upsertSyncedMessage(
     msg.IsRead = effectiveIsRead;
     msg.IsDraft = false;
     msg.OutboxState = data.Direction === 'Outbound' ? 'Sent' : 'None';
+    if (data.TrustState !== undefined) {
+      msg.TrustState = data.TrustState;
+    }
+    if (data.SanitizerStatus !== undefined) {
+      msg.SanitizerStatus = data.SanitizerStatus;
+    }
+    if (data.SanitizerSummaryJSON !== undefined) {
+      msg.SanitizerSummaryJSON = data.SanitizerSummaryJSON;
+    }
+    if (data.RuleEvaluationJSON !== undefined) {
+      msg.RuleEvaluationJSON = data.RuleEvaluationJSON;
+    }
     const pendingIngestionMarker =
       data.Direction === 'Inbound'
         ? { triagePendingReason: 'INGESTION_PENDING', triagePendingAt: new Date().toISOString() }
@@ -4811,7 +4875,7 @@ export function ParseOutlookGraphReactions(
 
   const addReaction = (
     rawTypeOrEmoji: string,
-    reactor: { ID?: string; Name?: string; Email?: string },
+    reactor: { ID?: string; Name?: string; Email?: string; ReactedAt?: string },
     forceIsMe = false,
   ): void => {
     const reactionType = MapOutlookEmojiToReactionType(rawTypeOrEmoji);
@@ -4825,6 +4889,7 @@ export function ParseOutlookGraphReactions(
     const emailLower = (reactor.Email ?? '').trim().toLowerCase();
     const displayName = (reactor.Name ?? reactor.Email ?? 'Someone').trim() || 'Someone';
     const uid = (reactor.ID ?? '').trim();
+    const reactedAt = (reactor.ReactedAt ?? '').trim();
     const isMe =
       !isOrgShared &&
       (forceIsMe ||
@@ -4837,6 +4902,7 @@ export function ParseOutlookGraphReactions(
         ...(reactor.Email?.trim() ? { Email: reactor.Email.trim() } : {}),
         Name: displayName,
         ...(isMe ? { IsSelf: true } : {}),
+        ...(reactedAt ? { ReactedAt: reactedAt } : {}),
       });
     }
     if (isMe) {
@@ -4850,6 +4916,7 @@ export function ParseOutlookGraphReactions(
       const entry = raw as {
         reactionType?: unknown;
         type?: unknown;
+        createdDateTime?: unknown;
         user?: {
           id?: unknown;
           displayName?: unknown;
@@ -4879,7 +4946,11 @@ export function ParseOutlookGraphReactions(
         (typeof entry.user?.id === 'string' && entry.user.id.trim()) ||
         (typeof entry.user?.user?.id === 'string' && entry.user.user.id.trim()) ||
         undefined;
-      addReaction(rawType, { ID: reactorId, Name: reactorName, Email: reactorEmail });
+      const reactedAt =
+        typeof entry.createdDateTime === 'string' && entry.createdDateTime.trim()
+          ? entry.createdDateTime.trim()
+          : undefined;
+      addReaction(rawType, { ID: reactorId, Name: reactorName, Email: reactorEmail, ReactedAt: reactedAt });
     }
   }
 
@@ -4918,7 +4989,7 @@ export function ParseOutlookGraphReactions(
             const parsed = JSON.parse(jsonText) as {
               ReactionsSummary?: Array<{
                 ReactionType?: unknown;
-                Reactors?: Array<{ Name?: unknown; Email?: unknown }>;
+                Reactors?: Array<{ Name?: unknown; Email?: unknown; CreatedDateTime?: unknown; ReactedAt?: unknown }>;
               }>;
             };
             if (Array.isArray(parsed.ReactionsSummary)) {
@@ -4926,9 +4997,16 @@ export function ParseOutlookGraphReactions(
                 const rType = typeof summaryItem?.ReactionType === 'string' ? summaryItem.ReactionType : '';
                 if (!rType.trim() || !Array.isArray(summaryItem.Reactors)) continue;
                 for (const reactor of summaryItem.Reactors) {
+                  const reactedAt =
+                    typeof reactor?.ReactedAt === 'string' && reactor.ReactedAt.trim()
+                      ? reactor.ReactedAt.trim()
+                      : typeof reactor?.CreatedDateTime === 'string' && reactor.CreatedDateTime.trim()
+                        ? reactor.CreatedDateTime.trim()
+                        : undefined;
                   addReaction(rType, {
                     Name: typeof reactor?.Name === 'string' ? reactor.Name : undefined,
                     Email: typeof reactor?.Email === 'string' ? reactor.Email : undefined,
+                    ReactedAt: reactedAt,
                   });
                 }
               }
@@ -7623,7 +7701,7 @@ interface GraphTeamsChatReaction {
   } | null;
 }
 
-interface GraphTeamsChatMember {
+export interface GraphTeamsChatMember {
   id?: string | null;
   displayName?: string | null;
   email?: string | null;
@@ -7651,7 +7729,7 @@ export interface GraphTeamsHostedContent {
   contentType?: string | null;
 }
 
-interface GraphTeamsChatMessage {
+export interface GraphTeamsChatMessage {
   id?: string;
   messageType?: string;
   createdDateTime?: string;
@@ -7985,6 +8063,13 @@ function extractEntraJwtIdentityClaims(accessToken: string): {
   }
 }
 
+/** Resolve a delegated Microsoft Graph access token for a Teams inbox account. */
+export async function ResolveTeamsDelegatedToken(
+  ctx: InboxChannelProviderContext,
+): Promise<{ accessToken: string; userEmail: string }> {
+  return resolveTeamsDelegatedToken(ctx);
+}
+
 async function resolveTeamsDelegatedToken(
   ctx: InboxChannelProviderContext,
 ): Promise<{ accessToken: string; userEmail: string }> {
@@ -8033,6 +8118,16 @@ async function resolveTeamsDelegatedToken(
   }
   const userEmail = (token.ExternalEmail ?? ctx.Account.AddressOrHandle ?? ctx.Principal.ContextUser.Email ?? '').trim();
   return { accessToken, userEmail };
+}
+
+/** Classify a Microsoft Teams Graph HTTP error into a structured `InboxChannelError`. */
+export function ClassifyTeamsGraphError(
+  status: number,
+  rawBody: string,
+  requiredScope: string,
+  retryAfterSeconds?: number,
+): InboxChannelError {
+  return classifyTeamsGraphError(status, rawBody, requiredScope, retryAfterSeconds);
 }
 
 function classifyTeamsGraphError(status: number, rawBody: string, requiredScope: string, retryAfterSeconds?: number): InboxChannelError {
@@ -8126,6 +8221,11 @@ function hasTeamsGuestRole(roles: ReadonlyArray<string> | null | undefined): boo
  * - Must carry at least one usable identity (`email`, `userId`, or `displayName`) so malformed
  *   entries like `{}` or `{ id: 'membership-ID' }` NEVER disappear silently from the audience.
  */
+/** Validate a Microsoft Graph Teams member entry, rejecting unidentifiable objects. */
+export function ValidateGraphTeamsChatMember(value: unknown): GraphTeamsChatMember | null {
+  return validateGraphTeamsChatMember(value);
+}
+
 function validateGraphTeamsChatMember(value: unknown): GraphTeamsChatMember | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return null;
@@ -8441,12 +8541,14 @@ export function ParseTeamsGraphReactions(
       (selfIdLower.length > 0 && uid.toLowerCase() === selfIdLower) ||
       (selfEmailLower.length > 0 && (member?.Address ?? '').toLowerCase() === selfEmailLower) ||
       (selfNameLower.length > 0 && displayName.toLowerCase() === selfNameLower);
+    const reactedAt = (r.createdDateTime ?? '').trim();
     if (!bucket.Users.has(userKey)) {
       bucket.Users.set(userKey, {
         ...(uid ? { ID: uid } : {}),
         ...(member?.Address?.trim() ? { Email: member.Address.trim() } : {}),
         Name: displayName,
         ...(isMe ? { IsSelf: true } : {}),
+        ...(reactedAt ? { ReactedAt: reactedAt } : {}),
       });
     }
     if (isMe) {
@@ -8467,6 +8569,11 @@ interface TeamsGraphMeProfile {
   UserId: string | null;
   Emails: string[];
   DisplayName: string | null;
+}
+
+/** Resolve the signed-in Microsoft Graph user's profile (`UserId`, `DisplayName`, `Emails`). */
+export async function ResolveTeamsGraphMeProfile(accessToken: string): Promise<TeamsGraphMeProfile> {
+  return resolveTeamsGraphMeProfile(accessToken);
 }
 
 async function resolveTeamsGraphMeProfile(accessToken: string): Promise<TeamsGraphMeProfile> {
@@ -8783,6 +8890,11 @@ function extractHtmlTagAttribute(attrs: string, attrName: string): string {
   return (m?.[1] ?? m?.[2] ?? '').trim();
 }
 
+/** Replace empty Teams emoji tags with readable Unicode emoji text. */
+export function ReplaceEmptyTeamsEmojiTags(html: string): string {
+  return replaceEmptyTeamsEmojiTags(html);
+}
+
 function replaceEmptyTeamsEmojiTags(html: string): string {
   if (!html || !html.toLowerCase().includes('<emoji')) return html;
   return html
@@ -8792,6 +8904,11 @@ function replaceEmptyTeamsEmojiTags(html: string): string {
     .replace(/<emoji\b([^>]*)\/>/gi, (_m, attrs: string) => {
       return extractHtmlTagAttribute(attrs, 'alt') || extractHtmlTagAttribute(attrs, 'title');
     });
+}
+
+/** Extract fallback alt text from Teams HTML image nodes when plain text is empty. */
+export function ExtractTeamsImageAltFallback(html: string): string {
+  return extractTeamsImageAltFallback(html);
 }
 
 function extractTeamsImageAltFallback(html: string): string {
@@ -9227,6 +9344,17 @@ async function fetchGraphDriveShareThumbnail(
   fallbackName: string,
 ): Promise<InboxAttachmentContentResult> {
   return FetchGraphDriveShareThumbnail(accessToken, safeExternalUrl, fallbackName);
+}
+
+/** Build normalized participant roster and lookup maps from Graph Teams members. */
+export function BuildTeamsChatParticipants(
+  members: Parameters<typeof buildTeamsChatParticipants>[0],
+  selfEmail: Parameters<typeof buildTeamsChatParticipants>[1],
+  selfName: Parameters<typeof buildTeamsChatParticipants>[2],
+  internalDomains?: Parameters<typeof buildTeamsChatParticipants>[3],
+  selfHints?: Parameters<typeof buildTeamsChatParticipants>[4],
+): ReturnType<typeof buildTeamsChatParticipants> {
+  return buildTeamsChatParticipants(members, selfEmail, selfName, internalDomains, selfHints);
 }
 
 function buildTeamsChatParticipants(
@@ -15344,6 +15472,12 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
       }
       return { Valid: true };
     }
+    if (target.Source !== 'Teams') {
+      return {
+        Valid: false,
+        ErrorMessage: `LocalJsonMultiSource does not support ComposeTarget.Source '${target.Source}'.`,
+      };
+    }
     const chatId = target.ChatID?.trim();
     if (!chatId) {
       return { Valid: false, ErrorMessage: 'Teams compose requires a non-empty ChatID.' };
@@ -16204,6 +16338,11 @@ export interface NormalizedSyncItem {
   HasExplicitReadState?: boolean;
   IsArchived?: boolean;
   OutboundVerified?: boolean;
+  TrustState?: MJInboxMessageEntity['TrustState'];
+  SanitizerStatus?: MJInboxMessageEntity['SanitizerStatus'];
+  SanitizerSummaryJSON?: MJInboxMessageEntity['SanitizerSummaryJSON'];
+  RuleEvaluationJSON?: MJInboxMessageEntity['RuleEvaluationJSON'];
+  AuthoritativeIsExternal?: boolean;
   ExtraMetadata?: Record<string, unknown>;
   SourceTags?: string[];
   SkipDedupeCheck?: boolean;
@@ -16541,6 +16680,11 @@ export async function PersistNormalizedSyncItems(
           HasExplicitReadState: item.HasExplicitReadState,
           IsArchived: item.IsArchived,
           OutboundVerified: item.OutboundVerified,
+          TrustState: item.TrustState,
+          SanitizerStatus: item.SanitizerStatus,
+          SanitizerSummaryJSON: item.SanitizerSummaryJSON,
+          RuleEvaluationJSON: item.RuleEvaluationJSON,
+          AuthoritativeIsExternal: item.AuthoritativeIsExternal,
           ExtraMetadata: mergedExtraMetadata,
           SkipDedupeCheck: item.SkipDedupeCheck,
         },

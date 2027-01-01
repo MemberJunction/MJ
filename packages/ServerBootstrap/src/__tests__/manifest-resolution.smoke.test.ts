@@ -90,7 +90,7 @@ describe('class-registration manifest (real generated module)', () => {
         expect(manifestSource).not.toMatch(/__tests__|__mocks__|\.(?:test|spec)\b/);
     });
 
-    it('registers ExpoPushProvider (Expo Push) and MJUserPushDeviceEntity and dispatches via fetch boundary', async () => {
+    it('registers ExpoPushProvider (Expo Push) and MJUserPushDeviceEntityServer and dispatches via fetch boundary', async () => {
         const provider = MJGlobal.Instance.ClassFactory.CreateInstance<BaseCommunicationProvider>(
             BaseCommunicationProvider,
             'Expo Push'
@@ -103,7 +103,7 @@ describe('class-registration manifest (real generated module)', () => {
             'MJ: User Push Devices'
         );
         expect(pushDeviceRegistration).toBeTruthy();
-        expect(pushDeviceRegistration?.SubClass?.name).toBe('MJUserPushDeviceEntity');
+        expect(pushDeviceRegistration?.SubClass?.name).toBe('MJUserPushDeviceEntityServer');
 
         const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
             ok: true,

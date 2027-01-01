@@ -1,5 +1,6 @@
-import { BaseEntity, CompositeKey, EntityFieldInfo, EntityFieldTSType, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import { BaseEntity, CompositeKey, EncryptedFieldsIncludingInherited, EntityFieldInfo, EntityFieldTSType, EntityInfo, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
+import { ENCRYPTED_SENTINEL, RegisterClass } from '@memberjunction/global';
+import { EncryptionEngine } from '@memberjunction/encryption';
 import type { FileStorageBase } from '@memberjunction/storage';
 import { BaseArchiveDriver } from './BaseArchiveDriver';
 import {
@@ -97,7 +98,7 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
                 return await this.purgeRecord(context);
             }
             const versionStamp = new Date();
-            const document = this.BuildArchiveDocument(context, versionStamp);
+            const document = await this.BuildArchiveDocument(context, versionStamp);
             const storagePath = this.BuildStoragePath(
                 context.BasePath,
                 context.Record.EntityInfo.Name,
@@ -156,11 +157,17 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
             }
 
             const document = await this.readDocumentFromStorage(context, storagePath);
-            const restoredFields = await this.applyArchivedFieldsToRecord(context, document);
+            const { RestoredFields, FieldsNotRestored } = await this.applyArchivedFieldsToRecord(context, document);
 
             return {
                 Success: true,
-                RestoredFields: restoredFields,
+                RestoredFields,
+                ...(FieldsNotRestored.length > 0
+                    ? {
+                          FieldsNotRestored,
+                          Warning: `Encrypted fields could not be restored from the archive and were left unchanged: ${FieldsNotRestored.join(', ')}`,
+                      }
+                    : {}),
             };
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -484,6 +491,18 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
         const parentRecordId = context.Record.PrimaryKey.Values();
 
         for (const [entityName, entityRecords] of byEntity) {
+            let records: CascadeBatchRecord[];
+            try {
+                records = await this.buildCascadeBatchRecords(entityRecords, context);
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                return {
+                    Success: false,
+                    StoragePath: null,
+                    BytesArchived: 0,
+                    ErrorMessage: `Failed to batch-archive ${entityRecords.length} ${entityName} record(s): ${message}`,
+                };
+            }
             const batchDocument = {
                 archiveVersion: 1,
                 batchType: 'cascade-delete',
@@ -492,14 +511,7 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
                 entityName: entityName,
                 archivedAt: versionStamp.toISOString(),
                 recordCount: entityRecords.length,
-                records: entityRecords.map(r => ({
-                    recordId: r.PrimaryKey.Values(),
-                    primaryKey: r.PrimaryKey.KeyValuePairs.map(kv => ({
-                        FieldName: kv.FieldName,
-                        Value: String(kv.Value),
-                    })),
-                    fullRecord: r.GetAll(),
-                })),
+                records,
             };
 
             const sanitizedEntity = entityName.replace(/[^a-zA-Z0-9]/g, '_');
@@ -523,6 +535,36 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
         }
 
         return { Success: true, StoragePath: null, BytesArchived: 0 };
+    }
+
+    /**
+     * Builds the per-record entries of a cascade batch document. Each record's own and IS-A
+     * inherited encrypted fields are written in their stored encrypted form and their names are
+     * recorded in the entry's `encryptedFields`; throws (failing the archive) when that cannot be
+     * produced.
+     */
+    private async buildCascadeBatchRecords(
+        entityRecords: BaseEntity[],
+        context: ArchiveRecordContext
+    ): Promise<CascadeBatchRecord[]> {
+        const records: CascadeBatchRecord[] = [];
+        for (const r of entityRecords) {
+            const fullRecord: Record<string, unknown> = r.GetAll();
+            const encryptedFields = EncryptedFieldsIncludingInherited(r.EntityInfo);
+            if (encryptedFields.length > 0) {
+                await this.EncryptArchiveFieldMap(fullRecord, encryptedFields, context);
+            }
+            records.push({
+                recordId: r.PrimaryKey.Values(),
+                primaryKey: r.PrimaryKey.KeyValuePairs.map(kv => ({
+                    FieldName: kv.FieldName,
+                    Value: String(kv.Value),
+                })),
+                fullRecord,
+                encryptedFields: encryptedFields.map(f => f.Name),
+            });
+        }
+        return records;
     }
 
     /**
@@ -565,27 +607,30 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
 
     /**
      * Applies the archived field values from the document back onto the entity record and saves.
+     * Only the fields the document lists as encrypted when it was written are decrypted (see
+     * fieldsToDecrypt); every other value is written as it is. A field whose archived value is the
+     * encrypted-field placeholder, or cannot be decrypted, keeps its current value and is listed
+     * in FieldsNotRestored.
      */
     private async applyArchivedFieldsToRecord(
         context: RestoreRecordContext,
         document: ArchiveDocument
-    ): Promise<string[]> {
-        const entityName = document.entityName;
-        const md = this.Provider;
-        const record = await md.GetEntityObject(entityName, context.ContextUser);
-
-        const compositeKey = new CompositeKey(
-            document.primaryKey.map(pk => ({ FieldName: pk.FieldName, Value: pk.Value }))
-        );
-
-        const loaded = await record.InnerLoad(compositeKey);
-        if (!loaded) {
-            throw new Error(`Failed to load record for entity "${entityName}" with key: ${JSON.stringify(document.primaryKey)}`);
-        }
+    ): Promise<{ RestoredFields: string[]; FieldsNotRestored: string[] }> {
+        const record = await this.loadRecordForRestore(context, document);
+        const encryptionEngine = await this.loadEncryptionEngine(context.ContextUser);
+        const decryptNames = this.fieldsToDecrypt(document, record.EntityInfo);
 
         const restoredFields: string[] = [];
+        const fieldsNotRestored: string[] = [];
         for (const [fieldName, fieldValue] of Object.entries(document.archivedFields)) {
-            record.Set(fieldName, fieldValue);
+            const decrypt = this.isFieldToDecrypt(fieldName, decryptNames, record.EntityInfo);
+            const decoded = await this.decodeArchivedValue(fieldValue, decrypt, encryptionEngine, context.ContextUser);
+            if ('Reason' in decoded) {
+                LogStatus(`Leaving field '${fieldName}' unchanged during archive restore for ${document.entityName} record ${document.recordId}: ${decoded.Reason}`);
+                fieldsNotRestored.push(fieldName);
+                continue;
+            }
+            record.Set(fieldName, decoded.Value);
             restoredFields.push(fieldName);
         }
 
@@ -594,7 +639,86 @@ export class DefaultArchiveDriver extends BaseArchiveDriver {
             throw new Error(`Failed to save restored record: ${record.LatestResult?.CompleteMessage ?? 'Unknown error'}`);
         }
 
-        LogStatus(`Restored ${restoredFields.length} fields for ${entityName} record ${document.recordId}`);
-        return restoredFields;
+        LogStatus(`Restored ${restoredFields.length} fields for ${document.entityName} record ${document.recordId}`);
+        return { RestoredFields: restoredFields, FieldsNotRestored: fieldsNotRestored };
     }
+
+    /**
+     * Loads the encryption engine's key metadata so values written with a key's custom marker are
+     * recognized. A failure is logged and not fatal: an encrypted value then fails to decrypt and
+     * its field is reported as not restored.
+     */
+    private async loadEncryptionEngine(contextUser: UserInfo): Promise<EncryptionEngine> {
+        const engine = EncryptionEngine.Instance;
+        try {
+            await engine.Config(false, contextUser);
+        } catch (e: unknown) {
+            LogError(`Archive restore could not load encryption keys: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        return engine;
+    }
+
+    /** Loads the record an archive document belongs to; throws when it cannot be loaded. */
+    private async loadRecordForRestore(context: RestoreRecordContext, document: ArchiveDocument): Promise<BaseEntity> {
+        const record = await this.Provider.GetEntityObject(document.entityName, context.ContextUser);
+        const compositeKey = new CompositeKey(
+            document.primaryKey.map(pk => ({ FieldName: pk.FieldName, Value: pk.Value }))
+        );
+        const loaded = await record.InnerLoad(compositeKey);
+        if (!loaded) {
+            throw new Error(`Failed to load record for entity "${document.entityName}" with key: ${JSON.stringify(document.primaryKey)}`);
+        }
+        return record;
+    }
+
+    /**
+     * Lowercased names of the fields whose archived values are decrypted on restore: the fields the
+     * document records as encrypted when it was written. A document written before that was
+     * recorded falls back to the fields currently marked Encrypt (own or IS-A inherited).
+     */
+    private fieldsToDecrypt(document: ArchiveDocument, entityInfo: EntityInfo): ReadonlySet<string> {
+        const names = Array.isArray(document.encryptedFields)
+            ? document.encryptedFields.filter((n): n is string => typeof n === 'string')
+            : EncryptedFieldsIncludingInherited(entityInfo).map(f => f.Name);
+        return new Set(names.map(n => n.trim().toLowerCase()));
+    }
+
+    /** True when an archived field key (a field's Name or CodeName) names a field to decrypt. */
+    private isFieldToDecrypt(key: string, decryptNames: ReadonlySet<string>, entityInfo: EntityInfo): boolean {
+        const lower = key.trim().toLowerCase();
+        if (decryptNames.has(lower)) return true;
+        const field = entityInfo.Fields?.find(f => f.CodeName?.trim().toLowerCase() === lower);
+        return !!field && decryptNames.has(field.Name.trim().toLowerCase());
+    }
+
+    /**
+     * One archived value as it should be written. Only a field to decrypt is passed through
+     * Decrypt (which returns a value that is not in a stored encrypted form unchanged); any other
+     * value is written as it is.
+     */
+    private async decodeArchivedValue(
+        value: unknown,
+        decrypt: boolean,
+        engine: EncryptionEngine,
+        contextUser: UserInfo
+    ): Promise<{ Value: unknown } | { Reason: string }> {
+        if (value === ENCRYPTED_SENTINEL) {
+            return { Reason: 'the archive holds the encrypted-field placeholder' };
+        }
+        if (!decrypt || typeof value !== 'string' || value === '') return { Value: value };
+        try {
+            return { Value: await engine.Decrypt(value, contextUser) };
+        } catch (e: unknown) {
+            return { Reason: `the value could not be decrypted (${e instanceof Error ? e.message : String(e)})` };
+        }
+    }
+}
+
+/** One record's entry in a cascade batch archive document. */
+interface CascadeBatchRecord {
+    recordId: string;
+    primaryKey: Array<{ FieldName: string; Value: string }>;
+    fullRecord: Record<string, unknown>;
+    /** Names of the fields (own and IS-A inherited) written in their stored encrypted form. */
+    encryptedFields: string[];
 }

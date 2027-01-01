@@ -10,7 +10,7 @@ import {
   type MJAIAgentRequestEntity,
   type MJUserNotificationEntity,
 } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
   BuildAgentRequestFormModel,
   ParseAgentRequestConfig,
@@ -21,6 +21,9 @@ import {
   type NotificationFeedRecord,
   type NotificationResolvedBanner,
 } from '@memberjunction/notifications-core';
+
+/** User setting key persisting dismissal of the zero-accounts Connect Accounts banner (via `UserInfoEngine`). */
+export const INBOX_HIDE_CONNECT_BANNER_SETTING_KEY = 'mj.inbox.hideConnectAccountsBanner.v1';
 
 /** Parsed result returned by `InboxNotificationAdapter.ListUnifiedFeed`. */
 export interface ParsedInboxFeedResult {
@@ -189,7 +192,7 @@ export class InboxNotificationAdapter {
       const result = await rv.RunView<MJUserNotificationEntity>(
         {
           EntityName: 'MJ: User Notifications',
-          ExtraFilter: `UserID='${userId.replace(/'/g, "''")}' AND Unread=1`,
+          ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND Unread=1`,
           MaxRows: MAX_MARK_ALL_READ_BATCH,
           ResultType: 'entity_object',
         },
@@ -241,10 +244,11 @@ export class InboxNotificationAdapter {
   public async LoadAgentRequestForNotification(
     notification: NotificationFeedRecord,
   ): Promise<AgentRequestFormModel | null> {
-    const parsed = ParseAgentRequestConfig(notification.ResourceConfiguration);
-    const requestId =
-      parsed.RequestID ??
-      (notification.CardDriverClass?.toLowerCase() === 'agentrequest' ? notification.ResourceRecordID : null);
+    const parsed = ParseAgentRequestConfig(notification.ResourceConfiguration, notification.ResourceRecordID);
+    const driverLower = (notification.CardDriverClass ?? '').trim().toLowerCase();
+    const isAgentDriver =
+      driverLower === 'agentrequest' || driverLower === 'agentrequestnotificationcard';
+    const requestId = parsed.RequestID ?? (isAgentDriver ? notification.ResourceRecordID : null);
     if (!requestId) {
       return null;
     }
@@ -253,7 +257,7 @@ export class InboxNotificationAdapter {
     const result = await rv.RunView<MJAIAgentRequestEntity>(
       {
         EntityName: 'MJ: AI Agent Requests',
-        ExtraFilter: `ID='${requestId.replace(/'/g, "''")}'`,
+        ExtraFilter: `ID='${EscapeSQLString(requestId)}'`,
         MaxRows: 1,
         ResultType: 'entity_object',
       },
@@ -321,7 +325,7 @@ export class InboxNotificationAdapter {
     if (!saved) {
       return {
         Success: false,
-        ErrorMessage: entity.LatestResult?.Message ?? 'Failed to save your response.',
+        ErrorMessage: entity.LatestResult?.CompleteMessage ?? 'Failed to save your response.',
       };
     }
     return { Success: true };

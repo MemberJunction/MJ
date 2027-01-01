@@ -17,7 +17,7 @@
 import jwt from 'jsonwebtoken';
 import type { JwtPayload, JwtHeader, SigningKeyCallback } from 'jsonwebtoken';
 import jwksClient from 'jwks-rsa';
-import type { UserInfo } from '@memberjunction/core';
+import { IsAnonymousUserIdentity, IsSystemUserIdentity, type UserInfo } from '@memberjunction/core';
 import { AuthProviderFactory } from '@memberjunction/auth-providers';
 import type { OAuthValidationResult, OAuthErrorCode, ProxyJWTClaims } from './types.js';
 
@@ -645,6 +645,15 @@ export async function ResolveOAuthUser(
     };
   }
 
+  if (IsSystemUserIdentity(userInfo.email) || IsAnonymousUserIdentity(userInfo.email)) {
+    return {
+      error: {
+        code: 'invalid_token',
+        message: 'Built-in System and Anonymous principals cannot authenticate via OAuth.',
+      },
+    };
+  }
+
   try {
     const user = await verifyUserRecord(
       userInfo.email,
@@ -660,6 +669,15 @@ export async function ResolveOAuthUser(
         error: {
           code: 'user_not_found',
           message: `User not found in MemberJunction: ${userInfo.email}`,
+        },
+      };
+    }
+
+    if (IsSystemUserIdentity(user) || IsAnonymousUserIdentity(user)) {
+      return {
+        error: {
+          code: 'invalid_token',
+          message: 'Built-in System and Anonymous principals cannot authenticate via OAuth.',
         },
       };
     }

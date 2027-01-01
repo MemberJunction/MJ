@@ -3,13 +3,14 @@
  * busy-chat collapse (`DecideSurface`), and keyboard `j`/`k` navigation.
  */
 
-import type {
-  InboxBumpOnOwnReplyMode,
-  InboxChannelTypeModel,
-  InboxDensity,
-  InboxMessageModel,
-  InboxThreadModel,
-  InboxViewKey,
+import {
+  IsNotificationThread,
+  type InboxBumpOnOwnReplyMode,
+  type InboxChannelTypeModel,
+  type InboxDensity,
+  type InboxMessageModel,
+  type InboxThreadModel,
+  type InboxViewKey,
 } from '../types/inbox-models.js';
 import {
   IsChatConversationModel,
@@ -162,7 +163,6 @@ export const INBOX_VIEW_LABELS: Readonly<Record<InboxViewKey, string>> = {
 export const INBOX_VIEW_ORDER: ReadonlyArray<InboxViewKey> = [
   'inbox',
   'needsYou',
-  'notifications',
   'unread',
   'needsReply',
   'starred',
@@ -223,12 +223,78 @@ export function DecideSurface(
   };
 }
 
-/** Check whether a thread matches a specific Inbox view. */
+/** Return true when an item belongs in the collapsible pinned `Needs you` section. */
+export function IsThreadNeedsYou(
+  thread: Pick<
+    InboxThreadModel,
+    'ItemKind' | 'ChannelDriverClass' | 'NeedsAction' | 'ActionCompletedAt' | 'Status'
+  > | null | undefined,
+): boolean {
+  if (!thread) return false;
+  if (IsNotificationThread(thread)) {
+    return Boolean(thread.NeedsAction && !thread.ActionCompletedAt);
+  }
+  return thread.Status === 'Open' && Boolean(thread.NeedsAction && !thread.ActionCompletedAt);
+}
+
+const PRIORITY_SORT_WEIGHT: Readonly<Record<string, number>> = {
+  Urgent: 0,
+  High: 1,
+  Normal: 2,
+  Low: 3,
+};
+
+function resolvePriorityWeight(thread: InboxThreadModel): number {
+  const key = thread.TriagePriority ?? thread.NotificationPriority ?? 'Normal';
+  return PRIORITY_SORT_WEIGHT[key] ?? 2;
+}
+
+/**
+ * Partition an already-sorted stream list into pinned `NeedsYou` items (sorted by priority
+ * first, then newest activity) and remaining `Chronological` items in their original order.
+ */
+export function PartitionNeedsYouThreads(
+  threads: ReadonlyArray<InboxThreadModel>,
+): { NeedsYou: InboxThreadModel[]; Chronological: InboxThreadModel[] } {
+  const needsYou: InboxThreadModel[] = [];
+  const chronological: InboxThreadModel[] = [];
+  for (const thread of threads) {
+    if (IsThreadNeedsYou(thread)) {
+      needsYou.push(thread);
+    } else {
+      chronological.push(thread);
+    }
+  }
+  needsYou.sort((a, b) => {
+    const pDiff = resolvePriorityWeight(a) - resolvePriorityWeight(b);
+    if (pDiff !== 0) return pDiff;
+    const ta = Date.parse(a.LastActivityAt);
+    const tb = Date.parse(b.LastActivityAt);
+    return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+  });
+  return { NeedsYou: needsYou, Chronological: chronological };
+}
+
+/** Check whether a thread or notification matches a specific Inbox view. */
 export function ThreadMatchesView(thread: InboxThreadModel, view: InboxViewKey): boolean {
+  if (IsNotificationThread(thread)) {
+    switch (view) {
+      case 'inbox':
+      case 'notifications':
+        return true;
+      case 'needsYou':
+        return Boolean(thread.NeedsAction && !thread.ActionCompletedAt);
+      case 'unread':
+        return !thread.IsRead;
+      default:
+        return false;
+    }
+  }
   switch (view) {
     case 'inbox':
       return thread.Status === 'Open';
     case 'needsYou':
+      return thread.Status === 'Open' && Boolean(thread.NeedsAction || thread.NeedsReply);
     case 'needsReply':
       return thread.Status === 'Open' && thread.NeedsReply;
     case 'unread':
@@ -380,8 +446,13 @@ export function ResolveRailViewBadge(
 ): InboxRailViewBadge {
   switch (viewKey) {
     case 'inbox': {
-      const unread = Math.max(0, counts.InboxUnread ?? 0);
-      const total = Math.max(0, counts.Inbox);
+      const unread = Math.max(
+        0,
+        typeof counts.Unread === 'number'
+          ? counts.Unread
+          : (counts.InboxUnread ?? 0) + (counts.NotificationsUnread ?? 0),
+      );
+      const total = Math.max(0, counts.Inbox + (counts.Notifications ?? 0));
       return {
         BadgeCount: unread > 0 ? unread : null,
         Emphasize: unread > 0,
@@ -437,6 +508,26 @@ export function ApplyThreadMutationToViewCounts(
   prevThread: InboxThreadModel | null | undefined,
   nextThread: InboxThreadModel | null | undefined,
 ): InboxViewCounts {
+  if (IsNotificationThread(prevThread) || IsNotificationThread(nextThread)) {
+    const prevUnread = prevThread && !prevThread.IsRead ? 1 : 0;
+    const nextUnread = nextThread && !nextThread.IsRead ? 1 : 0;
+    const notifUnreadDelta = nextUnread - prevUnread;
+    const prevNeeds = IsThreadNeedsYou(prevThread) ? 1 : 0;
+    const nextNeeds = IsThreadNeedsYou(nextThread) ? 1 : 0;
+    const needsDelta = nextNeeds - prevNeeds;
+    return {
+      ...counts,
+      ...(typeof counts.NotificationsUnread === 'number'
+        ? { NotificationsUnread: Math.max(0, counts.NotificationsUnread + notifUnreadDelta) }
+        : {}),
+      ...(typeof counts.Unread === 'number'
+        ? { Unread: Math.max(0, counts.Unread + notifUnreadDelta) }
+        : {}),
+      ...(typeof counts.NeedsYou === 'number'
+        ? { NeedsYou: Math.max(0, counts.NeedsYou + needsDelta) }
+        : {}),
+    };
+  }
   const delta = (view: InboxViewKey): number => {
     const before = prevThread ? (ThreadMatchesView(prevThread, view) ? 1 : 0) : 0;
     const after = nextThread ? (ThreadMatchesView(nextThread, view) ? 1 : 0) : 0;
@@ -445,9 +536,16 @@ export function ApplyThreadMutationToViewCounts(
   const unreadDelta =
     (isUnreadInboxThread(nextThread) ? 1 : 0) - (isUnreadInboxThread(prevThread) ? 1 : 0);
   return {
+    ...counts,
     Inbox: Math.max(0, counts.Inbox + delta('inbox')),
     ...(typeof counts.InboxUnread === 'number'
       ? { InboxUnread: Math.max(0, counts.InboxUnread + unreadDelta) }
+      : {}),
+    ...(typeof counts.Unread === 'number'
+      ? { Unread: Math.max(0, counts.Unread + unreadDelta) }
+      : {}),
+    ...(typeof counts.NeedsYou === 'number'
+      ? { NeedsYou: Math.max(0, counts.NeedsYou + delta('needsReply')) }
       : {}),
     NeedsReply: Math.max(0, counts.NeedsReply + delta('needsReply')),
     Starred: Math.max(0, counts.Starred + delta('starred')),

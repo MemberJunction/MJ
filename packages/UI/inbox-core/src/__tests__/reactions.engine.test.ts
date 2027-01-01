@@ -1,10 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
   ApplyOptimisticReactionToggle,
+  BuildReactionHovercardModel,
+  BuildReactionHovercardSummary,
   DEFAULT_UNRESTRICTED_QUICK_EMOJIS,
   DeriveCanonicalReactionType,
   EmojiToSlackShortcode,
   GetReactionEmojiLabel,
+  NormalizeMessageReactions,
   NormalizeReactionCapabilities,
   NormalizeReactionEmoji,
   OUTLOOK_EMAIL_ALLOWED_EMOJIS,
@@ -216,6 +219,188 @@ describe('Inbox Reactions L0 Engine', () => {
       expect(next).toHaveLength(2);
       expect(next[0]!.ReactedByMe).toBe(true);
       expect(next[1]!.Emoji).toBe('🔥');
+    });
+
+    it('removes server-hydrated self entry by IsSelf/Email when toggling off optimistically', () => {
+      const initial: InboxMessageReactionModel[] = [
+        {
+          Emoji: '👍',
+          ReactionType: 'like',
+          Count: 2,
+          Users: [
+            { ID: 'u-claire', Name: 'Claire Dubois', Email: 'claire@cheese-federation.org', IsSelf: true },
+            { ID: 'u-marco', Name: 'Marco Bellini', Email: 'marco@cheese-federation.org' },
+          ],
+          ReactedByMe: true,
+        },
+      ];
+      const next = ApplyOptimisticReactionToggle(initial, 'like', '👍', 'remove', {
+        SelfEmail: 'claire@cheese-federation.org',
+      });
+      expect(next).toEqual([
+        {
+          Emoji: '👍',
+          ReactionType: 'like',
+          Count: 1,
+          Users: [{ ID: 'u-marco', Name: 'Marco Bellini', Email: 'marco@cheese-federation.org' }],
+          ReactedByMe: false,
+        },
+      ]);
+    });
+  });
+
+  describe('NormalizeMessageReactions & Reaction Hover Card View Models', () => {
+    it('normalizes rich reactor metadata while staying resilient to legacy count-only and ID-only payloads', () => {
+      const normalized = NormalizeMessageReactions([
+        {
+          Emoji: 'like',
+          Count: 2,
+          ReactedByMe: true,
+          Users: [
+            {
+              ID: 'u-claire',
+              Name: 'Claire Dubois',
+              Email: 'claire@cheese-federation.org',
+              IsSelf: true,
+              ReactedAt: '2026-12-30T12:00:00.000Z',
+            },
+            {
+              ID: 'u-marco',
+              Email: 'marco@cheese-federation.org',
+            },
+          ],
+        },
+        {
+          Emoji: '🎉',
+          ReactionType: 'celebrate',
+          Count: 3,
+        },
+      ]);
+
+      expect(normalized).toHaveLength(2);
+      expect(normalized[0]!.Emoji).toBe('👍');
+      expect(normalized[0]!.ReactionType).toBe('like');
+      expect(normalized[0]!.Users[0]).toEqual({
+        ID: 'u-claire',
+        Name: 'Claire Dubois',
+        Email: 'claire@cheese-federation.org',
+        IsSelf: true,
+        ReactedAt: '2026-12-30T12:00:00.000Z',
+      });
+      // Missing Name falls back cleanly to Email.
+      expect(normalized[0]!.Users[1]).toEqual({
+        ID: 'u-marco',
+        Name: 'marco@cheese-federation.org',
+        Email: 'marco@cheese-federation.org',
+      });
+      // Legacy count-only bucket preserves Count with empty Users array.
+      expect(normalized[1]).toEqual({
+        Emoji: '🎉',
+        ReactionType: 'celebrate',
+        Count: 3,
+        Users: [],
+        ReactedByMe: false,
+      });
+    });
+
+    it('orders "You" first, handles UUID/opaque IDs, truncates large rosters, and synthesizes fallbacks without inflating counts (M2/M6)', () => {
+      const bucket = BuildReactionHovercardModel(
+        {
+          Emoji: '👍',
+          ReactionType: 'like',
+          Count: 5,
+          ReactedByMe: true,
+          Users: [
+            { ID: '11111111-1111-4111-8111-111111111111', Name: '11111111-1111-4111-8111-111111111111' },
+            { ID: 'u-claire', Name: 'Claire Dubois', Email: 'claire@cheese-federation.org' },
+            { ID: 'u-marco', Name: 'Marco Bellini', Email: 'marco@cheese-federation.org' },
+            { ID: 'u-elena', Name: 'Elena Rossi' },
+            { ID: 'u-hans', Name: 'Hans Weber' },
+          ],
+        },
+        { CurrentUserAddress: 'claire@cheese-federation.org' },
+        3,
+      );
+
+      expect(bucket.VisibleReactors).toHaveLength(3);
+      expect(bucket.VisibleReactors[0]!.IsSelf).toBe(true);
+      expect(bucket.VisibleReactors[0]!.DisplayName).toBe('You');
+      expect(bucket.VisibleReactors[0]!.SecondaryText).toBe('Claire Dubois · claire@cheese-federation.org');
+      // Raw UUID falls back cleanly to "Team member" + short ID hint.
+      expect(bucket.VisibleReactors[1]!.DisplayName).toBe('Team member');
+      expect(bucket.VisibleReactors[1]!.SecondaryText).toBe('ID 11111111');
+      expect(bucket.OverflowCount).toBe(2);
+      expect(bucket.FallbackSummary).toBe('+2 more');
+
+      // M2: Legacy reaction with ReactedByMe=true and ALL users already listed must NOT synthesize a duplicate "You" or inflate Count!
+      const legacyFullRoster = BuildReactionHovercardModel({
+        Emoji: '👍',
+        ReactionType: 'like',
+        Count: 2,
+        ReactedByMe: true,
+        Users: [
+          { ID: 'U_CLAIRE', Name: 'Claire Dubois' },
+          { ID: 'U_MARCO', Name: 'Marco Bellini' },
+        ],
+      });
+      expect(legacyFullRoster.Count).toBe(2);
+      expect(legacyFullRoster.VisibleReactors).toHaveLength(2);
+      expect(legacyFullRoster.VisibleReactors.map((r) => r.DisplayName)).toEqual(['Claire Dubois', 'Marco Bellini']);
+
+      // Legacy count-only with ReactedByMe=true synthesizes "You" + "+2 others" while keeping Count=3.
+      const legacySelf = BuildReactionHovercardModel({
+        Emoji: '❤️',
+        ReactionType: 'heart',
+        Count: 3,
+        ReactedByMe: true,
+        Users: [],
+      });
+      expect(legacySelf.Count).toBe(3);
+      expect(legacySelf.VisibleReactors).toHaveLength(1);
+      expect(legacySelf.VisibleReactors[0]!.DisplayName).toBe('You');
+      expect(legacySelf.FallbackSummary).toBe('+2 others');
+
+      // M6: Namesake collision guard — two users named "Chris Lee" with distinct IDs/emails never both match as "You".
+      const namesakeBucket = BuildReactionHovercardModel(
+        {
+          Emoji: '👍',
+          ReactionType: 'like',
+          Count: 2,
+          ReactedByMe: true,
+          Users: [
+            { ID: 'u-chris-1', Name: 'Chris Lee', Email: 'chris.1@cheese-federation.org' },
+            { ID: 'u-chris-2', Name: 'Chris Lee', Email: 'chris.2@cheese-federation.org' },
+          ],
+        },
+        { CurrentUserID: 'u-chris-1', CurrentUserAddress: 'chris.1@cheese-federation.org', CurrentUserName: 'Chris Lee' },
+      );
+      expect(namesakeBucket.VisibleReactors).toHaveLength(2);
+      expect(namesakeBucket.VisibleReactors[0]!.IsSelf).toBe(true);
+      expect(namesakeBucket.VisibleReactors[0]!.DisplayName).toBe('You');
+      expect(namesakeBucket.VisibleReactors[1]!.IsSelf).toBe(false);
+      expect(namesakeBucket.VisibleReactors[1]!.DisplayName).toBe('Chris Lee');
+
+      // Distinct anonymous "Someone" entries are not collapsed into one row.
+      const anonBucket = BuildReactionHovercardModel({
+        Emoji: '🔥',
+        ReactionType: 'fire',
+        Count: 2,
+        ReactedByMe: false,
+        Users: [{ Name: 'Someone' }, { Name: 'Someone' }],
+      });
+      expect(anonBucket.VisibleReactors).toHaveLength(2);
+
+      // Multi-emoji summary exposes ShowTabs=true and total count.
+      const summary = BuildReactionHovercardSummary(
+        [
+          { Emoji: '👍', ReactionType: 'like', Count: 2, ReactedByMe: true, Users: [{ Name: 'You' }, { Name: 'Marco' }] },
+          { Emoji: '❤️', ReactionType: 'heart', Count: 1, ReactedByMe: false, Users: [{ Name: 'Elena' }] },
+        ],
+        'heart',
+      );
+      expect(summary.ShowTabs).toBe(true);
+      expect(summary.TotalCount).toBe(3);
+      expect(summary.ActiveReactionType).toBe('heart');
     });
   });
 });

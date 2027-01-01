@@ -5,8 +5,27 @@ import { TestBed } from '@angular/core/testing';
 import { ArtifactFileService } from '@memberjunction/ng-artifacts';
 import { NavigationService } from '@memberjunction/ng-shared';
 import { TourSignals } from '@memberjunction/tours-runtime';
+import { INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID } from '@memberjunction/inbox-core';
 import { InboxDashboardResourceComponent } from './inbox-dashboard-resource.component';
 import { INBOX_APPLICATION_ID } from './inbox-record-openers';
+
+class TestableInboxDashboardResource extends InboxDashboardResourceComponent {
+  public MockQueryParams: Record<string, string> = {};
+  public readonly UpdateQueryParamsSpy = vi.fn();
+  public readonly NotifyLoadCompleteSpy = vi.fn();
+
+  protected override GetQueryParams(): Record<string, string> {
+    return this.MockQueryParams;
+  }
+
+  protected override UpdateQueryParams(params: Record<string, string | null>): void {
+    this.UpdateQueryParamsSpy(params);
+  }
+
+  protected override NotifyLoadComplete(): void {
+    this.NotifyLoadCompleteSpy();
+  }
+}
 
 describe('InboxDashboardResourceComponent — notifications deep-link & session auto-adopt', () => {
   const adoptSessionApplication = vi.fn().mockReturnValue(true);
@@ -44,30 +63,42 @@ describe('InboxDashboardResourceComponent — notifications deep-link & session 
     });
   });
 
-  it('auto-adopts the Inbox app for the session and reads ?notification=<id> on init (Decision A1)', () => {
-    const comp = TestBed.runInInjectionContext(() => new InboxDashboardResourceComponent());
-    vi.spyOn(comp, 'GetQueryParams').mockReturnValue({
+  it('auto-adopts the Inbox app for the session and maps ?view=notifications onto the native Notifications channel (Decision A1)', () => {
+    const comp = TestBed.runInInjectionContext(() => new TestableInboxDashboardResource());
+    comp.MockQueryParams = {
       view: 'notifications',
       notification: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
-    });
-    vi.spyOn(comp, 'NotifyLoadComplete').mockImplementation(() => {});
+    };
 
     comp.ngOnInit();
 
     expect(adoptSessionApplication).toHaveBeenCalledWith(INBOX_APPLICATION_ID);
-    expect(comp.ActiveView).toBe('notifications');
+    expect(comp.ActiveView).toBe('inbox');
+    expect(comp.ActiveChannelID).toBe(INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID);
     expect(comp.SelectedNotificationID).toBe('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
   });
 
-  it('syncs ?notification=<id> query param when notification selection changes', () => {
-    const comp = TestBed.runInInjectionContext(() => new InboxDashboardResourceComponent());
-    const updateSpy = vi.spyOn(comp, 'UpdateQueryParams').mockImplementation(() => {});
+  it('maps ?channel=notifications directly onto the native Notifications channel', () => {
+    const comp = TestBed.runInInjectionContext(() => new TestableInboxDashboardResource());
+    comp.MockQueryParams = {
+      channel: 'notifications',
+    };
+
+    comp.ngOnInit();
+
+    expect(comp.ActiveView).toBe('inbox');
+    expect(comp.ActiveChannelID).toBe(INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID);
+  });
+
+  it('syncs ?notification=<id> query param and clears ?thread when notification selection changes', () => {
+    const comp = TestBed.runInInjectionContext(() => new TestableInboxDashboardResource());
 
     comp.OnNotificationSelected('12345678-1234-1234-1234-1234567890ab');
 
     expect(comp.SelectedNotificationID).toBe('12345678-1234-1234-1234-1234567890ab');
-    expect(updateSpy).toHaveBeenCalledWith({
+    expect(comp.UpdateQueryParamsSpy).toHaveBeenCalledWith({
       notification: '12345678-1234-1234-1234-1234567890ab',
+      thread: null,
     });
   });
 

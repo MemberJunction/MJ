@@ -54,7 +54,19 @@ interface GlobalUserCacheRef {
 export const WORK_SURFACE_TO_INBOX_DRIVER_MAP: Readonly<Record<string, string>> = {
     microsoftmail: 'OutlookGraph',
     gmail: 'GmailOAuth',
-    teamschat: 'TeamsDelegatedChat',
+    teamschat: 'TeamsDelegatedChannels',
+};
+
+/**
+ * Full list of Inbox channel drivers required before suppressing each overlapping Work Surface.
+ * `teamschat` (`TeamsChatSurface`) polls BOTH 1:1/group chats AND Teams Channels, so channel
+ * polling must ONLY be suppressed when `TeamsDelegatedChannels` is actively syncing (alongside
+ * `TeamsDelegatedChat` for DMs/group chats).
+ */
+export const WORK_SURFACE_REQUIRED_INBOX_DRIVERS: Readonly<Record<string, ReadonlyArray<string>>> = {
+    microsoftmail: ['OutlookGraph'],
+    gmail: ['GmailOAuth'],
+    teamschat: ['TeamsDelegatedChat', 'TeamsDelegatedChannels'],
 };
 
 /** Result describing which messaging work surfaces are already covered by active Unified Inbox Background Sync. */
@@ -762,15 +774,17 @@ async function loadCoveredInboxDriverSurfaceMap(
     coverage: Awaited<ReturnType<typeof ResolveActiveInboxBackgroundSyncCoverage>>
 ): Promise<{ Success: boolean; Map: UUIDMap<CoveredChannelMapping>; ErrorMessage?: string }> {
     const driverToSurfaceCode = new Map<string, string>();
-    for (const [surfaceCode, driverClass] of Object.entries(WORK_SURFACE_TO_INBOX_DRIVER_MAP)) {
-        const normDriver = driverClass.toLowerCase();
-        // Include any overlapping driver matched by at least one active job predicate (even account-targeted jobs);
-        // individual accounts are then verified via IsInboxAccountCoveredByBackgroundSync below (R2-H08).
-        const anyJobMatchesDriver = coverage.JobPredicates
-            ? coverage.JobPredicates.some((p) => p.DriverFilter === null || p.DriverFilter.has(normDriver))
-            : IsInboxDriverCoveredByBackgroundSync(driverClass, coverage);
-        if (anyJobMatchesDriver) {
-            driverToSurfaceCode.set(normDriver, surfaceCode);
+    for (const [surfaceCode, requiredDrivers] of Object.entries(WORK_SURFACE_REQUIRED_INBOX_DRIVERS)) {
+        for (const driverClass of requiredDrivers) {
+            const normDriver = driverClass.toLowerCase();
+            // Include any overlapping driver matched by at least one active job predicate (even account-targeted jobs);
+            // individual accounts are then verified via IsInboxAccountCoveredByBackgroundSync below (R2-H08).
+            const anyJobMatchesDriver = coverage.JobPredicates
+                ? coverage.JobPredicates.some((p) => p.DriverFilter === null || p.DriverFilter.has(normDriver))
+                : IsInboxDriverCoveredByBackgroundSync(driverClass, coverage);
+            if (anyJobMatchesDriver) {
+                driverToSurfaceCode.set(normDriver, surfaceCode);
+            }
         }
     }
     const channelIdToMapping = new UUIDMap<CoveredChannelMapping>();
@@ -832,7 +846,14 @@ async function loadUserInboxCoveredSurfaceMap(
         )
         .catch(() => ({ Success: false, Results: [] as Array<{ ID: string; Name?: string | null; Code?: string | null }> }));
 
-    const allAccounts: Array<{ ID: string; OwnerUserID: string | null; ChannelTypeID: string; UserConnectedAccountID?: string | null }> = [];
+    const allAccounts: Array<{
+        ID: string;
+        OwnerUserID: string | null;
+        ChannelTypeID: string;
+        UserConnectedAccountID?: string | null;
+        SyncPolicyJSON?: string | null;
+        LastSyncError?: string | null;
+    }> = [];
     const allUcas: Array<{ ID: string; UserID: string; TypeID: string }> = [];
     let ucaQuerySuccess = true;
 
@@ -840,11 +861,18 @@ async function loadUserInboxCoveredSurfaceMap(
         const chunk = eligibleUserIDs.slice(i, i + USER_INVENTORY_CHUNK_SIZE);
         const userIn = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
         const [acctRes, ucaRes] = await Promise.all([
-            rv.RunView<{ ID: string; OwnerUserID: string | null; ChannelTypeID: string; UserConnectedAccountID?: string | null }>(
+            rv.RunView<{
+                ID: string;
+                OwnerUserID: string | null;
+                ChannelTypeID: string;
+                UserConnectedAccountID?: string | null;
+                SyncPolicyJSON?: string | null;
+                LastSyncError?: string | null;
+            }>(
                 {
                     EntityName: 'MJ: Inbox Accounts',
                     ExtraFilter: `IsActive = 1 AND HealthStatus <> 'Reauth Required' AND ChannelTypeID IN (${channelIn}) AND OwnerUserID IN (${userIn})`,
-                    Fields: ['ID', 'OwnerUserID', 'ChannelTypeID', 'UserConnectedAccountID'],
+                    Fields: ['ID', 'OwnerUserID', 'ChannelTypeID', 'UserConnectedAccountID', 'SyncPolicyJSON', 'LastSyncError'],
                     BypassCache: true,
                     ResultType: 'simple',
                 },
@@ -919,8 +947,13 @@ async function loadUserInboxCoveredSurfaceMap(
         }
     }
 
-    // Track covered Inbox accounts per (user, surface): both total count and covered UCA IDs
-    const coveredInfoByUser = new UUIDMap<Map<string, { HasUnboundCovered: boolean; CoveredUcaIds: UUIDSet }>>();
+    // Track covered Inbox accounts per (user, surface, driver) so multi-driver surfaces such as
+    // `teamschat` (`TeamsDelegatedChat` + `TeamsDelegatedChannels`) only suppress polling when
+    // EVERY required driver is actively covering the user's connected account(s) (and channel
+    // subscription mode is not `'none'`).
+    const coveredByUserSurfaceDriver = new UUIDMap<
+        Map<string, Map<string, { HasUnboundCovered: boolean; CoveredUcaIds: UUIDSet }>>
+    >();
     for (const acct of allAccounts) {
         const uid = acct.OwnerUserID?.trim();
         const mapping = acct.ChannelTypeID ? channelIdToMapping.Get(acct.ChannelTypeID) : undefined;
@@ -928,15 +961,27 @@ async function loadUserInboxCoveredSurfaceMap(
         if (!IsInboxAccountCoveredByBackgroundSync(acct.ID, mapping.DriverClass, coverage)) {
             continue;
         }
-        let surfaceMap = coveredInfoByUser.Get(uid);
+        if (
+            mapping.DriverClass.trim().toLowerCase() === 'teamsdelegatedchannels' &&
+            !isChannelSubscriptionFullyCovering(acct.SyncPolicyJSON, acct.LastSyncError)
+        ) {
+            continue;
+        }
+        let surfaceMap = coveredByUserSurfaceDriver.Get(uid);
         if (!surfaceMap) {
             surfaceMap = new Map();
-            coveredInfoByUser.Set(uid, surfaceMap);
+            coveredByUserSurfaceDriver.Set(uid, surfaceMap);
         }
-        let entry = surfaceMap.get(mapping.SurfaceCode);
+        let driverMap = surfaceMap.get(mapping.SurfaceCode);
+        if (!driverMap) {
+            driverMap = new Map();
+            surfaceMap.set(mapping.SurfaceCode, driverMap);
+        }
+        const normDriver = mapping.DriverClass.trim().toLowerCase();
+        let entry = driverMap.get(normDriver);
         if (!entry) {
             entry = { HasUnboundCovered: false, CoveredUcaIds: new UUIDSet() };
-            surfaceMap.set(mapping.SurfaceCode, entry);
+            driverMap.set(normDriver, entry);
         }
         if (acct.UserConnectedAccountID) {
             entry.CoveredUcaIds.Add(acct.UserConnectedAccountID);
@@ -950,28 +995,40 @@ async function loadUserInboxCoveredSurfaceMap(
     // before suppressing any family-backed surface!
     const ucaInventoryVerified = ucaTypesRes.Success && ucaQuerySuccess;
 
-    for (const [uid, surfaceMap] of coveredInfoByUser) {
+    for (const [uid, surfaceMap] of coveredByUserSurfaceDriver) {
         const userFamilies = activeUcasByUserFamily.Get(uid);
-        for (const [surface, info] of surfaceMap.entries()) {
+        for (const [surface, driverMap] of surfaceMap.entries()) {
+            const requiredDrivers = WORK_SURFACE_REQUIRED_INBOX_DRIVERS[surface] ?? [];
+            if (requiredDrivers.length === 0) continue;
             const fam = SURFACE_TO_PROVIDER_FAMILY[surface];
-            if (fam) {
-                if (!ucaInventoryVerified || !recognizedFamilies.has(fam) || usersWithUnrecognizedUcaType.Has(uid)) {
-                    continue;
+            let allDriversCovered = true;
+            for (const reqDriver of requiredDrivers) {
+                const info = driverMap.get(reqDriver.toLowerCase());
+                if (!info) {
+                    allDriversCovered = false;
+                    break;
                 }
-                const requiredUcas = userFamilies ? userFamilies.get(fam) : undefined;
-                if (!requiredUcas || requiredUcas.Size === 0) {
-                    continue;
-                }
-                let allCovered = true;
-                for (const ucaId of requiredUcas) {
-                    if (!info.CoveredUcaIds.Has(ucaId)) {
-                        allCovered = false;
+                if (fam) {
+                    if (!ucaInventoryVerified || !recognizedFamilies.has(fam) || usersWithUnrecognizedUcaType.Has(uid)) {
+                        allDriversCovered = false;
                         break;
                     }
+                    const requiredUcas = userFamilies ? userFamilies.get(fam) : undefined;
+                    if (!requiredUcas || requiredUcas.Size === 0) {
+                        allDriversCovered = false;
+                        break;
+                    }
+                    for (const ucaId of requiredUcas) {
+                        if (!info.CoveredUcaIds.Has(ucaId)) {
+                            allDriversCovered = false;
+                            break;
+                        }
+                    }
+                    if (!allDriversCovered) break;
                 }
-                if (!allCovered) {
-                    continue;
-                }
+            }
+            if (!allDriversCovered) {
+                continue;
             }
             let set = coveredByUser.Get(uid);
             if (!set) {
@@ -983,6 +1040,46 @@ async function loadUserInboxCoveredSurfaceMap(
     }
 
     return { Success: true, Map: coveredByUser };
+}
+
+/**
+ * Returns `true` ONLY when a channel-based Inbox account (such as `TeamsDelegatedChannels`)
+ * actively syncs ALL channels and ALL messages without suppression and is NOT degraded by
+ * missing Entra Admin Consent scopes (H5). Otherwise Work Surface polling MUST stay active.
+ */
+function isChannelSubscriptionFullyCovering(
+    syncPolicyJson: string | null | undefined,
+    lastSyncError: string | null | undefined
+): boolean {
+    if (
+        typeof lastSyncError === 'string' &&
+        /\badmin(?:istrator)?\s+consent\b|ChannelMessage\.Read\.All|Team\.ReadBasic\.All|Channel\.ReadBasic\.All/i.test(
+            lastSyncError
+        )
+    ) {
+        return false;
+    }
+    if (!syncPolicyJson || !syncPolicyJson.trim()) {
+        return false;
+    }
+    try {
+        const parsed: unknown = JSON.parse(syncPolicyJson);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+        const obj = parsed as Record<string, unknown>;
+        const sub = (obj['channelSubscription'] ?? obj['ChannelSubscription']) as Record<string, unknown> | undefined;
+        if (!sub || typeof sub !== 'object' || Array.isArray(sub)) return false;
+        const mode = sub['Mode'] ?? sub['mode'];
+        if (mode !== 'all_except_suppressed') return false;
+        const filterMode = sub['FilterMode'] ?? sub['filterMode'];
+        if (filterMode !== undefined && filterMode !== 'all_messages') return false;
+        const suppressed = sub['SuppressedChannelIDs'] ?? sub['suppressedChannelIds'];
+        if (Array.isArray(suppressed) && suppressed.some((id) => typeof id === 'string' && id.trim().length > 0)) {
+            return false;
+        }
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 async function discoverInboxCoveredWorkSurfacesCrossDialect(

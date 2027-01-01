@@ -377,24 +377,193 @@ function cleanNonHtmlMessage(text: string): string {
     .join('');
 }
 
-function stripHtmlTagsPure(html: string): string {
-  const withoutDangerous = html
-    .replace(/<(script|style|title|head|meta|link)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<(script|style|link|meta)\b[^>]*\/?>/gi, ' ');
-  return decodeSafeHtmlEntities(withoutDangerous.replace(/<[^>]+>/g, ' '));
+const HTML_SKIP_CONTENT_TAGS = new Set([
+  'script',
+  'style',
+  'title',
+  'head',
+  'iframe',
+  'object',
+  'embed',
+  'noscript',
+  'svg',
+  'math',
+  'template',
+]);
+
+const HTML_BLOCK_BREAK_TAGS = new Set([
+  'address',
+  'article',
+  'aside',
+  'blockquote',
+  'br',
+  'dd',
+  'div',
+  'dl',
+  'dt',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'hr',
+  'li',
+  'main',
+  'nav',
+  'ol',
+  'p',
+  'pre',
+  'section',
+  'table',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'tr',
+  'ul',
+]);
+
+function isHtmlTagNameChar(code: number): boolean {
+  return (
+    (code >= 0x41 && code <= 0x5a) || // A-Z
+    (code >= 0x61 && code <= 0x7a) || // a-z
+    (code >= 0x30 && code <= 0x39) || // 0-9
+    code === 0x2d // -
+  );
 }
 
-function sanitizeHtmlFragmentPure(html: string): string {
-  const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(html);
-  const inner = bodyMatch ? (bodyMatch[1] ?? '') : html;
-  return CleanNotificationMentions(
-    inner
-      .replace(/<(script|style|iframe|object|embed|link|meta|title)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
-      .replace(/<(script|style|iframe|object|embed|link|meta)\b[^>]*\/?>/gi, '')
-      .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-      .replace(/\s(href|src)\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi, '')
-      .trim(),
-  );
+function isHtmlWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c;
+}
+
+/**
+ * Finds the index immediately after a matching closing `</tagName...>` tag,
+ * or `html.length` if unclosed. Uses a pre-lowercased copy for strict O(n) scanning.
+ */
+function findClosingTagEnd(html: string, lowerHtml: string, fromIndex: number, tagName: string): number {
+  const needle = `</${tagName}`;
+  let search = fromIndex;
+  while (search < lowerHtml.length) {
+    const idx = lowerHtml.indexOf(needle, search);
+    if (idx === -1) {
+      return html.length;
+    }
+    const afterName = idx + needle.length;
+    if (afterName >= lowerHtml.length) {
+      return html.length;
+    }
+    const nextCode = lowerHtml.charCodeAt(afterName);
+    if (nextCode === 0x3e /* '>' */) {
+      return afterName + 1;
+    }
+    if (isHtmlWhitespace(nextCode) || nextCode === 0x2f /* '/' */) {
+      const closeGt = html.indexOf('>', afterName);
+      return closeGt === -1 ? html.length : closeGt + 1;
+    }
+    search = afterName;
+  }
+  return html.length;
+}
+
+/**
+ * Linear O(n) character-by-character HTML tag stripper with zero regex sanitization.
+ * Drops HTML comments, discards the contents of non-rendered/executable containers
+ * (`script`, `style`, `head`, `title`, `iframe`, `object`, `embed`, etc.), strips all
+ * markup tags, and drops any stray `<` or `>` characters so no HTML markup can survive.
+ */
+function stripHtmlToPlainTextPure(html: string): string {
+  const len = html.length;
+  const lowerHtml = html.toLowerCase();
+  let out = '';
+  let i = 0;
+
+  while (i < len) {
+    const ch = html[i];
+    if (ch === '<') {
+      // HTML comment: <!-- ... -->
+      if (html.startsWith('<!--', i)) {
+        const endComment = html.indexOf('-->', i + 4);
+        if (endComment === -1) {
+          break;
+        }
+        i = endComment + 3;
+        continue;
+      }
+
+      // Parse tag name (after optional '/')
+      let cursor = i + 1;
+      const isClosing = cursor < len && html[cursor] === '/';
+      if (isClosing) {
+        cursor++;
+      }
+      const nameStart = cursor;
+      while (cursor < len && isHtmlTagNameChar(html.charCodeAt(cursor))) {
+        cursor++;
+      }
+      const tagName = lowerHtml.slice(nameStart, cursor);
+
+      // Advance to the end of the tag, respecting quoted attribute values
+      let quote: string | null = null;
+      let selfClosing = false;
+      let foundGt = false;
+      while (cursor < len) {
+        const c = html[cursor];
+        if (quote !== null) {
+          if (c === quote) {
+            quote = null;
+          }
+        } else if (c === '"' || c === "'") {
+          quote = c;
+        } else if (c === '>') {
+          foundGt = true;
+          let prev = cursor - 1;
+          while (prev > nameStart && isHtmlWhitespace(html.charCodeAt(prev))) {
+            prev--;
+          }
+          if (prev >= nameStart && html[prev] === '/') {
+            selfClosing = true;
+          }
+          cursor++;
+          break;
+        }
+        cursor++;
+      }
+
+      if (!foundGt) {
+        break;
+      }
+
+      if (!isClosing && !selfClosing && tagName && HTML_SKIP_CONTENT_TAGS.has(tagName)) {
+        i = findClosingTagEnd(html, lowerHtml, cursor, tagName);
+        out += ' ';
+        continue;
+      }
+
+      if (tagName && HTML_BLOCK_BREAK_TAGS.has(tagName)) {
+        out += ' ';
+      }
+      i = cursor;
+      continue;
+    }
+
+    if (ch === '>') {
+      i++;
+      continue;
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return decodeSafeHtmlEntities(out);
 }
 
 /** Strips Markdown syntax into clean single-line plain text suitable for collapsed previews. */
@@ -438,9 +607,8 @@ export function ClassifyNotificationMessage(message: string | null | undefined):
     .join(' ');
   const looksHtml = /^<!doctype\s|^<html[\s>]/i.test(trimmed) || /<\/?[a-z][^<>]*>/i.test(nonCodeText);
   if (looksHtml) {
-    const body = sanitizeHtmlFragmentPure(trimmed);
-    const plain = collapseWhitespace(CleanNotificationMentions(stripHtmlTagsPure(body)));
-    return { Kind: 'html', Body: body, Preview: excerptValue(plain), Expandable: true };
+    const plain = collapseWhitespace(stripHtmlToPlainTextPure(CleanNotificationMentions(trimmed)));
+    return { Kind: 'html', Body: plain, Preview: excerptValue(plain), Expandable: true };
   }
 
   const looksMarkdown =

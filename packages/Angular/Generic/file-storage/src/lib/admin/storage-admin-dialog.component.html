@@ -328,11 +328,20 @@
         </div>
       </div>
 
-      <!-- Role Permissions -->
+      <!-- Everyone and Role Permissions -->
       <div class="mj-form-group">
-        <label class="mj-form-label">Role Access Permissions</label>
+        <label class="mj-form-label">Access Permissions</label>
         <div class="mj-form-hint">
-          Select the roles permitted to use this storage account. An account with no grants of any kind is open to every user.
+          Choose who may use this storage account. An account with no grants of any kind is restricted to Owners only.
+        </div>
+        <label class="mj-checkbox-label">
+          <input
+            type="checkbox"
+            [(ngModel)]="EditingAccountGrantEveryone" />
+          <span>Everyone (all signed-in users)</span>
+        </label>
+        <div class="mj-form-hint mj-checkbox-hint">
+          Lets every signed-in user read and write files in this account. Anonymous and guest sessions are never included.
         </div>
         @if (EditingAccountUneditedGrantsNote; as note) {
           <div class="mj-form-hint mj-unedited-grants-note">

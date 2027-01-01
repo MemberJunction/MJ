@@ -1,7 +1,7 @@
 import { Component, OnDestroy, inject } from '@angular/core';
 import { Subject } from 'rxjs';
 import { BaseEntity, RunView } from '@memberjunction/core';
-import { MJAIAgentTypeEntity } from '@memberjunction/core-entities';
+import { MJAIAgentPermissionEntity, MJAIAgentTypeEntity } from '@memberjunction/core-entities';
 import { ClassifyAgentDefaultAccess } from '@memberjunction/ng-agents';
 import { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase, type EffectiveAgentProperties } from '@memberjunction/ai-engine-base';
@@ -17,6 +17,16 @@ import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { AITestHarnessDialogService } from '@memberjunction/ng-ai-test-harness';
 import { MJAIAgentFormComponent } from '../../generated/Entities/MJAIAgent/mjaiagent.form.component';
 import { AccessBadgeStateFor, type AgentAccessBadgeState } from '../../panels/ai-agents/agent-form-helpers';
+
+/** The permission columns the Overview access badge reads. */
+const AGENT_ACCESS_GRANT_FIELDS = ['Type', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate'] as const;
+type AgentAccessGrantRow = Pick<MJAIAgentPermissionEntity, (typeof AGENT_ACCESS_GRANT_FIELDS)[number]>;
+
+/** True when one of the rows is an `Everyone` grant that allows anything at all. */
+function hasEveryoneGrant(rows: readonly AgentAccessGrantRow[]): boolean {
+    return rows.some((row) => row.Type === 'Everyone' &&
+        (row.CanView || row.CanRun || row.CanEdit || row.CanDelete || row.CanInstantiate));
+}
 
 /**
  * Modern AI Agent entity form host.
@@ -75,7 +85,7 @@ export class MJAIAgentFormComponentExtended extends MJAIAgentFormComponent imple
      */
     public AccessBadgeState: AgentAccessBadgeState = 'loading';
 
-    /** True only when the agent is confirmed open: a root agent with no permission rows. */
+    /** True only when the agent is confirmed open: it carries an `Everyone` permission grant. */
     public get IsOpenToEveryone(): boolean {
         return this.AccessBadgeState === 'open';
     }
@@ -216,8 +226,9 @@ export class MJAIAgentFormComponentExtended extends MJAIAgentFormComponent imple
     }
 
     /**
-     * Classifies the agent's access from its own `MJ: AI Agent Permissions` row count and whether it
-     * is derived (`BaseAgentID`). A failed count sets `unknown` rather than guessing.
+     * Classifies the agent's access from its own `MJ: AI Agent Permissions` rows: none means owner
+     * only, an `Everyone` grant means open to every signed-in user, anything else is restricted to
+     * the named users and roles. A failed read sets `unknown` rather than guessing.
      */
     public async RefreshPermissionState(): Promise<void> {
         await this.classifyPermissionState();
@@ -232,14 +243,14 @@ export class MJAIAgentFormComponentExtended extends MJAIAgentFormComponent imple
         }
         try {
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-            const result = await rv.RunView({
+            const result = await rv.RunView<AgentAccessGrantRow>({
                 EntityName: 'MJ: AI Agent Permissions',
                 ExtraFilter: `AgentID='${record.ID}'`,
-                ResultType: 'count_only',
+                Fields: [...AGENT_ACCESS_GRANT_FIELDS],
+                ResultType: 'simple',
             });
-            const count = result.Success ? result.TotalRowCount : undefined;
-            this.AccessBadgeState = typeof count === 'number'
-                ? AccessBadgeStateFor(ClassifyAgentDefaultAccess(record, count))
+            this.AccessBadgeState = result.Success && Array.isArray(result.Results)
+                ? AccessBadgeStateFor(ClassifyAgentDefaultAccess(record, result.Results.length, hasEveryoneGrant(result.Results)))
                 : 'unknown';
         } catch {
             this.AccessBadgeState = 'unknown';

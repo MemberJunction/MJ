@@ -22,6 +22,7 @@ import {
   OutlookGraphInboxProvider,
   ParseOutlookGraphReactions,
   ParseSlackReactions,
+  ParseTeamsGraphReactions,
   ProjectReactionsForViewer,
   ReconcileSharedMailboxReactionsOnSync,
   SharedMailboxInboxProvider,
@@ -515,7 +516,7 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
             ReactionType: 'tada',
             Count: 2,
             Users: [
-              { ID: 'U_CLAIRE', Name: 'Claire Dubois' },
+              { ID: 'U_CLAIRE', Name: 'Claire Dubois', IsSelf: true },
               { ID: 'U_MARCO', Name: 'Marco Bellini' },
             ],
             ReactedByMe: true,
@@ -528,9 +529,193 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
             ReactedByMe: false,
           },
         ]);
+
+        // Also supports rich SlackReactionUserProfile map preserving Email + IsSelf + ID fallback
+        const parsedProfiles = ParseSlackReactions(
+          [{ name: 'thumbsup', count: 2, users: ['U_CLAIRE', 'U_UNKNOWN'] }],
+          'U_CLAIRE',
+          new Map([['U_CLAIRE', { Name: 'Claire Dubois', Email: 'claire@cheese-federation.org' }]]),
+        );
+        expect(parsedProfiles).toEqual([
+          {
+            Emoji: '👍',
+            ReactionType: 'thumbsup',
+            Count: 2,
+            Users: [
+              { ID: 'U_CLAIRE', Name: 'Claire Dubois', Email: 'claire@cheese-federation.org', IsSelf: true },
+              { ID: 'U_UNKNOWN', Name: 'U_UNKNOWN' },
+            ],
+            ReactedByMe: true,
+          },
+        ]);
       } finally {
         globalThis.fetch = origFetch;
       }
+    });
+
+    it('preserves Teams and Outlook reactor display names, emails, IsSelf, and ReactedAt timestamps', () => {
+      const members = new Map([
+        [
+          'entra-claire',
+          {
+            Name: 'Claire Dubois',
+            Address: 'claire@cheese-federation.org',
+            ExternalUserID: 'entra-claire',
+            IsExternal: false,
+            IsSelf: true,
+          },
+        ],
+        [
+          'entra-marco',
+          {
+            Name: 'Marco Bellini',
+            Address: 'marco@cheese-federation.org',
+            ExternalUserID: 'entra-marco',
+            IsExternal: false,
+          },
+        ],
+      ]);
+
+      const teamsParsed = ParseTeamsGraphReactions(
+        [
+          {
+            reactionType: 'like',
+            createdDateTime: '2026-12-30T15:10:00.000Z',
+            user: { user: { id: 'entra-claire', displayName: 'Claire Dubois' } },
+          },
+          {
+            reactionType: 'like',
+            createdDateTime: '2026-12-30T15:12:00.000Z',
+            user: { user: { id: 'entra-marco', displayName: 'Marco Bellini' } },
+          },
+        ],
+        members,
+        { UserID: 'entra-claire', Email: 'claire@cheese-federation.org', DisplayName: 'Claire Dubois' },
+      );
+
+      expect(teamsParsed).toEqual([
+        {
+          Emoji: '👍',
+          ReactionType: 'like',
+          Count: 2,
+          ReactedByMe: true,
+          Users: [
+            {
+              ID: 'entra-claire',
+              Email: 'claire@cheese-federation.org',
+              Name: 'Claire Dubois',
+              IsSelf: true,
+              ReactedAt: '2026-12-30T15:10:00.000Z',
+            },
+            {
+              ID: 'entra-marco',
+              Email: 'marco@cheese-federation.org',
+              Name: 'Marco Bellini',
+              ReactedAt: '2026-12-30T15:12:00.000Z',
+            },
+          ],
+        },
+      ]);
+
+      const outlookParsed = ParseOutlookGraphReactions(
+        {
+          reactions: [
+            {
+              reactionType: 'heart',
+              createdDateTime: '2026-12-30T15:20:00.000Z',
+              user: { displayName: 'Elena Rossi', emailAddress: { address: 'elena@artisanal-dairy.example' } },
+            },
+          ],
+          singleValueExtendedProperties: [
+            {
+              id: OUTLOOK_REACTIONS_SUMMARY_EXT_PROP_ID,
+              value: JSON.stringify({
+                ReactionsSummary: [
+                  {
+                    ReactionType: 'celebrate',
+                    Reactors: [
+                      {
+                        Name: 'Claire Dubois',
+                        Email: 'claire@cheese-federation.org',
+                        CreatedDateTime: '2026-12-30T15:25:00.000Z',
+                      },
+                    ],
+                  },
+                ],
+              }),
+            },
+          ],
+        },
+        { Email: 'claire@cheese-federation.org', DisplayName: 'Claire Dubois' },
+      );
+
+      expect(outlookParsed).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            Emoji: '❤️',
+            Users: [
+              expect.objectContaining({
+                Name: 'Elena Rossi',
+                Email: 'elena@artisanal-dairy.example',
+                ReactedAt: '2026-12-30T15:20:00.000Z',
+              }),
+            ],
+          }),
+          expect.objectContaining({
+            Emoji: '🎉',
+            ReactedByMe: true,
+            Users: [
+              expect.objectContaining({
+                Name: 'Claire Dubois',
+                Email: 'claire@cheese-federation.org',
+                IsSelf: true,
+                ReactedAt: '2026-12-30T15:25:00.000Z',
+              }),
+            ],
+          }),
+        ]),
+      );
+
+      // ProjectReactionsForViewer strips stale IsSelf from other users on Org Shared / delegated mailboxes (M1)
+      // and never conflates two distinct users who share a display name (M6).
+      const projectedForMarco = ProjectReactionsForViewer(
+        [
+          {
+            Emoji: '👍',
+            ReactionType: 'like',
+            Count: 2,
+            ReactedByMe: true,
+            Users: [
+              { ID: USER_CLAIRE_ID, Email: 'claire@cheese-federation.org', Name: 'Claire Dubois', IsSelf: true },
+              { ID: USER_MARCO_ID, Email: 'marco@cheese-federation.org', Name: 'Marco Bellini' },
+            ],
+          },
+        ],
+        { UserID: USER_MARCO_ID, Email: 'marco@cheese-federation.org', Name: 'Marco Bellini' },
+        { IsOrgShared: true },
+      );
+      expect(projectedForMarco[0]!.ReactedByMe).toBe(true);
+      expect(projectedForMarco[0]!.Users[0]!.IsSelf).toBeUndefined();
+      expect(projectedForMarco[0]!.Users[1]!.IsSelf).toBe(true);
+
+      const projectedNamesakes = ProjectReactionsForViewer(
+        [
+          {
+            Emoji: '👍',
+            ReactionType: 'like',
+            Count: 2,
+            ReactedByMe: true,
+            Users: [
+              { ID: 'u-chris-1', Email: 'chris.1@cheese-federation.org', Name: 'Chris Lee', IsSelf: true },
+              { ID: 'u-chris-2', Email: 'chris.2@cheese-federation.org', Name: 'Chris Lee' },
+            ],
+          },
+        ],
+        { UserID: 'u-chris-2', Email: 'chris.2@cheese-federation.org', Name: 'Chris Lee' },
+        { IsOrgShared: true },
+      );
+      expect(projectedNamesakes[0]!.Users[0]!.IsSelf).toBeUndefined();
+      expect(projectedNamesakes[0]!.Users[1]!.IsSelf).toBe(true);
     });
   });
 
@@ -798,10 +983,10 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       expect(r2.Success).toBe(true);
       expect(r2.Reactions.map((r) => r.Emoji).sort()).toEqual(['🚀', '🧀'].sort());
 
-      // M5: SlackInboxProvider.SyncAccount fails loudly and DispatchMessage preserves thread_ts & rejects attachments
+      // M5: SlackInboxProvider.SyncAccount fails closed on unavailable OAuth token and DispatchMessage preserves thread_ts & rejects attachments
       const slack = new SlackInboxProvider();
       const slackCtx = makeChannelContext({ DriverClass: 'Slack', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', AccountID: ACCT_OUTLOOK_ID });
-      await expect(slack.SyncAccount(slackCtx, false)).rejects.toThrow(/not yet implemented/i);
+      await expect(slack.SyncAccount(slackCtx, false)).rejects.toThrow(/Delegated Slack OAuth token is unavailable/i);
       await expect(
         slack.DispatchMessage(slackCtx, {
           ThreadProviderID: 'slack-C01CHEESE::1700000123.000100',
@@ -845,6 +1030,101 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       expect(reconciled.reactions[0]!.Users).toEqual([
         { ID: USER_CLAIRE_ID, Email: 'claire@cheese-federation.org', Name: 'Claire Dubois' },
       ]);
+
+      // M1-b: Delegate Marco toggling 👍 on Claire's shared personal thread preserves Claire's row & IsSelf,
+      // does not stamp IsSelf on Marco's persisted entry, projects per-caller in the response, and removing
+      // Marco's 👍 leaves Claire's 👍 intact.
+      const { tables: delTables, provider: delProvider, service: delService } = buildServiceAndTables();
+      const ownerClaire = makeUser(USER_CLAIRE_ID, 'Claire Dubois', 'claire@cheese-federation.org');
+      const delegateMarco = makeUser(USER_MARCO_ID, 'Marco Bellini', 'marco@cheese-federation.org');
+      // Owner Claire reacts first with 👍
+      const claireAdd = await delService.ToggleMessageReaction(delProvider, ownerClaire, {
+        MessageID: MSG_COLLAB_ID,
+        ReactionType: '👍',
+        Action: 'add',
+      });
+      expect(claireAdd.Success).toBe(true);
+
+      // Grant delegate Marco shared access to Claire's thread + conversation scope
+      delTables['MJ: Conversations']![0]!['UserID'] = USER_MARCO_ID;
+      vi.spyOn(
+        delService as unknown as {
+          loadAccessibleThreadWithStatus: () => Promise<{ Status: 'ok'; Thread: Record<string, unknown>; IsSharedGrant: boolean }>;
+        },
+        'loadAccessibleThreadWithStatus',
+      ).mockResolvedValue({
+        Status: 'ok',
+        Thread: delTables['MJ: Inbox Threads']!.find((t) => t['ID'] === THR_COLLAB_ID)!,
+        IsSharedGrant: true,
+      });
+      vi.spyOn(
+        delService as unknown as { loadAccount: () => Promise<Record<string, unknown>> },
+        'loadAccount',
+      ).mockResolvedValue(delTables['MJ: Inbox Accounts']!.find((a) => a['ID'] === ACCT_COLLAB_ID)!);
+      const msgRow = delTables['MJ: Inbox Messages']!.find((m) => m['ID'] === MSG_COLLAB_ID)!;
+      vi.spyOn(
+        delService as unknown as {
+          loadMessageForReactionMutation: () => Promise<Record<string, unknown>>;
+        },
+        'loadMessageForReactionMutation',
+      ).mockImplementation(async () => createEntityStub(msgRow));
+      vi.spyOn(
+        delService as unknown as {
+          persistMessageMetadataJsonTransform: (
+            _p: IMetadataProvider,
+            _u: UserInfo,
+            msg: Record<string, unknown>,
+            buildPatch: (liveBase: string | null | undefined) => Record<string, unknown> | null,
+            sharedNonOwner: boolean,
+          ) => Promise<boolean>;
+        },
+        'persistMessageMetadataJsonTransform',
+      ).mockImplementation(async (_p, _u, msg, buildPatch, sharedNonOwner) => {
+        expect(sharedNonOwner).toBe(true);
+        const liveBase = typeof msgRow['MetadataJSON'] === 'string' ? msgRow['MetadataJSON'] : '{}';
+        const patch = buildPatch(liveBase);
+        if (!patch) return false;
+        const merged = { ...(JSON.parse(liveBase) as Record<string, unknown>), ...patch };
+        msgRow['MetadataJSON'] = JSON.stringify(merged);
+        msg['MetadataJSON'] = msgRow['MetadataJSON'];
+        return true;
+      });
+
+      const marcoAdd = await delService.ToggleMessageReaction(delProvider, delegateMarco, {
+        MessageID: MSG_COLLAB_ID,
+        ReactionType: '👍',
+        Action: 'add',
+      });
+      expect(marcoAdd.Success).toBe(true);
+      expect(marcoAdd.Reactions).toHaveLength(1);
+      expect(marcoAdd.Reactions[0]!.Count).toBe(2);
+      expect(marcoAdd.Reactions[0]!.ReactedByMe).toBe(true);
+      // In Marco's response, Claire's IsSelf is stripped and Marco's is projected as IsSelf=true.
+      const claireInMarcoRes = marcoAdd.Reactions[0]!.Users.find((u) => u.ID === USER_CLAIRE_ID);
+      const marcoInMarcoRes = marcoAdd.Reactions[0]!.Users.find((u) => u.ID === USER_MARCO_ID);
+      expect(claireInMarcoRes?.IsSelf).toBeUndefined();
+      expect(marcoInMarcoRes?.IsSelf).toBe(true);
+
+      // In persisted MetadataJSON, Claire's IsSelf survives while Marco's entry does NOT carry IsSelf=true.
+      const persistedAfterAdd = JSON.parse(
+        String(delTables['MJ: Inbox Messages']!.find((m) => m['ID'] === MSG_COLLAB_ID)!['MetadataJSON']),
+      ) as { reactions: Array<{ Users: Array<{ ID?: string; IsSelf?: boolean }> }> };
+      expect(persistedAfterAdd.reactions[0]!.Users.find((u) => u.ID === USER_CLAIRE_ID)?.IsSelf).toBe(true);
+      expect(persistedAfterAdd.reactions[0]!.Users.find((u) => u.ID === USER_MARCO_ID)?.IsSelf).toBeUndefined();
+
+      // When Marco removes 👍, Claire's 👍 survives untouched!
+      const marcoRemove = await delService.ToggleMessageReaction(delProvider, delegateMarco, {
+        MessageID: MSG_COLLAB_ID,
+        ReactionType: '👍',
+        Action: 'remove',
+      });
+      expect(marcoRemove.Success).toBe(true);
+      expect(marcoRemove.Reactions).toHaveLength(1);
+      expect(marcoRemove.Reactions[0]!.Count).toBe(1);
+      expect(marcoRemove.Reactions[0]!.ReactedByMe).toBe(false);
+      expect(marcoRemove.Reactions[0]!.Users).toHaveLength(1);
+      expect(marcoRemove.Reactions[0]!.Users[0]!.ID).toBe(USER_CLAIRE_ID);
+      expect(marcoRemove.Reactions[0]!.Users[0]!.IsSelf).toBeUndefined();
     });
   });
 });

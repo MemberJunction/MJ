@@ -8752,40 +8752,6 @@ export class MJAIAgentPermissionEntity extends BaseEntity<MJAIAgentPermissionEnt
     }
 
     /**
-    * Validate() method override for MJ: AI Agent Permissions entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
-    * * Table-Level: This rule ensures that either a Role or a User is specified, but not both at the same time. You must provide one or the other, but never both, and neither can be left blank at the same time.
-    * @public
-    * @method
-    * @override
-    */
-    public override Validate(): ValidationResult {
-        const result = super.Validate();
-        this.ValidateRoleIDAndUserIDExclusive(result);
-        result.Success = result.Success && (result.Errors.length === 0);
-
-        return result;
-    }
-
-    /**
-    * This rule ensures that either a Role or a User is specified, but not both at the same time. You must provide one or the other, but never both, and neither can be left blank at the same time.
-    * @param result - the ValidationResult object to add any errors or warnings to
-    * @public
-    * @method
-    */
-    public ValidateRoleIDAndUserIDExclusive(result: ValidationResult) {
-    	const hasRole = this.RoleID !== null;
-    	const hasUser = this.UserID !== null;
-    	if ((hasRole && hasUser) || (!hasRole && !hasUser)) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"RoleID/UserID",
-    			"You must specify either a Role or a User, but not both and not neither.",
-    			`RoleID: $${this.RoleID}, UserID: $${this.UserID}`,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    }
-
-    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -8940,6 +8906,25 @@ export class MJAIAgentPermissionEntity extends BaseEntity<MJAIAgentPermissionEnt
     }
     set CanInstantiate(value: boolean) {
         this.Set('CanInstantiate', value);
+    }
+
+    /**
+    * * Field Name: Type
+    * * Display Name: Type
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Role
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Everyone
+    *   * Role
+    *   * User
+    * * Description: Grantee type: Everyone (all authenticated non-anonymous users), Role, or User
+    */
+    get Type(): 'Everyone' | 'Role' | 'User' {
+        return this.Get('Type');
+    }
+    set Type(value: 'Everyone' | 'Role' | 'User') {
+        this.Set('Type', value);
     }
 
     /**
@@ -34110,6 +34095,25 @@ export class MJAISkillPermissionEntity extends BaseEntity<MJAISkillPermissionEnt
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Type
+    * * Display Name: Type
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Role
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Everyone
+    *   * Role
+    *   * User
+    * * Description: Grantee type: Everyone (all authenticated non-anonymous users), Role, or User
+    */
+    get Type(): 'Everyone' | 'Role' | 'User' {
+        return this.Get('Type');
+    }
+    set Type(value: 'Everyone' | 'Role' | 'User') {
+        this.Set('Type', value);
     }
 
     /**
@@ -107438,39 +107442,6 @@ export class MJMCPServerConnectionPermissionEntity extends BaseEntity<MJMCPServe
     }
 
     /**
-    * Validate() method override for MJ: MCP Server Connection Permissions entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
-    * * Table-Level: Either a specific user or a role must be assigned to the permission record, but you cannot assign both at the same time and you cannot leave both empty. This ensures that each permission is linked to exactly one entity, maintaining clear ownership and preventing ambiguous access settings.
-    * @public
-    * @method
-    * @override
-    */
-    public override Validate(): ValidationResult {
-        const result = super.Validate();
-        this.ValidateUserIDOrRoleIDExclusive(result);
-        result.Success = result.Success && (result.Errors.length === 0);
-
-        return result;
-    }
-
-    /**
-    * Either a specific user or a role must be assigned to the permission record, but you cannot assign both at the same time and you cannot leave both empty. This ensures that each permission is linked to exactly one entity, maintaining clear ownership and preventing ambiguous access settings.
-    * @param result - the ValidationResult object to add any errors or warnings to
-    * @public
-    * @method
-    */
-    public ValidateUserIDOrRoleIDExclusive(result: ValidationResult) {
-    	// Ensure that exactly one of UserID or RoleID is set
-    	if ((this.UserID != null && this.RoleID != null) || (this.UserID == null && this.RoleID == null)) {
-    		result.Errors.push(new ValidationErrorInfo(
-    			"UserID",
-    			"Either a specific user or a role must be assigned, but not both and not neither.",
-    			this.UserID,
-    			ValidationErrorType.Failure
-    		));
-    	}
-    }
-
-    /**
     * * Field Name: ID
     * * Display Name: ID
     * * SQL Data Type: uniqueidentifier
@@ -107584,6 +107555,25 @@ export class MJMCPServerConnectionPermissionEntity extends BaseEntity<MJMCPServe
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Type
+    * * Display Name: Type
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Role
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Everyone
+    *   * Role
+    *   * User
+    * * Description: Grantee type: Everyone (all authenticated non-anonymous users), Role, or User
+    */
+    get Type(): 'Everyone' | 'Role' | 'User' {
+        return this.Get('Type');
+    }
+    set Type(value: 'Everyone' | 'Role' | 'User') {
+        this.Set('Type', value);
     }
 
     /**

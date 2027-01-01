@@ -70,6 +70,13 @@ describe('MJBrandKitAssetEntityServer ExternalURL SSRF & Image Validation', () =
     it('verifies image magic bytes, rejects spoofed HTML, and emits email compatibility warning for SVG', async () => {
         expect(DetectImageMagicType(PNG_BYTES)).toBe('image/png');
         expect(DetectImageMagicType(SVG_BYTES)).toBe('image/svg+xml');
+        expect(
+            DetectImageMagicType(
+                Buffer.from('\uFEFF<?xml version="1.0"?><!-- c1 --><!-- c2 -->\n<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8'),
+            ),
+        ).toBe('image/svg+xml');
+        // Regression: repeated HTML comments without <svg complete in linear time
+        expect(DetectImageMagicType(Buffer.from('<!-- --> '.repeat(60) + '<div>not svg</div>', 'utf8'))).toBeNull();
         expect(DetectImageMagicType(HTML_BYTES)).toBeNull();
 
         const spoofed = await ValidateAndFetchExternalBrandImage('https://cdn.example.com/fake.png', {

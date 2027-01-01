@@ -390,7 +390,7 @@ export class ConversationAgentService {
    * additionally intersects with the user's Run permission).
    */
   private warnOnUnacceptedSkills(agent: MJAIAgentEntityExtended, requestedSkillIDs: string[]): void {
-    const allowed = AIEngineBase.Instance.GetSkillsForAgent(agent);
+    const allowed = AIEngineBase.Instance.GetSkillsForAgent(agent, this.Provider.CurrentUser ?? undefined);
     const dropped = requestedSkillIDs.filter(id => !allowed.some(s => UUIDsEqual(s.ID, id)));
     if (dropped.length === 0) return;
     const names = dropped.map(

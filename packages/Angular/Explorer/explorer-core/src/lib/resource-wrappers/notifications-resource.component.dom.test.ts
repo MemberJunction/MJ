@@ -6,6 +6,19 @@ import { INBOX_APPLICATION_ID } from '@memberjunction/notifications-core';
 import { NavigationService } from '@memberjunction/ng-shared';
 import { NotificationsResource } from './notifications-resource.component';
 
+class TestableNotificationsResource extends NotificationsResource {
+  public MockQueryParams: Record<string, string> = {};
+  public readonly NotifyLoadCompleteSpy = vi.fn();
+
+  protected override GetQueryParams(): Record<string, string> {
+    return this.MockQueryParams;
+  }
+
+  protected override NotifyLoadComplete(): void {
+    this.NotifyLoadCompleteSpy();
+  }
+}
+
 describe('NotificationsResource — Unified Inbox redirect shim', () => {
   const adoptSessionApplication = vi.fn().mockReturnValue(true);
   const switchToApp = vi.fn().mockResolvedValue(true);
@@ -34,25 +47,22 @@ describe('NotificationsResource — Unified Inbox redirect shim', () => {
   });
 
   it('auto-adopts Inbox app and redirects to /app/inbox?view=notifications on init', async () => {
-    const resource = TestBed.runInInjectionContext(() => new NotificationsResource());
-    vi.spyOn(resource, 'GetQueryParams').mockReturnValue({});
-    const completeSpy = vi.spyOn(resource, 'NotifyLoadComplete').mockImplementation(() => {});
+    const resource = TestBed.runInInjectionContext(() => new TestableNotificationsResource());
 
     resource.ngOnInit();
     await Promise.resolve();
 
     expect(adoptSessionApplication).toHaveBeenCalledWith(INBOX_APPLICATION_ID);
     expect(switchToApp).toHaveBeenCalledWith(INBOX_APPLICATION_ID, 'Inbox', { view: 'notifications' });
-    expect(completeSpy).toHaveBeenCalledTimes(1);
+    expect(resource.NotifyLoadCompleteSpy).toHaveBeenCalledTimes(1);
     expect(resource.RedirectFailed).toBe(false);
   });
 
   it('preserves ?notification=<id> query param during legacy redirect', async () => {
-    const resource = TestBed.runInInjectionContext(() => new NotificationsResource());
-    vi.spyOn(resource, 'GetQueryParams').mockReturnValue({
+    const resource = TestBed.runInInjectionContext(() => new TestableNotificationsResource());
+    resource.MockQueryParams = {
       notification: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
-    });
-    vi.spyOn(resource, 'NotifyLoadComplete').mockImplementation(() => {});
+    };
 
     resource.ngOnInit();
     await Promise.resolve();
@@ -65,9 +75,7 @@ describe('NotificationsResource — Unified Inbox redirect shim', () => {
 
   it('sets RedirectFailed fallback state when SwitchToApp returns false', async () => {
     switchToApp.mockResolvedValueOnce(false);
-    const resource = TestBed.runInInjectionContext(() => new NotificationsResource());
-    vi.spyOn(resource, 'GetQueryParams').mockReturnValue({});
-    vi.spyOn(resource, 'NotifyLoadComplete').mockImplementation(() => {});
+    const resource = TestBed.runInInjectionContext(() => new TestableNotificationsResource());
 
     resource.ngOnInit();
     await Promise.resolve();

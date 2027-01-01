@@ -40,11 +40,13 @@ export function DecodeBase64Url(input: string): Buffer {
 
 /** Encodes a Buffer/Uint8Array into unpadded base64url. */
 export function EncodeBase64Url(bytes: Uint8Array): string {
-  return Buffer.from(bytes)
+  const s = Buffer.from(bytes)
     .toString('base64')
     .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/g, '');
+    .replace(/\//g, '_');
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === 61) end--;
+  return s.slice(0, end);
 }
 
 /**

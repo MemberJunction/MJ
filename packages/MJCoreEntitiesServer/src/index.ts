@@ -1,4 +1,5 @@
 export * from './custom/MJAIPromptEntityServer.server';
+export * from './custom/MJMagicLinkInviteEntityServer.server';
 export * from './custom/ownerOnlyWrites';
 export * from './custom/pendingEntityPermissions';
 export * from './custom/MJApplicationRoleEntityServer.server';
@@ -290,6 +291,11 @@ LoadWorkSurfaceRemoteOperations();
 LoadExternalPortalRemoteOperations();
 LoadGeneratedRemoteOperationsServer();
 export * from './custom/MJRecordArtifactEntityServer.server';
+export * from './custom/MJAIAgentPermissionEntityServer.server';
+export * from './custom/MJMCPServerConnectionPermissionEntityServer.server';
+export * from './custom/MJFileStorageAccountPermissionEntityServer.server';
+export * from './custom/MJMCPServerConnectionEntityServer.server';
+export * from './custom/MJFileStorageAccountEntityServer.server';
 export * from './custom/MJAIAgentChannelPolicyRuleEntityServer.server';
 export * from './custom/operations/ExternalPortalOperations.server';
 export { LoadGeneratedRemoteOperationsServer } from '@memberjunction/core-entities/remote-operations-server';

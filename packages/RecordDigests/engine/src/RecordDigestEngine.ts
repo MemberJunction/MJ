@@ -7,6 +7,7 @@
 import {
     CompositeKey,
     IMetadataProvider,
+    IsOwnerOrSystemUser,
     LogError,
     Metadata,
     RunInEntityTransaction,
@@ -499,14 +500,22 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
     ): Promise<RecordDigestGetStatusOutput> {
         const md = provider ?? Metadata.Provider;
         const systemUser = await this.requireSystemUser(md);
-        const digest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
-        if (!(await digest.Load(input.RecordDigestID))) {
-            throw new Error(`Record Digest '${input.RecordDigestID}' not found`);
+        const resolved = await this.resolveDigestForRead({ RecordDigestID: input.RecordDigestID }, md, systemUser);
+        if (!resolved) {
+            throw new Error('Record digest does not exist or you do not have access to it');
         }
-        const digestType = await md.GetEntityObject<MJRecordDigestTypeEntity>(DIGEST_TYPES_ENTITY, systemUser);
-        if (!(await digestType.Load(digest.RecordDigestTypeID)) || !RecordDigestSecurityService.UserHoldsRole(caller, digestType.ReaderRoleID)) {
-            throw new Error('Access denied');
+        const verdict = await RecordDigestSecurityService.AssertDigestReadAccess(
+            resolved.digest,
+            resolved.digestType,
+            resolved.document,
+            caller,
+            md,
+            systemUser,
+        );
+        if (!verdict.Authorized) {
+            throw new Error('Record digest does not exist or you do not have access to it');
         }
+        const digest = resolved.digest;
         return {
             RecordDigestID: digest.ID,
             Status: digest.Status,
@@ -930,7 +939,16 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
                 systemUser,
             );
             if (!verdict.Authorized) {
-                throw new Error(`Access denied: ${verdict.DenialReason ?? 'AccessDenied'}`);
+                throw new Error('Record digest does not exist or you do not have access to it');
+            }
+            const rootEntity = resolved.digestType.EntityID ? md.EntityByID(resolved.digestType.EntityID) : undefined;
+            const canUpdateRoot = Boolean(rootEntity?.GetUserPermisions(caller).CanUpdate);
+            const hasBuilderRole = Boolean(
+                resolved.digestType.BuilderRoleID &&
+                RecordDigestSecurityService.UserHoldsRole(caller, resolved.digestType.BuilderRoleID)
+            );
+            if (!IsOwnerOrSystemUser(caller) && !hasBuilderRole && !canUpdateRoot) {
+                throw new Error('Resolving digest disambiguations requires Builder role or Update permission on the root entity');
             }
             const originalJson = resolved.digest.PendingDisambiguationsJSON ?? '';
             const list = SafeJSONParse<RecordDigestDisambiguationCandidate[]>(originalJson) ?? [];

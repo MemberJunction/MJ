@@ -1,0 +1,50 @@
+{
+  "name": "@memberjunction/inline-links-core",
+  "version": "6.3.0-edge.8",
+  "description": "Framework-agnostic L1 DOM controller helpers for MemberJunction inline in-app link chip editors: hydrate stored text into a contenteditable surface (text + atomic chips), serialize it back byte-for-byte, and map DOM carets to source offsets. Token grammar from @memberjunction/global.",
+  "type": "module",
+  "mjUILayer": "L1",
+  "sideEffects": false,
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "/dist",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "pnpm run clean && tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc --noEmit"
+  },
+  "keywords": [
+    "MemberJunction",
+    "InlineLinks",
+    "Chips",
+    "contenteditable",
+    "L1"
+  ],
+  "author": "MemberJunction.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {
+    "@memberjunction/global": "6.3.0-edge.8"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.11",
+    "jsdom": "^26.1.0",
+    "rimraf": "^5.0.10",
+    "typescript": "5.9.3",
+    "vitest": "^4.0.18"
+  }
+}

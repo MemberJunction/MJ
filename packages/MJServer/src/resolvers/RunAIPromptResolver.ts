@@ -1,6 +1,6 @@
 import { Resolver, Mutation, Query, Arg, Ctx, ObjectType, Field, Int } from 'type-graphql';
 import { AppContext, UserPayload } from '../types.js';
-import { DatabaseProviderBase, IsClientSafeRefusal, ResolvePublicOperationError, LimitsConfigResolver, LogError, LogStatus, Metadata, type UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, EntityPermissionType, IsClientSafeRefusal, ResolvePublicOperationError, LimitsConfigResolver, LogError, LogStatus, Metadata, type UserInfo } from '@memberjunction/core';
 import { MJAIPromptEntityExtended, MJAIModelEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AIPromptParams } from '@memberjunction/ai-core-plus';
@@ -13,7 +13,7 @@ import type { ModelUsage } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
 import { GetTextFromContent, ChatParams, ChatMessage, ChatMessageRole, GetAIAPIKey, BaseLLM } from '@memberjunction/ai';
 import { MJGlobal } from '@memberjunction/global';
-import { MJAIModelVendorEntity } from '@memberjunction/core-entities';
+import { MJAIModelVendorEntity, MJAIPromptRunEntity } from '@memberjunction/core-entities';
 import { GetReadWriteProvider } from '../util.js';
 import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 import { AssertNotImpersonationSession } from '../auth/impersonationGuard.js';
@@ -158,6 +158,46 @@ interface SimplePromptModelChoice {
     APIName: string;
 }
 
+/** The caller-supplied `RunAIPrompt` arguments that change how a stored prompt runs. */
+export interface PromptOverrideArguments {
+    SystemPromptOverride?: string | null;
+    SkipValidation?: boolean | null;
+    OmitResultAndMessagesInRunLog?: boolean | null;
+    OverrideModelId?: string | null;
+    OverrideVendorId?: string | null;
+    ConfigurationId?: string | null;
+    ResponseFormat?: string | null;
+    ConversationMessages?: Array<{ role?: string; content?: unknown }>;
+}
+
+/**
+ * Whether a `RunAIPrompt` call changes the stored prompt's configuration or instructions, which
+ * requires Update permission on `MJ: AI Prompts`.
+ *
+ * `systemPromptOverride` counts whenever it is present, including the empty string: the prompt
+ * runner applies any non-null override, so `''` replaces the stored system instructions with
+ * nothing. The model, vendor, configuration and response-format arguments only take effect when
+ * non-empty, so an empty value for those is not an override.
+ */
+export function HasPromptMutatingOverride(args: PromptOverrideArguments): boolean {
+    const hasPrivilegedMessageRole = Boolean(
+        args.ConversationMessages?.some((m) => {
+            const role = typeof m?.role === 'string' ? m.role.trim().toLowerCase() : '';
+            return role === 'system' || role === 'developer';
+        })
+    );
+    return (
+        args.SystemPromptOverride != null ||
+        args.SkipValidation === true ||
+        args.OmitResultAndMessagesInRunLog === true ||
+        Boolean(args.OverrideModelId) ||
+        Boolean(args.OverrideVendorId) ||
+        Boolean(args.ConfigurationId) ||
+        Boolean(args.ResponseFormat) ||
+        hasPrivilegedMessageRole
+    );
+}
+
 @RefuseScopeLimitedPrincipals()
 @RefuseImpersonationSessions()
 @Resolver()
@@ -239,14 +279,73 @@ export class RunAIPromptResolver extends ResolverBase {
 
             // Load the AI prompt entity
             const promptEntity = await p.GetEntityObject<MJAIPromptEntityExtended>('MJ: AI Prompts', currentUser);
+            if (userPayload.isSystemUser !== true) {
+                const canReadPrompt = promptEntity.EntityInfo.CheckPermissions(currentUser, EntityPermissionType.Read, false);
+                if (!canReadPrompt) {
+                    return {
+                        success: false,
+                        error: 'AI Prompt does not exist or you do not have access to it',
+                        executionTimeMs: Date.now() - startTime
+                    };
+                }
+            }
             await promptEntity.Load(promptId);
             
             if (!promptEntity.IsSaved) {
                 return {
                     success: false,
-                    error: `AI Prompt with ID ${promptId} not found`,
+                    error: 'AI Prompt does not exist or you do not have access to it',
                     executionTimeMs: Date.now() - startTime
                 };
+            }
+
+            // Parse conversation messages early so we can inspect for privileged system/developer roles.
+            let parsedConversationMessages: Array<{ role?: string; content?: unknown }> | undefined;
+            if (messages) {
+                try {
+                    const parsed = JSON.parse(messages);
+                    parsedConversationMessages = Array.isArray(parsed) ? parsed : [{ role: 'user', content: messages }];
+                } catch {
+                    parsedConversationMessages = [{ role: 'user', content: messages }];
+                }
+            }
+
+            if (userPayload.isSystemUser !== true) {
+                // Rerun ownership / readability gate: prevent cross-user prompt-run message exfiltration
+                if (rerunFromPromptRunID && currentUser.IsOwner !== true) {
+                    const priorRun = await p.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', currentUser); // prompt-run-writer-ok: caller-scoped read verifying ownership and RLS on rerunFromPromptRunID
+                    const priorRunLoaded = await priorRun.Load(rerunFromPromptRunID);
+                    if (!priorRunLoaded || !priorRun.IsSaved) {
+                        return {
+                            success: false,
+                            error: 'AI Prompt Run does not exist or you do not have access to it',
+                            executionTimeMs: Date.now() - startTime
+                        };
+                    }
+                }
+
+                // Override gate: require Update permission on MJ: AI Prompts when mutating prompt configuration or system instructions
+                const hasPromptMutatingOverride = HasPromptMutatingOverride({
+                    SystemPromptOverride: systemPromptOverride,
+                    SkipValidation: skipValidation,
+                    OmitResultAndMessagesInRunLog: omitResultAndMessagesInRunLog,
+                    OverrideModelId: overrideModelId,
+                    OverrideVendorId: overrideVendorId,
+                    ConfigurationId: configurationId,
+                    ResponseFormat: responseFormat,
+                    ConversationMessages: parsedConversationMessages,
+                });
+
+                if (hasPromptMutatingOverride) {
+                    const canUpdatePrompt = promptEntity.EntityInfo.CheckPermissions(currentUser, EntityPermissionType.Update, false);
+                    if (!canUpdatePrompt) {
+                        return {
+                            success: false,
+                            error: 'Modifying prompt configuration or system instructions requires Update permission on MJ: AI Prompts',
+                            executionTimeMs: Date.now() - startTime
+                        };
+                    }
+                }
             }
 
             // Check if prompt is active
@@ -288,17 +387,9 @@ export class RunAIPromptResolver extends ResolverBase {
                 };
             }
             
-            // Parse and set conversation messages if provided
-            if (messages) {
-                try {
-                    promptParams.conversationMessages = JSON.parse(messages);
-                } catch (parseError) {
-                    // If parsing fails, treat as a simple user message
-                    promptParams.conversationMessages = [{
-                        role: 'user',
-                        content: messages
-                    }];
-                }
+            // Apply parsed conversation messages if provided
+            if (parsedConversationMessages) {
+                promptParams.conversationMessages = parsedConversationMessages as AIPromptParams['conversationMessages'];
             }
             
             // If responseFormat is provided, override the prompt's default response format

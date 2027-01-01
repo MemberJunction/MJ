@@ -1,4 +1,5 @@
 import { LimitsConfigResolver } from '@memberjunction/core';
+import { ReadLimits } from '@memberjunction/generic-database-provider';
 import { GraphQLError, Kind, type DocumentNode, type SelectionSetNode, type ValidationRule } from 'graphql';
 import { CountDocumentAliases, MeasureDocumentDepth } from './graphqlDosTelemetryPlugin.js';
 
@@ -28,7 +29,8 @@ export function CreateOperationLimitRules(limits?: Partial<OperationLimits>): Va
             }
             const items = maximumReadItems(document);
             if (!items) return;
-            const maxItems = LimitsConfigResolver.Instance.ReadPolicy.MaxBatchItems;
+            // MaxBatchItems of 0 turns the batch limit off (the ceiling is Infinity, never printed).
+            const maxItems = ReadLimits.EffectiveLimit(LimitsConfigResolver.Instance.ReadPolicy.MaxBatchItems);
             if (items > maxItems) {
                 context.reportError(limitError(`GraphQL document exceeds maximum read batch size of ${maxItems}.`));
             }

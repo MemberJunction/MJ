@@ -526,9 +526,8 @@ export class SearchScopePermissionResolver extends SearchScopePermissionResolver
      * May this user run this agent? Asked at the WIDENING FALLBACKS — the agent's own
      * `SearchScopeAccess='All'` arm (step 4) and, because a skill widens through the agent it would
      * activate on, the skill's `'All'` arm too (step 4b). Not only the agent's own arm: a non-`'All'`
-     * agent still reaches this check when the SKILL is `'All'`. Agent permissions are open by default
-     * (no rows means anyone may run it), so without this an id a caller merely NAMED could grant
-     * `Search`.
+     * agent still reaches this check when the SKILL is `'All'`. An agent's Everyone grant lets any
+     * signed-in user run it, so without this an id a caller merely NAMED could grant `Search`.
      *
      * Deliberately NOT asked at the point an agent is supplied: the Scoped Search action and
      * pre-execution RAG pass the running agent on every agent-mediated search, and where the agent
@@ -560,7 +559,8 @@ export class SearchScopePermissionResolver extends SearchScopePermissionResolver
      * agent-accepted ∩ agent-granted ∩ Active ∩ user-runnable-ON-THE-SKILL — read it
      * (`BaseAIEngine.GetSkillsForAgent`): its permission filter is `AISkillPermissionHelper`, the
      * user's rights on the SKILL. It never consults `AIAgentPermission`. So a user who may not run
-     * the agent still gets a NON-empty list here, because skill permissions are open by default.
+     * the agent still gets a NON-empty list here, whenever the skills are open to them (for example
+     * through an Everyone grant).
      *
      * The agent is therefore judged separately, at the fallbacks (steps 4 and 4b), NOT here. That
      * keeps an agent-side cache problem from refusing a user whose own grant covers the scope.

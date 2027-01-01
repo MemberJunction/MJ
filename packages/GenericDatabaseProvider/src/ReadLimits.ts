@@ -6,11 +6,45 @@ import {
 } from '@memberjunction/core';
 import { IsSystemUser } from './systemUser.js';
 
+export type ReadLimitKind = 'view_rows' | 'query_rows' | 'result_bytes' | 'batch_items' | 'batch_bytes';
+
+function formatBytesLimit(bytes: number | undefined): string {
+    if (!bytes || !Number.isFinite(bytes)) return 'configured';
+    const mib = 1024 * 1024;
+    if (bytes >= mib && bytes % mib === 0) {
+        return `${bytes / mib} MiB`;
+    }
+    return `${bytes.toLocaleString('en-US')} bytes`;
+}
+
+function buildReadLimitMessage(kind: ReadLimitKind, limit?: number): string {
+    // A limit of 0 means "no limit", so it is never printed as the number that was exceeded.
+    const formatted = limit != null && Number.isFinite(limit) && limit > 0 ? limit.toLocaleString('en-US') : 'configured';
+    switch (kind) {
+        case 'view_rows':
+            return `Read limit exceeded: view result exceeded the ${formatted}-row limit (MaxViewRows). Request a smaller page.`;
+        case 'query_rows':
+            return `Read limit exceeded: query result exceeded the ${formatted}-row limit (MaxQueryRows). Request a smaller page.`;
+        case 'result_bytes':
+            return `Read limit exceeded: response exceeded the ${formatBytesLimit(limit)} single-result byte limit (MaxResultBytes). Request fewer columns or a smaller page.`;
+        case 'batch_items':
+            return `Read limit exceeded: batch exceeded the ${formatted}-item limit (MaxBatchItems). Split the request into smaller batches.`;
+        case 'batch_bytes':
+            return `Read limit exceeded: batch exceeded the ${formatBytesLimit(limit)} aggregate byte limit (MaxBatchBytes). Request fewer columns or split the batch.`;
+    }
+}
+
 export class ReadLimitError extends Error {
     public readonly Code = 'RESOURCE_LIMIT_EXCEEDED';
+    public readonly Kind: ReadLimitKind;
+    public readonly Limit?: number;
 
-    public constructor() {
-        super('Read limit exceeded. Request a smaller page or batch.');
+    public constructor(kind: ReadLimitKind = 'view_rows', limit?: number) {
+        super(buildReadLimitMessage(kind, limit));
+        this.name = 'ReadLimitError';
+        this.Kind = kind;
+        this.Limit = limit;
+        MarkClientSafeRefusal(this);
     }
 }
 
@@ -84,9 +118,24 @@ export class ReadLimits {
         private readonly enforced = true,
     ) {}
 
+    /**
+     * The ceiling a configured read limit stands for: `0` turns the limit off (`Infinity`), any
+     * other value is the limit itself.
+     */
+    public static EffectiveLimit(configured: number): number {
+        return configured === 0 ? Infinity : configured;
+    }
+
+    private effectiveLimit(configured: number): number {
+        return ReadLimits.EffectiveLimit(configured);
+    }
+
     public AssertBatchSize(size: number): void {
         if (!this.enforced) return;
-        if (!Number.isSafeInteger(size) || size < 0 || this.batchItems + size > this.Policy.MaxBatchItems) throw new ReadLimitError();
+        const ceiling = this.effectiveLimit(this.Policy.MaxBatchItems);
+        if (!Number.isSafeInteger(size) || size < 0 || this.batchItems + size > ceiling) {
+            throw new ReadLimitError('batch_items', this.Policy.MaxBatchItems);
+        }
     }
 
     /** Only the explicitly supplied system principal, internal server reads outside a client budget, or trusted unbounded-read scopes may lift the external row ceiling. */
@@ -94,7 +143,7 @@ export class ReadLimits {
         if (!this.enforced || IsSystemUser(user) || ServerOperationScopeManager.Instance.IsUnboundedServerRead()) {
             if (params.IgnoreMaxRows === true) return Infinity;
             if (params.MaxRows != null && params.MaxRows > 0) {
-                if (!Number.isSafeInteger(params.MaxRows)) throw new ReadLimitError();
+                if (!Number.isSafeInteger(params.MaxRows)) throw new ReadLimitError('view_rows', this.Policy.MaxViewRows);
                 return params.MaxRows;
             }
             if (entityMax && entityMax > 0) return entityMax;
@@ -103,23 +152,41 @@ export class ReadLimits {
             }
             return Infinity;
         }
+        const ceiling = this.effectiveLimit(this.Policy.MaxViewRows);
         if (params.MaxRows != null && (params.MaxRows > 0 || Number.isNaN(params.MaxRows))) {
-            return this.requestedRows(params.MaxRows, this.Policy.MaxViewRows);
+            return this.requestedRows(params.MaxRows, ceiling, 'view_rows', this.Policy.MaxViewRows);
         }
-        if (params.IgnoreMaxRows === true) return this.Policy.MaxViewRows;
+        if (params.IgnoreMaxRows === true) return ceiling;
         return entityMax && entityMax > 0
-            ? Math.min(entityMax, this.Policy.MaxViewRows)
-            : (params.AfterKey ? Math.min(ReadLimits.defaultKeysetPageRows, this.Policy.MaxViewRows) : this.Policy.MaxViewRows);
+            ? Math.min(entityMax, ceiling)
+            : (params.AfterKey ? Math.min(ReadLimits.defaultKeysetPageRows, ceiling) : ceiling);
     }
 
-    public QueryRows(requested?: number, user?: UserInfo): number {
-        if (!this.enforced || IsSystemUser(user) || ServerOperationScopeManager.Instance.IsUnboundedServerRead()) return this.requestedRows(requested, Infinity);
-        return this.requestedRows(requested, this.Policy.MaxQueryRows);
+    /**
+     * Resolves the row ceiling for a query execution.
+     * Saved queries (`isSavedQuery === true`) use `MaxViewRows` (100,000 default);
+     * ad-hoc SQL queries (`isSavedQuery === false`) use `MaxQueryRows` (10,000 default).
+     */
+    public QueryRows(requested?: number, user?: UserInfo, isSavedQuery = false): number {
+        const kind: ReadLimitKind = isSavedQuery ? 'view_rows' : 'query_rows';
+        const configured = isSavedQuery ? this.Policy.MaxViewRows : this.Policy.MaxQueryRows;
+        if (!this.enforced || IsSystemUser(user) || ServerOperationScopeManager.Instance.IsUnboundedServerRead()) {
+            return this.requestedRows(requested, Infinity, kind, configured);
+        }
+        const ceiling = this.effectiveLimit(configured);
+        return this.requestedRows(requested, ceiling, kind, configured);
     }
 
-    private requestedRows(requested: number | undefined, ceiling: number): number {
+    private requestedRows(
+        requested: number | undefined,
+        ceiling: number,
+        kind: ReadLimitKind,
+        configuredLimit: number,
+    ): number {
         if (requested == null || requested <= 0) return ceiling;
-        if (!Number.isSafeInteger(requested) || requested > ceiling) throw new ReadLimitError();
+        if (!Number.isSafeInteger(requested) || requested > ceiling) {
+            throw new ReadLimitError(kind, configuredLimit);
+        }
         return requested;
     }
 
@@ -128,15 +195,23 @@ export class ReadLimits {
         return requested && requested > 0 ? max : max + 1;
     }
 
-    public AssertRows(count: number, max: number): void {
+    public AssertRows(count: number, max: number, kind: ReadLimitKind = 'view_rows'): void {
         if (!this.enforced) return;
-        if (count > max) throw new ReadLimitError();
+        if (count > max) {
+            const configured = kind === 'query_rows' ? this.Policy.MaxQueryRows : this.Policy.MaxViewRows;
+            throw new ReadLimitError(kind, Number.isFinite(max) ? max : configured);
+        }
     }
 
     /** Count JSON in UTF-8, row by row, so a large batch never needs a second full-size buffer. */
-    public Charge<T>(rows: readonly T[], max: number, metadata?: object): void {
-        if (!this.enforced || max === Infinity || ServerOperationScopeManager.Instance.IsUnboundedServerRead()) return;
-        this.AssertRows(rows.length, max);
+    public Charge<T>(rows: readonly T[], max: number, metadata?: object, rowKind: ReadLimitKind = 'view_rows'): void {
+        if (!this.enforced || ServerOperationScopeManager.Instance.IsUnboundedServerRead()) return;
+        this.AssertRows(rows.length, max, rowKind);
+        const maxResultBytes = this.effectiveLimit(this.Policy.MaxResultBytes);
+        const maxBatchBytes = this.effectiveLimit(this.Policy.MaxBatchBytes);
+        if (maxResultBytes === Infinity && maxBatchBytes === Infinity) {
+            return;
+        }
         // JSON arrays have two brackets and a comma between consecutive items.
         let bytes = 2 + Math.max(0, rows.length - 1);
         if (metadata) bytes += Buffer.byteLength(JSON.stringify(metadata));
@@ -144,9 +219,19 @@ export class ReadLimits {
             // Entity objects carry references to their provider. Only the caller's field values are serialized.
             const value = row instanceof BaseEntity ? row.GetAll() : row;
             bytes += Buffer.byteLength(JSON.stringify(value) ?? 'null');
-            if (bytes > this.Policy.MaxResultBytes || bytes + this.batchBytes > this.Policy.MaxBatchBytes) throw new ReadLimitError();
+            if (bytes > maxResultBytes) {
+                throw new ReadLimitError('result_bytes', this.Policy.MaxResultBytes);
+            }
+            if (bytes + this.batchBytes > maxBatchBytes) {
+                throw new ReadLimitError('batch_bytes', this.Policy.MaxBatchBytes);
+            }
         }
-        if (bytes > this.Policy.MaxResultBytes || bytes + this.batchBytes > this.Policy.MaxBatchBytes) throw new ReadLimitError();
+        if (bytes > maxResultBytes) {
+            throw new ReadLimitError('result_bytes', this.Policy.MaxResultBytes);
+        }
+        if (bytes + this.batchBytes > maxBatchBytes) {
+            throw new ReadLimitError('batch_bytes', this.Policy.MaxBatchBytes);
+        }
         this.batchBytes += bytes;
     }
 

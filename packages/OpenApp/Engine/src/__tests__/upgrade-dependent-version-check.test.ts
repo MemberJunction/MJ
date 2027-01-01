@@ -105,6 +105,13 @@ function createFakeEntity(entityName: string) {
     });
 }
 
+// The catalog permission backfill is covered in catalog-permission-backfill.test.ts; here it
+// does nothing, so its warnings do not mix into the dependent-version warnings this file checks.
+vi.mock('../install/catalog-permission-backfill.js', () => ({
+    TrySnapshotExistingCatalogAgentsAndSkills: async () => null,
+    TryBackfillNewlyAddedCatalogAgentAndSkillPermissions: async () => [],
+    CatalogSnapshotTakenAfterPriorAttemptNote: () => undefined,
+}));
 vi.mock('@memberjunction/core', () => ({
     Metadata: class {
         async CreateTransactionGroup() {

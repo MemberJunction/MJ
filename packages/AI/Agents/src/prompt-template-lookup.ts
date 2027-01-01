@@ -11,7 +11,10 @@
  */
 
 import nunjucks from 'nunjucks';
+import { HardenNunjucksRuntime } from '@memberjunction/nunjucks-sandbox';
 import { AIEngine } from '@memberjunction/aiengine';
+
+HardenNunjucksRuntime();
 
 /** Shared non-escaping Nunjucks environment for rendering runtime prompt templates synchronously. */
 const metadataPromptTemplateEnv = new nunjucks.Environment(null, {
@@ -66,6 +69,7 @@ export function RenderMetadataPromptTemplate(
         return templateText;
     }
     try {
+        HardenNunjucksRuntime();
         return metadataPromptTemplateEnv.renderString(templateText, context);
     } catch {
         return null;

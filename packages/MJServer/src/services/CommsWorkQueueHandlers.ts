@@ -61,6 +61,13 @@ import {
     type CommsActivityWorkPayload,
 } from '../rest/CommsWebhookHandler.js';
 import { GetActiveRequestImpersonationSession } from '../auth/impersonationGuard.js';
+import {
+    BridgeInboundSendGridEmailToAgentInbox,
+    ClaimAgentInboxMessageWakeInFlight,
+    MarkAgentInboxMessageWakeDispatched,
+    ReleaseAgentInboxMessageWakeClaim,
+    type SendGridAgentInboxBridgeResult,
+} from './SendGridAgentInboxBridge.js';
 
 /** Handler key (and topic name) for chunked compliance-pipeline sends. */
 export const COMMS_DISPATCH_HANDLER_KEY = 'comms.dispatch';
@@ -295,21 +302,107 @@ export function ConfigureCommsWorkQueue(
             }
         }
 
-        const wakeResult = await AgentWakeTriggerService.Instance.RouteInboundCommsMessageWake({
-            channel: message.Channel,
-            baseMessageTypeID: message.BaseMessageTypeID,
-            communicationProviderID: message.CommunicationProviderID,
-            fromAddress: message.From,
-            toAddress: message.To,
-            subject: message.Subject ?? undefined,
-            bodyPreview: (message.Body + approvedChallengeAnnotation).slice(0, MAX_INBOUND_BODY_PREVIEW_CHARS),
-            messageID: message.ProviderMessageID,
-            communicationLogID: message.CommunicationLogID ?? undefined,
-            receivedAtISO: message.ReceivedAtISO,
-            requireSenderAuth: message.Channel === 'Email',
-            senderAuthVerified: message.SenderAuthVerified === true,
-            systemContextUser: systemUser,
-        });
+        let bodyForWake = message.Body;
+        let subjectForWake = message.Subject ?? undefined;
+        let effectiveSenderAuthVerified = message.SenderAuthVerified === true;
+        let inboxBridgeResult: SendGridAgentInboxBridgeResult | null = null;
+        if (message.Channel === 'Email' && (message.ProviderKey ?? '').trim().toLowerCase().startsWith('sendgrid')) {
+            inboxBridgeResult = await BridgeInboundSendGridEmailToAgentInbox(message, provider, systemUser);
+            if (inboxBridgeResult.Blocked) {
+                return {
+                    Routed: false,
+                    ReasonCode: inboxBridgeResult.ReasonCode ?? 'AGENT_INBOX_BLOCKED',
+                    Message:
+                        inboxBridgeResult.Message ??
+                        'Inbound SendGrid email blocked fail-closed by Agent Inbox owner isolation.',
+                };
+            }
+            if (inboxBridgeResult.Quarantined) {
+                return {
+                    Routed: false,
+                    ReasonCode: inboxBridgeResult.ReasonCode ?? 'INBOX_MESSAGE_QUARANTINED',
+                    Message:
+                        inboxBridgeResult.Message ??
+                        'Inbound SendGrid email held in quarantine by Tier-0 sanitizer; agent wake suppressed.',
+                };
+            }
+            if (inboxBridgeResult.Duplicate && inboxBridgeResult.AlreadyWoken) {
+                return {
+                    Routed: false,
+                    ReasonCode: inboxBridgeResult.ReasonCode ?? 'DUPLICATE_INBOX_MESSAGE',
+                    Message:
+                        inboxBridgeResult.Message ??
+                        'Duplicate inbound SendGrid email already persisted and woken in Agent Inbox; skipped duplicate wake.',
+                };
+            }
+            if (inboxBridgeResult.Matched) {
+                // Fail closed: never fall back to unsanitized raw Body/Subject when sanitizer returned empty string.
+                bodyForWake = inboxBridgeResult.SanitizedPlainText ?? '';
+                subjectForWake = inboxBridgeResult.SanitizedSubject ?? '';
+                effectiveSenderAuthVerified = inboxBridgeResult.TrustState === 'Trusted';
+            }
+        }
+
+        const canTrackWakeLifecycle = Boolean(
+            inboxBridgeResult?.Matched &&
+                inboxBridgeResult.MessageID &&
+                inboxBridgeResult.OwnerUser &&
+                provider,
+        );
+        if (canTrackWakeLifecycle && !inboxBridgeResult?.WakeClaimedAtInsert) {
+            await ClaimAgentInboxMessageWakeInFlight(
+                provider!,
+                inboxBridgeResult!.OwnerUser!,
+                inboxBridgeResult!.MessageID!,
+            );
+        }
+
+        let wakeResult;
+        try {
+            wakeResult = await AgentWakeTriggerService.Instance.RouteInboundCommsMessageWake({
+                channel: message.Channel,
+                baseMessageTypeID: message.BaseMessageTypeID,
+                communicationProviderID: message.CommunicationProviderID,
+                fromAddress: message.From,
+                toAddress: message.To,
+                subject: subjectForWake,
+                bodyPreview: (bodyForWake + approvedChallengeAnnotation).slice(0, MAX_INBOUND_BODY_PREVIEW_CHARS),
+                messageID: message.ProviderMessageID,
+                communicationLogID: message.CommunicationLogID ?? undefined,
+                receivedAtISO: message.ReceivedAtISO,
+                requireSenderAuth: message.Channel === 'Email',
+                senderAuthVerified: effectiveSenderAuthVerified,
+                ...(inboxBridgeResult?.Matched
+                    ? {
+                          threadAttributes: {
+                              threadId: inboxBridgeResult.MessageID,
+                              hasExternalParticipants: inboxBridgeResult.HasExternalParticipants === true,
+                              hasQuotedOrForwardedText: inboxBridgeResult.HasQuotedOrForwardedText === true,
+                              hasAttachments: (message.Attachments?.length ?? 0) > 0,
+                              trustState: inboxBridgeResult.TrustState ?? 'Untrusted',
+                              sanitizerStatus: inboxBridgeResult.SanitizerStatus ?? 'Clean',
+                          },
+                      }
+                    : {}),
+                systemContextUser: systemUser,
+            });
+        } catch (wakeErr) {
+            if (canTrackWakeLifecycle) {
+                await ReleaseAgentInboxMessageWakeClaim(
+                    provider!,
+                    inboxBridgeResult!.OwnerUser!,
+                    inboxBridgeResult!.MessageID!,
+                );
+            }
+            throw wakeErr;
+        }
+        if (canTrackWakeLifecycle) {
+            await MarkAgentInboxMessageWakeDispatched(
+                provider!,
+                inboxBridgeResult!.OwnerUser!,
+                inboxBridgeResult!.MessageID!,
+            );
+        }
         if (
             message.Channel === 'SMS' &&
             wakeResult.triggered &&

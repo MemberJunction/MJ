@@ -76,7 +76,7 @@ function isStartTourCommand(command: unknown): command is StartTourCommandPayloa
   return obj['type'] === 'start:tour' && typeof obj['tourKey'] === 'string' && obj['tourKey'].trim().length > 0;
 }
 import { CarryAdditionalContext, SurfaceContextTracker } from './app-context-snapshot';
-import { IsStandaloneRoute } from './standalone-routes';
+import { IsActivatedRouteStandalone, IsStandaloneRoute, ShouldSkipExplorerAuthInit } from './standalone-routes';
 import { AgentComponentDirectory } from '@memberjunction/ui-primitives-core/angular';
 import { BuildComponentUITool } from './component-ui-tool';
 
@@ -428,6 +428,8 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
   }
 
   private destroy$ = new Subject<void>();
+  private authSetupStarted = false;
+  private isAnonymousStandaloneRoute = false;
   private readonly sharedService = inject(SharedService, { optional: true });
   private readonly componentDirectory = inject(AgentComponentDirectory);
   private readonly desktopBridge = inject(DesktopBridgeService, { optional: true });
@@ -559,7 +561,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
    * signed-in user through a needless redirect.
    */
   private startAutoLoginIfPending(): void {
-    if (!this.authResolution?.autoLogin) {
+    if (!this.authResolution?.autoLogin || this.isAnonymousStandaloneRoute) {
       return;
     }
     this.AuthBase.isAuthenticated()
@@ -661,8 +663,11 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
         }
         this.cdr.detectChanges();
 
-        // Check if a pre-shell guard wants to block the shell (e.g., onboarding wizard)
-        if (this.preShellGuard) {
+        // Check if a pre-shell guard wants to block the shell (e.g., onboarding wizard).
+        // Signed-in standalone routes like `/oauth/callback` still run the guard so transitioning
+        // into Explorer never bypasses onboarding/terms gates; only anonymous public standalone
+        // routes (which never mount Explorer shell) skip it.
+        if (this.preShellGuard && !this.isAnonymousStandaloneRoute) {
           const blockComponent = await this.preShellGuard.CheckPreShellBlock(userInfo);
           if (blockComponent) {
             this.PreShellBlocked = true;
@@ -674,14 +679,17 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
         // Navigate to the initial route. A deep link is replayed through the router;
         // a bare '/' is left to the router's default route (the Home app), and standalone
-        // routes (e.g. `/meet/:code`, `/guest/meet`) stay on their active standalone view
-        // without replaying raw pathname (which may include the subpath base href).
+        // routes (e.g. `/book/:profile/:event`, `/meet/:code`, `/guest/meet`, `/pages/...`, `/p/...`)
+        // stay on their active standalone view without stripping or replaying into Explorer tabs.
         if (this.initialPath !== '/' && !this.IsStandaloneRoute) {
           this.router.navigateByUrl(this.initialPath, { replaceUrl: true })?.catch(() => {
             void this.router.navigateByUrl('/', { replaceUrl: true });
           });
         }
       } else if (result.error) {
+        if (this.isAnonymousStandaloneRoute) {
+          return;
+        }
         // Handle errors based on type
         if (result.error.type === 'no_roles') {
           // Check if a pre-shell guard wants to handle the no_roles case (e.g., onboarding wizard)
@@ -724,6 +732,10 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
   }
 
   async SetupAuth() {
+    if (this.authSetupStarted) {
+      return;
+    }
+    this.authSetupStarted = true;
     // Auth provider already initialized by APP_INITIALIZER
 
     // v3.0 API - Clean abstraction using observables
@@ -737,7 +749,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
             if (token) {
               await this.HandleLogin(token, userInfo);
-            } else {
+            } else if (!this.isAnonymousStandaloneRoute) {
               // Token expired or missing — attempt a fast refresh which will
               // immediately redirect to the identity provider if interaction is required.
               console.warn('User info available but no token found, attempting refresh...');
@@ -807,10 +819,20 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     // channel can source video is decided at mint. Hosts that do not call this keep state-only perception.
     EnableChannelFrameCapture();
 
-    // Standalone routes (OAuth callback, Excel connect page) render without the shell or login screen.
-    // Note: We still run setupAuth() to restore the user's session
+    // Standalone routes (public booking links, MJ Pages, guest rooms/artifacts, OAuth callback,
+    // Excel connect page, or any Angular route with `data: { standalonePage: true }`) render
+    // without the Explorer shell or login screen.
+    const basePath = new URL(document.baseURI).pathname;
     this.IsOAuthCallback = window.location.pathname.startsWith('/oauth/callback');
-    this.IsStandaloneRoute = IsStandaloneRoute(window.location.pathname, new URL(document.baseURI).pathname);
+    this.IsStandaloneRoute =
+      IsActivatedRouteStandalone(this.router.routerState?.snapshot?.root) ||
+      IsStandaloneRoute(window.location.pathname, basePath, this.router.config);
+    this.isAnonymousStandaloneRoute = ShouldSkipExplorerAuthInit(
+      window.location.pathname,
+      basePath,
+      this.router.config,
+      this.router.routerState?.snapshot?.root,
+    );
 
     // Track route changes to hide chat overlay on Conversations workspace
     this.router.events
@@ -908,16 +930,28 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     // so switching providers stays a single user action.
     this.startAutoLoginIfPending();
 
-    // Always run auth setup - this restores the user's session
-    // For OAuth callback, once authenticated, the OAuthCallbackComponent handles the code exchange
-    this.SetupAuth();
+    // Run auth setup for Explorer routes and auth-dependent standalone routes (OAuth callback,
+    // Excel connect). Anonymous standalone public routes (e.g. `/book/...`, `/p/...`, `/pages/...`)
+    // skip eager Explorer workspace auth boot so visitors never get redirected or slowed down.
+    if (!this.isAnonymousStandaloneRoute) {
+      this.SetupAuth();
+    }
   }
 
   /** Re-evaluates {@link IsStandaloneRoute} after a navigation; router URLs never carry the base href. */
   private updateStandaloneRoute(url: string): void {
-    const standalone = IsStandaloneRoute(url);
+    const snapshot = this.router.routerState?.snapshot?.root;
+    const standalone =
+      IsActivatedRouteStandalone(snapshot) ||
+      IsStandaloneRoute(url, '', this.router.config);
+    const anonymousStandalone = ShouldSkipExplorerAuthInit(url, '', this.router.config, snapshot);
+    this.isAnonymousStandaloneRoute = anonymousStandalone;
     if (standalone !== this.IsStandaloneRoute) {
       this.IsStandaloneRoute = standalone;
+      if (!anonymousStandalone && !this.authSetupStarted) {
+        this.startAutoLoginIfPending();
+        void this.SetupAuth();
+      }
       this.cdr.detectChanges();
     }
   }

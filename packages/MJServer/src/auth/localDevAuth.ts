@@ -36,6 +36,8 @@ import {
   AuthProviderConfig,
   DatabaseProviderBase,
   IMetadataProvider,
+  IsAnonymousUserIdentity,
+  IsSystemUserIdentity,
   LogError,
   LogStatusEx,
   Metadata,
@@ -359,6 +361,8 @@ export async function ResolveLocalDevUser(
     (u) =>
       u.IsActive &&
       !UUIDsEqual(u.ID, UserCache.Instance.SYSTEM_USER_ID) &&
+      !IsSystemUserIdentity(u) &&
+      !IsAnonymousUserIdentity(u) &&
       u.Name?.trim().toLowerCase() !== 'system'
   );
 
@@ -549,7 +553,7 @@ export function AttachLocalDevAuthRoutes(router: Router): void {
     }
 
     const users = (UserCache.Instance.Users ?? [])
-      .filter((u) => u.IsActive && !UUIDsEqual(u.ID, UserCache.Instance.SYSTEM_USER_ID) && u.Name?.trim().toLowerCase() !== 'system')
+      .filter((u) => u.IsActive && !UUIDsEqual(u.ID, UserCache.Instance.SYSTEM_USER_ID) && !IsSystemUserIdentity(u) && !IsAnonymousUserIdentity(u) && u.Name?.trim().toLowerCase() !== 'system')
       .map((u) => ({
         id: u.ID,
         email: u.Email,
