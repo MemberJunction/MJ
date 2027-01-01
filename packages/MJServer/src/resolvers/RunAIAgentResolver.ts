@@ -51,7 +51,7 @@ import { AuthorizeConversationTurn } from '../realtimeSessions/sessionAccess.js'
 import { IsTrustedAgentRunCaller } from './agent-run-data-guard.js';
 import { EscapeSQLString, IsValidUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { GetAttachmentService } from '@memberjunction/aiengine';
-import { NotificationEngine } from '@memberjunction/notifications';
+import { NotificationEngine, ResolveAppBaseUrl } from '@memberjunction/notifications';
 
 /**
  * Absolute server-side cap for inline content blocks emitted to the LLM, in
@@ -1022,9 +1022,11 @@ export class RunAIAgentResolver extends ResolverBase {
             const agent = AIEngine.Instance.Agents.find(a => UUIDsEqual(a.ID, agentRun.AgentID));
             const agentName = agent?.Name || 'Agent';
 
-            // Build conversation URL for email/SMS templates
-            const baseUrl = process.env.APP_BASE_URL || 'http://localhost:4201';
-            const conversationUrl = `${baseUrl}/conversations/${conversationId}?artifact=${artifactInfo.artifactId}`;
+            // Build conversation URL for email/SMS templates (never falls back to localhost)
+            const baseUrl = ResolveAppBaseUrl();
+            const conversationUrl = baseUrl
+                ? `${baseUrl}/conversations/${conversationId}?artifact=${artifactInfo.artifactId}`
+                : null;
 
             // Craft message based on versioning
             const message = artifactInfo.versionNumber > 1
@@ -1039,6 +1041,8 @@ export class RunAIAgentResolver extends ResolverBase {
                 typeNameOrId: 'Agent Completion',
                 title: `${agentName} completed your request`,
                 message: message,
+                sourceAgentId: agentRun.AgentID ?? undefined,
+                sourceConversationDetailId: conversationDetailId || undefined,
                 resourceConfiguration: {
                     type: 'conversation',
                     conversationId: conversationId,
@@ -1050,7 +1054,7 @@ export class RunAIAgentResolver extends ResolverBase {
                 templateData: {
                     agentName: agentName,
                     artifactTitle: artifactInfo.artifactId,
-                    conversationUrl: conversationUrl,
+                    ...(conversationUrl ? { conversationUrl } : {}),
                     versionNumber: artifactInfo.versionNumber > 1 ? artifactInfo.versionNumber : undefined
                 }
             }, contextUser);

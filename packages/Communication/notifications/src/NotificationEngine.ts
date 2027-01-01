@@ -20,8 +20,16 @@ import {
   DesktopOSNotification,
   NotificationDesktopOSDispatcher,
   PushDispatchResult,
+  type AgentInboxEmailSender,
   type ChannelNotificationTarget,
 } from './types';
+import { BuildNotificationInboxUrl } from './appBaseUrl';
+import { BuildNotificationEmailHeaders } from './notificationEmailHmac';
+import {
+  RenderFallbackNotificationEmailBody,
+  ResolveNotificationBrandKit,
+  WrapNotificationEmailHtml,
+} from './brandedEmailWrapper';
 import {
   CreateScopedNotificationConfigResolver,
   MatchScopedNotificationTargets,
@@ -84,6 +92,27 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
   /** Communication provider that sends mobile push notifications. Order: this property, `NOTIFICATION_PUSH_PROVIDER`, `Expo Push`. */
   public static PushProviderName: string | undefined;
+
+  /**
+   * Optional public Explorer base URL for outbound notification deep links (`mj.config.cjs` `notifications.appBaseUrl`).
+   * Overrides `APP_BASE_URL` and `MJ_MAGIC_LINK_EXPLORER_URL`. Never falls back to `http://localhost:*`.
+   */
+  public static AppBaseUrl: string | undefined;
+
+  /**
+   * Explicit org-level opt-in allowing notification types without an `EmailTemplateID` to send
+   * branded fallback emails (default `false` so upgrading existing types never unexpectedly sends email).
+   * Configurable via `mj.config.cjs` `notifications.allowFallbackEmailWithoutTemplate` or `NOTIFICATION_ALLOW_FALLBACK_EMAIL=true`.
+   */
+  public static AllowFallbackEmailWithoutTemplate: boolean | undefined;
+
+  public static IsFallbackEmailWithoutTemplateEnabled(): boolean {
+    if (NotificationEngine.AllowFallbackEmailWithoutTemplate !== undefined) {
+      return NotificationEngine.AllowFallbackEmailWithoutTemplate === true;
+    }
+    const envVal = (process.env.NOTIFICATION_ALLOW_FALLBACK_EMAIL ?? '').trim().toLowerCase();
+    return envVal === 'true' || envVal === '1' || envVal === 'yes';
+  }
 
   /** The email provider name in effect, and the setting it came from (for error messages). */
   public static ResolveEmailProvider(): { name: string; setting: string } {
@@ -181,6 +210,26 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
   /** Registered server-side dispatchers for the `desktopOS` channel, keyed by lowercase dispatcher name. */
   private readonly desktopOSDispatchers = new Map<string, NotificationDesktopOSDispatcher>();
+
+  /** Optional Agent Inbox email sender registered by `@memberjunction/inbox-server`. */
+  private agentInboxEmailSender: AgentInboxEmailSender | null = null;
+
+  /** Registers an Agent Inbox email sender for outbound notifications targeting an `agentInboxAccountId`. */
+  public RegisterAgentInboxEmailSender(sender: AgentInboxEmailSender | null): void {
+    this.agentInboxEmailSender = sender;
+  }
+
+  /**
+   * Returns the system user from `UserCache` when available (used by server-side share/request
+   * handlers to read org-level settings and group memberships without inheriting caller RLS).
+   */
+  public ResolveSystemUser(fallbackUser: UserInfo): UserInfo {
+    const systemUser =
+      typeof UserCache.Instance?.GetSystemUser === 'function'
+        ? UserCache.Instance.GetSystemUser()
+        : undefined;
+    return systemUser ?? fallbackUser;
+  }
 
   /**
    * Adds a chat app that sends notifications on the Messaging channel as direct messages. A chat app
@@ -390,13 +439,13 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
       // 5. Create in-app notification if enabled (awaited - fast DB insert)
       if (channels.inApp) {
-        result.inAppNotificationId = await this.createInAppNotification(params, type, deliveryUser);
+        result.inAppNotificationId = await this.createInAppNotification(params, type, prefs, deliveryUser);
       }
 
       // 6. Send email if enabled - fire and forget (don't block)
       if (channels.email) {
         result.emailSent = true; // Optimistically set - actual send is async
-        this.sendEmail(params, type, deliveryUser).catch((error) => {
+        this.sendEmail(params, type, deliveryUser, contextUser, result.inAppNotificationId).catch((error) => {
           const errorMessage = error instanceof Error ? error.message : String(error);
           LogError(`Email delivery failed for notification type ${type.Name}: ${errorMessage}`);
         });
@@ -413,7 +462,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
       // 8. Send a direct message from each registered messaging sender - fire and forget (don't block)
       if (channels.messaging) {
-        const dmStarted = this.startMessaging(params, type);
+        const dmStarted = this.startMessaging(params, type, result.inAppNotificationId);
         result.messagingSent = result.messagingSent || dmStarted;
       }
 
@@ -558,6 +607,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   private async createInAppNotification(
     params: SendNotificationParams,
     type: MJUserNotificationTypeEntity,
+    prefs: MJUserNotificationPreferenceEntity | null,
     contextUser: UserInfo
   ): Promise<string> {
     const md = this.ProviderToUse;
@@ -568,6 +618,26 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     notification.Title = params.title;
     notification.Message = params.message;
     notification.Unread = true;
+
+    // Store the base priority (explicit caller priority > type DefaultPriority > 'Normal').
+    // Per-user UserPriority overrides are evaluated live at read time (Decision A3) without erasing base priority.
+    notification.Priority = normalizePriorityForSave(
+      params.priority ?? type.DefaultPriority ?? 'Normal',
+    );
+    notification.NeedsAction = params.needsAction ?? type.DefaultNeedsAction ?? false;
+
+    if (params.sourceApplicationId) {
+      notification.SourceApplicationID = params.sourceApplicationId;
+    }
+    if (params.sourceAgentId) {
+      notification.SourceAgentID = params.sourceAgentId;
+    }
+    if (params.sourceConversationDetailId) {
+      notification.SourceConversationDetailID = params.sourceConversationDetailId;
+    }
+    if (params.sourceInboxMessageId) {
+      notification.SourceInboxMessageID = params.sourceInboxMessageId;
+    }
 
     if (params.resourceTypeId) {
       notification.ResourceTypeID = params.resourceTypeId;
@@ -601,34 +671,19 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   }
 
   /**
-   * Send email notification using template
+   * Send email notification using template (or neutral/branded fallback when no custom template is configured).
+   * Attaches `X-MJ-Notification-ID`, `X-MJ-Notification-HMAC`, and `Auto-Submitted: auto-generated` headers
+   * for verified Inbox email deduplication, and wraps rendered HTML in the resolved Brand Kit when enabled.
    */
   private async sendEmail(
     params: SendNotificationParams,
     type: MJUserNotificationTypeEntity,
-    deliveryUser: UserInfo
+    deliveryUser: UserInfo,
+    callerUser?: UserInfo,
+    inAppNotificationId?: string
   ): Promise<boolean> {
-    // Access EmailTemplateID
     const emailTemplateId = type.EmailTemplateID;
-
-    if (!emailTemplateId) {
-      LogStatus(`No email template configured for notification type: ${type.Name}`);
-      return false;
-    }
-
     const commContextUser = this.resolveCommunicationContextUser(deliveryUser);
-
-    // Ensure template engine is loaded without mutating shared singleton _contextUser on every request
-    const templateEngine = TemplateEngineServer.Instance;
-    if (!templateEngine.Loaded) {
-      await templateEngine.Config(false, commContextUser);
-    }
-
-    // Find the email template from the cached Templates array
-    const templateEntity = templateEngine.Templates.find((t) => UUIDsEqual(t.ID, emailTemplateId));
-    if (!templateEntity) {
-      throw new Error(`Email template not found: ${emailTemplateId}`);
-    }
 
     // Get user from cache (server-side optimization - no database query)
     const user = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, params.userId!));
@@ -640,6 +695,100 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       throw new Error('User has no email address configured');
     }
 
+    const inboxUrl = BuildNotificationInboxUrl(inAppNotificationId);
+    const enrichedTemplateData: Record<string, unknown> = {
+      ...(params.templateData || {}),
+      ...(inAppNotificationId ? { inAppNotificationId } : {}),
+      ...(inboxUrl ? { inboxUrl } : {}),
+    };
+
+    // Opt-in branded wrapper: explicit boolean check prevents undefined legacy mocks from triggering fallback sends.
+    const wrapInBrandKit = type.WrapInBrandKit === true;
+    let templateEntity: import('@memberjunction/core-entities').MJTemplateEntityExtended | undefined;
+    let renderedInnerHtml: string | null = null;
+    let renderedPlainText: string = params.message;
+
+    if (emailTemplateId) {
+      // Ensure template engine is loaded without mutating shared singleton _contextUser on every request
+      const templateEngine = TemplateEngineServer.Instance;
+      if (!templateEngine.Loaded) {
+        await templateEngine.Config(false, commContextUser);
+      }
+
+      templateEntity = templateEngine.Templates.find((t) => UUIDsEqual(t.ID, emailTemplateId));
+      if (!templateEntity) {
+        throw new Error(`Email template not found: ${emailTemplateId}`);
+      }
+
+      if (
+        wrapInBrandKit &&
+        typeof templateEntity.GetHighestPriorityContent === 'function' &&
+        typeof templateEngine.RenderTemplate === 'function'
+      ) {
+        const htmlContent = templateEntity.GetHighestPriorityContent('HTML');
+        if (htmlContent) {
+          const rendered = await templateEngine.RenderTemplate(templateEntity, htmlContent, enrichedTemplateData);
+          if (rendered.Success && rendered.Output) {
+            renderedInnerHtml = rendered.Output;
+          }
+        }
+      }
+    } else if (!(params.allowFallbackEmail === true || NotificationEngine.IsFallbackEmailWithoutTemplateEnabled())) {
+      LogStatus(`No email template configured for notification type: ${type.Name}`);
+      return false;
+    }
+
+    const headers = BuildNotificationEmailHeaders(inAppNotificationId);
+    let finalHtmlBody: string | undefined;
+    let finalTextBody: string = renderedPlainText;
+
+    if (renderedInnerHtml !== null || !templateEntity) {
+      const fallbackBody = RenderFallbackNotificationEmailBody(params.title, params.message);
+      const innerHtml = renderedInnerHtml ?? fallbackBody.Html;
+      const plainText = renderedInnerHtml ? params.message : fallbackBody.Text;
+      const brandKitResolution = await ResolveNotificationBrandKit(
+        type,
+        commContextUser,
+        this.ProviderToUse,
+        params.brandKitId,
+      );
+      const wrapped = WrapNotificationEmailHtml({
+        Subject: params.title,
+        InnerHtml: innerHtml,
+        PlainText: plainText,
+        InboxUrl: inboxUrl,
+        BrandKitResolution: brandKitResolution,
+        WrapInBrandKit: wrapInBrandKit,
+      });
+      finalHtmlBody = wrapped.HtmlBody;
+      finalTextBody = wrapped.TextBody;
+      for (const warning of wrapped.Warnings) {
+        LogStatus(`[NotificationEngine] Email warning (${type.Name}): ${warning}`);
+      }
+    }
+
+    // Optional Agent Inbox sender path (registered by @memberjunction/inbox-server)
+    if (params.agentInboxAccountId && this.agentInboxEmailSender) {
+      const agentRes = await this.agentInboxEmailSender({
+        AccountID: params.agentInboxAccountId,
+        ToEmail: user.Email,
+        Subject: params.title,
+        HtmlBody: finalHtmlBody ?? RenderFallbackNotificationEmailBody(params.title, params.message).Html,
+        TextBody: finalTextBody,
+        Headers: headers,
+        CallerUser: callerUser ?? deliveryUser,
+        SourceAgentID: params.sourceAgentId,
+        Provider: this.ProviderToUse,
+      });
+      if (!agentRes.Success) {
+        LogError(
+          `[NotificationEngine] Agent Inbox email delivery failed for type '${type.Name}' to ${user.Email}: ` +
+          `${agentRes.ErrorMessage ?? '(no error message)'}`
+        );
+      }
+      return agentRes.Success;
+    }
+
     // Ensure CommunicationEngine is loaded without concurrently mutating shared _contextUser,
     // and pass commContextUser explicitly into SendSingleMessage so StartLog uses the right user.
     const commEngine = CommunicationEngine.Instance;
@@ -648,10 +797,15 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     }
     const message = new Message();
     message.To = user.Email;
-    message.Body = params.message;
-    message.HTMLBodyTemplate = templateEntity;
-    message.ContextData = params.templateData || {};
+    message.Body = finalTextBody;
+    if (finalHtmlBody) {
+      message.HTMLBody = finalHtmlBody;
+    } else if (templateEntity) {
+      message.HTMLBodyTemplate = templateEntity;
+    }
+    message.ContextData = enrichedTemplateData;
     message.Subject = params.title;
+    message.Headers = headers;
 
     const rawConfiguredSenderId =
       params.senderId !== undefined
@@ -704,7 +858,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     const fromAddress = message.From;
     LogStatus(
       `[NotificationEngine] Dispatching email for '${type.Name}' to ${user.Email} from ${fromAddress} ` +
-      `(provider=${providerName}, template=${templateEntity.Name ?? emailTemplateId})`
+      `(provider=${providerName}, template=${templateEntity?.Name ?? emailTemplateId ?? 'fallback-branded'})`
     );
 
     const sendResult = await commEngine.SendSingleMessage(
@@ -866,12 +1020,16 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
    *
    * @returns `true` when at least one chat app is registered to send the notification.
    */
-  private startMessaging(params: SendNotificationParams, type: MJUserNotificationTypeEntity): boolean {
+  private startMessaging(
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+    inAppNotificationId?: string,
+  ): boolean {
     if (this.messagingSenders.size === 0) {
       LogStatus(`[NotificationEngine] No chat app is registered to send notification type '${type.Name}' as a direct message`);
       return false;
     }
-    this.sendMessaging(params, type).catch((error) => {
+    this.sendMessaging(params, type, inAppNotificationId).catch((error) => {
       const errorMessage = error instanceof Error ? error.message : String(error);
       LogError(`Chat app delivery failed for notification type ${type.Name}: ${errorMessage}`);
     });
@@ -879,12 +1037,16 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   }
 
   /** Gives the notification to every registered chat app. A chat app that fails does not stop the others. */
-  private async sendMessaging(params: SendNotificationParams, type: MJUserNotificationTypeEntity): Promise<void> {
+  private async sendMessaging(
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+    inAppNotificationId?: string,
+  ): Promise<void> {
     const user = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, params.userId!));
     if (!user) {
       throw new Error('User not found for chat app delivery');
     }
-    const notification = this.buildMessagingNotification(params, type);
+    const notification = this.buildMessagingNotification(params, type, inAppNotificationId);
     await Promise.all(this.MessagingSenders.map((sender) => this.sendWithChatApp(sender, user, notification)));
   }
 
@@ -938,11 +1100,18 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     }
   }
 
-  private buildMessagingNotification(params: SendNotificationParams, type: MJUserNotificationTypeEntity): MessagingNotification {
+  private buildMessagingNotification(
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+    inAppNotificationId?: string,
+  ): MessagingNotification {
+    const inboxUrl = BuildNotificationInboxUrl(inAppNotificationId);
     return {
       Title: params.title,
       Message: params.message,
       TypeName: type.Name,
+      ...(inAppNotificationId ? { InAppNotificationID: inAppNotificationId } : {}),
+      ...(inboxUrl ? { InboxUrl: inboxUrl } : {}),
       ResourceEntityName: params.resourceEntityName,
       ResourceRecordID: params.resourceRecordId,
       ResourceConfiguration: params.resourceConfiguration,
@@ -1261,6 +1430,52 @@ export function ResolveProviderSetting(
   const env = process.env[envVar];
   if (env && env.trim()) return { name: env.trim(), setting: envVar };
   return { name: fallback, setting: `the default (set ${envVar} or ${hostSetting} to change it)` };
+}
+
+/**
+ * Renders an optional `MJ: User Notification Types.EmailTemplateID` HTML template with sample data
+ * for admin email preview. Returns `null` when no template is configured or rendering fails.
+ */
+export async function RenderNotificationTemplatePreviewHtml(
+  type: MJUserNotificationTypeEntity | null | undefined,
+  sampleData: Record<string, unknown>,
+  contextUser: UserInfo,
+  provider?: IMetadataProvider,
+): Promise<{ Html: string | null; Warning: string | null }> {
+  if (!type?.EmailTemplateID) {
+    return { Html: null, Warning: null };
+  }
+  try {
+    const templateEngine = TemplateEngineServer.Instance;
+    if (!templateEngine.Loaded) {
+      await templateEngine.Config(false, contextUser, provider);
+    }
+    const tpl = templateEngine.Templates.find((t) => UUIDsEqual(t.ID, type.EmailTemplateID!));
+    const htmlContent = tpl && typeof tpl.GetHighestPriorityContent === 'function'
+      ? tpl.GetHighestPriorityContent('HTML')
+      : null;
+    if (tpl && htmlContent) {
+      const rendered = await templateEngine.RenderTemplate(tpl, htmlContent, sampleData);
+      if (rendered.Success && rendered.Output) {
+        return { Html: rendered.Output, Warning: null };
+      }
+    }
+    return { Html: null, Warning: null };
+  } catch (err) {
+    return {
+      Html: null,
+      Warning: `Template preview fell back to default body: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/** Normalizes semantic notification priority casing for PostgreSQL case-sensitive CHECK parity. */
+function normalizePriorityForSave(raw: string | null | undefined): MJUserNotificationEntity['Priority'] {
+  if (!raw) return 'Normal';
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'high') return 'High';
+  if (lower === 'low') return 'Low';
+  return 'Normal';
 }
 
 /** True when a push provider error indicates the recipient device token is no longer registered. */

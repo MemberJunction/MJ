@@ -432,6 +432,7 @@ import {
   IsSharedInboxAccountScope,
   type InboxReauthReconcileOutcome,
 } from '@memberjunction/scheduling-engine';
+import { SanitizeAllowedOutboundNotificationHeaders } from '../feed/notification-email-dedup.js';
 import {
   AssertAccountSyncLeaseHeldInTransaction,
   ClaimReauthNotificationDelivery,
@@ -14201,6 +14202,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       TrustedAgentRunID?: string | null;
       ActionExecutionLogID?: string | null;
       ForceAgentGovernance?: boolean;
+      /** Optional safe outbound RFC 5322 headers (e.g., X-MJ-Notification-ID / X-MJ-Notification-HMAC). */
+      ExtraHeaders?: Record<string, string>;
     },
   ): Promise<InboxSendOutcome> {
     return this.SendOrReply(provider, user, {
@@ -14360,6 +14363,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       TrustedAgentRunID?: string | null;
       ActionExecutionLogID?: string | null;
       ForceAgentGovernance?: boolean;
+      /** Optional safe outbound RFC 5322 headers (e.g., X-MJ-Notification-ID / X-MJ-Notification-HMAC). */
+      ExtraHeaders?: Record<string, string>;
     },
   ): Promise<InboxSendOutcome> {
     const ackValidation = validateOptionalBooleanField(
@@ -14987,12 +14992,14 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         };
       }
       const preservedExplicitAdditions = audienceRes.PreservedExplicitRecipients ?? [];
+      const safeExtraHeaders = SanitizeAllowedOutboundNotificationHeaders(input.ExtraHeaders);
       msg.MetadataJSON = MergeInboxMetadataJson(msg.MetadataJSON, {
         boundThreadProviderId,
         boundReplySource: resolvedReplySource.BoundSource,
         ...(preservedExplicitAdditions.length > 0
           ? { explicitAddedRecipients: preservedExplicitAdditions }
           : {}),
+        ...(safeExtraHeaders ? { extraHeaders: safeExtraHeaders } : {}),
         ...(input.ComposeTarget ? { composeTarget: input.ComposeTarget } : {}),
         ...(input.CalendarResponse ? { calendarResponse: input.CalendarResponse } : {}),
         ...(normalizedAttachments.length > 0 ? { outboundAttachments: normalizedAttachments } : {}),
@@ -22646,6 +22653,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ? (effectiveNoCachePayload?.BodyHTML ?? null)
       : msg.BodyHTML;
 
+    let extraHeaders: Record<string, string> | undefined;
+    if (typeof msg.MetadataJSON === 'string' && msg.MetadataJSON.trim()) {
+      const parsedMeta = parseJsonObject(msg.MetadataJSON);
+      const rawExtra = parsedMeta['extraHeaders'];
+      if (rawExtra && typeof rawExtra === 'object' && !Array.isArray(rawExtra)) {
+        extraHeaders = SanitizeAllowedOutboundNotificationHeaders(rawExtra as Record<string, unknown>);
+      }
+    }
+
     let receipt;
     try {
       receipt = await driver.DispatchMessage(channelCtx, {
@@ -22661,6 +22677,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         CalendarResponse: calendarResponse,
         CorrelationThreadID: msg.ThreadID,
         CorrelationMessageID: msg.ID,
+        ...(extraHeaders ? { ExtraHeaders: extraHeaders } : {}),
         ExpectedAudienceHash: msg.AudienceHash,
         ExplicitAddedRecipients: storedExplicitAdditions,
       });

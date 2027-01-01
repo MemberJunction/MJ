@@ -95,6 +95,7 @@ export * from './graph/GraphOverlayConfig';
 
 export * from './custom/PermissionProviders';
 export * from './custom/Permissions';
+export * from './custom/AgentRequests/agentRequestNotification';
 export * from './custom/FormScope/FormScopeRules';
 export * from './custom/FormScope/FormContributionRow';
 export * from './custom/FormScope/FormContributionClaims';

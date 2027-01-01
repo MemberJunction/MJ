@@ -18,13 +18,16 @@ import {
   InboxDraftReplyOperation,
   InboxGetAgentSlotContributionsOperation,
   InboxGetEffectiveGovernancePolicyOperation,
+  InboxGetNotificationOperation,
   InboxGetThreadOperation,
   InboxListChannelsOperation,
+  InboxListFeedOperation,
   InboxListRulesOperation,
   InboxListSnapshotsForRecordOperation,
   InboxListThreadsOperation,
   InboxMarkReadOperation,
   InboxPreviewAudienceOperation,
+  InboxPreviewNotificationEmailOperation,
   InboxPreviewPromotionOperation,
   InboxReplyToThreadOperation,
   InboxResolveEntityHovercardOperation,
@@ -33,6 +36,7 @@ import {
   InboxSearchOperation,
   InboxSendDraftOperation,
   InboxSendMessageOperation,
+  InboxSendTestNotificationEmailOperation,
   InboxSetStarredOperation,
   InboxSubmitLinkFeedbackOperation,
   InboxSyncAccountOperation,
@@ -50,10 +54,14 @@ import {
   type InboxGetAgentSlotContributionsOutput,
   type InboxGetEffectiveGovernancePolicyInput,
   type InboxGetEffectiveGovernancePolicyOutput,
+  type InboxGetNotificationInput,
+  type InboxGetNotificationOutput,
   type InboxGetThreadInput,
   type InboxGetThreadOutput,
   type InboxListChannelsInput,
   type InboxListChannelsOutput,
+  type InboxListFeedInput,
+  type InboxListFeedOutput,
   type InboxListRulesInput,
   type InboxListRulesOutput,
   type InboxListSnapshotsForRecordInput,
@@ -63,6 +71,8 @@ import {
   type InboxMarkReadInput,
   type InboxPreviewAudienceInput,
   type InboxPreviewAudienceOutput,
+  type InboxPreviewNotificationEmailInput,
+  type InboxPreviewNotificationEmailOutput,
   type InboxPreviewPromotionInput,
   type InboxPreviewPromotionOutput,
   type InboxReplyToThreadInput,
@@ -76,6 +86,8 @@ import {
   type InboxSendDraftInput,
   type InboxSendMessageInput,
   type InboxSendMessageOutput,
+  type InboxSendTestNotificationEmailInput,
+  type InboxSendTestNotificationEmailOutput,
   type InboxSetStarredInput,
   type InboxSimpleActionOutput,
   type InboxSubmitLinkFeedbackInput,
@@ -99,8 +111,10 @@ import type {
 import { IsAccountCoveredByOrgBackgroundSync, MAX_BACKGROUND_SYNC_INTERVAL_MINUTES } from '../engine/inbox-background-sync-policy.js';
 import { InboxService, ParseAndValidateSnoozeUntil } from '../engine/inbox-service.js';
 import type { InboxProposedRuleSpec } from '../engine/inbox-triage-workflow-helpers.js';
+import { UnifiedFeedService } from '../feed/unified-feed-service.js';
 
 let cachedSharedInboxService: InboxService | null = null;
+let cachedSharedUnifiedFeedService: UnifiedFeedService | null = null;
 
 /**
  * Lazily construct the shared `InboxService` so module import succeeds cleanly before
@@ -108,6 +122,13 @@ let cachedSharedInboxService: InboxService | null = null;
  */
 export function GetSharedInboxService(): InboxService {
   return getSharedInboxService();
+}
+
+export function GetSharedUnifiedFeedService(): UnifiedFeedService {
+  if (!cachedSharedUnifiedFeedService) {
+    cachedSharedUnifiedFeedService = new UnifiedFeedService(getSharedInboxService());
+  }
+  return cachedSharedUnifiedFeedService;
 }
 
 function getSharedInboxService(): InboxService {
@@ -2247,5 +2268,49 @@ export class InboxCheckAgentEmailAvailabilityServerOperation extends BaseRemotab
     user: UserInfo,
   ): Promise<InboxCheckAgentEmailAvailabilityOutput> {
     return getSharedInboxService().CheckAgentEmailAvailability(provider, user, input);
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ListFeed')
+export class InboxListFeedServerOperation extends InboxListFeedOperation {
+  protected override async InternalExecute(
+    input: InboxListFeedInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxListFeedOutput> {
+    return GetSharedUnifiedFeedService().ListFeed(provider, user, input);
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.GetNotification')
+export class InboxGetNotificationServerOperation extends InboxGetNotificationOperation {
+  protected override async InternalExecute(
+    input: InboxGetNotificationInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxGetNotificationOutput> {
+    return GetSharedUnifiedFeedService().GetOwnedNotification(provider, user, input);
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.PreviewNotificationEmail')
+export class InboxPreviewNotificationEmailServerOperation extends InboxPreviewNotificationEmailOperation {
+  protected override async InternalExecute(
+    input: InboxPreviewNotificationEmailInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxPreviewNotificationEmailOutput> {
+    return GetSharedUnifiedFeedService().PreviewNotificationEmail(provider, user, input);
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.SendTestNotificationEmail')
+export class InboxSendTestNotificationEmailServerOperation extends InboxSendTestNotificationEmailOperation {
+  protected override async InternalExecute(
+    input: InboxSendTestNotificationEmailInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxSendTestNotificationEmailOutput> {
+    return GetSharedUnifiedFeedService().SendTestNotificationEmail(provider, user, input);
   }
 }
