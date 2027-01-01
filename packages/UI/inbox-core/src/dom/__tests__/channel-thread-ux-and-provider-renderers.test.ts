@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  ComputeInboxThreadRowFingerprint,
   CreateFailClosedGovernancePolicy,
   type InboxChannelTypeModel,
   type InboxEffectiveGovernanceState,
@@ -13,6 +17,8 @@ import {
   MJInboxThreadDetailController,
   MJInboxThreadListController,
   MJInboxWorkspaceController,
+  ResolveMessageSenderAvatarLookupId,
+  ResolveThreadSenderAvatarLookupId,
 } from '../index.js';
 
 const GOVERNANCE: InboxEffectiveGovernanceState = {
@@ -576,5 +582,248 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
     ).toBe('true');
 
     workspace.Destroy();
+  });
+
+  it('resolves middle-column channel row avatar <img> photos via AAD user ID, Participants (empty Address), and Messages fallbacks matching the right pane', async () => {
+    const benjaminAadId = '11111111-2222-4333-8444-555555555555';
+    const trentAadId = '66666666-7777-4888-8999-aaaaaaaaaaaa';
+    const mayaAadId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+    const benjaminPhoto = 'data:image/jpeg;base64,QkVOSkFNSU4=';
+    const trentPhoto = 'data:image/jpeg;base64,VFJFTlQ=';
+    const mayaPhoto = 'data:image/jpeg;base64,TUFZQQ==';
+
+    const avatarResolver = vi.fn(async (_accountID: string, userIdentifier: string): Promise<string | null> => {
+      if (userIdentifier === benjaminAadId) return benjaminPhoto;
+      if (userIdentifier === trentAadId) return trentPhoto;
+      if (userIdentifier === mayaAadId) return mayaPhoto;
+      return null;
+    });
+
+    // Case 1: Unhydrated Teams Channel thread with empty SenderAddress + SenderExternalUserID (server summary)
+    const benjaminThread = makeChannelThread({
+      ID: 'thread-ch-benjamin',
+      Subject: 'Opus and Sonnet 5.6',
+      SenderName: 'Benjamin Lee',
+      SenderAddress: '',
+      SenderExternalUserID: benjaminAadId,
+      Participants: [],
+      Messages: [],
+      IsHydrated: false,
+    });
+
+    // Case 2: Unhydrated Teams Channel thread where SenderExternalUserID is absent,
+    // and Participants has empty Address: "" + populated ExternalUserID (guards against `"" ?? fallback` bug!)
+    const trentThread = makeChannelThread({
+      ID: 'thread-ch-trent',
+      Subject: 'Release Readiness',
+      SenderName: 'Trent Bailey',
+      SenderAddress: '',
+      SenderExternalUserID: null,
+      Participants: [
+        { Name: 'Trent Bailey', Address: '', ExternalUserID: trentAadId, IsExternal: false },
+      ],
+      Messages: [],
+      IsHydrated: false,
+    });
+
+    // Case 3: Hydrated Teams Channel thread where only Messages[] carries SenderExternalUserID
+    const mayaThread = makeChannelThread({
+      ID: 'thread-ch-maya',
+      Subject: 'Design Review',
+      SenderName: 'Maya Chen',
+      SenderAddress: '',
+      SenderExternalUserID: null,
+      Participants: [],
+      Messages: [
+        {
+          ID: 'msg-maya-root',
+          ThreadID: 'thread-ch-maya',
+          MessageKind: 'Original',
+          Direction: 'Inbound',
+          SourceChannelKind: 'Teams',
+          SenderName: 'Maya Chen',
+          SenderAddress: '',
+          SenderExternalUserID: mayaAadId,
+          Recipients: [],
+          Subject: 'Design Review',
+          BodyPlainText: 'Updated the figma mocks.',
+          SentOrReceivedAt: '2027-01-01T12:00:00.000Z',
+          IsExternalAudience: false,
+        },
+      ],
+      IsHydrated: true,
+    });
+
+    // Verify helper parity between thread-list and right-pane message lookup
+    expect(ResolveThreadSenderAvatarLookupId(benjaminThread, 'Benjamin Lee')).toBe(benjaminAadId);
+    expect(ResolveThreadSenderAvatarLookupId(trentThread, 'Trent Bailey')).toBe(trentAadId);
+    expect(ResolveThreadSenderAvatarLookupId(mayaThread, 'Maya Chen')).toBe(mayaAadId);
+    expect(ResolveMessageSenderAvatarLookupId(mayaThread.Messages[0]!, mayaThread)).toBe(mayaAadId);
+
+    const listHost = document.createElement('div');
+    document.body.appendChild(listHost);
+    const listCtrl = new MJInboxThreadListController({
+      Threads: [benjaminThread, trentThread, mayaThread],
+      ActiveView: 'inbox',
+      SelectedThreadID: benjaminThread.ID,
+      UnreadOnly: false,
+      Density: 'comfortable',
+      ChannelTypes: [TEAMS_CHANNEL_TYPE],
+      OnResolveParticipantAvatar: avatarResolver,
+    });
+    listCtrl.Mount(listHost);
+
+    // Wait deterministically for async AttachLazyAvatarPhoto hydration
+    await vi.waitFor(() => {
+      for (const threadId of ['thread-ch-benjamin', 'thread-ch-trent', 'thread-ch-maya']) {
+        const img = listHost.querySelector<HTMLImageElement>(
+          `[data-testid="inbox-thread-row-${threadId}"] .mj-inbox-channel-author-avatar img.mj-inbox-avatar-img`,
+        );
+        expect(img).toBeTruthy();
+      }
+    });
+
+    expect(avatarResolver).toHaveBeenCalledWith('acct-teams-1', benjaminAadId);
+    expect(avatarResolver).toHaveBeenCalledWith('acct-teams-1', trentAadId);
+    expect(avatarResolver).toHaveBeenCalledWith('acct-teams-1', mayaAadId);
+
+    for (const [threadId, expectedSrc, expectedAlt] of [
+      ['thread-ch-benjamin', benjaminPhoto, 'Benjamin Lee'],
+      ['thread-ch-trent', trentPhoto, 'Trent Bailey'],
+      ['thread-ch-maya', mayaPhoto, 'Maya Chen'],
+    ] as const) {
+      const row = listHost.querySelector<HTMLElement>(`[data-testid="inbox-thread-row-${threadId}"]`);
+      expect(row?.classList.contains('mj-inbox-row--channel')).toBe(true);
+      const avatarEl = row?.querySelector<HTMLElement>('.mj-inbox-channel-author-avatar');
+      expect(avatarEl?.dataset['hasPhoto']).toBe('true');
+      const img = avatarEl?.querySelector<HTMLImageElement>('img.mj-inbox-avatar-img');
+      expect(img).toBeTruthy();
+      expect(img?.src).toBe(expectedSrc);
+      expect(img?.alt).toBe(expectedAlt);
+      // Crisp `#` channel badge must remain intact beside the hydrated photo
+      expect(row?.querySelector('[data-testid="inbox-channel-hash-badge"]')?.textContent).toBe('#');
+    }
+
+    // Verify fingerprint updates when SenderExternalUserID arrives later (in-place reconciliation triggers avatar load)
+    const fpBefore = ComputeInboxThreadRowFingerprint({ ...benjaminThread, SenderExternalUserID: null });
+    const fpAfter = ComputeInboxThreadRowFingerprint(benjaminThread);
+    expect(fpAfter).not.toBe(fpBefore);
+
+    listCtrl.Destroy();
+  });
+
+  it('refuses ambiguous name-only avatar lookup when multiple participants share a display name', () => {
+    const ambiguousThread = makeChannelThread({
+      ID: 'thread-ch-ambiguous-chris',
+      SenderName: 'Chris Smith',
+      SenderAddress: '',
+      SenderExternalUserID: null,
+      Participants: [
+        {
+          Name: 'Chris Smith',
+          Address: '',
+          ExternalUserID: '11111111-1111-4111-8111-111111111111',
+          IsExternal: false,
+        },
+        {
+          Name: 'Chris Smith',
+          Address: '',
+          ExternalUserID: '22222222-2222-4222-8222-222222222222',
+          IsExternal: false,
+        },
+      ],
+      Messages: [
+        {
+          ID: 'msg-chris-1',
+          ThreadID: 'thread-ch-ambiguous-chris',
+          MessageKind: 'Original',
+          Direction: 'Inbound',
+          SourceChannelKind: 'Teams',
+          SenderName: 'Chris Smith',
+          SenderAddress: '',
+          SenderExternalUserID: null,
+          Recipients: [],
+          Subject: 'Quarterly Sync',
+          BodyPlainText: 'Following up.',
+          SentOrReceivedAt: '2027-01-01T12:00:00.000Z',
+          IsExternalAudience: false,
+        },
+      ],
+    });
+
+    // Two distinct Chris Smith participants -> fail closed to null (initials) instead of risking wrong photo
+    expect(ResolveThreadSenderAvatarLookupId(ambiguousThread, 'Chris Smith')).toBeNull();
+    expect(ResolveMessageSenderAvatarLookupId(ambiguousThread.Messages[0]!, ambiguousThread)).toBeNull();
+
+    // One identifiable + one unidentifiable namesake is also ambiguous -> fail closed to null
+    const partiallyIdentifiableThread = makeChannelThread({
+      ...ambiguousThread,
+      Participants: [
+        {
+          Name: 'Chris Smith',
+          Address: '',
+          ExternalUserID: '11111111-1111-4111-8111-111111111111',
+          IsExternal: false,
+        },
+        {
+          Name: 'Chris Smith',
+          Address: '',
+          ExternalUserID: null,
+          IsExternal: false,
+        },
+      ],
+    });
+    expect(ResolveThreadSenderAvatarLookupId(partiallyIdentifiableThread, 'Chris Smith')).toBeNull();
+
+    // Ambiguous messages sharing a display name with different AAD IDs also fail closed
+    const ambiguousMessagesThread = makeChannelThread({
+      ...ambiguousThread,
+      Participants: [],
+      Messages: [
+        {
+          ...ambiguousThread.Messages[0]!,
+          ID: 'msg-chris-a',
+          SenderExternalUserID: '11111111-1111-4111-8111-111111111111',
+        },
+        {
+          ...ambiguousThread.Messages[0]!,
+          ID: 'msg-chris-b',
+          SenderExternalUserID: '22222222-2222-4222-8222-222222222222',
+        },
+      ],
+    });
+    expect(ResolveThreadSenderAvatarLookupId(ambiguousMessagesThread, 'Chris Smith')).toBeNull();
+  });
+
+  it('applies polished channel row classes and spacing/alignment rules in inbox-widgets.css', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const thread = makeChannelThread();
+
+    const ctrl = new MJInboxThreadListController({
+      Threads: [thread],
+      ActiveView: 'inbox',
+      SelectedThreadID: thread.ID,
+      UnreadOnly: false,
+      Density: 'comfortable',
+      ChannelTypes: [TEAMS_CHANNEL_TYPE],
+    });
+    ctrl.Mount(host);
+
+    const row = host.querySelector<HTMLElement>(`[data-testid="inbox-thread-row-${thread.ID}"]`);
+    expect(row?.classList.contains('mj-inbox-row--channel')).toBe(true);
+    expect(row?.dataset['channelThread']).toBe('true');
+    expect(row?.querySelector('.mj-inbox-channel-row-top')).toBeTruthy();
+    expect(row?.querySelector('.mj-inbox-channel-row-title-line')).toBeTruthy();
+    expect(row?.querySelector('.mj-inbox-channel-row-snippet')).toBeTruthy();
+
+    const testDir = dirname(fileURLToPath(import.meta.url));
+    const css = readFileSync(resolve(testDir, '../../../styles/inbox-widgets.css'), 'utf8');
+    expect(css).toMatch(/\.mj-inbox-thread-row\.mj-inbox-row--channel[\s\S]*?padding:\s*13px 16px 14px 18px;/);
+    expect(css).toMatch(/\.mj-inbox-thread-row\.mj-inbox-row--channel[\s\S]*?gap:\s*7px;/);
+    expect(css).toContain('.mj-inbox-channel-row-title-line');
+    expect(css).toContain('.mj-inbox-channel-row-snippet');
+
+    ctrl.Destroy();
   });
 });

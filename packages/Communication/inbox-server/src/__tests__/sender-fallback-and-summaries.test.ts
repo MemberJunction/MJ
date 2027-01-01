@@ -6,6 +6,7 @@ import {
   ExtractSenderFromSourceItem,
   ExtractSenderNameFromSourceItem,
 } from '../registries/base-channel-provider.js';
+import '../registries/teams-channels-provider.js';
 import { InboxService } from '../engine/inbox-service.js';
 
 const HMAC_SECRET = 'test-sender-fallback-hmac-secret-0123456789abcdef';
@@ -368,5 +369,358 @@ describe('Outlook Automatic Reply sender extraction & ThreadSummary fallbacks', 
     // Thread 4 has ONLY a CC recipient and no sender on any message -> MUST NOT misattribute CC Colleague as sender
     expect(byId.get(tBlankOnlyCc.ID)?.SenderName).toBe('');
     expect(byId.get(tBlankOnlyCc.ID)?.SenderAddress).toBe('');
+  });
+
+  it('buildThreadSummaries populates SenderExternalUserID and Participants[].ExternalUserID for Teams Channels messages lacking SenderAddress', async () => {
+    const svc = new InboxService({ HmacSecret: HMAC_SECRET });
+    const accId = '44444444-4444-4444-8444-444444444444';
+    const benjaminAadId = 'aaaa1111-2222-4333-8444-555555555555';
+    const trentAadId = 'bbbb1111-2222-4333-8444-666666666666';
+
+    const tNoRoster = makeThreadEntity(
+      'cccc0001-1111-4111-8111-111111111111',
+      accId,
+      'Opus and Sonnet 5.6',
+    );
+    const tWithRoster = makeThreadEntity(
+      'cccc0002-1111-4111-8111-111111111111',
+      accId,
+      'Q1 Launch Checklist',
+    );
+
+    vi.spyOn(svc as unknown as { canReadEntity: () => boolean }, 'canReadEntity').mockReturnValue(true);
+    vi.spyOn(svc as unknown as { getDeniedReadFields: () => Set<string> }, 'getDeniedReadFields').mockReturnValue(
+      new Set(),
+    );
+    vi.spyOn(
+      svc as unknown as { evaluateAgentListScope: () => Promise<unknown> },
+      'evaluateAgentListScope',
+    ).mockResolvedValue({ Status: 'ok', AllowedAccountIDs: null });
+    vi.spyOn(
+      svc as unknown as { loadSharedAccountPartition: () => Promise<unknown> },
+      'loadSharedAccountPartition',
+    ).mockResolvedValue({ AuthorizedIDs: [], UnauthorizedIDs: [], AllIDs: [] });
+    vi.spyOn(
+      svc as unknown as { loadInactiveAccountIds: () => Promise<unknown> },
+      'loadInactiveAccountIds',
+    ).mockResolvedValue({ Size: 0, Has: () => false, [Symbol.iterator]: function* () {} });
+    vi.spyOn(
+      svc as unknown as { queryPartitionedThreads: () => Promise<unknown> },
+      'queryPartitionedThreads',
+    ).mockResolvedValue({ Threads: [tNoRoster, tWithRoster], TotalCount: 2 });
+    vi.spyOn(
+      svc as unknown as { scrubRevokedThreadTriageSummaries: () => Promise<void> },
+      'scrubRevokedThreadTriageSummaries',
+    ).mockResolvedValue(undefined);
+    vi.spyOn(
+      svc as unknown as { loadTagsForThreads: () => Promise<unknown> },
+      'loadTagsForThreads',
+    ).mockResolvedValue({ Get: () => [] });
+
+    const resolvedProv = {
+      ChannelTypeID: '55555555-5555-4555-8555-555555555555',
+      ChannelDisplayName: 'Teams Channels',
+      ChannelDriverClass: 'TeamsDelegatedChannels',
+      ChannelCategory: 'First Party',
+      ChannelShape: 'Conversation',
+      AccountAddress: 'amith@memberjunction.com',
+      AccountScope: 'Personal',
+      CachePolicy: 'EncryptedBodyCache',
+      ChannelResolved: true,
+    };
+    const provMap = {
+      Get: () => resolvedProv,
+      [Symbol.iterator]: function* () {
+        yield [accId, resolvedProv];
+      },
+    };
+    vi.spyOn(
+      svc as unknown as { loadAccountChannelProvenanceMap: () => Promise<unknown> },
+      'loadAccountChannelProvenanceMap',
+    ).mockResolvedValue(provMap);
+    vi.spyOn(
+      svc as unknown as { resolveDriverAccessExclusions: () => Promise<unknown> },
+      'resolveDriverAccessExclusions',
+    ).mockResolvedValue({
+      ProvenanceByAccount: provMap,
+      Clauses: [],
+      ExcludedAccountIds: { Size: 0, Has: () => false },
+      ExcludedThreadIds: { Size: 0, Has: () => false },
+    });
+
+    const runViewMock = vi.fn(async (params: Record<string, unknown>) => {
+      if (params['EntityName'] === 'MJ: Inbox Messages') {
+        return {
+          Success: true,
+          Results: [
+            {
+              ThreadID: tNoRoster.ID,
+              Direction: 'Inbound',
+              SourceChannelKind: 'Teams',
+              SenderName: 'Benjamin Lee',
+              SenderAddress: null,
+              RecipientsJSON: '[]',
+              MetadataJSON: JSON.stringify({
+                teamsSenderUserId: benjaminAadId,
+                containerName: 'Blue Cypress',
+                subContainerName: 'General',
+              }),
+              AttachmentsJSON: null,
+              ReceivedAt: new Date('2027-01-01T12:00:00.000Z'),
+              SentAt: null,
+              __mj_CreatedAt: new Date('2027-01-01T12:00:00.000Z'),
+              IsDraft: false,
+              OutboxState: 'None',
+            },
+            {
+              ThreadID: tWithRoster.ID,
+              Direction: 'Inbound',
+              SourceChannelKind: 'Teams',
+              SenderName: 'Trent Bailey',
+              SenderAddress: null,
+              RecipientsJSON: '[]',
+              MetadataJSON: JSON.stringify({
+                teamsSenderUserId: trentAadId,
+                chatParticipants: [
+                  {
+                    Name: 'Trent Bailey',
+                    Address: 'trent@bluecypress.io',
+                    ExternalUserID: trentAadId,
+                    IsExternal: false,
+                    IsSelf: false,
+                    Role: 'To',
+                  },
+                ],
+                containerName: 'Blue Cypress',
+                subContainerName: 'Engineering',
+              }),
+              AttachmentsJSON: null,
+              ReceivedAt: new Date('2027-01-01T12:30:00.000Z'),
+              SentAt: null,
+              __mj_CreatedAt: new Date('2027-01-01T12:30:00.000Z'),
+              IsDraft: false,
+              OutboxState: 'None',
+            },
+          ],
+        };
+      }
+      return { Success: true, Results: [] };
+    });
+
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: runViewMock,
+    } as unknown as RunView);
+
+    const provider = {
+      Entities: [],
+      EntityByName: () => undefined,
+    } as unknown as IMetadataProvider;
+
+    const res = await svc.ListThreads(provider, USER, { View: 'inbox', StartRow: 0, Limit: 50 });
+    const byId = new Map(res.ThreadSummaries.map((s) => [s.ThreadID, s]));
+
+    // Case 1: No chatParticipants roster, null SenderAddress -> SenderExternalUserID + Participants[].ExternalUserID populated!
+    const benSummary = byId.get(tNoRoster.ID);
+    expect(benSummary?.SenderName).toBe('Benjamin Lee');
+    expect(benSummary?.SenderAddress).toBe('');
+    expect(benSummary?.SenderExternalUserID).toBe(benjaminAadId);
+    expect(benSummary?.Participants).toEqual([
+      expect.objectContaining({
+        Name: 'Benjamin Lee',
+        Address: '',
+        ExternalUserID: benjaminAadId,
+      }),
+    ]);
+
+    // Case 2: chatParticipants roster present with email + ExternalUserID -> deduplicated cleanly without duplicates!
+    const trentSummary = byId.get(tWithRoster.ID);
+    expect(trentSummary?.SenderName).toBe('Trent Bailey');
+    expect(trentSummary?.SenderExternalUserID).toBe(trentAadId);
+    expect(trentSummary?.Participants).toHaveLength(1);
+    expect(trentSummary?.Participants[0]).toEqual(
+      expect.objectContaining({
+        Name: 'Trent Bailey',
+        Address: 'trent@bluecypress.io',
+        ExternalUserID: trentAadId,
+      }),
+    );
+  });
+
+  it('buildThreadSummaries marks outbound UUID self senders as IsSelf without duplicating self in 1:1 chats, and refuses ambiguous name-only ExternalUserID matches', async () => {
+    const svc = new InboxService({ HmacSecret: HMAC_SECRET });
+    const accId = '66666666-6666-4666-8666-666666666666';
+    const selfAadId = 'aaaa9999-2222-4333-8444-555555555555';
+    const peerAadId = 'bbbb9999-2222-4333-8444-555555555555';
+    const chris1AadId = 'cccc9999-1111-4333-8444-555555555555';
+    const chris2AadId = 'cccc9999-2222-4333-8444-555555555555';
+
+    const tOneToOneDm = makeThreadEntity(
+      'dddd0001-1111-4111-8111-111111111111',
+      accId,
+      'Maya Lin',
+    );
+    const tAmbiguousNames = makeThreadEntity(
+      'dddd0002-1111-4111-8111-111111111111',
+      accId,
+      'Weekly Sync',
+    );
+
+    vi.spyOn(svc as unknown as { canReadEntity: () => boolean }, 'canReadEntity').mockReturnValue(true);
+    vi.spyOn(svc as unknown as { getDeniedReadFields: () => Set<string> }, 'getDeniedReadFields').mockReturnValue(
+      new Set(),
+    );
+    vi.spyOn(
+      svc as unknown as { evaluateAgentListScope: () => Promise<unknown> },
+      'evaluateAgentListScope',
+    ).mockResolvedValue({ Status: 'ok', AllowedAccountIDs: null });
+    vi.spyOn(
+      svc as unknown as { loadSharedAccountPartition: () => Promise<unknown> },
+      'loadSharedAccountPartition',
+    ).mockResolvedValue({ AuthorizedIDs: [], UnauthorizedIDs: [], AllIDs: [] });
+    vi.spyOn(
+      svc as unknown as { loadInactiveAccountIds: () => Promise<unknown> },
+      'loadInactiveAccountIds',
+    ).mockResolvedValue({ Size: 0, Has: () => false, [Symbol.iterator]: function* () {} });
+    vi.spyOn(
+      svc as unknown as { queryPartitionedThreads: () => Promise<unknown> },
+      'queryPartitionedThreads',
+    ).mockResolvedValue({ Threads: [tOneToOneDm, tAmbiguousNames], TotalCount: 2 });
+    vi.spyOn(
+      svc as unknown as { scrubRevokedThreadTriageSummaries: () => Promise<void> },
+      'scrubRevokedThreadTriageSummaries',
+    ).mockResolvedValue(undefined);
+    vi.spyOn(
+      svc as unknown as { loadTagsForThreads: () => Promise<unknown> },
+      'loadTagsForThreads',
+    ).mockResolvedValue({ Get: () => [] });
+
+    const resolvedProv = {
+      ChannelTypeID: '77777777-7777-4777-8777-777777777777',
+      ChannelDisplayName: 'Teams Channels',
+      ChannelDriverClass: 'TeamsDelegatedChannels',
+      ChannelCategory: 'First Party',
+      ChannelShape: 'Conversation',
+      AccountAddress: 'amith@memberjunction.com',
+      AccountScope: 'Personal',
+      CachePolicy: 'EncryptedBodyCache',
+      ChannelResolved: true,
+    };
+    const provMap = {
+      Get: () => resolvedProv,
+      [Symbol.iterator]: function* () {
+        yield [accId, resolvedProv];
+      },
+    };
+    vi.spyOn(
+      svc as unknown as { loadAccountChannelProvenanceMap: () => Promise<unknown> },
+      'loadAccountChannelProvenanceMap',
+    ).mockResolvedValue(provMap);
+    vi.spyOn(
+      svc as unknown as { resolveDriverAccessExclusions: () => Promise<unknown> },
+      'resolveDriverAccessExclusions',
+    ).mockResolvedValue({
+      ProvenanceByAccount: provMap,
+      Clauses: [],
+      ExcludedAccountIds: { Size: 0, Has: () => false },
+      ExcludedThreadIds: { Size: 0, Has: () => false },
+    });
+
+    const runViewMock = vi.fn(async (params: Record<string, unknown>) => {
+      if (params['EntityName'] === 'MJ: Inbox Messages') {
+        return {
+          Success: true,
+          Results: [
+            // 1:1 DM: chatParticipants lists self by email ONLY (no ExternalUserID),
+            // and user's outbound message carries UUID SenderAddress -> must enrich self, NOT add a 2nd non-self peer
+            {
+              ThreadID: tOneToOneDm.ID,
+              Direction: 'Inbound',
+              SourceChannelKind: 'Teams',
+              SenderName: 'Maya Lin',
+              SenderAddress: 'maya@memberjunction.com',
+              RecipientsJSON: '[]',
+              MetadataJSON: JSON.stringify({
+                teamsSenderUserId: peerAadId,
+                chatParticipants: [
+                  { Name: 'Amith Nagarajan', Address: 'amith@memberjunction.com', IsExternal: false },
+                  { Name: 'Maya Lin', Address: 'maya@memberjunction.com', ExternalUserID: peerAadId, IsExternal: false },
+                ],
+              }),
+              AttachmentsJSON: null,
+              ReceivedAt: new Date('2027-01-01T12:00:00.000Z'),
+              SentAt: null,
+              __mj_CreatedAt: new Date('2027-01-01T12:00:00.000Z'),
+              IsDraft: false,
+              OutboxState: 'None',
+            },
+            {
+              ThreadID: tOneToOneDm.ID,
+              Direction: 'Outbound',
+              SourceChannelKind: 'Teams',
+              SenderName: 'Amith Nagarajan',
+              SenderAddress: selfAadId,
+              RecipientsJSON: '[]',
+              MetadataJSON: JSON.stringify({ teamsSenderUserId: selfAadId }),
+              AttachmentsJSON: null,
+              ReceivedAt: null,
+              SentAt: new Date('2027-01-01T12:05:00.000Z'),
+              __mj_CreatedAt: new Date('2027-01-01T12:05:00.000Z'),
+              IsDraft: false,
+              OutboxState: 'Sent',
+            },
+            // Ambiguous names: primary sender "Chris Smith" has no teamsSenderUserId/address,
+            // and chatParticipants contains two distinct "Chris Smith" entries -> must NOT guess!
+            {
+              ThreadID: tAmbiguousNames.ID,
+              Direction: 'Inbound',
+              SourceChannelKind: 'Teams',
+              SenderName: 'Chris Smith',
+              SenderAddress: null,
+              RecipientsJSON: '[]',
+              MetadataJSON: JSON.stringify({
+                chatParticipants: [
+                  { Name: 'Chris Smith', Address: 'chris.a@memberjunction.com', ExternalUserID: chris1AadId, IsExternal: false },
+                  { Name: 'Chris Smith', Address: 'chris.b@memberjunction.com', ExternalUserID: chris2AadId, IsExternal: false },
+                ],
+              }),
+              AttachmentsJSON: null,
+              ReceivedAt: new Date('2027-01-01T12:10:00.000Z'),
+              SentAt: null,
+              __mj_CreatedAt: new Date('2027-01-01T12:10:00.000Z'),
+              IsDraft: false,
+              OutboxState: 'None',
+            },
+          ],
+        };
+      }
+      return { Success: true, Results: [] };
+    });
+
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: runViewMock,
+    } as unknown as RunView);
+
+    const provider = {
+      Entities: [],
+      EntityByName: () => undefined,
+    } as unknown as IMetadataProvider;
+
+    const res = await svc.ListThreads(provider, USER, { View: 'inbox', StartRow: 0, Limit: 50 });
+    const byId = new Map(res.ThreadSummaries.map((s) => [s.ThreadID, s]));
+
+    // 1:1 DM must retain exactly 2 participants total (1 self enriched with selfAadId + 1 peer Maya)
+    const dmSummary = byId.get(tOneToOneDm.ID);
+    expect(dmSummary?.Participants).toHaveLength(2);
+    const nonSelf = (dmSummary?.Participants ?? []).filter((p) => !p.IsSelf);
+    expect(nonSelf).toHaveLength(1);
+    expect(nonSelf[0]?.Name).toBe('Maya Lin');
+    const selfEntry = (dmSummary?.Participants ?? []).find((p) => p.IsSelf);
+    expect(selfEntry?.Address).toBe('amith@memberjunction.com');
+    expect(selfEntry?.ExternalUserID).toBe(selfAadId);
+
+    // Ambiguous "Chris Smith" must NOT guess an ExternalUserID by display name alone
+    const ambiguousSummary = byId.get(tAmbiguousNames.ID);
+    expect(ambiguousSummary?.SenderName).toBe('Chris Smith');
+    expect(ambiguousSummary?.SenderExternalUserID).toBeUndefined();
   });
 });

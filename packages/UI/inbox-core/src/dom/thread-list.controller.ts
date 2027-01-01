@@ -64,6 +64,7 @@ import {
   InboxDomListenerBag,
   InboxIdsEqual,
   ResolveAvatarToneIndex,
+  ResolveThreadSenderAvatarLookupId,
   ResolveVendorIconKind,
 } from './dom-helpers.js';
 import {
@@ -1825,6 +1826,7 @@ export class MJInboxThreadListController {
     channelCtx: InboxResolvedChannelContext,
   ): HTMLButtonElement {
     row.dataset['channelThread'] = 'true';
+    row.classList.add('mj-inbox-row--channel');
     const vendorKind = ResolveVendorIconKind(thread);
 
     // Line 1: Channel-first eyebrow chip (`[Provider icon] #ChannelName · Team/Workspace`) + timestamp + unread
@@ -1941,14 +1943,12 @@ export class MJInboxThreadListController {
       'mj-inbox-avatar mj-inbox-channel-author-avatar',
       ExtractInitials(authorLabel || '#'),
     );
-    avatar.dataset['tone'] = String(ResolveAvatarToneIndex(thread.SenderAddress || authorLabel));
+    avatar.dataset['tone'] = String(
+      ResolveAvatarToneIndex(thread.SenderAddress || thread.SenderExternalUserID || authorLabel),
+    );
     avatar.dataset['size'] = 'list';
     avatar.setAttribute('aria-hidden', 'true');
-    const senderLookupId =
-      (thread.SenderAddress && thread.SenderAddress.includes('@') ? thread.SenderAddress : null) ??
-      thread.Participants.find((pt) => pt.Name === authorLabel && (pt.Address || pt.ExternalUserID))?.Address ??
-      thread.Participants.find((pt) => pt.Name === authorLabel && pt.ExternalUserID)?.ExternalUserID ??
-      null;
+    const senderLookupId = ResolveThreadSenderAvatarLookupId(thread, authorLabel);
     AttachLazyAvatarPhoto(
       avatar,
       thread.AccountID,
@@ -1969,7 +1969,7 @@ export class MJInboxThreadListController {
     thread: InboxThreadModel,
     displayedLine2Text: string,
   ): HTMLElement {
-    const snippetEl = CreateEl(doc, 'div', 'mj-inbox-thread-snippet');
+    const snippetEl = CreateEl(doc, 'div', 'mj-inbox-thread-snippet mj-inbox-channel-row-snippet');
     const rawSnippet = thread.Snippet ?? '';
     const attribution = ResolveThreadPreviewAttribution(
       thread,

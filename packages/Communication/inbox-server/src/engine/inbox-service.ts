@@ -1235,6 +1235,8 @@ export interface InboxThreadSummary {
   ThreadID: string;
   SenderName: string;
   SenderAddress: string;
+  /** Optional external provider user ID (e.g. Microsoft Entra / Teams AAD user ID) for the primary sender's avatar lookup. */
+  SenderExternalUserID?: string | null;
   /** Direction of the latest non-draft message driving `Snippet` (`'Inbound' | 'Outbound'`). */
   LastMessageDirection?: MJInboxMessageEntity['Direction'];
   /** ISO timestamp of the latest inbound non-draft message on this thread (for BumpOnOwnReply sorting). */
@@ -25223,7 +25225,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           [...nonDrafts].reverse().find((m) => hasSenderInfo(m)) ??
           primaryCandidate);
 
+      const provenance = provenanceByAccount.Get(thread.AccountID);
+      const isOrgShared = sharedSet.Has(thread.AccountID) || provenance?.AccountScope === 'Org Shared';
+      const selfAddressesLower = new Set<string>();
+      if (!isOrgShared && provenance?.AccountAddress) {
+        selfAddressesLower.add(provenance.AccountAddress.toLowerCase());
+      }
+      if (user.Email?.trim()) selfAddressesLower.add(user.Email.trim().toLowerCase());
+
       const participantsMap = new Map<string, InboxThreadSummaryParticipant>();
+      const participantByExtId = new Map<string, InboxThreadSummaryParticipant>();
+      const participantByAddr = new Map<string, InboxThreadSummaryParticipant>();
       const addParticipant = (
         addr: string | null | undefined,
         name: string | null | undefined,
@@ -25235,29 +25247,54 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         const cleanedAddr = (addr ?? '').trim();
         const cleanedExtId = (externalUserId ?? '').trim() || null;
         const cleanedName = (name ?? '').trim();
-        const key = (cleanedAddr || cleanedExtId || cleanedName).toLowerCase();
+        const addrLower = cleanedAddr.toLowerCase();
+        const extLower = cleanedExtId ? cleanedExtId.toLowerCase() : '';
+        const key = (addrLower || extLower || cleanedName.toLowerCase());
         if (!key) return;
-        const existing = participantsMap.get(key);
+        let existing =
+          participantsMap.get(key) ??
+          (extLower ? participantByExtId.get(extLower) : undefined) ??
+          (addrLower ? participantByAddr.get(addrLower) : undefined);
+        // When an outbound self message carries only an external user ID (no email), enrich an
+        // existing self participant entry rather than creating a duplicate peer entry.
+        if (!existing && isSelf && !cleanedAddr && cleanedExtId) {
+          for (const candidate of participantsMap.values()) {
+            const candidateAddrLower = candidate.Address?.trim().toLowerCase() ?? '';
+            if (candidate.IsSelf || (candidateAddrLower && selfAddressesLower.has(candidateAddrLower))) {
+              existing = candidate;
+              break;
+            }
+          }
+        }
         if (existing) {
-          if (!existing.ExternalUserID && cleanedExtId) existing.ExternalUserID = cleanedExtId;
+          if (!existing.Address && cleanedAddr) {
+            existing.Address = cleanedAddr;
+            participantByAddr.set(addrLower, existing);
+          }
+          if (!existing.ExternalUserID && cleanedExtId) {
+            existing.ExternalUserID = cleanedExtId;
+            participantByExtId.set(extLower, existing);
+          }
           if (!existing.Name && cleanedName) existing.Name = cleanedName;
           if (isSelf) existing.IsSelf = true;
           return;
         }
-        participantsMap.set(key, {
+        const entry: InboxThreadSummaryParticipant = {
           Address: cleanedAddr,
           Name: cleanedName || undefined,
           Role: role,
           IsExternal: isExternal,
           ...(cleanedExtId ? { ExternalUserID: cleanedExtId } : {}),
           ...(isSelf ? { IsSelf: true } : {}),
-        });
+        };
+        participantsMap.set(key, entry);
+        if (addrLower) participantByAddr.set(addrLower, entry);
+        if (extLower) participantByExtId.set(extLower, entry);
       };
 
       let hasSent = false;
       let attachmentCount = 0;
       let recentCount = 0;
-      const provenance = provenanceByAccount.Get(thread.AccountID);
       const threadIsNoCache = !provenance || IsInboxNoCachePolicy(provenance.CachePolicy);
       let mentionsUser = false;
       let channelIconUrl: string | null = null;
@@ -25337,8 +25374,24 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               cp.IsSelf,
             );
           }
-          if (m.SenderAddress && !IsUuidIdentifier(m.SenderAddress)) {
-            addParticipant(m.SenderAddress, m.SenderName, 'To', thread.IsExternalAudience);
+          const msgSenderAddr = (m.SenderAddress ?? '').trim();
+          const hasEmailSenderAddr = Boolean(msgSenderAddr && !IsUuidIdentifier(msgSenderAddr));
+          const msgSenderExtId =
+            parseSenderExternalUserIdFromMetadataJson(m.MetadataJSON) ??
+            (msgSenderAddr && IsUuidIdentifier(msgSenderAddr) ? msgSenderAddr : null);
+          const msgSenderIsSelf =
+            !isOrgShared &&
+            (m.Direction === 'Outbound' ||
+              (hasEmailSenderAddr && selfAddressesLower.has(msgSenderAddr.toLowerCase())));
+          if (hasEmailSenderAddr || (msgSenderExtId && (m.Direction === 'Inbound' || msgSenderIsSelf))) {
+            addParticipant(
+              hasEmailSenderAddr ? msgSenderAddr : '',
+              m.SenderName,
+              'To',
+              thread.IsExternalAudience,
+              msgSenderExtId,
+              msgSenderIsSelf ? true : undefined,
+            );
           }
           for (const rec of parseRecipientsStrict(m.RecipientsJSON)) {
             if (rec.Role === 'BCC') continue;
@@ -25377,12 +25430,6 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             }
           : null,
       });
-      const isOrgShared = sharedSet.Has(thread.AccountID) || provenance?.AccountScope === 'Org Shared';
-      const selfAddressesLower = new Set<string>();
-      if (!isOrgShared && provenance?.AccountAddress) {
-        selfAddressesLower.add(provenance.AccountAddress.toLowerCase());
-      }
-      if (user.Email?.trim()) selfAddressesLower.add(user.Email.trim().toLowerCase());
       const latestSenderAddr = (latestCommitted?.SenderAddress ?? '').trim();
       const latestSenderMatchesSelf =
         latestSenderAddr.length > 0 && selfAddressesLower.has(latestSenderAddr.toLowerCase());
@@ -25445,10 +25492,47 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const lastInboundIso = latestInboundTs ? new Date(latestInboundTs).toISOString() : null;
       const summarySenderAddr = (primary?.SenderAddress ?? '').trim();
       const summarySenderName = (primary?.SenderName ?? '').trim() || summarySenderAddr;
+      let summarySenderExternalUserId =
+        parseSenderExternalUserIdFromMetadataJson(primary?.MetadataJSON) ??
+        (summarySenderAddr && IsUuidIdentifier(summarySenderAddr) ? summarySenderAddr : null);
+      if (!summarySenderExternalUserId) {
+        const addrLower = summarySenderAddr.toLowerCase();
+        if (addrLower) {
+          const byAddr = participantByAddr.get(addrLower);
+          if (byAddr?.ExternalUserID?.trim()) {
+            summarySenderExternalUserId = byAddr.ExternalUserID.trim();
+          }
+        }
+      }
+      if (!summarySenderExternalUserId && summarySenderName) {
+        const nameLower = summarySenderName.toLowerCase();
+        let uniqueNameExtId: string | null = null;
+        let uniqueNameExtLower = '';
+        let nameAmbiguous = false;
+        for (const pt of participantsMap.values()) {
+          if ((pt.Name ?? '').trim().toLowerCase() !== nameLower) continue;
+          const ext = pt.ExternalUserID?.trim() || null;
+          if (!ext) {
+            nameAmbiguous = true;
+            break;
+          }
+          const extLower = ext.toLowerCase();
+          if (uniqueNameExtLower && uniqueNameExtLower !== extLower) {
+            nameAmbiguous = true;
+            break;
+          }
+          uniqueNameExtId = ext;
+          uniqueNameExtLower = extLower;
+        }
+        if (!nameAmbiguous && uniqueNameExtId) {
+          summarySenderExternalUserId = uniqueNameExtId;
+        }
+      }
       return {
         ThreadID: thread.ID,
         SenderName: summarySenderName,
         SenderAddress: summarySenderAddr,
+        ...(summarySenderExternalUserId ? { SenderExternalUserID: summarySenderExternalUserId } : {}),
         ...(lastInboundIso ? { LastInboundAt: lastInboundIso } : {}),
         ...(latestDirection ? { LastMessageDirection: latestDirection } : {}),
         ...(latestSenderName ? { LastMessageSenderName: latestSenderName } : {}),
@@ -29658,6 +29742,22 @@ function parseReactionsFromMetadataJson(raw: string | null | undefined): InboxMe
     return out;
   } catch {
     return [];
+  }
+}
+
+function parseSenderExternalUserIdFromMetadataJson(raw: string | null | undefined): string | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as { teamsSenderUserId?: unknown; senderExternalUserId?: unknown };
+    const candidate =
+      typeof parsed.teamsSenderUserId === 'string' && parsed.teamsSenderUserId.trim()
+        ? parsed.teamsSenderUserId.trim()
+        : typeof parsed.senderExternalUserId === 'string' && parsed.senderExternalUserId.trim()
+          ? parsed.senderExternalUserId.trim()
+          : null;
+    return candidate;
+  } catch {
+    return null;
   }
 }
 
