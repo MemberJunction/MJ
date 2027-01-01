@@ -173,12 +173,18 @@ export interface DesktopNotificationActionEvent {
     readonly DeepLinkUrl?: string;
 }
 
+/** Maximum user-configurable desktop notification pause horizon (7 days) preventing indefinite muting. */
+export const MAX_NOTIFICATION_PAUSE_MS = 7 * 24 * 60 * 60 * 1000; // Caps snooze/pause duration at 7 days for safety
+
 /** Configuration options for {@link DesktopNotificationManager}. */
 export interface DesktopNotificationManagerOptions {
     readonly NotificationFactory: ElectronNotificationFactory;
     readonly AppHost: ElectronAppHost;
     readonly AllowUrgentDuringDnd?: boolean;
     readonly OnAction?: (event: DesktopNotificationActionEvent) => Promise<void> | void;
+    readonly OnBadgeChanged?: (count: number) => void;
+    readonly OnPauseChanged?: (pausedUntilIso: string | null) => void;
+    readonly Now?: () => number;
 }
 
 /**
@@ -190,17 +196,22 @@ export class DesktopNotificationManager {
     private readonly appHost: ElectronAppHost;
     private readonly allowUrgentDuringDnd: boolean;
     private readonly onAction?: DesktopNotificationManagerOptions['OnAction'];
+    private readonly onBadgeChanged?: (count: number) => void;
+    private readonly onPauseChanged?: (pausedUntilIso: string | null) => void;
     private unreadBadgeCount = 0;
     private manualDndOverride: boolean | undefined;
     private screenShareActive = false;
     private pausedUntilMs: number | null = null;
+    private pauseExpiryTimer: ReturnType<typeof setTimeout> | null = null;
     private readonly nowProvider: () => number;
 
-    constructor(options: DesktopNotificationManagerOptions & { readonly Now?: () => number }) {
+    constructor(options: DesktopNotificationManagerOptions) {
         this.notificationFactory = options.NotificationFactory;
         this.appHost = options.AppHost;
         this.allowUrgentDuringDnd = options.AllowUrgentDuringDnd ?? true;
         this.onAction = options.OnAction;
+        this.onBadgeChanged = options.OnBadgeChanged;
+        this.onPauseChanged = options.OnPauseChanged;
         this.nowProvider = options.Now ?? (() => Date.now());
     }
 
@@ -224,19 +235,56 @@ export class DesktopNotificationManager {
         return this.screenShareActive;
     }
 
-    /** Pauses native OS notifications until the supplied ISO timestamp (or clears pause with `null`). */
+    /** Pauses native OS notifications until the supplied ISO timestamp (clamped to <= 7 days, or clears with `null`). */
     public SetPausedUntil(isoTimestamp: string | null): string | null {
+        this.clearPauseExpiryTimer();
         if (!isoTimestamp) {
+            const wasPaused = this.pausedUntilMs !== null;
             this.pausedUntilMs = null;
+            if (wasPaused) {
+                this.onPauseChanged?.(null);
+            }
             return null;
         }
+        const now = this.nowProvider();
         const parsed = Date.parse(isoTimestamp);
-        if (!Number.isFinite(parsed) || parsed <= this.nowProvider()) {
+        if (!Number.isFinite(parsed) || parsed <= now) {
+            const wasPaused = this.pausedUntilMs !== null;
             this.pausedUntilMs = null;
+            if (wasPaused) {
+                this.onPauseChanged?.(null);
+            }
             return null;
         }
-        this.pausedUntilMs = parsed;
-        return new Date(parsed).toISOString();
+        const clampedMs = Math.min(parsed, now + MAX_NOTIFICATION_PAUSE_MS);
+        this.pausedUntilMs = clampedMs;
+        const iso = new Date(clampedMs).toISOString();
+        const delayMs = Math.max(1, clampedMs - now);
+        // Node timers overflow at 2^31 - 1 (~24.8 days); MAX_NOTIFICATION_PAUSE_MS (7d) stays safely within signed 32-bit int.
+        this.pauseExpiryTimer = setTimeout(() => {
+            this.pauseExpiryTimer = null;
+            if (this.pausedUntilMs !== null && this.pausedUntilMs <= this.nowProvider()) {
+                this.pausedUntilMs = null;
+                this.onPauseChanged?.(null);
+            }
+        }, delayMs);
+        if (typeof this.pauseExpiryTimer.unref === 'function') {
+            this.pauseExpiryTimer.unref();
+        }
+        this.onPauseChanged?.(iso);
+        return iso;
+    }
+
+    /** Clears any scheduled pause-expiry timer on shutdown. */
+    public Dispose(): void {
+        this.clearPauseExpiryTimer();
+    }
+
+    private clearPauseExpiryTimer(): void {
+        if (this.pauseExpiryTimer !== null) {
+            clearTimeout(this.pauseExpiryTimer);
+            this.pauseExpiryTimer = null;
+        }
     }
 
     /** Returns the active pause-until ISO timestamp, or `null` when notifications are not paused. */
@@ -246,6 +294,8 @@ export class DesktopNotificationManager {
         }
         if (this.pausedUntilMs <= this.nowProvider()) {
             this.pausedUntilMs = null;
+            this.clearPauseExpiryTimer();
+            this.onPauseChanged?.(null);
             return null;
         }
         return new Date(this.pausedUntilMs).toISOString();
@@ -264,11 +314,12 @@ export class DesktopNotificationManager {
         return this.notificationFactory.IsDoNotDisturbActive?.() ?? false;
     }
 
-    /** Sets the OS app-icon badge count (clamped to >= 0). */
+    /** Sets the OS app-icon badge count (clamped to >= 0) and notifies badge observers (tray/taskbar). */
     public SetBadgeCount(count: number): number {
         const clamped = Math.max(0, Math.floor(Number.isFinite(count) ? count : 0));
         this.unreadBadgeCount = clamped;
         this.appHost.SetBadgeCount?.(clamped);
+        this.onBadgeChanged?.(clamped);
         return clamped;
     }
 

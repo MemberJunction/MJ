@@ -561,7 +561,10 @@ export function ResolveDesktopRuntimeBrandBundle(options: {
                   : !isCustomBrand;
 
     const rawIdentity = isRecord(parsedRaw) && isRecord(parsedRaw['identity']) ? parsedRaw['identity'] : {};
+    const rawIdentityDesktop = isRecord(rawIdentity['desktop']) ? rawIdentity['desktop'] : {};
     const resolvedAppId =
+        readNonEmptyString(env['MJ_DESKTOP_APP_ID']) ??
+        readNonEmptyString(rawIdentityDesktop['appId']) ??
         readNonEmptyString(rawIdentity['desktopAppId']) ??
         readNonEmptyString(rawIdentity['appId']) ??
         readNonEmptyString(rawIdentity['bundleId']) ??

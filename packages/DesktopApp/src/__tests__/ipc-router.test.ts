@@ -2278,6 +2278,49 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
                 Success: true,
                 Workspace: { ExplorerOrigin: 'https://tenant-c.example.com', IsActive: true },
             });
+
+            // --- Opus PR 3 P2-2: Resident settings, OS notification settings, and MarkNotificationRead reject remote Explorer origins ---
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.NotifySetResidentSettings,
+                    { LaunchAtLogin: true },
+                    { SenderOrigin: 'https://tenant-c.example.com' }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
+
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.NotifyOpenOSSettings,
+                    undefined,
+                    { SenderOrigin: 'https://tenant-c.example.com' }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
+
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.CompanionMarkNotificationRead,
+                    { NotificationId: 'notif-1' },
+                    { SenderOrigin: 'https://tenant-c.example.com' }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
+
+            // Rejects malformed PausedUntilIso and clamps far-future ISO timestamps to <= 7 days
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.NotifySetResidentSettings,
+                    { PausedUntilIso: 'not-a-date' },
+                    { SenderOrigin: 'app://mj-shell' }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
+
+            const clampedRes = (await h.IpcMain.Invoke(
+                DESKTOP_IPC_CHANNELS.NotifySetResidentSettings,
+                { PausedUntilIso: '2099-12-31T00:00:00.000Z' },
+                { SenderOrigin: 'app://mj-shell' }
+            )) as { PausedUntilIso: string | null };
+            expect(clampedRes.PausedUntilIso).toBeTruthy();
+            const deltaMs = Date.parse(clampedRes.PausedUntilIso!) - Date.now();
+            expect(deltaMs).toBeLessThanOrEqual(7 * 24 * 60 * 60 * 1000 + 5_000);
         } finally {
             controlManager.Dispose();
             hardenedRouter.Dispose();

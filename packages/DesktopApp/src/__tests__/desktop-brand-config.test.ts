@@ -169,6 +169,7 @@ describe('Slice 3A: DesktopApp MJ_BRAND_CONFIG & app://mj-shell/brand-config.jso
         const bundle = ResolveDesktopRuntimeBrandBundle({ BrandConfigPath: fixture.StampedPath });
         const serialized = JSON.stringify(bundle.RuntimeConfig);
 
+        expect(bundle.AppId).toBe('org.acmeassoc.desktop');
         expect(bundle.RuntimeConfig.slug).toBe('acme-member-hub');
         expect(bundle.RuntimeConfig.displayName).toBe('Acme Member Hub');
         expect(bundle.RuntimeConfig.api.defaultServerUrl).toBe('https://api.acme-assoc.org');

@@ -1001,4 +1001,79 @@ describe('DesktopAppShell windows whose page is still loading', () => {
 
         shell.Dispose();
     });
+
+    it('never traps auto-updater QuitAndInstall, honors session-end, detects macOS WasOpenedAtLogin, and queries Windows login args (Opus P1-1, P2-1, P2-6, P2-7)', async () => {
+        // 1. P1-1: macOS QuitAndInstall closes windows BEFORE emitting before-quit
+        const macApp = new FakeElectronAppHost('darwin', '6.3.0-edge.8');
+        macApp.LoginItemSettings = { OpenAtLogin: true, WasOpenedAtLogin: true };
+        const macFactory = new FakeBrowserWindowFactory();
+        const macScreen = new FakeScreenHost();
+        const macTray = new FakeTrayHost();
+        const macTrayController = new DesktopTrayController({
+            TrayHost: macTray,
+            WindowFactory: macFactory,
+            ScreenHost: macScreen,
+            Platform: 'darwin',
+            AppName: 'MemberJunction',
+        });
+
+        let macShellRef: DesktopAppShell | null = null;
+        const macShell = new DesktopAppShell({
+            AppHost: macApp,
+            WindowFactory: macFactory,
+            ScreenHost: macScreen,
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+            TrayController: macTrayController,
+            KeepRunningInBackground: true,
+        });
+        macShellRef = macShell;
+
+        await macShell.Start();
+        const macWin = macShell.MainWindow as FakeBrowserWindow;
+        // P2-1 + P2-7: macOS login launch boots hidden and ignores spurious startup activate
+        expect(macWin.IsVisible()).toBe(false);
+        macApp.Emit('activate');
+        expect(macWin.IsVisible()).toBe(false);
+
+        // Explicit wake shows window
+        await macShell.EnsureMainWindow();
+        expect(macWin.IsVisible()).toBe(true);
+
+        // Simulate ElectronUpdateHostAdapter calling BeginQuitForUpdate before closing windows (no before-quit yet!)
+        macShellRef.BeginQuitForUpdate();
+        macWin.Close();
+        expect(macWin.IsDestroyed()).toBe(true);
+        macShell.Dispose();
+
+        // 2. P2-1 & P2-6: Windows reads login item with --launch-hidden args and allows close on session-end
+        const winApp = new FakeElectronAppHost('win32', '6.3.0-edge.8');
+        const winFactory = new FakeBrowserWindowFactory();
+        const winScreen = new FakeScreenHost();
+        const winTray = new FakeTrayHost();
+        const winTrayController = new DesktopTrayController({
+            TrayHost: winTray,
+            WindowFactory: winFactory,
+            ScreenHost: winScreen,
+            Platform: 'win32',
+            AppName: 'MemberJunction',
+        });
+        const winShell = new DesktopAppShell({
+            AppHost: winApp,
+            WindowFactory: winFactory,
+            ScreenHost: winScreen,
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+            TrayController: winTrayController,
+            KeepRunningInBackground: true,
+        });
+        await winShell.Start();
+        expect(winApp.LastGetLoginItemOptions).toEqual({ Args: ['--launch-hidden'] });
+        const winMain = winShell.MainWindow as FakeBrowserWindow;
+        winApp.Emit('session-end');
+        expect(winShell.IsQuitting).toBe(true);
+        winMain.Close();
+        expect(winMain.IsDestroyed()).toBe(true);
+        winShell.Dispose();
+    });
 });

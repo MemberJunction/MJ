@@ -118,6 +118,10 @@ import {
 } from './desktop-brand-config.js';
 import { FetchDesktopClientVersionPolicy } from './desktop-runtime-policy.js';
 import {
+    BuildWindowsTaskbarOverlayBadgeDataUrl,
+    CompositeUnreadDotOntoBitmap,
+} from './badge-png.js';
+import {
     DesktopDeepLinkRouter,
     DesktopNotificationManager,
     ExtractMjDeepLinkFromArgv,
@@ -164,6 +168,10 @@ export interface DesktopLaunchOptions {
 export interface RawElectronNativeImage {
     // case-violation-ok-legacy-back-compat: mirrors Electron NativeImage API
     toPNG(): Uint8Array;
+    // case-violation-ok-legacy-back-compat: mirrors Electron NativeImage API
+    toBitmap?(): Uint8Array;
+    // case-violation-ok-legacy-back-compat: mirrors Electron NativeImage API
+    getSize?(): { readonly width: number; readonly height: number };
     // case-violation-ok-legacy-back-compat: mirrors Electron NativeImage API
     setTemplateImage?(option: boolean): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron NativeImage API
@@ -272,7 +280,12 @@ export interface RawElectronApp {
     // case-violation-ok-legacy-back-compat: mirrors Electron app API
     setAppUserModelId?(id: string): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron app API
-    getLoginItemSettings?(): { openAtLogin?: boolean; openAsHidden?: boolean };
+    getLoginItemSettings?(options?: { args?: readonly string[] }): {
+        openAtLogin?: boolean;
+        openAsHidden?: boolean;
+        wasOpenedAtLogin?: boolean;
+        wasOpenedAsHidden?: boolean;
+    };
     // case-violation-ok-legacy-back-compat: mirrors Electron app API
     setLoginItemSettings?(settings: { openAtLogin: boolean; openAsHidden?: boolean; args?: readonly string[] }): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron app API
@@ -402,6 +415,8 @@ export interface RawElectronNativeImageStatic {
     createFromPath?(filePath: string): RawElectronNativeImage;
     // case-violation-ok-legacy-back-compat: mirrors Electron nativeImage API
     createFromDataURL?(dataUrl: string): RawElectronNativeImage;
+    // case-violation-ok-legacy-back-compat: mirrors Electron nativeImage API
+    createFromBitmap?(buffer: Uint8Array, options: { width: number; height: number }): RawElectronNativeImage;
 }
 
 /** Minimal raw Electron `Notification` instance surface. */
@@ -783,11 +798,15 @@ export function CreateElectronAppHost(rawApp: RawElectronApp): ElectronAppHost {
             ? (appId: string) => rawApp.setAppUserModelId!(appId)
             : undefined,
         GetLoginItemSettings: rawApp.getLoginItemSettings
-            ? () => {
-                  const raw = rawApp.getLoginItemSettings!();
+            ? (options) => {
+                  const raw = rawApp.getLoginItemSettings!(
+                      options?.Args ? { args: options.Args } : undefined
+                  );
                   return {
                       OpenAtLogin: raw?.openAtLogin === true,
                       ...(raw?.openAsHidden !== undefined ? { OpenAsHidden: raw.openAsHidden } : {}),
+                      ...(raw?.wasOpenedAtLogin !== undefined ? { WasOpenedAtLogin: raw.wasOpenedAtLogin } : {}),
+                      ...(raw?.wasOpenedAsHidden !== undefined ? { WasOpenedAsHidden: raw.wasOpenedAsHidden } : {}),
                   };
               }
             : undefined,
@@ -978,6 +997,7 @@ export function CreateElectronTrayHost(
     return {
         SetToolTip: (text: string) => ensureTray()?.setToolTip(text),
         SetTitle: (title: string) => ensureTray()?.setTitle?.(title),
+        IsActive: () => ensureTray() !== null,
         SetUnreadBadge: (count: number) => {
             const tray = ensureTray();
             if (!tray || !tray.setImage) {
@@ -1085,15 +1105,31 @@ function createUnreadTrayBadgeIcon(
             return img;
         }
     }
-    if (NativeImageStatic?.createFromDataURL) {
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0076B6"/><circle cx="24" cy="8" r="7" fill="#DC2626" stroke="#FFFFFF" stroke-width="2"/></svg>`;
-        const dataUrl = `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
-        const img = NativeImageStatic.createFromDataURL(dataUrl);
-        if (!img.isEmpty?.()) {
-            return img;
+    // Composite a crimson unread dot onto the active brand's own tray bitmap so white-label
+    // builds preserve their custom icon and never leak MemberJunction colors (Opus P1-2).
+    const baseIcon = createPlatformTrayIcon(NativeImageStatic, explicitPath);
+    if (
+        NativeImageStatic?.createFromBitmap &&
+        typeof baseIcon === 'object' &&
+        baseIcon !== null &&
+        typeof (baseIcon as RawElectronNativeImage).toBitmap === 'function' &&
+        typeof (baseIcon as RawElectronNativeImage).getSize === 'function'
+    ) {
+        const rawBase = baseIcon as RawElectronNativeImage;
+        const size = rawBase.getSize!();
+        const bitmap = rawBase.toBitmap!();
+        if (size.width > 0 && size.height > 0 && bitmap.length >= size.width * size.height * 4) {
+            const composited = CompositeUnreadDotOntoBitmap(bitmap, size.width, size.height, true);
+            const badged = NativeImageStatic.createFromBitmap(composited, {
+                width: size.width,
+                height: size.height,
+            });
+            if (!badged.isEmpty?.()) {
+                return badged;
+            }
         }
     }
-    return createPlatformTrayIcon(NativeImageStatic, explicitPath);
+    return baseIcon;
 }
 
 function createWindowsTaskbarOverlayBadge(
@@ -1103,11 +1139,13 @@ function createWindowsTaskbarOverlayBadge(
     if (count <= 0 || !NativeImageStatic?.createFromDataURL) {
         return null;
     }
-    const label = count > 99 ? '99+' : String(count);
-    const fontSize = label.length >= 3 ? 8 : label.length === 2 ? 10 : 11;
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="8" fill="#DC2626"/><text x="8" y="11.5" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="${fontSize}" font-weight="700" fill="#FFFFFF">${label}</text></svg>`;
-    const dataUrl = `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
-    return NativeImageStatic.createFromDataURL(dataUrl);
+    // Real PNG data URL (Electron nativeImage does not rasterize SVG; Opus P1-2).
+    const dataUrl = BuildWindowsTaskbarOverlayBadgeDataUrl(count);
+    if (!dataUrl) {
+        return null;
+    }
+    const img = NativeImageStatic.createFromDataURL(dataUrl);
+    return img.isEmpty?.() ? null : img;
 }
 
 function mapApplicationMenuItem(item: ElectronApplicationMenuItem): object {
@@ -1970,7 +2008,10 @@ export async function StartDesktopElectronApp(
             WorkspaceRegistry: workspaceRegistry,
             InitialWorkspace: initialWorkspace,
             LaunchHidden: launchOptions.LaunchHidden === true,
-            KeepRunningInBackground: !launchOptions.CaptureScreenshotPath,
+            // Decision A3: resident hide-to-tray defaults on for macOS & Windows; off on Linux where
+            // stock GNOME may lack a visible StatusNotifier tray (Opus P2-5).
+            KeepRunningInBackground:
+                !launchOptions.CaptureScreenshotPath && adapters.AppHost.GetPlatform() !== 'linux',
             OnWorkspaceChanged: (ws) => syncActiveAllowedOrigins(ws?.ExplorerOrigin ?? null),
         }
     );
@@ -2365,6 +2406,7 @@ function wireDesktopShell(
     });
 
     let deepLinkRouterRef: DesktopDeepLinkRouter | null = null;
+    let trayControllerRef: DesktopTrayController | null = null;
     const notificationManager = new DesktopNotificationManager({
         NotificationFactory: adapters.NotificationFactory,
         AppHost: adapters.AppHost,
@@ -2374,6 +2416,13 @@ function wireDesktopShell(
             if (evt.DeepLinkUrl) {
                 void deepLinkRouterRef?.HandleIncomingUrl(evt.DeepLinkUrl);
             }
+        },
+        OnBadgeChanged: (count) => {
+            trayControllerRef?.SetUnreadCount(count);
+            shellRef?.UpdateTaskbarBadge(count);
+        },
+        OnPauseChanged: () => {
+            shellRef?.SyncTrayResidentState();
         },
     });
     notificationManagerRef = notificationManager;
@@ -2411,7 +2460,7 @@ function wireDesktopShell(
         Platform: platform,
         AppName: brandDisplayName,
         PreloadScriptPath: preloadPath,
-        KeepRunningInBackground: shellOptions.KeepRunningInBackground ?? true,
+        KeepRunningInBackground: shellOptions.KeepRunningInBackground ?? platform !== 'linux',
         OnOpenMainShell: () => void shellRef?.EnsureMainWindow(),
         OnOpenInbox: () => void shellRef?.OpenInbox(),
         OnQuickSummon: () => void shellRef?.ToggleQuickSummon(false),
@@ -2434,6 +2483,7 @@ function wireDesktopShell(
         OnQuitApp: () => shellRef?.QuitApp(),
         OnRecordOpenRequested: (req) => shellRef?.OpenRecord(req),
     });
+    trayControllerRef = trayController;
     const pinnedWidgetsManager = new PinnedDesktopWidgetsManager({
         WindowFactory: adapters.WindowFactory,
         ScreenHost: adapters.ScreenHost,
@@ -2485,6 +2535,8 @@ function wireDesktopShell(
             CaptureWorkspaceSnapshot: (): DesktopWorkspaceSnapshot => shellRef!.CaptureWorkspaceSnapshot(),
             RestoreWorkspaceSnapshot: (snap) => shellRef!.RestoreWorkspaceSnapshot(snap),
         },
+        OnBeforeQuitForUpdate: () => shellRef?.BeginQuitForUpdate(),
+        OnQuitForUpdateFailed: () => shellRef?.CancelQuitForUpdate(),
     });
 
     const appShell = new DesktopAppShell({
@@ -2506,7 +2558,7 @@ function wireDesktopShell(
         WorkspaceRegistry: shellOptions.WorkspaceRegistry,
         StateStore: stateStore,
         InitialWorkspace: shellOptions.InitialWorkspace,
-        KeepRunningInBackground: shellOptions.KeepRunningInBackground ?? true,
+        KeepRunningInBackground: shellOptions.KeepRunningInBackground ?? platform !== 'linux',
         LaunchHidden: shellOptions.LaunchHidden === true,
         AppName: brandDisplayName,
         DocsUrl: brandDocsUrl,

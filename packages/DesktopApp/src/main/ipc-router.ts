@@ -575,14 +575,16 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
         options.AppShell.UpdateTaskbarBadge(count);
         return count;
     });
-    handlers.set(DESKTOP_IPC_CHANNELS.NotifyOpenOSSettings, async (payload) => {
+    handlers.set(DESKTOP_IPC_CHANNELS.NotifyOpenOSSettings, async (payload, context) => {
+        assertBundledShellSender(context, DESKTOP_IPC_CHANNELS.NotifyOpenOSSettings);
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.NotifyOpenOSSettings);
         if (!options.MediaPermissionsManager) {
             return false;
         }
         return options.MediaPermissionsManager.OpenSystemPreferences('notifications');
     });
-    handlers.set(DESKTOP_IPC_CHANNELS.NotifyGetResidentSettings, (payload) => {
+    handlers.set(DESKTOP_IPC_CHANNELS.NotifyGetResidentSettings, (payload, context) => {
+        assertBundledShellSender(context, DESKTOP_IPC_CHANNELS.NotifyGetResidentSettings);
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.NotifyGetResidentSettings);
         const settings = options.AppShell.GetResidentSettings();
         return {
@@ -592,7 +594,8 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
             PausedUntilIso: settings.PausedUntilIso,
         };
     });
-    handlers.set(DESKTOP_IPC_CHANNELS.NotifySetResidentSettings, async (payload) => {
+    handlers.set(DESKTOP_IPC_CHANNELS.NotifySetResidentSettings, async (payload, context) => {
+        assertBundledShellSender(context, DESKTOP_IPC_CHANNELS.NotifySetResidentSettings);
         if (!IsPlainObject(payload)) {
             throw new DesktopSecurityError('Invalid IPC payload: NotifySetResidentSettings requires an object.');
         }
@@ -603,7 +606,18 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
         if (rawPausedUntil === null) {
             pausedUntilIso = null;
         } else if (typeof rawPausedUntil === 'string') {
-            pausedUntilIso = rawPausedUntil.trim() || null;
+            const trimmed = rawPausedUntil.trim();
+            if (!trimmed) {
+                pausedUntilIso = null;
+            } else {
+                const parsedMs = Date.parse(trimmed);
+                if (!Number.isFinite(parsedMs) || !/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
+                    throw new DesktopSecurityError(
+                        'Invalid IPC payload: "PausedUntilIso" must be a valid ISO-8601 timestamp or null.'
+                    );
+                }
+                pausedUntilIso = new Date(parsedMs).toISOString();
+            }
         } else if (rawPausedUntil !== undefined) {
             throw new DesktopSecurityError('Invalid IPC payload: "PausedUntilIso" must be an ISO string or null.');
         }
@@ -944,15 +958,21 @@ function registerCompanionIpcHandlers(
         const updated = await options.MiniBarController.DispatchAction(action);
         return SerializeRealtimeMiniBarState(updated);
     });
-    handlers.set(DESKTOP_IPC_CHANNELS.CompanionMarkNotificationRead, (payload) => {
+    handlers.set(DESKTOP_IPC_CHANNELS.CompanionMarkNotificationRead, (payload, context) => {
+        assertBundledShellSender(context, DESKTOP_IPC_CHANNELS.CompanionMarkNotificationRead);
         if (!IsPlainObject(payload)) {
             throw new DesktopSecurityError('Invalid IPC payload: CompanionMarkNotificationRead requires an object.');
         }
         const notificationId = expectNonEmptyString(Reflect.get(payload, 'NotificationId'), 'NotificationId');
-        broadcast(DESKTOP_IPC_CHANNELS.CompanionNotificationActionEvent, {
+        const actionPayload: JsonObject = {
             Action: 'mark-read',
             NotificationId: notificationId,
-        });
+        };
+        // Route strictly to the primary Explorer window so tear-off/secondary windows do not issue duplicate Saves (Opus N1).
+        const mainWin = options.AppShell.MainWindow;
+        if (mainWin && !mainWin.IsDestroyed()) {
+            mainWin.Send(DESKTOP_IPC_CHANNELS.CompanionNotificationActionEvent, actionPayload);
+        }
         return true;
     });
     handlers.set(DESKTOP_IPC_CHANNELS.CompanionQuitApp, (payload) => {
@@ -2184,7 +2204,7 @@ function parseControlLeaseRequestPayload(payload: RuntimeValue): ControlLeaseReq
     };
 }
 
-function assertConnectWorkspaceSender(
+function assertBundledShellSender(
     context: ElectronIpcInvokeContext | undefined,
     channel: string
 ): void {
@@ -2194,6 +2214,13 @@ function assertConnectWorkspaceSender(
             `IPC channel "${channel}" is restricted to trusted "${BUNDLED_SHELL_ORIGIN}" shell windows.`
         );
     }
+}
+
+function assertConnectWorkspaceSender(
+    context: ElectronIpcInvokeContext | undefined,
+    channel: string
+): void {
+    assertBundledShellSender(context, channel);
 }
 
 function assertDisplayPickerSender(

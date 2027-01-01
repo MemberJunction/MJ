@@ -60,9 +60,16 @@ export class FakeElectronAppHost implements ElectronAppHost {
     public BadgeCount = 0;
     public RegisteredProtocols: string[] = [];
     public AppUserModelId: string | null = null;
-    public LoginItemSettings: { OpenAtLogin: boolean; OpenAsHidden?: boolean; Args?: readonly string[] } = {
+    public LoginItemSettings: {
+        OpenAtLogin: boolean;
+        OpenAsHidden?: boolean;
+        WasOpenedAtLogin?: boolean;
+        WasOpenedAsHidden?: boolean;
+        Args?: readonly string[];
+    } = {
         OpenAtLogin: false,
     };
+    public LastGetLoginItemOptions: { readonly Args?: readonly string[] } | undefined;
     public FocusCalls = 0;
     public RelaunchCalls: ElectronRelaunchOptions[] = [];
     public QuitCount = 0;
@@ -107,11 +114,23 @@ export class FakeElectronAppHost implements ElectronAppHost {
         this.AppUserModelId = appId;
     }
 
-    public GetLoginItemSettings(): { readonly OpenAtLogin: boolean; readonly OpenAsHidden?: boolean } {
+    public GetLoginItemSettings(options?: { readonly Args?: readonly string[] }): {
+        readonly OpenAtLogin: boolean;
+        readonly OpenAsHidden?: boolean;
+        readonly WasOpenedAtLogin?: boolean;
+        readonly WasOpenedAsHidden?: boolean;
+    } {
+        this.LastGetLoginItemOptions = options;
         return {
             OpenAtLogin: this.LoginItemSettings.OpenAtLogin,
             ...(this.LoginItemSettings.OpenAsHidden !== undefined
                 ? { OpenAsHidden: this.LoginItemSettings.OpenAsHidden }
+                : {}),
+            ...(this.LoginItemSettings.WasOpenedAtLogin !== undefined
+                ? { WasOpenedAtLogin: this.LoginItemSettings.WasOpenedAtLogin }
+                : {}),
+            ...(this.LoginItemSettings.WasOpenedAsHidden !== undefined
+                ? { WasOpenedAsHidden: this.LoginItemSettings.WasOpenedAsHidden }
                 : {}),
         };
     }

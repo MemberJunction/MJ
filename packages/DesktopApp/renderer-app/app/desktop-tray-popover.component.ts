@@ -189,7 +189,7 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
                         }
                       </span>
                     </button>
-                    @if (item.IsUnread !== false && (item.NotificationId || item.Id)) {
+                    @if (item.IsUnread !== false && item.NotificationId) {
                       <button
                         type="button"
                         class="mj-tray-mark-read-btn"
@@ -224,7 +224,7 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
                         }
                       </span>
                     </button>
-                    @if (item.IsUnread !== false && (item.NotificationId || item.Id)) {
+                    @if (item.IsUnread !== false && item.NotificationId) {
                       <button
                         type="button"
                         class="mj-tray-mark-read-btn"

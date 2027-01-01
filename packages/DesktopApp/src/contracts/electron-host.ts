@@ -84,6 +84,8 @@ export type ElectronAppEventName =
     | 'activate'
     | 'before-quit'
     | 'will-quit'
+    | 'session-end'
+    | 'query-session-end'
     | 'open-url'
     | 'second-instance';
 
@@ -98,6 +100,8 @@ export interface ElectronAppEventPayload {
 export interface DesktopLoginItemSettings {
     readonly OpenAtLogin: boolean;
     readonly OpenAsHidden?: boolean;
+    readonly WasOpenedAtLogin?: boolean;
+    readonly WasOpenedAsHidden?: boolean;
 }
 
 /** Input options passed to Electron `app.setLoginItemSettings()`. */
@@ -117,8 +121,8 @@ export interface ElectronAppHost {
     SetAsDefaultProtocolClient(protocol: string): boolean;
     /** Sets Windows AppUserModelID before creating windows/toasts so Windows 10/11 notifications render cleanly. */
     SetAppUserModelId?(appId: string): void;
-    /** Reads OS Launch-at-Login status (`app.getLoginItemSettings`). */
-    GetLoginItemSettings?(): DesktopLoginItemSettings;
+    /** Reads OS Launch-at-Login status (`app.getLoginItemSettings`), forwarding `Args` on Windows for accurate lookup. */
+    GetLoginItemSettings?(options?: { readonly Args?: readonly string[] }): DesktopLoginItemSettings;
     /** Updates OS Launch-at-Login settings (`app.setLoginItemSettings`). */
     SetLoginItemSettings?(settings: DesktopLoginItemSettingsInput): void;
     /** Raises the application to the foreground (e.g. `app.focus({ steal: true })` on macOS). */
@@ -306,6 +310,8 @@ export interface ElectronTrayHost {
     SetTitle?(title: string): void;
     /** Updates platform tray icon unread badge indicator (e.g., Windows badged tray icon). */
     SetUnreadBadge?(count: number): void;
+    /** Returns `true` when the native OS tray icon was successfully created and is active. */
+    IsActive?(): boolean;
     SetContextMenu(items: readonly ElectronTrayMenuItem[]): void;
     GetBounds?(): DisplayBounds;
     OnClick(listener: (bounds?: DisplayBounds) => void): () => void;

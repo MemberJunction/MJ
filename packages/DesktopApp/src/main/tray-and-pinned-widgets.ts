@@ -256,6 +256,11 @@ export class DesktopTrayController {
         return Boolean(this.popoverWindow && !this.popoverWindow.IsDestroyed() && this.popoverWindow.IsVisible());
     }
 
+    /** Returns `true` when the native OS tray icon has been initialized and is active. */
+    public get IsActive(): boolean {
+        return this.initialized && (this.trayHost.IsActive?.() ?? true);
+    }
+
     /** Initializes the OS tray tooltip, context menu, and click-to-toggle handler. */
     public Initialize(): void {
         this.initialized = true;
