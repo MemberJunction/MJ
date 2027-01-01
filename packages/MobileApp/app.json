@@ -16,6 +16,9 @@
     "ios": {
       "bundleIdentifier": "org.memberjunction.mobile",
       "supportsTablet": true,
+      "entitlements": {
+        "com.apple.developer.usernotifications.time-sensitive": true
+      },
       "privacyManifests": {
         "NSPrivacyTracking": false,
         "NSPrivacyTrackingDomains": [],

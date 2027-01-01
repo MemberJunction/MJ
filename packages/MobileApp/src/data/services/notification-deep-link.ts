@@ -82,15 +82,21 @@ export function ExtractDeepLinkFromNotificationData(
     const resourceTypeId = readStringField(data, 'ResourceTypeId') ?? readStringField(data, 'resourceTypeId');
     const resourceRecordId = readStringField(data, 'ResourceRecordId') ?? readStringField(data, 'resourceRecordId');
     const route = readStringField(data, 'Route') ?? readStringField(data, 'route');
+    const url = readStringField(data, 'Url') ?? readStringField(data, 'url');
     const inboxUrl = readStringField(data, 'InboxUrl') ?? readStringField(data, 'inboxUrl');
-    const url = readStringField(data, 'Url') ?? readStringField(data, 'url') ?? inboxUrl;
     const notificationId = readStringField(data, 'NotificationID') ?? readStringField(data, 'notificationId');
     const parsedConfig = parseConfigObject(
         (Reflect.get(data, 'Config') ?? Reflect.get(data, 'resourceConfiguration')) as RuntimeValue,
     );
-    const config: JsonObject | undefined = notificationId
-        ? { ...(parsedConfig ?? {}), notificationId }
-        : parsedConfig;
+    const configEntries: JsonObject = { ...(parsedConfig ?? {}) };
+    if (notificationId) {
+        configEntries.notificationId = notificationId;
+    }
+    if (inboxUrl) {
+        configEntries.inboxUrl = inboxUrl;
+    }
+    const config: JsonObject | undefined =
+        Object.keys(configEntries).length > 0 ? configEntries : undefined;
 
     if (!entityName && !resourceTypeId && !resourceRecordId && !route && !url && !config) {
         return null;
@@ -466,6 +472,17 @@ export function ResolveMobileRouteFromDeepLink(
     );
     if (entityTarget) {
         return entityTarget;
+    }
+
+    // Fallback to inboxUrl only after resource entity/record deep-linking returns null
+    // (e.g. TitleOnly/Generic privacy pushes or notifications without a resource target).
+    const fallbackInboxUrl = readConfigString(deepLink.Config, 'inboxUrl', 'InboxUrl');
+    if (fallbackInboxUrl && IsOSNotificationDeepLink({ Url: fallbackInboxUrl })) {
+        const parsed = normalizePathAndQuery(fallbackInboxUrl);
+        const inboxTarget = parsed ? matchPathRoute(parsed, fallbackEntity) : null;
+        if (inboxTarget) {
+            return inboxTarget;
+        }
     }
 
     const fallbackNotificationId = readConfigString(deepLink.Config, 'notificationId', 'NotificationID');

@@ -13,6 +13,7 @@ import * as Notifications from 'expo-notifications';
 import { useMMKVBoolean } from 'react-native-mmkv';
 import type { RuntimeValue } from '@memberjunction/interactive-component-types';
 import { PrefsStorage, PrefKeys } from '@/data/preferences';
+import { CountUnreadNotificationsFromMJ } from '@/data/services/inbox';
 import { MobileInboxStore } from '@/inbox/inbox-store';
 import { useMJ } from '@/providers/mj-provider';
 import {
@@ -20,6 +21,7 @@ import {
     ResolveMobileRouteFromDeepLink,
     type MobileDeepLinkTarget,
 } from '@/data/services/notification-deep-link';
+import { RegisterBackgroundNotificationSyncTask } from '@/data/services/background-notification-task';
 import {
     ConfigureNotificationHandler,
     EnsureAndroidNotificationChannels,
@@ -112,28 +114,57 @@ export function UsePushRegistration(): void {
         [],
     );
 
-    // Foreground handler + Android priority channels should be active regardless of registration state.
+    // Foreground handler, Android priority channels, and background silent sync task should be active regardless of registration state.
     useEffect(() => {
         ConfigureNotificationHandler();
         void EnsureAndroidNotificationChannels();
+        void RegisterBackgroundNotificationSyncTask();
     }, []);
 
-    // Keep native iOS/Android app icon badge synchronized whenever Inbox refreshes or marks read.
+    // Keep native iOS/Android app icon badge synchronized using the exact same authoritative
+    // `UserID=... AND Unread=1` count_only query as NotificationEngine on the server so client
+    // refreshes/mark-reads never disagree with server push badges.
     useEffect(() => {
-        let lastBadge: number | null = null;
-        const syncBadge = (): void => {
+        if (status !== 'ready') {
+            return;
+        }
+        let cancelled = false;
+        let lastObservedStoreKey: string | null = null;
+        let lastAppliedBadge: number | null = null;
+        let syncSeq = 0;
+
+        const syncAuthoritativeBadge = (): void => {
+            const seq = ++syncSeq;
+            void CountUnreadNotificationsFromMJ().then((count) => {
+                if (cancelled || seq !== syncSeq || count === null) {
+                    return;
+                }
+                if (count !== lastAppliedBadge) {
+                    lastAppliedBadge = count;
+                    void SetAppBadgeCount(count);
+                }
+            });
+        };
+
+        const onStoreChange = (): void => {
             const snap = MobileInboxStore.Instance.GetSnapshot();
-            if (!snap.Loaded) {
+            const key = `${snap.Loaded}:${snap.NotificationsUnreadCount}`;
+            if (key === lastObservedStoreKey) {
                 return;
             }
-            if (snap.NotificationsUnreadCount !== lastBadge) {
-                lastBadge = snap.NotificationsUnreadCount;
-                void SetAppBadgeCount(snap.NotificationsUnreadCount);
+            lastObservedStoreKey = key;
+            if (snap.Loaded) {
+                syncAuthoritativeBadge();
             }
         };
-        syncBadge();
-        return MobileInboxStore.Instance.Subscribe(syncBadge);
-    }, []);
+
+        syncAuthoritativeBadge();
+        const unsubscribe = MobileInboxStore.Instance.Subscribe(onStoreChange);
+        return () => {
+            cancelled = true;
+            unsubscribe();
+        };
+    }, [status]);
 
     // Incoming notification listener handles silent badge/dismissal sync pushes (`mj:notification-sync`).
     useEffect(() => {

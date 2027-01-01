@@ -272,35 +272,34 @@ describe('ExpoPushProvider', () => {
       expect(IsExpoDeviceNotRegisteredError(undefined)).toBe(false);
     });
 
-    it('should forward interruptionLevel, categoryId, collapseId, capture expoPushTicketId, and send silent _contentAvailable pushes (PR 4)', async () => {
+    it('should forward interruptionLevel and categoryId, return ProviderMessageID ticket ID, and send silent _contentAvailable pushes without unsupported collapseId (PR 4)', async () => {
       mockFetch.mockResolvedValueOnce(mockResponse({ data: { status: 'ok', id: 'ticket-high-1' } }));
       const highMsg = createMessage({
         ContextData: {
-          pushData: { notificationId: 'n-high' },
+          pushData: { notificationId: 'n-high', tag: 'mj-notif:n-high' },
           pushSound: 'default',
           pushBadge: 4,
           pushChannelId: 'mj-high',
           pushPriority: 'high',
           pushInterruptionLevel: 'time-sensitive',
           pushCategoryId: 'mj-approval',
-          pushCollapseId: 'mj-notif:n-high',
         },
       } as unknown as Partial<ProcessedMessage>);
       const highRes = await provider.SendSingleMessage(highMsg);
       expect(highRes.Success).toBe(true);
-      expect((highMsg.ContextData as Record<string, unknown>).expoPushTicketId).toBe('ticket-high-1');
+      expect(highRes.ProviderMessageID).toBe('ticket-high-1');
+      expect((highMsg.ContextData as Record<string, unknown>).expoPushTicketId).toBeUndefined();
       expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual({
         to: 'ExponentPushToken[abc123]',
         title: 'New Message',
         body: 'You have a new message',
-        data: { notificationId: 'n-high' },
+        data: { notificationId: 'n-high', tag: 'mj-notif:n-high' },
         sound: 'default',
         badge: 4,
         channelId: 'mj-high',
         priority: 'high',
         interruptionLevel: 'time-sensitive',
         categoryId: 'mj-approval',
-        collapseId: 'mj-notif:n-high',
       });
 
       // Silent _contentAvailable push omits title/body/sound/interruptionLevel

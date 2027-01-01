@@ -64,6 +64,7 @@ import {
 } from './sms-provider-resolution';
 
 const SILENT_NOTIFICATION_SYNC_THROTTLE_MS = 2_000; // Coalesce rapid bulk mark-read mutations per user into one silent push
+const MAX_SILENT_SYNC_CLEAR_IDS = 50; // Caps coalesced cleared notification IDs per silent push well below the 4 KB APNs payload ceiling
 
 /** Expo/APNs/FCM delivery fields derived from semantic notification priority + NeedsAction. */
 export interface MobilePushPriorityMapping {
@@ -343,8 +344,16 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   /** Trailing throttle timers for silent mobile badge/dismissal sync keyed by normalized user ID. */
   private readonly silentSyncTimers = new Map<
     string,
-    { timer: ReturnType<typeof setTimeout>; clearNotificationId: string; deliveryUser: UserInfo }
+    { timer: ReturnType<typeof setTimeout>; clearNotificationIds: Set<string>; latestNotificationId: string; deliveryUser: UserInfo }
   >();
+
+  /** Cancels all pending throttled silent mobile sync timers (for clean server/test teardown). */
+  public ClearPendingSilentSyncs(): void {
+    for (const entry of this.silentSyncTimers.values()) {
+      clearTimeout(entry.timer);
+    }
+    this.silentSyncTimers.clear();
+  }
 
   /** Registers an Agent Inbox email sender for outbound notifications targeting an `agentInboxAccountId`. */
   public RegisterAgentInboxEmailSender(sender: AgentInboxEmailSender | null): void {
@@ -1742,31 +1751,57 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     }
     const key = cleanUserId.toLowerCase();
     const existing = this.silentSyncTimers.get(key);
+    const clearNotificationIds = existing ? existing.clearNotificationIds : new Set<string>();
     if (existing) {
       clearTimeout(existing.timer);
     }
+    if (clearNotificationIds.size >= MAX_SILENT_SYNC_CLEAR_IDS && !clearNotificationIds.has(cleanNotifId)) {
+      const oldest = clearNotificationIds.values().next().value;
+      if (oldest) {
+        clearNotificationIds.delete(oldest);
+      }
+    }
+    clearNotificationIds.add(cleanNotifId);
+
     const timer = setTimeout(() => {
+      const current = this.silentSyncTimers.get(key);
       this.silentSyncTimers.delete(key);
-      void this.DispatchSilentNotificationSync(cleanUserId, cleanNotifId, resolvedUser);
+      const idsToClear = current ? Array.from(current.clearNotificationIds) : [cleanNotifId];
+      const userForDispatch = current?.deliveryUser ?? resolvedUser;
+      void this.DispatchSilentNotificationSync(cleanUserId, idsToClear, userForDispatch).catch(
+        (error: unknown) => {
+          const msg = error instanceof Error ? error.message : String(error);
+          LogError(
+            `[NotificationEngine] Silent notification sync failed for user ${cleanUserId} ` +
+              `(notifications: ${idsToClear.join(', ')}): ${msg}`,
+          );
+        },
+      );
     }, Math.max(0, throttleMs));
     if (typeof timer.unref === 'function') {
       timer.unref();
     }
     this.silentSyncTimers.set(key, {
       timer,
-      clearNotificationId: cleanNotifId,
+      clearNotificationIds,
+      latestNotificationId: cleanNotifId,
       deliveryUser: resolvedUser,
     });
   }
 
   /**
    * Immediately sends a silent background push (`_contentAvailable: true`, no title/body/sound)
-   * carrying `{ type: 'mj:notification-sync', clearNotificationId, unreadCount }` and the
-   * authoritative `pushBadge` count to all active `Expo` devices for `userId`.
+   * carrying `{ type: 'mj:notification-sync', clearNotificationId, clearNotificationIds, unreadCount }`
+   * and the authoritative `pushBadge` count to all active `Expo` devices for `userId`.
+   *
+   * Note: iOS treats `content-available: 1` background pushes as best-effort and may throttle
+   * frequent wakes (Apple recommends ~2-3/hr; rapid bursts are coalesced via {@link ScheduleSilentNotificationSync}),
+   * while still applying `aps.badge` natively. On Android, omitting `title`, `body`, and `sound`
+   * delivers a headless FCM data-only message without showing an empty notification.
    */
   public async DispatchSilentNotificationSync(
     userId: string,
-    clearNotificationId: string,
+    clearNotificationIdOrIds: string | readonly string[],
     deliveryUser: UserInfo,
   ): Promise<PushDispatchResult> {
     const summary: PushDispatchResult = {
@@ -1780,7 +1815,16 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     if (!cleanUserId) {
       return summary;
     }
-    const devices = await this.loadUserPushDevices(cleanUserId, deliveryUser);
+    const rawList = Array.isArray(clearNotificationIdOrIds)
+      ? clearNotificationIdOrIds
+      : [clearNotificationIdOrIds];
+    const clearIds = Array.from(
+      new Set(rawList.map((id) => (typeof id === 'string' ? id.trim() : '')).filter((id) => id.length > 0)),
+    ).slice(-MAX_SILENT_SYNC_CLEAR_IDS);
+    const latestClearId = clearIds.length > 0 ? clearIds[clearIds.length - 1] : '';
+
+    const queryUser = this.resolveCommunicationContextUser(deliveryUser);
+    const devices = await this.loadUserPushDevices(cleanUserId, queryUser);
     const activeExpoDevices = devices.filter(
       (d) => d.Provider === 'Expo' && d.IsActive && Boolean(d.DeviceToken?.trim()),
     );
@@ -1788,11 +1832,10 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       return summary;
     }
 
-    const unreadCount = await this.loadUnreadNotificationCount(cleanUserId, deliveryUser);
-    const commContextUser = this.resolveCommunicationContextUser(deliveryUser);
+    const unreadCount = await this.loadUnreadNotificationCount(cleanUserId, queryUser);
     const commEngine = CommunicationEngine.Instance;
     if (!commEngine.Loaded) {
-      await commEngine.Config(false, commContextUser);
+      await commEngine.Config(false, queryUser);
     }
     const providerName = NotificationEngine.ResolvePushProvider().name;
     const hasProvider = commEngine.Providers.some((p) => p.Name === providerName);
@@ -1812,7 +1855,8 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
         ...(unreadCount !== undefined ? { pushBadge: unreadCount } : {}),
         pushData: {
           type: 'mj:notification-sync',
-          clearNotificationId: clearNotificationId.trim(),
+          ...(latestClearId ? { clearNotificationId: latestClearId } : {}),
+          ...(clearIds.length > 0 ? { clearNotificationIds: clearIds } : {}),
           ...(unreadCount !== undefined ? { unreadCount } : {}),
         },
       };
@@ -1823,14 +1867,11 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
         undefined,
         false,
         undefined,
-        commContextUser,
+        queryUser,
       );
       if (sendResult?.Success === true) {
         summary.Succeeded += 1;
-        const ticketId =
-          typeof (msg.ContextData as Record<string, unknown> | undefined)?.expoPushTicketId === 'string'
-            ? String((msg.ContextData as Record<string, unknown>).expoPushTicketId)
-            : undefined;
+        const ticketId = sendResult.ProviderMessageID?.trim();
         if (ticketId) {
           ExpoPushReceiptPoller.Instance.RecordTicket(ticketId, device.ID, device.UserID);
         }
@@ -1897,10 +1938,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
     if (sendResult?.Success === true) {
       summary.Succeeded += 1;
-      const ticketId =
-        typeof (message.ContextData as Record<string, unknown> | undefined)?.expoPushTicketId === 'string'
-          ? String((message.ContextData as Record<string, unknown>).expoPushTicketId)
-          : undefined;
+      const ticketId = sendResult.ProviderMessageID?.trim();
       if (ticketId) {
         ExpoPushReceiptPoller.Instance.RecordTicket(ticketId, device.ID, device.UserID);
       }
@@ -2043,14 +2081,15 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     message.Body = projected.Body;
     const pushData: Record<string, unknown> = {
       notificationTypeId: type.ID,
-      priority: effectivePriority,
-      needsAction: effectiveNeedsAction,
     };
     if (privacyMode !== 'Generic') {
       pushData.notificationType = type.Name;
+      pushData.priority = effectivePriority;
+      pushData.needsAction = effectiveNeedsAction;
     }
     if (inAppNotificationId) {
       pushData.notificationId = inAppNotificationId;
+      pushData.tag = `mj-notif:${inAppNotificationId.trim().toLowerCase()}`;
     }
     const inboxUrl = BuildNotificationInboxUrl(inAppNotificationId);
     if (inboxUrl) {
@@ -2070,9 +2109,6 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
         pushData.resourceConfiguration = params.resourceConfiguration;
       }
     }
-    const normalizedCollapseId = inAppNotificationId
-      ? `mj-notif:${inAppNotificationId.trim().toLowerCase()}`
-      : undefined;
 
     message.ContextData = {
       pushData,
@@ -2081,7 +2117,6 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       pushInterruptionLevel: priorityOpts.InterruptionLevel,
       ...(priorityOpts.Sound ? { pushSound: priorityOpts.Sound } : {}),
       ...(unreadCount !== undefined ? { pushBadge: unreadCount } : {}),
-      ...(normalizedCollapseId ? { pushCollapseId: normalizedCollapseId } : {}),
     };
     return message;
   }

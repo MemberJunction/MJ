@@ -922,6 +922,46 @@ export async function CommitInboxTriageActionToMJ(
 }
 
 /**
+ * Returns the signed-in user's authoritative unread notification count via a lightweight
+ * `count_only` `RunView` on `'MJ: User Notifications'` (`UserID=... AND Unread=1`),
+ * matching the server's `NotificationEngine.loadUnreadNotificationCount` filter exactly so
+ * client and server app icon badges never disagree. Returns `null` when unavailable/offline.
+ */
+export async function CountUnreadNotificationsFromMJ(
+    provider?: IMetadataProvider,
+    contextUser?: UserInfo,
+): Promise<number | null> {
+    const md = provider ?? Metadata.Provider;
+    if (!md?.EntityByName(MJ_INBOX_ENTITY_NAME)) {
+        return null;
+    }
+    const user = contextUser ?? md.CurrentUser;
+    const userId = user?.ID?.trim() || '';
+    if (!userId) {
+        return null;
+    }
+    try {
+        const rv = new RunView(provider as IRunViewProvider | undefined);
+        const result = await rv.RunView(
+            {
+                EntityName: MJ_INBOX_ENTITY_NAME,
+                ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND Unread=1`,
+                ResultType: 'count_only',
+            },
+            user,
+        );
+        if (result.Success && typeof result.TotalRowCount === 'number' && Number.isFinite(result.TotalRowCount)) {
+            return Math.max(0, Math.floor(result.TotalRowCount));
+        }
+    } catch (err) {
+        LogError(
+            `MobileApp CountUnreadNotificationsFromMJ failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+    }
+    return null;
+}
+
+/**
  * Marks a single `'MJ: User Notifications'` row read or unread via `BaseEntity.Save()`.
  */
 export async function MarkNotificationReadInMJ(

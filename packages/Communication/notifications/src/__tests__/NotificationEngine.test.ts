@@ -902,11 +902,11 @@ describe('NotificationEngine — Push channel routing, ExpoPushProvider dispatch
           pushChannelId: 'mj-default',
           pushSound: 'default',
           pushInterruptionLevel: 'active',
-          pushCollapseId: 'mj-notif:notif-99',
           pushData: expect.objectContaining({
             notificationType: 'Agent Completion',
             notificationTypeId: 'type-push-1',
             notificationId: 'notif-99',
+            tag: 'mj-notif:notif-99',
             priority: 'Normal',
             needsAction: false,
             resourceEntityName: 'MJ: Conversations',
@@ -1728,5 +1728,76 @@ describe('NotificationEngine — Native OS Notifications (A1 desktopOS, A4 priva
     expect(sendMock.mock.calls[1][2].Body).toBe('Open MemberJunction to view details.');
 
     NotificationEngine.WebPushCredentials = undefined;
+  });
+
+  it('PR 4 (P2-1, P2-7, P2-8, Generic nit): coalesces multiple silent sync clearNotificationIds, records ProviderMessageID tickets, sets pushData.tag, and omits priority/needsAction in Generic privacy mode', async () => {
+    const { CommunicationEngine } = await import('@memberjunction/communication-engine');
+    const { ExpoPushReceiptPoller } = await import('../expo-push-receipt-poller');
+    ExpoPushReceiptPoller.Instance.ResetForTests();
+
+    const expoDevice = {
+      ID: 'dev-expo-1',
+      UserID: 'user-1',
+      Platform: 'iOS',
+      Provider: 'Expo',
+      DeviceToken: 'ExponentPushToken[coalesce-1]',
+      NotificationPrivacyMode: 'Generic',
+      IsActive: true,
+      LastError: null as string | null,
+      LastErrorAt: null as Date | null,
+      Save: vi.fn().mockResolvedValue(true),
+    };
+
+    const sendMock = CommunicationEngine.Instance.SendSingleMessage as unknown as ReturnType<typeof vi.fn>;
+    sendMock.mockReset();
+
+    // 1. Generic privacy push omits priority/needsAction, emits pushData.tag (not pushCollapseId), and captures ProviderMessageID ticket
+    mockRunView
+      .mockResolvedValueOnce({ Success: true, Results: [expoDevice] })
+      .mockResolvedValueOnce({ Success: true, TotalRowCount: 3 });
+    sendMock.mockResolvedValueOnce({ Success: true, ProviderMessageID: 'expo-ticket-abc' });
+
+    const typeEntity = notifType({ DefaultPush: true, DefaultPriority: 'High', DefaultNeedsAction: true }) as unknown as import('@memberjunction/core-entities').MJUserNotificationTypeEntity;
+    await engine.DispatchPushNotifications(
+      { userId: 'user-1', typeNameOrId: 'Agent Feedback Request', title: 'Secret', message: 'Body', priority: 'High', needsAction: true },
+      typeEntity,
+      callerUser,
+      'notif-generic-1',
+      undefined,
+      'mobile',
+    );
+    const pushCtx = sendMock.mock.calls[0][2].ContextData as Record<string, unknown>;
+    const pushData = pushCtx.pushData as Record<string, unknown>;
+    expect(pushCtx.pushCollapseId).toBeUndefined();
+    expect(pushData.tag).toBe('mj-notif:notif-generic-1');
+    expect(pushData.priority).toBeUndefined();
+    expect(pushData.needsAction).toBeUndefined();
+    expect(ExpoPushReceiptPoller.Instance.PendingCount).toBe(1);
+
+    // 2. Coalesced silent sync collects ALL cleared notification IDs across rapid bulk mark-reads
+    mockRunView
+      .mockResolvedValueOnce({ Success: true, Results: [expoDevice] })
+      .mockResolvedValueOnce({ Success: true, TotalRowCount: 0 });
+    sendMock.mockResolvedValueOnce({ Success: true, ProviderMessageID: 'expo-ticket-silent-2' });
+
+    engine.ScheduleSilentNotificationSync('user-1', 'notif-a', callerUser, 15);
+    engine.ScheduleSilentNotificationSync('user-1', 'notif-b', callerUser, 15);
+    engine.ScheduleSilentNotificationSync('user-1', 'notif-c', callerUser, 15);
+    await new Promise((r) => setTimeout(r, 45));
+
+    expect(sendMock).toHaveBeenCalledTimes(2);
+    const silentCtx = sendMock.mock.calls[1][2].ContextData as Record<string, unknown>;
+    expect(silentCtx.pushContentAvailable).toBe(true);
+    expect(silentCtx.pushBadge).toBe(0);
+    expect(silentCtx.pushData).toEqual({
+      type: 'mj:notification-sync',
+      clearNotificationId: 'notif-c',
+      clearNotificationIds: ['notif-a', 'notif-b', 'notif-c'],
+      unreadCount: 0,
+    });
+    expect(ExpoPushReceiptPoller.Instance.PendingCount).toBe(2);
+
+    engine.ClearPendingSilentSyncs();
+    ExpoPushReceiptPoller.Instance.ResetForTests();
   });
 });

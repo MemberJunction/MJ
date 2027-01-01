@@ -172,8 +172,6 @@ interface ExpoPushPayload {
   categoryId?: string;
   /** When `true`, sends an iOS `content-available: 1` silent background data push. */
   _contentAvailable?: boolean;
-  /** Optional collapse/deduplication identifier (`apns-collapse-id` / FCM collapse key). */
-  collapseId?: string;
 }
 
 /**
@@ -298,9 +296,6 @@ export class ExpoPushProvider extends BaseCommunicationProvider {
     if (typeof context.pushCategoryId === 'string' && context.pushCategoryId.trim()) {
       payload.categoryId = context.pushCategoryId.trim();
     }
-    if (typeof context.pushCollapseId === 'string' && context.pushCollapseId.trim()) {
-      payload.collapseId = context.pushCollapseId.trim();
-    }
     return payload;
   }
 
@@ -423,18 +418,12 @@ export class ExpoPushProvider extends BaseCommunicationProvider {
         };
       }
 
-      if (ticket.id) {
-        const ctx = (message.ContextData && typeof message.ContextData === 'object'
-          ? message.ContextData
-          : {}) as Record<string, unknown>;
-        ctx.expoPushTicketId = ticket.id;
-        message.ContextData = ctx;
-      }
       LogStatus(`Push notification sent via Expo (receipt ID: ${ticket.id ?? 'n/a'})`);
       return {
         Message: message,
         Success: true,
-        Error: ''
+        Error: '',
+        ...(ticket.id ? { ProviderMessageID: ticket.id } : {}),
       };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Error sending push notification';

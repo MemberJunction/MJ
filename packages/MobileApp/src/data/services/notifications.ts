@@ -20,7 +20,7 @@ import { PrefsStorage } from '@/data/preferences';
 import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import type { UserInfo } from '@memberjunction/core';
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDSet } from '@memberjunction/global';
 import { RemovePushToken, SavePushToken } from './push-token-store';
 
 /** Android notification channel ID for High-priority / NeedsAction alerts. */
@@ -167,7 +167,7 @@ export async function SetAppBadgeCount(unreadCount: number): Promise<void> {
 /**
  * Handles a silent cross-device notification sync push (`type: 'mj:notification-sync'`):
  * updates the OS app icon badge to the server's authoritative `unreadCount` and dismisses
- * any matching presented lock-screen banner for `clearNotificationId`.
+ * every matching presented lock-screen banner for `clearNotificationIds` / `clearNotificationId`.
  */
 export async function HandleSilentNotificationSync(rawData: unknown): Promise<boolean> {
     if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) {
@@ -182,25 +182,37 @@ export async function HandleSilentNotificationSync(rawData: unknown): Promise<bo
         await SetAppBadgeCount(data.unreadCount);
     }
 
-    const clearId = typeof data.clearNotificationId === 'string' ? data.clearNotificationId.trim() : '';
+    const idsToClear = new Set<string>();
+    if (Array.isArray(data.clearNotificationIds)) {
+        for (const entry of data.clearNotificationIds) {
+            if (typeof entry === 'string' && entry.trim().length > 0) {
+                idsToClear.add(entry.trim());
+            }
+        }
+    }
+    if (typeof data.clearNotificationId === 'string' && data.clearNotificationId.trim().length > 0) {
+        idsToClear.add(data.clearNotificationId.trim());
+    }
+
     if (
-        clearId &&
+        idsToClear.size > 0 &&
         typeof Notifications.getPresentedNotificationsAsync === 'function' &&
         typeof Notifications.dismissNotificationAsync === 'function'
     ) {
         try {
             const presented = await Notifications.getPresentedNotificationsAsync();
-            const expectedTag = `mj-notif:${NormalizeUUID(clearId)}`;
+            const clearIdSet = new UUIDSet(idsToClear);
+            const expectedTags = new Set(
+                Array.from(idsToClear).map((id) => `mj-notif:${NormalizeUUID(id)}`),
+            );
             for (const item of presented) {
                 const itemData = item?.request?.content?.data as Record<string, unknown> | undefined;
                 const itemNotifId =
                     typeof itemData?.notificationId === 'string' ? itemData.notificationId.trim() : '';
                 const itemTag = typeof itemData?.tag === 'string' ? itemData.tag.trim().toLowerCase() : '';
-                if (
-                    (itemNotifId && UUIDsEqual(itemNotifId, clearId)) ||
-                    (itemTag && itemTag === expectedTag) ||
-                    (item?.request?.identifier && UUIDsEqual(item.request.identifier, clearId))
-                ) {
+                const matchedById = itemNotifId.length > 0 && clearIdSet.Has(itemNotifId);
+                const matchedByTag = itemTag.length > 0 && expectedTags.has(itemTag);
+                if (matchedById || matchedByTag) {
                     await Notifications.dismissNotificationAsync(item.request.identifier);
                 }
             }

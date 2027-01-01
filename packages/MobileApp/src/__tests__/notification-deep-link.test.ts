@@ -289,5 +289,37 @@ describe('Notification Tap Deep Link Routing (Slice 2B)', () => {
                 Params: { notificationId: notifId },
             });
         });
+
+        it('P1-1 regression: Full-privacy payloads with resourceEntityName + resourceRecordId + inboxUrl still route to /chat/[id] or /explorer/record/[id], not Inbox', () => {
+            const notifId = '33333333-3333-4333-8333-333333333333';
+            const convWithInboxFallback = ExtractDeepLinkFromNotificationData({
+                notificationId: notifId,
+                notificationType: 'Agent Completion',
+                resourceEntityName: 'MJ: Conversations',
+                resourceRecordId: 'conv-42',
+                inboxUrl: `https://app.example.com/app/inbox?notification=${notifId}`,
+            });
+            expect(ResolveMobileRouteFromDeepLink(convWithInboxFallback)).toEqual({
+                Pathname: '/chat/[id]',
+                Params: { Id: 'conv-42' },
+            });
+
+            const recordWithInboxFallback = ExtractDeepLinkFromNotificationData({
+                notificationId: notifId,
+                resourceEntityName: 'Accounts',
+                resourceRecordId: 'acct-7',
+                inboxUrl: `/app/inbox?notification=${notifId}`,
+            });
+            expect(ResolveMobileRouteFromDeepLink(recordWithInboxFallback)).toEqual({
+                Pathname: '/explorer/record/[id]',
+                Params: { Id: 'acct-7', Entity: 'Accounts' },
+            });
+
+            // Unsafe inboxUrl fails closed when no resource fields exist
+            const unsafeInboxUrl = ExtractDeepLinkFromNotificationData({
+                inboxUrl: 'javascript:alert(1)',
+            });
+            expect(ResolveMobileRouteFromDeepLink(unsafeInboxUrl)).toBeNull();
+        });
     });
 });

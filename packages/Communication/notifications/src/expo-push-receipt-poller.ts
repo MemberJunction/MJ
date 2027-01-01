@@ -113,7 +113,10 @@ export class ExpoPushReceiptPoller extends BaseSingleton<ExpoPushReceiptPoller> 
         this.StopPolling();
         const safeInterval = Math.max(MIN_RECEIPT_POLL_AGE_MS, Math.floor(intervalMs));
         this.pollTimer = setInterval(() => {
-            void this.PollPendingReceipts();
+            void this.PollPendingReceipts().catch((error: unknown) => {
+                const msg = error instanceof Error ? error.message : String(error);
+                LogError(`[ExpoPushReceiptPoller] Unhandled error during periodic receipt poll: ${msg}`);
+            });
         }, safeInterval);
         if (typeof this.pollTimer.unref === 'function') {
             this.pollTimer.unref();
@@ -179,22 +182,32 @@ export class ExpoPushReceiptPoller extends BaseSingleton<ExpoPushReceiptPoller> 
 
         this.pollInFlight = true;
         try {
-            const result = await fetcher(eligible.map((e) => e.TicketId));
-            if (!result.Success) {
-                LogError(
-                    `[ExpoPushReceiptPoller] Receipt poll failed: ${result.ErrorMessage ?? 'unknown error'}`,
-                );
+            let result: ExpoPushReceiptFetchResult;
+            try {
+                result = await fetcher(eligible.map((e) => e.TicketId));
+            } catch (error: unknown) {
+                const msg = error instanceof Error ? error.message : String(error);
+                LogError(`[ExpoPushReceiptPoller] Receipt fetcher threw: ${msg}`);
                 return { Polled: eligible.length, Delivered: 0, Errors: 0, Deactivated: 0, Expired: expired };
             }
 
+            if (!result.Success) {
+                LogError(
+                    `[ExpoPushReceiptPoller] Receipt poll partially or fully failed: ${result.ErrorMessage ?? 'unknown error'}`,
+                );
+            }
+
+            const receiptsMap = result.Receipts ?? {};
             let delivered = 0;
             let errors = 0;
             const devicesToDeactivate = new Map<string, string>();
 
+            // Always process any partial receipts returned from earlier successful batches even if
+            // a later batch failed; tickets missing from `receiptsMap` stay queued for retry.
             for (const entry of eligible) {
-                const receipt = result.Receipts[entry.TicketId];
+                const receipt = receiptsMap[entry.TicketId];
                 if (!receipt) {
-                    // Expo has not generated a receipt yet; retain ticket until TTL expires.
+                    // Expo has not generated a receipt yet (or this batch failed); retain until TTL expires.
                     continue;
                 }
                 this.pendingTickets.delete(entry.TicketId);

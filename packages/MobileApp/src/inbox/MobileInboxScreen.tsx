@@ -198,8 +198,9 @@ export function MobileInboxScreen({
         }
     }, [isFixtureMode, InitialThreadKey]);
 
-    // Deep-linked OS push tap (`/inbox?notificationId=<id>`): switch to Notifications source,
-    // ensure the exact notification is loaded, and open its detail card immediately.
+    // Deep-linked OS push tap (`/inbox?notificationId=<id>`): switch to Notifications source
+    // (including across cold starts before first Refresh), ensure the exact notification is
+    // loaded, and open its detail card immediately.
     useEffect(() => {
         if (!InitialNotificationId) {
             return;
@@ -207,22 +208,24 @@ export function MobileInboxScreen({
         setActiveMode('inbox');
         setOpenThreadKey(InitialNotificationId);
         if (!isFixtureMode) {
-            void (async () => {
-                await MobileInboxStore.Instance.SetActiveSource('notifications');
-                await MobileInboxStore.Instance.EnsureThreadVisible(InitialNotificationId);
-            })();
+            void MobileInboxStore.Instance.EnsureThreadVisible(
+                InitialNotificationId,
+                undefined,
+                undefined,
+                { PreferredSource: 'notifications' },
+            );
         }
     }, [isFixtureMode, InitialNotificationId]);
 
     // Sync persisted `ActiveView` & `SchedulingOpen` from `UserInfoEngine.Instance` when no explicit initial mode/deep-link was forced.
     useEffect(() => {
-        if (isFixtureMode || userSwitchedModeRef.current || InitialThreadKey) return;
+        if (isFixtureMode || userSwitchedModeRef.current || InitialThreadKey || InitialNotificationId) return;
         if (storeSnapshot.SchedulingOpen) {
             setActiveMode('scheduling');
         } else if (storeSnapshot.ActiveView === 'calendar') {
             setActiveMode('calendar');
         }
-    }, [isFixtureMode, InitialThreadKey, storeSnapshot.ActiveView, storeSnapshot.SchedulingOpen]);
+    }, [isFixtureMode, InitialThreadKey, InitialNotificationId, storeSnapshot.ActiveView, storeSnapshot.SchedulingOpen]);
 
     // Clear in-memory CalendarWindowCache on unmount in live mode so user/screen teardown drops cached windows.
     useEffect(() => {

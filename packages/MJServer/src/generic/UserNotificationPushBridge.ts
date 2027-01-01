@@ -578,7 +578,9 @@ export function RegisterUserNotificationPushBridge(
     Dispose(): void {
       subscription.unsubscribe();
       NotificationEngine.Instance.UnregisterDesktopOSDispatcher(WS_DESKTOP_OS_DISPATCHER_NAME);
+      NotificationEngine.Instance.ClearPendingSilentSyncs();
       ExpoPushReceiptPoller.Instance.StopPolling();
+      ExpoPushReceiptPoller.Instance.RegisterReceiptFetcher(null);
       if (activeBridgeSubscription === subscription) {
         activeBridgeSubscription = null;
       }

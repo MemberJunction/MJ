@@ -117,4 +117,60 @@ describe('ExpoPushReceiptPoller (PR 4)', () => {
         expect(badDevice.Save).toHaveBeenCalledTimes(1);
         expect(poller.PendingCount).toBe(0);
     });
+
+    it('P2-9 & P2-2: preserves partial receipts on later batch failure and handles throwing fetchers without hanging pollInFlight', async () => {
+        const poller = ExpoPushReceiptPoller.Instance;
+        const t0 = 1_700_000_000_000;
+        poller.RecordTicket('ticket-partial-bad', 'dev-partial-bad', 'user-1', t0);
+        poller.RecordTicket('ticket-unfetched', 'dev-retry', 'user-1', t0);
+
+        const partialFetcher = vi.fn().mockResolvedValue({
+            Success: false,
+            ErrorMessage: 'Batch 2 returned HTTP 503',
+            Receipts: {
+                'ticket-partial-bad': {
+                    status: 'error',
+                    message: 'Not registered',
+                    details: { error: 'DeviceNotRegistered' },
+                },
+            },
+        });
+        const badDevice = {
+            ID: 'dev-partial-bad',
+            IsActive: true,
+            LastError: null as string | null,
+            LastErrorAt: null as Date | null,
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        runViewMock.mockResolvedValueOnce({ Success: true, Results: [badDevice] });
+
+        const partialRes = await poller.PollPendingReceipts(sysUser, {
+            NowMs: t0 + MIN_RECEIPT_POLL_AGE_MS + 1_000,
+            Fetcher: partialFetcher,
+        });
+        expect(partialRes).toEqual({ Polled: 2, Delivered: 0, Errors: 1, Deactivated: 1, Expired: 0 });
+        expect(badDevice.IsActive).toBe(false);
+        // Unfetched ticket remains queued for next sweep
+        expect(poller.PendingCount).toBe(1);
+
+        // Throwing fetcher logs error and resets pollInFlight so subsequent polls succeed
+        const throwingFetcher = vi.fn().mockRejectedValue(new Error('network blip'));
+        const errRes = await poller.PollPendingReceipts(sysUser, {
+            NowMs: t0 + MIN_RECEIPT_POLL_AGE_MS + 2_000,
+            Fetcher: throwingFetcher,
+        });
+        expect(errRes).toEqual({ Polled: 1, Delivered: 0, Errors: 0, Deactivated: 0, Expired: 0 });
+        expect(poller.PendingCount).toBe(1);
+
+        const okFetcher = vi.fn().mockResolvedValue({
+            Success: true,
+            Receipts: { 'ticket-unfetched': { status: 'ok' } },
+        });
+        const recovery = await poller.PollPendingReceipts(sysUser, {
+            NowMs: t0 + MIN_RECEIPT_POLL_AGE_MS + 3_000,
+            Fetcher: okFetcher,
+        });
+        expect(recovery).toEqual({ Polled: 1, Delivered: 1, Errors: 0, Deactivated: 0, Expired: 0 });
+        expect(poller.PendingCount).toBe(0);
+    });
 });
