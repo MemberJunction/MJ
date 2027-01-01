@@ -3,6 +3,7 @@ import {
   MJLruCache,
   RegisterClass,
   UserScopedCacheKey,
+  UUIDsEqual,
 } from '@memberjunction/global';
 import {
   LogError,
@@ -95,6 +96,34 @@ const CHANNEL_MESSAGE_READ_EQUIVALENT_SCOPES: ReadonlySet<string> = new Set([
 
 /** Delegated Microsoft Graph scope required for posting/replying to Teams channels. */
 export const REQUIRED_TEAMS_CHANNEL_SEND_SCOPE = 'ChannelMessage.Send';
+
+/** Delegated Microsoft Graph scope required to enumerate Teams channel member rosters. */
+export const REQUIRED_TEAMS_CHANNEL_MEMBER_READ_SCOPE = 'ChannelMember.Read.All';
+
+/** Prefix for deterministic channel-level fallback audience addresses (`teams-channel:<teamId>:<channelId>`). */
+export const TEAMS_CHANNEL_AUDIENCE_ADDRESS_PREFIX = 'teams-channel:';
+
+/** Internal error distinguishing HTTP 403 missing `ChannelMember.Read.All` on page 0 from other Graph failures. */
+class TeamsChannelMembersForbiddenError extends Error {
+  public readonly StatusCode = 403;
+  constructor(message: string) {
+    super(message);
+    this.name = 'TeamsChannelMembersForbiddenError';
+  }
+}
+
+/** Build the deterministic channel-level fallback audience address for a Teams channel. */
+export function BuildTeamsChannelAudienceAddress(teamId: string, channelId: string): string {
+  return `${TEAMS_CHANNEL_AUDIENCE_ADDRESS_PREFIX}${teamId.trim()}:${channelId.trim()}`;
+}
+
+function buildMissingChannelMemberReadScopeError(): string {
+  return (
+    `Microsoft Teams channel membership verification requires the delegated '${REQUIRED_TEAMS_CHANNEL_MEMBER_READ_SCOPE}' permission ` +
+    `to enforce your organization's outbound recipient policy. Ask your administrator to grant '${REQUIRED_TEAMS_CHANNEL_MEMBER_READ_SCOPE}' ` +
+    `consent and reconnect in My Connected Accounts (HTTP 403).`
+  );
+}
 
 /** Strict single-segment allowlist preventing path traversal or query injection in Graph URLs. */
 const SAFE_TEAMS_SEGMENT_RE = /^[A-Za-z0-9._:@-]+$/;
@@ -649,7 +678,11 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
     );
     const classified = recipients.map((r) => {
       const addr = r.Address.trim();
-      if (isUuidLike(addr) || !addr.includes('@')) {
+      if (
+        isUuidLike(addr) ||
+        addr.toLowerCase().startsWith(TEAMS_CHANNEL_AUDIENCE_ADDRESS_PREFIX) ||
+        !addr.includes('@')
+      ) {
         return { ...r, IsExternal: Boolean(r.IsExternal) };
       }
       const domain = extractDomain(addr);
@@ -1024,11 +1057,15 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
 
     const selfName = ResolveOutboundSenderDisplayName(ctx.Account, ctx.Principal.ContextUser);
     const accountEmail = (ctx.Account.AddressOrHandle ?? ctx.Principal.ContextUser.Email ?? '').trim();
+    const requireStrictMemberVerification = input.RequireStrictMemberVerification !== false;
     let participants: InboxThreadParticipantRecord[] = [];
     let liveError: string | null = null;
+    let membersForbidden = false;
+    let resolvedAccessToken: string | null = null;
 
     try {
       const { accessToken, userEmail } = await ResolveTeamsDelegatedToken(ctx);
+      resolvedAccessToken = accessToken;
       const members = await this.fetchChannelMembers(accessToken, target.TeamID, target.ChannelID, ctx.AbortSignal);
       if (members.length > 0) {
         participants = BuildTeamsChatParticipants(
@@ -1039,7 +1076,27 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
         ).Participants;
       }
     } catch (err) {
+      if (err instanceof TeamsChannelMembersForbiddenError) {
+        membersForbidden = true;
+      }
       liveError = err instanceof Error ? err.message : String(err);
+    }
+
+    // Missing ChannelMember.Read.All (HTTP 403 on page 0):
+    // - Strict recipient policies (autonomous agent sends, RequireExternalSendConfirm, narrowed
+    //   InternalDomains, or omitted opt-out) MUST fail closed with an actionable scope error.
+    // - Non-strict human channel sends fall back to a deterministic channel-level audience target
+    //   verified against live channel metadata (GET /teams/{teamId}/channels/{channelId}, which
+    //   only requires Channel.ReadBasic.All) so preview, queue, and dispatch stay hash-identical.
+    if (membersForbidden) {
+      if (requireStrictMemberVerification || !resolvedAccessToken) {
+        return {
+          Authoritative: false,
+          Recipients: [],
+          ErrorMessage: buildMissingChannelMemberReadScopeError(),
+        };
+      }
+      return this.resolveChannelFallbackAudience(ctx, resolvedAccessToken, target, input.ThreadMessages);
     }
 
     const mode = input.Mode ?? 'queue';
@@ -1099,7 +1156,15 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
 
     const { accessToken, userEmail } = await ResolveTeamsDelegatedToken(ctx);
     if (input.ExpectedAudienceHash) {
-      await this.verifyChannelAudienceBeforePost(ctx, accessToken, userEmail, target.TeamID, target.ChannelID, input.ExpectedAudienceHash);
+      await this.verifyChannelAudienceBeforePost(
+        ctx,
+        accessToken,
+        userEmail,
+        target.TeamID,
+        target.ChannelID,
+        input.ExpectedAudienceHash,
+        input.RequireStrictMemberVerification !== false,
+      );
     }
 
     const renderedHtml = input.BodyHTML?.trim()
@@ -1261,11 +1326,49 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
     teamId: string,
     channelId: string,
     expectedAudienceHash: string,
+    requireStrictMemberVerification: boolean = true,
   ): Promise<void> {
     let members: GraphTeamsChatMember[];
     try {
       members = await this.fetchChannelMembers(accessToken, teamId, channelId, ctx.AbortSignal);
     } catch (err) {
+      if (err instanceof TeamsChannelMembersForbiddenError) {
+        if (requireStrictMemberVerification) {
+          throw new InboxChannelError(buildMissingChannelMemberReadScopeError(), 'Healthy', 'Definite');
+        }
+        const fallback = await this.resolveChannelFallbackAudience(
+          ctx,
+          accessToken,
+          { TeamID: teamId, ChannelID: channelId },
+          undefined,
+          true,
+        );
+        if (!fallback.Authoritative || fallback.Recipients.length === 0 || fallback.ErrorMessage) {
+          throw new InboxChannelError(
+            `Dispatch blocked: ${fallback.ErrorMessage ?? 'unable to verify Teams channel target before post.'}`,
+            'Healthy',
+            'Definite',
+          );
+        }
+        const resolvedFallback = this.ResolveReplyAudience(
+          fallback.Recipients,
+          ctx.HmacSecret,
+          ctx.InternalDomains ?? [],
+        );
+        if (
+          resolvedFallback.Recipients.length === 0 ||
+          !VerifyAudienceHash(resolvedFallback.Recipients, expectedAudienceHash, ctx.HmacSecret)
+        ) {
+          throw new InboxAudienceMismatchError(
+            'Dispatch blocked: AudienceHash missing or does not match current Teams channel audience.',
+            resolvedFallback.AudienceHash,
+          );
+        }
+        return;
+      }
+      if (err instanceof InboxChannelError) {
+        throw err;
+      }
       throw new InboxChannelError(
         `Dispatch blocked: unable to verify live Teams channel membership before post: ${err instanceof Error ? err.message : String(err)}`,
         'Healthy',
@@ -1286,6 +1389,148 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
         resolved.AudienceHash,
       );
     }
+  }
+
+  private async fetchSingleChannelMetadata(
+    accessToken: string,
+    teamId: string,
+    channelId: string,
+    abortSignal?: AbortSignal,
+  ): Promise<
+    | { Status: 'ok'; Channel: GraphTeamChannel }
+    | { Status: 'not_found' }
+    | { Status: 'forbidden' }
+    | { Status: 'error'; StatusCode: number }
+  > {
+    const url = `${GRAPH_V1_BASE_URL}/teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(channelId)}`;
+    const res = await this.fetchGraphJsonRaw<GraphTeamChannel>(url, accessToken, abortSignal);
+    if (!res.Ok) {
+      if (res.Status === 404) {
+        return { Status: 'not_found' };
+      }
+      if (res.Status === 403) {
+        return { Status: 'forbidden' };
+      }
+      if (res.Status === 429 || res.Status === 401 || (res.Status >= 500 && res.Status <= 599)) {
+        throw ClassifyTeamsGraphError(res.Status, res.ErrorBody ?? '', 'Channel.ReadBasic.All', res.RetryAfterSeconds);
+      }
+      return { Status: 'error', StatusCode: res.Status };
+    }
+    return { Status: 'ok', Channel: res.Data ?? {} };
+  }
+
+  /**
+   * Deterministic channel-level audience fallback used ONLY when `/members` returns HTTP 403
+   * (missing optional `ChannelMember.Read.All`) and effective governance policy does not require
+   * member-by-member enumeration. Verifies live channel existence and `membershipType` via
+   * `GET /teams/{teamId}/channels/{channelId}` (`Channel.ReadBasic.All`) so `IsExternal` reflects
+   * channel `membershipType` (`standard`/`private` => `false`; `shared`/unknown => `true`, without
+   * B2B guest enumeration) and `AudienceHash` is 100% identical across preview, queue, and dispatch.
+   */
+  private async resolveChannelFallbackAudience(
+    ctx: InboxChannelProviderContext,
+    accessToken: string,
+    target: { TeamID: string; ChannelID: string },
+    threadMessages?: ReadonlyArray<Pick<MJInboxMessageEntity, 'MetadataJSON'>>,
+    rethrowChannelErrors: boolean = false,
+  ): Promise<InboxConversationAudienceResult> {
+    let meta: Awaited<ReturnType<TeamsDelegatedChannelsInboxProvider['fetchSingleChannelMetadata']>>;
+    try {
+      meta = await this.fetchSingleChannelMetadata(accessToken, target.TeamID, target.ChannelID, ctx.AbortSignal);
+    } catch (err) {
+      if (rethrowChannelErrors && err instanceof InboxChannelError) {
+        throw err;
+      }
+      return {
+        Authoritative: false,
+        Recipients: [],
+        ErrorMessage: `Unable to verify Microsoft Teams channel metadata: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    if (meta.Status === 'not_found') {
+      return {
+        Authoritative: false,
+        Recipients: [],
+        ErrorMessage: 'Unable to post to Microsoft Teams channel: target channel was not found (HTTP 404).',
+      };
+    }
+    if (meta.Status === 'forbidden') {
+      return {
+        Authoritative: false,
+        Recipients: [],
+        ErrorMessage:
+          "Microsoft Teams channel verification requires the delegated 'Channel.ReadBasic.All' permission. Ask your administrator to grant consent and reconnect in My Connected Accounts (HTTP 403).",
+      };
+    }
+    if (meta.Status === 'error') {
+      return {
+        Authoritative: false,
+        Recipients: [],
+        ErrorMessage: `Unable to verify Microsoft Teams channel metadata (HTTP ${meta.StatusCode}).`,
+      };
+    }
+
+    // Derive IsExternal deterministically solely from live Graph channel membershipType (never from
+    // expiring caches or optional thread messages) so AudienceHash never drifts between queue and dispatch.
+    const membershipType = (meta.Channel.membershipType ?? '').trim().toLowerCase();
+    const isExternal = membershipType !== 'standard' && membershipType !== 'private';
+
+    const cachedChannelName = this.lookupCachedChannelDisplayName(ctx, target.TeamID, target.ChannelID);
+    const rawDisplayName =
+      meta.Channel.displayName?.trim() ||
+      cachedChannelName ||
+      this.extractChannelNameFromMessages(threadMessages) ||
+      'Teams Channel';
+    const formattedName = rawDisplayName.startsWith('#') ? rawDisplayName : `#${rawDisplayName}`;
+
+    return {
+      Authoritative: true,
+      MemberRosterUnverified: true,
+      Recipients: [
+        {
+          Name: formattedName,
+          Address: BuildTeamsChannelAudienceAddress(target.TeamID, target.ChannelID),
+          Role: 'To',
+          IsExternal: isExternal,
+        },
+      ],
+    };
+  }
+
+  private lookupCachedChannelDisplayName(
+    ctx: InboxChannelProviderContext,
+    teamId: string,
+    channelId: string,
+  ): string | null {
+    const cacheKey = UserScopedCacheKey(ctx.Principal.ContextUser.ID, ctx.Account.ID);
+    if (!cacheKey) return null;
+    const cached = teamsDiscoveryCache.Get(cacheKey);
+    if (!cached || cached.length === 0) return null;
+    const compositeId = BuildTeamsChannelCompositeId(teamId, channelId);
+    const match = cached.find((c) => UUIDsEqual(c.ID, compositeId));
+    return match?.Name?.trim() || null;
+  }
+
+  private extractChannelNameFromMessages(
+    messages: ReadonlyArray<Pick<MJInboxMessageEntity, 'MetadataJSON'>> | undefined,
+  ): string | null {
+    if (!messages || messages.length === 0) return null;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const raw = messages[i]?.MetadataJSON;
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw) as { teamsChannelName?: unknown; subContainerName?: unknown };
+        const name =
+          (typeof parsed.teamsChannelName === 'string' && parsed.teamsChannelName.trim()) ||
+          (typeof parsed.subContainerName === 'string' && parsed.subContainerName.trim()) ||
+          '';
+        if (name) return name;
+      } catch {
+        // ignore malformed metadata
+      }
+    }
+    return null;
   }
 
   private buildSelfIdentity(
@@ -1503,7 +1748,10 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
       const res = await this.fetchGraphJsonRaw<GraphPagedPayload<unknown>>(nextUrl, accessToken, abortSignal);
       if (!res.Ok) {
         if (res.Status === 429 || res.Status === 401 || (res.Status >= 500 && res.Status <= 599)) {
-          throw ClassifyTeamsGraphError(res.Status, res.ErrorBody ?? '', 'ChannelMember.Read.All', res.RetryAfterSeconds);
+          throw ClassifyTeamsGraphError(res.Status, res.ErrorBody ?? '', REQUIRED_TEAMS_CHANNEL_MEMBER_READ_SCOPE, res.RetryAfterSeconds);
+        }
+        if (res.Status === 403 && page === 0) {
+          throw new TeamsChannelMembersForbiddenError(`Graph channel members request failed (HTTP ${res.Status})`);
         }
         throw new Error(`Graph channel members request failed (HTTP ${res.Status})`);
       }
