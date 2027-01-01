@@ -6,6 +6,7 @@ import {
   EmojiToSlackShortcode,
   UNSUPPORTED_REACTION_CAPABILITIES,
   ValidateReactionAgainstCapabilities,
+  ValidateSafeHttpsUrl,
   type InboxChannelType,
   type InboxReactionCapabilities,
 } from '@memberjunction/inbox-core';
@@ -843,6 +844,15 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
       ? SanitizeInboundInboxMessageTier0({ Subject: subject, BodyPlainText: plainText, BodyHTML: null })
       : null;
 
+    const isChannelConv = !conv.IsIm && !conv.IsMpim;
+    const normalizedChannelName = (conv.Name ?? conv.ChannelID).replace(/^#/, '').trim();
+    const slackChannelDeepLink =
+      isChannelConv && selfIdentity.TeamID && conv.ChannelID
+        ? ValidateSafeHttpsUrl(
+            `https://app.slack.com/client/${encodeURIComponent(selfIdentity.TeamID)}/${encodeURIComponent(conv.ChannelID)}`,
+          )
+        : null;
+
     return {
       ProviderThreadID: providerThreadId,
       ProviderMessageID: `slack-${conv.ChannelID}-${msg.Ts}`,
@@ -873,6 +883,17 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
         : {}),
       ExtraMetadata: {
         source: 'Slack',
+        conversationModel: isChannelConv ? 'channel-threaded' : 'chat-stream',
+        ...(isChannelConv
+          ? {
+              containerName: selfIdentity.TeamName ?? null,
+              subContainerName: normalizedChannelName || null,
+              ...(slackChannelDeepLink ? { containerDeepLinkUrl: slackChannelDeepLink } : {}),
+            }
+          : {
+              isDirectMessage: true,
+            }),
+        ...(selfIdentity.TeamName ? { slackTeamName: selfIdentity.TeamName } : {}),
         slackChannelId: conv.ChannelID,
         channelId: conv.ChannelID,
         channelName: conv.Name ?? conv.ChannelID,

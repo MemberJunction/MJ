@@ -73,12 +73,14 @@ import type { InboxRelatedContextLoadResult } from '@memberjunction/inbox-core/d
 import {
   BuildEffectiveInternalDomains,
   CreateFailClosedGovernancePolicy,
+  ExtractChannelContainerMetadataFromObject,
   InferAttachmentMimeType,
   InferAttachmentSourceLabel,
   IsChannelSubscriptionSupportedDriver,
   IsEligibleReplyAnchorMessage,
   IsFallbackSenderName,
   IsUuidIdentifier,
+  NormalizeChannelSubContainerName,
   NormalizeChannelSubscriptionConfig,
   NormalizeMessageReactions,
   ParseChannelSubscriptionFromSyncPolicy,
@@ -337,6 +339,9 @@ export interface InboxThreadSummaryRow {
   ReactionCapabilities?: InboxReactionCapabilities;
   Capabilities?: Partial<InboxChannelCapabilitiesModel>;
   ChannelIconUrl?: string | null;
+  ContainerName?: string | null;
+  SubContainerName?: string | null;
+  ContainerDeepLinkUrl?: string | null;
   MeetingInvite?: InboxMeetingInviteModel | null;
 }
 
@@ -4547,14 +4552,53 @@ export class InboxRemoteDataAdapter {
         ? null
         : (output.AudienceHash ?? null);
     let latestProvenance: InboxTriageProvenanceModel | null = null;
+    let hydratedContainerName: string | null = thread.ContainerName ?? null;
+    let hydratedSubContainerName: string | null = thread.SubContainerName ?? null;
+    let hydratedContainerDeepLinkUrl: string | null = thread.ContainerDeepLinkUrl ?? null;
+    let hydratedIsDmConversation = false;
     for (let i = rawMessages.length - 1; i >= 0; i--) {
-      const meta = safeParseRecord<{ triageProvenance?: InboxTriageProvenanceModel }>(
-        rawMessages[i]?.MetadataJSON,
-        {},
-      );
-      if (meta.triageProvenance && typeof meta.triageProvenance === 'object') {
-        latestProvenance = meta.triageProvenance;
-        break;
+      const metaJson = rawMessages[i]?.MetadataJSON;
+      if (!metaJson) continue;
+      const metaObj = safeParseRecord<Record<string, unknown>>(metaJson, {});
+      if (!latestProvenance) {
+        const prov = metaObj['triageProvenance'];
+        if (prov && typeof prov === 'object' && !Array.isArray(prov)) {
+          latestProvenance = prov as InboxTriageProvenanceModel;
+        }
+      }
+      const convKind = typeof metaObj['conversationKind'] === 'string'
+        ? metaObj['conversationKind'].trim().toLowerCase()
+        : '';
+      const legacyDm = convKind === 'im' || convKind === 'mpim';
+      const containerMeta = ExtractChannelContainerMetadataFromObject(metaObj);
+      if (legacyDm || containerMeta.ConversationModelOverride === 'chat-stream') {
+        hydratedIsDmConversation = true;
+      } else {
+        if (!hydratedContainerName) {
+          const legacyContainer =
+            (typeof metaObj['teamsTeamName'] === 'string' && metaObj['teamsTeamName'].trim()) ||
+            (typeof metaObj['slackTeamName'] === 'string' && metaObj['slackTeamName'].trim()) ||
+            null;
+          hydratedContainerName = containerMeta.ContainerName ?? legacyContainer;
+        }
+        if (!hydratedSubContainerName) {
+          const legacySub = NormalizeChannelSubContainerName(metaObj['teamsChannelName']);
+          hydratedSubContainerName = containerMeta.SubContainerName ?? legacySub;
+        }
+        if (!hydratedContainerDeepLinkUrl && containerMeta.ContainerDeepLinkUrl) {
+          hydratedContainerDeepLinkUrl = containerMeta.ContainerDeepLinkUrl;
+        }
+      }
+    }
+    if (!hydratedIsDmConversation && thread.SourceChannelKind === 'Slack') {
+      const ptid = (rawThread?.ProviderThreadID ?? '').trim();
+      const subj = (rawThread?.Subject ?? thread.Subject ?? '').trim();
+      if (
+        /^slack-D[A-Z0-9]/i.test(ptid) ||
+        /^DM:\s/i.test(subj) ||
+        /^Group DM:\s/i.test(subj)
+      ) {
+        hydratedIsDmConversation = true;
       }
     }
 
@@ -4662,6 +4706,31 @@ export class InboxRemoteDataAdapter {
       Tags: tags.length > 0 ? tags : thread.Tags,
       AudienceHash: authoritativeAudienceHash,
       AudienceRecipients: authoritativeAudienceRecipients,
+      ...(!hydratedIsDmConversation && hydratedContainerName
+        ? { ContainerName: hydratedContainerName }
+        : {}),
+      ...(!hydratedIsDmConversation && hydratedSubContainerName
+        ? { SubContainerName: hydratedSubContainerName }
+        : {}),
+      ...(!hydratedIsDmConversation && hydratedContainerDeepLinkUrl
+        ? { ContainerDeepLinkUrl: hydratedContainerDeepLinkUrl }
+        : {}),
+      ...(hydratedIsDmConversation
+        ? {
+            Capabilities: {
+              ...(thread.Capabilities ?? {
+                Shape: thread.ChannelShape,
+                SupportsRichHtml: false,
+                SupportsThreads: true,
+                SupportsAttachments: true,
+                ReadStateMode: 'Bidirectional' as const,
+                CachePolicy: 'EncryptedBodyCache' as const,
+                ExternalAudienceAware: true,
+              }),
+              ConversationModel: 'chat-stream' as const,
+            },
+          }
+        : {}),
       IsHydrated: true,
       HydrationError: null,
     };
@@ -5420,6 +5489,11 @@ export class InboxRemoteDataAdapter {
           }
         : {}),
       ...(summary?.ChannelIconUrl ? { ChannelIconUrl: summary.ChannelIconUrl } : {}),
+      ...(summary?.ContainerName ? { ContainerName: summary.ContainerName } : {}),
+      ...(summary?.SubContainerName ? { SubContainerName: summary.SubContainerName } : {}),
+      ...(summary?.ContainerDeepLinkUrl
+        ? { ContainerDeepLinkUrl: summary.ContainerDeepLinkUrl }
+        : {}),
       LastMessageDirection: summary?.LastMessageDirection ?? null,
       LastMessageSenderName: summary?.LastMessageSenderName ?? null,
       LastMessageSenderAddress: summary?.LastMessageSenderAddress ?? null,

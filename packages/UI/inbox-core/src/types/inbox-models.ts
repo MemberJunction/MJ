@@ -1966,6 +1966,12 @@ export interface InboxThreadModel extends InboxRecordSources {
   Capabilities?: InboxChannelCapabilitiesModel | null;
   /** Optional provider-supplied chat/channel icon URL (e.g. Teams channel or group icon). */
   ChannelIconUrl?: string | null;
+  /** Structured parent Team / Workspace / Space name for `channel-threaded` conversations (e.g. `"Blue Cypress"`). */
+  ContainerName?: string | null;
+  /** Structured sub-container / channel / room name without leading `#` (e.g. `"General"`). */
+  SubContainerName?: string | null;
+  /** Strictly validated `https://` deep-link URL to open this post/channel directly in the source provider. */
+  ContainerDeepLinkUrl?: string | null;
   /** Server-authoritative reaction capabilities for this thread's provider and channel type. */
   ReactionCapabilities?: InboxReactionCapabilities;
   PromotionState?: 'None' | 'Private Link' | 'Shared Snapshot';

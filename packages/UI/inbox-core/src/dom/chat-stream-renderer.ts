@@ -15,6 +15,7 @@ import {
 import { IsUuidIdentifier } from '../engines/compose-reply.engine.js';
 import { GetLatestRealInboxMessage } from '../engines/stream-state.engine.js';
 import type {
+  InboxChannelTypeModel,
   InboxEntityLinkModel,
   InboxMessageActionOfferModel,
   InboxMessageModel,
@@ -44,6 +45,7 @@ import {
 export interface ChatStreamRenderContext {
   Document: Document;
   Thread: InboxThreadModel;
+  ChannelTypes?: ReadonlyArray<InboxChannelTypeModel>;
   VisibleMessages: ReadonlyArray<InboxMessageModel>;
   VisibleCount: number;
   CurrentUserAddress?: string | null;

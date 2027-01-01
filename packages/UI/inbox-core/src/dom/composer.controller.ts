@@ -13,11 +13,13 @@ import {
 } from '@memberjunction/html-editor-core/dom';
 import {
   FromCapabilityReplyMode,
+  IsChannelThreadedModel,
   IsChatConversationModel,
   IsReplyModeSupported,
   ResolveThreadCapabilities,
   type ResolvedInboxChannelCapabilities,
 } from '../engines/channel-capabilities.engine.js';
+import { ResolveThreadChannelContext } from '../engines/channel-context.engine.js';
 import {
   BuildReplySubmission,
   BuildSendDraftSubmission,
@@ -1057,9 +1059,34 @@ export class MJInboxComposerController {
     const isExpanded = Boolean(this.options.IsExpanded);
     const supportsRichFormatting = caps.SupportsRichFormatting;
     const showToolbar = supportsRichFormatting && this.chatToolbarOpen;
-    card.dataset['channelMode'] = 'chat';
+    const isChannelThread = IsChannelThreadedModel(caps);
+    const channelCtx = isChannelThread
+      ? ResolveThreadChannelContext(thread, this.options.ChannelTypes)
+      : null;
+    card.dataset['channelMode'] = isChannelThread ? 'channel-thread' : 'chat';
     card.dataset['chatCompact'] = isExpanded ? 'false' : 'true';
     card.dataset['toolbarOpen'] = String(showToolbar);
+
+    // Safe public-channel composer hint so users never confuse a public channel reply with a private DM.
+    if (isChannelThread && channelCtx) {
+      const channelHint = CreateEl(doc, 'div', 'mj-inbox-channel-composer-hint');
+      channelHint.dataset['testid'] = 'inbox-channel-composer-hint';
+      channelHint.setAttribute('role', 'note');
+      const hintIcon = CreateEl(doc, 'i', 'fa-solid fa-hashtag');
+      hintIcon.setAttribute('aria-hidden', 'true');
+      const targetName = channelCtx.ChannelHashtagLabel ?? 'channel';
+      const hintText = CreateEl(
+        doc,
+        'span',
+        'mj-inbox-channel-composer-hint-text',
+        `Reply in ${targetName} · Visible to channel members`,
+      );
+      if (channelCtx.ContainerName) {
+        channelHint.title = `Replies in ${channelCtx.ContainerName} › ${targetName} are visible to all members of this channel.`;
+      }
+      channelHint.append(hintIcon, hintText);
+      card.appendChild(channelHint);
+    }
 
     // Compact chat-stream composer: NO redundant participant banner or dead vertical expand row!
     // Only render external guardrail or audience drift banner when explicitly required.
@@ -1078,8 +1105,12 @@ export class MJInboxComposerController {
     row.dataset['testid'] = 'inbox-chat-composer-row';
 
     const editorHost = CreateEl(doc, 'div', 'mj-inbox-composer-editor-slot mj-inbox-chat-editor-slot');
-    const ariaLabel = `Message ${thread.Subject || 'chat'}`;
-    const placeholder = `Message ${thread.Subject || 'chat'}... (Enter to send, Shift+Enter for new line)`;
+    const ariaLabel = isChannelThread
+      ? `Reply in ${channelCtx?.ChannelHashtagLabel ?? 'channel'}`
+      : `Message ${thread.Subject || 'chat'}`;
+    const placeholder = isChannelThread
+      ? `Reply in ${channelCtx?.ChannelHashtagLabel ?? 'channel'}... (Enter to send, Shift+Enter for new line)`
+      : `Message ${thread.Subject || 'chat'}... (Enter to send, Shift+Enter for new line)`;
 
     this.editorHandle = CreateInboxRichEditor({
       Document: doc,
