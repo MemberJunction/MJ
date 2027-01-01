@@ -36,6 +36,7 @@ export * from "./generic/entityRecordNameLookup";
 export * from "./generic/declaredColumns";
 export * from "./generic/impersonationEntityPolicy";
 export * from "./generic/recordChangeFieldSecurity";
+export * from "./generic/recordChangeEncryptedFields";
 export * from "./generic/recordReadability";
 export { HidesEncryptedFieldsFromAPI, IsEncryptedFieldHiddenFromAPI } from "./generic/encryptedFieldAccess";
 export * from "./generic/entityValueFieldSecurity";

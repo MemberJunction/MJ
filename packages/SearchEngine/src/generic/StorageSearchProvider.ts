@@ -53,9 +53,9 @@ function removeTags(text: string): string {
  * events), and account permissions are evaluated per call, for the searching user, through
  * `StorageAccessEvaluator` from `@memberjunction/storage` — so a grant or revocation applies to the
  * next search, and which user configured the engine first does not matter. The evaluator reads the
- * permission rows with the MJ system user and decides for the caller: an account with no permission
- * rows is open to everyone (the current product rule, kept in one place in the evaluator); otherwise
- * the user needs CanRead through an Everyone, Role or User row. A failed evaluation searches nothing.
+ * permission rows with the MJ system user and decides for the caller: Owners and the system user may
+ * always read; an account with no permission rows is closed to everyone else; otherwise the user needs
+ * CanRead through an Everyone (signed-in users only), Role or User row. A failed evaluation searches nothing.
  *
  * The provider's own check is push-down only: `SearchEngine`'s late permission filter re-checks every
  * `storage-file` hit (its account, for the user, against this provider's stamped `ProviderId`).

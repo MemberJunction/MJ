@@ -3,8 +3,10 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 const { settings, cachedUsers, mockRunView, mockGetEntityObject } = vi.hoisted(() => {
   const settings: { userEmail?: string } = {};
   const cachedUsers = [
-    { ID: 'user-first', Email: 'first@example.com', Name: 'First Cached User' },
-    { ID: 'user-configured', Email: 'Configured@Example.com', Name: 'Configured User' },
+    { ID: 'user-first', Email: 'first@example.com', Name: 'First Cached User', IsActive: true },
+    { ID: 'user-configured', Email: 'Configured@Example.com', Name: 'Configured User', IsActive: true },
+    { ID: 'user-inactive', Email: 'inactive@example.com', Name: 'Inactive User', IsActive: false },
+    { ID: 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E', Email: 'not.set@nowhere.com', Name: 'System', IsActive: true },
   ];
   const mockRunView = vi.fn().mockResolvedValue({ Success: true, Results: [] });
   const mockGetEntityObject = vi.fn();
@@ -19,6 +21,10 @@ vi.mock('@memberjunction/core', () => ({
   CompositeKey: class {},
   RunQuery: class {},
   LogError: vi.fn(),
+  IsSystemUserIdentity: (u: { ID?: string; Email?: string }) =>
+    u?.ID?.toUpperCase() === 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E' || u?.Email?.toLowerCase() === 'not.set@nowhere.com',
+  IsAnonymousUserIdentity: (u: { ID?: string; Email?: string }) =>
+    u?.ID?.toUpperCase() === '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' || u?.Email?.toLowerCase() === 'anonymous@magic-link.local',
   // Field security is covered in EntityOperations.fieldSecurity.test.ts; here it passes rows through.
   ProjectEntityValueRowsForUser: <T,>(_provider: object, _entity: object, rows: T): T => rows,
   RunView: class {
@@ -81,4 +87,20 @@ describe('EntityOperations identity', () => {
     expect(mockRunView).toHaveBeenCalledTimes(1);
     expect(mockRunView.mock.calls[0][1]).toBe(cachedUsers[1]);
   });
+
+  it.each([
+    ['inactive', 'inactive@example.com'],
+    ['the built-in System user', 'not.set@nowhere.com'],
+  ])('refuses every operation when the configured user is %s', async (_label, email) => {
+    settings.userEmail = email;
+    const ops = makeOps();
+    for (const operation of ['get', 'create', 'update', 'delete', 'query']) {
+      const result = await ops.ProcessOperation(operation, 'Contacts', { ID: '1' });
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toMatch(/inactive or a built-in System\/Anonymous principal/);
+    }
+    expect(mockRunView).not.toHaveBeenCalled();
+    expect(mockGetEntityObject).not.toHaveBeenCalled();
+  });
 });
+

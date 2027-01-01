@@ -90,6 +90,7 @@ export * from './module';
 export * from './lib/omnibar/index';
 export * from './lib/public-guest/public-artifact-guest.component';
 export * from './lib/public-guest/public-meeting-guest.component';
+export * from './lib/public-guest/public-booking-guest.component';
 // Guided Tours Host
 export * from './lib/tours/explorer-tour-host.service';
 export * from './lib/resource-wrappers/file-browser-resource.component';

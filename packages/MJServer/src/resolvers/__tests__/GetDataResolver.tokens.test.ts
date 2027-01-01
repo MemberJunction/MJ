@@ -123,11 +123,10 @@ describe('GetDataResolver access-token lifecycle', () => {
 
   it('pruneExpiredTokens() accepts an injected "now" for deterministic testing', () => {
     const token = uniqueToken();
-    const registeredAt = new Date('2026-01-01T00:00:00Z');
     RegisterAccessToken(token, 5 * 60 * 1000); // 5-minute lifespan from real "now"
 
     // Simulate a check far in the future — token should count as expired at that instant.
-    const farFuture = new Date(registeredAt.getTime() + 365 * 24 * 60 * 60 * 1000);
+    const farFuture = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
     PruneExpiredTokens(farFuture);
 
     expect(TokenExists(token)).toBe(false);

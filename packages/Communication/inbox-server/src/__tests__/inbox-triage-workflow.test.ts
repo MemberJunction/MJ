@@ -186,6 +186,41 @@ interface ParsedFlowMetadata {
   AgentEntity: MJAIAgentEntityExtended;
   Steps: Array<FlowCompilerStep & { AgentID: string; Description: string | null }>;
   Paths: FlowCompilerPath[];
+  /** The shipped agent's own `MJ: AI Agent Permissions` rows, bound to its ID. */
+  AgentPermissions: AgentGrantRow[];
+}
+
+/** The permission columns the agent runner reads when deciding whether a user may run an agent. */
+interface AgentGrantRow {
+  ID: string;
+  AgentID: string;
+  Type: 'Everyone' | 'Role' | 'User';
+  UserID: string | null;
+  RoleID: string | null;
+  CanView: boolean;
+  CanRun: boolean;
+  CanEdit: boolean;
+  CanDelete: boolean;
+  CanInstantiate: boolean;
+}
+
+/** An `Everyone` View + Run grant on `agentId`, as shipped catalog agents carry. */
+function everyoneRunGrant(agentId: string): AgentGrantRow {
+  return {
+    ID: `grant-${agentId}`, AgentID: agentId, Type: 'Everyone', UserID: null, RoleID: null,
+    CanView: true, CanRun: true, CanEdit: false, CanDelete: false, CanInstantiate: false,
+  };
+}
+
+/** Reads a shipped permission record, binding its `@parent:ID` agent reference to `agentId`. */
+function toAgentGrantRow(rec: MetadataJsonRecord, agentId: string): AgentGrantRow {
+  const f = rec.fields;
+  return {
+    ID: rec.primaryKey.ID, AgentID: agentId, Type: f['Type'] as AgentGrantRow['Type'],
+    UserID: (f['UserID'] as string | undefined) ?? null, RoleID: (f['RoleID'] as string | undefined) ?? null,
+    CanView: f['CanView'] === true, CanRun: f['CanRun'] === true, CanEdit: f['CanEdit'] === true,
+    CanDelete: f['CanDelete'] === true, CanInstantiate: f['CanInstantiate'] === true,
+  };
 }
 
 function readJsonArray(filePath: string): MetadataJsonRecord[] {
@@ -326,6 +361,7 @@ function loadShippedWorkflowMetadata(): ParsedFlowMetadata {
     AgentEntity: agentEntity,
     Steps: steps,
     Paths: paths,
+    AgentPermissions: (agentRec.relatedEntities?.['MJ: AI Agent Permissions'] ?? []).map((p) => toAgentGrantRow(p, agentId)),
   };
 }
 
@@ -1884,7 +1920,12 @@ function createRealFlowRuntimeHarness(options?: {
     Agents: allAgents,
     AgentRelationships: [],
     AgentCategories: [],
-    AgentPermissions: [],
+    // The shipped workflow runs under its own shipped grants; the test-only workflows get an
+    // Everyone run grant, as an admin would give a custom triage workflow.
+    AgentPermissions: [
+      ...meta.AgentPermissions,
+      ...[customAgentEntity, inactiveAgentEntity, noApplyAgentEntity].map((a) => everyoneRunGrant(a.ID)),
+    ],
     AgentTypes: [
       {
         ID: FLOW_TYPE_ID,
@@ -2136,6 +2177,10 @@ describe('Pilot 1 — Inbox Message Triage Flow Workflow (End-to-End)', () => {
     expect(String(settingRecords[0].fields['Comments'] ?? '')).toContain('EnableAITriage = false');
     expect(agentRecords[0].fields['Name']).toBe(DEFAULT_INBOX_TRIAGE_WORKFLOW_NAME);
     expect(agentRecords[0].fields['InvocationMode']).toBe('Sub-Agent');
+    // With no permission rows only the agent's owner could run it, so the shipped workflow must
+    // carry an Everyone run grant for triage to run as each mailbox owner.
+    const shippedGrants = (agentRecords[0].relatedEntities?.['MJ: AI Agent Permissions'] ?? []).map((p) => toAgentGrantRow(p, agentRecords[0].primaryKey.ID));
+    expect(shippedGrants.filter((g) => g.Type === 'Everyone' && g.CanRun && !g.CanEdit && !g.CanDelete)).toHaveLength(1);
     expect(actionRecords.map((a) => a.fields['Name'])).toEqual([
       INBOX_TRIAGE_ACTION_NAMES.LoadContext,
       INBOX_TRIAGE_ACTION_NAMES.EvaluateRules,

@@ -23,6 +23,7 @@ interface StoredRunRow {
     ProcessedItems: number;
     EndTime: Date | null;
     ResultSummary: string | null;
+    StartedByUserID: string | null;
 }
 
 /**
@@ -121,13 +122,15 @@ class ProcessRunDbProvider extends DatabaseProviderStub {
 }
 
 const runRow = (overrides: Partial<StoredRunRow> = {}): StoredRunRow => ({
-    ID: 'run-1', Status: 'Running', CancellationRequested: false, ProcessedItems: 1, EndTime: null, ResultSummary: null, ...overrides,
+    ID: 'run-1', Status: 'Running', CancellationRequested: false, ProcessedItems: 1, EndTime: null, ResultSummary: null,
+    StartedByUserID: 'user-1', ...overrides,
 });
 
-function makeContext(provider: IMetadataProvider): RemoteOpServerContext {
+/** The caller is `user-1`, who started the fixture run unless a test says otherwise. */
+function makeContext(provider: IMetadataProvider, userId = 'user-1'): RemoteOpServerContext {
     return {
         provider,
-        user: { ID: 'user-1' } as UserInfo,
+        user: { ID: userId } as UserInfo,
         emitProgress: (_p: RemoteOpProgress) => undefined,
     };
 }
@@ -139,6 +142,15 @@ const OPERATIONS = [
 ] as const;
 
 describe('RecordProcessControlOperations', () => {
+    it.each(OPERATIONS)('%s refuses a caller who did not start the run and holds no run authorization', async (_name, Operation, flag) => {
+        const provider = new ProcessRunDbProvider(runRow({ CancellationRequested: flag, StartedByUserID: 'someone-else' }));
+        const out = await new Operation().ExecuteServer({ processRunID: 'run-1' }, makeContext(provider, 'user-1'));
+        expect(out.Success).toBe(false);
+        expect(out.ResultCode).toBe('FORBIDDEN');
+        expect(provider.SavedFields).toEqual([]);
+        expect(provider.Row.CancellationRequested).toBe(flag);
+    });
+
     it.each(OPERATIONS)('%s fails and leaves the run untouched when the caller may not update Process Runs', async (_name, Operation, flag) => {
         const provider = new ProcessRunDbProvider(runRow({ CancellationRequested: flag }));
         provider.CanUpdate = false;
@@ -170,10 +182,13 @@ describe('RecordProcessControlOperations', () => {
         const provider = new ProcessRunDbProvider(runRow());
         const completedDuringRequest: boolean[] = [];
         const write = provider.WriteFromAnotherSession.bind(provider);
-        provider.AfterFirstLoad = () => {
+        const completeDuringRequest = (): void => {
             write({ Status: 'Completed', EndTime: new Date('2026-12-22T06:00:00Z'), ResultSummary: '{"Attempted":2}' });
             completedDuringRequest.push(provider.Row.Status === 'Completed');
         };
+        // The first read is the authorization check (who started the run); the completion lands right
+        // after the operation's own status read.
+        provider.AfterFirstLoad = () => { provider.AfterFirstLoad = completeDuringRequest; };
         const out = await new RecordProcessPauseRunServerOperation().ExecuteServer({ processRunID: 'run-1' }, makeContext(provider));
         expect(completedDuringRequest).toEqual([false]);
         expect(out.Output?.status).toBe('Running');
@@ -194,7 +209,7 @@ describe('RecordProcessControlOperations', () => {
 
     it('saves through the entity on a provider without transactions', async () => {
         const run = {
-            ID: 'run-1', Status: 'Running', CancellationRequested: false,
+            ID: 'run-1', Status: 'Running', CancellationRequested: false, StartedByUserID: 'user-1',
             Load: vi.fn(async () => true), Save: vi.fn(async () => true),
         };
         const provider = { GetEntityObject: vi.fn(async () => run) } as unknown as IMetadataProvider;

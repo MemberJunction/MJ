@@ -17,6 +17,24 @@
     "sync": {
       "lastModified": "2026-12-29T23:38:17.797Z",
       "checksum": "bd359558084db3d35ee0c5dbe0c3ededf929dc109069fd66599b1bd61848bf4f"
+    },
+    "relatedEntities": {
+      "MJ: AI Skill Permissions": [
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog skill"
+          },
+          "primaryKey": {
+            "ID": "8951E45D-D428-4A4F-9F8D-ADA9F8F5F5C6"
+          }
+        }
+      ]
     }
   }
 ]

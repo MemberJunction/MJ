@@ -3,21 +3,21 @@
  * read.
  *
  * `MJ: File Storage Account Permissions` rows grant `CanRead` and/or `CanWrite` on a storage account to Everyone, to a
- * Role, or to a single User. Every consumer of that model asks {@link StorageAccessEvaluator}: the storage GraphQL routes
+ * Role, or to a single User. Owners and the MJ system user may always use an account; an account with no rows is closed
+ * to everyone else, and an Everyone row never matches an anonymous or guest session. Every consumer of that model asks {@link StorageAccessEvaluator}: the storage GraphQL routes
  * (MJServer `FileResolver`, `ArtifactFileResolver`), the File Storage core actions and the agent file handler, the
  * search lane (`StorageSearchProvider`), the search engine's late permission filter, and every route that goes from an
  * `MJ: Files` row to its object (through `FileStorageEngine.ResolveFileObject`).
  *
  * **Evaluated per call.** Nothing is snapshotted: each question reads the permission rows for exactly the accounts it
  * names, so a grant or a revocation is seen by the next call, and the answer for one user never depends on which user
- * happened to ask first. Reads set `IgnoreMaxRows`, so the entity's row cap can never drop an account's rows (which the
- * zero-rows rule would read as "open") or a tracked file's row.
+ * happened to ask first. Reads set `IgnoreMaxRows`, so the entity's row cap can never drop an account's rows (which
+ * could drop the one row that grants the caller) or a tracked file's row.
  *
  * **Read with an elevated identity, decided for the caller.** The permission rows are read as the MJ system user
  * (resolved through `WellKnownUserSource`, the same way server-side `BaseEngine`s load). Reading them as the caller
- * would turn "this user may not read the permission rows" into "this account has no rows", which the zero-rows rule
- * below treats as open. When no elevated identity can be resolved, or any read fails, the answer is "no access"
- * (fail closed).
+ * would turn "this user may not read the permission rows" into "this account has no rows". When no elevated identity
+ * can be resolved, or any read fails, the answer is "no access" (fail closed).
  *
  * **The tracked-file rule.** An object that backs an `MJ: Files` row may be read, signed, listed, returned by search,
  * overwritten, moved, copied or deleted only when the caller can read that row ({@link StorageAccessEvaluator.UnreadableTrackedObjectKeys}).
@@ -30,6 +30,8 @@ import {
     CompositeKey,
     EntityPermissionType,
     IMetadataProvider,
+    IsAnonymousPrincipal,
+    IsOwnerOrSystemUser,
     IsPostRunViewProtectedEntity,
     LogError,
     Metadata,
@@ -124,18 +126,6 @@ type TrackedFileRow = Pick<MJFileEntity, 'ID' | 'Name' | 'ProviderKey'>;
  * ```
  */
 export class StorageAccessEvaluator extends BaseSingleton<StorageAccessEvaluator> {
-    /**
-     * **The current product rule: a storage account with NO `MJ: File Storage Account Permissions` rows is open to every
-     * authenticated user, for both Read and Write.** The admin UI documents it ("If no roles are selected, all authorized
-     * users have access"), and every account created before account permissions existed relies on it. Entity-level
-     * permissions on `MJ: Files` still apply on top.
-     *
-     * This is the ONLY place the rule lives. Flipping it to "no rows means closed" is a product decision that needs a data
-     * migration writing an explicit `Everyone` row (CanRead, and CanWrite where wanted) for every existing account without
-     * rows — otherwise every such account goes dark at deploy time.
-     */
-    private static readonly ACCOUNT_WITHOUT_PERMISSION_ROWS_IS_OPEN = true;
-
     /** Returns the global singleton instance. */
     public static get Instance(): StorageAccessEvaluator {
         return super.getInstance<StorageAccessEvaluator>();
@@ -206,17 +196,20 @@ export class StorageAccessEvaluator extends BaseSingleton<StorageAccessEvaluator
     }
 
     /**
-     * The decision for ONE account, given all of its permission rows: open when it has none (the current product rule —
-     * see {@link ACCOUNT_WITHOUT_PERMISSION_ROWS_IS_OPEN}), otherwise granted when any row both allows `access`
-     * (`CanRead` / `CanWrite`) and applies to `user` (an `Everyone` row, a `Role` row for one of `user.UserRoles`, or a
-     * `User` row naming `user.ID`). A user that cannot be evaluated (no ID, or no `UserRoles` array) is refused.
+     * The decision for ONE account, given all of its permission rows: Owners and the MJ System user always have access;
+     * otherwise an account with zero permission rows is closed (default-deny), and access is granted only when a row
+     * both allows `access` (`CanRead` / `CanWrite`) and applies to `user` (an `Everyone` row for a non-anonymous user,
+     * a `Role` row for one of `user.UserRoles`, or a `User` row naming `user.ID`).
      */
     public GrantsAccess(rows: StorageAccountPermissionRow[], user: UserInfo, access: StorageAccountAccess): boolean {
         if (!this.canEvaluate(user)) {
             return false;
         }
+        if (IsOwnerOrSystemUser(user)) {
+            return true;
+        }
         if (rows.length === 0) {
-            return StorageAccessEvaluator.ACCOUNT_WITHOUT_PERMISSION_ROWS_IS_OPEN;
+            return false;
         }
         const roleIDs = new Set(user.UserRoles.map(r => NormalizeUUID(r.RoleID)));
         return rows.some(row => this.rowGrants(row, user, roleIDs, access));
@@ -239,8 +232,7 @@ export class StorageAccessEvaluator extends BaseSingleton<StorageAccessEvaluator
         }
         const inList = accountIDs.map(id => `'${EscapeSQLString(id)}'`).join(', ');
         const [accounts, permissions] = await RunView.FromMetadataProvider(md).RunViews<AccountIDRow | StorageAccountPermissionRow>([
-            // IgnoreMaxRows on both: a truncated read would drop rows, and an account whose rows were all dropped would look
-            // like an account with none — which the zero-rows rule treats as open.
+            // IgnoreMaxRows on both: a truncated read would drop rows, including the one that grants the caller.
             { EntityName: 'MJ: File Storage Accounts', ExtraFilter: `ID IN (${inList})`, Fields: ['ID'], ResultType: 'simple', IgnoreMaxRows: true },
             {
                 EntityName: 'MJ: File Storage Account Permissions',
@@ -398,7 +390,7 @@ export class StorageAccessEvaluator extends BaseSingleton<StorageAccessEvaluator
         }
         switch (row.Type) {
             case 'Everyone':
-                return true;
+                return !IsAnonymousPrincipal(user);
             case 'User':
                 return row.UserID != null && UUIDsEqual(row.UserID, user.ID);
             case 'Role':

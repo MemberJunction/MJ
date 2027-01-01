@@ -1,6 +1,6 @@
 /**
- * The permissions panels read "no rows" as an access level (open to everyone, or private to the
- * owner), so a failed read must not come back as an empty list. These tests pin that both services
+ * The permissions panels read "no rows" as an access level (private to the owner), so a failed
+ * read must not come back as an empty list. These tests pin that both services
  * reject on a failed read, and that the ancestor summary reports `unknown` instead of "no limits".
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
@@ -47,14 +47,24 @@ describe('AgentPermissionsService.LoadAncestorRunGate', () => {
         expect(await withProvider(new AgentPermissionsService()).LoadAncestorRunGate(derived)).toEqual({ Kind: 'unknown' });
     });
 
-    it('names a root ancestor that has permission rows', async () => {
-        stubRunView(async (p) =>
-            p.EntityName === 'MJ: AI Agents'
-                ? ok([{ ID: 'root', Name: 'Chief of Staff', BaseAgentID: null }])
-                : ok([{ AgentID: 'root' }]),
-        );
+    const rootAncestor = [{ ID: 'root', Name: 'Chief of Staff', BaseAgentID: null }];
+    const withAncestorRows = (rows: object[]): RunViewFn => async (p) =>
+        p.EntityName === 'MJ: AI Agents' ? ok(rootAncestor) : ok(rows);
+
+    it.each([
+        ['no rows', []],
+        ['only a role grant', [{ AgentID: 'root', Type: 'Role', CanRun: true, CanEdit: false, CanDelete: false }]],
+        ['a view-only Everyone grant', [{ AgentID: 'root', Type: 'Everyone', CanRun: false, CanEdit: false, CanDelete: false }]],
+    ])('names a root ancestor with %s', async (_label, rows) => {
+        stubRunView(withAncestorRows(rows));
         const gate = await withProvider(new AgentPermissionsService()).LoadAncestorRunGate(derived);
         expect(gate).toEqual({ Kind: 'restricted', AncestorNames: ['Chief of Staff'] });
+    });
+
+    it('reports no limit when an Everyone grant lets every signed-in user run the ancestor', async () => {
+        stubRunView(withAncestorRows([{ AgentID: 'root', Type: 'Everyone', CanRun: true, CanEdit: false, CanDelete: false }]));
+        const gate = await withProvider(new AgentPermissionsService()).LoadAncestorRunGate(derived);
+        expect(gate).toEqual({ Kind: 'none' });
     });
 
     it('skips the lookup for a root agent', async () => {

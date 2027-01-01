@@ -50,7 +50,8 @@ describe('Direct model usage', () => {
         const state = setup();
         vi.spyOn(state.provider, 'GetEntityObject').mockResolvedValue({
             IsSaved: true, Name: 'Test', Status: 'Active', Load: async () => true,
-        } as MJAIPromptEntityExtended);
+            EntityInfo: { CheckPermissions: () => true },
+        } as unknown as MJAIPromptEntityExtended);
         const execute = vi.spyOn(AIPromptRunner.prototype, 'ExecutePrompt');
         const run = () => state.resolver.RunAIPrompt('prompt', state.context as AppContext, '{"value":1}');
         return { ...state, execute, run };

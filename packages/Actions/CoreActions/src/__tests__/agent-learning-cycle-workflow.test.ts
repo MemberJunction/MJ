@@ -1437,7 +1437,15 @@ function createRealLearningFlowHarness(options?: {
         Agents: allAgents,
         AgentRelationships: [],
         AgentCategories: [],
-        AgentPermissions: [],
+        // A user may run only agents they own or are granted; these runs go through the real
+        // AgentRunner as ordinary users, so every agent here carries an Everyone run grant, as the
+        // shipped catalog agents do.
+        get AgentPermissions() {
+            return allAgents.map((a) => ({
+                ID: `grant-${a.ID}`, AgentID: a.ID, Type: 'Everyone', UserID: null, RoleID: null,
+                CanView: true, CanRun: true, CanEdit: false, CanDelete: false, CanInstantiate: false,
+            }));
+        },
         AgentTypes: [
             {
                 ID: FLOW_TYPE_ID,

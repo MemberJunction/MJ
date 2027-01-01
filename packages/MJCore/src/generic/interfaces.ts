@@ -1537,6 +1537,14 @@ export type RunViewResult<T = any> = {
      */
     TotalRowCountIsLowerBound?: boolean;
     /**
+     * When `true`, an entity-configured `UserViewMaxRows` cap truncated the unpaged result set:
+     * the caller set no `MaxRows` (and no keyset page), the read came back full, and more rows
+     * matched than were returned (or the total is unknown because `SkipTotalRowCount` was set).
+     * Absent or `false` means the rows returned are every row that matched, or the page the
+     * caller asked for.
+     */
+    RowLimitApplied?: boolean;
+    /**
      * Time elapsed in executing the view (in milliseconds)
      */
     ExecutionTime: number;

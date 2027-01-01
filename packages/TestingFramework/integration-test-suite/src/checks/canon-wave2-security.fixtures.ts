@@ -18,7 +18,7 @@ import {
     MJUserEntity,
     MJUserRoleEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID } from '@memberjunction/global';
 import { Assert } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext } from '@memberjunction/testing-integration';
 
@@ -257,6 +257,12 @@ export interface RestrictedPrincipalOptions {
     readonly ReadEntities: readonly string[];
     readonly RlsFiltersByEntity?: Readonly<Record<string, string>>;
     readonly GraphGrantIDs?: readonly string[];
+    /**
+     * Entities in `ReadEntities` that have field security enabled. The role gets an `Allow` read
+     * rule on every restrictable field of each, because on such an entity a role without a field
+     * rule reads no fields at all.
+     */
+    readonly FieldReadEntities?: readonly string[];
 }
 
 export interface RestrictedPrincipalFixture {
@@ -367,6 +373,12 @@ export async function CreateRestrictedRoleAndUser(
     }
 
     await ctx.Provider.Refresh();
+    for (const entityName of options.FieldReadEntities ?? []) {
+        await GrantTemporaryFieldReads(ctx, cleanups, entityName, role.ID);
+    }
+    if ((options.FieldReadEntities ?? []).length > 0) {
+        await ctx.Provider.Refresh();
+    }
 
     const user = new UserInfo(ctx.Provider, {
         ID: userRec.ID,
@@ -380,6 +392,55 @@ export async function CreateRestrictedRoleAndUser(
     });
 
     return { RoleID: role.ID, RoleName: role.Name, User: user };
+}
+
+/**
+ * Gives a temporary role an `Allow` read rule on every restrictable field of an entity that
+ * already has field security enabled, updating a rule the role already holds. Registers a cleanup
+ * that deletes every field rule the role holds on that entity; it runs before the role's entity
+ * permission and the role itself are removed, so no rule is left pointing at a deleted role.
+ */
+export async function GrantTemporaryFieldReads(
+    ctx: IntegrationCheckContext,
+    cleanups: SecurityCleanupFn[],
+    entityName: string,
+    roleId: string,
+): Promise<void> {
+    const entity = ctx.Provider.EntityByName(entityName);
+    Assert(entity != null, `Entity '${entityName}' not found in provider metadata`);
+    Assert(entity!.EnableFieldLevelSecurity === true, `'${entityName}' does not have field security enabled`);
+
+    const efpTable = QuoteTable(ctx, 'EntityFieldPermission');
+    const fieldTable = QuoteTable(ctx, 'EntityField');
+    const safeRoleId = EscapeSQLString(roleId);
+    const roleRulesOnEntity =
+        `${QuoteIdent(ctx, 'RoleID')} = '${safeRoleId}' AND ${QuoteIdent(ctx, 'EntityFieldID')} IN ` +
+        `(SELECT ${QuoteIdent(ctx, 'ID')} FROM ${fieldTable} WHERE ${QuoteIdent(ctx, 'EntityID')} = '${EscapeSQLString(entity!.ID)}')`;
+    cleanups.push(async () => {
+        await ExecDialectSQL(ctx, `DELETE FROM ${efpTable} WHERE ${roleRulesOnEntity}`);
+    });
+
+    const existingRows = await ExecDialectSQL<{ ID: string; EntityFieldID: string }>(
+        ctx,
+        `SELECT ${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'EntityFieldID')} FROM ${efpTable} WHERE ${roleRulesOnEntity}`,
+    );
+    const existingByField = IndexByUUID(existingRows, (row) => row.EntityFieldID);
+    const restrictable = entity!.Fields.filter((f) => !f.IsUnrestrictableField && !f.IsOnUnrestrictableEntity);
+    for (const field of restrictable) {
+        const rule = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>('MJ: Entity Field Permissions', ctx.User);
+        const current = existingByField.Get(field.ID);
+        if (current) {
+            Assert(await rule.InnerLoad(CompositeKey.FromID(current.ID)), `Failed loading the field rule on ${entityName}.${field.Name}`);
+        } else {
+            rule.NewRecord();
+            rule.EntityFieldID = field.ID;
+            rule.RoleID = roleId;
+            rule.UpdateAccess = 'No Access';
+            rule.CreateAccess = 'No Access';
+        }
+        rule.ReadAccess = 'Allow';
+        Assert(await rule.Save(), `Failed allowing read on ${entityName}.${field.Name}: ${rule.LatestResult?.CompleteMessage}`);
+    }
 }
 
 export interface TemporaryFieldDenialsOptions {

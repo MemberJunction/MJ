@@ -1,6 +1,6 @@
-import { BaseEngine, BaseEnginePropertyConfig, BaseEntity, CompositeKey, ConsoleColor, EntityFieldTSType, EntityInfo, IMetadataProvider, LogError, LogStatus, Metadata, RunQuery, RunView, UpdateCurrentConsoleLine, UpdateCurrentConsoleProgress, UserInfo } from "@memberjunction/core";
+import { BaseEngine, BaseEnginePropertyConfig, BaseEntity, CompositeKey, ConsoleColor, EncryptedFieldsIncludingInherited, EntityField, EntityFieldInfo, EntityFieldTSType, EntityInfo, IMetadataProvider, LogError, LogStatus, Metadata, RunQuery, RunView, UpdateCurrentConsoleLine, UpdateCurrentConsoleProgress, UserInfo } from "@memberjunction/core";
 import { MJRecordChangeReplayRunEntity } from "@memberjunction/core-entities";
-import { EscapeSQLString, UUIDsEqual } from "@memberjunction/global";
+import { ENCRYPTED_SENTINEL, EscapeSQLString, IsEncryptedSentinel, UUIDsEqual } from "@memberjunction/global";
 import { EncryptionEngine } from "@memberjunction/encryption";
 import { SQLServerDataProvider, SQLServerProviderConfigData } from "@memberjunction/sqlserver-dataprovider";
 import { PostgreSQLDialect, SQLDialect, SQLServerDialect } from "@memberjunction/sql-dialect";
@@ -394,9 +394,9 @@ export class ExternalChangeDetectorEngine extends BaseEngine<ExternalChangeDetec
     }
 
     /**
-     * Decrypts any `Encrypt=1` field values in-place on the row so the replay
-     * path sees plaintext. No-op if the entity has no encrypted fields or if
-     * a field value is already plaintext / null / not a string.
+     * Decrypts the entity's own and IS-A inherited encrypted field values in-place on the row so
+     * the replay path and the snapshot comparison see the same form. No-op if the entity has no
+     * encrypted fields or if a field value is already decrypted / null / not a string.
      *
      * If decryption fails for any reason (misconfigured key, rotated key,
      * corrupted ciphertext), the `$ENC$` value is left untouched. The
@@ -408,7 +408,7 @@ export class ExternalChangeDetectorEngine extends BaseEngine<ExternalChangeDetec
         entity: EntityInfo,
         row: Record<string, unknown>
     ): Promise<void> {
-        const encryptedFields = entity.Fields.filter(f => f.Encrypt && f.EncryptionKeyID);
+        const encryptedFields = EncryptedFieldsIncludingInherited(entity).filter(f => f.EncryptionKeyID);
         if (encryptedFields.length === 0) return;
 
         const engine = EncryptionEngine.Instance;
@@ -446,19 +446,7 @@ export class ExternalChangeDetectorEngine extends BaseEngine<ExternalChangeDetec
             const fullRecordJSON = result?.FullRecordJSON as string | undefined;
             if (fullRecordJSON?.length > 0) {
                 const json = JSON.parse(fullRecordJSON);
-                const changes: FieldChange[] = [];
-                for (const field of record.Fields) {
-                    if (!field.IsPrimaryKey) {
-                        const differResult = this.DoValuesDiffer(field.FieldType, field.Value, json[field.Name]);
-                        if (differResult.differ) {
-                            changes.push({
-                                FieldName: field.Name,
-                                NewValue: differResult.castValue1,
-                                OldValue: differResult.castValue2
-                            });
-                        }
-                    }
-                }
+                const changes = await this.compareRecordWithSnapshot(record, json, change.Entity);
                 return {changes, latestRecord: record};
             }
             else {
@@ -470,6 +458,77 @@ export class ExternalChangeDetectorEngine extends BaseEngine<ExternalChangeDetec
             LogError(e);
             return {changes: [], latestRecord: null};
         }
+    }
+
+    /**
+     * Field-level differences between the current record and its last Record Change snapshot.
+     * Encrypted fields (own or IS-A inherited) are compared by value but reported with the
+     * placeholder in place of both values.
+     */
+    private async compareRecordWithSnapshot(
+        record: BaseEntity,
+        json: Record<string, unknown>,
+        entity: EntityInfo
+    ): Promise<FieldChange[]> {
+        const encryptedByLower = new Map<string, EntityFieldInfo>();
+        for (const ef of EncryptedFieldsIncludingInherited(entity)) {
+            encryptedByLower.set(ef.Name.trim().toLowerCase(), ef);
+        }
+        const engine = encryptedByLower.size > 0 ? EncryptionEngine.Instance : null;
+        if (engine) {
+            await engine.Config(false, this.ContextUser);
+        }
+        const changes: FieldChange[] = [];
+        for (const field of record.Fields) {
+            if (field.IsPrimaryKey) continue;
+            const encField = encryptedByLower.get(field.Name.trim().toLowerCase());
+            const fieldChange = encField && engine
+                ? await this.compareEncryptedField(field, json[field.Name], encField, entity, engine)
+                : this.comparePlainField(field.Name, field.FieldType, field.Value, json[field.Name]);
+            if (fieldChange) changes.push(fieldChange);
+        }
+        return changes;
+    }
+
+    /** The change for a non-encrypted field, or null when the values match. */
+    private comparePlainField(fieldName: string, tsType: EntityFieldTSType, current: unknown, historical: unknown): FieldChange | null {
+        const differResult = this.DoValuesDiffer(tsType, current, historical);
+        if (!differResult.differ) return null;
+        return { FieldName: fieldName, NewValue: differResult.castValue1, OldValue: differResult.castValue2 };
+    }
+
+    /**
+     * The change for an encrypted field, or null when the values match or cannot be compared.
+     * A snapshot value in its stored encrypted form is decrypted for the comparison; the
+     * placeholder (no value kept) or a value that fails to decrypt cannot be compared, so the
+     * field is not reported. A decrypt failure is logged with the entity and field name only.
+     */
+    private async compareEncryptedField(
+        field: EntityField,
+        historical: unknown,
+        encField: EntityFieldInfo,
+        entity: EntityInfo,
+        engine: EncryptionEngine
+    ): Promise<FieldChange | null> {
+        if (typeof historical === 'string' && IsEncryptedSentinel(historical)) return null;
+        let comparableHistorical: unknown = historical;
+        const marker = encField.EncryptionKeyID ? engine.GetKeyMarker(encField.EncryptionKeyID) : undefined;
+        if (typeof historical === 'string' && engine.IsEncrypted(historical, marker)) {
+            try {
+                comparableHistorical = await engine.Decrypt(historical, this.ContextUser);
+            }
+            catch (e) {
+                const detail = e instanceof Error ? e.message : String(e);
+                LogError(`ExternalChangeDetection: could not decrypt the last snapshot's value of ${entity.Name}.${encField.Name}; the field is not compared: ${detail}`);
+                return null;
+            }
+        }
+        if (!this.DoValuesDiffer(field.FieldType, field.Value, comparableHistorical).differ) return null;
+        return {
+            FieldName: field.Name,
+            NewValue: field.Value == null ? null : ENCRYPTED_SENTINEL,
+            OldValue: historical == null ? null : ENCRYPTED_SENTINEL,
+        };
     }
 
     protected DoValuesDiffer(tsType: EntityFieldTSType, value1: unknown, value2: unknown): {differ: boolean, castValue1: unknown, castValue2: unknown} {

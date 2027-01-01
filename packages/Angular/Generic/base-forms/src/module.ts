@@ -44,6 +44,10 @@ import { MjCommentCardDriverHostComponent } from './lib/comments/comment-card-dr
 import { FieldSuggestionCardComponent } from './lib/comments/field-suggestion-card.component';
 import { CommentComposerComponent } from './lib/comments/unified-comment-composer/comment-composer.component';
 import { CommentMentionTextComponent } from './lib/comments/unified-comment-composer/comment-mention-text.component';
+import { MjInlineLinkChipComponent } from './lib/inline-links/inline-link-chip.component';
+import { MjInlineLinkTextComponent } from './lib/inline-links/inline-link-text.component';
+import { MjInlineLinkEditorComponent } from './lib/inline-links/inline-link-editor.component';
+import { MjInlineLinkPickerComponent } from './lib/inline-links/inline-link-picker.component';
 import { MjFoldedSubtypeSectionComponent } from './lib/subtype-ui-driver/folded-subtype-section.component';
 import { MjFieldOverrideBadgeComponent } from './lib/metadata-overrides/field-override-badge.component';
 import {
@@ -130,7 +134,11 @@ LoadRichRecordInspectorDrawer();
     MJConfirmDialogComponent,
     RecordCloneSlideInComponent,
     CommentComposerComponent,
-    CommentMentionTextComponent
+    CommentMentionTextComponent,
+    MjInlineLinkChipComponent,
+    MjInlineLinkTextComponent,
+    MjInlineLinkEditorComponent,
+    MjInlineLinkPickerComponent
   ],
   exports: [
     MjFormToolbarComponent,
@@ -165,7 +173,11 @@ LoadRichRecordInspectorDrawer();
     MjFieldOverrideBadgeComponent,
     RichRecordInspectorDrawerComponent,
     CommentComposerComponent,
-    CommentMentionTextComponent
+    CommentMentionTextComponent,
+    MjInlineLinkChipComponent,
+    MjInlineLinkTextComponent,
+    MjInlineLinkEditorComponent,
+    MjInlineLinkPickerComponent
   ]
 })
 export class BaseFormsModule { }

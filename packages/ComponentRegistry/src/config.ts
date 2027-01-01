@@ -5,6 +5,7 @@ dotenv.config({ quiet: true });
 import { z } from 'zod';
 import { cosmiconfigSync } from 'cosmiconfig';
 import { LogError } from '@memberjunction/core';
+import { StrictBoolean } from '@memberjunction/config';
 
 const explorer = cosmiconfigSync('mj', { searchStrategy: 'global' });
 
@@ -40,10 +41,8 @@ const configInfoSchema = z.object({
   dbPassword: z.string(),
   dbReadOnlyUsername: z.string().optional(),
   dbReadOnlyPassword: z.string().optional(),
-  dbTrustServerCertificate: z.coerce
-    .boolean()
-    .default(false)
-    .transform((v) => (v ? 'Y' : 'N')),
+  // Unset stays 'N' (verified TLS), the registry's long-standing default; explicit values are parsed strictly.
+  dbTrustServerCertificate: StrictBoolean(false).transform((v) => (v ? 'Y' : 'N')),
   dbInstanceName: z.string().optional(),
 
   mjCoreSchema: z.string(),

@@ -324,8 +324,8 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
   }
 
   /** Force a fresh foreground reload of the active calendar window and re-warm adjacent windows. */
-  public async RefreshCalendar(): Promise<void> {
-    await this.controller?.RefreshCalendar();
+  public async RefreshCalendar(options?: { BypassStaleWhileRevalidate?: boolean }): Promise<void> {
+    await this.controller?.RefreshCalendar(options);
   }
 
   /** Open the Advanced custom `MJ: User Views` manager modal. */

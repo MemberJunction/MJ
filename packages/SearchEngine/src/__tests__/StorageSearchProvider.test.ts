@@ -2,10 +2,11 @@
  * Tests for StorageSearchProvider's account selection: which storage accounts a search touches, for which user.
  *
  * The provider used to load every `MJ: File Storage Account Permissions` row ONCE, under whichever user configured the
- * engine first, and evaluate every later search against that snapshot (a failed load became `[]`, which the
- * zero-rows rule turned into "every account open to everyone" until restart). It also snapshotted the searchable
+ * engine first, and evaluate every later search against that snapshot (a failed load became `[]`, which read as
+ * "no rows" for every account until restart). It also snapshotted the searchable
  * accounts. Now both are read per search: accounts from the storage engine's live cache, permissions through the real
- * `StorageAccessEvaluator` (only its data layer is faked here).
+ * `StorageAccessEvaluator` (only its data layer is faked here). An account with no permission rows is closed to all
+ * but Owners; an Everyone row opens it to every signed-in user.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -31,6 +32,7 @@ const PROVIDER_ID = 'AAAAAAAA-0000-4000-8000-000000000001';
 const ACCOUNT_OPEN = 'BBBBBBBB-0000-4000-8000-000000000002';
 const ACCOUNT_FINANCE = 'CCCCCCCC-0000-4000-8000-000000000003';
 const ACCOUNT_LATE = 'DDDDDDDD-0000-4000-8000-000000000004';
+const ACCOUNT_PRIVATE = 'FFFFFFFF-0000-4000-8000-000000000006';
 const ROLE_FINANCE = 'EEEEEEEE-0000-4000-8000-000000000005';
 
 function makeUser(id: string, roleIDs: string[]): UserInfo {
@@ -94,8 +96,12 @@ describe('StorageSearchProvider — accounts and permissions are evaluated per s
         fakeEngine.AccountsWithProviders = [account(ACCOUNT_OPEN, 'Open'), account(ACCOUNT_FINANCE, 'Finance')];
         fakeEngine.GetDriver.mockImplementation(async (id: string) => driverFor(id));
         store = {
-            Accounts: [ACCOUNT_OPEN, ACCOUNT_FINANCE, ACCOUNT_LATE],
-            Rows: [{ FileStorageAccountID: ACCOUNT_FINANCE, Type: 'Role', RoleID: ROLE_FINANCE, UserID: null, CanRead: true, CanWrite: true }],
+            Accounts: [ACCOUNT_OPEN, ACCOUNT_FINANCE, ACCOUNT_LATE, ACCOUNT_PRIVATE],
+            Rows: [
+                { FileStorageAccountID: ACCOUNT_FINANCE, Type: 'Role', RoleID: ROLE_FINANCE, UserID: null, CanRead: true, CanWrite: true },
+                { FileStorageAccountID: ACCOUNT_OPEN, Type: 'Everyone', RoleID: null, UserID: null, CanRead: true, CanWrite: false },
+                { FileStorageAccountID: ACCOUNT_LATE, Type: 'Everyone', RoleID: null, UserID: null, CanRead: true, CanWrite: false },
+            ],
             Fail: false,
         };
         systemUserSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
@@ -118,6 +124,13 @@ describe('StorageSearchProvider — accounts and permissions are evaluated per s
         expect(searchedAccounts(forPlain)).toEqual([ACCOUNT_OPEN]);
         const forFinance = await provider.Search('report', 10, undefined, financeUser);
         expect(searchedAccounts(forFinance)).toEqual([ACCOUNT_OPEN, ACCOUNT_FINANCE].sort());
+    });
+
+    it('skips a searchable account with no permission rows', async () => {
+        fakeEngine.AccountsWithProviders = [...fakeEngine.AccountsWithProviders, account(ACCOUNT_PRIVATE, 'Private')];
+        const results = await provider.Search('report', 10, undefined, financeUser);
+        expect(searchedAccounts(results)).toEqual([ACCOUNT_OPEN, ACCOUNT_FINANCE].sort());
+        expect(fakeEngine.GetDriver.mock.calls.map(c => c[0])).not.toContain(ACCOUNT_PRIVATE);
     });
 
     it('never calls a driver for an account the user may not read', async () => {

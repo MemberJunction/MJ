@@ -8,7 +8,7 @@
  * record-field uncovered. External-source rows are replayed at detection time or are ineligible, per the unit's
  * ChangeHistoryPolicy. Today's value never fills a gap.
  */
-import { CompositeKey, RunView, type EntityInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { CompositeKey, MaskEncryptedFieldsInRecordSnapshot, RunView, type EntityInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { RunPredictiveUnboundedRead } from '../../util/unbounded-read';
 import { EscapeSQLString, OrdinalCompare, UUIDMap } from '@memberjunction/global';
 import type { MJRecordChangeEntity } from '@memberjunction/core-entities';
@@ -297,7 +297,8 @@ export class RecordHistory {
     change.ChangedAt = now;
     change.ChangesJSON = '{}';
     change.ChangesDescription = SNAPSHOT_DESCRIPTION;
-    change.FullRecordJSON = JSON.stringify(record);
+    const maskedRecord = MaskEncryptedFieldsInRecordSnapshot(record, entity) ?? record;
+    change.FullRecordJSON = JSON.stringify(maskedRecord);
     if (await change.Save()) return null;
     return `${label}: ${change.LatestResult?.CompleteMessage || 'unknown error'}`;
   }

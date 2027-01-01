@@ -64,6 +64,22 @@
             "checksum": "3a76720759b69f2bef809bde9b6df18cab4189badaa6a8c4f354dc31a48934fd"
           }
         }
+      ],
+      "MJ: AI Skill Permissions": [
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog skill"
+          },
+          "primaryKey": {
+            "ID": "EAE8BF00-2534-40AF-B4A7-8B2337DE717F"
+          }
+        }
       ]
     },
     "primaryKey": {

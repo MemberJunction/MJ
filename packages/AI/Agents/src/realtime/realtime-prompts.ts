@@ -12,6 +12,7 @@
  */
 
 import nunjucks from 'nunjucks';
+import { HardenNunjucksRuntime } from '@memberjunction/nunjucks-sandbox';
 import { AIEngine } from '@memberjunction/aiengine';
 import type { RealtimeDisclosurePolicy } from './realtime-coagent-config';
 
@@ -32,6 +33,8 @@ export const MEETING_FRAMING_PROMPT_NAME = 'Realtime Co-Agent - Meeting Mode Fra
 
 /** Seeded `MJ: AI Prompts` name for the conversation-artifact workspace framing. */
 export const CONVERSATION_ARTIFACTS_FRAMING_PROMPT_NAME = 'Realtime Co-Agent - Conversation Artifacts Framing';
+
+HardenNunjucksRuntime();
 
 /** Shared non-escaping Nunjucks environment for rendering realtime prompt templates synchronously. */
 const realtimeTemplateEnv = new nunjucks.Environment(null, {
@@ -113,6 +116,7 @@ export function ResolveDesktopControlNoteTemplate(): string | null {
  */
 export function RenderRealtimeTemplate(templateText: string, context: Record<string, unknown>): string | null {
     try {
+        HardenNunjucksRuntime();
         return realtimeTemplateEnv.renderString(templateText, context);
     } catch {
         return null;

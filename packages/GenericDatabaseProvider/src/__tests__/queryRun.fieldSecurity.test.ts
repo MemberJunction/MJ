@@ -813,6 +813,117 @@ describe('a server-side result cache keeps one slot per rendered statement and f
         }
     });
 
+    it('shares CacheLocal slots by RLS posture when view graph and policies are verified, while still isolating differing joined-table filters', async () => {
+        const { BuildRLSViewGraph } = await import('../rlsViewGraph');
+        const API_KEY_ID = 'E0000000-0000-0000-0000-0000000000A5';
+        const API_KEY_SCOPES_ID = 'E0000000-0000-0000-0000-0000000000A4';
+        const FILTER_ID = 'F0000000-0000-0000-0000-000000000001';
+        const apiKeyEntity = new EntityInfo({
+            ID: API_KEY_ID,
+            Name: 'MJ: API Keys',
+            SchemaName: '__mj',
+            BaseTable: 'APIKey',
+            BaseView: 'vwAPIKeys',
+            EntityPermissions: [
+                { ID: 'p-hr', EntityID: API_KEY_ID, RoleID: HR_ROLE, CanRead: true, Type: 'Allow', ReadRLSFilterID: null },
+                { ID: 'p-st', EntityID: API_KEY_ID, RoleID: STAFF_ROLE, CanRead: true, Type: 'Allow', ReadRLSFilterID: FILTER_ID },
+            ],
+            Fields: [fieldOpenTo(API_KEY_ID, 'ak-id', 'ID', 1, null)],
+        });
+        Object.defineProperty(apiKeyEntity.Permissions[1], 'ReadRLSFilterObject', {
+            value: {
+                ID: FILTER_ID,
+                FilterText: "UserID = '{{UserID}}'",
+                MarkupFilterText: (u: UserInfo) => `UserID = '${u.ID}'`,
+            },
+            configurable: true,
+        });
+        const apiKeyScopesEntity = new EntityInfo({
+            ID: API_KEY_SCOPES_ID,
+            Name: 'MJ: API Key Scopes',
+            SchemaName: '__mj',
+            BaseTable: 'APIKeyScope',
+            BaseView: 'vwAPIKeyScopes',
+            EntityPermissions: [
+                { ID: 'ps-hr', EntityID: API_KEY_SCOPES_ID, RoleID: HR_ROLE, CanRead: true, Type: 'Allow' },
+                { ID: 'ps-st', EntityID: API_KEY_SCOPES_ID, RoleID: STAFF_ROLE, CanRead: true, Type: 'Allow' },
+            ],
+            Fields: [
+                fieldOpenTo(API_KEY_SCOPES_ID, 'aks-id', 'ID', 1, null),
+                fieldOpenTo(API_KEY_SCOPES_ID, 'aks-label', 'APIKeyLabel', 2, null),
+            ],
+        });
+
+        delete GetGlobalObjectStore()['___SINGLETON__LocalCacheManager'];
+        const fakeStorage = new Map<string, string>();
+        const cacheProvider = new QueryFlsProvider();
+        const seeded = [peopleEntity(), payrollEntity(), projectsEntity(), apiKeyEntity, apiKeyScopesEntity];
+        cacheProvider.SeedEntities(seeded);
+        cacheProvider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
+        cacheProvider.SeedQueries([
+            makeQuery({ ID: 'q-scopes', Name: 'Scopes', SQL: 'SELECT ID, APIKeyLabel FROM __mj.vwAPIKeyScopes' }),
+        ]);
+        Object.defineProperty(cacheProvider, 'TrustLocalCacheCompletely', { get: () => true, configurable: true });
+        const graph = BuildRLSViewGraph(
+            {
+                Platform: 'sqlserver',
+                CatalogStamp: 'test-stamp-1',
+                Edges: [
+                    { SrcSchema: '__mj', SrcObject: 'vwAPIKeyScopes', SrcType: 'V', RefSchema: '__mj', RefObject: 'APIKeyScope', RefType: 'U' },
+                    { SrcSchema: '__mj', SrcObject: 'vwAPIKeyScopes', SrcType: 'V', RefSchema: '__mj', RefObject: 'APIKey', RefType: 'U' },
+                ],
+                Policies: [
+                    { TableSchema: '__mj', TableName: 'APIKey', PolicyName: 'sp_rls_APIKey', IsMJPolicy: true },
+                ],
+                Annotations: [],
+            },
+            seeded
+        );
+        // Seed verified live graph & verified Read policy on the test provider
+        const internal = cacheProvider as unknown as Record<string, unknown>;
+        internal['_rlsViewGraph'] = graph;
+        internal['_verifiedNativeReadEntities'] = new Set(['MJ: API Keys']);
+        internal['_verifiedNativeReadEntitiesRef'] = seeded;
+        internal['_verifiedRLSCatalogStamp'] = graph.CatalogStamp;
+
+        await LocalCacheManager.Instance.Initialize({
+            GetItem: async (k: string) => fakeStorage.get(k) ?? null,
+            SetItem: async (k: string, v: string) => { fakeStorage.set(k, v); },
+            RemoveItem: async (k: string) => { fakeStorage.delete(k); },
+            Clear: async () => { fakeStorage.clear(); },
+        } as unknown as Parameters<typeof LocalCacheManager.Instance.Initialize>[0]);
+        try {
+            const hr2 = user('A0000000-0000-0000-0000-0000000000B1', [HR_ROLE]);
+            // Exempt HR users share a slot on vwAPIKeyScopes (both exempt on APIKey)
+            cacheProvider.Rows = [{ ID: 's-all', APIKeyLabel: 'All Keys' }];
+            const hrWarm = await cacheProvider.RunQuery({ QueryID: 'q-scopes', CacheLocal: true }, hr);
+            await new Promise((r) => setTimeout(r, 0));
+            const hrHit = await cacheProvider.RunQuery({ QueryID: 'q-scopes', CacheLocal: true }, hr);
+            const hr2Hit = await cacheProvider.RunQuery({ QueryID: 'q-scopes', CacheLocal: true }, hr2);
+            expect(hrWarm.Success).toBe(true);
+            expect(hrHit.CacheHit).toBe(true);
+            expect(hr2Hit.CacheHit).toBe(true);
+            expect(hr2Hit.CacheKey).toBe(hrHit.CacheKey);
+
+            // Filtered staff users still get separate slots (different UserID clauses on joined APIKey)
+            cacheProvider.Rows = [{ ID: 's-1', APIKeyLabel: 'Staff 1 Key' }];
+            const staffWarm = await cacheProvider.RunQuery({ QueryID: 'q-scopes', CacheLocal: true }, staff);
+            await new Promise((r) => setTimeout(r, 0));
+            const staffHit = await cacheProvider.RunQuery({ QueryID: 'q-scopes', CacheLocal: true }, staff);
+            cacheProvider.Rows = [{ ID: 's-2', APIKeyLabel: 'Staff 2 Key' }];
+            const staff2Miss = await cacheProvider.RunQuery({ QueryID: 'q-scopes', CacheLocal: true }, otherStaff);
+            await new Promise((r) => setTimeout(r, 0));
+            const staff2Hit = await cacheProvider.RunQuery({ QueryID: 'q-scopes', CacheLocal: true }, otherStaff);
+            expect(staffWarm.CacheHit).not.toBe(true);
+            expect(staff2Miss.CacheHit).not.toBe(true);
+            expect(staff2Miss.Results).toEqual([{ ID: 's-2', APIKeyLabel: 'Staff 2 Key' }]);
+            expect(staffHit.CacheKey).not.toBe(hrHit.CacheKey);
+            expect(staffHit.CacheKey).not.toBe(staff2Hit.CacheKey);
+        } finally {
+            delete GetGlobalObjectStore()['___SINGLETON__LocalCacheManager'];
+        }
+    });
+
     it('matches ResolveStampForExecution caller resolution for queryResultCacheSlot (omitted caller vs privileged CurrentUser, blank ID vs ambient)', async () => {
         provider.ConfigureRLSEnforcementRollout({ Mode: 'all' });
         const sysUser = user(SystemUserID, [HR_ROLE]);
@@ -933,7 +1044,7 @@ describe('ad-hoc SQL run in-process reads only what the caller may read unscoped
         const result = await provider.Run({ SQL: 'SELECT ID FROM vwProjects' }, staff);
         expect(result.Success).toBe(false);
         expect(provider.Executed).toEqual([`SELECT TOP ${defaultMaxRows + 1} ID FROM vwProjects`]);
-        expect(result.ErrorMessage).toBe('Resource limit exceeded.');
+        expect(result.ErrorMessage).toBe('Read limit exceeded: query result exceeded the 10,000-row limit (MaxQueryRows). Request a smaller page.');
         expect(result.Results).toEqual([]);
     });
 

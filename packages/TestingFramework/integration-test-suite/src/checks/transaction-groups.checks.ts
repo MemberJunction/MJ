@@ -59,7 +59,8 @@ import {
 import { GetAPIKeyEngine, UsageLogger } from '@memberjunction/api-keys';
 import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
-import { NamedCheck, IntegrationCheckContext, TransactionGroupsFixture } from '@memberjunction/testing-integration';
+import { NamedCheck, IntegrationCheckContext, TransactionGroupsFixture, SEEDED_SCOPED_A_EMAIL } from '@memberjunction/testing-integration';
+import { RequireSeededUser } from './graphql-pen-it.helpers';
 
 /**
  * Resolve the REAL GraphQL wire provider (adversarial review F1): under `mj test` the
@@ -314,7 +315,10 @@ export const TransactionGroupsChecks: NamedCheck[] = [
             const createScope = engine.Scopes.find(s => s.FullPath === 'entity:create');
             Assert(!!viewScope && !!createScope, `seeded scopes 'view:run' / 'entity:create' not found (got ${engine.Scopes.length} scopes)`);
 
-            const created = await engine.CreateAPIKey({ UserId: ctx.User.ID, Label: `mj-tg-scope-pin ${FIXTURE_TAG}` }, ctx.User, ctx.Provider);
+            // The key belongs to a seeded ordinary user: user API keys cannot belong to the system account.
+            // The resolver checks the key's scopes before anything else, so the owner's own permissions do not matter here.
+            const keyOwner = await RequireSeededUser(ctx, SEEDED_SCOPED_A_EMAIL, 'TG5');
+            const created = await engine.CreateAPIKey({ UserId: keyOwner.ID, Label: `mj-tg-scope-pin ${FIXTURE_TAG}` }, ctx.User, ctx.Provider);
             Assert(created.Success && !!created.RawKey && !!created.APIKeyId, `CreateAPIKey failed: ${created.Error}`);
             const scopeRules: MJAPIKeyScopeEntity[] = [];
 

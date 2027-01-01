@@ -372,6 +372,23 @@
             "checksum": "327eec19173ba9ec546de11f52a6a56a8fd3762a83608bb28da9d0769754d136"
           }
         }
+      ],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "56C7CFC1-BB41-4628-AF98-31A1867A6DE1"
+          }
+        }
       ]
     },
     "primaryKey": {

@@ -1,0 +1,16 @@
+[
+  {
+    "fields": {
+      "Name": "Integration Test Permission Fixture Owner",
+      "FirstName": "Integration Test",
+      "LastName": "Permission Fixture Owner",
+      "Email": "it-permission-fixture-owner@integration.test",
+      "Type": "User",
+      "IsActive": true,
+      "LinkedRecordType": "None"
+    },
+    "primaryKey": {
+      "ID": "38B5D30E-69D5-4733-8CF9-B325730BB6AA"
+    }
+  }
+]

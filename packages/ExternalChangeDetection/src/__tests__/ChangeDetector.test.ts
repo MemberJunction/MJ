@@ -15,6 +15,16 @@ const { mockRunViewFn, mockRunQuery } = vi.hoisted(() => ({
   mockRunQuery: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
 }));
 
+interface FakeFieldShape {
+  Name: string;
+  Encrypt?: boolean;
+  EncryptionKeyID?: string | null;
+}
+interface FakeEntityShape {
+  Fields?: FakeFieldShape[];
+  ParentChain?: FakeEntityShape[];
+}
+
 vi.mock('@memberjunction/core', () => {
   class FakeCompositeKey {
     KeyValuePairs: { FieldName: string; Value: unknown }[];
@@ -68,6 +78,22 @@ vi.mock('@memberjunction/core', () => {
       LatestResult: { CompleteMessage: string } | null = null;
     },
     CompositeKey: FakeCompositeKey,
+    // Mirrors the real helper: own encrypted fields plus those of every IS-A ancestor, closest first.
+    EncryptedFieldsIncludingInherited: (entity: FakeEntityShape | null | undefined) => {
+      if (!entity) return [];
+      const seen = new Set<string>();
+      const result: FakeFieldShape[] = [];
+      for (const current of [entity, ...(entity.ParentChain ?? [])]) {
+        for (const field of current.Fields ?? []) {
+          const key = field.Name.trim().toLowerCase();
+          if (field.Encrypt && !seen.has(key)) {
+            seen.add(key);
+            result.push(field);
+          }
+        }
+      }
+      return result;
+    },
     ConsoleColor: { gray: 'gray', cyan: 'cyan', crimson: 'crimson', green: 'green', red: 'red' },
     EntityField: class {},
     EntityFieldInfo: class {},
@@ -152,6 +178,7 @@ const mockEncryptionEngine = {
     return value;
   }),
   GetKeyByID: vi.fn().mockReturnValue({ Marker: '$ENC$' }),
+  GetKeyMarker: vi.fn().mockReturnValue('$ENC$'),
 };
 
 vi.mock('@memberjunction/encryption', () => ({
@@ -164,7 +191,7 @@ vi.mock('@memberjunction/encryption', () => ({
 // Import after mocks
 // ---------------------------------------------------------------------------
 
-import { CompositeKey } from '@memberjunction/core';
+import { CompositeKey, LogError } from '@memberjunction/core';
 import {
   FieldChange,
   ChangeDetectionItem,
@@ -588,6 +615,93 @@ describe('ExternalChangeDetectorEngine - buildEntityFromRow', () => {
 
     expect(loadedRow.Mystery).toBe('$ENC$blob:unknown');
     expect(mockEncryptionEngine.Decrypt).not.toHaveBeenCalled();
+  });
+});
+
+describe('ExternalChangeDetectorEngine - encrypted fields', () => {
+  type RowPayload = Record<string, unknown>;
+
+  const CREDENTIAL_PARENT = {
+    ID: 'ent-credential-base',
+    Name: 'Credential Base',
+    Fields: [{ Name: 'APIKey', Encrypt: true, EncryptionKeyID: 'key-1' }],
+  };
+  // IS-A child: the inherited APIKey field row does not carry Encrypt itself.
+  const CREDENTIAL_CHILD = {
+    ID: 'ent-github-credential',
+    Name: 'GitHub Credentials',
+    Fields: [
+      { Name: 'ID', Encrypt: false, EncryptionKeyID: null },
+      { Name: 'APIKey', Encrypt: false, EncryptionKeyID: null },
+    ],
+    ParentChain: [CREDENTIAL_PARENT],
+  };
+
+  const makeEngine = () => {
+    const engine = new ExternalChangeDetectorEngine();
+    (engine as unknown as { ContextUser: unknown }).ContextUser = {};
+    return engine;
+  };
+
+  /** Runs DetermineRecordChanges for a record whose APIKey currently holds `currentValue`. */
+  const determineChanges = async (snapshot: RowPayload, currentValue: string) => {
+    const engine = makeEngine();
+    const record = {
+      Fields: [
+        { Name: 'ID', IsPrimaryKey: true, FieldType: TSType.String, Value: 'cred-1' },
+        { Name: 'APIKey', IsPrimaryKey: false, FieldType: TSType.String, Value: currentValue },
+      ],
+    };
+    (engine as unknown as { GetLatestRecordChangesDataForEntityRecord: () => Promise<RowPayload> })
+      .GetLatestRecordChangesDataForEntityRecord = async () => ({ FullRecordJSON: JSON.stringify(snapshot) });
+    const change = new ChangeDetectionItem();
+    change.Entity = CREDENTIAL_CHILD as unknown as ChangeDetectionItem['Entity'];
+    change.LatestRecord = record as unknown as ChangeDetectionItem['LatestRecord'];
+    change.PrimaryKey = new CompositeKey([{ FieldName: 'ID', Value: 'cred-1' }]) as unknown as ChangeDetectionItem['PrimaryKey'];
+    return engine.DetermineRecordChanges({} as never, change);
+  };
+
+  beforeEach(() => {
+    vi.mocked(LogError).mockClear();
+    mockEncryptionEngine.Decrypt.mockClear();
+  });
+
+  it('decrypts an inherited encrypted field when building the entity from a row', async () => {
+    const engine = makeEngine();
+    let loadedRow: RowPayload = {};
+    const md = {
+      GetEntityObject: vi.fn().mockResolvedValue({
+        LoadFromData: vi.fn().mockImplementation((data: RowPayload) => { loadedRow = data; }),
+      }),
+    };
+
+    await (engine as unknown as Record<string, Function>)['buildEntityFromRow'](md, CREDENTIAL_CHILD, {
+      ID: 'cred-1',
+      APIKey: '$ENC$blob:inherited_value',
+    });
+
+    expect(loadedRow.APIKey).toBe('inherited_value');
+  });
+
+  it('logs a snapshot decrypt failure with the entity and field name, not the value, and reports no change', async () => {
+    mockEncryptionEngine.Decrypt.mockRejectedValueOnce(new Error('bad key'));
+
+    const result = await determineChanges({ ID: 'cred-1', APIKey: '$ENC$blob:stored_form' }, 'current_value');
+
+    expect(result.changes).toEqual([]);
+    const messages = vi.mocked(LogError).mock.calls.map((call) => String(call[0]));
+    const decryptMessage = messages.find((m) => m.includes('GitHub Credentials.APIKey'));
+    expect(decryptMessage).toBeDefined();
+    expect(decryptMessage).not.toContain('current_value');
+    expect(decryptMessage).not.toContain('stored_form');
+  });
+
+  it('compares a snapshot value in its stored encrypted form and reports changes with the placeholder', async () => {
+    const same = await determineChanges({ ID: 'cred-1', APIKey: '$ENC$blob:value_one' }, 'value_one');
+    expect(same.changes).toEqual([]);
+
+    const changed = await determineChanges({ ID: 'cred-1', APIKey: '$ENC$blob:value_one' }, 'value_two');
+    expect(changed.changes).toEqual([{ FieldName: 'APIKey', NewValue: '[!ENCRYPTED$]', OldValue: '[!ENCRYPTED$]' }]);
   });
 });
 

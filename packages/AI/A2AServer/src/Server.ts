@@ -15,6 +15,7 @@ import { ShutdownRegistry } from "@memberjunction/global";
 import { CreateA2ATaskStore, DurableEntityA2ATaskStore, RESUBSCRIBE_STALE_AFTER_MS, TERMINAL_STATUSES, Task, TaskStatus, Message, Artifact } from "./TaskStore.js";
 import { AgentCard, AgentCardAgentCapability, AgentCardEntityCapability, BuildAgentCard, ResolveAgentCardIdentity } from "./AgentCard.js";
 import { CreateTaskOperations } from "./TaskOperations.js";
+import { ResolveA2ARequestUser } from "./A2APrincipal.js";
 import { HandleTaskSend, TASK_NOT_FOUND_MESSAGE, TASK_NOT_SAVED_MESSAGE, type TaskSendOutcome, type TaskSendRequest } from "./TaskSend.js";
 
 // A2A Server Configuration
@@ -171,7 +172,7 @@ async function authenticateRequest(req: Request, res: Response, next: NextFuncti
             systemUser
         );
 
-        if (!validationResult.IsValid) {
+        if (!validationResult.IsValid || !validationResult.User) {
             LogStatus(`A2A Server: Invalid API key attempt from ${requestContext.ipAddress}`);
             res.status(401).json({
                 error: {
@@ -182,12 +183,26 @@ async function authenticateRequest(req: Request, res: Response, next: NextFuncti
             return;
         }
 
+        // Run as the cached user (roles populated for permission/RLS evaluation); inactive, System
+        // and Anonymous principals cannot act through user API keys.
+        const hydratedUser = ResolveA2ARequestUser(validationResult.User, (id) => UserCache.Instance.UserByID(id));
+        if (!hydratedUser) {
+            LogStatus(`A2A Server: Refused API key for disallowed or inactive principal from ${requestContext.ipAddress}`);
+            res.status(401).json({
+                error: {
+                    code: 401,
+                    message: 'Invalid API key'
+                }
+            });
+            return;
+        }
+
         // Store the authenticated user on the request for use in handlers
-        (req as RequestWithUser).authenticatedUser = validationResult.User!;
+        (req as RequestWithUser).authenticatedUser = hydratedUser;
         (req as RequestWithUser).apiKeyId = validationResult.APIKeyId;
         (req as RequestWithUser).apiKeyHash = validationResult.APIKeyHash;
 
-        RLSSessionContext.Instance.RunWithUser(validationResult.User!, () => next());
+        RLSSessionContext.Instance.RunWithUser(hydratedUser, () => next());
     } catch (error) {
         LogError('A2A Server: API key validation error', undefined, error);
         res.status(500).json({
