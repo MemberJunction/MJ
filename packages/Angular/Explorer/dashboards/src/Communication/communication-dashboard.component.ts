@@ -146,6 +146,7 @@ export class CommunicationDashboardComponent extends BaseDashboard implements Af
             items: [
                 { id: 'providers', label: 'Providers & Ingress', icon: 'fa-solid fa-server' },
                 { id: 'templates', label: 'Templates', icon: 'fa-solid fa-file-lines' },
+                { id: 'notification-preview', label: 'Notification Preview', icon: 'fa-solid fa-envelope-open-text' },
             ],
         },
         {

@@ -27,6 +27,7 @@ import {
   DecideSurface,
   DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
   INBOX_VIEW_LABELS,
+  PartitionNeedsYouThreads,
   ResolveThreadAttachmentCount,
   ResolveThreadPreviewAttribution,
 } from '../engines/stream-state.engine.js';
@@ -34,14 +35,15 @@ import {
   AfterThreadSelectEventArgs,
   BeforeThreadSelectEventArgs,
 } from '../events/inbox-events.js';
-import type {
-  InboxChannelTypeModel,
-  InboxDensity,
-  InboxMeetingInviteModel,
-  InboxThreadActionKind,
-  InboxThreadActionOptions,
-  InboxThreadModel,
-  InboxViewKey,
+import {
+  IsNotificationThread,
+  type InboxChannelTypeModel,
+  type InboxDensity,
+  type InboxMeetingInviteModel,
+  type InboxThreadActionKind,
+  type InboxThreadActionOptions,
+  type InboxThreadModel,
+  type InboxViewKey,
 } from '../types/inbox-models.js';
 import {
   BuildThreadAvatarElement,
@@ -123,6 +125,18 @@ export interface InboxThreadListControllerOptions {
   IsLoadingOlderHistory?: boolean;
   /** Optional caption describing the configured lookback ceiling (e.g. `"within 30d window"`). */
   OlderHistoryHint?: string | null;
+  /** When true, pins open `Needs you` items in a collapsible top section above chronological rows. */
+  ShowNeedsYouSection?: boolean;
+  /** Optional host-controlled collapsed state for the pinned `Needs you` section. */
+  NeedsYouCollapsed?: boolean;
+  /** Optional host callback invoked when the user collapses or expands the pinned `Needs you` section. */
+  OnToggleNeedsYouCollapsed?: (collapsed: boolean) => void;
+  /** Label for the secondary chronological divider below the pinned `Needs you` section. */
+  SecondarySectionLabel?: string;
+  /** Optional handler invoked by the subtle `Mark all read` button when viewing Notifications. */
+  OnMarkAllNotificationsRead?: () => void;
+  /** True when there is at least one unread notification available to mark read. */
+  CanMarkAllNotificationsRead?: boolean;
   OnCollapseList?: () => void;
   OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
   /** Monotonic sequence incremented by the host when a programmatic/deep-link selection should smoothly scroll & highlight in the list. */
@@ -174,6 +188,10 @@ export class MJInboxThreadListController {
   private attachmentsBtnEl: HTMLButtonElement | null = null;
   private densityBtnEl: HTMLButtonElement | null = null;
   private listEl: HTMLElement | null = null;
+  private needsYouSectionEl: HTMLElement | null = null;
+  private needsYouHeaderEl: HTMLElement | null = null;
+  private needsYouTitleEl: HTMLElement | null = null;
+  private secondaryDividerEl: HTMLElement | null = null;
   private loadMoreWrapEl: HTMLElement | null = null;
   private loadMoreBtnEl: HTMLButtonElement | null = null;
   private loadOlderBtnEl: HTMLButtonElement | null = null;
@@ -184,6 +202,7 @@ export class MJInboxThreadListController {
   private highlightClearTimer: ReturnType<typeof setTimeout> | null = null;
   private bulkPopoverMode: 'none' | 'snooze' | 'tags' = 'none';
   private bulkNewTagValue = '';
+  private needsYouCollapsed = false;
 
   constructor(options: InboxThreadListControllerOptions) {
     this.options = { ...options, Threads: [...options.Threads] };
@@ -203,6 +222,9 @@ export class MJInboxThreadListController {
         ? [...next.MultiSelectedThreadIDs]
         : this.options.MultiSelectedThreadIDs,
     };
+    if (typeof next.NeedsYouCollapsed === 'boolean') {
+      this.needsYouCollapsed = next.NeedsYouCollapsed;
+    }
     if ((this.options.MultiSelectedThreadIDs?.length ?? 0) === 0 && this.bulkPopoverMode !== 'none') {
       this.bulkPopoverMode = 'none';
       this.bulkNewTagValue = '';
@@ -357,6 +379,10 @@ export class MJInboxThreadListController {
     this.attachmentsBtnEl = null;
     this.densityBtnEl = null;
     this.listEl = null;
+    this.needsYouSectionEl = null;
+    this.needsYouHeaderEl = null;
+    this.needsYouTitleEl = null;
+    this.secondaryDividerEl = null;
     this.loadMoreWrapEl = null;
     this.loadMoreBtnEl = null;
     this.loadOlderBtnEl = null;
@@ -406,11 +432,21 @@ export class MJInboxThreadListController {
   }
 
   private computeShellFingerprint(): string {
+    const grouped = this.options.ShowNeedsYouSection
+      ? PartitionNeedsYouThreads(this.options.Threads)
+      : null;
+    const hasNeedsYou = Boolean(grouped && grouped.NeedsYou.length > 0);
     return JSON.stringify([
       this.options.ActiveView,
       this.options.ActiveChannelLabel ?? '',
       Boolean(this.options.OnToggleHasAttachmentsOnly),
       Boolean(this.options.OnCollapseList),
+      Boolean(this.options.ShowNeedsYouSection),
+      hasNeedsYou,
+      this.options.SecondarySectionLabel ?? '',
+      this.needsYouCollapsed,
+      Boolean(this.options.OnMarkAllNotificationsRead),
+      Boolean(this.options.CanMarkAllNotificationsRead),
       this.isMultiSelectEnabled(),
       this.options.Threads.length === 0,
       Boolean(this.options.OnResolveParticipantAvatar),
@@ -466,6 +502,10 @@ export class MJInboxThreadListController {
       Boolean(this.options.HasAttachmentsOnly),
       this.options.Density,
       Boolean(this.options.OnCollapseList),
+      Boolean(this.options.ShowNeedsYouSection),
+      this.needsYouCollapsed,
+      Boolean(this.options.OnMarkAllNotificationsRead),
+      Boolean(this.options.CanMarkAllNotificationsRead),
       Boolean(this.options.OnResolveParticipantAvatar),
       selfAddresses,
       this.options.SelectedThreadID ? this.normalizeRowKey(this.options.SelectedThreadID) : '',
@@ -573,13 +613,59 @@ export class MJInboxThreadListController {
     if (!this.listEl) return;
     const threshold = this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD;
     const multiSelectedKeys = this.getSelectedThreadKeySet();
-    const desired = this.options.Threads.map((thread) => ({
-      Key: this.normalizeRowKey(thread.ID),
-      Thread: thread,
-      Fingerprint: ComputeInboxThreadRowFingerprint(thread, threshold),
-    }));
-    const nextKeys = new Set(desired.map((entry) => entry.Key));
 
+    if (this.needsYouSectionEl && this.options.ShowNeedsYouSection) {
+      const { NeedsYou, Chronological } = PartitionNeedsYouThreads(this.options.Threads);
+      if (this.needsYouTitleEl) {
+        const nextTitle = `Needs you (${NeedsYou.length})`;
+        if (this.needsYouTitleEl.textContent !== nextTitle) {
+          this.needsYouTitleEl.textContent = nextTitle;
+        }
+      }
+      const visibleAll = this.needsYouCollapsed ? Chronological : [...NeedsYou, ...Chronological];
+      const nextKeys = new Set(visibleAll.map((t) => this.normalizeRowKey(t.ID)));
+      for (const [key, el] of [...this.rowElById.entries()]) {
+        if (!nextKeys.has(key)) {
+          el.remove();
+          this.rowElById.delete(key);
+          this.rowFingerprintById.delete(key);
+        }
+      }
+      if (!this.needsYouCollapsed) {
+        this.reconcileRowSliceInContainer(
+          doc,
+          this.needsYouSectionEl,
+          this.needsYouHeaderEl?.nextSibling ?? null,
+          NeedsYou,
+          threshold,
+          multiSelectedKeys,
+        );
+      }
+      if (Chronological.length > 0) {
+        if (!this.secondaryDividerEl) {
+          const dividerLabel = this.options.SecondarySectionLabel ?? 'All Messages';
+          const divider = CreateEl(doc, 'div', 'mj-inbox-section-header mj-inbox-section-divider');
+          divider.dataset['testid'] = 'inbox-secondary-section-header';
+          divider.appendChild(CreateEl(doc, 'span', 'mj-inbox-section-title', dividerLabel));
+          this.secondaryDividerEl = divider;
+          this.listEl.insertBefore(divider, this.needsYouSectionEl.nextSibling);
+        }
+        this.reconcileRowSliceInContainer(
+          doc,
+          this.listEl,
+          this.secondaryDividerEl.nextSibling,
+          Chronological,
+          threshold,
+          multiSelectedKeys,
+        );
+      } else if (this.secondaryDividerEl) {
+        this.secondaryDividerEl.remove();
+        this.secondaryDividerEl = null;
+      }
+      return;
+    }
+
+    const nextKeys = new Set(this.options.Threads.map((t) => this.normalizeRowKey(t.ID)));
     for (const [key, el] of [...this.rowElById.entries()]) {
       if (!nextKeys.has(key)) {
         el.remove();
@@ -587,19 +673,38 @@ export class MJInboxThreadListController {
         this.rowFingerprintById.delete(key);
       }
     }
+    this.reconcileRowSliceInContainer(
+      doc,
+      this.listEl,
+      this.listEl.firstChild,
+      this.options.Threads,
+      threshold,
+      multiSelectedKeys,
+    );
+  }
 
-    let cursor: ChildNode | null = this.listEl.firstChild;
-    for (const entry of desired) {
-      const existingEl = this.rowElById.get(entry.Key);
-      const existingFp = this.rowFingerprintById.get(entry.Key);
+  private reconcileRowSliceInContainer(
+    doc: Document,
+    container: HTMLElement,
+    initialCursor: ChildNode | null,
+    threads: ReadonlyArray<InboxThreadModel>,
+    threshold: number,
+    multiSelectedKeys: Set<string>,
+  ): void {
+    let cursor = initialCursor;
+    for (const thread of threads) {
+      const key = this.normalizeRowKey(thread.ID);
+      const fingerprint = ComputeInboxThreadRowFingerprint(thread, threshold);
+      const existingEl = this.rowElById.get(key);
+      const existingFp = this.rowFingerprintById.get(key);
       let rowEl: HTMLButtonElement;
 
-      if (existingEl && existingFp === entry.Fingerprint) {
-        const selectedAttr = String(InboxIdsEqual(this.options.SelectedThreadID, entry.Thread.ID));
+      if (existingEl && existingFp === fingerprint) {
+        const selectedAttr = String(InboxIdsEqual(this.options.SelectedThreadID, thread.ID));
         if (existingEl.getAttribute('aria-selected') !== selectedAttr) {
           existingEl.setAttribute('aria-selected', selectedAttr);
         }
-        const isMulti = multiSelectedKeys.has(entry.Key);
+        const isMulti = multiSelectedKeys.has(key);
         const multiAttr = String(isMulti);
         if (existingEl.dataset['multiSelected'] !== multiAttr) {
           existingEl.dataset['multiSelected'] = multiAttr;
@@ -615,22 +720,22 @@ export class MJInboxThreadListController {
         }
         rowEl = existingEl;
       } else {
-        const freshRow = this.buildThreadRow(doc, entry.Thread, threshold, multiSelectedKeys.has(entry.Key));
+        const freshRow = this.buildThreadRow(doc, thread, threshold, multiSelectedKeys.has(key));
         if (existingEl) {
           if (cursor === existingEl) {
             cursor = freshRow;
           }
           existingEl.replaceWith(freshRow);
         }
-        this.rowElById.set(entry.Key, freshRow);
-        this.rowFingerprintById.set(entry.Key, entry.Fingerprint);
+        this.rowElById.set(key, freshRow);
+        this.rowFingerprintById.set(key, fingerprint);
         rowEl = freshRow;
       }
 
       if (rowEl === cursor) {
         cursor = cursor.nextSibling;
       } else {
-        this.listEl.insertBefore(rowEl, cursor);
+        container.insertBefore(rowEl, cursor);
       }
     }
   }
@@ -796,6 +901,19 @@ export class MJInboxThreadListController {
     });
 
     controls.append(unreadBtn);
+    if (this.options.OnMarkAllNotificationsRead) {
+      const markAllBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-subtle',
+        'Mark all read',
+        'inbox-mark-all-notifications-read-btn',
+      );
+      markAllBtn.disabled = !this.options.CanMarkAllNotificationsRead;
+      this.listeners.Add(markAllBtn, 'click', () => {
+        this.options.OnMarkAllNotificationsRead?.();
+      });
+      controls.appendChild(markAllBtn);
+    }
     if (this.options.ActiveView !== 'attachments' && this.options.OnToggleHasAttachmentsOnly) {
       const attBtn = CreateBtn(
         doc,
@@ -1382,12 +1500,30 @@ export class MJInboxThreadListController {
     });
 
     const threshold = this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD;
-    for (const thread of this.options.Threads) {
-      const key = this.normalizeRowKey(thread.ID);
-      const row = this.buildThreadRow(doc, thread, threshold, multiSelectedKeys.has(key));
-      this.rowElById.set(key, row);
-      this.rowFingerprintById.set(key, ComputeInboxThreadRowFingerprint(thread, threshold));
-      list.appendChild(row);
+    if (this.options.ShowNeedsYouSection) {
+      const { NeedsYou, Chronological } = PartitionNeedsYouThreads(this.options.Threads);
+      if (NeedsYou.length > 0) {
+        this.appendPinnedNeedsYouSection(doc, list, NeedsYou, threshold, multiSelectedKeys);
+        if (Chronological.length > 0) {
+          const dividerLabel = this.options.SecondarySectionLabel ?? 'All Messages';
+          const divider = CreateEl(doc, 'div', 'mj-inbox-section-header mj-inbox-section-divider');
+          divider.dataset['testid'] = 'inbox-secondary-section-header';
+          divider.appendChild(CreateEl(doc, 'span', 'mj-inbox-section-title', dividerLabel));
+          this.secondaryDividerEl = divider;
+          list.appendChild(divider);
+          for (const thread of Chronological) {
+            this.appendThreadRowTo(doc, list, thread, threshold, multiSelectedKeys);
+          }
+        }
+      } else {
+        for (const thread of this.options.Threads) {
+          this.appendThreadRowTo(doc, list, thread, threshold, multiSelectedKeys);
+        }
+      }
+    } else {
+      for (const thread of this.options.Threads) {
+        this.appendThreadRowTo(doc, list, thread, threshold, multiSelectedKeys);
+      }
     }
     if (this.shouldShowLoadMore() || this.shouldShowLoadOlderHistory()) {
       const label = this.shouldShowLoadMore()
@@ -1396,6 +1532,63 @@ export class MJInboxThreadListController {
       list.appendChild(this.buildLoadMoreFooter(doc, label));
     }
     return list;
+  }
+
+  private appendThreadRowTo(
+    doc: Document,
+    parent: HTMLElement,
+    thread: InboxThreadModel,
+    threshold: number,
+    multiSelectedKeys: Set<string>,
+  ): void {
+    const key = this.normalizeRowKey(thread.ID);
+    const row = this.buildThreadRow(doc, thread, threshold, multiSelectedKeys.has(key));
+    this.rowElById.set(key, row);
+    this.rowFingerprintById.set(key, ComputeInboxThreadRowFingerprint(thread, threshold));
+    parent.appendChild(row);
+  }
+
+  private appendPinnedNeedsYouSection(
+    doc: Document,
+    list: HTMLElement,
+    needsYouThreads: ReadonlyArray<InboxThreadModel>,
+    threshold: number,
+    multiSelectedKeys: Set<string>,
+  ): void {
+    const section = CreateEl(doc, 'div', 'mj-inbox-needs-you-section');
+    section.dataset['testid'] = 'inbox-needs-you-section';
+    this.needsYouSectionEl = section;
+
+    const header = CreateEl(doc, 'div', 'mj-inbox-section-header');
+    this.needsYouHeaderEl = header;
+    const toggleBtn = CreateBtn(doc, 'mj-inbox-section-toggle', '', 'inbox-needs-you-toggle');
+    toggleBtn.setAttribute('aria-expanded', String(!this.needsYouCollapsed));
+    const chevron = CreateEl(
+      doc,
+      'i',
+      this.needsYouCollapsed ? 'fa-solid fa-chevron-right' : 'fa-solid fa-chevron-down',
+    );
+    chevron.setAttribute('aria-hidden', 'true');
+    const label = CreateEl(doc, 'span', 'mj-inbox-section-title', `Needs you (${needsYouThreads.length})`);
+    this.needsYouTitleEl = label;
+    toggleBtn.append(chevron, label);
+    this.listeners.Add(toggleBtn, 'click', () => {
+      this.needsYouCollapsed = !this.needsYouCollapsed;
+      if (this.options.OnToggleNeedsYouCollapsed) {
+        this.options.OnToggleNeedsYouCollapsed(this.needsYouCollapsed);
+      } else {
+        this.Render();
+      }
+    });
+    header.appendChild(toggleBtn);
+    section.appendChild(header);
+
+    if (!this.needsYouCollapsed) {
+      for (const thread of needsYouThreads) {
+        this.appendThreadRowTo(doc, section, thread, threshold, multiSelectedKeys);
+      }
+    }
+    list.appendChild(section);
   }
 
   private buildThreadRow(
@@ -1416,6 +1609,7 @@ export class MJInboxThreadListController {
     }
     row.dataset['unread'] = String(!thread.IsRead);
     row.dataset['threadId'] = thread.ID;
+    row.dataset['itemKind'] = IsNotificationThread(thread) ? 'notification' : 'thread';
     row.dataset['testid'] = `inbox-thread-row-${thread.ID}`;
 
     const isGroupConversation = isMultiPartyConversationThread(thread, this.options.ChannelTypes);
@@ -1647,12 +1841,13 @@ export class MJInboxThreadListController {
       meta.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-ext', 'External'));
     }
 
-    if (thread.TriagePriority === 'Urgent' || thread.TriagePriority === 'High') {
+    const effectivePriority = thread.TriagePriority ?? (thread.NotificationPriority === 'High' ? 'High' : null);
+    if (effectivePriority === 'Urgent' || effectivePriority === 'High') {
       const prioClass =
-        thread.TriagePriority === 'Urgent'
+        effectivePriority === 'Urgent'
           ? 'mj-inbox-chip mj-inbox-chip-priority-urgent'
           : 'mj-inbox-chip mj-inbox-chip-priority-high';
-      meta.appendChild(CreateEl(doc, 'span', prioClass, thread.TriagePriority));
+      meta.appendChild(CreateEl(doc, 'span', prioClass, effectivePriority));
     }
 
     const activeLinks = CoalesceInboxConnectedRecords(CollectInboxRecordLinks(thread));

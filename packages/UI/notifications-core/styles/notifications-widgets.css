@@ -233,6 +233,10 @@
 }
 
 .mj-notif-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   padding: 7px 14px;
   border-radius: 6px;
   font-size: 13px;
@@ -243,7 +247,7 @@
 
 .mj-notif-btn-primary {
   background: var(--mj-brand-primary);
-  color: var(--mj-text-inverse);
+  color: var(--mj-brand-on-primary);
 }
 
 .mj-notif-btn-primary:hover:not(:disabled) {

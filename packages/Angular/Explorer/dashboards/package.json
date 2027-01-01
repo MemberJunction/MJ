@@ -206,6 +206,7 @@
     "@memberjunction/ng-media-player": "6.3.0-edge.8",
     "@memberjunction/ng-messaging-apps": "6.3.0-edge.8",
     "@memberjunction/ng-notifications": "6.3.0-edge.8",
+    "@memberjunction/notifications-core": "6.3.0-edge.8",
     "@memberjunction/ng-pages": "6.3.0-edge.8",
     "@memberjunction/ng-query-viewer": "6.3.0-edge.8",
     "@memberjunction/ng-react": "6.3.0-edge.8",

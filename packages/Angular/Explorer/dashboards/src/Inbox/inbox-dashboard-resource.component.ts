@@ -12,9 +12,11 @@ import { CompositeKey } from '@memberjunction/core';
 import type { ResourceData } from '@memberjunction/core-entities';
 import { GraphQLDataProvider, GraphQLFileStorageClient } from '@memberjunction/graphql-dataprovider';
 import { ArtifactFileService } from '@memberjunction/ng-artifacts';
-import { RegisterClass } from '@memberjunction/global';
+import { MJEventType, MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
+  INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID,
   InboxViewStateChangedEventArgs,
+  IsNotificationsChannelID,
   OpenConnectedAccountsRequestedEventArgs,
   ParseInboxViewKey,
   RecordOpenRequestedEventArgs,
@@ -28,7 +30,12 @@ import {
   type InboxWorkspaceNotificationEvent,
 } from '@memberjunction/ng-inbox-workspace';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
+import {
+  INBOX_APPLICATION_ID,
+  type NotificationNavigationIntent,
+} from '@memberjunction/notifications-core';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { TourSignals } from '@memberjunction/tours-runtime';
 import { BuildInboxAgentContext } from './inbox-agent-context';
 
 /** Well-known Application ID for `My Connected Accounts` (`metadata/applications/.my-connected-accounts-application.json`). */
@@ -67,12 +74,17 @@ const MY_CONNECTED_ACCOUNTS_APP_ID = '8FE5E5AC-46AD-4101-BE62-CF48F0C639B1';
       [InitialChannelID]="ActiveChannelID"
       [InitialAccountID]="ActiveAccountID"
       [InitialThreadID]="SelectedThreadID"
+      [InitialNotificationID]="SelectedNotificationID"
       [SchedulingOpen]="SchedulingOpen"
       [SchedulingSubView]="SchedulingSubView"
       [ExplicitQueryParams]="ExplicitQueryParams"
       (SchedulingModeChanged)="OnSchedulingModeChanged($event)"
       (RecordOpenRequested)="OnRecordOpenRequested($event)"
       (OpenConnectedAccountsRequested)="OnOpenConnectedAccountsRequested($event)"
+      (NotificationSelected)="OnNotificationSelected($event)"
+      (NotificationNavigateRequested)="OnNotificationNavigateRequested($event)"
+      (StartConnectTourRequested)="OnStartConnectTourRequested()"
+      (NotificationPreferencesRequested)="OnNotificationPreferencesRequested()"
       (ViewStateChanged)="OnViewStateChanged($event)"
       (WorkspaceLoaded)="OnWorkspaceLoaded($event)"
       (Notification)="OnInboxNotification($event)"
@@ -103,6 +115,7 @@ export class InboxDashboardResourceComponent
   public ActiveChannelID: string | null = null;
   public ActiveAccountID: string | null = null;
   public SelectedThreadID: string | null = null;
+  public SelectedNotificationID: string | null = null;
   public SchedulingOpen = false;
   public SchedulingSubView: InboxSchedulingSubView = 'team';
   /** Underlying Inbox navigation snapshot preserved across Scheduling URL round-trips (Astra H1). */
@@ -130,6 +143,7 @@ export class InboxDashboardResourceComponent
 
   public override ngOnInit(): void {
     super.ngOnInit();
+    this.ensureInboxAppAdoptedForSession();
     this.applyQueryParams(this.GetQueryParams());
     this.NotifyLoadComplete();
   }
@@ -259,11 +273,18 @@ export class InboxDashboardResourceComponent
       };
     }
     if (!this.SchedulingOpen) {
+      const urlChannel = IsNotificationsChannelID(args.ChannelID)
+        ? 'notifications'
+        : (args.ChannelID ?? null);
       this.UpdateQueryParams({
         view: args.View === 'inbox' ? null : args.View,
-        channel: args.ChannelID ?? null,
+        channel: urlChannel,
         ...(args.View === 'calendar' ? {} : { account: args.AccountID ?? null }),
-        thread: args.View === 'calendar' ? null : (args.SelectedThreadID ?? null),
+        thread:
+          args.View === 'calendar' ||
+          (this.SelectedNotificationID !== null && UUIDsEqual(args.SelectedThreadID, this.SelectedNotificationID))
+            ? null
+            : (args.SelectedThreadID ?? null),
         schedView: null,
       });
     }
@@ -288,6 +309,105 @@ export class InboxDashboardResourceComponent
     );
   }
 
+  public OnNotificationSelected(notificationId: string | null): void {
+    this.SelectedNotificationID = notificationId;
+    this.UpdateQueryParams({
+      notification: notificationId,
+      ...(notificationId ? { thread: null } : {}),
+    });
+    this.publishAgentContext();
+    this.cdr.markForCheck();
+  }
+
+  public OnStartConnectTourRequested(): void {
+    TourSignals.Instance.Emit('core.tour.launchRequest', {
+      tourKey: 'comm.inbox-connect-accounts',
+      launchSource: 'Launcher',
+    });
+  }
+
+  public OnNotificationPreferencesRequested(): void {
+    MJGlobal.Instance.RaiseEvent({
+      event: MJEventType.ComponentEvent,
+      component: this,
+      eventCode: 'MJ:OpenNotificationPreferences',
+      args: { section: 'notifications' },
+    });
+  }
+
+  public async OnNotificationNavigateRequested(intent: NotificationNavigationIntent): Promise<void> {
+    if (!this.navigationService) return;
+    switch (intent.Kind) {
+      case 'record':
+        if (intent.EntityName && intent.RecordID) {
+          await this.OnRecordOpenRequested(
+            new RecordOpenRequestedEventArgs(intent.EntityName, intent.RecordID),
+          );
+        }
+        return;
+      case 'dashboard':
+        if (intent.DashboardID) {
+          this.navigationService.OpenDashboard(intent.DashboardID, 'Dashboard');
+        }
+        return;
+      case 'view':
+        if (intent.ViewID) {
+          this.navigationService.OpenView(intent.ViewID, 'View');
+        }
+        return;
+      case 'query':
+        if (intent.QueryID) {
+          this.navigationService.OpenQuery(intent.QueryID, 'Query');
+        }
+        return;
+      case 'conversation': {
+        if (intent.ConversationID) {
+          const chatApp = this.navigationService.AppManager?.GetAppByName?.('Chat');
+          if (chatApp?.ID) {
+            await this.navigationService.SwitchToApp(chatApp.ID, 'Chat', {
+              conversationId: intent.ConversationID,
+              ...(intent.MessageID ? { messageId: intent.MessageID } : {}),
+            });
+          }
+        }
+        return;
+      }
+      case 'app': {
+        if (intent.AppName) {
+          const targetApp = this.navigationService.AppManager?.GetAppByName?.(intent.AppName);
+          if (targetApp?.ID) {
+            await this.navigationService.SwitchToApp(
+              targetApp.ID,
+              intent.NavItemName,
+              intent.QueryParams,
+            );
+          }
+        }
+        return;
+      }
+      case 'tour':
+        if (intent.TourKey) {
+          TourSignals.Instance.Emit('core.tour.launchRequest', {
+            tourKey: intent.TourKey,
+            launchSource: 'Launcher',
+          });
+        }
+        return;
+      case 'external':
+        if (intent.Url && /^https?:\/\//i.test(intent.Url.trim()) && typeof window !== 'undefined') {
+          window.open(intent.Url.trim(), '_blank', 'noopener,noreferrer');
+        }
+        return;
+      case 'inbox':
+      default:
+        return;
+    }
+  }
+
+  private ensureInboxAppAdoptedForSession(): void {
+    this.navigationService?.AppManager?.AdoptSessionApplication?.(INBOX_APPLICATION_ID);
+  }
+
   public async OnOpenConnectedAccountsRequested(
     _args: OpenConnectedAccountsRequestedEventArgs,
   ): Promise<void> {
@@ -307,6 +427,8 @@ export class InboxDashboardResourceComponent
     const rawChannel = params['channel']?.trim() || null;
     const rawAccount = params['account']?.trim() || null;
     const rawThread = params['thread']?.trim() || null;
+    const rawNotification = params['notification']?.trim() || null;
+    this.SelectedNotificationID = rawNotification;
     const isSchedulingUrl = rawView === 'scheduling';
     // Classify as a local Scheduling echo ONLY when no explicit channel change occurred and
     // we are not popping back from a channel-bearing Scheduling URL (Astra H3, R6-M2).
@@ -353,8 +475,14 @@ export class InboxDashboardResourceComponent
     if (rawSchedView === 'booking' || rawSchedView === 'team') {
       this.SchedulingSubView = rawSchedView;
     }
-    this.ActiveView = ParseInboxViewKey(params['view']);
-    this.ActiveChannelID = rawChannel;
+    const parsedView = ParseInboxViewKey(params['view']);
+    if (parsedView === 'notifications' || IsNotificationsChannelID(rawChannel)) {
+      this.ActiveView = 'inbox';
+      this.ActiveChannelID = INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID;
+    } else {
+      this.ActiveView = parsedView;
+      this.ActiveChannelID = rawChannel;
+    }
     this.ActiveAccountID = this.ActiveView === 'calendar' ? null : rawAccount;
     this.SelectedThreadID = this.ActiveView === 'calendar' ? null : rawThread;
     if (this.ActiveView !== 'calendar') {
@@ -383,29 +511,50 @@ export class InboxDashboardResourceComponent
     this.navigationService.SetAgentClientTools(this, [
       {
         Name: 'SwitchInboxView',
-        Description: 'Switch the active Inbox view (inbox, needsReply, starred, snoozed, archive, sent, attachments, calendar).',
+        Description: 'Switch the active Inbox view (inbox, needsYou, notifications, unread, needsReply, starred, snoozed, archive, sent, attachments, calendar).',
         ParameterSchema: {
           type: 'object',
           properties: {
             view: {
               type: 'string',
-              enum: ['inbox', 'needsReply', 'starred', 'snoozed', 'archive', 'sent', 'attachments', 'calendar'],
+              enum: ['inbox', 'needsYou', 'notifications', 'unread', 'needsReply', 'starred', 'snoozed', 'archive', 'sent', 'attachments', 'calendar'],
             },
           },
           required: ['view'],
         },
         Handler: async (params: Record<string, unknown>) => {
-          const nextView = ParseInboxViewKey(typeof params['view'] === 'string' ? params['view'] : null);
+          const parsedView = ParseInboxViewKey(typeof params['view'] === 'string' ? params['view'] : null);
+          const isNotificationsTarget = parsedView === 'notifications';
+          const nextView: InboxViewKey = isNotificationsTarget ? 'inbox' : parsedView;
           this.SchedulingOpen = false;
           this.ActiveView = nextView;
           this.workspace?.SyncSchedulingStateFromHost?.(false, this.SchedulingSubView);
-          this.workspace?.ApplyNavigationState({ View: nextView });
-          this.UpdateQueryParams({
-            view: nextView === 'inbox' ? null : nextView,
-            schedView: null,
-          });
+          if (isNotificationsTarget) {
+            this.ActiveChannelID = INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID;
+            this.workspace?.ApplyNavigationState({
+              View: 'inbox',
+              ChannelTypeID: INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID,
+            });
+            this.UpdateQueryParams({
+              view: null,
+              channel: 'notifications',
+              schedView: null,
+            });
+          } else {
+            this.workspace?.ApplyNavigationState({ View: nextView });
+            this.UpdateQueryParams({
+              view: nextView === 'inbox' ? null : nextView,
+              schedView: null,
+            });
+          }
           this.publishAgentContext();
-          return { Success: true, Data: { ActiveView: nextView } };
+          return {
+            Success: true,
+            Data: {
+              ActiveView: nextView,
+              ActiveChannelID: isNotificationsTarget ? 'notifications' : this.ActiveChannelID,
+            },
+          };
         },
       },
       {

@@ -1,5 +1,8 @@
 import type { NotificationNavigationIntent } from './types.js';
 
+/** Well-known Application ID for Unified Inbox (`metadata/applications/.inbox-application.json`). */
+export const INBOX_APPLICATION_ID = '78B0C46C-2E66-4956-9FBF-71B204FEFB68';
+
 /** Parsed query parameters from a deep link targeting the Unified Inbox. */
 export interface ParsedNotificationDeepLink {
   NotificationID: string | null;

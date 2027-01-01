@@ -23,14 +23,16 @@ import {
   StripTeamsAttachmentPlaceholders,
   StripTeamsHostedContentImages,
 } from '../engines/message-format.engine.js';
-import type {
-  InboxAccountModel,
-  InboxChannelTypeModel,
-  InboxParticipantModel,
-  InboxPromotionSinkModel,
-  InboxProviderActionDescriptorModel,
-  InboxSourceChannelKind,
-  InboxThreadModel,
+import {
+  INBOX_NOTIFICATIONS_DRIVER_CLASS,
+  IsNotificationThread,
+  type InboxAccountModel,
+  type InboxChannelTypeModel,
+  type InboxParticipantModel,
+  type InboxPromotionSinkModel,
+  type InboxProviderActionDescriptorModel,
+  type InboxSourceChannelKind,
+  type InboxThreadModel,
 } from '../types/inbox-models.js';
 
 /** Minimal tracked DOM listener entry for deterministic `Destroy()` cleanup. */
@@ -921,6 +923,9 @@ export function NormalizeVendorChannelDisplayName(
 ): string {
   const withoutOpenAppTag = (displayName ?? '').trim().replace(/\s*\(\s*OpenApp\s*\)\s*$/i, '').trim();
   const lower = withoutOpenAppTag.toLowerCase();
+  if (driverClass === INBOX_NOTIFICATIONS_DRIVER_CLASS || sourceChannelKind === 'Notifications' || lower === 'notifications') {
+    return 'Notifications';
+  }
   if (driverClass === 'OutlookGraph' || lower === 'microsoft outlook' || lower === 'outlook mail') {
     return 'Outlook';
   }
@@ -1074,6 +1079,7 @@ export function GetChannelDeclaredActions(
 
 /** Recognized vendor icon keys for crisp inline SVG channel badges. */
 export type InboxVendorIconKind =
+  | 'notifications'
   | 'outlook'
   | 'teams'
   | 'slack'
@@ -1094,6 +1100,7 @@ export function ResolveVendorIconKind(input: {
   const dc = (input.ChannelDriverClass ?? input.DriverClass ?? '').trim();
   const label = (input.ChannelDisplayName ?? input.DisplayName ?? '').trim().toLowerCase();
   const kind = input.SourceChannelKind;
+  if (kind === 'Notifications' || dc === INBOX_NOTIFICATIONS_DRIVER_CLASS || label === 'notifications') return 'notifications';
   if (kind === 'Teams' || dc === 'TeamsDelegatedChat' || dc === 'TeamsDelegatedChannels' || label.includes('teams')) return 'teams';
   if (kind === 'Slack' || label.includes('slack')) return 'slack';
   if (kind === 'Calendar' || label.includes('calendar')) return 'calendar';
@@ -1139,6 +1146,25 @@ export function CreateVendorChannelIcon(
   svg.dataset['vendor'] = kind;
 
   switch (kind) {
+    case 'notifications': {
+      svg.append(
+        svgNode(doc, 'path', {
+          d: 'M8 2.1C5.7 2.1 4.1 3.8 4.1 6.1V8.8L2.8 10.7C2.6 11 2.8 11.4 3.2 11.4H12.8C13.2 11.4 13.4 11 13.2 10.7L11.9 8.8V6.1C11.9 3.8 10.3 2.1 8 2.1Z',
+          stroke: 'currentColor',
+          'stroke-width': '1.35',
+          'stroke-linejoin': 'round',
+          fill: 'currentColor',
+          'fill-opacity': '0.16',
+        }),
+        svgNode(doc, 'path', {
+          d: 'M6.4 12.6C6.7 13.5 7.3 14 8 14C8.7 14 9.3 13.5 9.6 12.6',
+          stroke: 'currentColor',
+          'stroke-width': '1.35',
+          'stroke-linecap': 'round',
+        }),
+      );
+      break;
+    }
     case 'outlook': {
       svg.append(
         svgNode(doc, 'rect', { x: '4.5', y: '3', width: '10', height: '10', rx: '2', stroke: 'currentColor', 'stroke-width': '1.35', opacity: '0.78' }),
@@ -1333,6 +1359,24 @@ export function BuildThreadAvatarElement(
   },
 ): HTMLElement {
   const size = options?.Size ?? 'list';
+  if (IsNotificationThread(thread)) {
+    const notifAvatar = CreateEl(doc, 'span', 'mj-inbox-avatar mj-inbox-notification-avatar');
+    notifAvatar.dataset['size'] = size;
+    notifAvatar.dataset['priority'] = (thread.NotificationPriority ?? 'Normal').toLowerCase();
+    notifAvatar.dataset['testid'] = 'inbox-notification-avatar';
+    notifAvatar.setAttribute('aria-hidden', 'true');
+    const rawIcon = (thread.NotificationIconClass ?? '').trim();
+    const safeIcon = rawIcon && /^[a-z0-9 -]+$/i.test(rawIcon) ? rawIcon : '';
+    const iconClass = safeIcon
+      ? /\b(fa-solid|fa-regular|fa-brands|fa-light|fas|far|fab)\b/i.test(safeIcon)
+        ? safeIcon
+        : `fa-solid ${safeIcon}`
+      : 'fa-solid fa-bell';
+    const iconEl = CreateEl(doc, 'i', iconClass);
+    iconEl.setAttribute('aria-hidden', 'true');
+    notifAvatar.appendChild(iconEl);
+    return notifAvatar;
+  }
   const rawIconUrl = (thread.ChannelIconUrl ?? '').trim();
   if (
     rawIconUrl &&

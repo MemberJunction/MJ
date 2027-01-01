@@ -21,6 +21,7 @@ import {
 } from '@memberjunction/ng-base-application';
 import { Metadata, EntityInfo, LogStatus, LogError, StartupManager, CompositeKey, EncodeNewRecordValuesForURL, IsNewEntityRecordUrlId, NEW_ENTITY_RECORD_URL_ID, NEW_RECORD_VALUES_QUERY_PARAM, RecordUrlMatchesTab, ResourceUrlsEquivalent, type IMetadataProvider } from '@memberjunction/core';
 import { MJEventType, MJGlobal, uuidv4 , UUIDsEqual } from '@memberjunction/global';
+import { INBOX_APPLICATION_ID } from '@memberjunction/notifications-core';
 import { EventCodes, NavigationService, SharedService, SYSTEM_APP_ID, TitleService, DeveloperModeService, ThemeService, HomeAppPinService, ActivityService, ActivityItem, SetRecordOpenStyle, RecordOpenStyle, IsRecordsRegionTab, IsRecordsTabConfiguration, NormalizeRecordIdForMatch, FormatEntityRecordDisplayTitle, ResolveRecordTabDisplayTitle, FORM_MODE_QUERY_PARAM, ReadStandardFormQuery, FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem, ResolveRetiredApplication } from '@memberjunction/ng-shared';
 import { StartupValidationService } from '../services/startup-validation.service';
 import { LazyModuleRegistry } from '../services/lazy-module-registry';
@@ -885,10 +886,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /** @deprecated Use {@link UnreadNotificationCount}. */
   set unreadNotificationCount(value) {
     this.UnreadNotificationCount = value;
-  } // Notification badge count
-
-  /** True while the header Notifications dropdown popover is open. */
-  NotificationsPopoverOpen = false;
+  } // Notification badge count (unread notifications only — Decision A5)
 
   // Global Activity indicator (P3)
   ActivityItems: ActivityItem[] = [];
@@ -2242,6 +2240,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // Listen for avatar updates from settings page
     this.subscriptions.push(
       MJGlobal.Instance.GetEventListener(false).subscribe(async (updateEvent) => {
+        if (updateEvent.eventCode === 'MJ:OpenNotificationPreferences') {
+          this.OnPaletteSettingsRequested();
+          return;
+        }
         if (updateEvent.eventCode === EventCodes.AvatarUpdated) {
           const md = this.ProviderToUse;
           const currentUserInfo = md.CurrentUser;
@@ -4184,7 +4186,6 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private closeStockHeaderSurfaces(): void {
     this.MobileNavOpen = false;
     this.UserMenuVisible = false;
-    this.NotificationsPopoverOpen = false;
     this.ActivityOpen = false;
     this.IsSearchOpen = false;
   }
@@ -4682,7 +4683,6 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.UserMenuVisible = !this.UserMenuVisible;
 
     if (this.UserMenuVisible) {
-      this.NotificationsPopoverOpen = false;
       this.ActivityOpen = false;
       // Close menu when clicking outside .user-menu. CAPTURE phase so clicks whose
       // bubbling something stopped (e.g. the origin crumb's GL-focus
@@ -5835,11 +5835,6 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           return;
       }
 
-      if (event.key === 'Escape' && this.NotificationsPopoverOpen) {
-          this.NotificationsPopoverOpen = false;
-          this.cdr.detectChanges();
-          return;
-      }
       const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
       const isCtrlOrCmd = isMac ? event.metaKey : event.ctrlKey;
       if (!isCtrlOrCmd) {
@@ -5986,7 +5981,6 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     event.stopPropagation();
     this.ActivityOpen = !this.ActivityOpen;
     if (this.ActivityOpen) {
-      this.NotificationsPopoverOpen = false;
       this.UserMenuVisible = false;
     }
     this.cdr.detectChanges();
@@ -5997,41 +5991,22 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     return this.ToggleActivity(event);
   }
 
-  /** Toggle the anchored header Notifications popover. */
-  ToggleNotificationsPopover(event: Event): void {
-    event.stopPropagation();
-    this.NotificationsPopoverOpen = !this.NotificationsPopoverOpen;
-    if (this.NotificationsPopoverOpen) {
-      this.ActivityOpen = false;
-      this.UserMenuVisible = false;
-    }
-    this.cdr.detectChanges();
-  }
-
-  /** Close the anchored header Notifications popover. */
-  CloseNotificationsPopover(): void {
-    if (this.NotificationsPopoverOpen) {
-      this.NotificationsPopoverOpen = false;
-      this.cdr.detectChanges();
-    }
-  }
-
-  /** Open the full Notifications tab from the popover footer. */
-  OnNotificationPopoverViewAll(): void {
+  /**
+   * Handle the header notification bell click (Decisions A1 & A5):
+   * Auto-adopts the Unified Inbox app for the session if needed and jumps directly to
+   * `/app/inbox?view=notifications` (no intermediate dropdown popover).
+   */
+  public OnNotificationsBellClick(event?: Event): void {
+    event?.stopPropagation();
     if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
       Kind: 'user-menu',
       Label: 'notifications'
     })) {
       return;
     }
-    this.CloseNotificationsPopover();
+    this.ActivityOpen = false;
+    this.UserMenuVisible = false;
     this.showNotifications();
-  }
-
-  /** Open the Profile/Preferences dialog from the popover gear shortcut. */
-  OnNotificationPopoverPreferences(): void {
-    this.CloseNotificationsPopover();
-    this.OnPaletteSettingsRequested();
   }
 
   /** Clear finished activities from the tracker. */
@@ -6044,17 +6019,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     return this.ClearFinishedActivity();
   }
 
-  /** Close header drawers/popovers (Activity, Notifications, Tours) when clicking anywhere outside them. */
+  /** Close header drawers/popovers (Activity, Tours) when clicking anywhere outside them. */
   @HostListener('document:click', ['$event'])
   onDocumentClickCloseActivity(event?: Event): void {
     const target = event?.target as HTMLElement | null;
     let changed = false;
     if (this.ActivityOpen && !target?.closest?.('.activity-indicator')) {
       this.ActivityOpen = false;
-      changed = true;
-    }
-    if (this.NotificationsPopoverOpen && !target?.closest?.('.notification-wrap')) {
-      this.NotificationsPopoverOpen = false;
       changed = true;
     }
     if (
@@ -6339,18 +6310,44 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       args: {}
     });
 
-    // Open notifications in a tab
-    // Use 'Custom' resource type with explicit driverClass to load NotificationsResource component
-    this.tabService.OpenTab({
-      ApplicationId: SYSTEM_APP_ID,
-      Title: 'Notifications',
-      Configuration: {
-        resourceType: 'Custom',
-        driverClass: 'NotificationsResource',
-        route: 'notifications'
-      },
-      IsPinned: false
-    });
+    const inboxAppId =
+      this.appManager?.GetAppByPath?.('inbox')?.ID ??
+      this.appManager?.GetAppByName?.('Inbox')?.ID ??
+      INBOX_APPLICATION_ID;
+
+    // Decision A1: Session auto-adopt Inbox app when clicking the bell or opening notifications.
+    this.appManager?.AdoptSessionApplication?.(inboxAppId);
+
+    // Decision A5: Jump directly to Unified Inbox Notifications view.
+    const openFallbackTab = (): void => {
+      this.tabService.OpenTab({
+        ApplicationId: SYSTEM_APP_ID,
+        Title: 'Notifications',
+        Configuration: {
+          resourceType: 'Custom',
+          driverClass: 'NotificationsResource',
+          route: 'notifications'
+        },
+        IsPinned: false
+      });
+    };
+
+    if (this.navigationService?.SwitchToApp) {
+      void this.navigationService
+        .SwitchToApp(inboxAppId, 'Inbox', { view: 'notifications' })
+        .then((switched) => {
+          if (switched === false) {
+            openFallbackTab();
+          }
+        })
+        .catch(() => {
+          openFallbackTab();
+        });
+      return;
+    }
+
+    // Fallback for stripped test shells without NavigationService: open NotificationsResource redirect shim.
+    openFallbackTab();
   }
 
   /**
