@@ -741,7 +741,7 @@ export const CORE_CARD_DESCRIPTOR: PrimitiveComponentDescriptor = {
       DefaultValue: CARD_DEFAULTS.Selected,
       BuiltInValues: ['false', 'true'],
       OpenAxis: false,
-      Description: 'Applies .is-selected state styling (ignored when sunken).',
+      Description: 'Applies .is-selected state styling only (ignored when sunken). Bind Pressed for a toggle, since Selected never sets aria-pressed.',
     },
     {
       Name: 'Hovered',
@@ -750,6 +750,14 @@ export const CORE_CARD_DESCRIPTOR: PrimitiveComponentDescriptor = {
       BuiltInValues: ['false', 'true'],
       OpenAxis: false,
       Description: 'Applies .is-hover state class programmatically.',
+    },
+    {
+      Name: 'Pressed',
+      Kind: 'nullable-boolean',
+      DefaultValue: CARD_DEFAULTS.Pressed,
+      BuiltInValues: ['null', 'false', 'true'],
+      OpenAxis: false,
+      Description: 'Toggle button state mapped to aria-pressed; true also applies selected styling. Leave null when activating the card navigates or opens something.',
     },
     {
       Name: 'Disabled',
@@ -910,7 +918,7 @@ export const CORE_STAT_TILE_DESCRIPTOR: PrimitiveComponentDescriptor = {
       DefaultValue: STAT_TILE_DEFAULTS.Selected,
       BuiltInValues: ['false', 'true'],
       OpenAxis: false,
-      Description: 'Applies selected card styling.',
+      Description: 'Applies selected card styling only. Bind Pressed for a toggle, since Selected never sets aria-pressed.',
     },
     {
       Name: 'Hovered',
@@ -919,6 +927,14 @@ export const CORE_STAT_TILE_DESCRIPTOR: PrimitiveComponentDescriptor = {
       BuiltInValues: ['false', 'true'],
       OpenAxis: false,
       Description: 'Applies hover state programmatically.',
+    },
+    {
+      Name: 'Pressed',
+      Kind: 'nullable-boolean',
+      DefaultValue: STAT_TILE_DEFAULTS.Pressed,
+      BuiltInValues: ['null', 'false', 'true'],
+      OpenAxis: false,
+      Description: 'Toggle button state mapped to aria-pressed; true also applies selected styling. Leave null when activating the tile navigates or opens something.',
     },
     {
       Name: 'Disabled',

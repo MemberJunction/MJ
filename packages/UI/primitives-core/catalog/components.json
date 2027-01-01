@@ -326,6 +326,18 @@
         },
         {
           "builtInValues": [
+            "null",
+            "false",
+            "true"
+          ],
+          "defaultValue": null,
+          "description": "Toggle button state mapped to aria-pressed; true also applies selected styling. Leave null when activating the card navigates or opens something.",
+          "kind": "nullable-boolean",
+          "name": "Pressed",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
             "none",
             "control",
             "surface",
@@ -348,7 +360,7 @@
             "true"
           ],
           "defaultValue": false,
-          "description": "Applies .is-selected state styling (ignored when sunken).",
+          "description": "Applies .is-selected state styling only (ignored when sunken). Bind Pressed for a toggle, since Selected never sets aria-pressed.",
           "kind": "boolean",
           "name": "Selected",
           "openAxis": false
@@ -1048,11 +1060,23 @@
         },
         {
           "builtInValues": [
+            "null",
+            "false",
+            "true"
+          ],
+          "defaultValue": null,
+          "description": "Toggle button state mapped to aria-pressed; true also applies selected styling. Leave null when activating the tile navigates or opens something.",
+          "kind": "nullable-boolean",
+          "name": "Pressed",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
             "false",
             "true"
           ],
           "defaultValue": false,
-          "description": "Applies selected card styling.",
+          "description": "Applies selected card styling only. Bind Pressed for a toggle, since Selected never sets aria-pressed.",
           "kind": "boolean",
           "name": "Selected",
           "openAxis": false

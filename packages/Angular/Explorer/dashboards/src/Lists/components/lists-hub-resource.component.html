@@ -92,21 +92,20 @@
             <i class="fa-solid fa-angles-right" aria-hidden="true"></i>
           </button>
 
-          <div class="lists-hub-collapsed-pills" role="tablist" aria-label="Lists sections">
+          <nav class="lists-hub-collapsed-pills" aria-label="Lists sections">
             @for (item of Sections; track item.Key) {
               <button
                 type="button"
-                role="tab"
                 class="lists-collapsed-pill"
                 [attr.data-testid]="'lists-hub-collapsed-nav-' + item.Key"
                 [class.active]="ActiveSection === item.Key"
-                [attr.aria-selected]="ActiveSection === item.Key"
+                [attr.aria-current]="ActiveSection === item.Key ? 'page' : null"
                 (click)="SelectSection(item.Key)">
                 <i [class]="item.Icon" aria-hidden="true"></i>
                 <span>{{ item.ShortLabel }}</span>
               </button>
             }
-          </div>
+          </nav>
         </div>
       }
 

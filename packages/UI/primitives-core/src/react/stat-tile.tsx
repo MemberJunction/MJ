@@ -9,6 +9,7 @@ import {
 import { Badge } from './badge.js';
 import { Icon } from './icon.js';
 import { Metric } from './metric.js';
+import { IsOwnUnmodifiedKeyEvent } from './own-key-event.js';
 import { MergeCssVarStyle } from './style-utils.js';
 
 /** Props for the plain Web React `StatTile` binding. */
@@ -34,6 +35,7 @@ export function StatTile(props: StatTileProps) {
     Interactive,
     Selected,
     Hovered,
+    Pressed,
     Disabled,
     Size,
     Tone,
@@ -72,6 +74,7 @@ export function StatTile(props: StatTileProps) {
     Interactive,
     Selected,
     Hovered: Boolean(Hovered) || isHovered,
+    Pressed,
     Disabled,
     Size,
     Tone,
@@ -107,7 +110,7 @@ export function StatTile(props: StatTileProps) {
   };
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!computed.IsInteractive || computed.IsDisabled) {
+    if (!computed.IsInteractive || computed.IsDisabled || !IsOwnUnmodifiedKeyEvent(event)) {
       return;
     }
     if (event.key === 'Enter' || event.key === ' ') {
@@ -119,7 +122,7 @@ export function StatTile(props: StatTileProps) {
   };
 
   const onKeyUp = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!computed.IsInteractive || computed.IsDisabled) {
+    if (!computed.IsInteractive || computed.IsDisabled || !IsOwnUnmodifiedKeyEvent(event)) {
       return;
     }
     if (event.key === ' ') {

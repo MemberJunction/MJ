@@ -45,9 +45,11 @@ export interface MJCardContract {
   Level?: 'sunken' | 'base' | 'elevated' | 'overlay' | 'bare' | (string & Record<never, never>);
   /** Card inner padding mapped to --mj-space-* tokens. (default: "md") */
   Padding?: 'none' | 'xs' | 'sm' | 'md' | 'lg' | (string & Record<never, never>);
+  /** Toggle button state mapped to aria-pressed; true also applies selected styling. Leave null when activating the card navigates or opens something. (default: null) */
+  Pressed?: boolean | null;
   /** Card corner radius mapped to --mj-radius-* tokens. (default: "surface") */
   Radius?: 'none' | 'control' | 'surface' | 'overlay' | 'pill' | 'sm' | 'md' | 'lg' | 'full' | (string & Record<never, never>);
-  /** Applies .is-selected state styling (ignored when sunken). (default: false) */
+  /** Applies .is-selected state styling only (ignored when sunken). Bind Pressed for a toggle, since Selected never sets aria-pressed. (default: false) */
   Selected?: boolean;
   /** Open semantic tone axis (--mj-tone-<name>-*). (default: "neutral") */
   Tone?: 'neutral' | 'success' | 'warning' | 'error' | 'info' | (string & Record<never, never>);
@@ -149,7 +151,9 @@ export interface MJStatTileContract {
   Label?: 'Metric' | (string & Record<never, never>);
   /** Underlying card surface level. (default: "elevated") */
   Level?: 'sunken' | 'base' | 'elevated' | 'overlay' | 'bare' | (string & Record<never, never>);
-  /** Applies selected card styling. (default: false) */
+  /** Toggle button state mapped to aria-pressed; true also applies selected styling. Leave null when activating the tile navigates or opens something. (default: null) */
+  Pressed?: boolean | null;
+  /** Applies selected card styling only. Bind Pressed for a toggle, since Selected never sets aria-pressed. (default: false) */
   Selected?: boolean;
   /** Tile scale (xs enables compact desktop-widget 28px control height floor). (default: "md") */
   Size?: 'xs' | 'sm' | 'md' | 'lg' | (string & Record<never, never>);

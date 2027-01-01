@@ -29,8 +29,7 @@ import {
   type StructuralDocument,
   type StructuralElement,
 } from '../core/index.js';
-
-type BooleanInputValue = boolean | string | null | undefined;
+import { OptionalBooleanAttribute, type BooleanInputValue } from './optional-boolean-attribute.js';
 
 const CONTAINER_SYNC_CALLBACKS = new WeakMap<HTMLElement, Set<() => void>>();
 const PENDING_SYNC_CONTAINERS = new WeakSet<HTMLElement>();
@@ -50,13 +49,6 @@ function scheduleContainerRovingSync(container: HTMLElement): void {
       cb();
     }
   });
-}
-
-function optionalBooleanAttribute(value: BooleanInputValue): boolean | null {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  return booleanAttribute(value);
 }
 
 function readOwnCssVar(vars: Readonly<Record<string, string>>, key: string): string | null {
@@ -133,7 +125,7 @@ export class MJRowComponent implements OnDestroy {
   public readonly Selected = input(false, { transform: booleanAttribute });
   public readonly Hovered = input(false, { transform: booleanAttribute });
   public readonly Pressed = input<boolean | null, BooleanInputValue>(null, {
-    transform: optionalBooleanAttribute,
+    transform: OptionalBooleanAttribute,
   });
   public readonly Disabled = input(false, { transform: booleanAttribute });
   public readonly Tone = input<string>('neutral');

@@ -16,6 +16,7 @@ import {
   MJRowLeadingDirective,
   MJRowTrailingDirective,
   MJStatTileComponent,
+  MJStatTileFooterDirective,
   MJSurfaceBodyDirective,
   MJSurfaceComponent,
   MJSurfaceFooterDirective,
@@ -473,8 +474,10 @@ describe('Gate G3 Cross-Surface Parity (Angular, Web React, ComponentSpec primit
     expect(ngIcon.getAttribute('role')).toBe('img');
     expect(reactView.getByTestId('react-icon').getAttribute('role')).toBe('img');
     expect(reactView.getByTestId('spec-icon').getAttribute('aria-label')).toBe('Verified');
-    expect(ngCard.getAttribute('aria-pressed')).toBe('true');
-    expect(reactView.getByTestId('react-card').getAttribute('aria-pressed')).toBe('true');
+    // Selected is visual only: aria-pressed comes from Pressed alone, as on mj-row.
+    expect(ngCard.classList.contains('is-selected')).toBe(true);
+    expect(ngCard.hasAttribute('aria-pressed')).toBe(false);
+    expect(reactView.getByTestId('react-card').hasAttribute('aria-pressed')).toBe(false);
 
     // React Native parity checks
     expect(ResolveNativeBadgeStyle({ Tone: 'success', Variant: 'solid', Size: 'md', Pill: true }).ContainerStyle.borderRadius).toBe(9999);
@@ -482,5 +485,212 @@ describe('Gate G3 Cross-Surface Parity (Angular, Web React, ComponentSpec primit
     expect(ResolveNativeCardStyle({ Level: 'sunken', Selected: true }).borderColor).not.toBe('rgb(0, 118, 182)');
     expect(ResolveNativeStatTileStyle({ Size: 'xs', CoarsePointer: true }).minHeight).toBe(44);
     expect(ResolveNativeIconProps({ Name: 'check', Size: 'lg', AriaLabel: 'Verified' }).SizePx).toBe(24);
+  });
+});
+
+@Component({
+  standalone: true,
+  imports: [MJCardComponent, MJStatTileComponent, MJStatTileFooterDirective],
+  template: `
+    <mj-card [Interactive]="interactive()" [Disabled]="disabled()" (AfterActivate)="activations.push('mj-card')">
+      <button type="button">Nested</button>
+    </mj-card>
+    <mj-stat-tile
+      Label="Saved Views"
+      [Value]="4"
+      [Interactive]="interactive()"
+      [Disabled]="disabled()"
+      (AfterActivate)="activations.push('mj-stat-tile')"
+    >
+      <div mjStatTileFooter><button type="button">Nested</button></div>
+    </mj-stat-tile>
+  `,
+})
+class AngularKeyboardHostComponent {
+  public readonly interactive = signal(true);
+  public readonly disabled = signal(false);
+  public readonly activations: string[] = [];
+}
+
+/** Dispatches a cancelable key event and reports whether a handler prevented its default action. */
+function pressKey(
+  target: HTMLElement,
+  type: 'keydown' | 'keyup',
+  key: string,
+  modifiers: KeyboardEventInit = {},
+): boolean {
+  const event = new KeyboardEvent(type, { key, bubbles: true, cancelable: true, ...modifiers });
+  target.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+describe.each(['mj-card', 'mj-stat-tile'])('Angular %s keyboard activation', (selector) => {
+  afterEach(() => {
+    TestBed.resetTestingModule();
+  });
+
+  function setup(state: { interactive?: boolean; disabled?: boolean } = {}) {
+    const fixture = TestBed.createComponent(AngularKeyboardHostComponent);
+    fixture.componentInstance.interactive.set(state.interactive ?? true);
+    fixture.componentInstance.disabled.set(state.disabled ?? false);
+    fixture.detectChanges();
+    const host = fixture.nativeElement.querySelector(selector) as HTMLElement;
+    const nested = host.querySelector('button') as HTMLButtonElement;
+    return { host, nested, activations: fixture.componentInstance.activations };
+  }
+
+  it('prevents the page scroll on Space keydown and activates once on keyup', () => {
+    const { host, activations } = setup();
+    expect(pressKey(host, 'keydown', ' ')).toBe(true);
+    expect(activations).toEqual([]);
+    pressKey(host, 'keyup', ' ');
+    expect(activations).toEqual([selector]);
+  });
+
+  it('activates on Enter keydown', () => {
+    const { host, activations } = setup();
+    expect(pressKey(host, 'keydown', 'Enter')).toBe(true);
+    expect(activations).toEqual([selector]);
+  });
+
+  it.each([
+    ['passive', { interactive: false }],
+    ['disabled', { disabled: true }],
+  ])('leaves Space alone when %s', (_name, state) => {
+    const { host, activations } = setup(state);
+    expect(pressKey(host, 'keydown', ' ')).toBe(false);
+    expect(pressKey(host, 'keyup', ' ')).toBe(false);
+    expect(activations).toEqual([]);
+  });
+
+  it('leaves Space and Enter on a nested control to that control', () => {
+    const { nested, activations } = setup();
+    expect(pressKey(nested, 'keydown', ' ')).toBe(false);
+    expect(pressKey(nested, 'keyup', ' ')).toBe(false);
+    expect(pressKey(nested, 'keydown', 'Enter')).toBe(false);
+    expect(activations).toEqual([]);
+  });
+
+  it('leaves Enter with a modifier key to the browser', () => {
+    const { host, activations } = setup();
+    expect(pressKey(host, 'keydown', 'Enter', { metaKey: true })).toBe(false);
+    expect(pressKey(host, 'keydown', 'Enter', { ctrlKey: true })).toBe(false);
+    expect(activations).toEqual([]);
+  });
+});
+
+describe.each(['Card', 'StatTile'] as const)('React %s keyboard activation', (name) => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  function setup(state: { Interactive?: boolean; Disabled?: boolean } = {}) {
+    const activations: string[] = [];
+    const props = {
+      'data-testid': 'host',
+      Interactive: state.Interactive ?? true,
+      Disabled: state.Disabled ?? false,
+      OnAfterActivate: () => activations.push(name),
+    };
+    const nestedButton = createElement('button', { type: 'button', onClick: (event: { stopPropagation(): void }) => event.stopPropagation() }, 'Nested');
+    const view = renderReact(
+      name === 'Card'
+        ? createElement(Card, props, nestedButton)
+        : createElement(StatTile, { ...props, Label: 'Saved Views', Value: 4, FooterSlot: nestedButton }),
+    );
+    const host = view.getByTestId('host');
+    return { host, nested: host.querySelector('button') as HTMLButtonElement, activations };
+  }
+
+  it('prevents the page scroll on Space keydown and activates once on keyup', () => {
+    const { host, activations } = setup();
+    expect(pressKey(host, 'keydown', ' ')).toBe(true);
+    expect(activations).toEqual([]);
+    pressKey(host, 'keyup', ' ');
+    expect(activations).toEqual([name]);
+  });
+
+  it('activates on Enter keydown', () => {
+    const { host, activations } = setup();
+    expect(pressKey(host, 'keydown', 'Enter')).toBe(true);
+    expect(activations).toEqual([name]);
+  });
+
+  it.each([
+    ['passive', { Interactive: false }],
+    ['disabled', { Disabled: true }],
+  ])('leaves Space alone when %s', (_name, state) => {
+    const { host, activations } = setup(state);
+    expect(pressKey(host, 'keydown', ' ')).toBe(false);
+    expect(pressKey(host, 'keyup', ' ')).toBe(false);
+    expect(activations).toEqual([]);
+  });
+
+  it('leaves Space and Enter on a nested control to that control', () => {
+    const { nested, activations } = setup();
+    expect(pressKey(nested, 'keydown', ' ')).toBe(false);
+    expect(pressKey(nested, 'keyup', ' ')).toBe(false);
+    expect(pressKey(nested, 'keydown', 'Enter')).toBe(false);
+    expect(activations).toEqual([]);
+  });
+
+  it('leaves Enter with a modifier key to the browser', () => {
+    const { host, activations } = setup();
+    expect(pressKey(host, 'keydown', 'Enter', { metaKey: true })).toBe(false);
+    expect(pressKey(host, 'keydown', 'Enter', { ctrlKey: true })).toBe(false);
+    expect(activations).toEqual([]);
+  });
+});
+
+@Component({
+  standalone: true,
+  imports: [MJCardComponent, MJStatTileComponent],
+  template: `
+    <mj-card id="ng-card-unset" Interactive />
+    <mj-card id="ng-card-bound" Interactive [Pressed]="pressed()" />
+    <mj-stat-tile id="ng-tile-unset" Interactive Label="Saved Views" [Value]="4" />
+    <mj-stat-tile id="ng-tile-bound" Interactive Label="Saved Views" [Value]="4" [Pressed]="pressed()" />
+  `,
+})
+class AngularPressedStateHostComponent {
+  public readonly pressed = signal(false);
+}
+
+describe('Interactive card and stat-tile pressed state', () => {
+  afterEach(() => {
+    TestBed.resetTestingModule();
+  });
+
+  function expectPressedState(unset: HTMLElement, bound: HTMLElement, pressed: boolean): void {
+    expect(unset.getAttribute('role')).toBe('button');
+    expect(unset.hasAttribute('aria-pressed')).toBe(false);
+    expect(bound.getAttribute('aria-pressed')).toBe(String(pressed));
+    expect(bound.classList.contains('is-selected')).toBe(pressed);
+  }
+
+  it.each(['card', 'tile'])('Angular %s is a plain button until Pressed is bound', (kind) => {
+    const fixture = TestBed.createComponent(AngularPressedStateHostComponent);
+    const find = (suffix: string) => fixture.nativeElement.querySelector(`#ng-${kind}-${suffix}`) as HTMLElement;
+    for (const pressed of [false, true]) {
+      fixture.componentInstance.pressed.set(pressed);
+      fixture.detectChanges();
+      expectPressedState(find('unset'), find('bound'), pressed);
+    }
+  });
+
+  it.each([false, true])('React card and stat-tile are plain buttons until Pressed is set (%s)', (pressed) => {
+    const view = renderReact(
+      createElement(
+        'div',
+        null,
+        createElement(Card, { 'data-testid': 'card-unset', Interactive: true }),
+        createElement(Card, { 'data-testid': 'card-bound', Interactive: true, Pressed: pressed }),
+        createElement(StatTile, { 'data-testid': 'tile-unset', Interactive: true, Label: 'Views', Value: 4 }),
+        createElement(StatTile, { 'data-testid': 'tile-bound', Interactive: true, Label: 'Views', Value: 4, Pressed: pressed }),
+      ),
+    );
+    expectPressedState(view.getByTestId('card-unset'), view.getByTestId('card-bound'), pressed);
+    expectPressedState(view.getByTestId('tile-unset'), view.getByTestId('tile-bound'), pressed);
+    view.unmount();
   });
 });

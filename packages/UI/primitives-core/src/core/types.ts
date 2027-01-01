@@ -267,6 +267,8 @@ export interface CardInputProps {
   Interactive?: boolean | null;
   Selected?: boolean | null;
   Hovered?: boolean | null;
+  /** Toggle state for `aria-pressed`. Leave unset when activation navigates or opens something. */
+  Pressed?: boolean | null;
   Disabled?: boolean | null;
   Frameless?: boolean | null;
   Padding?: SurfacePadding | null;
@@ -330,6 +332,8 @@ export interface StatTileInputProps {
   Interactive?: boolean | null;
   Selected?: boolean | null;
   Hovered?: boolean | null;
+  /** Toggle state for `aria-pressed`. Leave unset when activation navigates or opens something. */
+  Pressed?: boolean | null;
   Disabled?: boolean | null;
   Size?: StatTileSize | null;
   Tone?: PrimitiveTone | null;

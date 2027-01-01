@@ -104,6 +104,11 @@
   color: var(--mj-brand-primary);
 }
 
+.rail-mode-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: -2px;
+}
+
 /* Command Studio Rail Sections & Items */
 .rail-section {
   margin-bottom: 10px;
@@ -124,19 +129,65 @@
 }
 
 .rail-shortcut-item,
-.rail-view-item,
-.rail-entity-item {
+.rail-view-item {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 6px 9px;
+  border: none;
   border-radius: 7px;
+  background: transparent;
   cursor: pointer;
+  color: var(--mj-text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  transition: background 0.1s ease, color 0.1s ease;
+  margin-bottom: 1px;
+}
+
+.rail-shortcut-item:focus-visible,
+.rail-view-item:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: -2px;
+}
+
+.rail-entity-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 5px 0 0;
+  border-radius: 7px;
   color: var(--mj-text-secondary);
   font-size: 12.5px;
   font-weight: 500;
   transition: background 0.1s ease, color 0.1s ease;
   margin-bottom: 1px;
+}
+
+.rail-entity-select-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rail-entity-select-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: -2px;
 }
 
 .rail-shortcut-item:hover,
@@ -198,15 +249,22 @@
   cursor: pointer;
   padding: 2px 3px;
   font-size: 10.5px;
+  border-radius: 4px;
   opacity: 0;
   transition: opacity 0.12s ease, color 0.12s ease;
   flex-shrink: 0;
 }
 
 .rail-entity-item:hover .ri-star-btn,
+.rail-entity-item:focus-within .ri-star-btn,
 .ri-star-btn.fav,
 .ri-star-btn:focus-visible {
   opacity: 1;
+}
+
+.ri-star-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 1px;
 }
 
 .ri-star-btn.fav {
@@ -418,10 +476,15 @@
 }
 
 .nav-app-group-header {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 7px;
   padding: 5.5px 8px;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
   cursor: pointer;
   border-radius: 6px;
   transition: background 0.12s ease;
@@ -430,6 +493,11 @@
 
 .nav-app-group-header:hover {
   background: var(--mj-bg-surface-hover);
+}
+
+.nav-app-group-header:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: -2px;
 }
 
 .nav-app-group-chevron {

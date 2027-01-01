@@ -41,7 +41,8 @@ describe('ComputeStatTileProps', () => {
     expect(compact.IsInteractive).toBe(true);
     expect(compact.AppRegion).toBe('no-drag');
     expect(compact.AriaRole).toBe('button');
-    expect(compact.AriaPressed).toBe('true');
+    expect(compact.IsSelected).toBe(true);
+    expect(compact.AriaPressed).toBeNull();
     expect(compact.TabIndex).toBe(0);
     expect(compact.Badge?.SafeSize).toBe('xs');
     expect(compact.Badge?.SafeTone).toBe('info');

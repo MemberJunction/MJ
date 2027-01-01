@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ComputeCardProps } from '../core/index.js';
+import { ComputeCardProps, ComputeStatTileProps } from '../core/index.js';
 
 describe('ComputeCardProps', () => {
   it('computes default elevated sm passive card props', () => {
@@ -53,7 +53,8 @@ describe('ComputeCardProps', () => {
     expect(interactive.AppRegion).toBe('no-drag');
     expect(interactive.AriaRole).toBe('button');
     expect(interactive.TabIndex).toBe(0);
-    expect(interactive.AriaPressed).toBe('true');
+    expect(interactive.IsSelected).toBe(true);
+    expect(interactive.AriaPressed).toBeNull();
     expect(interactive.AriaDisabled).toBeNull();
     expect(interactive.CssVars['--_mj-card-explicit-radius']).toBe('0px');
     expect(interactive.CssVars['--_mj-card-explicit-gap']).toBe('var(--mj-space-2)');
@@ -63,9 +64,26 @@ describe('ComputeCardProps', () => {
     const disabledInteractive = ComputeCardProps({ Interactive: true, Disabled: true });
     expect(disabledInteractive.IsDisabled).toBe(true);
     expect(disabledInteractive.TabIndex).toBeNull();
-    expect(disabledInteractive.AriaPressed).toBe('false');
+    expect(disabledInteractive.AriaPressed).toBeNull();
     expect(disabledInteractive.AriaDisabled).toBe('true');
     expect(disabledInteractive.Classes).toContain('mj-card-disabled');
+  });
+
+  it.each([
+    { Pressed: undefined, Selected: undefined, ariaPressed: null, isSelected: false },
+    { Pressed: null, Selected: false, ariaPressed: null, isSelected: false },
+    { Pressed: false, Selected: false, ariaPressed: 'false', isSelected: false },
+    { Pressed: true, Selected: false, ariaPressed: 'true', isSelected: true },
+    { Pressed: null, Selected: true, ariaPressed: null, isSelected: true },
+    { Pressed: true, Selected: true, ariaPressed: 'true', isSelected: true },
+    { Pressed: false, Selected: true, ariaPressed: 'false', isSelected: true },
+  ])('maps Pressed=$Pressed and Selected=$Selected to aria-pressed=$ariaPressed', (row) => {
+    const { Pressed, Selected, ariaPressed, isSelected } = row;
+    const interactive = ComputeCardProps({ Interactive: true, Pressed, Selected });
+    expect(interactive.AriaPressed).toBe(ariaPressed);
+    expect(interactive.IsSelected).toBe(isSelected);
+    expect(ComputeStatTileProps({ Interactive: true, Pressed, Selected }).AriaPressed).toBe(ariaPressed);
+    expect(ComputeCardProps({ Interactive: false, Pressed, Selected }).AriaPressed).toBeNull();
   });
 
   it('handles custom level/padding/gap/radius slugs cleanly', () => {

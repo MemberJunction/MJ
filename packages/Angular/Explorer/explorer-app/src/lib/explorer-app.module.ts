@@ -16,6 +16,7 @@ import { RouterModule } from '@angular/router';
 import { ResolveMJAPIURL } from '@memberjunction/core';
 import { MJExplorerAppComponent } from './explorer-app.component';
 import { MJLoginSlotDirective } from './login-slot.directive';
+import { EXPLORER_TAB_NAVIGATION_POLICY } from './shared-tab-navigation-policy';
 import { MJLoginPickerComponent, MJLoginRegionComponent } from '@memberjunction/ng-auth-services';
 import { MJEnvironmentConfig, MJ_ENVIRONMENT, MJ_STARTUP_VALIDATION } from '@memberjunction/ng-bootstrap/types';
 import { GUEST_MEETING_ENDPOINT_CONFIG, PUBLIC_BOOKING_ENDPOINT_CONFIG, ShellModule, StartupValidationService, SystemValidationBannerComponent, ServerConnectivityBannerComponent, TemplateUserBannerComponent } from '@memberjunction/ng-explorer-core';
@@ -102,15 +103,7 @@ export class MJExplorerAppModule {
       providers: [
         {
           provide: MJ_SHARED_SURFACE_CONTROL_HOST,
-          useFactory: () => new BrowserTabControlHost({
-            NavigationSelector: [
-              'mj-app-nav .nav-item', 'button.nav-bar-app-btn', 'mj-app-switcher .app-switcher-button',
-              'mj-app-switcher .app-card', '.rail-view-item[role="button"]', '.rail-shortcut-item[role="button"]',
-              'button.studio-pill',
-            ].join(','),
-            CardSelector: 'mj-card.studio-view-card,mj-card.view-library-card',
-            CardTitleSelector: '.svc-title,.vlc-title',
-          }),
+          useFactory: () => new BrowserTabControlHost(EXPLORER_TAB_NAVIGATION_POLICY),
         },
         {
           provide: MJ_ENVIRONMENT,

@@ -6,6 +6,7 @@ import {
   type PrimitiveAfterEvent,
   type PrimitiveBeforeEvent,
 } from '../core/index.js';
+import { IsOwnUnmodifiedKeyEvent } from './own-key-event.js';
 import { MergeCssVarStyle } from './style-utils.js';
 
 /** Props for the plain Web React `Card` binding. */
@@ -30,6 +31,7 @@ export function Card(props: CardProps) {
     Interactive,
     Selected,
     Hovered,
+    Pressed,
     Disabled,
     Frameless,
     Padding,
@@ -58,6 +60,7 @@ export function Card(props: CardProps) {
     Interactive,
     Selected,
     Hovered: Boolean(Hovered) || isHovered,
+    Pressed,
     Disabled,
     Frameless,
     Padding,
@@ -84,7 +87,7 @@ export function Card(props: CardProps) {
   };
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!computed.IsInteractive || computed.IsDisabled) {
+    if (!computed.IsInteractive || computed.IsDisabled || !IsOwnUnmodifiedKeyEvent(event)) {
       return;
     }
     if (event.key === 'Enter' || event.key === ' ') {
@@ -96,7 +99,7 @@ export function Card(props: CardProps) {
   };
 
   const onKeyUp = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!computed.IsInteractive || computed.IsDisabled) {
+    if (!computed.IsInteractive || computed.IsDisabled || !IsOwnUnmodifiedKeyEvent(event)) {
       return;
     }
     if (event.key === ' ') {
