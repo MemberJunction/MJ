@@ -3624,6 +3624,14 @@ async function upsertSyncedMessage(
      */
     OutboundVerified?: boolean;
     ExtraMetadata?: Record<string, unknown>;
+    /** Optional insert-time trust classification (prevents brief default `'Trusted'` window on inbound rows). */
+    TrustState?: MJInboxMessageEntity['TrustState'];
+    /** Optional insert-time sanitizer status (prevents brief default `'Clean'` window on inbound rows). */
+    SanitizerStatus?: MJInboxMessageEntity['SanitizerStatus'];
+    /** Optional insert-time serialized Tier-0 sanitizer summary JSON. */
+    SanitizerSummaryJSON?: MJInboxMessageEntity['SanitizerSummaryJSON'];
+    /** Optional insert-time serialized rule/policy evaluation JSON. */
+    RuleEvaluationJSON?: MJInboxMessageEntity['RuleEvaluationJSON'];
     /** When explicitly provided (e.g. tenant-aware Teams chat membership), overrides domain-only external inference. */
     AuthoritativeIsExternal?: boolean;
     /** Optional external participants list to persist in `MJ: Inbox Threads.ExternalParticipantsJSON`. */
@@ -4300,6 +4308,18 @@ async function upsertSyncedMessage(
     msg.IsRead = effectiveIsRead;
     msg.IsDraft = false;
     msg.OutboxState = data.Direction === 'Outbound' ? 'Sent' : 'None';
+    if (data.TrustState !== undefined) {
+      msg.TrustState = data.TrustState;
+    }
+    if (data.SanitizerStatus !== undefined) {
+      msg.SanitizerStatus = data.SanitizerStatus;
+    }
+    if (data.SanitizerSummaryJSON !== undefined) {
+      msg.SanitizerSummaryJSON = data.SanitizerSummaryJSON;
+    }
+    if (data.RuleEvaluationJSON !== undefined) {
+      msg.RuleEvaluationJSON = data.RuleEvaluationJSON;
+    }
     const pendingIngestionMarker =
       data.Direction === 'Inbound'
         ? { triagePendingReason: 'INGESTION_PENDING', triagePendingAt: new Date().toISOString() }
@@ -16295,6 +16315,11 @@ export interface NormalizedSyncItem {
   HasExplicitReadState?: boolean;
   IsArchived?: boolean;
   OutboundVerified?: boolean;
+  TrustState?: MJInboxMessageEntity['TrustState'];
+  SanitizerStatus?: MJInboxMessageEntity['SanitizerStatus'];
+  SanitizerSummaryJSON?: MJInboxMessageEntity['SanitizerSummaryJSON'];
+  RuleEvaluationJSON?: MJInboxMessageEntity['RuleEvaluationJSON'];
+  AuthoritativeIsExternal?: boolean;
   ExtraMetadata?: Record<string, unknown>;
   SourceTags?: string[];
   SkipDedupeCheck?: boolean;
@@ -16632,6 +16657,11 @@ export async function PersistNormalizedSyncItems(
           HasExplicitReadState: item.HasExplicitReadState,
           IsArchived: item.IsArchived,
           OutboundVerified: item.OutboundVerified,
+          TrustState: item.TrustState,
+          SanitizerStatus: item.SanitizerStatus,
+          SanitizerSummaryJSON: item.SanitizerSummaryJSON,
+          RuleEvaluationJSON: item.RuleEvaluationJSON,
+          AuthoritativeIsExternal: item.AuthoritativeIsExternal,
           ExtraMetadata: mergedExtraMetadata,
           SkipDedupeCheck: item.SkipDedupeCheck,
         },

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJInboxAccountEntity, MJInboxChannelTypeEntity } from '@memberjunction/core-entities';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
-import { SlackInboxProvider } from '../registries/slack-channel-provider.js';
+import { ParseSlackSyncCursor, SlackInboxProvider } from '../registries/slack-channel-provider.js';
 import type { InboxChannelProviderContext } from '../registries/base-channel-provider.js';
 
 const USER_ID = '11111111-1111-4111-8111-111111111111';
@@ -239,21 +239,17 @@ describe('SlackInboxProvider — ChannelSubscriptionConfig & live sync parity', 
       'slack-C01ENG-1700000020.000100',
       'slack-C01ENG-1700000025.000200',
     ]);
-    // N1: channelLatestTs MUST advance strictly from conversations.history timestamps (1700000020.000100),
+    // N1: channelCursors MUST advance strictly from conversations.history timestamps (1700000020.000100),
     // never from replies fetched later (1700000025.000200), so concurrent root posts are never skipped.
-    const cursor = JSON.parse(res.NextCursorJSON!) as {
-      channelLatestTs: Record<string, string>;
-      channelActiveRoots?: Record<string, Record<string, string>>;
-    };
-    expect(cursor.channelLatestTs['C01ENG']).toBe('1700000020.000100');
+    const cursor = ParseSlackSyncCursor(res.NextCursorJSON);
+    expect(cursor.ChannelCursors['C01ENG']).toBe('1700000020.000100');
   });
 
-  it('holds channelLatestTs and saves channelBackfillLatestTs when conversations.history hits page cap (Opus H2), handles thread_broadcast (H4), active-root replies (H3), guest users (M4), and file_share (L7)', async () => {
+  it('holds channelCursors and saves pendingBackfills when conversations.history hits page cap (Opus H2), handles thread_broadcast (H4), active-root replies (H3), guest users (M4), and file_share (L7)', async () => {
     const nowSec = Math.floor(Date.now() / 1000);
     const parentRootTs = `${nowSec - 10_000}.000100`;
     const highTs = `${nowSec - 1_000}.000100`;
     const fileShareTs = `${nowSec - 1_010}.000100`;
-    const oldestSweep1Ts = `${nowSec - 1_400}.000100`;
     const backfillDrainedTs = `${nowSec - 1_500}.000100`;
     const priorLatestTs = `${nowSec - 2_000}.000000`;
     const lateReplyTs = `${nowSec - 100}.000100`;
@@ -383,18 +379,17 @@ describe('SlackInboxProvider — ChannelSubscriptionConfig & live sync parity', 
     const slack = new SlackInboxProvider();
 
     const ctx1 = makeCtx(provider, policy);
-    ctx1.Account.SyncCursorJSON = JSON.stringify({ channelLatestTs: { C01ENG: priorLatestTs } });
+    ctx1.Account.SyncCursorJSON = JSON.stringify({ channelCursors: { C01ENG: priorLatestTs } });
     const res1 = await slack.SyncAccount(ctx1, false);
 
-    // H2: channelLatestTs must stay at priorLatestTs while channelBackfillLatestTs + channelPendingHighTs are stored
-    const c1 = JSON.parse(res1.NextCursorJSON!) as {
-      channelLatestTs: Record<string, string>;
-      channelBackfillLatestTs?: Record<string, string>;
-      channelPendingHighTs?: Record<string, string>;
-    };
-    expect(c1.channelLatestTs['C01ENG']).toBe(priorLatestTs);
-    expect(c1.channelBackfillLatestTs?.['C01ENG']).toBe(oldestSweep1Ts);
-    expect(c1.channelPendingHighTs?.['C01ENG']).toBe(highTs);
+    // H2: channelCursors must stay at priorLatestTs while pendingBackfills tracks LatestBound + NextCursor
+    const c1 = ParseSlackSyncCursor(res1.NextCursorJSON);
+    expect(c1.ChannelCursors['C01ENG']).toBe(priorLatestTs);
+    expect(c1.PendingBackfills['C01ENG']).toEqual({
+      Oldest: expect.any(String),
+      LatestBound: highTs,
+      NextCursor: 'p10',
+    });
 
     // H4: thread_broadcast attached to parent root, NOT orphan broadcast ts
     expect(threads.some((t) => t['ProviderThreadID'] === `slack-C01ENG::${parentRootTs}`)).toBe(true);
@@ -407,17 +402,14 @@ describe('SlackInboxProvider — ChannelSubscriptionConfig & live sync parity', 
     const broadcastThread = threads.find((t) => t['ProviderThreadID'] === `slack-C01ENG::${parentRootTs}`);
     expect(broadcastThread?.['IsExternalAudience']).toBe(true);
 
-    // Sweep 2 finishes backfill -> advances channelLatestTs to pending high AND catches late reply (H3)
+    // Sweep 2 finishes backfill -> advances channelCursors to pending high AND catches late reply (H3)
     sweep = 2;
     const ctx2 = makeCtx(provider, policy);
     ctx2.Account.SyncCursorJSON = res1.NextCursorJSON ?? null;
     const res2 = await slack.SyncAccount(ctx2, false);
-    const c2 = JSON.parse(res2.NextCursorJSON!) as {
-      channelLatestTs: Record<string, string>;
-      channelBackfillLatestTs?: Record<string, string>;
-    };
-    expect(c2.channelLatestTs['C01ENG']).toBe(highTs);
-    expect(c2.channelBackfillLatestTs).toBeUndefined();
+    const c2 = ParseSlackSyncCursor(res2.NextCursorJSON);
+    expect(c2.ChannelCursors['C01ENG']).toBe(highTs);
+    expect(c2.PendingBackfills['C01ENG']).toBeUndefined();
     expect(messages.some((m) => m['ProviderMessageID'] === `slack-C01ENG-${lateReplyTs}`)).toBe(true);
   });
 
@@ -494,8 +486,8 @@ describe('SlackInboxProvider — ChannelSubscriptionConfig & live sync parity', 
     // Sweep 1 polls roots 1..10, sweep 2 rotates to roots 11..15 (plus wraps)
     const ctx1 = makeCtx(provider, policy);
     ctx1.Account.SyncCursorJSON = JSON.stringify({
-      channelLatestTs: { C01ENG: `${nowSec - 500}.000000` },
-      channelActiveRoots: { C01ENG: activeRoots },
+      channelCursors: { C01ENG: `${nowSec - 500}.000000` },
+      threadCursors: { C01ENG: activeRoots },
     });
     const res1 = await slack.SyncAccount(ctx1, false);
     expect(polledRoots).toHaveLength(10);

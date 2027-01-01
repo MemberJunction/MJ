@@ -9298,7 +9298,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     const isAutomaticMode = mode === 'background' || mode === 'auto_foreground';
     // R2-M01 / R3-M07: Revalidate BOTH explicit job driver restrictions AND default inbound capability
-    // (excluding Slack outbound-only accounts) inside the lease against the freshly loaded channel.
+    // (excluding any drivers listed in INBOX_NON_INBOUND_DRIVER_CLASSES) inside the lease against the freshly loaded channel.
     if (
       (isAutomaticMode && !IsInboxDriverInboundCapable(channelType.DriverClass)) ||
       (options?.AllowedDriverClasses &&

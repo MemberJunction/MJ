@@ -89,6 +89,23 @@ function isNullableDecoratorOptions(decoratorCall: ts.CallExpression): boolean {
     return false;
 }
 
+function hasDefaultValueDecoratorOption(decoratorCall: ts.CallExpression): boolean {
+    for (const arg of decoratorCall.arguments) {
+        if (ts.isObjectLiteralExpression(arg)) {
+            for (const prop of arg.properties) {
+                if (
+                    ts.isPropertyAssignment(prop) &&
+                    ts.isIdentifier(prop.name) &&
+                    prop.name.text === 'defaultValue'
+                ) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 function parseResolverFilesToDefs(files: string[]): ParsedSchemaDefs {
     const objectTypes = new Map<string, FieldDef[]>();
     const inputTypes = new Map<string, FieldDef[]>();
@@ -116,7 +133,10 @@ function parseResolverFilesToDefs(files: string[]): ParsedSchemaDefs {
                         const fieldName = member.name.getText();
                         const explicitType = fieldDec.expression.arguments[0] ? stripDecoratedType(fieldDec.expression.arguments[0]) : null;
                         const rawType = explicitType ?? member.type?.getText() ?? 'String';
-                        const nullable = isNullableDecoratorOptions(fieldDec.expression) || Boolean(member.questionToken);
+                        const nullable =
+                            isNullableDecoratorOptions(fieldDec.expression) ||
+                            (isInput && hasDefaultValueDecoratorOption(fieldDec.expression)) ||
+                            Boolean(member.questionToken);
                         fields.push({ name: fieldName, type: mapTsTypeToGraphQL(rawType, nullable) });
                     }
                     // Include inherited fields for simple single-class extends (e.g. CacheStatsDetailGQL extends CacheStatsGQL).
@@ -153,7 +173,11 @@ function parseResolverFilesToDefs(files: string[]): ParsedSchemaDefs {
                         const typeArg = argDec.expression.arguments[1];
                         const explicitArgType = typeArg && ts.isArrowFunction(typeArg) ? stripDecoratedType(typeArg) : null;
                         const rawArgType = explicitArgType ?? param.type?.getText() ?? 'String';
-                        const nullable = isNullableDecoratorOptions(argDec.expression) || Boolean(param.questionToken);
+                        const nullable =
+                            isNullableDecoratorOptions(argDec.expression) ||
+                            hasDefaultValueDecoratorOption(argDec.expression) ||
+                            Boolean(param.questionToken) ||
+                            Boolean(param.initializer);
                         args.push({ name: argName, type: mapTsTypeToGraphQL(rawArgType, nullable) });
                     }
                     rootOps.push({
@@ -200,6 +224,8 @@ function buildProbeValidationSchema(): GraphQLSchema {
         join(MJSERVER_SRC, 'resolvers/ExecuteRemoteOperationResolver.ts'),
         join(MJSERVER_SRC, 'resolvers/HumanHandoffResolver.ts'),
         join(MJSERVER_SRC, 'resolvers/IntegrationProgressResolver.ts'),
+        join(MJSERVER_SRC, 'resolvers/IntegrationDiscoveryResolver.ts'),
+        join(MJSERVER_SRC, 'resolvers/RSUResolver.ts'),
         join(MJSERVER_SRC, 'resolvers/MCPResolver.ts'),
         join(MJSERVER_SRC, 'resolvers/PipelineProgressResolver.ts'),
         join(MJSERVER_SRC, 'resolvers/RealtimeSessionEventsResolver.ts'),
