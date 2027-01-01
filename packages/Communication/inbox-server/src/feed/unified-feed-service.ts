@@ -1705,7 +1705,11 @@ function isAgentRequestRow(
 ): boolean {
   const type = row.NotificationTypeID ? typeById.get(row.NotificationTypeID.toLowerCase()) : undefined;
   const name = (type?.Name ?? row.NotificationType ?? '').trim().toLowerCase();
-  return name === 'agent request' || type?.CardDriverClass === 'AgentRequestNotificationCard';
+  return (
+    name === 'agent feedback request' ||
+    name === 'agent request' ||
+    type?.CardDriverClass === 'AgentRequestNotificationCard'
+  );
 }
 
 function clampLimit(raw: number | undefined, fallback: number): number {

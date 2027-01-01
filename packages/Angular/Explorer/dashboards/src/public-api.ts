@@ -164,6 +164,9 @@ export {
   CommunicationTemplatesResourceComponent
 } from './Communication/communication-templates-resource.component';
 export {
+  NotificationAdminChannelsComponent
+} from './Communication/notification-admin-channels.component';
+export {
   NotificationEmailPreviewComponent
 } from './Communication/notification-email-preview.component';
 export {

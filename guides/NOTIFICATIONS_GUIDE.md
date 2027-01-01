@@ -16,6 +16,7 @@ Read this guide before creating a new notification type, emitting user alerts fr
 6. [Standout Downstream BizApp Examples (Live MJ Explorer Proofs)](#6-standout-downstream-bizapp-examples-live-mj-explorer-proofs)
 7. [Internal `NotificationEngine` vs. External `CommunicationEngine` Boundary & Anti-Patterns](#7-internal-notificationengine-vs-external-communicationengine-boundary--anti-patterns)
 8. [Native OS Notifications (Web Push, Electron Tray, Mobile APNs/FCM), Privacy Floors & Quiet Hours](#8-native-os-notifications-web-push-electron-tray-mobile-apnsfcm-privacy-floors--quiet-hours)
+9. [Admin Notification Channels & Outbound Setup](#9-admin-notification-channels--outbound-setup)
 
 ---
 
@@ -169,7 +170,7 @@ Every core MemberJunction notification type is version-controlled in [`metadata/
 | # | Notification Type | Metadata JSON | Server Emitter Code | Default Channels (In-App / Email / SMS) | Default Priority / NeedsAction | `CardDriverClass` | Brand Kit / Expire |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 | **Agent Completion** | [`.agent-completion-type.json`](../metadata/notifications/.agent-completion-type.json) | [`RunAIAgentResolver.ts`](../packages/MJServer/src/resolvers/RunAIAgentResolver.ts) | `true` / `false` / `false` | `Normal` / `false` | Standard | `true` *(DB default)* / 7d |
-| 2 | **Agent Feedback Request** | [`.agent-feedback-request-type.json`](../metadata/notifications/.agent-feedback-request-type.json) | [`RunAIAgentResolver.ts`](../packages/MJServer/src/resolvers/RunAIAgentResolver.ts) *(see note below for entity-level lifecycle)* | `true` / `false` / `false` | `High` / `true` | `AgentRequestNotificationCard` | `true` / 30d |
+| 2 | **Agent Feedback Request** | [`.agent-feedback-request-type.json`](../metadata/notifications/.agent-feedback-request-type.json) | [`RunAIAgentResolver.ts`](../packages/MJServer/src/resolvers/RunAIAgentResolver.ts) & [`agentRequestNotificationHandler.ts`](../packages/Communication/notifications/src/agentRequestNotificationHandler.ts) | `true` / `false` / `false` | `High` / `true` | `AgentRequestNotificationCard` | `true` / 30d |
 | 3 | **Canon Embedding Configuration Required** | [`.canon-embedding-config-required-type.json`](../metadata/notifications/.canon-embedding-config-required-type.json) | [`CanonEmbeddingConfig.ts`](../packages/ContentPipeline/engine/src/graph/CanonEmbeddingConfig.ts) | `true` / `true` / `false` | `High` / `true` | Standard | `true` / 14d |
 | 4 | **Canon Metric Trigger** | [`.canon-metric-trigger-type.json`](../metadata/notifications/.canon-metric-trigger-type.json) | [`canon-metric-trigger.service.ts`](../packages/Actions/CoreActions/src/custom/data/canon-metric-trigger.service.ts) | `true` / `false` / `false` | `Normal` / `false` | Standard | `true` *(DB default)* / 14d |
 | 5 | **Comment Mention** | [`.comment-mention-type.json`](../metadata/notifications/.comment-mention-type.json) | [`mentionNotification.ts`](../packages/MJCoreEntities/src/custom/Permissions/mentionNotification.ts) → [`mentionNotificationHandler.ts`](../packages/Communication/notifications/src/mentionNotificationHandler.ts) | `true` / `true` / `false` | `Normal` / `false` | Standard | `true` *(DB default)* / 30d |
@@ -183,8 +184,8 @@ Every core MemberJunction notification type is version-controlled in [`metadata/
 | 13 | **Task Assignment** | [`.task-assignment-type.json`](../metadata/notifications/.task-assignment-type.json) | [`TaskGraphDispatcher.ts`](../packages/TaskGraph/src/TaskGraphDispatcher.ts) | `true` / `false` / `false` | `High` / `true` | Standard | `true` / 30d |
 | 14 | **User Routine** | [`.user-routine-type.json`](../metadata/notifications/.user-routine-type.json) | [`UserRoutineDispatcherDriver.ts`](../packages/Scheduling/engine/src/drivers/UserRoutineDispatcherDriver.ts) | `true` / `false` / `false` | `Normal` / `false` | Standard | `true` *(DB default)* / 14d |
 
-> [!WARNING]
-> **Known type-name mismatch on entity-level `MJ: AI Agent Requests` lifecycle delivery:** Interactive agent runs emit **`Agent Feedback Request`** directly via [`RunAIAgentResolver.ts`](../packages/MJServer/src/resolvers/RunAIAgentResolver.ts) (matching `.agent-feedback-request-type.json` and `CardDriverClass: 'AgentRequestNotificationCard'`). Separately, [`MJAIAgentRequestEntityServer.ts`](../packages/AI/Agents/src/MJAIAgentRequestEntityServer.ts) → [`AgentRequestNotificationBridge.ts`](../packages/AI/Agents/src/helpers/AgentRequestNotificationBridge.ts) → [`agentRequestNotificationHandler.ts`](../packages/Communication/notifications/src/agentRequestNotificationHandler.ts) handles entity-level `created`, `reassigned`, `resolved` (stamping `ActionCompletedAt`), and Canon steward fan-out events, but currently hardcodes `AGENT_REQUEST_NOTIFICATION_TYPE = 'Agent Request'` — which is **not** seeded in `metadata/notifications/`. Until `agentRequestNotificationHandler.ts` is aligned to `'Agent Feedback Request'` (or an `'Agent Request'` type is seeded), `NotificationEngine.SendNotification` logs `Notification type not found: Agent Request` for entity-only creates that bypass `RunAIAgentResolver`. Track and align that constant before relying solely on entity-level delivery without a seeded `'Agent Request'` type.
+> [!NOTE]
+> **Entity-level `MJ: AI Agent Requests` lifecycle delivery:** Both interactive agent runs ([`RunAIAgentResolver.ts`](../packages/MJServer/src/resolvers/RunAIAgentResolver.ts)) and entity-level lifecycle transitions ([`MJAIAgentRequestEntityServer.ts`](../packages/AI/Agents/src/MJAIAgentRequestEntityServer.ts) → [`AgentRequestNotificationBridge.ts`](../packages/AI/Agents/src/helpers/AgentRequestNotificationBridge.ts) → [`agentRequestNotificationHandler.ts`](../packages/Communication/notifications/src/agentRequestNotificationHandler.ts)) emit **`Agent Feedback Request`**, matching `.agent-feedback-request-type.json` and `CardDriverClass: 'AgentRequestNotificationCard'`, and stamp `ActionCompletedAt` automatically on reassignment and resolution.
 
 ---
 
@@ -600,7 +601,7 @@ Choosing the right delivery engine is an architectural invariant across MemberJu
 2. **NEVER duplicate delegated `bizapps-tasks` approval notifications**
    - If your app creates an approval task in `bizapps-tasks`, `TaskNotificationHandler` already emits `Task Approval Requested` and settles `ActionCompletedAt` on decision. Register a `BaseTaskApprovalDetailPlugin` instead of emitting a second notification.
 3. **NEVER duplicate `MJ: AI Agent Requests` notifications**
-   - Interactive agent requests already emit `Agent Feedback Request` via `RunAIAgentResolver`, and entity-level lifecycle transitions route through `MJAIAgentRequestEntityServer` → `AgentRequestNotificationBridge` *(see the §3 warning on the `'Agent Request'` type-name alignment before relying solely on entity-only creates)*. Do not emit a parallel app-specific notification for the same `MJ: AI Agent Requests` row.
+   - Interactive agent requests emit `Agent Feedback Request` via `RunAIAgentResolver`, and entity-level lifecycle transitions (reassignment, resolution, and Canon steward fan-out) route through `MJAIAgentRequestEntityServer` → `AgentRequestNotificationBridge` → `agentRequestNotificationHandler.ts` using the same `Agent Feedback Request` type. Do not emit a parallel app-specific notification for the same `MJ: AI Agent Requests` row.
 4. **ALWAYS stamp `ActionCompletedAt` on server-side domain resolution**
    - Every notification type with `DefaultNeedsAction: true` MUST have a matching server-side settlement hook that queries open rows (`ResourceRecordID = '<ID>' AND NotificationTypeID = '<TypeID>' AND ActionCompletedAt IS NULL`) under the MJ System user and stamps `ActionCompletedAt = new Date()`. Never leave multi-recipient alerts stranded in other reviewers' `Needs you` queues after one person resolves the underlying item.
 5. **ALWAYS emit notifications post-commit and best-effort**
@@ -657,6 +658,32 @@ Notifications cross sensitive trust boundaries (lock screens, OS notification ce
   - **Desktop OS DND**: `DesktopNotificationManager` honors OS-level Do Not Disturb and manual DND overrides, suppressing non-urgent banners (`SuppressedReason: 'do-not-disturb'`) while optionally letting `Urgent: true` alerts break through (`AllowUrgentDuringDnd`).
   - **Browser Pause & Foreground Quiet**: `OSNotificationService.SetEnabledPreference(false)` pauses OS banners (`do-not-disturb`), and Mobile's `ConfigureNotificationHandler` keeps foreground banners quiet (`shouldPlaySound: false`, `shouldSetBadge: false`) while supporting iOS provisional quiet authorization.
   - **Server-Side Outbound Quiet Hours**: Outbound email and SMS communications flowing through `CommunicationEngine`'s compliance pipeline evaluate [`QuietHoursRuleDriver`](../packages/Communication/engine/src/compliance/rules/QuietHoursRuleDriver.ts) against the recipient's IANA timezone, deferring non-exempt sends until the quiet window closes; org admins can also lock off noisy channels per scope/origin via `MJ: Scoped Notification Configs` (`IsLocked = true`).
+
+---
+
+## 9. Admin Notification Channels & Outbound Setup
+
+Administrators can inspect live outbound configuration readiness, manage per-type channel defaults, and verify end-to-end delivery from a single screen in **Communication → Compliance & Admin → Notification Channels** (and in the embedded Communication Dashboard right alongside **Branded Email Preview**), powered by [`NotificationAdminChannelsComponent`](../packages/Angular/Explorer/dashboards/src/Communication/notification-admin-channels.component.ts) and the admin-guarded GraphQL operations on [`NotificationClientConfigResolver`](../packages/MJServer/src/resolvers/NotificationClientConfigResolver.ts).
+
+### 9.1 Live Outbound Channel Readiness & `APP_BASE_URL` Health Check
+
+`GetNotificationAdminChannelsStatus` (strictly restricted to `Owner` users or callers holding `CanUpdate` on `MJ: User Notification Types`, and guaranteed secret-free) reports real-time readiness across all six outbound channels:
+
+- **Public Link Health (`APP_BASE_URL`)**: Displays a prominent warning whenever `APP_BASE_URL` (and `notifications.appBaseUrl` / `MJ_MAGIC_LINK_EXPLORER_URL`) is unset, alerting admins that outbound emails and Teams/Slack DMs will omit `"Open in Inbox"` deep-link buttons.
+- **Email**: Shows the active notification provider (`SendGrid`, `Microsoft Graph`, `Postmark`, `Gmail`, `SMTP`), configured `From` address, template-fallback setting, and an **Agent Inbox / Mailbox Sender** dropdown populated from active agent `MJ: Inbox Accounts` so outbound notification replies route back into an agent mailbox.
+- **Microsoft Teams & Slack**: Reports live bot adapter registration on MJAPI, active `MJ: Messaging Apps` and webhook counts, reachable DM users out of active users, and `MJ: Scoped Notification Targets` channel targets.
+- **Browser Web Push (VAPID)**: Reports VAPID keypair readiness, a compact copyable public-key preview (private keys are never returned), `Web Push` provider status, and active browser subscription count.
+- **Mobile Push (Expo APNs/FCM)**: Reports `Expo Push` provider status, `EXPO_ACCESS_TOKEN` presence, active iOS & Android device counts, and the org-wide lock-screen privacy floor (`MinPrivacyMode`).
+- **SMS (Twilio / Carrier Chain)**: Reports the ordered failover carrier chain (`Twilio`, `Telnyx`, `SignalWire`), active send-capable carriers, message type, and carrier credential readiness.
+
+![Admin Notification Channels & Outbound Setup overview showing APP_BASE_URL health banner and live channel status cards](assets/notifications/11_admin_notification_channels_overview.png)
+
+### 9.2 One-Click Live Test Send & Per-Type Channel Defaults Matrix
+
+- **One-Click Live Test Send** (`SendNotificationChannelTest`): Dispatches a real test notification strictly to the authenticated admin's own `UserID` across any combination of **In-App**, **Email** (including optional Agent Inbox sender routing), **Teams / Slack**, **Push (Web + Mobile)**, and **SMS**, returning a structured per-channel delivery receipt and live diagnostic messages.
+- **Per-Type Channel Defaults Matrix**: Searchable, filterable matrix over all `MJ: User Notification Types` records with inline toggles for `DefaultInApp`, `DefaultEmail`, `DefaultSMS`, `DefaultMessaging`, `DefaultPush`, `DefaultDesktopOS`, `DefaultPriority` (`Low` / `Normal` / `High`), and `DefaultNeedsAction` — persisted immediately through `BaseEntity` (`MJUserNotificationTypeEntity`).
+
+![One-Click Live Test Send delivery receipt and Per-Type Channel Defaults Matrix persisted via BaseEntity](assets/notifications/12_admin_notification_channels_test_and_matrix.png)
 
 ---
 

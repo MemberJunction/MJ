@@ -360,6 +360,11 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     this.agentInboxEmailSender = sender;
   }
 
+  /** True when an Agent Inbox email sender callback is currently registered on this server. */
+  public get HasAgentInboxEmailSender(): boolean {
+    return this.agentInboxEmailSender !== null;
+  }
+
   /**
    * Returns the system user from `UserCache` when available (used by server-side share/request
    * handlers to read org-level settings and group memberships without inheriting caller RLS).
