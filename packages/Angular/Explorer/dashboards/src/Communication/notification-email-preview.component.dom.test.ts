@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TestBed } from '@angular/core/testing';
-import { RunView, type IMetadataProvider } from '@memberjunction/core';
+import { RunView, type IMetadataProvider, type RunViewParams, type RunViewResult } from '@memberjunction/core';
 import {
   InboxPreviewNotificationEmailOperation,
   InboxSendTestNotificationEmailOperation,
@@ -11,6 +11,17 @@ function createMockProvider(): IMetadataProvider {
   return {
     CurrentUser: { ID: 'admin-1', Name: 'Admin', Email: 'admin@example.com' },
   } as unknown as IMetadataProvider;
+}
+
+function createRunViewSuccess<T>(results: T[]): RunViewResult<T> {
+  return {
+    Success: true,
+    Results: results,
+    RowCount: results.length,
+    TotalRowCount: results.length,
+    ExecutionTime: 0,
+    ErrorMessage: '',
+  };
 }
 
 async function flushAsync(): Promise<void> {
@@ -27,22 +38,18 @@ describe('NotificationEmailPreviewComponent', () => {
     vi.restoreAllMocks();
     TestBed.resetTestingModule();
 
-    vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params: { EntityName?: string }) => {
+    vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params: RunViewParams) => {
       if (params.EntityName === 'MJ: User Notification Types') {
-        return {
-          Success: true,
-          Results: [
-            { ID: 'type-1', Name: 'Agent Request', WrapInBrandKit: true, BrandKitID: null },
-          ],
-        } as never;
+        return createRunViewSuccess([
+          { ID: 'type-1', Name: 'Agent Request', WrapInBrandKit: true, BrandKitID: null },
+        ]);
       }
       if (params.EntityName === 'MJ: Brand Kits') {
-        return { Success: true, Results: [{ ID: 'bk-1', Name: 'Acme Corporate' }] } as never;
+        return createRunViewSuccess([{ ID: 'bk-1', Name: 'Acme Corporate' }]);
       }
-      return {
-        Success: true,
-        Results: [{ ID: 'acct-1', DisplayLabel: 'Ops Agent', AddressOrHandle: 'ops-agent@acme.com' }],
-      } as never;
+      return createRunViewSuccess([
+        { ID: 'acct-1', DisplayLabel: 'Ops Agent', AddressOrHandle: 'ops-agent@acme.com' },
+      ]);
     });
 
     previewSpy = vi
