@@ -2959,6 +2959,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
 
       const el = fixture.nativeElement as HTMLElement;
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-settings-menu-preferences"]')!.click();
       fixture.detectChanges();
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-tab-governance"]')?.click();
       fixture.detectChanges();
@@ -3092,6 +3093,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
 
       const el = fixture.nativeElement as HTMLElement;
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-settings-menu-preferences"]')!.click();
       fixture.detectChanges();
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-tab-governance"]')?.click();
       fixture.detectChanges();
@@ -3120,6 +3122,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
 
       // Cycle 8 F-1: Clicking Save with NO changes in the Governance modal MUST NOT call Inbox.SaveGovernancePolicy
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-settings-menu-preferences"]')!.click();
       fixture.detectChanges();
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-tab-governance"]')?.click();
       fixture.detectChanges();
@@ -7519,6 +7522,141 @@ describe('Connected Inbox layout preferences', () => {
       failRemoteSearch = true;
       const fallback = await fixture.componentInstance.WorkspaceCallbacks.OnSearchRecipients!("o'%_[test]", 'acct-icf-cap');
       expect(Array.isArray(fallback)).toBe(true);
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('mounts the decluttered 2-zone topbar, ⚙ Settings & Shortcuts menu, and middle-column AI Triage + inline filter in L3A connected workspace', async () => {
+    const provider = createMockProvider(async (key) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: 'ch-1',
+                  Name: 'Outlook',
+                  DisplayName: 'Outlook Mail',
+                  DriverClass: 'OutlookGraph',
+                  Category: 'FirstParty',
+                  AuthMode: 'OAuthDelegated',
+                  CapabilitiesJSON: '{"Shape":"Mail"}',
+                  Icon: 'fa-solid fa-envelope',
+                  BrandToken: null,
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: 'acct-1',
+                  ChannelTypeID: 'ch-1',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'Work',
+                  AddressOrHandle: 'test@acme.internal',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                  ChannelType: 'Outlook',
+                },
+              ]),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: 'thr-1',
+                  AccountID: 'acct-1',
+                  ChannelTypeID: 'ch-1',
+                  Subject: 'Quarterly Roadmap Sync',
+                  Snippet: 'Draft agenda attached.',
+                  SenderName: 'Maya Chen',
+                  SenderAddress: 'maya@acme.internal',
+                  LastActivityAt: '2026-12-30T10:00:00.000Z',
+                  Status: 'Open',
+                  IsRead: false,
+                  IsStarred: false,
+                  NeedsReply: false,
+                  MessageCount: 1,
+                },
+                {
+                  ID: 'thr-2',
+                  AccountID: 'acct-1',
+                  ChannelTypeID: 'ch-1',
+                  Subject: 'Vendor Invoice #4821',
+                  Snippet: 'Due net-30.',
+                  SenderName: 'Billing Desk',
+                  SenderAddress: 'billing@vendor.example',
+                  LastActivityAt: '2026-12-30T09:00:00.000Z',
+                  Status: 'Open',
+                  IsRead: true,
+                  IsStarred: false,
+                  NeedsReply: false,
+                  MessageCount: 1,
+                },
+              ]),
+              ThreadSummariesJSON: '[]',
+              TotalCount: 2,
+            },
+          };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' },
+          };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    try {
+      await fixture.componentInstance.Refresh();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      const topbar = el.querySelector('header.mj-inbox-topbar')!;
+      expect(topbar.children).toHaveLength(2);
+      expect(topbar.querySelector('[data-testid="inbox-open-search-btn"]')).toBeNull();
+      expect(topbar.querySelector('[data-testid="inbox-triage-unread-btn"]')).toBeNull();
+      expect(topbar.querySelector('[data-testid="inbox-open-shortcuts-btn"]')).toBeNull();
+
+      // ⚙ menu opens Preferences & Keyboard Shortcuts
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
+      expect(el.querySelector('[data-testid="inbox-settings-menu"]')).not.toBeNull();
+      expect(el.querySelector('[data-testid="inbox-settings-menu-preferences"]')).not.toBeNull();
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-settings-menu-shortcuts"]')!.click();
+      expect(el.querySelector<HTMLElement>('[data-testid="inbox-utility-modal-shortcuts"]')?.dataset['open']).toBe(
+        'true',
+      );
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-utility-close"]')!.click();
+
+      // Middle-column thread list toolbar holds AI Triage Unread (with skip-auto-mark-read) + inline filter
+      const listPane = el.querySelector('[data-testid="inbox-thread-list"]')!;
+      const triageBtn = listPane.querySelector<HTMLButtonElement>('[data-testid="inbox-triage-unread-btn"]')!;
+      expect(triageBtn).not.toBeNull();
+      expect(triageBtn.dataset['skipAutoMarkRead']).toBe('true');
+
+      listPane.querySelector<HTMLButtonElement>('[data-testid="inbox-list-filter-toggle"]')!.click();
+      const input = listPane.querySelector<HTMLInputElement>('[data-testid="inbox-list-filter-input"]')!;
+      input.value = 'Invoice';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(listPane.querySelectorAll('.mj-inbox-thread-row')).toHaveLength(1);
+      expect(listPane.querySelector('[data-testid="inbox-thread-row-thr-2"]')).not.toBeNull();
     } finally {
       fixture.destroy();
     }

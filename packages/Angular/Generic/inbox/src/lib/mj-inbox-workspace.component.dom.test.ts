@@ -1002,4 +1002,162 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
       fixture.destroy();
     }
   });
+
+  it('renders the decluttered 2-zone topbar with ⚙ Preferences/Shortcuts menu and thread-list AI Triage + inline filter', async () => {
+    const fixture = RenderComponentFixture(MJInboxWorkspaceComponent, {
+      imports: [MJInboxWorkspaceComponent],
+    });
+    const triageSpy = vi.fn(async (threadID: string) => ({
+      Success: true,
+      ThreadID: threadID,
+      Priority: 'High' as const,
+      Summary: 'Needs review',
+    }));
+    try {
+      const comp = fixture.componentInstance;
+      const base = buildTestData();
+      comp.ShowSchedulingTab = true;
+      comp.Callbacks = {
+        OnLoadCalendarEvents: async () => ({ Events: [] }),
+        OnTriageThread: triageSpy,
+      };
+      comp.Data = {
+        ...base,
+        ChannelTypes: [
+          {
+            ID: 'ch-mail',
+            Name: 'Outlook',
+            DisplayName: 'Outlook Mail',
+            DriverClass: 'OutlookGraph',
+            Category: 'FirstParty',
+            AuthMode: 'OAuthDelegated',
+            Icon: 'fa-solid fa-envelope',
+            IsActive: true,
+            Capabilities: {
+              Shape: 'Mail',
+              SupportsRichHtml: true,
+              SupportsThreads: true,
+              SupportsAttachments: true,
+              ReadStateMode: 'Bidirectional',
+              CachePolicy: 'EncryptedBodyCache',
+              ExternalAudienceAware: true,
+            },
+          },
+        ],
+        Accounts: [
+          {
+            ID: 'acct-1',
+            ChannelTypeID: 'ch-mail',
+            ChannelTypeName: 'Outlook',
+            DriverClass: 'OutlookGraph',
+            Category: 'FirstParty',
+            DisplayLabel: 'Work',
+            AddressOrHandle: 'me@icf.example',
+            AccountScope: 'Personal',
+            HealthStatus: 'Healthy',
+            IsActive: true,
+          },
+        ],
+        Threads: [
+          {
+            ID: 'thr-alpha',
+            AccountID: 'acct-1',
+            ChannelTypeID: 'ch-mail',
+            ChannelDisplayName: 'Outlook Mail',
+            ChannelDriverClass: 'OutlookGraph',
+            ChannelCategory: 'FirstParty',
+            ChannelShape: 'Mail',
+            Subject: 'Alpha Contract Review',
+            Snippet: 'Please sign by Friday.',
+            SenderName: 'Claire Dupont',
+            SenderAddress: 'claire@icf.example',
+            Participants: [],
+            LastActivityAt: '2026-12-30T10:00:00.000Z',
+            Status: 'Open',
+            IsRead: false,
+            IsStarred: false,
+            NeedsReply: false,
+            IsExternalAudience: false,
+            HasSentMessage: false,
+            MessageCount: 1,
+            MessagesPerHour: 1,
+            MentionsCurrentUser: false,
+            Tags: [],
+            EntityLinks: [],
+            Messages: [],
+          },
+          {
+            ID: 'thr-beta',
+            AccountID: 'acct-1',
+            ChannelTypeID: 'ch-mail',
+            ChannelDisplayName: 'Outlook Mail',
+            ChannelDriverClass: 'OutlookGraph',
+            ChannelCategory: 'FirstParty',
+            ChannelShape: 'Mail',
+            Subject: 'Beta Release Notes',
+            Snippet: 'Everything shipped smoothly.',
+            SenderName: 'David Park',
+            SenderAddress: 'david@icf.example',
+            Participants: [],
+            LastActivityAt: '2026-12-30T09:00:00.000Z',
+            Status: 'Open',
+            IsRead: true,
+            IsStarred: false,
+            NeedsReply: false,
+            IsExternalAudience: false,
+            HasSentMessage: false,
+            MessageCount: 1,
+            MessagesPerHour: 1,
+            MentionsCurrentUser: false,
+            Tags: [],
+            EntityLinks: [],
+            Messages: [],
+          },
+        ],
+      };
+      fixture.detectChanges();
+
+      const root = fixture.nativeElement as HTMLElement;
+      const topbar = root.querySelector('header.mj-inbox-topbar')!;
+      expect(topbar.children).toHaveLength(2);
+      expect(topbar.querySelector('[data-testid="inbox-open-search-btn"]')).toBeNull();
+      expect(topbar.querySelector('[data-testid="inbox-triage-unread-btn"]')).toBeNull();
+      expect(topbar.querySelector('[data-testid="inbox-open-shortcuts-btn"]')).toBeNull();
+
+      // ⚙ menu exposes Preferences & Keyboard Shortcuts (?)
+      const gearBtn = topbar.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!;
+      gearBtn.click();
+      expect(root.querySelector('[data-testid="inbox-settings-menu-preferences"]')).not.toBeNull();
+      const shortcutsItem = root.querySelector<HTMLButtonElement>('[data-testid="inbox-settings-menu-shortcuts"]')!;
+      expect(shortcutsItem).not.toBeNull();
+      shortcutsItem.click();
+      expect(root.querySelector<HTMLElement>('[data-testid="inbox-utility-modal-shortcuts"]')?.dataset['open']).toBe(
+        'true',
+      );
+      root.querySelector<HTMLButtonElement>('[data-testid="inbox-utility-close"]')!.click();
+
+      // Thread list toolbar hosts AI Triage Unread (with data-skip-auto-mark-read="true") & inline filter
+      const listPane = root.querySelector('[data-testid="inbox-thread-list"]')!;
+      const triageBtn = listPane.querySelector<HTMLButtonElement>('[data-testid="inbox-triage-unread-btn"]')!;
+      expect(triageBtn).not.toBeNull();
+      expect(triageBtn.dataset['skipAutoMarkRead']).toBe('true');
+
+      // Inline filter narrows loaded rows live
+      listPane.querySelector<HTMLButtonElement>('[data-testid="inbox-list-filter-toggle"]')!.click();
+      const filterInput = listPane.querySelector<HTMLInputElement>('[data-testid="inbox-list-filter-input"]')!;
+      filterInput.value = 'Beta';
+      filterInput.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(listPane.querySelectorAll('.mj-inbox-thread-row')).toHaveLength(1);
+      expect(listPane.querySelector('[data-testid="inbox-thread-row-thr-beta"]')).not.toBeNull();
+
+      // Clear filter restores both threads and AI Triage Unread invokes OnTriageThread
+      listPane.querySelector<HTMLButtonElement>('[data-testid="inbox-list-filter-clear"]')!.click();
+      expect(listPane.querySelectorAll('.mj-inbox-thread-row')).toHaveLength(2);
+      listPane.querySelector<HTMLButtonElement>('[data-testid="inbox-triage-unread-btn"]')!.click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(triageSpy).toHaveBeenCalledWith('thr-alpha');
+    } finally {
+      fixture.destroy();
+    }
+  });
 });

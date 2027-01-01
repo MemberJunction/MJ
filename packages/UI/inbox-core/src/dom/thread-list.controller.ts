@@ -75,7 +75,9 @@ import {
 const MAX_UNREAD_PILL_DISPLAY_COUNT = 99; // standard compact badge ceiling ("99+") for thread list unread pills
 const INFINITE_SCROLL_ROOT_MARGIN = '240px 0px'; // trigger seamless append ~3 rows before reaching the scroll bottom
 const DEEPLINK_HIGHLIGHT_DURATION_MS = 2200; // transient highlight pulse duration after deep-link auto-scroll
+const DEFAULT_MAX_BATCH_TRIAGE_UNREAD = 10; // bounds interactive LLM latency and cost per explicit batch triage click
 const LEGACY_TEAMS_PREFIX_RE = /^Teams:\s*/i;
+let nextThreadListInstanceId = 1;
 
 function normalizeConversationGroupTitle(subject: string | null | undefined): string {
   const trimmed = (subject ?? '').trim();
@@ -151,6 +153,22 @@ export interface InboxThreadListControllerOptions {
   OnMarkAllNotificationsRead?: () => void;
   /** True when there is at least one unread notification available to mark read. */
   CanMarkAllNotificationsRead?: boolean;
+  /** Current client-side text filter applied to the loaded thread list. */
+  ListFilterQuery?: string;
+  /** Invoked when the user updates or clears the inline thread list filter input. */
+  OnListFilterQueryChange?: (query: string) => void;
+  /** Invoked when the user clicks `AI Triage Unread` in the thread list toolbar. */
+  OnBatchTriageUnread?: () => void;
+  /** Number of untriaged unread non-notification threads currently visible in the stream. */
+  UnreadUntriagedCount?: number;
+  /** True while a batch AI triage sweep is currently executing. */
+  IsBatchTriagingUnread?: boolean;
+  /** Optional progress caption displayed while batch AI triage runs (e.g. `"Triaging 1/4..."`). */
+  BatchTriageProgressLabel?: string | null;
+  /** True when batch AI triage should be disabled due to an external state (e.g. workspace load error). */
+  IsBatchTriageDisabled?: boolean;
+  /** Maximum threads triaged per click (used for the hover tooltip). */
+  MaxBatchTriageUnread?: number;
   OnCollapseList?: () => void;
   OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
   /** Monotonic sequence incremented by the host when a programmatic/deep-link selection should smoothly scroll & highlight in the list. */
@@ -201,6 +219,8 @@ export class MJInboxThreadListController {
   private readonly listeners = new InboxDomListenerBag();
   private readonly loadMoreListeners = new InboxDomListenerBag();
   private readonly bulkBarListeners = new InboxDomListenerBag();
+  private readonly emptyStateListeners = new InboxDomListenerBag();
+  private readonly filterBarId = `mj-inbox-list-filter-bar-${nextThreadListInstanceId++}`;
   private lastStreamScopeKey: string | null = null;
   private lastRenderFingerprint: string | null = null;
   private lastShellFingerprint: string | null = null;
@@ -211,9 +231,20 @@ export class MJInboxThreadListController {
   private headerCountEl: HTMLElement | null = null;
   private bulkBarHostEl: HTMLElement | null = null;
   private unreadBtnEl: HTMLButtonElement | null = null;
+  private triageAllBtnEl: HTMLButtonElement | null = null;
+  private triageAllLabelEl: HTMLElement | null = null;
+  private filterToggleBtnEl: HTMLButtonElement | null = null;
+  private filterBarEl: HTMLElement | null = null;
+  private filterInputEl: HTMLInputElement | null = null;
+  private filterClearBtnEl: HTMLButtonElement | null = null;
+  private filterStatusEl: HTMLElement | null = null;
   private attachmentsBtnEl: HTMLButtonElement | null = null;
   private densityBtnEl: HTMLButtonElement | null = null;
+  private isListFilterOpen = false;
   private listEl: HTMLElement | null = null;
+  private emptyStateEl: HTMLElement | null = null;
+  private emptyStateSubEl: HTMLElement | null = null;
+  private emptyStateMode: 'none' | 'filtered' | 'empty' = 'none';
   private needsYouSectionEl: HTMLElement | null = null;
   private needsYouHeaderEl: HTMLElement | null = null;
   private needsYouTitleEl: HTMLElement | null = null;
@@ -251,6 +282,9 @@ export class MJInboxThreadListController {
     if (typeof next.NeedsYouCollapsed === 'boolean') {
       this.needsYouCollapsed = next.NeedsYouCollapsed;
     }
+    if ((this.options.ListFilterQuery ?? '').trim().length > 0) {
+      this.isListFilterOpen = true;
+    }
     if ((this.options.MultiSelectedThreadIDs?.length ?? 0) === 0 && this.bulkPopoverMode !== 'none') {
       this.bulkPopoverMode = 'none';
       this.bulkNewTagValue = '';
@@ -270,8 +304,7 @@ export class MJInboxThreadListController {
     const canReconcileInPlace = Boolean(
       this.listEl &&
       this.headerCountEl &&
-      this.lastShellFingerprint === nextShellFp &&
-      this.options.Threads.length > 0,
+      this.lastShellFingerprint === nextShellFp,
     );
     if (canReconcileInPlace) {
       this.reconcileInPlace(nextRenderFp);
@@ -327,6 +360,19 @@ export class MJInboxThreadListController {
 
   public Render(): void {
     if (!this.container) return;
+    const doc = this.container.ownerDocument;
+    const activeEl = doc.activeElement;
+    let restoreFilterFocus = false;
+    let restoreFilterSelStart: number | null = null;
+    let restoreFilterSelEnd: number | null = null;
+    if (this.filterInputEl && activeEl === this.filterInputEl) {
+      restoreFilterFocus = true;
+      restoreFilterSelStart = this.filterInputEl.selectionStart;
+      restoreFilterSelEnd = this.filterInputEl.selectionEnd;
+    }
+    if ((this.options.ListFilterQuery ?? '').trim().length > 0) {
+      this.isListFilterOpen = true;
+    }
     const prevListEl = this.listEl ?? this.container.querySelector<HTMLElement>('.mj-inbox-stream-list');
     const prevScrollTop = prevListEl ? prevListEl.scrollTop : 0;
     const scopeKey = `${this.options.ActiveView}|${this.options.ActiveChannelLabel ?? ''}`;
@@ -336,12 +382,14 @@ export class MJInboxThreadListController {
     this.resetDomCaches();
     ClearEl(this.container);
 
-    const doc = this.container.ownerDocument;
     const pane = CreateEl(doc, 'section', 'mj-inbox-stream-pane');
     pane.setAttribute('aria-label', 'Message stream');
     pane.dataset['testid'] = 'inbox-thread-list';
 
     pane.appendChild(this.buildHeader(doc));
+    if (this.options.OnListFilterQueryChange) {
+      pane.appendChild(this.buildListFilterBar(doc));
+    }
     const bulkBarHost = CreateEl(doc, 'div', 'mj-inbox-bulk-bar-host');
     this.bulkBarHostEl = bulkBarHost;
     this.renderBulkActionBar(doc);
@@ -355,6 +403,16 @@ export class MJInboxThreadListController {
 
     this.container.appendChild(pane);
     listEl.scrollTop = scopeChanged ? 0 : prevScrollTop;
+    if (restoreFilterFocus && this.filterInputEl && !this.filterBarEl?.hidden) {
+      this.filterInputEl.focus();
+      if (restoreFilterSelStart !== null && restoreFilterSelEnd !== null) {
+        try {
+          this.filterInputEl.setSelectionRange(restoreFilterSelStart, restoreFilterSelEnd);
+        } catch {
+          // Ignore selection range errors on unsupported input types.
+        }
+      }
+    }
     this.attachInfiniteScrollObserver();
     this.lastShellFingerprint = this.computeShellFingerprint();
     this.lastRenderFingerprint = this.computeRenderFingerprint();
@@ -385,6 +443,7 @@ export class MJInboxThreadListController {
     this.lastStreamScopeKey = null;
     this.bulkPopoverMode = 'none';
     this.bulkNewTagValue = '';
+    this.isListFilterOpen = false;
     if (this.container) {
       ClearEl(this.container);
       this.container = null;
@@ -396,6 +455,7 @@ export class MJInboxThreadListController {
     this.listeners.Clear();
     this.loadMoreListeners.Clear();
     this.bulkBarListeners.Clear();
+    this.emptyStateListeners.Clear();
     for (const bag of this.rowListenersById.values()) {
       bag.Clear();
     }
@@ -406,9 +466,19 @@ export class MJInboxThreadListController {
     this.headerCountEl = null;
     this.bulkBarHostEl = null;
     this.unreadBtnEl = null;
+    this.triageAllBtnEl = null;
+    this.triageAllLabelEl = null;
+    this.filterToggleBtnEl = null;
+    this.filterBarEl = null;
+    this.filterInputEl = null;
+    this.filterClearBtnEl = null;
+    this.filterStatusEl = null;
     this.attachmentsBtnEl = null;
     this.densityBtnEl = null;
     this.listEl = null;
+    this.emptyStateEl = null;
+    this.emptyStateSubEl = null;
+    this.emptyStateMode = 'none';
     this.needsYouSectionEl = null;
     this.needsYouHeaderEl = null;
     this.needsYouTitleEl = null;
@@ -477,8 +547,9 @@ export class MJInboxThreadListController {
       this.needsYouCollapsed,
       Boolean(this.options.OnMarkAllNotificationsRead),
       Boolean(this.options.CanMarkAllNotificationsRead),
+      Boolean(this.options.OnBatchTriageUnread),
+      Boolean(this.options.OnListFilterQueryChange),
       this.isMultiSelectEnabled(),
-      this.options.Threads.length === 0,
       Boolean(this.options.OnResolveParticipantAvatar),
     ]);
   }
@@ -568,6 +639,15 @@ export class MJInboxThreadListController {
       this.needsYouCollapsed,
       Boolean(this.options.OnMarkAllNotificationsRead),
       Boolean(this.options.CanMarkAllNotificationsRead),
+      Boolean(this.options.OnBatchTriageUnread),
+      this.options.UnreadUntriagedCount ?? 0,
+      Boolean(this.options.IsBatchTriagingUnread),
+      this.options.BatchTriageProgressLabel ?? '',
+      Boolean(this.options.IsBatchTriageDisabled),
+      this.options.MaxBatchTriageUnread ?? DEFAULT_MAX_BATCH_TRIAGE_UNREAD,
+      Boolean(this.options.OnListFilterQueryChange),
+      this.options.ListFilterQuery ?? '',
+      this.isListFilterOpen,
       Boolean(this.options.OnResolveParticipantAvatar),
       Boolean(this.options.OnChannelEyebrowClick),
       this.getProviderRendererRegistry().GetCacheKey(),
@@ -622,6 +702,8 @@ export class MJInboxThreadListController {
         this.unreadBtnEl.setAttribute('aria-pressed', pressed);
       }
     }
+    this.syncTriageButtonInPlace();
+    this.syncListFilterControlsInPlace();
     if (this.attachmentsBtnEl) {
       const pressed = String(Boolean(this.options.HasAttachmentsOnly));
       if (this.attachmentsBtnEl.getAttribute('aria-pressed') !== pressed) {
@@ -675,6 +757,43 @@ export class MJInboxThreadListController {
 
   private reconcileRowsInPlace(doc: Document): void {
     if (!this.listEl) return;
+    if (this.options.Threads.length === 0) {
+      for (const [key, el] of [...this.rowElById.entries()]) {
+        this.clearRowListeners(key);
+        el.remove();
+        this.rowElById.delete(key);
+        this.rowFingerprintById.delete(key);
+      }
+      if (this.needsYouSectionEl) {
+        this.needsYouSectionEl.remove();
+        this.needsYouSectionEl = null;
+        this.needsYouHeaderEl = null;
+        this.needsYouTitleEl = null;
+      }
+      if (this.secondaryDividerEl) {
+        this.secondaryDividerEl.remove();
+        this.secondaryDividerEl = null;
+      }
+      const activeFilter = (this.options.ListFilterQuery ?? '').trim();
+      const targetMode: 'filtered' | 'empty' =
+        activeFilter.length > 0 && this.options.OnListFilterQueryChange ? 'filtered' : 'empty';
+      if (this.emptyStateEl && this.emptyStateMode === targetMode && this.listEl.contains(this.emptyStateEl)) {
+        if (targetMode === 'filtered' && this.emptyStateSubEl) {
+          const nextSub = `No loaded threads match "${activeFilter}".`;
+          if (this.emptyStateSubEl.textContent !== nextSub) {
+            this.emptyStateSubEl.textContent = nextSub;
+          }
+        }
+        return;
+      }
+      this.clearEmptyStateEl();
+      const empty = this.buildEmptyState(doc);
+      this.emptyStateEl = empty;
+      this.listEl.insertBefore(empty, this.loadMoreWrapEl ?? null);
+      return;
+    }
+
+    this.clearEmptyStateEl();
     const threshold = this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD;
     const multiSelectedKeys = this.getSelectedThreadKeySet();
 
@@ -807,8 +926,8 @@ export class MJInboxThreadListController {
 
   private reconcileLoadMoreFooter(doc: Document): void {
     if (!this.listEl) return;
-    const showMore = this.shouldShowLoadMore();
-    const showOlder = this.shouldShowLoadOlderHistory();
+    const showMore = this.options.Threads.length > 0 && this.shouldShowLoadMore();
+    const showOlder = this.options.Threads.length > 0 && this.shouldShowLoadOlderHistory();
     if (!showMore && !showOlder) {
       this.disconnectScrollObserver();
       if (this.loadMoreWrapEl) {
@@ -933,6 +1052,82 @@ export class MJInboxThreadListController {
     this.options.OnAfterThreadSelect?.(new AfterThreadSelectEventArgs(threadId, prev));
   }
 
+  private formatBatchTriageLabel(): string {
+    return this.options.IsBatchTriagingUnread
+      ? (this.options.BatchTriageProgressLabel ?? 'Triaging...')
+      : 'AI Triage Unread';
+  }
+
+  private formatBatchTriageTooltip(): string {
+    const unreadUntriagedCount = this.options.UnreadUntriagedCount ?? 0;
+    const maxBatch = this.options.MaxBatchTriageUnread ?? DEFAULT_MAX_BATCH_TRIAGE_UNREAD;
+    if (unreadUntriagedCount > 0) {
+      const batchCount = Math.min(unreadUntriagedCount, maxBatch);
+      return `Run AI triage on ${batchCount} unread conversation${unreadUntriagedCount === 1 ? '' : 's'}`;
+    }
+    return 'No untriaged unread threads in the current view';
+  }
+
+  private isBatchTriageDisabled(): boolean {
+    return (
+      Boolean(this.options.IsBatchTriagingUnread) ||
+      (this.options.UnreadUntriagedCount ?? 0) === 0 ||
+      Boolean(this.options.IsBatchTriageDisabled)
+    );
+  }
+
+  private syncTriageButtonInPlace(): void {
+    if (!this.triageAllBtnEl) return;
+    const label = this.formatBatchTriageLabel();
+    const disabled = this.isBatchTriageDisabled();
+    const title = this.formatBatchTriageTooltip();
+    if (this.triageAllLabelEl && this.triageAllLabelEl.textContent !== label) {
+      this.triageAllLabelEl.textContent = label;
+    }
+    if (this.triageAllBtnEl.disabled !== disabled) {
+      this.triageAllBtnEl.disabled = disabled;
+    }
+    if (this.triageAllBtnEl.title !== title) {
+      this.triageAllBtnEl.title = title;
+    }
+  }
+
+  private formatListFilterStatusText(): string {
+    const activeFilter = (this.options.ListFilterQuery ?? '').trim();
+    if (!activeFilter) return '';
+    const count = this.options.Threads.length;
+    if (count === 0) {
+      return `No matching messages for "${activeFilter}".`;
+    }
+    return `${count} matching ${count === 1 ? 'message' : 'messages'}.`;
+  }
+
+  private syncListFilterControlsInPlace(): void {
+    const query = this.options.ListFilterQuery ?? '';
+    const isExpanded = this.isListFilterOpen || query.trim().length > 0;
+    if (this.filterToggleBtnEl) {
+      const activeStr = String(isExpanded);
+      if (this.filterToggleBtnEl.getAttribute('aria-expanded') !== activeStr) {
+        this.filterToggleBtnEl.setAttribute('aria-expanded', activeStr);
+      }
+    }
+    if (this.filterBarEl) {
+      this.filterBarEl.hidden = !isExpanded;
+    }
+    if (this.filterInputEl && this.filterInputEl.value !== query) {
+      this.filterInputEl.value = query;
+    }
+    if (this.filterClearBtnEl) {
+      this.filterClearBtnEl.hidden = query.length === 0;
+    }
+    if (this.filterStatusEl) {
+      const nextStatus = this.formatListFilterStatusText();
+      if (this.filterStatusEl.textContent !== nextStatus) {
+        this.filterStatusEl.textContent = nextStatus;
+      }
+    }
+  }
+
   private buildHeader(doc: Document): HTMLElement {
     const header = CreateEl(doc, 'div', 'mj-inbox-stream-header');
 
@@ -979,6 +1174,69 @@ export class MJInboxThreadListController {
       });
       controls.appendChild(markAllBtn);
     }
+    if (this.options.OnBatchTriageUnread) {
+      const triageAllBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-subtle mj-inbox-triage-unread-btn',
+        '',
+        'inbox-triage-unread-btn',
+      );
+      triageAllBtn.dataset['skipAutoMarkRead'] = 'true';
+      const sparkIcon = CreateEl(doc, 'i', 'fa-solid fa-wand-magic-sparkles');
+      sparkIcon.setAttribute('aria-hidden', 'true');
+      const labelSpan = CreateEl(doc, 'span', undefined, this.formatBatchTriageLabel());
+      triageAllBtn.append(sparkIcon, labelSpan);
+      triageAllBtn.disabled = this.isBatchTriageDisabled();
+      triageAllBtn.title = this.formatBatchTriageTooltip();
+      this.triageAllBtnEl = triageAllBtn;
+      this.triageAllLabelEl = labelSpan;
+      this.listeners.Add(triageAllBtn, 'click', () => {
+        if (!triageAllBtn.disabled) {
+          this.options.OnBatchTriageUnread?.();
+        }
+      });
+      controls.appendChild(triageAllBtn);
+    }
+    if (this.options.OnListFilterQueryChange) {
+      const isExpanded = this.isListFilterOpen || (this.options.ListFilterQuery ?? '').trim().length > 0;
+      const filterBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-subtle mj-inbox-list-filter-toggle',
+        '',
+        'inbox-list-filter-toggle',
+      );
+      filterBtn.dataset['skipAutoMarkRead'] = 'true';
+      filterBtn.setAttribute('aria-expanded', String(isExpanded));
+      filterBtn.setAttribute('aria-controls', this.filterBarId);
+      filterBtn.setAttribute('aria-label', 'Filter loaded messages');
+      filterBtn.title = 'Filter loaded messages';
+      const filterIcon = CreateEl(doc, 'i', 'fa-solid fa-magnifying-glass');
+      filterIcon.setAttribute('aria-hidden', 'true');
+      filterBtn.appendChild(filterIcon);
+      this.filterToggleBtnEl = filterBtn;
+      this.listeners.Add(filterBtn, 'click', () => {
+        const currentlyOpen =
+          this.isListFilterOpen || (this.options.ListFilterQuery ?? '').trim().length > 0;
+        if (currentlyOpen) {
+          this.isListFilterOpen = false;
+          if ((this.options.ListFilterQuery ?? '').length > 0) {
+            this.options.ListFilterQuery = '';
+            this.syncListFilterControlsInPlace();
+            this.lastRenderFingerprint = this.computeRenderFingerprint();
+            this.options.OnListFilterQueryChange?.('');
+          } else {
+            this.syncListFilterControlsInPlace();
+            this.lastRenderFingerprint = this.computeRenderFingerprint();
+          }
+        } else {
+          this.isListFilterOpen = true;
+          this.syncListFilterControlsInPlace();
+          this.lastRenderFingerprint = this.computeRenderFingerprint();
+          this.filterInputEl?.focus();
+        }
+      });
+      controls.appendChild(filterBtn);
+    }
     if (this.options.ActiveView !== 'attachments' && this.options.OnToggleHasAttachmentsOnly) {
       const attBtn = CreateBtn(
         doc,
@@ -1013,6 +1271,83 @@ export class MJInboxThreadListController {
     }
     header.append(titleGroup, controls);
     return header;
+  }
+
+  private buildListFilterBar(doc: Document): HTMLElement {
+    const query = this.options.ListFilterQuery ?? '';
+    const isExpanded = this.isListFilterOpen || query.trim().length > 0;
+    const bar = CreateEl(doc, 'div', 'mj-inbox-list-filter-bar');
+    bar.id = this.filterBarId;
+    bar.dataset['testid'] = 'inbox-list-filter-bar';
+    bar.hidden = !isExpanded;
+    this.filterBarEl = bar;
+
+    const field = CreateEl(doc, 'div', 'mj-inbox-list-filter-field');
+    const icon = CreateEl(doc, 'i', 'fa-solid fa-magnifying-glass mj-inbox-list-filter-icon');
+    icon.setAttribute('aria-hidden', 'true');
+
+    const input = doc.createElement('input');
+    input.type = 'search';
+    input.className = 'mj-inbox-list-filter-input';
+    input.dataset['testid'] = 'inbox-list-filter-input';
+    input.placeholder = 'Filter messages...';
+    input.setAttribute('aria-label', 'Filter loaded messages');
+    input.autocomplete = 'off';
+    input.value = query;
+    this.filterInputEl = input;
+
+    const clearBtn = CreateBtn(doc, 'mj-inbox-list-filter-clear', '', 'inbox-list-filter-clear');
+    clearBtn.setAttribute('aria-label', 'Clear filter');
+    clearBtn.title = 'Clear filter';
+    clearBtn.hidden = query.length === 0;
+    const clearIcon = CreateEl(doc, 'i', 'fa-solid fa-xmark');
+    clearIcon.setAttribute('aria-hidden', 'true');
+    clearBtn.appendChild(clearIcon);
+    this.filterClearBtnEl = clearBtn;
+
+    this.listeners.Add(input, 'input', () => {
+      const nextValue = input.value;
+      clearBtn.hidden = nextValue.length === 0;
+      this.options.ListFilterQuery = nextValue;
+      this.options.OnListFilterQueryChange?.(nextValue);
+    });
+
+    this.listeners.Add(input, 'keydown', (evt) => {
+      const keyEvt = evt as KeyboardEvent;
+      if (keyEvt.key !== 'Escape') return;
+      keyEvt.preventDefault();
+      keyEvt.stopPropagation();
+      if (input.value.length > 0) {
+        input.value = '';
+        clearBtn.hidden = true;
+        this.options.ListFilterQuery = '';
+        this.options.OnListFilterQueryChange?.('');
+        input.focus();
+      } else {
+        this.isListFilterOpen = false;
+        this.syncListFilterControlsInPlace();
+        this.lastRenderFingerprint = this.computeRenderFingerprint();
+        this.filterToggleBtnEl?.focus();
+      }
+    });
+
+    this.listeners.Add(clearBtn, 'click', () => {
+      input.value = '';
+      clearBtn.hidden = true;
+      this.options.ListFilterQuery = '';
+      this.options.OnListFilterQueryChange?.('');
+      input.focus();
+    });
+
+    const statusEl = CreateEl(doc, 'span', 'mj-inbox-sr-only', this.formatListFilterStatusText());
+    statusEl.setAttribute('role', 'status');
+    statusEl.setAttribute('aria-live', 'polite');
+    statusEl.dataset['testid'] = 'inbox-list-filter-status';
+    this.filterStatusEl = statusEl;
+
+    field.append(icon, input, clearBtn);
+    bar.append(field, statusEl);
+    return bar;
   }
 
   private buildActiveFilterBar(doc: Document, channelLabel: string): HTMLElement {
@@ -1473,6 +1808,52 @@ export class MJInboxThreadListController {
     return pop;
   }
 
+  private clearEmptyStateEl(): void {
+    this.emptyStateListeners.Clear();
+    if (this.emptyStateEl) {
+      this.emptyStateEl.remove();
+      this.emptyStateEl = null;
+    }
+    this.emptyStateSubEl = null;
+    this.emptyStateMode = 'none';
+  }
+
+  private buildEmptyState(doc: Document): HTMLElement {
+    this.emptyStateListeners.Clear();
+    const empty = CreateEl(doc, 'div', 'mj-inbox-onboarding');
+    const activeFilter = (this.options.ListFilterQuery ?? '').trim();
+    if (activeFilter.length > 0 && this.options.OnListFilterQueryChange) {
+      this.emptyStateMode = 'filtered';
+      const title = CreateEl(doc, 'strong', undefined, 'No matching messages');
+      const sub = CreateEl(
+        doc,
+        'span',
+        'mj-inbox-modal-sub',
+        `No loaded threads match "${activeFilter}".`,
+      );
+      this.emptyStateSubEl = sub;
+      const clearBtn = CreateBtn(
+        doc,
+        'mj-inbox-link-btn',
+        'Clear filter',
+        'inbox-empty-clear-filter-btn',
+      );
+      this.emptyStateListeners.Add(clearBtn, 'click', () => {
+        this.options.ListFilterQuery = '';
+        this.options.OnListFilterQueryChange?.('');
+        this.filterInputEl?.focus();
+      });
+      empty.append(title, sub, clearBtn);
+    } else {
+      this.emptyStateMode = 'empty';
+      const title = CreateEl(doc, 'strong', undefined, 'All caught up');
+      const sub = CreateEl(doc, 'span', 'mj-inbox-modal-sub', 'No threads match the active view and filters.');
+      this.emptyStateSubEl = sub;
+      empty.append(title, sub);
+    }
+    return empty;
+  }
+
   private buildList(doc: Document): HTMLElement {
     const list = CreateEl(doc, 'div', 'mj-inbox-stream-list');
     list.setAttribute('role', 'listbox');
@@ -1483,15 +1864,6 @@ export class MJInboxThreadListController {
     list.dataset['density'] = this.options.Density;
     const multiSelectedKeys = this.getSelectedThreadKeySet();
     list.dataset['multiselectActive'] = String(multiSelectedKeys.size > 0);
-
-    if (this.options.Threads.length === 0) {
-      const empty = CreateEl(doc, 'div', 'mj-inbox-onboarding');
-      const title = CreateEl(doc, 'strong', undefined, 'All caught up');
-      const sub = CreateEl(doc, 'span', 'mj-inbox-modal-sub', 'No threads match the active view and filters.');
-      empty.append(title, sub);
-      list.appendChild(empty);
-      return list;
-    }
 
     this.listeners.Add(list, 'click', (evt) => {
       const mouseEvt = evt as MouseEvent;
@@ -1576,6 +1948,13 @@ export class MJInboxThreadListController {
       evt.preventDefault();
       this.options.OnThreadContextMenu(thread, evt as MouseEvent);
     });
+
+    if (this.options.Threads.length === 0) {
+      const empty = this.buildEmptyState(doc);
+      this.emptyStateEl = empty;
+      list.appendChild(empty);
+      return list;
+    }
 
     const threshold = this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD;
     if (this.options.ShowNeedsYouSection) {
