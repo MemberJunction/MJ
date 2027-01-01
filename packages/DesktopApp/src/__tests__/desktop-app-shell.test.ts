@@ -1070,7 +1070,7 @@ describe('DesktopAppShell windows whose page is still loading', () => {
         await winShell.Start();
         expect(winApp.LastGetLoginItemOptions).toEqual({ Args: ['--launch-hidden'] });
         const winMain = winShell.MainWindow as FakeBrowserWindow;
-        winApp.Emit('session-end');
+        winMain.Emit('session-end');
         expect(winShell.IsQuitting).toBe(true);
         winMain.Close();
         expect(winMain.IsDestroyed()).toBe(true);

@@ -521,12 +521,6 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             this.appHost.On('before-quit', () => {
                 this.isQuitting = true;
             }),
-            this.appHost.On('query-session-end', () => {
-                this.isQuitting = true;
-            }),
-            this.appHost.On('session-end', () => {
-                this.isQuitting = true;
-            }),
             this.appHost.On('will-quit', () => {
                 this.isQuitting = true;
                 this.Dispose();
@@ -992,6 +986,13 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                 win.Hide();
                 this.maybeNotifyWindowsBackgroundResidency();
             }
+        });
+        // Windows emits `query-session-end` / `session-end` on BrowserWindow during OS logoff/shutdown (Opus P2-A).
+        win.On('query-session-end', () => {
+            this.isQuitting = true;
+        });
+        win.On('session-end', () => {
+            this.isQuitting = true;
         });
         if (this.currentTaskbarBadgeCount > 0 && this.appHost.GetPlatform() === 'win32') {
             win.SetOverlayBadge?.(

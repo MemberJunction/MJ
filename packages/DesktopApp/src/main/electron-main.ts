@@ -997,7 +997,7 @@ export function CreateElectronTrayHost(
     return {
         SetToolTip: (text: string) => ensureTray()?.setToolTip(text),
         SetTitle: (title: string) => ensureTray()?.setTitle?.(title),
-        IsActive: () => ensureTray() !== null,
+        IsActive: () => rawTray !== null,
         SetUnreadBadge: (count: number) => {
             const tray = ensureTray();
             if (!tray || !tray.setImage) {

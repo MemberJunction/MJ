@@ -562,12 +562,11 @@ export function ResolveDesktopRuntimeBrandBundle(options: {
 
     const rawIdentity = isRecord(parsedRaw) && isRecord(parsedRaw['identity']) ? parsedRaw['identity'] : {};
     const rawIdentityDesktop = isRecord(rawIdentity['desktop']) ? rawIdentity['desktop'] : {};
+    // Exact 1:1 precedence with `electron-builder.config.mjs` (`resolveDesktopAppId` -> stamped `identity.desktopAppId`).
     const resolvedAppId =
         readNonEmptyString(env['MJ_DESKTOP_APP_ID']) ??
-        readNonEmptyString(rawIdentityDesktop['appId']) ??
         readNonEmptyString(rawIdentity['desktopAppId']) ??
-        readNonEmptyString(rawIdentity['appId']) ??
-        readNonEmptyString(rawIdentity['bundleId']) ??
+        readNonEmptyString(rawIdentityDesktop['appId']) ??
         DEFAULT_DESKTOP_APP_ID;
 
     return {

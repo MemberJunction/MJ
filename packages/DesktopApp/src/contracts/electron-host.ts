@@ -84,8 +84,6 @@ export type ElectronAppEventName =
     | 'activate'
     | 'before-quit'
     | 'will-quit'
-    | 'session-end'
-    | 'query-session-end'
     | 'open-url'
     | 'second-instance';
 
@@ -211,7 +209,15 @@ export interface ElectronBrowserWindowOptions {
 }
 
 /** Lifecycle events emitted by a managed {@link ElectronBrowserWindow}. */
-export type ElectronWindowEventName = 'closed' | 'focus' | 'blur' | 'move' | 'resize' | 'ready-to-show';
+export type ElectronWindowEventName =
+    | 'closed'
+    | 'focus'
+    | 'blur'
+    | 'move'
+    | 'resize'
+    | 'ready-to-show'
+    | 'query-session-end'
+    | 'session-end';
 
 /** Managed native BrowserWindow abstraction. */
 export interface ElectronBrowserWindow {

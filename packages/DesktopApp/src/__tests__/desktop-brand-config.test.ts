@@ -162,6 +162,35 @@ describe('Slice 3A: DesktopApp MJ_BRAND_CONFIG & app://mj-shell/brand-config.jso
         expect(stampedCfg.linux.executableName).toBe('acme-member-hub');
         expect(stampedCfg.linux.desktop.entry.Name).toBe('Acme Member Hub');
         expect(stampedCfg.linux.desktop.entry.MimeType).toBe('x-scheme-handler/acmemembers;');
+
+        // Opus P1-3 round-trip: packaged assets/brand-config.json written by BuildSafeDesktopBrandRuntimeConfig
+        // preserves exact builder appId parity with ResolveDesktopRuntimeBrandBundle().AppId (even with empty runtime env).
+        const fullMod = (await import(configUrl)) as {
+            LoadDesktopBrandConfig: (env?: Record<string, string | undefined>, explicitPath?: string) => unknown;
+            BuildSafeDesktopBrandRuntimeConfig: (
+                loadedBrand: unknown,
+                options?: Record<string, string>,
+                env?: Record<string, string | undefined>
+            ) => Record<string, unknown>;
+        };
+        const loaded = fullMod.LoadDesktopBrandConfig({ MJ_BRAND_CONFIG: fixture.StampedPath });
+        const packagedJson = fullMod.BuildSafeDesktopBrandRuntimeConfig(loaded, {}, {});
+        const packagedPath = join(fixture.RootDir, 'packaged-brand-config.json');
+        writeFileSync(packagedPath, JSON.stringify(packagedJson, null, 2), 'utf8');
+        expect(ResolveDesktopRuntimeBrandBundle({ BrandConfigPath: packagedPath, Env: {} }).AppId).toBe(
+            stampedCfg.appId
+        );
+
+        // Also verify MJ_DESKTOP_APP_ID override round-trips cleanly through the packaged projection
+        const envOverride = { MJ_BRAND_CONFIG: fixture.StampedPath, MJ_DESKTOP_APP_ID: 'org.acme.override.desktop' };
+        const overrideBuilderCfg = mod.BuildElectronBuilderConfig({}, envOverride);
+        const overridePackagedJson = fullMod.BuildSafeDesktopBrandRuntimeConfig(loaded, {}, envOverride);
+        const overridePackagedPath = join(fixture.RootDir, 'packaged-override-brand-config.json');
+        writeFileSync(overridePackagedPath, JSON.stringify(overridePackagedJson, null, 2), 'utf8');
+        expect(overrideBuilderCfg.appId).toBe('org.acme.override.desktop');
+        expect(ResolveDesktopRuntimeBrandBundle({ BrandConfigPath: overridePackagedPath, Env: {} }).AppId).toBe(
+            overrideBuilderCfg.appId
+        );
     });
 
     it('sanitizes runtime brand config to exclude Apple Team IDs, signing secrets, and host paths', () => {

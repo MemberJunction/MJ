@@ -878,9 +878,8 @@ export class DesktopTrayPopoverComponent implements OnInit {
 
   public OnMarkItemRead(event: Event, item: CompanionRecentItem): void {
     event.stopPropagation();
-    const notificationId = item.NotificationId ?? item.Id;
-    if (notificationId) {
-      void this.companion.MarkNotificationRead(notificationId);
+    if (item.NotificationId) {
+      void this.companion.MarkNotificationRead(item.NotificationId);
     }
   }
 
