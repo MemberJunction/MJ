@@ -13,6 +13,10 @@
   overflow-y: auto;
   overflow-x: hidden;
   background-color: var(--mj-bg-surface-card);
+  font-family: var(--mj-chat-font-sans, var(--mj-inbox-font-sans, system-ui, sans-serif));
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   position: relative;
 }
 

@@ -1,5 +1,6 @@
 import { Component, Input, Output, EventEmitter } from '@angular/core';
 import { CompositeKey, UserInfo } from '@memberjunction/core';
+import { MJProjectEntity } from '@memberjunction/core-entities';
 import { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { NavigationTab } from '../../models/conversation-state.model';
@@ -37,6 +38,7 @@ import { BeforeFolderEditEventArgs, AfterFolderEditEventArgs } from '../../event
             (conversationSelected)="conversationSelected.emit($event)"
             (conversationDeleted)="conversationDeleted.emit($event)"
             (newConversationRequested)="newConversationRequested.emit()"
+            (NewConversationInProjectRequested)="NewConversationInProjectRequested.emit($event)"
             (refreshRequested)="refreshRequested.emit()"
             (pinSidebarRequested)="onPinSidebarRequested()"
             (unpinSidebarRequested)="onUnpinSidebarRequested()"
@@ -70,6 +72,10 @@ import { BeforeFolderEditEventArgs, AfterFolderEditEventArgs } from '../../event
       height: 100%;
       display: flex;
       flex-direction: column;
+      font-family: var(--mj-chat-font-sans, var(--mj-inbox-font-sans, system-ui, sans-serif));
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
     }
     .sidebar-content {
       flex: 1;
@@ -206,8 +212,8 @@ export class ConversationSidebarComponent extends BaseAngularComponent {
   get showSectionHeaders(): boolean {
     return this.ShowSectionHeaders;
   }
-  /** Label shown on the folder right-click menu's edit action (default `'Rename'`). */
-  @Input() FolderEditLabel: string = 'Rename';
+  /** Label shown on the project menu's edit action (default `'Edit project'`). */
+  @Input() FolderEditLabel: string = 'Edit project';
 
   /** @deprecated Use {@link FolderEditLabel}. */
   @Input() set folderEditLabel(value: string) {
@@ -240,6 +246,7 @@ export class ConversationSidebarComponent extends BaseAngularComponent {
    */
   @Output() openEntityRecord = this.OpenEntityRecord;
   @Output() NewConversationRequested = new EventEmitter<void>();
+  @Output() NewConversationInProjectRequested = new EventEmitter<MJProjectEntity>();
 
   /**
    * @deprecated Use {@link NewConversationRequested}.

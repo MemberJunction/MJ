@@ -105,10 +105,47 @@
           </span>
         }
         @if (conversation?.ProjectID) {
-          <button class="project-tag" (click)="openProjectSelector()" [attr.title]="EffectiveReadOnly ? 'Project' : 'Assign to project'">
-            <i class="fa-solid fa-folder"></i>
-            <span>{{ conversation!.Project || 'Project' }}</span>
+          @if (CanAssignProject) {
+            <button
+              type="button"
+              class="project-tag"
+              [ngClass]="ActiveProjectColorClass"
+              data-testid="chat-header-project-pill"
+              (click)="openProjectSelector()"
+              title="Click to assign or change Project">
+              <i class="fa-solid {{ ActiveProjectIcon }}" aria-hidden="true"></i>
+              <span>{{ ActiveProject?.Name || conversation!.Project || 'Project' }}</span>
+              <i class="fa-solid fa-chevron-down project-tag-caret" aria-hidden="true"></i>
+            </button>
+          } @else {
+            <span
+              class="project-tag project-tag--readonly"
+              [ngClass]="ActiveProjectColorClass"
+              data-testid="chat-header-project-pill"
+              [attr.title]="'Project: ' + (ActiveProject?.Name || conversation!.Project || 'Project')">
+              <i class="fa-solid {{ ActiveProjectIcon }}" aria-hidden="true"></i>
+              <span>{{ ActiveProject?.Name || conversation!.Project || 'Project' }}</span>
+            </span>
+          }
+        } @else if (conversation && CanAssignProject) {
+          <button
+            type="button"
+            class="project-tag project-tag--unassigned"
+            data-testid="chat-header-assign-project-pill"
+            (click)="openProjectSelector()"
+            title="Assign this conversation to a Project">
+            <i class="fa-solid fa-plus" aria-hidden="true"></i>
+            <span>Assign to Project</span>
           </button>
+        } @else if (!conversation && PendingProject) {
+          <span
+            class="project-tag project-tag--readonly"
+            [ngClass]="ActiveProjectColorClass"
+            data-testid="chat-header-pending-project-pill"
+            [attr.title]="'New chat will be created in ' + PendingProject.Name">
+            <i class="fa-solid {{ ActiveProjectIcon }}" aria-hidden="true"></i>
+            <span>{{ PendingProject.Name }}</span>
+          </span>
         }
         @if (conversation?.TestRunID) {
           <button class="test-indicator" (click)="viewTestRun(conversation!.TestRunID!)" title="View Test Run">
@@ -1062,24 +1099,19 @@
   (membersChanged)="showMembersModal = false">
 </mj-members-modal>
 
-<!-- Project Selector Modal -->
+<!-- Assign to Project Command Palette -->
 @if (showProjectSelector && conversation) {
-  <div class="modal-overlay" (click)="showProjectSelector = false">
-    <div class="modal-content project-selector-modal" (click)="$event.stopPropagation()">
-      <div class="modal-header">
-        <h3>Assign Project</h3>
-        <button class="modal-close-btn" (click)="showProjectSelector = false">
-          <i class="fa-solid fa-times"></i>
-        </button>
-      </div>
-      <div class="modal-body">
-        <mj-project-selector
-          [environmentId]="environmentId"
-          [currentUser]="currentUser"
-          [selectedProjectId]="conversation.ProjectID"
-          (projectSelected)="onProjectSelected($event)">
-        </mj-project-selector>
-      </div>
+  <div class="modal-overlay project-selector-overlay" (click)="CloseProjectSelector()">
+    <div class="project-selector-shell" (click)="$event.stopPropagation()">
+      <mj-project-selector
+        [Provider]="ProviderToUse"
+        [environmentId]="environmentId"
+        [currentUser]="currentUser"
+        [selectedProjectId]="conversation.ProjectID"
+        [ConversationName]="conversation.Name || 'Conversation'"
+        (projectSelected)="onProjectSelected($event)"
+        (Closed)="CloseProjectSelector()">
+      </mj-project-selector>
     </div>
   </div>
 }
