@@ -760,7 +760,17 @@ export class ApolloPersonSyncEngine {
         const guardOutcome = evaluateRelationshipPolicies(existing, targetOrgID, crossOrgPolicy, multiActivePolicy);
         if (guardOutcome) return guardOutcome;
 
-        const plan = buildPersonUpdatePlan(existing, matchedBy, match, targetOrgID, policy, multiActivePolicy, options?.WritableFields);
+        const canUpdateRelationshipTitle = typeof this.adapter.UpdateActiveRelationshipTitle === 'function';
+        const plan = buildPersonUpdatePlan(
+            existing,
+            matchedBy,
+            match,
+            targetOrgID,
+            policy,
+            multiActivePolicy,
+            canUpdateRelationshipTitle,
+            options?.WritableFields,
+        );
         const shouldSyncHistory = hasHistoryToSync(this.adapter, match, options);
 
         if (!plan.HasAnyDataChange && !shouldSyncHistory && !options?.StampEnrichedAtOnNoOp) {
@@ -844,7 +854,16 @@ export class ApolloPersonSyncEngine {
                     };
                 }
 
-                const freshPlan = buildPersonUpdatePlan(fresh, matchedBy, match, targetOrgID, policy, multiActivePolicy, options?.WritableFields);
+                const freshPlan = buildPersonUpdatePlan(
+                    fresh,
+                    matchedBy,
+                    match,
+                    targetOrgID,
+                    policy,
+                    multiActivePolicy,
+                    canUpdateRelationshipTitle,
+                    options?.WritableFields,
+                );
                 const minValidDate = latestStartDateOf(freshPlan.ActiveAtOtherOrgs);
                 const effectiveDate = ResolveEffectiveMoveDate(match, observedAt, {
                     TargetOrgName: explicitTargetOrgName,
@@ -905,8 +924,8 @@ export class ApolloPersonSyncEngine {
                   committedResult.FinalExisting,
                   matchedBy,
                   finalPlan,
-                  targetOrgID,
                   targetOrgName,
+                  canUpdateRelationshipTitle,
                   committedResult.EffectiveDate,
               )
             : null;
@@ -1268,6 +1287,7 @@ function buildPersonUpdatePlan(
     targetOrgID: string | number | null,
     policy: FieldMergePolicy,
     multiActivePolicy: MultipleActiveEmployerPolicy,
+    canUpdateRelationshipTitle: boolean,
     writableFields?: ReadonlyArray<Exclude<keyof PersonFieldPatch, 'EnrichedAt'>>,
 ): PersonUpdatePlan {
     const activeAtTargetOrg = targetOrgID != null
@@ -1342,6 +1362,7 @@ function buildPersonUpdatePlan(
 
     const nextTitle = (scalarPatch.Title ?? match.Title ?? existing.Title) ?? null;
     const shouldUpdateRelationshipTitle =
+        canUpdateRelationshipTitle &&
         !isMove &&
         !shouldCreateRelationship &&
         activeAtTargetOrg !== null &&
@@ -1478,21 +1499,37 @@ function buildTitleChangeEvent(
     existing: StoredPersonRecord,
     matchedBy: PersonMatchChannel,
     plan: PersonUpdatePlan,
-    targetOrgID: string | number | null,
     targetOrgName: string | null,
+    canUpdateRelationshipTitle: boolean,
     effectiveDate: Date,
 ): PersonTitleChangeEvent | null {
+    // Only emit when same-organization employment is firmly established (never on unresolved-org moves or initial org joins).
+    if (plan.IsMove || plan.ShouldCreateRelationship || !plan.ActiveAtTargetOrg) {
+        return null;
+    }
+
     const titleFieldTouched =
         plan.ChangedFields.includes('Title') || plan.ChangedFields.includes('RelationshipTitle');
     if (!titleFieldTouched) {
         return null;
     }
 
-    const activeRel =
-        plan.ActiveAtTargetOrg ??
-        (existing.ActiveRelationships.length === 1 ? existing.ActiveRelationships[0] : null);
-    const previousTitle = activeRel?.Title ?? existing.Title ?? null;
-    const newTitle = plan.NextTitle ?? null;
+    const activeRel = plan.ActiveAtTargetOrg;
+    const committedPersonTitle = plan.ChangedFields.includes('Title')
+        ? (plan.ScalarPatch.Title ?? null)
+        : (existing.Title ?? null);
+
+    // Compare effective before/after titles actually persisted by this sync (respecting FillEmptyOnly and adapter capabilities).
+    let previousTitle: string | null;
+    let newTitle: string | null;
+    if (canUpdateRelationshipTitle) {
+        previousTitle = activeRel.Title ?? existing.Title ?? null;
+        const committedRelTitle = plan.ShouldUpdateRelationshipTitle ? plan.NextTitle : activeRel.Title;
+        newTitle = committedRelTitle ?? committedPersonTitle ?? null;
+    } else {
+        previousTitle = existing.Title ?? null;
+        newTitle = committedPersonTitle;
+    }
 
     if (NormalizeTitle(previousTitle) === NormalizeTitle(newTitle)) {
         return null;
@@ -1500,9 +1537,9 @@ function buildTitleChangeEvent(
 
     return {
         PersonID: existing.PersonID,
-        OrganizationID: activeRel?.OrganizationID ?? targetOrgID,
-        OrganizationName: activeRel?.OrganizationName ?? targetOrgName,
-        RelationshipID: activeRel?.RelationshipID ?? null,
+        OrganizationID: activeRel.OrganizationID,
+        OrganizationName: activeRel.OrganizationName ?? targetOrgName,
+        RelationshipID: activeRel.RelationshipID,
         PreviousTitle: previousTitle,
         NewTitle: newTitle,
         EffectiveDate: effectiveDate,

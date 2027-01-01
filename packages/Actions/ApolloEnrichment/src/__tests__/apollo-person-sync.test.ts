@@ -6,6 +6,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EntityTransactionScope, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { IApolloPersonStoreAdapter } from '../sync/apollo-sync.types.js';
 
 const runViewMock = vi.fn();
 
@@ -1580,6 +1581,159 @@ describe('ApolloPersonSyncEngine with JunctionRelationshipStoreAdapter', () => {
         expect(res.TitleChangeEvent).toBeNull();
         expect(titleEvents).toHaveLength(0);
     });
+
+    it('F-1 regression: unresolved new employer with new title does NOT emit a false same-org TitleChangeEvent at the old employer', async () => {
+        const titleEvents: unknown[] = [];
+        const moveEvents: unknown[] = [];
+
+        const res = await engine.SyncPerson(
+            {
+                Match: makeMatch({
+                    ApolloPersonID: 'ap-jane-1',
+                    FirstName: 'Jane',
+                    LastName: 'Doe',
+                    Title: 'Chief Executive Officer',
+                    Email: 'jane@orggamma.example.org',
+                    LinkedInURL: 'https://www.linkedin.com/in/jane-doe',
+                    Organization: { ApolloOrganizationID: 'ap-org-gamma', Name: 'Org Gamma', Domain: 'orggamma.example.org' },
+                }),
+                TargetOrganizationName: 'Org Gamma',
+                TargetOrganizationDomain: 'orggamma.example.org',
+                ObservedAt: new Date('2026-09-10T00:00:00Z'),
+            },
+            {
+                OnMove: (ev) => { moveEvents.push(ev); },
+                OnTitleChange: (ev) => { titleEvents.push(ev); },
+            },
+        );
+
+        expect(res.MoveEvent).toBeNull();
+        expect(res.TitleChangeEvent).toBeNull();
+        expect(moveEvents).toHaveLength(0);
+        expect(titleEvents).toHaveLength(0);
+    });
+
+    it('F-2 regression: joining an organization with only ended prior relationships does NOT emit a same-org TitleChangeEvent', async () => {
+        const rel = world.Rows('Relationships').find((r) => r.ID === 'rel-jane-orga');
+        if (rel) {
+            rel.Status = 'Former';
+            rel.EndDate = new Date('2026-01-15T00:00:00Z');
+        }
+
+        const titleEvents: unknown[] = [];
+        const res = await engine.SyncPerson(
+            {
+                Match: makeMatch({
+                    ApolloPersonID: 'ap-jane-1',
+                    FirstName: 'Jane',
+                    LastName: 'Doe',
+                    Title: 'Chief Executive Officer',
+                    Email: 'jane@orgb.example.org',
+                    LinkedInURL: 'https://www.linkedin.com/in/jane-doe',
+                }),
+                TargetOrganizationID: ORG_B_ID,
+                TargetOrganizationName: 'Org Beta',
+                ObservedAt: new Date('2026-09-12T00:00:00Z'),
+            },
+            {
+                OnTitleChange: (ev) => { titleEvents.push(ev); },
+            },
+        );
+
+        expect(res.NoOp).toBe(false);
+        expect(res.MoveEvent).toBeNull();
+        expect(res.TitleChangeEvent).toBeNull();
+        expect(titleEvents).toHaveLength(0);
+    });
+
+    it('F-3 regression: FillEmptyOnly backfilling null Person.Title when active relationship retains its curated title does NOT emit a false promotion', async () => {
+        const jane = world.Rows('People').find((p) => p.ID === 'person-jane');
+        if (jane) jane.Title = null;
+
+        const titleEvents: unknown[] = [];
+        const res = await engine.SyncPerson(
+            {
+                Match: makeMatch({
+                    ApolloPersonID: 'ap-jane-1',
+                    FirstName: 'Jane',
+                    LastName: 'Doe',
+                    Title: 'Chief Executive Officer',
+                    Email: 'jane@orga.example.org',
+                    LinkedInURL: 'https://www.linkedin.com/in/jane-doe',
+                }),
+                TargetOrganizationID: ORG_A_ID,
+                TargetOrganizationName: 'Org Alpha',
+            },
+            {
+                PersonFieldMergePolicy: 'FillEmptyOnly',
+                OnTitleChange: (ev) => { titleEvents.push(ev); },
+            },
+        );
+
+        expect(res.NoOp).toBe(false);
+        expect(world.Rows('Relationships').find((r) => r.ID === 'rel-jane-orga')?.Title).toBe('Director of IT');
+        expect(res.TitleChangeEvent).toBeNull();
+        expect(titleEvents).toHaveLength(0);
+    });
+
+    it('F-4 regression: custom adapter omitting UpdateActiveRelationshipTitle fires TitleChangeEvent once and stays zero-write idempotent on replay', async () => {
+        const baseAdapter = buildJunctionAdapter(world);
+        const adapterWithoutRelTitle: IApolloPersonStoreAdapter = {
+            LockScope: baseAdapter.LockScope,
+            RunInTransaction: (work) => baseAdapter.RunInTransaction(work),
+            FindByApolloPersonID: (id) => baseAdapter.FindByApolloPersonID(id),
+            FindByNormalizedLinkedInURL: (url) => baseAdapter.FindByNormalizedLinkedInURL(url),
+            FindByEmail: (email) => baseAdapter.FindByEmail(email),
+            FindByNormalizedName: (first, last) => baseAdapter.FindByNormalizedName(first, last),
+            LoadPersonByID: (id) => baseAdapter.LoadPersonByID(id),
+            CreatePerson: (input) => baseAdapter.CreatePerson(input),
+            UpdatePersonFields: (id, fields) => baseAdapter.UpdatePersonFields(id, fields),
+            RotatePrimaryEmail: (input) => baseAdapter.RotatePrimaryEmail(input),
+            EndEmploymentRelationships: (input) => baseAdapter.EndEmploymentRelationships(input),
+            CreateEmploymentRelationship: (input) => baseAdapter.CreateEmploymentRelationship(input),
+            ResolveOrganizationID: (org) => baseAdapter.ResolveOrganizationID(org),
+        };
+        const customEngine = new ApolloPersonSyncEngine(adapterWithoutRelTitle);
+
+        const titleEvents: unknown[] = [];
+        const match = makeMatch({
+            ApolloPersonID: 'ap-jane-1',
+            FirstName: 'Jane',
+            LastName: 'Doe',
+            Title: 'Chief Executive Officer',
+            Email: 'jane@orga.example.org',
+            LinkedInURL: 'https://www.linkedin.com/in/jane-doe',
+            Organization: { ApolloOrganizationID: 'ap-org-a', Name: 'Org Alpha', Domain: 'orga.example.org' },
+        });
+
+        // Also exercises F-5 domain-based organization resolution (no explicit TargetOrganizationID).
+        const first = await customEngine.SyncPerson(
+            { Match: match, ObservedAt: new Date('2026-09-20T00:00:00Z') },
+            { OnTitleChange: (ev) => { titleEvents.push(ev); } },
+        );
+        expect(first.NoOp).toBe(false);
+        expect(first.TitleChangeEvent).toMatchObject({
+            PersonID: 'person-jane',
+            OrganizationID: ORG_A_ID,
+            RelationshipID: 'rel-jane-orga',
+            PreviousTitle: 'Director of IT',
+            NewTitle: 'Chief Executive Officer',
+            MatchedBy: 'ApolloPersonID',
+        });
+        expect(titleEvents).toHaveLength(1);
+        expect(titleEvents[0]).toEqual(first.TitleChangeEvent);
+
+        const savesBeforeReplay = world.SaveCallCount;
+        const second = await customEngine.SyncPerson(
+            { Match: match, ObservedAt: new Date('2026-09-21T00:00:00Z') },
+            { OnTitleChange: (ev) => { titleEvents.push(ev); } },
+        );
+        expect(second.NoOp).toBe(true);
+        expect(second.Action).toBe('Unchanged');
+        expect(second.TitleChangeEvent).toBeNull();
+        expect(titleEvents).toHaveLength(1);
+        expect(world.SaveCallCount).toBe(savesBeforeReplay);
+    });
 });
 
 // ── Suite 2: FlatFKContactStoreAdapter ────────────────────────────────────────
@@ -1877,11 +2031,14 @@ describe('ApolloPersonSyncEngine with FlatFKContactStoreAdapter', () => {
         expect(firstPromo.TitleChangeEvent).toMatchObject({
             PersonID: 'contact-1',
             OrganizationID: ACC_A,
+            OrganizationName: 'Org A',
+            RelationshipID: 'contact-1',
             PreviousTitle: 'IT Manager',
             NewTitle: 'Chief Information Officer',
             MatchedBy: 'ApolloPersonID',
         });
         expect(titleEvents).toHaveLength(1);
+        expect(titleEvents[0]).toEqual(firstPromo.TitleChangeEvent);
 
         // Subsequent pure title promotion emits Action = 'ChangedTitle' and a second TitleChangeEvent.
         const secondPromo = await engine.SyncPerson(
@@ -1908,10 +2065,13 @@ describe('ApolloPersonSyncEngine with FlatFKContactStoreAdapter', () => {
         expect(secondPromo.TitleChangeEvent).toMatchObject({
             PersonID: 'contact-1',
             OrganizationID: ACC_A,
+            OrganizationName: 'Org A',
+            RelationshipID: 'contact-1',
             PreviousTitle: 'Chief Information Officer',
             NewTitle: 'Chief Executive Officer',
             MatchedBy: 'ApolloPersonID',
         });
         expect(titleEvents).toHaveLength(2);
+        expect(titleEvents[1]).toEqual(secondPromo.TitleChangeEvent);
     });
 });
