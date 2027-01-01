@@ -25020,8 +25020,26 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       'OutboxState',
     ].filter((f) => !deniedMsgFields.has(f.toLowerCase())) as Array<keyof SummaryMessageRow>;
 
+    const narrowSenderFields: Array<keyof SummaryMessageRow> = (
+      [
+        'ThreadID',
+        'Direction',
+        'SenderName',
+        'SenderAddress',
+        'ReceivedAt',
+        'SentAt',
+        '__mj_CreatedAt',
+        'IsDraft',
+        'OutboxState',
+      ] as Array<keyof SummaryMessageRow>
+    ).filter((f) => !deniedMsgFields.has(f.toLowerCase()));
+    const MAX_NARROW_FALLBACK_ROWS = 2000; // bounds narrow sender backfill query even on very long threads
+    const NARROW_ROWS_PER_MISSING_THREAD = 20; // captures latest messages per truncated thread safely
+
     const summaryOrderByOwn = buildMessageEffectiveTimeOrderBy(deniedMsgFields);
+    const summaryOrderByOwnDesc = buildMessageEffectiveTimeOrderBy(deniedMsgFields, true);
     const summaryOrderByShared = buildMessageEffectiveTimeOrderBy(new Set<string>());
+    const summaryOrderBySharedDesc = buildMessageEffectiveTimeOrderBy(new Set<string>(), true);
     const messagesByThread = new UUIDMap<SummaryMessageRow[]>();
     if (canReadMessages && allSummaryFields.includes('ThreadID')) {
       const addRows = (rows: ReadonlyArray<SummaryMessageRow>) => {
@@ -25044,6 +25062,22 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           user,
         );
         if (res.Success) addRows(res.Results);
+        // Bounded narrow backfill ONLY for threads whose messages were truncated by a busy neighbor thread hitting the default row cap.
+        const missingOwnIds = ownThreadIds.filter((id) => (messagesByThread.Get(id)?.length ?? 0) === 0);
+        if (missingOwnIds.length > 0 && narrowSenderFields.includes('ThreadID')) {
+          const backfill = await rv.RunView<SummaryMessageRow>(
+            {
+              EntityName: 'MJ: Inbox Messages',
+              Fields: narrowSenderFields,
+              ExtraFilter: `ThreadID IN (${missingOwnIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+              OrderBy: summaryOrderByOwnDesc,
+              MaxRows: Math.min(MAX_NARROW_FALLBACK_ROWS, missingOwnIds.length * NARROW_ROWS_PER_MISSING_THREAD),
+              ResultType: 'simple',
+            },
+            user,
+          );
+          if (backfill.Success) addRows(backfill.Results);
+        }
       }
       if (sharedThreadIds.length > 0) {
         const systemUser = await this.resolveSystemUser(provider, user);
@@ -25057,14 +25091,36 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           },
           systemUser,
         );
+        const msgEntity = provider.EntityByName('MJ: Inbox Messages');
         if (res.Success) {
-          const msgEntity = provider.EntityByName('MJ: Inbox Messages');
           const projected = res.Results.map(
             (r) =>
               (ProjectEntityValuesForUser(provider, msgEntity, r as Record<string, unknown>, user) ??
                 r) as SummaryMessageRow,
           );
           addRows(projected);
+        }
+        const missingSharedIds = sharedThreadIds.filter((id) => (messagesByThread.Get(id)?.length ?? 0) === 0);
+        if (missingSharedIds.length > 0 && narrowSenderFields.includes('ThreadID')) {
+          const backfill = await rv.RunView<SummaryMessageRow>(
+            {
+              EntityName: 'MJ: Inbox Messages',
+              Fields: narrowSenderFields,
+              ExtraFilter: `ThreadID IN (${missingSharedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+              OrderBy: summaryOrderBySharedDesc,
+              MaxRows: Math.min(MAX_NARROW_FALLBACK_ROWS, missingSharedIds.length * NARROW_ROWS_PER_MISSING_THREAD),
+              ResultType: 'simple',
+            },
+            systemUser,
+          );
+          if (backfill.Success) {
+            const projected = backfill.Results.map(
+              (r) =>
+                (ProjectEntityValuesForUser(provider, msgEntity, r as Record<string, unknown>, user) ??
+                  r) as SummaryMessageRow,
+            );
+            addRows(projected);
+          }
         }
       }
     }
@@ -25091,12 +25147,26 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const msgs = sortMessagesByEffectiveTime(messagesByThread.Get(thread.ID) ?? []);
       const nonDrafts = msgs.filter((m) => !m.IsDraft && m.OutboxState !== 'Cancelled');
       const eligibleMsgs = nonDrafts.filter(
-        (m) => m.OutboxState === 'None' || m.OutboxState === 'Sent',
+        (m) => !m.OutboxState || m.OutboxState === 'None' || m.OutboxState === 'Sent',
       );
       const latestInbound = [...eligibleMsgs].reverse().find((m) => m.Direction === 'Inbound');
       const latestAny = eligibleMsgs[eligibleMsgs.length - 1] ?? nonDrafts[nonDrafts.length - 1] ?? msgs[msgs.length - 1];
       const latestCommitted = eligibleMsgs[eligibleMsgs.length - 1] ?? latestInbound ?? latestAny;
-      const primary = latestInbound ?? latestAny;
+      const hasSenderInfo = (m: SummaryMessageRow | undefined): boolean => {
+        const name = (m?.SenderName ?? '').trim();
+        const addr = (m?.SenderAddress ?? '').trim();
+        return Boolean(
+          (name.length > 0 && !IsUuidIdentifier(name)) ||
+            (addr.length > 0 && !IsUuidIdentifier(addr)),
+        );
+      };
+      const primaryCandidate = latestInbound ?? latestAny;
+      const primary = hasSenderInfo(primaryCandidate)
+        ? primaryCandidate
+        : ([...eligibleMsgs].reverse().find((m) => m.Direction === 'Inbound' && hasSenderInfo(m)) ??
+          [...eligibleMsgs].reverse().find((m) => hasSenderInfo(m)) ??
+          [...nonDrafts].reverse().find((m) => hasSenderInfo(m)) ??
+          primaryCandidate);
 
       const participantsMap = new Map<string, InboxThreadSummaryParticipant>();
       const addParticipant = (
@@ -25265,10 +25335,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
       const latestInboundTs = latestInbound?.ReceivedAt ?? latestInbound?.SentAt ?? latestInbound?.__mj_CreatedAt ?? null;
       const lastInboundIso = latestInboundTs ? new Date(latestInboundTs).toISOString() : null;
+      const summarySenderAddr = (primary?.SenderAddress ?? '').trim();
+      const summarySenderName = (primary?.SenderName ?? '').trim() || summarySenderAddr;
       return {
         ThreadID: thread.ID,
-        SenderName: (primary?.SenderName ?? '').trim() || (primary?.SenderAddress ?? '').trim(),
-        SenderAddress: (primary?.SenderAddress ?? '').trim(),
+        SenderName: summarySenderName,
+        SenderAddress: summarySenderAddr,
         ...(lastInboundIso ? { LastInboundAt: lastInboundIso } : {}),
         ...(latestDirection ? { LastMessageDirection: latestDirection } : {}),
         ...(latestSenderName ? { LastMessageSenderName: latestSenderName } : {}),

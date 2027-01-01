@@ -10474,6 +10474,12 @@
   color: color-mix(in srgb, var(--mj-notif-type-color) 62%, var(--mj-text-primary));
 }
 
+.mj-inbox-fallback-sender-avatar {
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-secondary);
+  border-color: var(--mj-border-default);
+}
+
 .mj-inbox-connect-banner-host {
   flex-shrink: 0;
 }

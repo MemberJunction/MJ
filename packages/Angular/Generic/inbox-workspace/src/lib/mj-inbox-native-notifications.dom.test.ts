@@ -7,7 +7,12 @@ import type { IMetadataProvider } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { MJGlobal } from '@memberjunction/global';
 import { BaseNotificationCardComponent, MJNotificationService } from '@memberjunction/ng-notifications';
+import {
+  INBOX_NOTIFICATIONS_ACCOUNT_ID,
+  INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID,
+} from '@memberjunction/inbox-core';
 import type { InboxFeedViewCounts, InboxNotificationFeedItem } from '@memberjunction/notifications-core';
+import { InboxRemoteDataAdapter } from './inbox-remote-adapter';
 import { InboxNotificationDetailRenderer } from './inbox-notification-detail-renderer';
 import {
   INBOX_HIDE_CONNECT_BANNER_SETTING_KEY,
@@ -792,5 +797,438 @@ describe('MJInboxConnectedWorkspaceComponent — Native Notifications inside 3-P
 
     renderer.Destroy();
     container.remove();
+  });
+
+  it('shows all Notifications when clicking Notifications while a built-in standard MJ: User View (Inbox) is active AND Outlook + Teams accounts are connected', async () => {
+    const stdInboxViewId = '11111111-1111-4111-8111-111111111101';
+    const customVipViewId = '11111111-1111-4111-8111-111111111102';
+    const outlookChannelId = 'ch-outlook-1';
+    const teamsChannelId = 'ch-teams-1';
+
+    const channelTypes = [
+      {
+        ID: outlookChannelId,
+        Name: 'OutlookGraph',
+        DisplayName: 'Microsoft Outlook',
+        DriverClass: 'OutlookGraph',
+        Category: 'FirstParty',
+        AuthMode: 'OAuth2',
+        Icon: 'fa-solid fa-envelope',
+        IsActive: true,
+      },
+      {
+        ID: teamsChannelId,
+        Name: 'TeamsDelegated',
+        DisplayName: 'Microsoft Teams',
+        DriverClass: 'TeamsDelegated',
+        Category: 'FirstParty',
+        AuthMode: 'OAuth2',
+        Icon: 'fa-brands fa-microsoft',
+        IsActive: true,
+      },
+    ];
+    const accounts = [
+      {
+        ID: 'acct-outlook-1',
+        ChannelTypeID: outlookChannelId,
+        ChannelTypeName: 'Microsoft Outlook',
+        DriverClass: 'OutlookGraph',
+        Category: 'FirstParty',
+        DisplayLabel: 'Alex Morgan — Outlook',
+        AddressOrHandle: 'alex@example.com',
+        AccountScope: 'Personal',
+        HealthStatus: 'Healthy',
+        IsActive: true,
+      },
+      {
+        ID: 'acct-teams-1',
+        ChannelTypeID: teamsChannelId,
+        ChannelTypeName: 'Microsoft Teams',
+        DriverClass: 'TeamsDelegated',
+        Category: 'FirstParty',
+        DisplayLabel: 'Alex Morgan — Teams',
+        AddressOrHandle: 'alex@example.com',
+        AccountScope: 'Personal',
+        HealthStatus: 'Healthy',
+        IsActive: true,
+      },
+    ];
+    const outlookThreadRow = {
+      ID: 'thread-outlook-1',
+      AccountID: 'acct-outlook-1',
+      Subject: 'Board Deck Final Signoff',
+      Snippet: 'Please review slide 12 before noon.',
+      LastMessageAt: '2026-12-31T20:10:00.000Z',
+      Status: 'Open',
+      IsRead: false,
+      IsStarred: false,
+      NeedsReply: false,
+      IsExternalAudience: false,
+      MessageCount: 1,
+    };
+    const outlookSummary = {
+      ThreadID: 'thread-outlook-1',
+      SenderName: 'Elena Vance',
+      SenderAddress: 'elena@example.com',
+      Participants: [],
+      HasSentMessage: false,
+      MessagesPerHour: 1,
+      MentionsCurrentUser: false,
+      Tags: [],
+    };
+    const userViews = [
+      {
+        ID: stdInboxViewId,
+        Name: 'Inbox',
+        Description: 'Built-in standard Inbox view',
+        IsShared: true,
+        IsDefault: true,
+        IsStandard: true,
+        StandardViewKey: 'inbox',
+        IsCustom: false,
+        SmartFilterEnabled: false,
+        SmartFilterPrompt: null,
+        WhereClause: "Status = 'Open'",
+      },
+      {
+        ID: customVipViewId,
+        Name: 'VIP Clients',
+        Description: 'Custom user view',
+        IsShared: false,
+        IsDefault: false,
+        IsStandard: false,
+        StandardViewKey: null,
+        IsCustom: true,
+        SmartFilterEnabled: false,
+        SmartFilterPrompt: null,
+        WhereClause: "Subject LIKE '%Board%'",
+      },
+    ];
+
+    const routeOperation = vi.fn(async (key: string) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify(channelTypes),
+              AccountsJSON: JSON.stringify(accounts),
+            },
+          };
+        case 'Inbox.ListThreads':
+        case 'Inbox.ListThreadsByUserView':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([outlookThreadRow]),
+              ThreadSummariesJSON: JSON.stringify([outlookSummary]),
+              TotalCount: 1,
+              ViewCountsJSON: JSON.stringify({
+                Inbox: 1,
+                InboxUnread: 1,
+                NeedsReply: 0,
+                Starred: 0,
+                Snoozed: 0,
+                Archive: 0,
+                Sent: 0,
+                Attachments: 0,
+              }),
+            },
+          };
+        case 'Inbox.ListUserViews':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { ViewsJSON: JSON.stringify(userViews) },
+          };
+        case 'Inbox.GetGovernance':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              EffectivePolicyJSON: null,
+              LockedByTierJSON: '{}',
+              AppliedPolicyIDsJSON: '[]',
+            },
+          };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: {} };
+      }
+    });
+
+    const provider = {
+      CurrentUser: { ID: 'user-1', Name: 'Alex Morgan', Email: 'alex@example.com' },
+      RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
+      RunViews: vi.fn(async (params: unknown[]) =>
+        params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 })),
+      ),
+      RouteOperation: routeOperation,
+      Entities: [],
+      EntityByName: () => undefined,
+    } as unknown as IMetadataProvider;
+
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    fixture.componentInstance.Provider = provider;
+    fixture.detectChanges();
+    await fixture.componentInstance.Refresh();
+    await flushAsync();
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance;
+    const el = fixture.nativeElement as HTMLElement;
+
+    // 1. Click the standard built-in Inbox view (sets activeUserViewID = stdInboxViewId, IsCustom = false)
+    const inboxViewBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-view-inbox"]');
+    expect(inboxViewBtn).not.toBeNull();
+    inboxViewBtn!.click();
+    await flushAsync();
+    fixture.detectChanges();
+
+    // Standard built-in Inbox view MUST STILL merge notifications alongside Outlook threads!
+    expect(comp.WorkspaceData.Threads.some((t) => t.ID === 'notif-agent-1')).toBe(true);
+    expect(comp.WorkspaceData.Threads.some((t) => t.ID === 'notif-share-1')).toBe(true);
+    expect(comp.WorkspaceData.Threads.some((t) => t.ID === 'thread-outlook-1')).toBe(true);
+    expect(comp.WorkspaceData.TotalThreadCount).toBe(3);
+
+    // 2. Verify mergeNotificationThreadsForScope + computeEffectiveTotalCount directly when
+    //    Notifications channel OR INBOX_NOTIFICATIONS_ACCOUNT_ID is active while a standard userViewID is set
+    const internal = comp as unknown as {
+      activeUserViewID: string | null;
+      mergeNotificationThreadsForScope: (
+        threads: ReadonlyArray<unknown>,
+        view: string,
+        channelID: string | null,
+        userViewID: string | null,
+        accountID: string | null,
+      ) => Array<{ ID: string }>;
+      computeEffectiveTotalCount: (
+        base: number,
+        view: string,
+        channelID: string | null,
+        userViewID: string | null,
+        accountID: string | null,
+      ) => number;
+    };
+    const notifChannelScoped = internal.mergeNotificationThreadsForScope(
+      [],
+      'inbox',
+      INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID,
+      stdInboxViewId,
+      null,
+    );
+    expect(notifChannelScoped.map((t) => t.ID)).toEqual(['notif-agent-1', 'notif-share-1']);
+    expect(
+      internal.computeEffectiveTotalCount(0, 'inbox', INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID, stdInboxViewId, null),
+    ).toBe(2);
+
+    const notifAccountScoped = internal.mergeNotificationThreadsForScope(
+      [],
+      'inbox',
+      null,
+      stdInboxViewId,
+      INBOX_NOTIFICATIONS_ACCOUNT_ID,
+    );
+    expect(notifAccountScoped.map((t) => t.ID)).toEqual(['notif-agent-1', 'notif-share-1']);
+    expect(
+      internal.computeEffectiveTotalCount(0, 'inbox', null, stdInboxViewId, INBOX_NOTIFICATIONS_ACCOUNT_ID),
+    ).toBe(2);
+
+    // 3. Click Notifications channel in the left rail (with Outlook + Teams connected!) -> MUST show all notifications, never "All caught up"!
+    const notifChannelBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-channel-notifications"]');
+    expect(notifChannelBtn).not.toBeNull();
+    notifChannelBtn!.click();
+    await flushAsync();
+    fixture.detectChanges();
+
+    expect(comp.WorkspaceData.Threads.map((t) => t.ID)).toEqual(['notif-agent-1', 'notif-share-1']);
+    expect(comp.WorkspaceData.TotalThreadCount).toBe(2);
+    expect(el.textContent).not.toContain('All caught up');
+    expect(el.querySelector('[data-testid="inbox-thread-row-notif-agent-1"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="inbox-thread-row-notif-share-1"]')).not.toBeNull();
+
+    // 4. Custom MJ: User View (IsCustom = true) MUST still exclude notifications
+    const customViewBtn = el.querySelector<HTMLButtonElement>(`[data-testid="inbox-custom-view-${customVipViewId}"]`);
+    expect(customViewBtn).not.toBeNull();
+    customViewBtn!.click();
+    await flushAsync();
+    fixture.detectChanges();
+
+    expect(comp.WorkspaceData.Threads.map((t) => t.ID)).toEqual(['thread-outlook-1']);
+    expect(comp.WorkspaceData.TotalThreadCount).toBe(1);
+
+    fixture.destroy();
+  });
+
+  it('InboxRemoteDataAdapter never emits "(Sender loading...)" for Outlook Automatic reply or empty-sender summaries', async () => {
+    const routeOperation = vi.fn(async (key: string) => {
+      if (key === 'Inbox.ListThreads') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            ThreadsJSON: JSON.stringify([
+              {
+                ID: 'thr-ooo-1',
+                AccountID: 'acct-outlook-1',
+                Subject: 'Automatic reply: Q4 Planning Sync',
+                Snippet: 'I am out of the office until Monday.',
+                LastMessageAt: '2026-12-31T18:00:00.000Z',
+                Status: 'Open',
+                IsRead: false,
+                IsStarred: false,
+                NeedsReply: false,
+                IsExternalAudience: true,
+                MessageCount: 1,
+              },
+              {
+                ID: 'thr-missing-2',
+                AccountID: 'acct-outlook-1',
+                Subject: 'Status Report',
+                Snippet: 'Automated digest',
+                LastMessageAt: '2026-12-31T17:00:00.000Z',
+                Status: 'Open',
+                IsRead: true,
+                IsStarred: false,
+                NeedsReply: false,
+                IsExternalAudience: false,
+                MessageCount: 1,
+              },
+            ]),
+            ThreadSummariesJSON: JSON.stringify([
+              {
+                ThreadID: 'thr-ooo-1',
+                SenderName: '',
+                SenderAddress: '',
+                Participants: [],
+                HasSentMessage: false,
+                MessagesPerHour: 1,
+                MentionsCurrentUser: false,
+                Tags: [],
+              },
+              {
+                ThreadID: 'thr-missing-2',
+                SenderName: '',
+                SenderAddress: '',
+                Participants: [],
+                HasSentMessage: false,
+                MessagesPerHour: 1,
+                MentionsCurrentUser: false,
+                Tags: [],
+              },
+            ]),
+            TotalCount: 2,
+          },
+        };
+      }
+      if (key === 'Inbox.GetThread') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: 'thr-ooo-1',
+              AccountID: 'acct-outlook-1',
+              Subject: 'Automatic reply: Q4 Planning Sync',
+              Snippet: 'I am out of the office until Monday.',
+              LastMessageAt: '2026-12-31T18:00:00.000Z',
+              Status: 'Open',
+              IsRead: false,
+              IsStarred: false,
+              NeedsReply: false,
+              IsExternalAudience: true,
+              MessageCount: 1,
+            }),
+            MessagesJSON: JSON.stringify([
+              {
+                ID: 'msg-ooo-1',
+                ThreadID: 'thr-ooo-1',
+                MessageKind: 'Message',
+                Direction: 'Inbound',
+                SenderName: '',
+                SenderAddress: '',
+                RecipientsJSON: '[]',
+                Subject: 'Automatic reply: Q4 Planning Sync',
+                BodyPlainText: 'I am out of the office until Monday.',
+                BodyHTML: null,
+                ReceivedAt: '2026-12-31T18:00:00.000Z',
+                IsDraft: false,
+                OutboxState: 'None',
+              },
+            ]),
+            LinksJSON: '[]',
+            TagsJSON: '[]',
+          },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: {} };
+    });
+
+    const provider = {
+      CurrentUser: { ID: 'user-1', Name: 'Alex Morgan', Email: 'alex@example.com' },
+      RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
+      RouteOperation: routeOperation,
+    } as unknown as IMetadataProvider;
+
+    const adapter = new InboxRemoteDataAdapter(provider);
+    const listed = await adapter.ListThreadsForView('inbox', null, [], []);
+    expect(listed.Threads).toHaveLength(2);
+    expect(listed.Threads[0].SenderName).toBe('Automatic Reply');
+    expect(listed.Threads[1].SenderName).toBe('Unknown sender');
+    expect(listed.Threads.every((t) => t.SenderName !== '(Sender loading...)')).toBe(true);
+
+    const hydrated = await adapter.HydrateThread(listed.Threads[0], [], []);
+    expect(hydrated.SenderName).toBe('Automatic Reply');
+    expect(hydrated.SenderName).not.toBe('(Sender loading...)');
+
+    // Never mix person A's summary name with person B's hydrated message address (Opus M4)
+    routeOperation.mockResolvedValueOnce({
+      Success: true,
+      ResultCode: 'SUCCESS',
+      Output: {
+        Found: true,
+        ThreadJSON: JSON.stringify({
+          ID: 'thr-pair-1',
+          AccountID: 'acct-outlook-1',
+          Subject: 'Quarterly Sync',
+          Snippet: 'See you there',
+          LastMessageAt: '2026-12-31T18:00:00.000Z',
+          Status: 'Open',
+          IsRead: false,
+          IsStarred: false,
+          NeedsReply: false,
+          IsExternalAudience: true,
+          MessageCount: 1,
+        }),
+        MessagesJSON: JSON.stringify([
+          {
+            ID: 'msg-pair-1',
+            ThreadID: 'thr-pair-1',
+            MessageKind: 'Message',
+            Direction: 'Inbound',
+            SenderName: '',
+            SenderAddress: 'bob@partner.org',
+            RecipientsJSON: '[]',
+            Subject: 'Quarterly Sync',
+            BodyPlainText: 'See you there',
+            BodyHTML: null,
+            ReceivedAt: '2026-12-31T18:00:00.000Z',
+            IsDraft: false,
+            OutboxState: 'None',
+          },
+        ]),
+        LinksJSON: '[]',
+        TagsJSON: '[]',
+      },
+    });
+    const hydratedPair = await adapter.HydrateThread(
+      { ...listed.Threads[1], ID: 'thr-pair-1', SenderName: 'Alice Summary', SenderAddress: 'alice@partner.org' },
+      [],
+      [],
+    );
+    expect(hydratedPair.SenderAddress).toBe('bob@partner.org');
+    expect(hydratedPair.SenderName).toBe('bob@partner.org');
   });
 });

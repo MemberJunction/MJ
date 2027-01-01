@@ -29,6 +29,7 @@ import {
   INBOX_VIEW_LABELS,
   PartitionNeedsYouThreads,
   ResolveThreadAttachmentCount,
+  ResolveThreadDisplaySenderName,
   ResolveThreadPreviewAttribution,
 } from '../engines/stream-state.engine.js';
 import {
@@ -1735,7 +1736,12 @@ export class MJInboxThreadListController {
     if (!thread.IsRead) {
       senderWrap.appendChild(CreateEl(doc, 'span', 'mj-inbox-unread-dot'));
     }
-    senderWrap.appendChild(CreateEl(doc, 'span', 'mj-inbox-thread-sender', thread.SenderName));
+    const displaySender = ResolveThreadDisplaySenderName(
+      thread.SenderName,
+      thread.SenderAddress,
+      thread.Subject,
+    );
+    senderWrap.appendChild(CreateEl(doc, 'span', 'mj-inbox-thread-sender', displaySender));
     const right = CreateEl(doc, 'span', 'mj-inbox-thread-top-right');
     const attachmentBadge = this.buildAttachmentBadge(doc, thread);
     if (attachmentBadge) {

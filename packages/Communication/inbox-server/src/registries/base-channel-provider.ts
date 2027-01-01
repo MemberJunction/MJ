@@ -4764,18 +4764,133 @@ function extractSourceTagsFromSourceItem(sourceItem: unknown): string[] {
   );
 }
 
+interface GraphEmailRecipientLike {
+  emailAddress?: { name?: unknown; address?: unknown };
+  name?: unknown;
+  address?: unknown;
+}
+
+interface GraphHeaderLike {
+  name?: unknown;
+  value?: unknown;
+}
+
+const RFC2047_ENCODED_WORD_RE = /=\?[^?]+\?[BbQq]\?[^?]*\?=/;
+
+function splitFirstRfcMailbox(rawValue: string): string {
+  let inQuotes = false;
+  let angleDepth = 0;
+  for (let i = 0; i < rawValue.length; i++) {
+    const ch = rawValue[i];
+    if (ch === '\\' && inQuotes && i + 1 < rawValue.length) {
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (!inQuotes && ch === '<') {
+      angleDepth++;
+    } else if (!inQuotes && ch === '>' && angleDepth > 0) {
+      angleDepth--;
+    } else if (!inQuotes && angleDepth === 0 && ch === ',') {
+      return rawValue.slice(0, i).trim();
+    }
+  }
+  return rawValue.trim();
+}
+
+function parseAddressFromRfcHeaderValue(rawValue: string): { Name: string | null; Address: string | null } {
+  const firstMailbox = splitFirstRfcMailbox(rawValue);
+  if (!firstMailbox || firstMailbox === '<>') {
+    return { Name: null, Address: null };
+  }
+  // Scan outside double quotes so a quoted display name containing `<` never truncates the name,
+  // and take the first mailbox when a header carries multiple comma-separated addresses.
+  let inQuotes = false;
+  let angleStart = -1;
+  let angleEnd = -1;
+  for (let i = 0; i < firstMailbox.length; i++) {
+    const ch = firstMailbox[i];
+    if (ch === '\\' && inQuotes && i + 1 < firstMailbox.length) {
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (!inQuotes && ch === '<' && angleStart < 0) {
+      angleStart = i;
+    } else if (!inQuotes && ch === '>' && angleStart >= 0) {
+      angleEnd = i;
+      break;
+    }
+  }
+  if (angleStart >= 0 && angleEnd > angleStart) {
+    const addr = firstMailbox.slice(angleStart + 1, angleEnd).trim();
+    const rawDisplay = firstMailbox
+      .slice(0, angleStart)
+      .trim()
+      .replace(/^["']+|["']+$/g, '')
+      .trim();
+    const cleanDisplay = rawDisplay && !RFC2047_ENCODED_WORD_RE.test(rawDisplay) ? rawDisplay : null;
+    return {
+      Name: cleanDisplay,
+      Address: addr && addr.includes('@') ? addr : null,
+    };
+  }
+  if (firstMailbox.includes('@') && !/\s/.test(firstMailbox)) {
+    return { Name: null, Address: firstMailbox };
+  }
+  return { Name: null, Address: null };
+}
+
+function extractSenderFromInternetMessageHeaders(
+  headers: unknown,
+  includeReturnPath: boolean,
+): { Name: string | null; Address: string | null } {
+  if (!Array.isArray(headers)) {
+    return { Name: null, Address: null };
+  }
+  const byName = new Map<string, string>();
+  for (const h of headers as GraphHeaderLike[]) {
+    if (!h || typeof h !== 'object') continue;
+    if (typeof h.name !== 'string' || typeof h.value !== 'string') continue;
+    const key = h.name.trim().toLowerCase();
+    const val = h.value.trim();
+    if (key && val && !byName.has(key)) {
+      byName.set(key, val);
+    }
+  }
+  const order = includeReturnPath
+    ? ['from', 'sender', 'reply-to', 'return-path']
+    : ['from', 'sender', 'reply-to'];
+  let bestName: string | null = null;
+  let bestAddr: string | null = null;
+  for (const headerName of order) {
+    const val = byName.get(headerName);
+    if (!val) continue;
+    const parsed = parseAddressFromRfcHeaderValue(val);
+    if (!bestName && parsed.Name) bestName = parsed.Name;
+    if (!bestAddr && parsed.Address) bestAddr = parsed.Address;
+    if (bestName && bestAddr) break;
+  }
+  return { Name: bestName, Address: bestAddr };
+}
+
 /**
  * Extract the sender's human display name from a raw provider message object (e.g. Microsoft Graph
- * `from.emailAddress.name` or `sender.emailAddress.name`), returning `null` when absent or blank
- * so callers only fall back to the email address when no display name exists.
+ * `from.emailAddress.name`, `sender.emailAddress.name`, `replyTo[0].emailAddress.name`, or
+ * `internetMessageHeaders` when present on the provider payload), returning `null` when absent or
+ * blank so callers only fall back to the email address when no display name exists.
  */
 export function ExtractSenderNameFromSourceItem(sourceItem: unknown): string | null {
   if (!sourceItem || typeof sourceItem !== 'object') {
     return null;
   }
   const obj = sourceItem as {
-    from?: { emailAddress?: { name?: unknown }; name?: unknown };
-    sender?: { emailAddress?: { name?: unknown }; name?: unknown };
+    from?: GraphEmailRecipientLike;
+    sender?: GraphEmailRecipientLike;
+    replyTo?: unknown;
+    internetMessageHeaders?: unknown;
     FromName?: unknown;
     SenderName?: unknown;
   };
@@ -4787,34 +4902,56 @@ export function ExtractSenderNameFromSourceItem(sourceItem: unknown): string | n
     obj.FromName,
     obj.SenderName,
   ];
+  if (Array.isArray(obj.replyTo)) {
+    for (const rt of obj.replyTo as GraphEmailRecipientLike[]) {
+      candidates.push(rt?.emailAddress?.name, rt?.name);
+    }
+  }
   for (const candidate of candidates) {
     if (typeof candidate === 'string' && candidate.trim().length > 0) {
       return candidate.trim();
     }
   }
-  return null;
+  return extractSenderFromInternetMessageHeaders(obj.internetMessageHeaders, false).Name;
 }
 
-function extractSenderAddressFromSourceItem(sourceItem: unknown): string | null {
+/**
+ * Extract the sender's email address from a raw provider message object, falling back cleanly
+ * from `from` -> `sender` -> `replyTo` (and `internetMessageHeaders` when present on the provider
+ * payload) for Exchange Online automatic replies and server-generated messages whose `from` field
+ * is null or empty.
+ */
+export function ExtractSenderAddressFromSourceItem(sourceItem: unknown): string | null {
   if (!sourceItem || typeof sourceItem !== 'object') {
     return null;
   }
   const obj = sourceItem as {
-    from?: { emailAddress?: { address?: unknown }; address?: unknown };
-    sender?: { emailAddress?: { address?: unknown }; address?: unknown };
+    from?: GraphEmailRecipientLike;
+    sender?: GraphEmailRecipientLike;
+    replyTo?: unknown;
+    internetMessageHeaders?: unknown;
+    FromAddress?: unknown;
+    SenderAddress?: unknown;
   };
   const candidates: unknown[] = [
     obj.from?.emailAddress?.address,
     obj.sender?.emailAddress?.address,
     obj.from?.address,
     obj.sender?.address,
+    obj.FromAddress,
+    obj.SenderAddress,
   ];
+  if (Array.isArray(obj.replyTo)) {
+    for (const rt of obj.replyTo as GraphEmailRecipientLike[]) {
+      candidates.push(rt?.emailAddress?.address, rt?.address);
+    }
+  }
   for (const candidate of candidates) {
     if (typeof candidate === 'string' && candidate.trim().length > 0) {
       return candidate.trim();
     }
   }
-  return null;
+  return extractSenderFromInternetMessageHeaders(obj.internetMessageHeaders, true).Address;
 }
 
 function extractParentFolderIdFromSourceItem(sourceItem: unknown): string | null {
@@ -5111,7 +5248,7 @@ async function fetchAllMessagesPaged(
       const hasAttachments = extractHasAttachmentsFromSourceItem(sourceArr[i]);
       const parentFolderId = extractParentFolderIdFromSourceItem(sourceArr[i]);
       const senderName = ExtractSenderNameFromSourceItem(sourceArr[i]);
-      const senderAddress = extractSenderAddressFromSourceItem(sourceArr[i]);
+      const senderAddress = ExtractSenderAddressFromSourceItem(sourceArr[i]);
       const sourceTags = extractSourceTagsFromSourceItem(sourceArr[i]);
       const reactions = ParseOutlookGraphReactions(sourceArr[i], {
         Email: mailbox,
@@ -16851,7 +16988,10 @@ async function persistFetchedMessages(
     const rawTime = raw.ReceivedAt ?? raw.SentAt ?? raw.CreatedAt;
     const receivedAt = rawTime ?? new Date();
     const receivedMs = rawTime != null ? new Date(rawTime).getTime() : Number.NaN;
-    const senderAddress = raw.From?.trim() || sourceMeta?.SenderAddress || raw.From;
+    const fallbackReplyTo = Array.isArray(raw.ReplyTo)
+      ? raw.ReplyTo.find((addr): addr is string => typeof addr === 'string' && addr.trim().length > 0)?.trim()
+      : undefined;
+    const senderAddress = raw.From?.trim() || sourceMeta?.SenderAddress || fallbackReplyTo || raw.From;
     const parentFolderLower = (sourceMeta?.ParentFolderID ?? '').trim().toLowerCase();
     const inSentFolder = parentFolderLower.length > 0 && effectiveSentFolderIds.has(parentFolderLower);
     const isExplicitNonSentFolder = parentFolderLower.length > 0 && !inSentFolder;

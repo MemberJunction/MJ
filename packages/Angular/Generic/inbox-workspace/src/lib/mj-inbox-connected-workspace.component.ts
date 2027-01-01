@@ -29,8 +29,10 @@ import {
   CreateFailClosedGovernancePolicy,
   DEFAULT_INBOX_USER_SETTINGS,
   INBOX_MIRROR_SNOOZE_SETTING_KEY,
+  INBOX_NOTIFICATIONS_ACCOUNT_ID,
   INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID,
   INBOX_USER_SETTINGS_KEY,
+  IsFallbackSenderName,
   InboxMultiSelectChangedEventArgs,
   InboxRecordKeysEqual,
   InboxUserSettingsToLayoutPrefs,
@@ -195,6 +197,7 @@ export class MJInboxConnectedWorkspaceComponent
   public ActiveNotificationID: string | null = null;
   private activeView: InboxViewKey = 'inbox';
   private activeUserViewID: string | null = null;
+  private activeUserViewIsCustom = false;
   private activeChannelID: string | null = null;
   private activeAccountID: string | null = null;
   private activeHasAttachmentsOnly = false;
@@ -533,6 +536,54 @@ export class MJInboxConnectedWorkspaceComponent
     }
   }
 
+  private isNotificationsScope(
+    view: InboxViewKey,
+    channelID: string | null,
+    accountID: string | null,
+  ): boolean {
+    return (
+      IsNotificationsChannelID(channelID) ||
+      view === 'notifications' ||
+      Boolean(accountID && UUIDsEqual(accountID, INBOX_NOTIFICATIONS_ACCOUNT_ID))
+    );
+  }
+
+  private isCustomUserView(userViewID: string | null): boolean {
+    if (!userViewID) return false;
+    const matched = (this.WorkspaceData.UserViews ?? []).find((v) => UUIDsEqual(v.ID, userViewID));
+    if (matched) {
+      return Boolean(matched.IsCustom);
+    }
+    const liveStream = this.workspaceComp?.GetStreamState();
+    if (liveStream && UUIDsEqual(liveStream.ActiveUserViewID ?? null, userViewID)) {
+      return Boolean(liveStream.ActiveUserViewIsCustom);
+    }
+    return Boolean(this.activeUserViewID && UUIDsEqual(userViewID, this.activeUserViewID))
+      ? this.activeUserViewIsCustom
+      : false;
+  }
+
+  private setActiveUserView(userViewID: string | null, isCustom?: boolean): void {
+    this.activeUserViewID = userViewID;
+    if (!userViewID) {
+      this.activeUserViewIsCustom = false;
+      return;
+    }
+    if (typeof isCustom === 'boolean') {
+      this.activeUserViewIsCustom = isCustom;
+      return;
+    }
+    const matched = (this.WorkspaceData.UserViews ?? []).find((v) => UUIDsEqual(v.ID, userViewID));
+    if (matched) {
+      this.activeUserViewIsCustom = Boolean(matched.IsCustom);
+      return;
+    }
+    const liveStream = this.workspaceComp?.GetStreamState();
+    if (liveStream && UUIDsEqual(liveStream.ActiveUserViewID ?? null, userViewID)) {
+      this.activeUserViewIsCustom = Boolean(liveStream.ActiveUserViewIsCustom);
+    }
+  }
+
   private mergeNotificationThreadsForScope(
     threads: ReadonlyArray<InboxThreadModel>,
     view: InboxViewKey,
@@ -540,11 +591,11 @@ export class MJInboxConnectedWorkspaceComponent
     userViewID: string | null,
     accountID: string | null,
   ): InboxThreadModel[] {
-    if (userViewID || accountID) {
-      return [...threads];
-    }
-    if (IsNotificationsChannelID(channelID) || view === 'notifications') {
+    if (this.isNotificationsScope(view, channelID, accountID)) {
       return [...this.notificationThreads];
+    }
+    if (this.isCustomUserView(userViewID) || accountID) {
+      return [...threads];
     }
     if (channelID) {
       return threads.filter((t) => !IsNotificationThread(t));
@@ -585,11 +636,11 @@ export class MJInboxConnectedWorkspaceComponent
     userViewID: string | null,
     accountID: string | null,
   ): number {
-    if (userViewID || accountID) {
-      return baseTotalCount;
-    }
-    if (IsNotificationsChannelID(channelID) || view === 'notifications') {
+    if (this.isNotificationsScope(view, channelID, accountID)) {
       return this.notificationThreads.length;
+    }
+    if (this.isCustomUserView(userViewID) || accountID) {
+      return baseTotalCount;
     }
     if (channelID) {
       return baseTotalCount;
@@ -1187,9 +1238,17 @@ export class MJInboxConnectedWorkspaceComponent
       this.activeAccountID,
     );
     const mergedCounts = this.mergeNotificationViewCounts(this.WorkspaceData.ViewCounts);
+    const nextTotalCount = this.isNotificationsScope(
+      this.activeView,
+      this.activeChannelID,
+      this.activeAccountID,
+    )
+      ? this.notificationThreads.length
+      : this.WorkspaceData.TotalThreadCount;
     this.WorkspaceData = {
       ...this.WorkspaceData,
       Threads: mergedThreads,
+      TotalThreadCount: nextTotalCount,
       ...(mergedCounts ? { ViewCounts: mergedCounts } : {}),
     };
     this.renderActiveNotificationDetail();
@@ -1277,13 +1336,16 @@ export class MJInboxConnectedWorkspaceComponent
       this.setActiveView(resolvedTargetView);
       this.initialView = resolvedTargetView;
       if (resolvedTargetView === 'calendar') {
-        this.activeUserViewID = null;
+        this.setActiveUserView(null, false);
         this.activeSelectedThreadID = null;
         this.initialThreadID = null;
       } else {
-        this.activeUserViewID = this.isLoaded
-          ? (liveStream?.ActiveUserViewID ?? this.activeUserViewID)
-          : this.activeUserViewID;
+        this.setActiveUserView(
+          this.isLoaded
+            ? (liveStream?.ActiveUserViewID ?? this.activeUserViewID)
+            : this.activeUserViewID,
+          this.isLoaded ? liveStream?.ActiveUserViewIsCustom : undefined,
+        );
         restoredSelectedThreadId = this.isLoaded
           ? (liveStream?.SelectedThreadID ?? this.activeSelectedThreadID ?? this.initialThreadID)
           : (this.activeSelectedThreadID ?? this.initialThreadID);
@@ -2489,8 +2551,12 @@ export class MJInboxConnectedWorkspaceComponent
     try {
       const adapter = new InboxRemoteDataAdapter(provider);
       const usingUserView = Boolean(this.activeUserViewID);
-      const isNotifOnlyScope =
-        IsNotificationsChannelID(this.activeChannelID) || this.activeView === 'notifications';
+      const usingCustomUserView = this.isCustomUserView(this.activeUserViewID);
+      const isNotifOnlyScope = this.isNotificationsScope(
+        this.activeView,
+        this.activeChannelID,
+        this.activeAccountID,
+      );
       if (isNotifOnlyScope) {
         await this.loadNotificationsFeed(provider, { ThrowOnError: true });
         if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return true;
@@ -2519,7 +2585,7 @@ export class MJInboxConnectedWorkspaceComponent
         this.WorkspaceData.Threads.filter((t) => !IsNotificationThread(t)).length,
       );
       const includesNotifications =
-        !usingUserView &&
+        !usingCustomUserView &&
         !this.activeAccountID &&
         !this.activeChannelID &&
         (this.activeView === 'inbox' ||
@@ -2592,7 +2658,7 @@ export class MJInboxConnectedWorkspaceComponent
               adapter,
               selectedId,
               mergedThreads,
-              usingUserView,
+              usingCustomUserView,
               forceRehydrateSelected,
             )
           : { Kind: 'none' as const };
@@ -2625,10 +2691,10 @@ export class MJInboxConnectedWorkspaceComponent
       const finalThreads = this.applyHydratedSelectionToList(
         freshMerged,
         hydratedSelection,
-        usingUserView,
+        usingCustomUserView,
       );
       this.commitThreadsIfChanged(finalThreads, effectiveTotalCount, effectiveViewCounts);
-      if (usingUserView && selectedId && !selectedIsNotification && !finalThreads.some((t) => UUIDsEqual(t.ID, selectedId))) {
+      if (usingCustomUserView && selectedId && !selectedIsNotification && !finalThreads.some((t) => UUIDsEqual(t.ID, selectedId))) {
         this.recoverFromMissingDeepLinkThread(selectedId);
       } else if (forceRehydrateSelected && selectedId && !selectedIsNotification) {
         void this.reloadSlotContributions(selectedId);
@@ -2888,8 +2954,11 @@ export class MJInboxConnectedWorkspaceComponent
         this.loadedRowCount = 0;
       }
 
-      const isNotifOnlyChannel =
-        IsNotificationsChannelID(requestedChannelID) || requestedView === 'notifications';
+      const isNotifOnlyChannel = this.isNotificationsScope(
+        requestedView,
+        requestedChannelID,
+        requestedAccountID,
+      );
       const nonNotifThreadCount = this.WorkspaceData.Threads.filter(
         (t) => !IsNotificationThread(t),
       ).length;
@@ -2948,13 +3017,15 @@ export class MJInboxConnectedWorkspaceComponent
         }
       }
       if (this.activeView === 'calendar') {
-        this.activeUserViewID = null;
+        this.setActiveUserView(null, false);
       }
       const matchedSavedCustomView = this.activeUserViewID
         ? (loaded.UserViews ?? []).find((v) => v.IsCustom && UUIDsEqual(v.ID, this.activeUserViewID))
         : undefined;
       if (this.activeUserViewID && !matchedSavedCustomView) {
-        this.activeUserViewID = null;
+        this.setActiveUserView(null, false);
+      } else if (matchedSavedCustomView) {
+        this.activeUserViewIsCustom = true;
       }
 
       let effectiveThreads = loaded.Threads;
@@ -3222,19 +3293,26 @@ export class MJInboxConnectedWorkspaceComponent
     SelectedThreadID?: string | null;
   }): void {
     const nextView = state.View ?? this.activeView;
-    const nextChannel =
+    const explicitAccountSelected = state.AccountID !== undefined && state.AccountID !== null;
+    const rawNextChannel =
       state.ChannelTypeID !== undefined ? state.ChannelTypeID : this.activeChannelID;
-    const nextAccount =
-      state.AccountID !== undefined ? state.AccountID : this.activeAccountID;
+    const isExplicitNotifSwitch =
+      IsNotificationsChannelID(rawNextChannel) &&
+      (state.ChannelTypeID !== undefined || !explicitAccountSelected);
+    const nextChannel =
+      explicitAccountSelected && !isExplicitNotifSwitch ? null : rawNextChannel;
+    const nextAccount = isExplicitNotifSwitch
+      ? null
+      : state.AccountID !== undefined
+        ? state.AccountID
+        : this.activeAccountID;
     const viewChanged = nextView !== this.activeView;
-    const channelChanged =
-      state.ChannelTypeID !== undefined && !UUIDsEqual(nextChannel, this.activeChannelID);
-    const accountChanged =
-      state.AccountID !== undefined && !UUIDsEqual(nextAccount, this.activeAccountID);
+    const channelChanged = !UUIDsEqual(nextChannel, this.activeChannelID);
+    const accountChanged = !UUIDsEqual(nextAccount, this.activeAccountID);
     const viewOrChannelChanged = viewChanged || channelChanged || accountChanged;
 
     if (viewOrChannelChanged) {
-      this.activeUserViewID = null;
+      this.setActiveUserView(null, false);
       if (viewChanged) {
         this.activeHasAttachmentsOnly = false;
       }
@@ -3246,7 +3324,7 @@ export class MJInboxConnectedWorkspaceComponent
       this.activeUserViewID &&
       !this.WorkspaceData.Threads.some((t) => UUIDsEqual(t.ID, state.SelectedThreadID))
     ) {
-      this.activeUserViewID = null;
+      this.setActiveUserView(null, false);
     }
     this.setActiveView(nextView);
     this.activeChannelID = nextChannel;
@@ -3333,11 +3411,17 @@ export class MJInboxConnectedWorkspaceComponent
         : baseViewOrChannelChanged && streamState !== undefined && streamState !== null
           ? (streamState.ActiveUserViewID ?? null)
           : this.activeUserViewID;
+    const liveUserViewIsCustom =
+      args.View === 'calendar'
+        ? false
+        : baseViewOrChannelChanged && streamState !== undefined && streamState !== null
+          ? Boolean(streamState.ActiveUserViewIsCustom)
+          : this.isCustomUserView(liveUserViewID);
     const userViewChanged = !UUIDsEqual(liveUserViewID, this.activeUserViewID);
     const viewOrChannelChanged = baseViewOrChannelChanged || userViewChanged;
     const threadChanged = !UUIDsEqual(args.SelectedThreadID, this.activeSelectedThreadID);
     this.setActiveView(args.View);
-    this.activeUserViewID = liveUserViewID;
+    this.setActiveUserView(liveUserViewID, liveUserViewIsCustom);
     this.activeChannelID = args.ChannelID;
     this.activeAccountID = nextAccountID;
     this.activeHasAttachmentsOnly = nextHasAttachmentsOnly;
@@ -3531,7 +3615,7 @@ export class MJInboxConnectedWorkspaceComponent
     const targetAccountID = this.activeAccountID;
     const targetHasAttachmentsOnly = targetView === 'attachments' ? false : this.activeHasAttachmentsOnly;
 
-    if (IsNotificationsChannelID(targetChannelID) || targetView === 'notifications') {
+    if (this.isNotificationsScope(targetView, targetChannelID, targetAccountID)) {
       if (!append) {
         try {
           await this.loadNotificationsFeed(provider, { ThrowOnError: true });
@@ -3739,8 +3823,8 @@ export class MJInboxConnectedWorkspaceComponent
             .filter((a) => Boolean(a.AgentID?.trim()))
             .map((a) => a.ID.trim().toLowerCase()),
         );
-        const cacheableThreads = (targetUserViewID ? nextThreads : append ? nextThreads : guardedPageThreads).filter(
-          (t) => !agentAcctIds.has(t.AccountID.trim().toLowerCase()),
+        const cacheableThreads = (targetUserViewID ? nextThreadsRaw : append ? nextThreadsRaw : guardedPageThreads).filter(
+          (t) => !IsNotificationThread(t) && !agentAcctIds.has(t.AccountID.trim().toLowerCase()),
         );
         InboxEngine.SetCachedView(
           provider,
@@ -4072,7 +4156,9 @@ export class MJInboxConnectedWorkspaceComponent
         existing.LastActivityAt === preserved.LastActivityAt &&
         existing.MessageCount === preserved.MessageCount;
       const hasPlaceholderSender =
-        preserved.SenderName === '(Sender loading...)' && Boolean(existing.SenderName);
+        IsFallbackSenderName(preserved.SenderName) &&
+        Boolean(existing.SenderName) &&
+        !IsFallbackSenderName(existing.SenderName);
       return summaryUnchanged
         ? {
             ...preserved,
@@ -5368,7 +5454,7 @@ export class MJInboxConnectedWorkspaceComponent
         return res;
       },
       OnSelectUserView: async (view: InboxUserViewModel | null) => {
-        this.activeUserViewID = view?.ID ?? null;
+        this.setActiveUserView(view?.ID ?? null, Boolean(view?.IsCustom));
         const streamState = this.workspaceComp?.GetStreamState();
         if (streamState) {
           this.activeView = streamState.ActiveView;
@@ -5382,7 +5468,7 @@ export class MJInboxConnectedWorkspaceComponent
           return;
         }
         if (view) {
-          await this.loadThreadsForUserView(view.ID);
+          await this.loadThreadsForUserView(view.ID, view.IsCustom);
         } else {
           await this.loadThreadsForActiveView(false);
         }
@@ -5407,7 +5493,7 @@ export class MJInboxConnectedWorkspaceComponent
           );
           const deletedActive = Boolean(this.activeUserViewID && UUIDsEqual(this.activeUserViewID, userViewID));
           if (deletedActive) {
-            this.activeUserViewID = null;
+            this.setActiveUserView(null, false);
           }
           this.WorkspaceData = { ...this.WorkspaceData, UserViews: remaining };
           this.cdr.markForCheck();
@@ -5522,8 +5608,8 @@ export class MJInboxConnectedWorkspaceComponent
     return out;
   }
 
-  private async loadThreadsForUserView(userViewID: string): Promise<void> {
-    this.activeUserViewID = userViewID;
+  private async loadThreadsForUserView(userViewID: string, isCustom?: boolean): Promise<void> {
+    this.setActiveUserView(userViewID, isCustom);
     await this.loadThreadsForActiveView(false);
   }
 }

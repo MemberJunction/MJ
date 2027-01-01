@@ -74,6 +74,7 @@ import {
   IsRealInboxMessage,
   DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
   GetLatestRealInboxMessage,
+  ResolveThreadDisplaySenderName,
 } from '../engines/stream-state.engine.js';
 import {
   AfterLinkFeedbackEventArgs,
@@ -3884,7 +3885,11 @@ export class MJInboxThreadDetailController {
     const displaySenderName =
       isPersistedDraft && (!message.SenderName || message.SenderName === 'Unknown')
         ? 'Draft'
-        : message.SenderName;
+        : ResolveThreadDisplaySenderName(
+            message.SenderName,
+            message.SenderAddress,
+            message.Subject || thread.Subject,
+          );
     const rawSub = isPersistedDraft && !message.SenderAddress ? 'Unsent draft' : (message.SenderAddress || '');
     const displaySenderSub =
       rawSub && !IsUuidIdentifier(rawSub) && rawSub.toLowerCase() !== displaySenderName.toLowerCase()

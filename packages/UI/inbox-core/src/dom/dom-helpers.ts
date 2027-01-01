@@ -24,6 +24,12 @@ import {
   StripTeamsHostedContentImages,
 } from '../engines/message-format.engine.js';
 import {
+  IsFallbackSenderName,
+  ResolveFallbackThreadSender,
+  ResolveThreadDisplaySenderName,
+  type InboxFallbackSenderKind,
+} from '../engines/stream-state.engine.js';
+import {
   INBOX_NOTIFICATIONS_DRIVER_CLASS,
   IsNotificationThread,
   type InboxAccountModel,
@@ -129,13 +135,17 @@ export function FormatShortTime(iso: string): string {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-/** Extract two-letter uppercase avatar initials from a display name. */
+/** Extract two-letter uppercase avatar initials from a display name, ignoring leading/trailing punctuation. */
 export function ExtractInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return '?';
-  if (parts.length === 1) return (parts[0] ?? '?').slice(0, 2).toUpperCase();
-  const first = parts[0]?.[0] ?? '';
-  const last = parts[parts.length - 1]?.[0] ?? '';
+  const cleanedParts = name
+    .trim()
+    .split(/\s+/)
+    .map((part) => part.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+    .filter(Boolean);
+  if (cleanedParts.length === 0) return '?';
+  if (cleanedParts.length === 1) return (cleanedParts[0] ?? '?').slice(0, 2).toUpperCase();
+  const first = cleanedParts[0]?.[0] ?? '';
+  const last = cleanedParts[cleanedParts.length - 1]?.[0] ?? '';
   return `${first}${last}`.toUpperCase();
 }
 
@@ -1460,17 +1470,42 @@ export function BuildThreadAvatarElement(
   }
 
   // Standard email or single-sender fallback
-  const fallbackSenderLabel = thread.SenderName || thread.SenderAddress || thread.Subject || '';
+  const resolvedDisplaySender = ResolveThreadDisplaySenderName(
+    thread.SenderName,
+    thread.SenderAddress,
+    thread.Subject,
+  );
+  const hasRealSenderAddress = Boolean(
+    thread.SenderAddress && !IsUuidIdentifier(thread.SenderAddress) && thread.SenderAddress.includes('@'),
+  );
+  if (!hasRealSenderAddress && IsFallbackSenderName(resolvedDisplaySender)) {
+    const fallbackKind: InboxFallbackSenderKind = ResolveFallbackThreadSender(thread.Subject).Kind;
+    const iconClass =
+      fallbackKind === 'auto-reply'
+        ? 'fa-solid fa-reply'
+        : fallbackKind === 'system'
+          ? 'fa-solid fa-envelope'
+          : 'fa-solid fa-user';
+    const fallbackAvatar = CreateEl(doc, 'span', 'mj-inbox-avatar mj-inbox-fallback-sender-avatar');
+    fallbackAvatar.dataset['tone'] = String(ResolveAvatarToneIndex(resolvedDisplaySender));
+    fallbackAvatar.dataset['size'] = size;
+    fallbackAvatar.dataset['fallbackSender'] = fallbackKind;
+    fallbackAvatar.setAttribute('aria-hidden', 'true');
+    const iconEl = CreateEl(doc, 'i', iconClass);
+    iconEl.setAttribute('aria-hidden', 'true');
+    fallbackAvatar.appendChild(iconEl);
+    return fallbackAvatar;
+  }
+
+  const fallbackSenderLabel = resolvedDisplaySender || thread.SenderAddress || thread.Subject || '';
   const avatar = CreateEl(doc, 'span', 'mj-inbox-avatar', ExtractInitials(fallbackSenderLabel));
   avatar.dataset['tone'] = String(ResolveAvatarToneIndex(thread.SenderAddress || fallbackSenderLabel));
   avatar.dataset['size'] = size;
   avatar.setAttribute('aria-hidden', 'true');
   const senderLookupId =
-    (thread.SenderAddress && !IsUuidIdentifier(thread.SenderAddress) && thread.SenderAddress.includes('@')
-      ? thread.SenderAddress
-      : null) ??
-    thread.Participants.find((pt) => pt.Name === thread.SenderName && (pt.Address || pt.ExternalUserID))?.Address ??
-    thread.Participants.find((pt) => pt.Name === thread.SenderName && pt.ExternalUserID)?.ExternalUserID ??
+    (hasRealSenderAddress ? thread.SenderAddress : null) ??
+    thread.Participants.find((pt) => pt.Name === resolvedDisplaySender && (pt.Address || pt.ExternalUserID))?.Address ??
+    thread.Participants.find((pt) => pt.Name === resolvedDisplaySender && pt.ExternalUserID)?.ExternalUserID ??
     null;
   AttachLazyAvatarPhoto(avatar, thread.AccountID, senderLookupId, resolver, fallbackSenderLabel);
   return avatar;

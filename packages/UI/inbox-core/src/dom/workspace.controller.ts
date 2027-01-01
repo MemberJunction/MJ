@@ -1307,18 +1307,21 @@ export class MJInboxWorkspaceController {
         : this.streamState.SelectedThreadID;
 
     const clearCustomView = state.AccountID !== undefined && state.AccountID !== null;
+    const isNotifChannel =
+      IsNotificationsChannelID(nextChannel) &&
+      (state.ChannelTypeID !== undefined || !clearCustomView);
     this.streamState = {
       ...this.streamState,
       ActiveView: nextView,
-      ...(releaseCustomView || clearCustomView
+      ...(releaseCustomView || clearCustomView || isNotifChannel
         ? {
             ActiveUserViewID: null,
             ActiveUserViewIsCustom: false,
-            ...(viewChanged ? { HasAttachmentsOnly: false } : {}),
+            ...(viewChanged || isNotifChannel ? { HasAttachmentsOnly: false } : {}),
           }
         : {}),
-      ChannelTypeID: clearCustomView ? null : nextChannel,
-      AccountID: nextAccount,
+      ChannelTypeID: clearCustomView && !isNotifChannel ? null : nextChannel,
+      AccountID: isNotifChannel ? null : nextAccount,
       SelectedThreadID: nextThread,
     };
     this.clearHiddenChannelFilterIfNeeded();
@@ -1704,7 +1707,9 @@ export class MJInboxWorkspaceController {
       return { View: 'inbox', ChannelTypeID: INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID };
     }
     if (IsNotificationsChannelID(channelTypeID)) {
-      return { View: view, ChannelTypeID: INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID };
+      const notifCompatibleView: InboxViewKey =
+        view === 'inbox' || view === 'needsYou' || view === 'unread' ? view : 'inbox';
+      return { View: notifCompatibleView, ChannelTypeID: INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID };
     }
     return { View: view, ChannelTypeID: channelTypeID };
   }
@@ -4083,12 +4088,14 @@ export class MJInboxWorkspaceController {
         const nextChannelId = isSelected ? null : ch.ID;
         this.streamState = {
           ...this.streamState,
-          ...(isNotif && nextChannelId ? { ActiveView: 'inbox', ActiveUserViewID: null, ActiveUserViewIsCustom: false } : {}),
+          ...(isNotif && nextChannelId
+            ? { ActiveView: 'inbox', ActiveUserViewID: null, ActiveUserViewIsCustom: false, HasAttachmentsOnly: false }
+            : {}),
           ChannelTypeID: nextChannelId,
           AccountID: null,
         };
         this.persistStreamPrefs({
-          ...(isNotif && nextChannelId ? { ActiveView: 'inbox', ActiveUserViewID: null } : {}),
+          ...(isNotif && nextChannelId ? { ActiveView: 'inbox', ActiveUserViewID: null, HasAttachmentsOnly: false } : {}),
           ChannelTypeID: nextChannelId,
         });
         this.ensureValidSelection();
@@ -5213,12 +5220,14 @@ export class MJInboxWorkspaceController {
         const nextChannelId = isSelected ? null : ch.ID;
         this.streamState = {
           ...this.streamState,
-          ...(isNotif && nextChannelId ? { ActiveView: 'inbox', ActiveUserViewID: null, ActiveUserViewIsCustom: false } : {}),
+          ...(isNotif && nextChannelId
+            ? { ActiveView: 'inbox', ActiveUserViewID: null, ActiveUserViewIsCustom: false, HasAttachmentsOnly: false }
+            : {}),
           ChannelTypeID: nextChannelId,
           AccountID: null,
         };
         this.persistStreamPrefs({
-          ...(isNotif && nextChannelId ? { ActiveView: 'inbox', ActiveUserViewID: null } : {}),
+          ...(isNotif && nextChannelId ? { ActiveView: 'inbox', ActiveUserViewID: null, HasAttachmentsOnly: false } : {}),
           ChannelTypeID: nextChannelId,
         });
         this.ensureValidSelection();

@@ -594,6 +594,100 @@ export interface InboxThreadPreviewAttribution {
  * - In 1:1 threads when another participant spoke last and matches the row header, returns `null`
  *   (or prefixes their name if `LastMessageSenderName` differs from `thread.SenderName`).
  */
+export type InboxFallbackSenderKind = 'auto-reply' | 'system' | 'unknown';
+
+export const INBOX_FALLBACK_SENDER_LABELS: Readonly<Record<InboxFallbackSenderKind, string>> = {
+  'auto-reply': 'Automatic Reply',
+  system: 'System Notification',
+  unknown: 'Unknown sender',
+};
+
+const AUTO_REPLY_SUBJECT_RE =
+  /^(?:automatic\s+reply|auto[- ]?reply|out\s+of\s+office|ooo\b|autoreply)\s*[:\-\u2013\u2014]?/i;
+const SYSTEM_NOTIFICATION_SUBJECT_RE =
+  /^(?:undeliverable|delivery\s+status\s+notification|mail\s+delivery\s+(?:failed|subsystem|failure))\s*[:\-\u2013\u2014]?/i;
+
+const PLACEHOLDER_SENDER_NAMES_LOWER = new Set<string>([
+  '',
+  '(sender loading...)',
+  'unknown',
+  INBOX_FALLBACK_SENDER_LABELS.unknown.toLowerCase(),
+  INBOX_FALLBACK_SENDER_LABELS['auto-reply'].toLowerCase(),
+  INBOX_FALLBACK_SENDER_LABELS.system.toLowerCase(),
+]);
+
+const UUID_LIKE_SENDER_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Returns `true` when `senderName` is blank, a legacy loading placeholder (`'(Sender loading...)'`),
+ * or a synthesized fallback label (`'Unknown sender'`, `'Automatic Reply'`, `'System Notification'`).
+ */
+export function IsFallbackSenderName(senderName: string | null | undefined): boolean {
+  const normalized = (senderName ?? '').trim().toLowerCase();
+  return PLACEHOLDER_SENDER_NAMES_LOWER.has(normalized);
+}
+
+const MAX_SUBJECT_ROUTING_PREFIX_STRIPS = 5; // bounds repeated RE:/FW:/[tag] prefix stripping in O(n) linear time
+
+function stripSubjectRoutingPrefixes(subject: string): string {
+  let rest = subject.trim();
+  for (let i = 0; i < MAX_SUBJECT_ROUTING_PREFIX_STRIPS; i++) {
+    const next = rest.replace(/^(?:(?:re|fw|fwd)\s*:\s*|\[[^\]\r\n]{1,32}\]\s*)/i, '');
+    if (next === rest) break;
+    rest = next.trimStart();
+  }
+  return rest;
+}
+
+/**
+ * Resolve a structured fallback sender kind and human-friendly label when an email/message truly
+ * has no sender name or address metadata after hydration (e.g. Exchange Online `Automatic reply:`
+ * OOF messages or system DSNs). Never returns `'(Sender loading...)'`.
+ */
+export function ResolveFallbackThreadSender(subject?: string | null): {
+  Kind: InboxFallbackSenderKind;
+  Label: string;
+} {
+  const normalizedSubject = stripSubjectRoutingPrefixes(subject ?? '');
+  if (normalizedSubject && AUTO_REPLY_SUBJECT_RE.test(normalizedSubject)) {
+    return { Kind: 'auto-reply', Label: INBOX_FALLBACK_SENDER_LABELS['auto-reply'] };
+  }
+  if (normalizedSubject && SYSTEM_NOTIFICATION_SUBJECT_RE.test(normalizedSubject)) {
+    return { Kind: 'system', Label: INBOX_FALLBACK_SENDER_LABELS.system };
+  }
+  return { Kind: 'unknown', Label: INBOX_FALLBACK_SENDER_LABELS.unknown };
+}
+
+/**
+ * Resolve a clean, human-friendly fallback sender label when an email/message truly has no
+ * sender name or address metadata after hydration. Never returns `'(Sender loading...)'`.
+ */
+export function ResolveFallbackThreadSenderLabel(subject?: string | null): string {
+  return ResolveFallbackThreadSender(subject).Label;
+}
+
+/**
+ * Resolve the display sender name for a thread or non-draft message, replacing missing values,
+ * raw UUID identifiers, or the legacy `'(Sender loading...)'` placeholder with the sender address
+ * (when human-readable, never a raw UUID) or a clean fallback label.
+ */
+export function ResolveThreadDisplaySenderName(
+  senderName: string | null | undefined,
+  senderAddress?: string | null,
+  subject?: string | null,
+): string {
+  const trimmedName = (senderName ?? '').trim();
+  if (trimmedName && !IsFallbackSenderName(trimmedName) && !UUID_LIKE_SENDER_RE.test(trimmedName)) {
+    return trimmedName;
+  }
+  const trimmedAddr = (senderAddress ?? '').trim();
+  if (trimmedAddr && !UUID_LIKE_SENDER_RE.test(trimmedAddr)) {
+    return trimmedAddr;
+  }
+  return ResolveFallbackThreadSender(subject).Label;
+}
+
 export function ResolveThreadPreviewAttribution(
   thread: Pick<
     InboxThreadModel,
@@ -656,7 +750,7 @@ export function ResolveThreadPreviewAttribution(
   ).trim();
   const isMeaningfulSpeaker =
     lastSpeaker.length > 0 &&
-    lastSpeaker !== '(Sender loading...)' &&
+    !IsFallbackSenderName(lastSpeaker) &&
     !rawSnippet.toLowerCase().startsWith(`${lastSpeaker.toLowerCase()}:`);
 
   if (!isMeaningfulSpeaker) {
