@@ -471,7 +471,7 @@ describe('Zero-Flash Diff & DOM Identity Preservation (L1)', () => {
       host.remove();
     });
 
-    it('keeps live sync spinner responsive in the left rail while guarding no-op updates', async () => {
+    it('keeps live sync spinner responsive in the left rail without tearing down the rail DOM', async () => {
       const host = document.createElement('div');
       document.body.appendChild(host);
 
@@ -487,15 +487,126 @@ describe('Zero-Flash Diff & DOM Identity Preservation (L1)', () => {
       });
       ctrl.Mount(host);
 
+      const railBefore = host.querySelector('aside.mj-inbox-rail');
       const syncBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-sync-all-btn"]')!;
+      expect(railBefore).toBeTruthy();
       expect(syncBtn.querySelector('i.fa-spin')).toBeNull();
 
       syncBtn.click();
-      expect(host.querySelector('[data-testid="inbox-sync-all-btn"] i.fa-spin')).toBeTruthy();
+      expect(host.querySelector('aside.mj-inbox-rail')).toBe(railBefore);
+      expect(host.querySelector('[data-testid="inbox-sync-all-btn"]')).toBe(syncBtn);
+      expect(syncBtn.querySelector('i.fa-spin')).toBeTruthy();
 
       resolveSync!();
       await flushMicrotasks();
-      expect(host.querySelector('[data-testid="inbox-sync-all-btn"] i.fa-spin')).toBeNull();
+      expect(host.querySelector('aside.mj-inbox-rail')).toBe(railBefore);
+      expect(host.querySelector('[data-testid="inbox-sync-all-btn"]')).toBe(syncBtn);
+      expect(syncBtn.querySelector('i.fa-spin')).toBeNull();
+
+      // Host-driven IsRefreshing flag also spins the sync icon in place without rebuilding the rail
+      ctrl.UpdateData({ ...makeWorkspaceData([makeThread('thread-1')]), IsRefreshing: true });
+      expect(host.querySelector('aside.mj-inbox-rail')).toBe(railBefore);
+      expect(syncBtn.querySelector('i.fa-spin')).toBeTruthy();
+
+      ctrl.UpdateData({ ...makeWorkspaceData([makeThread('thread-1')]), IsRefreshing: false });
+      expect(host.querySelector('aside.mj-inbox-rail')).toBe(railBefore);
+      expect(syncBtn.querySelector('i.fa-spin')).toBeNull();
+
+      ctrl.Destroy();
+      host.remove();
+    });
+
+    it('keeps already-rendered calendar events visible without flashing loading overlay on manual RefreshCalendar()', async () => {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+
+      let callCount = 0;
+      let releaseRefresh!: () => void;
+      const now = new Date('2026-12-25T12:00:00.000Z');
+      const ctrl = new MJInboxWorkspaceController({
+        Data: { ...makeWorkspaceData([makeThread('thread-1')]), InitialView: 'calendar' },
+        CalendarNow: now,
+        Callbacks: {
+          OnLoadCalendarEvents: async () => {
+            callCount++;
+            if (callCount > 1) {
+              await new Promise<void>((resolve) => {
+                releaseRefresh = resolve;
+              });
+            }
+            return {
+              Success: true,
+              Events: [
+                {
+                  ID: 'acct-1::primary::evt-1',
+                  SourceID: 'acct-1::primary',
+                  AccountID: 'acct-1',
+                  CalendarID: 'primary',
+                  ExternalEventID: 'evt-1',
+                  Subject: 'Architecture Review',
+                  StartIso: '2026-12-25T14:00:00.000Z',
+                  EndIso: '2026-12-25T15:00:00.000Z',
+                  IsAllDay: false,
+                  IsOrganizer: true,
+                  Attendees: [],
+                  IsCancelled: false,
+                  ShowAs: 'busy',
+                  ResponseStatus: 'Accepted',
+                  ColorSlot: 'brand',
+                  ProviderLabel: 'Outlook',
+                },
+              ],
+              Sources: [
+                {
+                  SourceID: 'acct-1::primary',
+                  AccountID: 'acct-1',
+                  CalendarID: 'primary',
+                  DisplayName: 'Work Calendar',
+                  AccountEmail: 'claire@cheese-federation.org',
+                  ProviderDriver: 'OutlookGraph',
+                  ProviderName: 'Microsoft Graph',
+                  ColorSlot: 'brand',
+                  IsPrimary: true,
+                  CanEdit: true,
+                  Visible: true,
+                  BlocksAvailability: true,
+                  HealthStatus: 'Healthy',
+                  Capabilities: {
+                    SupportsCalendarRead: true,
+                    SupportsCalendarWrite: true,
+                    SupportsFreeBusy: true,
+                    SupportsFindMeetingTimes: true,
+                    SupportsRSVP: true,
+                    SupportsRecurrence: true,
+                    SupportsOnlineMeetingCreation: true,
+                    OnlineMeetingProvider: 'teams',
+                    SupportsMultipleCalendars: true,
+                    SupportsRoomResources: false,
+                    SupportsIncrementalSync: false,
+                  },
+                },
+              ],
+              IncompleteSources: [],
+            };
+          },
+        },
+      });
+      ctrl.Mount(host);
+      await flushMicrotasks();
+
+      expect(host.textContent).toContain('Architecture Review');
+      expect(host.querySelector('[data-testid="cal-loading-overlay"]')).toBeNull();
+
+      // Trigger manual same-window RefreshCalendar -> MUST NOT flash loading overlay over existing events
+      const refreshPromise = ctrl.RefreshCalendar();
+      expect(host.querySelector('[data-testid="cal-loading-overlay"]')).toBeNull();
+      expect(host.textContent).toContain('Architecture Review');
+
+      releaseRefresh();
+      await refreshPromise;
+      await flushMicrotasks();
+      expect(host.querySelector('[data-testid="cal-loading-overlay"]')).toBeNull();
+      expect(host.textContent).toContain('Architecture Review');
 
       ctrl.Destroy();
       host.remove();

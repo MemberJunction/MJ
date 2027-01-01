@@ -522,6 +522,8 @@ export class MJInboxWorkspaceController {
   private topbarSearchBtn: HTMLButtonElement | null = null;
   private topbarRightEl: HTMLElement | null = null;
   private topbarStructuralKey: string | null = null;
+  private syncAllBtnEl: HTMLButtonElement | null = null;
+  private syncAllIconEl: HTMLElement | null = null;
   private showSchedulingTab: boolean | undefined = undefined;
   private schedulingActive = false;
   private controlledScheduling = false;
@@ -629,6 +631,7 @@ export class MJInboxWorkspaceController {
   private calendarIncompleteSources: Array<{ SourceID: string; DisplayName: string; ErrorMessage: string }> = [];
   private calendarIsLoading = false;
   private calendarLoadedOnce = false;
+  private loadedCalendarWindowKey: string | null = null;
   private calendarNow?: Date;
   private lastNonCalendarView: InboxViewKey = 'inbox';
   private lastNonCalendarThreadID: string | null = null;
@@ -939,11 +942,12 @@ export class MJInboxWorkspaceController {
   }
 
   /** Force a fresh foreground fetch for the active calendar window, clearing stale scope cache and re-prefetching adjacent windows. */
-  public async RefreshCalendar(): Promise<void> {
+  public async RefreshCalendar(options?: { BypassStaleWhileRevalidate?: boolean }): Promise<void> {
     if (this.isDestroyed || !this.callbacks.OnLoadCalendarEvents) return;
     const active = this.resolveActiveCalendarWindow();
     await this.loadCalendarWindow(active.StartIso, active.EndIso, {
       ForceRefresh: true,
+      BypassStaleWhileRevalidate: options?.BypassStaleWhileRevalidate,
       AnchorDateKey: active.AnchorDateKey,
       Mode: active.Mode,
     });
@@ -3442,7 +3446,6 @@ export class MJInboxWorkspaceController {
       (this.streamState.AccountID ?? '').trim().toLowerCase(),
       agentAccountCounts,
       this.streamState.UnreadOnly,
-      this.isSyncingAccounts,
       Boolean(this.callbacks.OnSyncAllAccounts || this.callbacks.OnSyncAccount),
       Boolean(this.callbacks.OnUpdateAccountSyncPolicy),
       Boolean(this.callbacks.OnListAccountFolders),
@@ -3460,10 +3463,29 @@ export class MJInboxWorkspaceController {
     ]);
   }
 
+  private syncLeftRailSyncButtonState(): void {
+    if (!this.syncAllBtnEl || !this.syncAllIconEl) return;
+    const isBusy = this.isSyncingAccounts || Boolean(this.data.IsRefreshing);
+    const hasActiveAccount = this.data.Accounts.some((a) => a.IsActive);
+    const label = isBusy ? 'Syncing active accounts…' : 'Sync all active accounts';
+    const iconClass = isBusy ? 'fa-solid fa-arrows-rotate fa-spin' : 'fa-solid fa-arrows-rotate';
+    if (this.syncAllIconEl.className !== iconClass) {
+      this.syncAllIconEl.className = iconClass;
+    }
+    this.syncAllBtnEl.disabled = isBusy || !hasActiveAccount;
+    if (this.syncAllBtnEl.title !== label) {
+      this.syncAllBtnEl.title = label;
+    }
+    if (this.syncAllBtnEl.getAttribute('aria-label') !== label) {
+      this.syncAllBtnEl.setAttribute('aria-label', label);
+    }
+  }
+
   private renderLeftRail(doc: Document): void {
     if (!this.leftRailHostEl) return;
     const nextFingerprint = this.computeLeftRailFingerprint();
     if (this.lastLeftRailFingerprint === nextFingerprint) {
+      this.syncLeftRailSyncButtonState();
       return;
     }
     this.lastLeftRailFingerprint = nextFingerprint;
@@ -3471,6 +3493,8 @@ export class MJInboxWorkspaceController {
     const prevRailScrollTop = prevRailScroll ? prevRailScroll.scrollTop : 0;
     this.clearSlimFlyoutCloseTimer();
     this.railListeners.Clear();
+    this.syncAllBtnEl = null;
+    this.syncAllIconEl = null;
     ClearEl(this.leftRailHostEl);
 
     if (this.layoutPrefs.NavMode === 'hidden') return;
@@ -3496,16 +3520,19 @@ export class MJInboxWorkspaceController {
       railHead.appendChild(advBtn);
     }
     if (this.callbacks.OnSyncAllAccounts || this.callbacks.OnSyncAccount) {
+      const isBusy = this.isSyncingAccounts || Boolean(this.data.IsRefreshing);
       const syncAllBtn = CreateInboxIconButton(
         doc,
-        this.isSyncingAccounts ? 'fa-solid fa-arrows-rotate fa-spin' : 'fa-solid fa-arrows-rotate',
-        this.isSyncingAccounts ? 'Syncing active accounts…' : 'Sync all active accounts',
+        isBusy ? 'fa-solid fa-arrows-rotate fa-spin' : 'fa-solid fa-arrows-rotate',
+        isBusy ? 'Syncing active accounts…' : 'Sync all active accounts',
         'inbox-sync-all-btn',
       );
-      syncAllBtn.disabled = this.isSyncingAccounts || !this.data.Accounts.some((a) => a.IsActive);
+      syncAllBtn.disabled = isBusy || !this.data.Accounts.some((a) => a.IsActive);
       this.railListeners.Add(syncAllBtn, 'click', () => {
         void this.handleSyncAllAccounts();
       });
+      this.syncAllBtnEl = syncAllBtn;
+      this.syncAllIconEl = syncAllBtn.querySelector('i');
       railHead.appendChild(syncAllBtn);
     }
     railHead.append(
@@ -3879,16 +3906,19 @@ export class MJInboxWorkspaceController {
     action('rules', 'sliders', 'Rules', () => this.OpenRulesModal());
     action('settings', 'gear', 'Settings', () => this.OpenSettings('display'));
     if (this.callbacks.OnSyncAllAccounts || this.callbacks.OnSyncAccount) {
+      const isBusy = this.isSyncingAccounts || Boolean(this.data.IsRefreshing);
       const syncBtn = CreateInboxIconButton(
         doc,
-        this.isSyncingAccounts ? 'fa-solid fa-arrows-rotate fa-spin' : 'fa-solid fa-arrows-rotate',
-        this.isSyncingAccounts ? 'Syncing active accounts…' : 'Sync all active accounts',
+        isBusy ? 'fa-solid fa-arrows-rotate fa-spin' : 'fa-solid fa-arrows-rotate',
+        isBusy ? 'Syncing active accounts…' : 'Sync all active accounts',
         'inbox-sync-all-btn',
       );
-      syncBtn.disabled = this.isSyncingAccounts || !this.data.Accounts.some((a) => a.IsActive);
+      syncBtn.disabled = isBusy || !this.data.Accounts.some((a) => a.IsActive);
       this.railListeners.Add(syncBtn, 'click', () => {
         void this.handleSyncAllAccounts();
       });
+      this.syncAllBtnEl = syncBtn;
+      this.syncAllIconEl = syncBtn.querySelector('i');
       icons.appendChild(syncBtn);
     }
     icons.append(
@@ -4241,7 +4271,7 @@ export class MJInboxWorkspaceController {
     if (activeAccounts.length === 0) return;
 
     this.isSyncingAccounts = true;
-    if (this.container) this.renderLeftRail(this.container.ownerDocument);
+    this.syncLeftRailSyncButtonState();
     let failedCount = 0;
     let lastError: string | null = null;
     try {
@@ -4266,8 +4296,8 @@ export class MJInboxWorkspaceController {
       }
     } finally {
       this.isSyncingAccounts = false;
-      if (!this.isDestroyed && this.container) {
-        this.renderLeftRail(this.container.ownerDocument);
+      if (!this.isDestroyed) {
+        this.syncLeftRailSyncButtonState();
       }
     }
   }
@@ -7536,6 +7566,7 @@ export class MJInboxWorkspaceController {
       this.calendarEvents = [];
       this.myDayEvents = [];
       this.calendarIncompleteSources = [];
+      this.loadedCalendarWindowKey = null;
       this.calendarDataVersion++;
       this.calendarWorkspaceCtrl?.CloseEventModal();
       this.calendarWorkspaceCtrl?.SelectEventByID(null);
@@ -7562,6 +7593,7 @@ export class MJInboxWorkspaceController {
     options?: {
       ForceRefresh?: boolean;
       BypassCache?: boolean;
+      BypassStaleWhileRevalidate?: boolean;
       AnchorDateKey?: string;
       Mode?: CalendarViewMode;
     },
@@ -7576,6 +7608,13 @@ export class MJInboxWorkspaceController {
     const anchorDateKey =
       options?.AnchorDateKey ??
       FormatCalendarDateKey(hasValidRange ? new Date(reqStartMs) : (this.calendarNow ?? new Date()));
+    const targetWindowKey = `${startIso}|${endIso}`;
+    const isSameWindowRefresh = Boolean(
+      options?.ForceRefresh &&
+        !options?.BypassStaleWhileRevalidate &&
+        this.loadedCalendarWindowKey === targetWindowKey &&
+        (this.calendarEvents.length > 0 || this.hasAuthoritativeCalendarSources),
+    );
     this.activeCalendarWindow = { StartIso: startIso, EndIso: endIso, AnchorDateKey: anchorDateKey, Mode: mode };
 
     const originPrincipalKey = this.getCalendarPrincipalKey();
@@ -7588,6 +7627,7 @@ export class MJInboxWorkspaceController {
         this.calendarWindowRequestGen++;
         this.pendingCalendarWindow = null;
         this.calendarIsLoading = false;
+        this.loadedCalendarWindowKey = targetWindowKey;
         this.applyLoadedCalendarWindow(hit.Events, hit.IncompleteSources, reqStartMs, reqEndMs);
         this.scheduleAdjacentCalendarPrefetch(
           scopeKey,
@@ -7616,8 +7656,10 @@ export class MJInboxWorkspaceController {
 
     const reqGen = ++this.calendarWindowRequestGen;
     this.pendingCalendarWindow = { StartIso: startIso, EndIso: endIso };
-    this.calendarIsLoading = true;
-    this.syncCalendarControllers();
+    if (!isSameWindowRefresh) {
+      this.calendarIsLoading = true;
+      this.syncCalendarControllers();
+    }
 
     try {
       const res = await this.calendarWindowCache.GetOrFetchWindow(
@@ -7688,6 +7730,7 @@ export class MJInboxWorkspaceController {
         hasValidRange && (fetchWin.StartMs !== reqStartMs || fetchWin.EndMs !== reqEndMs)
           ? res.Events.filter((evt) => DoesEventOverlapWindow(evt, reqStartMs, reqEndMs))
           : res.Events;
+      this.loadedCalendarWindowKey = targetWindowKey;
       this.applyLoadedCalendarWindow(
         displayEvents,
         res.IncompleteSources ?? [],

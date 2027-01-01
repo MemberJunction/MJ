@@ -2481,6 +2481,8 @@ export interface InboxWorkspaceData {
   InitialAccountID?: string | null;
   InitialThreadID?: string | null;
   IsLoading?: boolean;
+  /** True while a stale-while-revalidate refresh is in flight over already-rendered data (never flashes skeletons). */
+  IsRefreshing?: boolean;
   /** Thread ID currently fetching full messages over the network (never set for cached hits). */
   LoadingThreadID?: string | null;
   LoadError?: string | null;
