@@ -120,7 +120,7 @@ export type DesktopWindowSurfaceMode =
               [class.platform-darwin]="state.Platform === 'darwin'"
               data-testid="desktop-titlebar"
             >
-              <div class="mj-desk-header-left mj-desk-no-drag">
+              <div class="mj-desk-header-left">
                 <mj-desktop-brand-logo
                   [Logos]="state.EffectiveLogos"
                   [Theme]="state.Theme"
@@ -992,6 +992,12 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
         ...(n.RecordKey ? { RecordKey: n.RecordKey } : {}),
         ...(n.ConversationId ? { ConversationId: n.ConversationId } : {}),
         ...(n.DeepLinkUrl ? { DeepLinkUrl: n.DeepLinkUrl } : {}),
+        ...(n.NotificationId ? { NotificationId: n.NotificationId } : {}),
+        ...(typeof n.NeedsAction === 'boolean' ? { NeedsAction: n.NeedsAction } : {}),
+        ...(n.Priority ? { Priority: n.Priority } : {}),
+        ...(typeof n.IsUnread === 'boolean' ? { IsUnread: n.IsUnread } : {}),
+        ...(n.CreatedAt ? { CreatedAt: n.CreatedAt } : {}),
+        ...(n.InboxPath ? { InboxPath: n.InboxPath } : {}),
       })),
       UnreadNotificationCount: state.UnreadNotificationCount,
       ...(hasAppCatalog ? { InboxAvailable: HasInboxApplication(state.Applications) } : {}),

@@ -38,8 +38,10 @@ export interface ScopedNotificationConfigRow {
   SMS: ChannelAccess;
   /** The Messaging channel: a direct message from each registered chat app, such as Microsoft Teams. */
   Messaging: ChannelAccess;
-  /** The Push channel: mobile/web push notifications sent to registered `MJ: User Push Devices`. */
+  /** The Push channel: mobile push notifications sent to registered mobile `MJ: User Push Devices`. */
   Push?: ChannelAccess;
+  /** The Desktop/Browser OS channel: Electron banners, Browser alerts, and Browser Web Push. */
+  DesktopOS?: ChannelAccess;
   IsLocked: boolean;
   /**
    * Reserved. Rows are sorted by it inside a specificity level, but `decide()` gives Deny the win over Allow at
@@ -70,6 +72,7 @@ export interface ScopedChannelDecisions {
   sms: ScopedChannelDecision;
   messaging: ScopedChannelDecision;
   push: ScopedChannelDecision;
+  desktopOS: ScopedChannelDecision;
   /** The rows that took part, most specific first, for logging and tests. */
   rows: ScopedNotificationConfigRow[];
 }
@@ -117,6 +120,7 @@ export class ScopedNotificationConfigResolver {
       sms: this.decide(inScope, (c) => c.SMS),
       messaging: this.decide(inScope, (c) => c.Messaging),
       push: this.decide(inScope, (c) => c.Push ?? null),
+      desktopOS: this.decide(inScope, (c) => c.DesktopOS ?? null),
       rows: inScope,
     };
   }

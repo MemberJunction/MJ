@@ -102,11 +102,12 @@ export interface MjNotetakerDeepLink {
     readonly SessionId: string;
 }
 
-/** Parsed `<scheme>://inbox` or `<scheme>://inbox/:threadKey` Unified Inbox handoff route. */
+/** Parsed `<scheme>://inbox` or `<scheme>://inbox/:threadKey?notification=:id` Unified Inbox handoff route. */
 export interface MjInboxDeepLink {
     readonly Kind: 'inbox';
     readonly RawUrl: string;
     readonly ThreadKey?: string;
+    readonly NotificationId?: string;
 }
 
 /** Parsed `mj://auth/callback?code=...&state=...` OAuth 2.0 PKCE callback route (main-process only). */
@@ -160,7 +161,7 @@ export interface DesktopNotificationInput {
 /** Outcome returned by {@link DesktopNotificationManager.ShowNotification}. */
 export interface DesktopNotificationDispatchResult {
     readonly Delivered: boolean;
-    readonly SuppressedReason?: 'unsupported' | 'do-not-disturb';
+    readonly SuppressedReason?: 'unsupported' | 'do-not-disturb' | 'screen-share' | 'paused';
     readonly BadgeCount: number;
 }
 
@@ -172,12 +173,18 @@ export interface DesktopNotificationActionEvent {
     readonly DeepLinkUrl?: string;
 }
 
+/** Maximum user-configurable desktop notification pause horizon (7 days) preventing indefinite muting. */
+export const MAX_NOTIFICATION_PAUSE_MS = 7 * 24 * 60 * 60 * 1000; // Caps snooze/pause duration at 7 days for safety
+
 /** Configuration options for {@link DesktopNotificationManager}. */
 export interface DesktopNotificationManagerOptions {
     readonly NotificationFactory: ElectronNotificationFactory;
     readonly AppHost: ElectronAppHost;
     readonly AllowUrgentDuringDnd?: boolean;
     readonly OnAction?: (event: DesktopNotificationActionEvent) => Promise<void> | void;
+    readonly OnBadgeChanged?: (count: number) => void;
+    readonly OnPauseChanged?: (pausedUntilIso: string | null) => void;
+    readonly Now?: () => number;
 }
 
 /**
@@ -189,14 +196,23 @@ export class DesktopNotificationManager {
     private readonly appHost: ElectronAppHost;
     private readonly allowUrgentDuringDnd: boolean;
     private readonly onAction?: DesktopNotificationManagerOptions['OnAction'];
+    private readonly onBadgeChanged?: (count: number) => void;
+    private readonly onPauseChanged?: (pausedUntilIso: string | null) => void;
     private unreadBadgeCount = 0;
     private manualDndOverride: boolean | undefined;
+    private screenShareActive = false;
+    private pausedUntilMs: number | null = null;
+    private pauseExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+    private readonly nowProvider: () => number;
 
     constructor(options: DesktopNotificationManagerOptions) {
         this.notificationFactory = options.NotificationFactory;
         this.appHost = options.AppHost;
         this.allowUrgentDuringDnd = options.AllowUrgentDuringDnd ?? true;
         this.onAction = options.OnAction;
+        this.onBadgeChanged = options.OnBadgeChanged;
+        this.onPauseChanged = options.OnPauseChanged;
+        this.nowProvider = options.Now ?? (() => Date.now());
     }
 
     /** Returns the current unread badge count tracked by the notification manager. */
@@ -209,6 +225,87 @@ export class DesktopNotificationManager {
         this.manualDndOverride = enabled;
     }
 
+    /** Marks whether the user is actively screen-sharing so OS banners are automatically shielded. */
+    public SetScreenShareActive(active: boolean): void {
+        this.screenShareActive = active;
+    }
+
+    /** Returns `true` when screen-share notification shielding is active. */
+    public get IsScreenShareActive(): boolean {
+        return this.screenShareActive;
+    }
+
+    /** Pauses native OS notifications until the supplied ISO timestamp (clamped to <= 7 days, or clears with `null`). */
+    public SetPausedUntil(isoTimestamp: string | null): string | null {
+        this.clearPauseExpiryTimer();
+        if (!isoTimestamp) {
+            const wasPaused = this.pausedUntilMs !== null;
+            this.pausedUntilMs = null;
+            if (wasPaused) {
+                this.onPauseChanged?.(null);
+            }
+            return null;
+        }
+        const now = this.nowProvider();
+        const parsed = Date.parse(isoTimestamp);
+        if (!Number.isFinite(parsed) || parsed <= now) {
+            const wasPaused = this.pausedUntilMs !== null;
+            this.pausedUntilMs = null;
+            if (wasPaused) {
+                this.onPauseChanged?.(null);
+            }
+            return null;
+        }
+        const clampedMs = Math.min(parsed, now + MAX_NOTIFICATION_PAUSE_MS);
+        this.pausedUntilMs = clampedMs;
+        const iso = new Date(clampedMs).toISOString();
+        const delayMs = Math.max(1, clampedMs - now);
+        // Node timers overflow at 2^31 - 1 (~24.8 days); MAX_NOTIFICATION_PAUSE_MS (7d) stays safely within signed 32-bit int.
+        this.pauseExpiryTimer = setTimeout(() => {
+            this.pauseExpiryTimer = null;
+            if (this.pausedUntilMs !== null && this.pausedUntilMs <= this.nowProvider()) {
+                this.pausedUntilMs = null;
+                this.onPauseChanged?.(null);
+            }
+        }, delayMs);
+        if (typeof this.pauseExpiryTimer.unref === 'function') {
+            this.pauseExpiryTimer.unref();
+        }
+        this.onPauseChanged?.(iso);
+        return iso;
+    }
+
+    /** Clears any scheduled pause-expiry timer on shutdown. */
+    public Dispose(): void {
+        this.clearPauseExpiryTimer();
+    }
+
+    private clearPauseExpiryTimer(): void {
+        if (this.pauseExpiryTimer !== null) {
+            clearTimeout(this.pauseExpiryTimer);
+            this.pauseExpiryTimer = null;
+        }
+    }
+
+    /** Returns the active pause-until ISO timestamp, or `null` when notifications are not paused. */
+    public get PausedUntilIso(): string | null {
+        if (this.pausedUntilMs === null) {
+            return null;
+        }
+        if (this.pausedUntilMs <= this.nowProvider()) {
+            this.pausedUntilMs = null;
+            this.clearPauseExpiryTimer();
+            this.onPauseChanged?.(null);
+            return null;
+        }
+        return new Date(this.pausedUntilMs).toISOString();
+    }
+
+    /** Returns `true` when notifications are currently paused by the user. */
+    public get IsPaused(): boolean {
+        return this.PausedUntilIso !== null;
+    }
+
     /** Returns `true` when Do Not Disturb is active via manual override or OS host check. */
     public IsDoNotDisturbActive(): boolean {
         if (this.manualDndOverride !== undefined) {
@@ -217,11 +314,12 @@ export class DesktopNotificationManager {
         return this.notificationFactory.IsDoNotDisturbActive?.() ?? false;
     }
 
-    /** Sets the OS app-icon badge count (clamped to >= 0). */
+    /** Sets the OS app-icon badge count (clamped to >= 0) and notifies badge observers (tray/taskbar). */
     public SetBadgeCount(count: number): number {
         const clamped = Math.max(0, Math.floor(Number.isFinite(count) ? count : 0));
         this.unreadBadgeCount = clamped;
         this.appHost.SetBadgeCount?.(clamped);
+        this.onBadgeChanged?.(clamped);
         return clamped;
     }
 
@@ -232,7 +330,7 @@ export class DesktopNotificationManager {
 
     /**
      * Dispatches a native OS notification with optional action buttons and badge increment,
-     * honoring Do Not Disturb suppression for non-urgent notifications.
+     * honoring pause windows, screen-share shielding, and Do Not Disturb suppression.
      */
     public ShowNotification(input: DesktopNotificationInput): DesktopNotificationDispatchResult {
         const nextBadge = input.IncrementBadge
@@ -241,6 +339,14 @@ export class DesktopNotificationManager {
 
         if (!this.notificationFactory.IsSupported()) {
             return { Delivered: false, SuppressedReason: 'unsupported', BadgeCount: nextBadge };
+        }
+
+        if (this.IsPaused) {
+            return { Delivered: false, SuppressedReason: 'paused', BadgeCount: nextBadge };
+        }
+
+        if (this.screenShareActive && !input.Urgent) {
+            return { Delivered: false, SuppressedReason: 'screen-share', BadgeCount: nextBadge };
         }
 
         const dndActive = this.IsDoNotDisturbActive();
@@ -376,15 +482,26 @@ export function ParseMjDeepLink(rawUrl: string, allowedSchemes?: readonly string
                 RawUrl: trimmed,
                 SessionId: rawSegments[0],
             };
-        case 'inbox':
+        case 'inbox': {
             if (rawSegments.length > 1) {
                 return null;
             }
+            const rawNotificationId = parsed.searchParams.get('notification')?.trim();
+            const notificationId =
+                rawNotificationId &&
+                !DEEP_LINK_CONTROL_CHAR_PATTERN.test(rawNotificationId) &&
+                !rawNotificationId.includes('..') &&
+                !rawNotificationId.includes('/') &&
+                !rawNotificationId.includes('\\')
+                    ? rawNotificationId
+                    : undefined;
             return {
                 Kind: 'inbox',
                 RawUrl: trimmed,
                 ...(rawSegments.length === 1 ? { ThreadKey: rawSegments[0] } : {}),
+                ...(notificationId ? { NotificationId: notificationId } : {}),
             };
+        }
         case 'auth':
             return parseAuthCallbackDeepLink(trimmed, rawSegments, parsed.searchParams);
         case 'open':

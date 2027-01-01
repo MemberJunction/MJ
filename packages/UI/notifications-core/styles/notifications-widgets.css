@@ -1,0 +1,294 @@
+/* L1 Notification Card & Compact Agent Request Form styles — 100% semantic design tokens */
+
+.mj-notif-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 10px;
+}
+
+.mj-notif-card-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.mj-notif-card-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--mj-bg-surface-card);
+  color: var(--mj-brand-primary);
+  flex-shrink: 0;
+}
+
+.mj-notif-card-icon[data-has-type-color='true'] {
+  background: color-mix(in srgb, var(--mj-notif-type-color) 14%, var(--mj-bg-surface));
+  color: var(--mj-notif-type-color);
+}
+
+:root[data-theme='dark'] .mj-notif-card-icon[data-has-type-color='true'] {
+  background: color-mix(in srgb, var(--mj-notif-type-color) 22%, var(--mj-bg-surface));
+  color: color-mix(in srgb, var(--mj-notif-type-color) 62%, var(--mj-text-primary));
+}
+
+.mj-notif-card-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mj-notif-card-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+}
+
+.mj-notif-card-meta {
+  font-size: 12px;
+  color: var(--mj-text-muted);
+}
+
+.mj-notif-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mj-notif-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  border: 1px solid var(--mj-border-subtle);
+  background: var(--mj-bg-surface-card);
+  color: var(--mj-text-secondary);
+}
+
+.mj-notif-badge-info {
+  background: var(--mj-status-info-bg);
+  color: var(--mj-status-info-text);
+  border-color: var(--mj-status-info-border);
+}
+
+.mj-notif-badge-warning {
+  background: var(--mj-status-warning-bg);
+  color: var(--mj-status-warning-text);
+  border-color: var(--mj-status-warning-border);
+}
+
+.mj-notif-badge-danger {
+  background: var(--mj-status-error-bg);
+  color: var(--mj-status-error-text);
+  border-color: var(--mj-status-error-border);
+}
+
+.mj-notif-badge-success {
+  background: var(--mj-status-success-bg);
+  color: var(--mj-status-success-text);
+  border-color: var(--mj-status-success-border);
+}
+
+.mj-notif-resolved-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--mj-bg-surface-card);
+  border: 1px solid var(--mj-border-default);
+  color: var(--mj-text-secondary);
+  font-size: 13px;
+}
+
+.mj-notif-card-body {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--mj-text-primary);
+  white-space: pre-wrap;
+}
+
+.mj-notif-card-kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 14px;
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--mj-bg-surface-card);
+  font-size: 13px;
+}
+
+.mj-notif-card-kv dt {
+  color: var(--mj-text-muted);
+  font-weight: 500;
+}
+
+.mj-notif-card-kv dd {
+  margin: 0;
+  color: var(--mj-text-primary);
+}
+
+.mj-notif-agent-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 8px;
+  background: var(--mj-bg-surface-card);
+  border: 1px solid var(--mj-border-default);
+}
+
+.mj-notif-agent-prompt {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--mj-text-primary);
+}
+
+.mj-notif-agent-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mj-notif-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mj-notif-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mj-text-secondary);
+}
+
+.mj-notif-field-help {
+  font-size: 12px;
+  color: var(--mj-text-muted);
+}
+
+.mj-notif-field-error {
+  font-size: 12px;
+  color: var(--mj-status-error-text);
+}
+
+.mj-notif-input,
+.mj-notif-textarea,
+.mj-notif-select {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  font-size: 13px;
+}
+
+.mj-notif-input:focus-visible,
+.mj-notif-textarea:focus-visible,
+.mj-notif-select:focus-visible,
+.mj-notif-btn:focus-visible,
+.mj-notif-choice-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
+}
+
+.mj-notif-choice-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mj-notif-choice-btn {
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.mj-notif-choice-btn.is-selected {
+  background: var(--mj-brand-primary);
+  color: var(--mj-text-inverse);
+  border-color: var(--mj-brand-primary);
+}
+
+.mj-notif-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--mj-text-primary);
+}
+
+.mj-notif-card-actions,
+.mj-notif-agent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mj-notif-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.mj-notif-btn-primary {
+  background: var(--mj-brand-primary);
+  color: var(--mj-brand-on-primary);
+}
+
+.mj-notif-btn-primary:hover:not(:disabled) {
+  background: var(--mj-brand-primary-hover);
+}
+
+.mj-notif-btn-secondary {
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  border-color: var(--mj-border-default);
+}
+
+.mj-notif-btn-secondary:hover:not(:disabled) {
+  background: var(--mj-bg-surface-hover);
+}
+
+.mj-notif-btn-danger {
+  background: var(--mj-status-error);
+  color: var(--mj-status-on-error);
+}
+
+.mj-notif-btn-ghost {
+  background: transparent;
+  color: var(--mj-text-secondary);
+}
+
+.mj-notif-btn-ghost:hover:not(:disabled) {
+  background: var(--mj-bg-surface-hover);
+}
+
+.mj-notif-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

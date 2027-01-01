@@ -140,6 +140,14 @@ export interface IBrandWebTokens {
     WordmarkFileID?: string;
     /** `MJ: Files` ID for the browser favicon. */
     FaviconFileID?: string;
+    /** Optional public HTTPS URL for the light-surface logo mark (alternative to LightMarkFileID). */
+    LightMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the dark-surface logo mark (alternative to DarkMarkFileID). */
+    DarkMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the horizontal wordmark (alternative to WordmarkFileID). */
+    WordmarkExternalURL?: string;
+    /** Optional public HTTPS URL for the browser favicon (alternative to FaviconFileID). */
+    FaviconExternalURL?: string;
 }
 
 /** `Brand.Configuration` — brand-level metadata, social profiles, and disclosure defaults. */
@@ -216,8 +224,10 @@ export interface IBrandKitConfiguration {
 export interface IBrandKitAssetSnapshotItem {
     /** Source `MJ: Brand Kit Assets` ID at publish time. */
     AssetID: string;
-    /** Referenced `MJ: Files` ID. */
-    FileID: string;
+    /** Referenced `MJ: Files` ID (nullable when backed solely by ExternalURL). */
+    FileID?: string | null;
+    /** Optional externally hosted HTTPS URL captured at publish time. */
+    ExternalURL?: string | null;
     /** Asset display name. */
     Name: string;
     /** AssetType value (Logo, LogoMark, Font, Image, etc.). */

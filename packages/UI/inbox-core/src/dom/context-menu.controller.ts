@@ -72,6 +72,10 @@ export type InboxContextMenuItem =
 export interface InboxContextMenuOpenRequest {
   X: number;
   Y: number;
+  /** When true, aligns the menu's right edge with `X` (ideal for top-right anchor buttons). */
+  AlignRightToX?: boolean;
+  /** Optional trigger element whose pointerdown/mousedown does not dismiss the menu (allows clean click-to-toggle). */
+  AnchorTriggerEl?: HTMLElement | null;
   AriaLabel: string;
   TestId?: string;
   Items: ReadonlyArray<InboxContextMenuItem>;
@@ -90,6 +94,7 @@ export class MJInboxContextMenuController {
   private submenuEl: HTMLElement | null = null;
   private openSubmenuId: string | null = null;
   private returnFocusEl: HTMLElement | null = null;
+  private anchorTriggerEl: HTMLElement | null = null;
   private onCloseCallback: (() => void) | null = null;
   private isOpen = false;
   private isDestroyed = false;
@@ -109,6 +114,7 @@ export class MJInboxContextMenuController {
 
     const doc = this.container.ownerDocument;
     this.returnFocusEl = request.ReturnFocusEl ?? null;
+    this.anchorTriggerEl = request.AnchorTriggerEl ?? null;
     this.onCloseCallback = request.OnClose ?? null;
     this.isOpen = true;
     this.openSubmenuId = null;
@@ -122,7 +128,7 @@ export class MJInboxContextMenuController {
     this.populateMenuItems(doc, menu, request.Items, false);
     this.menuEl = menu;
     this.container.appendChild(menu);
-    this.positionMenuWithinViewport(doc, menu, request.X, request.Y);
+    this.positionMenuWithinViewport(doc, menu, request.X, request.Y, Boolean(request.AlignRightToX));
 
     const firstEnabled = this.getEnabledMenuItems(menu)[0] ?? null;
     if (firstEnabled) {
@@ -148,6 +154,7 @@ export class MJInboxContextMenuController {
     this.isOpen = false;
     this.openSubmenuId = null;
     this.returnFocusEl = null;
+    this.anchorTriggerEl = null;
     this.onCloseCallback = null;
     if (wasOpen && onClose) {
       onClose();
@@ -368,7 +375,13 @@ export class MJInboxContextMenuController {
     this.openSubmenuId = null;
   }
 
-  private positionMenuWithinViewport(doc: Document, menu: HTMLElement, x: number, y: number): void {
+  private positionMenuWithinViewport(
+    doc: Document,
+    menu: HTMLElement,
+    x: number,
+    y: number,
+    alignRightToX = false,
+  ): void {
     const win = doc.defaultView;
     const viewportW = win?.innerWidth || 1280;
     const viewportH = win?.innerHeight || 800;
@@ -376,9 +389,10 @@ export class MJInboxContextMenuController {
     const width = rect.width > 0 ? rect.width : FALLBACK_MENU_WIDTH_PX;
     const height = rect.height > 0 ? rect.height : FALLBACK_MENU_HEIGHT_PX;
 
+    const desiredX = alignRightToX ? x - width : x;
     const maxLeft = Math.max(CONTEXT_MENU_VIEWPORT_MARGIN_PX, viewportW - width - CONTEXT_MENU_VIEWPORT_MARGIN_PX);
     const maxTop = Math.max(CONTEXT_MENU_VIEWPORT_MARGIN_PX, viewportH - height - CONTEXT_MENU_VIEWPORT_MARGIN_PX);
-    const left = Math.max(CONTEXT_MENU_VIEWPORT_MARGIN_PX, Math.min(x, maxLeft));
+    const left = Math.max(CONTEXT_MENU_VIEWPORT_MARGIN_PX, Math.min(desiredX, maxLeft));
     const top = Math.max(CONTEXT_MENU_VIEWPORT_MARGIN_PX, Math.min(y, maxTop));
 
     menu.style.left = `${Math.round(left)}px`;
@@ -399,11 +413,20 @@ export class MJInboxContextMenuController {
       return Boolean(menu.contains(target) || this.submenuEl?.contains(target));
     };
 
+    const isInsideMenuOrAnchor = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Node)) return false;
+      return Boolean(
+        menu.contains(target) ||
+          this.submenuEl?.contains(target) ||
+          this.anchorTriggerEl?.contains(target),
+      );
+    };
+
     this.docListeners.Add(
       doc,
       'pointerdown',
       (evt) => {
-        if (!isInsideMenu(evt.target)) {
+        if (!isInsideMenuOrAnchor(evt.target)) {
           this.Close(false);
         }
       },
@@ -414,7 +437,7 @@ export class MJInboxContextMenuController {
       doc,
       'mousedown',
       (evt) => {
-        if (!isInsideMenu(evt.target)) {
+        if (!isInsideMenuOrAnchor(evt.target)) {
           this.Close(false);
         }
       },

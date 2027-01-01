@@ -3,11 +3,22 @@ import { Component, OnInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrateg
 import { CodeEditorComponent } from '@memberjunction/ng-code-editor';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
-import { GroupByUUID, IndexByUUID, RegisterClass , UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { GroupByUUID, IndexByUUID, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
 import { Metadata, CompositeKey, EntityPermissionType, type IMetadataProvider, RunQuery, RunQueryResult } from '@memberjunction/core';
 import { TreeBranchConfig } from '@memberjunction/ng-trees';
-import { ResourceData, UserInfoEngine, MJQueryEntityExtended, MJQueryCategoryEntity, QueryEngine, ParseQuerySaveMessage, UserCanApproveQueries } from '@memberjunction/core-entities';
+import {
+    ResourceData,
+    UserInfoEngine,
+    MJProjectEntity,
+    MJQueryEntityExtended,
+    MJQueryCategoryEntity,
+    ProjectHubEngine,
+    ProjectRecordLinkSummary,
+    QueryEngine,
+    ParseQuerySaveMessage,
+    UserCanApproveQueries,
+} from '@memberjunction/core-entities';
 import type { QueryDiagnosticLine } from '@memberjunction/core-entities';
 import {
     QueryEntityLinkClickEvent,
@@ -127,6 +138,11 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     public FavoritesSectionExpanded = true;
     private favoriteQueryIds = new UUIDSet();
     private subscribedToFavoriteChanges = false;
+    // Cross-App Projects integration for MJ: Queries
+    public AccessibleProjects: MJProjectEntity[] = [];
+    public SelectedProjectId = '';
+    public ProjectsByQueryId = new UUIDMap<ProjectRecordLinkSummary[]>();
+    public ShowLinkQueryToProject = false;
     public Categories: MJQueryCategoryEntity[] = [];
 
     /** @deprecated Use {@link Categories}. */
@@ -1047,6 +1063,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
 
             this.applyFilters();
             this.buildCategoryTree();
+            void this.LoadQueryProjectLinks();
 
             // Mark data as loaded
             this.dataLoaded = true;
@@ -1250,6 +1267,14 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         // First filter by status
         let result = this.Queries.filter(q => this.StatusFilters[q.Status] === true);
 
+        // Filter by selected Cross-App Project when active
+        if (this.SelectedProjectId) {
+            const selectedProjectSet = new UUIDSet([this.SelectedProjectId]);
+            result = result.filter(q =>
+                (this.ProjectsByQueryId.Get(q.ID) ?? []).some(p => selectedProjectSet.Has(p.ProjectID))
+            );
+        }
+
         // Then filter by search text
         if (this.SearchText.trim()) {
             const searchLower = this.SearchText.toLowerCase();
@@ -1262,6 +1287,66 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
 
         this.FilteredQueries = result;
         this.filteredQueryIds = new Set(result.map(q => q.ID.toLowerCase()));
+    }
+
+    public async LoadQueryProjectLinks(): Promise<void> {
+        const provider = this.ProviderToUse;
+        const user = provider?.CurrentUser;
+        if (!provider || !user) {
+            return;
+        }
+        try {
+            const [projects, linksMap] = await Promise.all([
+                ProjectHubEngine.Instance.LoadAccessibleProjects({ IncludeArchived: false }, user, provider),
+                this.Queries.length > 0
+                    ? ProjectHubEngine.Instance.GetProjectsForRecords(
+                        'MJ: Queries',
+                        this.Queries.map(q => q.ID),
+                        user,
+                        provider,
+                    )
+                    : Promise.resolve(new UUIDMap<ProjectRecordLinkSummary[]>()),
+            ]);
+            this.AccessibleProjects = projects;
+            this.ProjectsByQueryId = linksMap;
+            if (this.SelectedProjectId) {
+                this.applyFilters();
+                this.buildCategoryTree();
+            }
+            this.cdr.markForCheck();
+        } catch {
+            this.AccessibleProjects = [];
+        }
+    }
+
+    public GetProjectsForQuery(queryId: string): ProjectRecordLinkSummary[] {
+        return this.ProjectsByQueryId.Get(queryId) ?? [];
+    }
+
+    public OnProjectFilterChange(projectId: string): void {
+        this.SelectedProjectId = projectId ?? '';
+        this.applyFilters();
+        this.buildCategoryTree();
+        if (this.SelectedProjectId) {
+            this.ExpandAll();
+        }
+        this.cdr.markForCheck();
+    }
+
+    public OpenLinkSelectedQueryToProject(): void {
+        if (!this.SelectedQuery) {
+            return;
+        }
+        this.ShowLinkQueryToProject = true;
+        this.cdr.markForCheck();
+    }
+
+    public OpenProjectRecord(projectId: string): void {
+        this.navigationService?.OpenEntityRecord('MJ: Projects', CompositeKey.FromID(projectId));
+    }
+
+    public async OnQueryProjectLinkChanged(): Promise<void> {
+        await this.LoadQueryProjectLinks();
     }
 
     /** Load saved status filter preferences */
@@ -1403,7 +1488,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     }
 
     public IsQueryVisible(query: MJQueryEntityExtended): boolean {
-        if (!this.SearchText) return true;
+        if (!this.SearchText && !this.SelectedProjectId) return true;
         return this.filteredQueryIds.has(query.ID.toLowerCase());
     }
 
@@ -1413,7 +1498,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     }
 
     public HasVisibleContent(node: CategoryNode): boolean {
-        if (!this.SearchText) return true;
+        if (!this.SearchText && !this.SelectedProjectId) return true;
 
         // Check if any queries in this category match
         if (node.queries.some(q => this.IsQueryVisible(q))) {

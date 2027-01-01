@@ -12,9 +12,11 @@ import { ApplyInboxTargetFeedback, BeginInboxMentionFeedback, IsInboxFeedbackSib
 import { CreateSemanticMentionTrigger, PatchInboxMentionTriggers } from './semantic-mention-trigger.js';
 import { SendSemanticFrameFeedback } from './semantic-email-frame-bridge.js';
 import {
+  IsChannelThreadedModel,
   IsChatConversationModel,
   ResolveThreadCapabilities,
 } from '../engines/channel-capabilities.engine.js';
+import { ResolveThreadChannelContext } from '../engines/channel-context.engine.js';
 import {
   BuildSafeImageDataUrl,
   ClassifyAttachmentForPreview,
@@ -67,13 +69,21 @@ import {
   ApplyOptimisticMeetingRsvp,
   MapRsvpActionToResponseStatus,
 } from '../engines/meeting-invite.engine.js';
+import { RenderChannelThreadView } from './channel-thread-renderer.js';
 import { RenderChatStreamList } from './chat-stream-renderer.js';
+import {
+  DefaultInboxProviderRendererRegistry,
+  NormalizeProviderDetailRenderResult,
+  type InboxProviderDetailRenderer,
+  type InboxProviderRendererRegistry,
+} from './provider-renderer-registry.js';
 import { InboxConnectedRecords } from './connected-records.js';
 import {
   DecideSurface,
   IsRealInboxMessage,
   DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
   GetLatestRealInboxMessage,
+  ResolveThreadDisplaySenderName,
 } from '../engines/stream-state.engine.js';
 import {
   AfterLinkFeedbackEventArgs,
@@ -166,6 +176,7 @@ import {
   AppendProviderQuickReactionButtons,
   BuildMessageReactionsBar,
 } from './reaction-bar.js';
+import { MJInboxReactionHovercardController } from './reaction-hovercard.controller.js';
 import { BuildMeetingInviteCard } from './meeting-invite-card.js';
 import type { CalendarConflictCheckResult, CalendarSuggestedTimeSlot } from '@memberjunction/calendar-core';
 import { InboxRecordPreviewHost, type InboxLinkFeedbackExecutionResult } from './record-preview-host.js';
@@ -175,6 +186,8 @@ export interface InboxThreadDetailControllerOptions {
   Thread: InboxThreadModel | null;
   /** True while the selected thread's messages are loading over the network (never set for cached threads). */
   LoadingThread?: boolean;
+  /** Optional authenticated user ID used to match the viewer accurately in reaction hover cards. */
+  CurrentUserID?: string | null;
   CurrentUserAddress?: string | null;
   AccountAddress?: string | null;
   /** When viewing an Agent-owned inbox, display name of the owning AI Agent for provenance badges. */
@@ -207,8 +220,14 @@ export interface InboxThreadDetailControllerOptions {
   OnThreadAction?: (threadID: string, action: InboxThreadActionKind) => Promise<boolean> | boolean;
   /** Optional unified action dispatcher supplied by workspace controller so button & keyboard paths are identical. */
   OnExecuteThreadAction?: (threadID: string, action: InboxThreadActionKind) => Promise<void> | void;
+  /** Optional callback notified when the user explicitly activates interactive content inside a sandboxed email body (e.g. an inline entity mention). */
+  OnDetailInteraction?: (threadID: string) => void;
   OnRetryHydrateThread?: (threadID: string) => Promise<void> | void;
   OnOpenAttachModal?: (thread: InboxThreadModel) => void;
+  /** Opens the Cross-App Link-to-Project modal for the active thread. */
+  OnLinkThreadToProject?: (thread: InboxThreadModel) => void;
+  /** Opens the clicked Cross-App Project record or hub. */
+  OnOpenProject?: (projectID: string) => void;
   /** Optional 1-click user-initiated AI Triage callback (`Inbox.TriageThread`). */
   OnTriageThread?: (threadID: string) => Promise<InboxTriageThreadResult>;
   /** Optional $0 instant triage provenance explanation callback (`Inbox.ExplainThreadTriage`). */
@@ -260,6 +279,10 @@ export interface InboxThreadDetailControllerOptions {
   PreviewHoverDelayMs?: number;
   /** Optional hover intent close grace period in ms (defaults to 180ms). */
   PreviewCloseDelayMs?: number;
+  /** Optional reaction hover card open delay in ms (defaults to 160ms; keyboard focus opens immediately). */
+  ReactionHoverDelayMs?: number;
+  /** Optional reaction hover card close grace period in ms (defaults to 180ms). */
+  ReactionCloseDelayMs?: number;
   OnBeforeLinkFeedback?: (args: BeforeLinkFeedbackEventArgs) => void;
   OnAfterLinkFeedback?: (args: AfterLinkFeedbackEventArgs) => void;
   OnSubmitLinkFeedback?: (linkID: string, feedback: InboxLinkFeedbackKind) => Promise<boolean> | boolean;
@@ -303,6 +326,10 @@ export interface InboxThreadDetailControllerOptions {
     threadID: string,
     messageID?: string | null,
   ) => Promise<InboxListMessageActionsResult>;
+  /** Optional per-provider detail preview renderer override registry (defaults to {@link DefaultInboxProviderRendererRegistry}). */
+  ProviderRendererRegistry?: InboxProviderRendererRegistry | null;
+  /** Optional workspace callback notified when a custom detail renderer requests hiding/showing the reply composer dock. */
+  OnCustomDetailLayoutChange?: (hideComposer: boolean) => void;
   /** Execute an eligible Axis 5 contextual message action offer (1-click or with popover inputs). */
   OnExecuteMessageAction?: (
     threadID: string,
@@ -324,6 +351,8 @@ export class MJInboxThreadDetailController {
   private standaloneAttachmentModalHost: HTMLElement | null = null;
   private actionPopoverCtrl: MJInboxMessageActionPopoverController | null = null;
   private actionPopoverHost: HTMLElement | null = null;
+  private reactionHovercardCtrl: MJInboxReactionHovercardController | null = null;
+  private reactionHovercardHost: HTMLElement | null = null;
   private openMessageActionsMenuId: string | null = null;
   private openOverflowMenuMsgId: string | null = null;
   private headerAttachmentsPopoverOpen = false;
@@ -509,6 +538,13 @@ export class MJInboxThreadDetailController {
   private pendingFocusCancelCleanup: (() => void) | null = null;
   private readonly railDiscrepanciesPanelId = `mj-inbox-rail-discrepancies-${Math.random().toString(36).slice(2, 9)}`;
   private themeObserver: MutationObserver | null = null;
+  private activeCustomDetailRenderer: InboxProviderDetailRenderer | null = null;
+  private activeCustomDetailContainer: HTMLElement | null = null;
+  private activeCustomDetailCleanup: (() => void) | null = null;
+  private activeCustomDetailThreadId: string | null = null;
+  private activeCustomDetailDriverClass: string | null = null;
+  private activeCustomDetailUsedDefault = false;
+  private lastCustomDetailHideComposer = false;
 
   constructor(options: InboxThreadDetailControllerOptions) {
     this.options = { ...options };
@@ -573,6 +609,21 @@ export class MJInboxThreadDetailController {
     });
     this.actionPopoverCtrl.Mount(this.actionPopoverHost);
 
+    this.reactionHovercardHost = CreateEl(doc, 'div', 'mj-inbox-reaction-hovercard-host');
+    this.reactionHovercardHost.style.display = 'contents';
+    container.appendChild(this.reactionHovercardHost);
+    this.reactionHovercardCtrl = new MJInboxReactionHovercardController({
+      GetAccountID: () => this.options.Thread?.AccountID ?? null,
+      GetViewerContext: () => ({
+        CurrentUserID: this.options.CurrentUserID ?? null,
+        CurrentUserAddress: this.options.CurrentUserAddress ?? null,
+      }),
+      ResolveParticipantAvatar: this.options.OnResolveParticipantAvatar,
+      HoverDelayMs: this.options.ReactionHoverDelayMs,
+      CloseDelayMs: this.options.ReactionCloseDelayMs,
+    });
+    this.reactionHovercardCtrl.Mount(this.reactionHovercardHost);
+
     this.attachThemeObserver(doc);
     this.Render();
   }
@@ -582,6 +633,11 @@ export class MJInboxThreadDetailController {
     const nextId = next.Thread !== undefined ? (next.Thread?.ID ?? null) : prevId;
     const sameThread = prevId === null && nextId === null ? true : InboxIdsEqual(prevId, nextId);
     this.options = { ...this.options, ...next };
+    this.reactionHovercardCtrl?.Update({
+      ResolveParticipantAvatar: this.options.OnResolveParticipantAvatar,
+      HoverDelayMs: this.options.ReactionHoverDelayMs,
+      CloseDelayMs: this.options.ReactionCloseDelayMs,
+    });
     if (sameThread && next.Thread && this.feedbackOverlay.size) {
       const active = CollectInboxRecordLinks(next.Thread);
       for (const [key, change] of this.feedbackOverlay) {
@@ -746,8 +802,49 @@ export class MJInboxThreadDetailController {
       this.inviteConflictByMsgId.size,
       this.loadingMessageOffersId ?? '',
       this.messageOffersByMsgId.size,
+      this.getProviderRendererRegistry().GetCacheKey(),
       isDarkTheme,
     ]);
+  }
+
+  private getProviderRendererRegistry(): InboxProviderRendererRegistry {
+    return this.options.ProviderRendererRegistry ?? DefaultInboxProviderRendererRegistry;
+  }
+
+  /** Authoritative flag indicating whether an active custom provider detail renderer hides the reply composer dock. */
+  public IsCustomDetailHidingComposer(): boolean {
+    return this.lastCustomDetailHideComposer;
+  }
+
+  private teardownActiveCustomDetail(): void {
+    const cleanup = this.activeCustomDetailCleanup;
+    const renderer = this.activeCustomDetailRenderer;
+    const container = this.activeCustomDetailContainer;
+    this.activeCustomDetailCleanup = null;
+    this.activeCustomDetailRenderer = null;
+    this.activeCustomDetailContainer = null;
+    this.activeCustomDetailThreadId = null;
+    this.activeCustomDetailDriverClass = null;
+    this.activeCustomDetailUsedDefault = false;
+    if (cleanup) {
+      try {
+        cleanup();
+      } catch {
+        // Ignore third-party custom renderer cleanup errors.
+      }
+    }
+    if (renderer?.Destroy && container) {
+      try {
+        renderer.Destroy(container);
+      } catch {
+        // Ignore third-party custom renderer Destroy errors.
+      }
+    }
+  }
+
+  private notifyCustomDetailHideComposer(hideComposer: boolean): void {
+    this.lastCustomDetailHideComposer = hideComposer;
+    this.options.OnCustomDetailLayoutChange?.(hideComposer);
   }
 
   /** Invalidate cached right-rail record previews (e.g. on refresh or `SpaceGrantRevoked`). */
@@ -809,9 +906,10 @@ export class MJInboxThreadDetailController {
     return this.actionPopoverCtrl?.GetIsOpen() ?? false;
   }
 
-  /** Close the active universal record preview popover and invalidate any in-flight preview loads. */
+  /** Close the active universal record preview popover and reaction hover card. */
   public CloseHovercard(): void {
     this.previewHost?.Close();
+    this.reactionHovercardCtrl?.Close(false);
   }
 
   /** Programmatically open the searchable tag picker popover (bound to `L` shortcut & context menu). */
@@ -834,6 +932,11 @@ export class MJInboxThreadDetailController {
   private isChatStreamMode(thread: InboxThreadModel | null | undefined): boolean {
     if (!thread) return false;
     return IsChatConversationModel(ResolveThreadCapabilities(thread, this.options.ChannelTypes));
+  }
+
+  private isChannelThreadedMode(thread: InboxThreadModel | null | undefined): boolean {
+    if (!thread) return false;
+    return IsChannelThreadedModel(ResolveThreadCapabilities(thread, this.options.ChannelTypes));
   }
 
   /** Toggle the inline raw message inspector for a specific message card. */
@@ -991,20 +1094,40 @@ export class MJInboxThreadDetailController {
     } else {
       this.disposeRenderedMediaPlayers();
     }
-    this.disconnectMediaObserver();
-    this.listeners.Clear();
-    this.previewHost?.ClearRegisteredTriggers();
-    this.records.Clear();
-    this.options.InspectorHost?.replaceChildren();
-    ClearEl(this.contentHostEl);
-
     const doc = this.container.ownerDocument;
     this.renderGeneration++;
     const thread = this.projectedThread();
     this.links = thread ? CollectInboxRecordLinks(thread) : [];
     const records = CoalesceInboxConnectedRecords(this.links);
+    const incomingCustomDetailRenderer = thread
+      ? this.getProviderRendererRegistry().GetDetailRenderer(thread.ChannelDriverClass)
+      : null;
+    const canReuseActiveCustomDetail = Boolean(
+      thread &&
+        incomingCustomDetailRenderer &&
+        !this.activeCustomDetailUsedDefault &&
+        this.activeCustomDetailRenderer === incomingCustomDetailRenderer &&
+        this.activeCustomDetailContainer &&
+        this.contentHostEl.contains(this.activeCustomDetailContainer) &&
+        InboxIdsEqual(this.activeCustomDetailThreadId, thread.ID) &&
+        (this.activeCustomDetailDriverClass ?? '').toLowerCase() ===
+          (thread.ChannelDriverClass ?? '').toLowerCase(),
+    );
+
+    this.disconnectMediaObserver();
+    if (!canReuseActiveCustomDetail) {
+      this.teardownActiveCustomDetail();
+      ClearEl(this.contentHostEl);
+    }
+    this.listeners.Clear();
+    this.previewHost?.ClearRegisteredTriggers();
+    this.reactionHovercardCtrl?.ClearRegisteredTriggers();
+    this.records.Clear();
+    this.options.InspectorHost?.replaceChildren();
+
     if (this.options.InspectorHost) this.renderInspector(doc, thread, records);
     if (!thread) {
+      this.notifyCustomDetailHideComposer(false);
       this.disposeUnconsumedPreservedMediaSlots();
       this.lastScrolledChatThreadId = null;
       this.lastChatMessageCount = 0;
@@ -1026,7 +1149,120 @@ export class MJInboxThreadDetailController {
       return;
     }
 
-    const isChatMode = this.isChatStreamMode(thread);
+    const threadCaps = ResolveThreadCapabilities(thread, this.options.ChannelTypes);
+    const channelCtx = ResolveThreadChannelContext(thread, this.options.ChannelTypes);
+    const isChatMode = IsChatConversationModel(threadCaps);
+    const isChannelThread = IsChannelThreadedModel(threadCaps);
+    const isDirectChatStream = isChatMode && !isChannelThread;
+
+    const renderDefaultDetailInto = (targetHost: HTMLElement): void => {
+      const wrapper = CreateEl(doc, 'div', 'mj-inbox-detail');
+      wrapper.dataset['viewMode'] = this.options.ThreadViewMode ?? 'classic';
+      wrapper.dataset['threadMode'] = isChannelThread
+        ? 'channel-thread'
+        : isChatMode
+          ? 'chat'
+          : 'email';
+      wrapper.dataset['testid'] = 'inbox-thread-detail';
+      wrapper.appendChild(this.buildHeader(doc, thread, records.length));
+      wrapper.appendChild(this.buildMessagesSection(doc, thread));
+      targetHost.appendChild(wrapper);
+    };
+
+    const customDetailRenderer = incomingCustomDetailRenderer;
+    if (customDetailRenderer) {
+      const customHost =
+        canReuseActiveCustomDetail && this.activeCustomDetailContainer
+          ? this.activeCustomDetailContainer
+          : (() => {
+              const host = CreateEl(doc, 'div', 'mj-inbox-custom-detail-host');
+              host.dataset['testid'] = 'inbox-custom-provider-detail';
+              host.dataset['driverClass'] = thread.ChannelDriverClass;
+              this.contentHostEl!.appendChild(host);
+              return host;
+            })();
+      let handled = false;
+      let threw = false;
+      let usedDefault = false;
+      try {
+        const rawResult = customDetailRenderer.RenderDetail({
+          Document: doc,
+          Container: customHost,
+          Thread: thread,
+          Capabilities: threadCaps,
+          ChannelContext: channelCtx,
+          ChannelTypes: this.options.ChannelTypes,
+          CurrentUserID: this.options.CurrentUserID ?? null,
+          CurrentUserAddress: this.options.CurrentUserAddress ?? null,
+          AccountAddress: this.options.AccountAddress ?? null,
+          IsLoadingThread: Boolean(this.options.LoadingThread),
+          RenderDefaultDetail: () => {
+            usedDefault = true;
+            ClearEl(customHost);
+            renderDefaultDetailInto(customHost);
+          },
+          OnExecuteThreadAction: this.options.OnExecuteThreadAction,
+          OnOpenAttachModal: this.options.OnOpenAttachModal,
+          OnRecordOpenRequested: this.options.OnRecordOpenRequested,
+        });
+        const outcome = NormalizeProviderDetailRenderResult(rawResult);
+        if (outcome.Handled) {
+          handled = true;
+          // If an in-place update supplied a replacement Cleanup, release the previous Cleanup first.
+          if (
+            canReuseActiveCustomDetail &&
+            this.activeCustomDetailCleanup &&
+            outcome.Cleanup &&
+            outcome.Cleanup !== this.activeCustomDetailCleanup
+          ) {
+            try {
+              this.activeCustomDetailCleanup();
+            } catch {
+              // Ignore cleanup errors on in-place update.
+            }
+          }
+          this.activeCustomDetailRenderer = customDetailRenderer;
+          this.activeCustomDetailContainer = customHost;
+          this.activeCustomDetailCleanup =
+            outcome.Cleanup ?? (canReuseActiveCustomDetail ? this.activeCustomDetailCleanup : null);
+          this.activeCustomDetailThreadId = thread.ID;
+          this.activeCustomDetailDriverClass = thread.ChannelDriverClass;
+          this.activeCustomDetailUsedDefault = usedDefault;
+          this.notifyCustomDetailHideComposer(Boolean(outcome.HideComposer));
+        }
+      } catch {
+        handled = false;
+        threw = true;
+      }
+
+      if (handled) {
+        this.disposeUnconsumedPreservedMediaSlots();
+        if (!this.options.InspectorHost) {
+          const prevInlineRecords = this.contentHostEl.querySelector('.mj-inbox-records');
+          prevInlineRecords?.remove();
+          const prevInlineRelated = this.contentHostEl.querySelector('.mj-inbox-related-mentions');
+          prevInlineRelated?.remove();
+          this.renderInspector(doc, thread, records);
+        }
+        if (scrollEl && threadChanged) scrollEl.scrollTop = 0;
+        return;
+      }
+
+      // Fall back cleanly to default ConversationModel detail renderer if override declined or threw.
+      if (canReuseActiveCustomDetail) {
+        this.teardownActiveCustomDetail();
+      } else if (threw && customDetailRenderer.Destroy) {
+        try {
+          customDetailRenderer.Destroy(customHost);
+        } catch {
+          // Ignore cleanup errors on failed override.
+        }
+      }
+      ClearEl(this.contentHostEl);
+    }
+
+    this.notifyCustomDetailHideComposer(false);
+
     const visibleChatMessages = isChatMode
       ? thread.Messages.filter((m) => !this.isHiddenRestoredUndoMessage(m))
       : [];
@@ -1045,7 +1281,7 @@ export class MJInboxThreadDetailController {
     // Pin the top of the loaded chat window when incoming messages from others arrive while the user
     // is reading history above the bottom, including when crossing the initial 20-message boundary.
     if (
-      isChatMode &&
+      isDirectChatStream &&
       !threadChanged &&
       InboxIdsEqual(this.lastScrolledChatThreadId, thread.ID) &&
       !wasNearBottom &&
@@ -1066,24 +1302,19 @@ export class MJInboxThreadDetailController {
       }
     }
 
-    const wrapper = CreateEl(doc, 'div', 'mj-inbox-detail');
-    wrapper.dataset['viewMode'] = this.options.ThreadViewMode ?? 'classic';
-    wrapper.dataset['threadMode'] = isChatMode ? 'chat' : 'email';
-    wrapper.dataset['testid'] = 'inbox-thread-detail';
     try {
-      wrapper.appendChild(this.buildHeader(doc, thread, records.length));
-      wrapper.appendChild(this.buildMessagesSection(doc, thread));
-      this.contentHostEl.appendChild(wrapper);
+      renderDefaultDetailInto(this.contentHostEl);
     } finally {
       this.disposeUnconsumedPreservedMediaSlots();
     }
     if (!this.options.InspectorHost) this.renderInspector(doc, thread, records);
 
     this.previewHost?.ReconcileActiveTrigger(this.links);
+    this.reactionHovercardCtrl?.ReconcileActiveTrigger();
     this.applyPostRenderScroll(
       scrollEl,
       thread,
-      isChatMode,
+      isDirectChatStream,
       visibleChatMessagesCount,
       latestChatIsFromSelf,
       threadChanged,
@@ -1118,7 +1349,11 @@ export class MJInboxThreadDetailController {
     }
     this.pendingInitialChatBottomSnap = false;
     const scrollEl = this.getScrollContainer();
-    if (scrollEl && this.isChatStreamMode(this.options.Thread)) {
+    if (
+      scrollEl &&
+      this.isChatStreamMode(this.options.Thread) &&
+      !this.isChannelThreadedMode(this.options.Thread)
+    ) {
       scrollEl.scrollTop = scrollEl.scrollHeight;
     }
   }
@@ -1177,6 +1412,8 @@ export class MJInboxThreadDetailController {
   public Destroy(): void {
     this.isDetailDestroyed = true;
     this.isDestroyed = true;
+    this.teardownActiveCustomDetail();
+    this.notifyCustomDetailHideComposer(false);
     this.feedbackOverlay.clear();
     this.records.Destroy();
     this.options.InspectorHost?.replaceChildren();
@@ -1190,6 +1427,10 @@ export class MJInboxThreadDetailController {
     this.actionPopoverCtrl = null;
     this.actionPopoverHost?.remove();
     this.actionPopoverHost = null;
+    this.reactionHovercardCtrl?.Destroy();
+    this.reactionHovercardCtrl = null;
+    this.reactionHovercardHost?.remove();
+    this.reactionHovercardHost = null;
     this.openMessageActionsMenuId = null;
     this.openMoreReactionsMsgId = null;
     this.reactionErrorByMsgId.clear();
@@ -1260,6 +1501,7 @@ export class MJInboxThreadDetailController {
 
   private buildRecordsToggle(doc: Document, count: number): HTMLButtonElement {
     const button = CreateBtn(doc, 'mj-inbox-btn-subtle mj-inbox-record-toggle', 'Records', 'inbox-toggle-inspector');
+    button.dataset['skipAutoMarkRead'] = 'true';
     button.appendChild(CreateEl(doc, 'span', 'mj-inbox-pill', String(count)));
     button.setAttribute('aria-expanded', String(!this.options.InspectorCollapsed));
     this.listeners.Add(button, 'click', () => {
@@ -1675,9 +1917,10 @@ export class MJInboxThreadDetailController {
 
   private buildHeader(doc: Document, thread: InboxThreadModel, count: number): HTMLElement {
     const caps = ResolveThreadCapabilities(thread, this.options.ChannelTypes);
+    const isChannelThread = IsChannelThreadedModel(caps);
     const isChatThread = IsChatConversationModel(caps);
     const header = CreateEl(doc, 'div', 'mj-inbox-reader-header');
-    header.dataset['channelKind'] = isChatThread ? 'chat' : 'email';
+    header.dataset['channelKind'] = isChannelThread ? 'channel-thread' : isChatThread ? 'chat' : 'email';
 
     const visibleMessages = thread.Messages.filter((m) => !this.isHiddenRestoredUndoMessage(m));
     const threadAttachments = this.collectThreadAttachments(visibleMessages);
@@ -1687,6 +1930,7 @@ export class MJInboxThreadDetailController {
     if (this.options.OnTriageThread) {
       const isTriaging = this.triagingThreadIds.has(thread.ID.toLowerCase());
       const triageBtn = CreateBtn(doc, 'mj-inbox-btn-subtle mj-inbox-triage-action', '', 'inbox-action-ai-triage');
+      triageBtn.dataset['skipAutoMarkRead'] = 'true';
       const sparkIcon = CreateEl(doc, 'i', 'fa-solid fa-wand-magic-sparkles');
       sparkIcon.setAttribute('aria-hidden', 'true');
       triageBtn.append(sparkIcon, doc.createTextNode(isTriaging ? 'Triaging...' : 'AI Triage'));
@@ -1700,6 +1944,37 @@ export class MJInboxThreadDetailController {
 
     if (threadAttachments.length > 0) {
       actions.appendChild(this.buildHeaderAttachmentsPopoverControl(doc, threadAttachments));
+    }
+
+    // Cross-App Project pills + 1-click "Link to Project" action in right reading pane header
+    const linkedProjects = thread.Projects ?? [];
+    for (const proj of linkedProjects.slice(0, 3)) {
+      const projBtn = CreateBtn(doc, 'mj-inbox-btn-subtle mj-inbox-project-pill', '', 'inbox-detail-project-pill');
+      projBtn.title = `Open project: ${proj.ProjectName}`;
+      const pIcon = CreateEl(doc, 'i', proj.ProjectIcon || 'fa-solid fa-layer-group');
+      pIcon.setAttribute('aria-hidden', 'true');
+      projBtn.append(pIcon, CreateEl(doc, 'span', undefined, proj.ProjectName));
+      this.listeners.Add(projBtn, 'click', () => {
+        this.options.OnOpenProject?.(proj.ProjectID);
+      });
+      actions.appendChild(projBtn);
+    }
+
+    if (this.options.OnLinkThreadToProject) {
+      const linkProjBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-subtle mj-inbox-link-project-pill',
+        '',
+        'inbox-link-to-project-btn',
+      );
+      linkProjBtn.title = 'Link thread to a Cross-App Project';
+      const lpIcon = CreateEl(doc, 'i', 'fa-solid fa-folder-plus');
+      lpIcon.setAttribute('aria-hidden', 'true');
+      linkProjBtn.append(lpIcon, CreateEl(doc, 'span', undefined, 'Link to Project'));
+      this.listeners.Add(linkProjBtn, 'click', () => {
+        this.options.OnLinkThreadToProject?.(thread);
+      });
+      actions.appendChild(linkProjBtn);
     }
 
     actions.appendChild(this.buildRecordsToggle(doc, count));
@@ -1717,8 +1992,10 @@ export class MJInboxThreadDetailController {
       this.makeActionBtn(doc, thread, thread.IsStarred ? 'Unstar' : 'Star', thread.IsStarred ? 'Unstar' : 'Star', 'inbox-action-star'),
     );
     actions.appendChild(quick);
-    const isChatHeader = isChatThread;
-    if (isChatHeader) {
+
+    if (isChannelThread) {
+      this.populateChannelThreadHeader(doc, header, thread, actions, visibleMessages, threadTags);
+    } else if (isChatThread) {
       const topRow = CreateEl(doc, 'div', 'mj-inbox-chat-header-top');
       const chatTitleGroup = CreateEl(doc, 'div', 'mj-inbox-chat-header-title-group');
       const headerAvatar = BuildThreadAvatarElement(doc, thread, this.options.OnResolveParticipantAvatar, {
@@ -1785,6 +2062,133 @@ export class MJInboxThreadDetailController {
     }
 
     return header;
+  }
+
+  private populateChannelThreadHeader(
+    doc: Document,
+    header: HTMLElement,
+    thread: InboxThreadModel,
+    actions: HTMLElement,
+    visibleMessages: ReadonlyArray<InboxMessageModel>,
+    threadTags: ReadonlyArray<string>,
+  ): void {
+    const channelCtx = ResolveThreadChannelContext(thread, this.options.ChannelTypes);
+    const vendorKind = ResolveVendorIconKind(thread);
+
+    // Line 1: Channel Breadcrumb Bar (`[Provider icon] Team/Workspace › #ChannelName` + `Open in <Provider> ↗`) + Actions
+    const topBar = CreateEl(doc, 'div', 'mj-inbox-channel-header-top');
+    const breadcrumb = CreateEl(doc, 'nav', 'mj-inbox-channel-breadcrumb-bar');
+    breadcrumb.setAttribute('aria-label', 'Channel location');
+    breadcrumb.dataset['testid'] = 'inbox-channel-breadcrumb';
+    breadcrumb.dataset['vendor'] = vendorKind;
+
+    breadcrumb.appendChild(CreateVendorChannelIcon(doc, vendorKind, 14));
+
+    if (channelCtx.ContainerName) {
+      const containerEl = CreateEl(
+        doc,
+        'span',
+        'mj-inbox-channel-breadcrumb-container',
+        channelCtx.ContainerName,
+      );
+      containerEl.dataset['testid'] = 'inbox-channel-breadcrumb-container';
+      breadcrumb.appendChild(containerEl);
+      if (channelCtx.ChannelHashtagLabel) {
+        const sep = CreateEl(doc, 'span', 'mj-inbox-channel-breadcrumb-sep', '›');
+        sep.setAttribute('aria-hidden', 'true');
+        breadcrumb.appendChild(sep);
+      }
+    }
+
+    if (channelCtx.ChannelHashtagLabel) {
+      const chEl = CreateEl(
+        doc,
+        'span',
+        'mj-inbox-channel-breadcrumb-channel',
+        channelCtx.ChannelHashtagLabel,
+      );
+      chEl.dataset['testid'] = 'inbox-channel-breadcrumb-channel';
+      breadcrumb.appendChild(chEl);
+    } else if (!channelCtx.ContainerName) {
+      const fallbackEl = CreateEl(
+        doc,
+        'span',
+        'mj-inbox-channel-breadcrumb-channel',
+        FormatFriendlyThreadSourceLabel(thread),
+      );
+      fallbackEl.dataset['testid'] = 'inbox-channel-breadcrumb-channel';
+      breadcrumb.appendChild(fallbackEl);
+    }
+
+    if (channelCtx.DeepLinkUrl) {
+      const openLink = doc.createElement('a');
+      openLink.className = 'mj-inbox-channel-deeplink';
+      openLink.href = channelCtx.DeepLinkUrl;
+      openLink.target = '_blank';
+      openLink.rel = 'noopener noreferrer';
+      openLink.dataset['testid'] = 'inbox-channel-deeplink';
+      const label = `Open in ${channelCtx.ProviderShortLabel}`;
+      openLink.setAttribute('aria-label', `${label} (opens in new tab)`);
+      openLink.title = label;
+      const linkText = CreateEl(doc, 'span', undefined, label);
+      const extIcon = CreateEl(doc, 'i', 'fa-solid fa-arrow-up-right-from-square');
+      extIcon.setAttribute('aria-hidden', 'true');
+      openLink.append(linkText, extIcon);
+      breadcrumb.appendChild(openLink);
+    }
+
+    topBar.append(breadcrumb, actions);
+    header.appendChild(topBar);
+
+    // Line 2: Clean post title (no trailing `(Team / #Channel)` clutter!) + inline status/tag chips
+    const titleRow = CreateEl(doc, 'div', 'mj-inbox-channel-header-title-row');
+    const titleGroup = CreateEl(doc, 'div', 'mj-inbox-reader-header-title-group');
+    const cleanTitleText =
+      channelCtx.CleanSubject ||
+      channelCtx.ChannelHashtagLabel ||
+      thread.Subject ||
+      'Channel discussion';
+    const titleEl = CreateEl(
+      doc,
+      'h2',
+      'mj-inbox-reader-subject mj-inbox-channel-reader-title',
+      cleanTitleText,
+    );
+    titleEl.dataset['testid'] = 'inbox-channel-post-title';
+    titleGroup.appendChild(titleEl);
+
+    if (thread.IsExternalAudience) {
+      titleGroup.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-ext', 'External'));
+    }
+    if (thread.PromotionState && thread.PromotionState !== 'None') {
+      titleGroup.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-link', thread.PromotionState));
+    }
+    if (threadTags.length > 0) {
+      this.appendThreadTagPills(doc, titleGroup, thread);
+      const inlineAdd = this.buildInlineAddTagControl(doc, thread);
+      if (inlineAdd) titleGroup.appendChild(inlineAdd);
+    }
+    titleRow.appendChild(titleGroup);
+    header.appendChild(titleRow);
+
+    // Line 3: Calm channel discussion meta (participant avatars + reply count — NEVER a 1:1 DM email subheader!)
+    const totalCount = Math.max(visibleMessages.length, thread.MessageCount ?? 0);
+    const replyCount = Math.max(0, totalCount - 1);
+    const participantStack = this.buildParticipantStack(doc, thread);
+    const metaRow = CreateEl(doc, 'div', 'mj-inbox-channel-header-meta');
+    metaRow.dataset['testid'] = 'inbox-channel-header-meta';
+    if (participantStack) {
+      metaRow.appendChild(participantStack);
+    }
+    const replySummary =
+      replyCount > 0 ? `${replyCount} ${replyCount === 1 ? 'reply' : 'replies'}` : 'Channel post';
+    metaRow.appendChild(CreateEl(doc, 'span', 'mj-inbox-channel-header-reply-count', replySummary));
+    header.appendChild(metaRow);
+
+    const frontDoorSection = this.buildFrontDoorHeaderSection(doc, thread);
+    if (frontDoorSection) {
+      header.appendChild(frontDoorSection);
+    }
   }
 
   private collectThreadAttachments(
@@ -3244,6 +3648,13 @@ export class MJInboxThreadDetailController {
       Snooze: 'fa-regular fa-clock', Star: 'fa-regular fa-star', Unstar: 'fa-solid fa-star',
     };
     const btn = CreateInboxIconButton(doc, icons[action], label, testId);
+    btn.dataset['skipAutoMarkRead'] = 'true';
+    btn.dataset['action'] =
+      action === 'MarkUnread'
+        ? 'mark-unread'
+        : action === 'MarkRead'
+          ? 'mark-read'
+          : action.toLowerCase();
     btn.appendChild(CreateEl(doc, 'span', 'mj-inbox-sr-only', label));
     this.listeners.Add(btn, 'click', () => {
       void this.triggerThreadAction(thread.ID, action);
@@ -3534,9 +3945,11 @@ export class MJInboxThreadDetailController {
     };
 
     const threadCaps = ResolveThreadCapabilities(thread, this.options.ChannelTypes);
-    const result = RenderChatStreamList({
+    const isChannelThread = IsChannelThreadedModel(threadCaps);
+    const streamRenderCtx = {
       Document: doc,
       Thread: thread,
+      ChannelTypes: this.options.ChannelTypes,
       VisibleMessages: visibleMessages,
       VisibleCount: visibleCount,
       CurrentUserAddress: this.options.CurrentUserAddress,
@@ -3547,7 +3960,7 @@ export class MJInboxThreadDetailController {
       ExpandedQuoteMessageIds: this.expandedQuoteMessageIds,
       OpenMessageActionsMenuId: this.openMessageActionsMenuId,
       OpenOverflowMenuMsgId: this.openOverflowMenuMsgId,
-      OnToggleOverflowMenu: (messageID) => {
+      OnToggleOverflowMenu: (messageID: string) => {
         const nextOpen = InboxIdsEqual(this.openOverflowMenuMsgId, messageID) ? null : messageID;
         this.openOverflowMenuMsgId = nextOpen;
         if (nextOpen) {
@@ -3559,7 +3972,7 @@ export class MJInboxThreadDetailController {
         this.Render();
       },
       MessageActionOffers: offers,
-      CanShowMessageActions: (message) => {
+      CanShowMessageActions: (message: InboxMessageModel) => {
         const isNotSent = message.OutboxState === 'Cancelled' || message.OutboxState === 'Failed';
         const isPersistedDraft =
           Boolean(message.IsDraft) && (!message.OutboxState || message.OutboxState === 'None');
@@ -3569,9 +3982,9 @@ export class MJInboxThreadDetailController {
         const resolved = this.resolveOffersForMessage(thread, message, offers);
         return resolved.length > 0;
       },
-      BuildMessageActionsDropdown: (message) =>
+      BuildMessageActionsDropdown: (message: InboxMessageModel) =>
         this.buildMessageActionsDropdown(doc, thread, message, offers),
-      AppendOverflowMessageActions: (menu, message) => {
+      AppendOverflowMessageActions: (menu: HTMLElement, message: InboxMessageModel) => {
         const resolved = this.resolveOffersForMessage(thread, message, offers);
         this.appendMessageActionMenuItems(
           doc,
@@ -3585,30 +3998,44 @@ export class MJInboxThreadDetailController {
       IsReactionCapable: threadCaps.SupportsReactions,
       ReactionCapabilities: threadCaps.ReactionCapabilities,
       OpenMoreReactionsMsgId: this.openMoreReactionsMsgId,
-      GetEffectiveReactions: (message) => this.getEffectiveReactions(message),
-      GetReactionError: (messageID) => this.reactionErrorByMsgId.get(messageID.toLowerCase()) ?? null,
-      OnToggleReaction: (message, reactionType, emoji, action) => {
+      GetEffectiveReactions: (message: InboxMessageModel) => this.getEffectiveReactions(message),
+      GetReactionError: (messageID: string) => this.reactionErrorByMsgId.get(messageID.toLowerCase()) ?? null,
+      OnToggleReaction: (
+        message: InboxMessageModel,
+        reactionType: string,
+        emoji: string,
+        action: 'add' | 'remove',
+      ) => {
         void this.handleToggleReaction(message, reactionType, emoji, action);
       },
-      OnToggleMoreReactionsPicker: (messageID) => {
+      OnToggleMoreReactionsPicker: (messageID: string) => {
         this.openMoreReactionsMsgId = InboxIdsEqual(this.openMoreReactionsMsgId, messageID)
           ? null
           : messageID;
         this.Render();
       },
-      OnDismissReactionError: (messageID) => {
+      OnDismissReactionError: (messageID: string) => {
         if (this.reactionErrorByMsgId.delete(messageID.toLowerCase())) {
           this.Render();
         }
       },
-      BindEntityTrigger: (btn, link) => {
+      OnBindReactionPillHover: (
+        anchorEl: HTMLElement,
+        hoverTargetEl: HTMLElement,
+        message: InboxMessageModel,
+        reaction: InboxMessageReactionModel,
+        allReactions: ReadonlyArray<InboxMessageReactionModel>,
+      ) => {
+        this.bindReactionPillHovercard(anchorEl, hoverTargetEl, message, reaction, allReactions);
+      },
+      BindEntityTrigger: (btn: HTMLButtonElement, link: InboxEntityLinkModel) => {
         this.previewHost?.BindTrigger(btn, link, 'inline', this.listeners);
       },
       ResolveParticipantAvatar: this.options.OnResolveParticipantAvatar,
-      BuildAttachmentsRow: (message) => this.buildAttachmentsRow(doc, message),
-      BuildSpecialStateBanner: (message) => this.buildChatSpecialStateBanner(doc, thread, message),
+      BuildAttachmentsRow: (message: InboxMessageModel) => this.buildAttachmentsRow(doc, message),
+      BuildSpecialStateBanner: (message: InboxMessageModel) => this.buildChatSpecialStateBanner(doc, thread, message),
       OnLoadEarlier: () => loadEarlier(true),
-      OnToggleRawView: (messageID) => {
+      OnToggleRawView: (messageID: string) => {
         const key = messageID.toLowerCase();
         if (this.chatRawViewMessageIds.has(key)) {
           this.chatRawViewMessageIds.delete(key);
@@ -3618,7 +4045,7 @@ export class MJInboxThreadDetailController {
         this.pendingFocusRestoreTestId = `inbox-chat-action-raw-${messageID}`;
         this.Render();
       },
-      OnToggleExpandQuote: (messageID) => {
+      OnToggleExpandQuote: (messageID: string) => {
         const key = messageID.toLowerCase();
         if (this.expandedQuoteMessageIds.has(key)) {
           this.expandedQuoteMessageIds.delete(key);
@@ -3630,10 +4057,19 @@ export class MJInboxThreadDetailController {
       },
       OnReplyToMessage: this.options.OnReplyToMessage,
       OnQuoteMessage: this.options.OnQuoteMessage,
-      OnCopyMessage: (_message, plainText) => this.handleCopyMessageText(doc, plainText),
+      OnCopyMessage: (_message: InboxMessageModel, plainText: string) =>
+        this.handleCopyMessageText(doc, plainText),
       OnOpenAttachModal: this.options.OnOpenAttachModal,
       OnMessageContextMenu: this.options.OnMessageContextMenu,
-    });
+    };
+
+    if (isChannelThread) {
+      const channelResult = RenderChannelThreadView(streamRenderCtx);
+      container.appendChild(channelResult.Element);
+      return container;
+    }
+
+    const result = RenderChatStreamList(streamRenderCtx);
 
     container.appendChild(result.Element);
 
@@ -3845,7 +4281,11 @@ export class MJInboxThreadDetailController {
     const displaySenderName =
       isPersistedDraft && (!message.SenderName || message.SenderName === 'Unknown')
         ? 'Draft'
-        : message.SenderName;
+        : ResolveThreadDisplaySenderName(
+            message.SenderName,
+            message.SenderAddress,
+            message.Subject || thread.Subject,
+          );
     const rawSub = isPersistedDraft && !message.SenderAddress ? 'Unsent draft' : (message.SenderAddress || '');
     const displaySenderSub =
       rawSub && !IsUuidIdentifier(rawSub) && rawSub.toLowerCase() !== displaySenderName.toLowerCase()
@@ -4101,7 +4541,15 @@ export class MJInboxThreadDetailController {
             OnIntent: (link, rect, intent, restoreFocus) => {
               if (intent === 'Escape') this.CloseHovercard();
               else if (intent === 'PointerLeave' || intent === 'Blur') this.previewHost?.LeaveVirtualAnchor(link);
-              else this.previewHost?.OpenVirtualAnchor(link, rect, intent !== 'PointerEnter', restoreFocus, intent === 'Activate');
+              else {
+                if (intent === 'Activate') {
+                  this.options.OnDetailInteraction?.(thread.ID);
+                }
+                this.previewHost?.OpenVirtualAnchor(link, rect, intent !== 'PointerEnter', restoreFocus, intent === 'Activate');
+              }
+            },
+            OnLinkActivate: () => {
+              this.options.OnDetailInteraction?.(thread.ID);
             },
           },
           IsDarkTheme: isDarkTheme,
@@ -4475,6 +4923,27 @@ export class MJInboxThreadDetailController {
           this.Render();
         }
       },
+      OnBindReactionPillHover: (anchorEl, hoverTargetEl, msg, reaction, allReactions) => {
+        this.bindReactionPillHovercard(anchorEl, hoverTargetEl, msg, reaction, allReactions);
+      },
+    });
+  }
+
+  private bindReactionPillHovercard(
+    anchorEl: HTMLElement,
+    hoverTargetEl: HTMLElement,
+    message: InboxMessageModel,
+    reaction: InboxMessageReactionModel,
+    allReactions: ReadonlyArray<InboxMessageReactionModel>,
+  ): void {
+    this.reactionHovercardCtrl?.BindTrigger({
+      Key: `${message.ID}::${reaction.ReactionType}`,
+      MessageID: message.ID,
+      ReactionType: reaction.ReactionType,
+      AllReactions: allReactions,
+      AnchorEl: anchorEl,
+      HoverTargetEl: hoverTargetEl,
+      Listeners: this.listeners,
     });
   }
 
@@ -4495,6 +4964,7 @@ export class MJInboxThreadDetailController {
     const prev = this.getEffectiveReactions(message);
     const optimistic = ApplyOptimisticReactionToggle(prev, reactionType, emoji, action, {
       MaxPerMessagePerUser: caps.MaxPerMessagePerUser,
+      SelfEmail: this.options.CurrentUserAddress ?? null,
     });
     this.optimisticReactionsByMsgId.set(msgKey, optimistic);
     this.reactionErrorByMsgId.delete(msgKey);

@@ -291,6 +291,15 @@ export class SingleRecordComponent extends BaseAngularComponent implements OnDes
       case 'record':
         this.navigationService.OpenEntityRecord(event.EntityName, event.PrimaryKey, { forceNewTab: event.OpenInNewTab });
         break;
+      case 'app':
+        // Inline App chip in a multi-line / rich-text field: same centralized handler Chat uses
+        // (strict nav-item matching, clean query-param replacement, unavailable-app warning).
+        void this.navigationService.OpenAppFromChat({
+          AppNameOrID: event.AppNameOrID,
+          NavItemName: event.NavItemName,
+          QueryParams: event.QueryParams,
+        });
+        break;
       case 'new-record':
         // Creating a related record from inside an open form: force a new tab so the
         // parent record stays intact in single-resource mode.

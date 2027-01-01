@@ -61,12 +61,17 @@ export interface BrandKitWebTokensSnapshot {
   DarkMarkFileID?: string;
   WordmarkFileID?: string;
   FaviconFileID?: string;
+  LightMarkExternalURL?: string;
+  DarkMarkExternalURL?: string;
+  WordmarkExternalURL?: string;
+  FaviconExternalURL?: string;
 }
 
 /** Frozen asset snapshot item emitted on a BrandKitVersion. */
 export interface BrandKitAssetSnapshotEntry {
   AssetID: string;
-  FileID: string;
+  FileID?: string | null;
+  ExternalURL?: string | null;
   Name: string;
   AssetType: string;
   IsPrimary: boolean;
@@ -381,6 +386,15 @@ export class ThemeEngine {
     }
 
     const logos: ThemeLogos = {};
+    if (webTokens) {
+      const lightExt = sanitizeLogoUrl(webTokens.LightMarkExternalURL);
+      const darkExt = sanitizeLogoUrl(webTokens.DarkMarkExternalURL);
+      const wordmarkExt = sanitizeLogoUrl(webTokens.WordmarkExternalURL);
+      if (lightExt) logos.lightMarkURL = lightExt;
+      if (darkExt) logos.darkMarkURL = darkExt;
+      if (wordmarkExt) logos.wordmarkURL = wordmarkExt;
+    }
+
     const orderedAssets = [...assets].sort((a, b) => {
       if (a.IsPrimary !== b.IsPrimary) {
         return a.IsPrimary ? -1 : 1;
@@ -389,7 +403,7 @@ export class ThemeEngine {
     });
 
     for (const asset of orderedAssets) {
-      const url = sanitizeLogoUrl(asset.PublicURL);
+      const url = sanitizeLogoUrl(asset.PublicURL) ?? sanitizeLogoUrl(asset.ExternalURL);
       if (!url) {
         continue;
       }

@@ -100,6 +100,8 @@ import { MJTestRunFeedbackFormComponentExtended } from "./Tests/test-run-feedbac
 import { MJTestRubricFormComponentExtended } from "./Tests/test-rubric-form.component";
 import { EntityLinkPillComponent } from "./Tests/entity-link-pill.component";
 import { MJListFormComponentExtended, LoadMJListFormComponentExtended } from "./Lists/list-form.component";
+import { MJProjectFormComponentExtended, LoadMJProjectFormComponentExtended } from "./Projects/project-form.component";
+import { ProjectsModule } from "@memberjunction/ng-projects";
 // ContentSources: the custom-form override was removed once dynamic
 // BaseFormPanel slots landed. Slot-registered panels live in
 // `../panels/content-sources/` and self-mount into the generated form via
@@ -189,6 +191,7 @@ LoadAIAgentToolbarActions();
 LoadRLSEnforcementBadgePanel();
 LoadAgentRealtimePanel();
 LoadMJListFormComponentExtended();
+LoadMJProjectFormComponentExtended();
 LoadGraphOverlayConfigurationPanel();
 LoadMJBrandKitFormComponentExtended();
 LoadMJSplitTestFormComponentExtended();
@@ -242,6 +245,7 @@ LoadMJSplitTestFormComponentExtended();
         MJTestRubricFormComponentExtended,
         EntityLinkPillComponent,
         MJListFormComponentExtended,
+        MJProjectFormComponentExtended,
         MJRubricFormComponentExtended,
         MJRubricEvaluationFormComponentExtended,
         MJRubricScaleFormComponentExtended,
@@ -369,6 +373,7 @@ LoadMJSplitTestFormComponentExtended();
         FeaturePipelineBuilderComponent,
         RecordProcessHistoryComponent,
         ResourcePermissionsModule,
+        ProjectsModule,
         ...HIERARCHY_FORM_PANELS,
         MJSurfaceComponent,
         MJSurfaceHeaderDirective,
@@ -420,6 +425,7 @@ LoadMJSplitTestFormComponentExtended();
         MJTestRubricFormComponentExtended,
         EntityLinkPillComponent,
         MJListFormComponentExtended,
+        MJProjectFormComponentExtended,
         GraphOverlayConfigurationPanel,
         TagPipelineConfigurationPanel,
         WebsiteCrawlerSettingsPanel,

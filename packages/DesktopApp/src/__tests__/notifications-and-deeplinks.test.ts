@@ -273,4 +273,49 @@ describe('DesktopNotificationManager & mj:// Deep-Link Router', () => {
             expect(ParseMjDeepLink(url), `Expected rejection for: ${url}`).toBeNull();
         }
     });
+
+    it('parses mj://inbox?notification=<id> and suppresses non-urgent OS notifications during screen share or pause (PR 3)', () => {
+        expect(ParseMjDeepLink('mj://inbox?notification=11111111-1111-4111-8111-111111111111')).toEqual({
+            Kind: 'inbox',
+            RawUrl: 'mj://inbox?notification=11111111-1111-4111-8111-111111111111',
+            NotificationId: '11111111-1111-4111-8111-111111111111',
+        });
+        expect(
+            ParseMjDeepLink('mj://open/app/inbox?notification=11111111-1111-4111-8111-111111111111')
+        ).toEqual({
+            Kind: 'open',
+            RawUrl: 'mj://open/app/inbox?notification=11111111-1111-4111-8111-111111111111',
+            WebPath: '/app/inbox?notification=11111111-1111-4111-8111-111111111111',
+        });
+
+        const appHost = new FakeElectronAppHost('darwin', '6.3.0-edge.8');
+        const factory = new FakeNotificationFactory();
+        let nowMs = 1_700_000_000_000;
+        const manager = new DesktopNotificationManager({
+            NotificationFactory: factory,
+            AppHost: appHost,
+            Now: () => nowMs,
+        });
+
+        // Screen-share shielding suppresses normal alerts but allows urgent alerts
+        manager.SetScreenShareActive(true);
+        expect(
+            manager.ShowNotification({ Title: 'Normal', Body: 'Hidden during share' }).SuppressedReason
+        ).toBe('screen-share');
+        expect(
+            manager.ShowNotification({ Title: 'Urgent', Body: 'Action needed', Urgent: true }).Delivered
+        ).toBe(true);
+        manager.SetScreenShareActive(false);
+
+        // Pause window suppresses all alerts until expiry
+        manager.SetPausedUntil(new Date(nowMs + 3_600_000).toISOString());
+        expect(manager.IsPaused).toBe(true);
+        expect(
+            manager.ShowNotification({ Title: 'Paused', Body: 'Snoozed', Urgent: true }).SuppressedReason
+        ).toBe('paused');
+
+        nowMs += 3_600_001;
+        expect(manager.IsPaused).toBe(false);
+        expect(manager.ShowNotification({ Title: 'Resumed', Body: 'Delivered' }).Delivered).toBe(true);
+    });
 });

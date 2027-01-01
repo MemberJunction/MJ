@@ -1150,7 +1150,8 @@ describe('L1 Calendar DOM Controllers', () => {
     expect(inboxBtn.getAttribute('aria-pressed')).toBe('false');
     expect(calBtn.getAttribute('aria-pressed')).toBe('false');
     expect(host.querySelector<HTMLElement>('[data-testid="inbox-workspace-root"]')?.dataset['schedulingActive']).toBe('true');
-    expect(host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-search-btn"]')?.hidden).toBe(true);
+    expect(host.querySelector('[data-testid="inbox-open-search-btn"]')).toBeNull();
+    expect(host.querySelector('[data-testid="inbox-open-shortcuts-btn"]')).toBeNull();
     expect(host.querySelector('[data-testid="inbox-compose-btn"]')).toBeNull();
     expect(host.querySelector('[data-testid="inbox-topbar-new-event-btn"]')).toBeNull();
     expect(schedulingChanges[schedulingChanges.length - 1]).toEqual({ Active: true, TargetMode: undefined });
@@ -1180,7 +1181,7 @@ describe('L1 Calendar DOM Controllers', () => {
     expect(calBtn.getAttribute('aria-pressed')).toBe('true');
     expect(calBtn.getAttribute('aria-current')).toBe('page');
     expect(schedBtn.getAttribute('aria-pressed')).toBe('false');
-    expect(host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-search-btn"]')?.hidden).toBe(false);
+    expect(host.querySelector('[data-testid="inbox-open-search-btn"]')).toBeNull();
     expect(schedulingChanges[schedulingChanges.length - 1]).toEqual({ Active: false, TargetMode: 'calendar' });
 
     // 3) Calendar -> Scheduling (single click)

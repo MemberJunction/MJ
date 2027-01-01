@@ -59,6 +59,7 @@ import { VersionsModule } from '@memberjunction/ng-versions';
 import { ExportServiceModule } from '@memberjunction/ng-export-service';
 import { NgTreesModule } from '@memberjunction/ng-trees';
 import { ResourcePermissionsModule } from '@memberjunction/ng-resource-permissions';
+import { ProjectsModule } from '@memberjunction/ng-projects';
 import { SharedPipesModule } from './shared/shared-pipes.module';
 
 // Core components — eagerly loaded, most-visited pages
@@ -311,6 +312,7 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     ExportServiceModule,
     NgTreesModule,
     ResourcePermissionsModule,
+    ProjectsModule,
     SharedPipesModule,
     AngularSplitModule,
     MJStorageMediaPlayerComponent,

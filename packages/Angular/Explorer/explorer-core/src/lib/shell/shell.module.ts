@@ -4,7 +4,6 @@ import { FormsModule } from '@angular/forms';
 import { ShellComponent } from './shell.component';
 import { AppSwitcherComponent } from './components/header/app-switcher.component';
 import { AppNavComponent } from './components/header/app-nav.component';
-import { NotificationPopoverComponent } from './components/header/notification-popover.component';
 import { NotetakerRecordingPillComponent } from './components/header/notetaker-recording-pill.component';
 import { MeetFloatingPipComponent } from './components/meet-floating-pip/meet-floating-pip.component';
 import { TabContainerComponent } from './components/tabs/tab-container.component';
@@ -62,7 +61,6 @@ import {
     MJToursModule,
     UserImpersonationBannerComponent,
     UserImpersonationDialogComponent,
-    NotificationPopoverComponent,
     NotetakerRecordingPillComponent,
     MeetFloatingPipComponent
   ],

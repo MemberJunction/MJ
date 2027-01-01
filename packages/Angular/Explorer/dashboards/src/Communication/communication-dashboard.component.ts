@@ -27,6 +27,8 @@ import { CommunicationTemplatesResourceComponent } from './communication-templat
 import { CommunicationRunsResourceComponent } from './communication-runs-resource.component';
 import { CommunicationMonitorResourceComponent } from './communication-monitor-resource.component';
 import { CommunicationsNewMessageResource } from './communication-new-message-resource.component';
+import { NotificationAdminChannelsComponent } from './notification-admin-channels.component';
+import { NotificationEmailPreviewComponent } from './notification-email-preview.component';
 import { CommunicationsAdminDashboardComponent } from './compliance/communications-admin-dashboard.component';
 import type { CommsAdminTabId } from './compliance/communications-admin.types';
 
@@ -146,6 +148,8 @@ export class CommunicationDashboardComponent extends BaseDashboard implements Af
             items: [
                 { id: 'providers', label: 'Providers & Ingress', icon: 'fa-solid fa-server' },
                 { id: 'templates', label: 'Templates', icon: 'fa-solid fa-file-lines' },
+                { id: 'notification-channels', label: 'Notification Channels', icon: 'fa-solid fa-bell' },
+                { id: 'notification-preview', label: 'Notification Preview', icon: 'fa-solid fa-envelope-open-text' },
             ],
         },
         {
@@ -180,6 +184,8 @@ export class CommunicationDashboardComponent extends BaseDashboard implements Af
     @ViewChild(CommunicationTemplatesResourceComponent) private templatesChild?: CommunicationTemplatesResourceComponent;
     @ViewChild(CommunicationRunsResourceComponent) private runsChild?: CommunicationRunsResourceComponent;
     @ViewChild(CommunicationMonitorResourceComponent) private monitorChild?: CommunicationMonitorResourceComponent;
+    @ViewChild(NotificationAdminChannelsComponent) private notificationChannelsChild?: NotificationAdminChannelsComponent;
+    @ViewChild(NotificationEmailPreviewComponent) private notificationPreviewChild?: NotificationEmailPreviewComponent;
     @ViewChild(CommunicationsAdminDashboardComponent) private complianceChild?: CommunicationsAdminDashboardComponent;
 
     constructor(private cdr: ChangeDetectorRef) {
@@ -306,6 +312,12 @@ export class CommunicationDashboardComponent extends BaseDashboard implements Af
                 break;
             case 'templates':
                 await this.templatesChild?.LoadData();
+                break;
+            case 'notification-channels':
+                await this.notificationChannelsChild?.Refresh();
+                break;
+            case 'notification-preview':
+                await this.notificationPreviewChild?.LoadPreview();
                 break;
             case 'runs':
                 await this.runsChild?.loadData();

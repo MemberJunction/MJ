@@ -42,7 +42,7 @@ describe('ConfirmInheritFolderAccess', () => {
       expect(await ConfirmInheritFolderAccess({ confirm }, engine(tier), 'p1')).toBe(false);
       expect(confirm).toHaveBeenCalledTimes(1);
       expect(confirm.mock.calls[0][0]).toEqual({
-        title: 'Inherit folder access?',
+        title: 'Inherit project access?',
         message: 'People with access to "Budget" will see this conversation.',
         okText: 'Inherit',
       });

@@ -13,14 +13,27 @@
  */
 
 import {
+    LogError,
     Metadata,
     RunView,
     type IMetadataProvider,
+    type IRemoteOperationProvider,
     type IRunViewProvider,
     type UserInfo,
 } from '@memberjunction/core';
-import type { MJUserNotificationEntity, MJUserSettingEntity } from '@memberjunction/core-entities';
+import {
+    InboxGetNotificationOperation,
+    InboxListFeedOperation,
+    type MJUserNotificationEntity,
+    type MJUserSettingEntity,
+} from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDSet } from '@memberjunction/global';
+import {
+    ClassifyNotificationMessage,
+    FormatRelativeNotificationTime,
+    type InboxFeedItem,
+    type InboxNotificationFeedItem,
+} from '@memberjunction/notifications-core';
 import {
     DEFAULT_INBOX_SNOOZE_HOURS,
     type InboxChannel,
@@ -448,10 +461,51 @@ async function persistInboxTriageEntry(
 }
 
 /**
- * Maps a real `'MJ: User Notifications'` row into an {@link InboxThreadItem}, or returns
- * `null` if the row has been archived or is still inside an active snooze window.
+ * Maps an authoritative server `Inbox.ListFeed` / `Inbox.GetNotification`
+ * {@link InboxNotificationFeedItem} into MobileApp's {@link InboxThreadItem} view model
+ * using `@memberjunction/notifications-core` L0 helpers (retiring the legacy
+ * `MapUserNotificationToInboxThread` adapter).
  */
-export function MapUserNotificationToInboxThread(
+export function MapFeedNotificationToInboxThread(
+    item: InboxNotificationFeedItem,
+    nowMs: number = Date.now(),
+): InboxThreadItem {
+    const rec = item.Notification;
+    const config = parseConfigJson(rec.ResourceConfiguration);
+    const classified = ClassifyNotificationMessage(rec.Message);
+    const senderName =
+        (typeof config['senderName'] === 'string' && config['senderName'].trim()) ||
+        rec.SourceAgentName?.trim() ||
+        rec.SourceApplicationName?.trim() ||
+        rec.NotificationTypeName?.trim() ||
+        'Workspace Notification';
+    const subject = item.Title?.trim() || rec.Title?.trim() || 'Notification';
+    const preview = classified.Preview || item.Snippet?.trim() || 'Open for details';
+
+    return {
+        ThreadKey: item.ID,
+        Subject: subject,
+        Preview: preview,
+        SenderName: senderName,
+        Channel: parseChannel(config),
+        ReceivedLabel: FormatRelativeNotificationTime(item.SortTimestamp || rec.CreatedAt, nowMs),
+        IsUnread: item.IsUnread,
+        IsShared: config['isShared'] === true,
+        IsExternal: config['isExternal'] === true,
+        LinkedEntities: resolveLinkedEntities(
+            {
+                ID: rec.ID,
+                ResourceType: rec.ResourceTypeName,
+                ResourceRecordID: rec.ResourceRecordID,
+                ResourceConfiguration: rec.ResourceConfiguration,
+            },
+            config,
+        ),
+        Source: 'notifications',
+    };
+}
+
+function mapLegacyNotificationRow(
     row: UserNotificationInboxRow,
     nowMs: number = Date.now(),
     triageMap?: Readonly<InboxTriageMap>,
@@ -461,12 +515,13 @@ export function MapUserNotificationToInboxThread(
     }
 
     const config = parseConfigJson(row.ResourceConfiguration);
+    const classified = ClassifyNotificationMessage(row.Message);
     const senderName =
         (typeof config['senderName'] === 'string' && config['senderName'].trim()) ||
         row.NotificationType?.trim() ||
         'Workspace Notification';
     const subject = row.Title?.trim() || 'Notification';
-    const preview = row.Message?.trim() || 'Open for details';
+    const preview = classified.Preview || row.Message?.trim() || 'Open for details';
 
     return {
         ThreadKey: row.ID,
@@ -481,6 +536,15 @@ export function MapUserNotificationToInboxThread(
         LinkedEntities: resolveLinkedEntities(row, config),
         Source: 'notifications',
     };
+}
+
+function supportsRemoteOperations(
+    provider: IMetadataProvider | undefined,
+): provider is IMetadataProvider & IRemoteOperationProvider {
+    return Boolean(
+        provider &&
+            typeof (provider as Partial<IRemoteOperationProvider>).RouteOperation === 'function',
+    );
 }
 
 /**
@@ -547,6 +611,50 @@ export async function LoadInboxThreadsFromMJ(
         };
     }
     const triageMap = triageLoad.TriageMap;
+
+    // Prefer unified server feed (`Inbox.ListFeed`) when the connected provider supports RO-3,
+    // while still honoring per-user mobile archive/snooze triage entries.
+    if (supportsRemoteOperations(md)) {
+        try {
+            const feedRes = await new InboxListFeedOperation().Execute(
+                {
+                    View: 'notifications',
+                    Scope: 'notifications',
+                    GroupByNeedsAction: false,
+                    Limit: TARGET_VISIBLE_INBOX_ROWS,
+                },
+                { provider: md },
+            );
+            if (feedRes.Success && feedRes.Output?.ItemsJSON) {
+                const parsed = JSON.parse(feedRes.Output.ItemsJSON) as InboxFeedItem[];
+                if (Array.isArray(parsed)) {
+                    const mapped = parsed
+                        .filter((item): item is InboxNotificationFeedItem => {
+                            if (item?.Kind !== 'notification') return false;
+                            const status = resolveRowTriageStatus(
+                                {
+                                    ID: item.Notification.ID,
+                                    ResourceConfiguration: item.Notification.ResourceConfiguration,
+                                    Unread: item.Notification.Unread,
+                                    ReadAt: item.Notification.ReadAt,
+                                    __mj_CreatedAt: item.Notification.CreatedAt,
+                                },
+                                triageMap,
+                                nowMs,
+                            );
+                            return status === 'active';
+                        })
+                        .map((item) => MapFeedNotificationToInboxThread(item, nowMs));
+                    return { Available: true, Threads: mapped, Error: null };
+                }
+            }
+        } catch (err) {
+            LogError(
+                `MobileApp LoadInboxThreadsFromMJ: Inbox.ListFeed failed, falling back to RunView: ${err instanceof Error ? err.message : String(err)}`,
+            );
+        }
+    }
+
     const excludedIds = collectActiveHiddenIds(triageMap, nowMs);
     const extraFilter = BuildInboxExtraFilter(userId, excludedIds, nowMs);
     const rv = new RunView(provider as IRunViewProvider | undefined);
@@ -595,7 +703,7 @@ export async function LoadInboxThreadsFromMJ(
 
         const batch = result.Results ?? [];
         for (const row of batch) {
-            const mapped = MapUserNotificationToInboxThread(row, nowMs, triageMap);
+            const mapped = mapLegacyNotificationRow(row, nowMs, triageMap);
             if (!mapped || seenKeys.Has(mapped.ThreadKey)) continue;
             seenKeys.Add(mapped.ThreadKey);
             visibleThreads.push(mapped);
@@ -653,6 +761,42 @@ export async function LoadInboxThreadByIdFromMJ(
         };
     }
     const triageMap = triageLoad.TriageMap;
+
+    // Prefer owner-only server deep-link (`Inbox.GetNotification`) when available,
+    // preserving mobile archive/snooze triage state.
+    if (supportsRemoteOperations(md)) {
+        try {
+            const opRes = await new InboxGetNotificationOperation().Execute(
+                { NotificationID: cleanId },
+                { provider: md },
+            );
+            if (opRes.Success && opRes.Output) {
+                if (!opRes.Output.Found || !opRes.Output.ItemJSON) {
+                    return { Status: 'not_found' };
+                }
+                const parsed = JSON.parse(opRes.Output.ItemJSON) as InboxNotificationFeedItem;
+                const triageStatus = resolveRowTriageStatus(
+                    {
+                        ID: parsed.Notification.ID,
+                        ResourceConfiguration: parsed.Notification.ResourceConfiguration,
+                        Unread: parsed.Notification.Unread,
+                        ReadAt: parsed.Notification.ReadAt,
+                        __mj_CreatedAt: parsed.Notification.CreatedAt,
+                    },
+                    triageMap,
+                    nowMs,
+                );
+                if (triageStatus === 'archived') return { Status: 'archived' };
+                if (triageStatus === 'snoozed') return { Status: 'snoozed' };
+                return { Status: 'found', Thread: MapFeedNotificationToInboxThread(parsed, nowMs) };
+            }
+        } catch (err) {
+            LogError(
+                `MobileApp LoadInboxThreadByIdFromMJ: Inbox.GetNotification failed, falling back to RunView: ${err instanceof Error ? err.message : String(err)}`,
+            );
+        }
+    }
+
     const rv = new RunView(provider as IRunViewProvider | undefined);
     const result = await rv.RunView<UserNotificationInboxRow>(
         {
@@ -697,7 +841,7 @@ export async function LoadInboxThreadByIdFromMJ(
         return { Status: 'snoozed' };
     }
 
-    const mapped = MapUserNotificationToInboxThread(row, nowMs, triageMap);
+    const mapped = mapLegacyNotificationRow(row, nowMs, triageMap);
     return mapped ? { Status: 'found', Thread: mapped } : { Status: 'not_found' };
 }
 
@@ -739,6 +883,7 @@ export async function CommitInboxTriageActionToMJ(
         throw new Error('A signed-in user is required to save inbox triage actions.');
     }
 
+    // notification-writer-ok: mobile client read-state update on caller's own notification
     const entity = await md.GetEntityObject<MJUserNotificationEntity>(MJ_INBOX_ENTITY_NAME, user);
     const loaded = await entity.Load(cleanId);
     if (!loaded) {
@@ -777,6 +922,46 @@ export async function CommitInboxTriageActionToMJ(
 }
 
 /**
+ * Returns the signed-in user's authoritative unread notification count via a lightweight
+ * `count_only` `RunView` on `'MJ: User Notifications'` (`UserID=... AND Unread=1`),
+ * matching the server's `NotificationEngine.loadUnreadNotificationCount` filter exactly so
+ * client and server app icon badges never disagree. Returns `null` when unavailable/offline.
+ */
+export async function CountUnreadNotificationsFromMJ(
+    provider?: IMetadataProvider,
+    contextUser?: UserInfo,
+): Promise<number | null> {
+    const md = provider ?? Metadata.Provider;
+    if (!md?.EntityByName(MJ_INBOX_ENTITY_NAME)) {
+        return null;
+    }
+    const user = contextUser ?? md.CurrentUser;
+    const userId = user?.ID?.trim() || '';
+    if (!userId) {
+        return null;
+    }
+    try {
+        const rv = new RunView(provider as IRunViewProvider | undefined);
+        const result = await rv.RunView(
+            {
+                EntityName: MJ_INBOX_ENTITY_NAME,
+                ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND Unread=1`,
+                ResultType: 'count_only',
+            },
+            user,
+        );
+        if (result.Success && typeof result.TotalRowCount === 'number' && Number.isFinite(result.TotalRowCount)) {
+            return Math.max(0, Math.floor(result.TotalRowCount));
+        }
+    } catch (err) {
+        LogError(
+            `MobileApp CountUnreadNotificationsFromMJ failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+    }
+    return null;
+}
+
+/**
  * Marks a single `'MJ: User Notifications'` row read or unread via `BaseEntity.Save()`.
  */
 export async function MarkNotificationReadInMJ(
@@ -797,6 +982,7 @@ export async function MarkNotificationReadInMJ(
     }
 
     const user = contextUser ?? md.CurrentUser;
+    // notification-writer-ok: mobile client read-state update on caller's own notification
     const entity = await md.GetEntityObject<MJUserNotificationEntity>(MJ_INBOX_ENTITY_NAME, user);
     const loaded = await entity.Load(cleanId);
     if (!loaded) {

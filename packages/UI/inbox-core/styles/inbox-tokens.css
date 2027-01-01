@@ -64,6 +64,16 @@
     --mj-inbox-chat-quote-border: color-mix(in srgb, var(--mj-border-default) 55%, transparent);
     --mj-inbox-chat-unread-line: color-mix(in srgb, var(--mj-status-error) 55%, transparent);
 
+    /* Channel-threaded post & eyebrow surfaces — 100% semantic tokens + color-mix() */
+    --mj-inbox-channel-eyebrow-bg: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface));
+    --mj-inbox-channel-eyebrow-border: color-mix(in srgb, var(--mj-brand-primary) 22%, var(--mj-border-default));
+    --mj-inbox-channel-eyebrow-text: var(--mj-brand-primary);
+    --mj-inbox-channel-post-bg: var(--mj-bg-surface-card);
+    --mj-inbox-channel-post-border: var(--mj-border-default);
+    --mj-inbox-channel-rail: color-mix(in srgb, var(--mj-brand-primary) 26%, var(--mj-border-default));
+    --mj-inbox-channel-hint-bg: color-mix(in srgb, var(--mj-brand-primary) 7%, var(--mj-bg-surface-sunken));
+    --mj-inbox-channel-hint-border: color-mix(in srgb, var(--mj-brand-primary) 20%, var(--mj-border-default));
+
     /* Channel micro-accents derived purely from semantic tokens */
     --mj-inbox-channel-outlook: var(--mj-status-info);
     --mj-inbox-channel-gmail: var(--mj-status-error);
@@ -99,6 +109,12 @@
     --mj-inbox-chat-other-border: var(--mj-border-default);
     --mj-inbox-chat-quote-bg: color-mix(in srgb, var(--mj-bg-surface-elevated) 55%, transparent);
     --mj-inbox-chat-quote-border: color-mix(in srgb, var(--mj-border-strong) 45%, transparent);
+    --mj-inbox-channel-eyebrow-bg: color-mix(in srgb, var(--mj-brand-primary) 16%, var(--mj-bg-surface));
+    --mj-inbox-channel-eyebrow-border: color-mix(in srgb, var(--mj-brand-primary) 34%, var(--mj-border-default));
+    --mj-inbox-channel-eyebrow-text: color-mix(in srgb, var(--mj-brand-primary) 55%, var(--mj-text-primary));
+    --mj-inbox-channel-rail: color-mix(in srgb, var(--mj-brand-primary) 34%, var(--mj-border-default));
+    --mj-inbox-channel-hint-bg: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface-sunken));
+    --mj-inbox-channel-hint-border: color-mix(in srgb, var(--mj-brand-primary) 28%, var(--mj-border-default));
   }
 
   @media (prefers-reduced-motion: reduce) {

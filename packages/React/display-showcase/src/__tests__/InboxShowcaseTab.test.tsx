@@ -24,6 +24,7 @@ describe('InboxShowcaseTab (L5R React Display Showcase)', () => {
     const { container } = render(<InboxShowcaseTab />);
     const { getByTestId, findByTestId } = within(container);
     fireEvent.click(getByTestId('inbox-open-governance-btn'));
+    fireEvent.click(getByTestId('inbox-settings-menu-preferences'));
     fireEvent.click(getByTestId('inbox-view-mode-timeline'));
     fireEvent.click(getByTestId('inbox-utility-close'));
     fireEvent.click(getByTestId('inbox-slim-nav-btn'));

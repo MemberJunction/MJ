@@ -15,6 +15,7 @@ export * from './filters/filter-pill.adapter.js';
 
 // Query Planner
 export * from './query/viewer-query-planner.js';
+export * from './query/view-type-required-fields.util.js';
 
 // Inline & Bulk Grid Edit Session (+ Entity.BulkUpdateField Remote Operation Contract)
 export * from './editing/bulk-update.operation.js';

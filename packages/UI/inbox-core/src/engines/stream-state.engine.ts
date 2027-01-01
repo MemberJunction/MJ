@@ -3,18 +3,20 @@
  * busy-chat collapse (`DecideSurface`), and keyboard `j`/`k` navigation.
  */
 
-import type {
-  InboxBumpOnOwnReplyMode,
-  InboxChannelTypeModel,
-  InboxDensity,
-  InboxMessageModel,
-  InboxThreadModel,
-  InboxViewKey,
+import {
+  IsNotificationThread,
+  type InboxBumpOnOwnReplyMode,
+  type InboxChannelTypeModel,
+  type InboxDensity,
+  type InboxMessageModel,
+  type InboxThreadModel,
+  type InboxViewKey,
 } from '../types/inbox-models.js';
 import {
   IsChatConversationModel,
   ResolveThreadCapabilities,
 } from './channel-capabilities.engine.js';
+import { InboxIdsEqual } from './inbox-ids.js';
 
 /**
  * Return `true` when `message` represents a real received or sent message — excluding
@@ -105,8 +107,12 @@ export interface InboxStreamFilterState {
   ActiveUserViewIsCustom?: boolean;
   ChannelTypeID: string | null;
   AccountID: string | null;
+  /** Optional Cross-App Project filter (`MJ: Projects.ID`) toggled from the Inbox left rail. */
+  ProjectID?: string | null;
   UnreadOnly: boolean;
   HasAttachmentsOnly?: boolean;
+  /** Optional ephemeral client-side text filter applied to the currently loaded thread list. */
+  ListFilterQuery?: string;
   Density: InboxDensity;
   SelectedThreadID: string | null;
   BusyChatCollapseThreshold: number;
@@ -117,6 +123,14 @@ export interface InboxViewCounts {
   Inbox: number;
   /** Unread open thread count in the Inbox view (drives the Inbox left-rail badge). */
   InboxUnread?: number;
+  /** Open Needs you count across notifications and threads. */
+  NeedsYou?: number;
+  /** Total notification count for the Notifications view. */
+  Notifications?: number;
+  /** Unread notification count (drives Notifications rail badge). */
+  NotificationsUnread?: number;
+  /** Combined unread count across threads and notifications. */
+  Unread?: number;
   NeedsReply: number;
   Starred: number;
   Snoozed: number;
@@ -138,6 +152,9 @@ export interface InboxRailViewBadge {
 /** Human-readable display labels for every Inbox view. */
 export const INBOX_VIEW_LABELS: Readonly<Record<InboxViewKey, string>> = {
   inbox: 'Inbox',
+  needsYou: 'Needs you',
+  notifications: 'Notifications',
+  unread: 'Unread',
   needsReply: 'Needs Reply',
   starred: 'Starred',
   snoozed: 'Snoozed',
@@ -150,6 +167,8 @@ export const INBOX_VIEW_LABELS: Readonly<Record<InboxViewKey, string>> = {
 /** Ordered list of views displayed in the left navigation rail. */
 export const INBOX_VIEW_ORDER: ReadonlyArray<InboxViewKey> = [
   'inbox',
+  'needsYou',
+  'unread',
   'needsReply',
   'starred',
   'snoozed',
@@ -168,8 +187,10 @@ export function CreateInitialStreamState(
     ActiveUserViewIsCustom: overrides?.ActiveUserViewIsCustom ?? false,
     ChannelTypeID: overrides?.ChannelTypeID ?? null,
     AccountID: overrides?.AccountID ?? null,
+    ProjectID: overrides?.ProjectID ?? null,
     UnreadOnly: overrides?.UnreadOnly ?? false,
     HasAttachmentsOnly: overrides?.HasAttachmentsOnly ?? false,
+    ListFilterQuery: overrides?.ListFilterQuery ?? '',
     Density: overrides?.Density ?? 'comfortable',
     SelectedThreadID: overrides?.SelectedThreadID ?? null,
     BusyChatCollapseThreshold:
@@ -209,13 +230,84 @@ export function DecideSurface(
   };
 }
 
-/** Check whether a thread matches a specific Inbox view. */
+/** Return true when an item belongs in the collapsible pinned `Needs you` section. */
+export function IsThreadNeedsYou(
+  thread: Pick<
+    InboxThreadModel,
+    'ItemKind' | 'ChannelDriverClass' | 'NeedsAction' | 'ActionCompletedAt' | 'Status'
+  > | null | undefined,
+): boolean {
+  if (!thread) return false;
+  if (IsNotificationThread(thread)) {
+    return Boolean(thread.NeedsAction && !thread.ActionCompletedAt);
+  }
+  return thread.Status === 'Open' && Boolean(thread.NeedsAction && !thread.ActionCompletedAt);
+}
+
+const PRIORITY_SORT_WEIGHT: Readonly<Record<string, number>> = {
+  Urgent: 0,
+  High: 1,
+  Normal: 2,
+  Low: 3,
+};
+
+function resolvePriorityWeight(thread: InboxThreadModel): number {
+  const key = thread.TriagePriority ?? thread.NotificationPriority ?? 'Normal';
+  return PRIORITY_SORT_WEIGHT[key] ?? 2;
+}
+
+/**
+ * Partition an already-sorted stream list into pinned `NeedsYou` items (sorted by priority
+ * first, then newest activity) and remaining `Chronological` items in their original order.
+ */
+export function PartitionNeedsYouThreads(
+  threads: ReadonlyArray<InboxThreadModel>,
+): { NeedsYou: InboxThreadModel[]; Chronological: InboxThreadModel[] } {
+  const needsYou: InboxThreadModel[] = [];
+  const chronological: InboxThreadModel[] = [];
+  for (const thread of threads) {
+    if (IsThreadNeedsYou(thread)) {
+      needsYou.push(thread);
+    } else {
+      chronological.push(thread);
+    }
+  }
+  needsYou.sort((a, b) => {
+    const pDiff = resolvePriorityWeight(a) - resolvePriorityWeight(b);
+    if (pDiff !== 0) return pDiff;
+    const ta = Date.parse(a.LastActivityAt);
+    const tb = Date.parse(b.LastActivityAt);
+    return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+  });
+  return { NeedsYou: needsYou, Chronological: chronological };
+}
+
+/** Check whether a thread or notification matches a specific Inbox view. */
 export function ThreadMatchesView(thread: InboxThreadModel, view: InboxViewKey): boolean {
+  if (IsNotificationThread(thread)) {
+    switch (view) {
+      case 'inbox':
+      case 'notifications':
+        return true;
+      case 'needsYou':
+        return Boolean(thread.NeedsAction && !thread.ActionCompletedAt);
+      case 'unread':
+        return !thread.IsRead;
+      default:
+        return false;
+    }
+  }
   switch (view) {
     case 'inbox':
       return thread.Status === 'Open';
+    case 'needsYou':
+      return thread.Status === 'Open' && Boolean(thread.NeedsAction || thread.NeedsReply);
     case 'needsReply':
       return thread.Status === 'Open' && thread.NeedsReply;
+    case 'unread':
+      return thread.Status === 'Open' && !thread.IsRead;
+    case 'notifications':
+      return false;
     case 'starred':
       return thread.IsStarred && thread.Status !== 'Trash';
     case 'snoozed':
@@ -272,6 +364,49 @@ export function ResolveThreadSortTimestampMs(
   return Number.isFinite(latestInboundMs) ? latestInboundMs : safeActivityMs;
 }
 
+/**
+ * Case-insensitive substring matcher for the middle-column inline thread list filter.
+ * Filters the currently loaded list across subject, sender, snippet, channel, tags,
+ * participants, and active linked MJ record names.
+ */
+export function ThreadMatchesListFilter(
+  thread: InboxThreadModel,
+  query: string | null | undefined,
+): boolean {
+  const needle = (query ?? '').trim().toLowerCase();
+  if (!needle) return true;
+  if ((thread.Subject ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.SenderName ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.SenderAddress ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.Snippet ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.ChannelDisplayName ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.ContainerName ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.SubContainerName ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.NotificationSourceAppName ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.NotificationTypeName ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.Tags ?? []).some((tag) => (tag ?? '').toLowerCase().includes(needle))) return true;
+  if (
+    (thread.Participants ?? []).some(
+      (p) =>
+        (p.Name ?? '').toLowerCase().includes(needle) ||
+        (p.Address ?? '').toLowerCase().includes(needle),
+    )
+  ) {
+    return true;
+  }
+  if (
+    (thread.EntityLinks ?? []).some(
+      (link) =>
+        link.State !== 'Dismissed' &&
+        link.State !== 'Retracted' &&
+        (link.DisplayName ?? '').toLowerCase().includes(needle),
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** Filter and sort threads for the current stream state. */
 export function SelectVisibleThreads(
   threads: ReadonlyArray<InboxThreadModel>,
@@ -292,10 +427,21 @@ export function SelectVisibleThreads(
     if (state.AccountID && thread.AccountID.toLowerCase() !== state.AccountID.toLowerCase()) {
       return false;
     }
+    if (state.ProjectID) {
+      const hasProject = (thread.Projects ?? []).some(
+        (p) => InboxIdsEqual(p.ProjectID, state.ProjectID),
+      );
+      if (!hasProject) {
+        return false;
+      }
+    }
     if (state.UnreadOnly && thread.IsRead) {
       return false;
     }
     if (state.HasAttachmentsOnly && ResolveThreadAttachmentCount(thread) <= 0) {
+      return false;
+    }
+    if (state.ListFilterQuery && !ThreadMatchesListFilter(thread, state.ListFilterQuery)) {
       return false;
     }
     return true;
@@ -361,13 +507,35 @@ export function ResolveRailViewBadge(
 ): InboxRailViewBadge {
   switch (viewKey) {
     case 'inbox': {
-      const unread = Math.max(0, counts.InboxUnread ?? 0);
-      const total = Math.max(0, counts.Inbox);
+      const unread = Math.max(
+        0,
+        typeof counts.Unread === 'number'
+          ? counts.Unread
+          : (counts.InboxUnread ?? 0) + (counts.NotificationsUnread ?? 0),
+      );
+      const total = Math.max(0, counts.Inbox + (counts.Notifications ?? 0));
       return {
         BadgeCount: unread > 0 ? unread : null,
         Emphasize: unread > 0,
         Title: `${unread} unread · ${total} total`,
       };
+    }
+    case 'needsYou': {
+      const count = Math.max(0, counts.NeedsYou ?? counts.NeedsReply);
+      return { BadgeCount: count > 0 ? count : null, Emphasize: count > 0, Title: null };
+    }
+    case 'notifications': {
+      const unread = Math.max(0, counts.NotificationsUnread ?? 0);
+      const total = Math.max(0, counts.Notifications ?? 0);
+      return {
+        BadgeCount: unread > 0 ? unread : null,
+        Emphasize: unread > 0,
+        Title: total > 0 ? `${unread} unread · ${total} total` : null,
+      };
+    }
+    case 'unread': {
+      const count = Math.max(0, counts.Unread ?? counts.InboxUnread ?? 0);
+      return { BadgeCount: count > 0 ? count : null, Emphasize: count > 0, Title: null };
     }
     case 'needsReply': {
       const count = Math.max(0, counts.NeedsReply);
@@ -401,6 +569,26 @@ export function ApplyThreadMutationToViewCounts(
   prevThread: InboxThreadModel | null | undefined,
   nextThread: InboxThreadModel | null | undefined,
 ): InboxViewCounts {
+  if (IsNotificationThread(prevThread) || IsNotificationThread(nextThread)) {
+    const prevUnread = prevThread && !prevThread.IsRead ? 1 : 0;
+    const nextUnread = nextThread && !nextThread.IsRead ? 1 : 0;
+    const notifUnreadDelta = nextUnread - prevUnread;
+    const prevNeeds = IsThreadNeedsYou(prevThread) ? 1 : 0;
+    const nextNeeds = IsThreadNeedsYou(nextThread) ? 1 : 0;
+    const needsDelta = nextNeeds - prevNeeds;
+    return {
+      ...counts,
+      ...(typeof counts.NotificationsUnread === 'number'
+        ? { NotificationsUnread: Math.max(0, counts.NotificationsUnread + notifUnreadDelta) }
+        : {}),
+      ...(typeof counts.Unread === 'number'
+        ? { Unread: Math.max(0, counts.Unread + notifUnreadDelta) }
+        : {}),
+      ...(typeof counts.NeedsYou === 'number'
+        ? { NeedsYou: Math.max(0, counts.NeedsYou + needsDelta) }
+        : {}),
+    };
+  }
   const delta = (view: InboxViewKey): number => {
     const before = prevThread ? (ThreadMatchesView(prevThread, view) ? 1 : 0) : 0;
     const after = nextThread ? (ThreadMatchesView(nextThread, view) ? 1 : 0) : 0;
@@ -409,9 +597,16 @@ export function ApplyThreadMutationToViewCounts(
   const unreadDelta =
     (isUnreadInboxThread(nextThread) ? 1 : 0) - (isUnreadInboxThread(prevThread) ? 1 : 0);
   return {
+    ...counts,
     Inbox: Math.max(0, counts.Inbox + delta('inbox')),
     ...(typeof counts.InboxUnread === 'number'
       ? { InboxUnread: Math.max(0, counts.InboxUnread + unreadDelta) }
+      : {}),
+    ...(typeof counts.Unread === 'number'
+      ? { Unread: Math.max(0, counts.Unread + unreadDelta) }
+      : {}),
+    ...(typeof counts.NeedsYou === 'number'
+      ? { NeedsYou: Math.max(0, counts.NeedsYou + delta('needsReply')) }
       : {}),
     NeedsReply: Math.max(0, counts.NeedsReply + delta('needsReply')),
     Starred: Math.max(0, counts.Starred + delta('starred')),
@@ -448,6 +643,101 @@ export interface InboxThreadPreviewAttribution {
   SpeakerPrefix: string | null;
   /** True when the latest message driving `Snippet` was sent by the connected account / current user. */
   IsSelf: boolean;
+}
+
+/** Structured classification for fallback sender labels when a thread lacks sender metadata. */
+export type InboxFallbackSenderKind = 'auto-reply' | 'system' | 'unknown';
+
+export const INBOX_FALLBACK_SENDER_LABELS: Readonly<Record<InboxFallbackSenderKind, string>> = {
+  'auto-reply': 'Automatic Reply',
+  system: 'System Notification',
+  unknown: 'Unknown sender',
+};
+
+const AUTO_REPLY_SUBJECT_RE =
+  /^(?:automatic\s+reply|auto[- ]?reply|out\s+of\s+office|ooo\b|autoreply)\s*[:\-\u2013\u2014]?/i;
+const SYSTEM_NOTIFICATION_SUBJECT_RE =
+  /^(?:undeliverable|delivery\s+status\s+notification|mail\s+delivery\s+(?:failed|subsystem|failure))\s*[:\-\u2013\u2014]?/i;
+
+const PLACEHOLDER_SENDER_NAMES_LOWER = new Set<string>([
+  '',
+  '(sender loading...)',
+  'unknown',
+  INBOX_FALLBACK_SENDER_LABELS.unknown.toLowerCase(),
+  INBOX_FALLBACK_SENDER_LABELS['auto-reply'].toLowerCase(),
+  INBOX_FALLBACK_SENDER_LABELS.system.toLowerCase(),
+]);
+
+const UUID_LIKE_SENDER_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Returns `true` when `senderName` is blank, a legacy loading placeholder (`'(Sender loading...)'`),
+ * or a synthesized fallback label (`'Unknown sender'`, `'Automatic Reply'`, `'System Notification'`).
+ */
+export function IsFallbackSenderName(senderName: string | null | undefined): boolean {
+  const normalized = (senderName ?? '').trim().toLowerCase();
+  return PLACEHOLDER_SENDER_NAMES_LOWER.has(normalized);
+}
+
+const MAX_SUBJECT_ROUTING_PREFIX_STRIPS = 5; // bounds repeated RE:/FW:/[tag] prefix stripping in O(n) linear time
+
+function stripSubjectRoutingPrefixes(subject: string): string {
+  let rest = subject.trim();
+  for (let i = 0; i < MAX_SUBJECT_ROUTING_PREFIX_STRIPS; i++) {
+    const next = rest.replace(/^(?:(?:re|fw|fwd)\s*:\s*|\[[^\]\r\n]{1,32}\]\s*)/i, '');
+    if (next === rest) break;
+    rest = next.trimStart();
+  }
+  return rest;
+}
+
+/**
+ * Resolve a structured fallback sender kind and human-friendly label when an email/message truly
+ * has no sender name or address metadata after hydration (e.g. Exchange Online `Automatic reply:`
+ * OOF messages or system DSNs). Never returns `'(Sender loading...)'`.
+ */
+export function ResolveFallbackThreadSender(subject?: string | null): {
+  Kind: InboxFallbackSenderKind;
+  Label: string;
+} {
+  const normalizedSubject = stripSubjectRoutingPrefixes(subject ?? '');
+  if (normalizedSubject && AUTO_REPLY_SUBJECT_RE.test(normalizedSubject)) {
+    return { Kind: 'auto-reply', Label: INBOX_FALLBACK_SENDER_LABELS['auto-reply'] };
+  }
+  if (normalizedSubject && SYSTEM_NOTIFICATION_SUBJECT_RE.test(normalizedSubject)) {
+    return { Kind: 'system', Label: INBOX_FALLBACK_SENDER_LABELS.system };
+  }
+  return { Kind: 'unknown', Label: INBOX_FALLBACK_SENDER_LABELS.unknown };
+}
+
+/**
+ * Resolve a clean, human-friendly fallback sender label when an email/message truly has no
+ * sender name or address metadata after hydration. Never returns `'(Sender loading...)'`.
+ */
+export function ResolveFallbackThreadSenderLabel(subject?: string | null): string {
+  return ResolveFallbackThreadSender(subject).Label;
+}
+
+/**
+ * Resolve the display sender name for a thread or non-draft message, replacing missing values,
+ * raw UUID identifiers, or the legacy `'(Sender loading...)'` placeholder with the sender address
+ * (when human-readable, never a raw UUID) or a clean fallback label.
+ */
+export function ResolveThreadDisplaySenderName(
+  senderName: string | null | undefined,
+  senderAddress?: string | null,
+  subject?: string | null,
+): string {
+  const trimmedName = (senderName ?? '').trim();
+  if (trimmedName && !IsFallbackSenderName(trimmedName) && !UUID_LIKE_SENDER_RE.test(trimmedName)) {
+    return trimmedName;
+  }
+  const trimmedAddr = (senderAddress ?? '').trim();
+  if (trimmedAddr && !UUID_LIKE_SENDER_RE.test(trimmedAddr)) {
+    return trimmedAddr;
+  }
+  return ResolveFallbackThreadSender(subject).Label;
 }
 
 /**
@@ -522,7 +812,7 @@ export function ResolveThreadPreviewAttribution(
   ).trim();
   const isMeaningfulSpeaker =
     lastSpeaker.length > 0 &&
-    lastSpeaker !== '(Sender loading...)' &&
+    !IsFallbackSenderName(lastSpeaker) &&
     !rawSnippet.toLowerCase().startsWith(`${lastSpeaker.toLowerCase()}:`);
 
   if (!isMeaningfulSpeaker) {
@@ -552,6 +842,9 @@ export function ResolveThreadPreviewAttribution(
 /** Validate an incoming query-param string into a safe {@link InboxViewKey}. */
 export function ParseInboxViewKey(raw: string | null | undefined): InboxViewKey {
   switch (raw) {
+    case 'needsYou':
+    case 'notifications':
+    case 'unread':
     case 'needsReply':
     case 'starred':
     case 'snoozed':
@@ -561,6 +854,9 @@ export function ParseInboxViewKey(raw: string | null | undefined): InboxViewKey 
     case 'calendar':
       return raw;
     default:
+      if (raw?.trim().toLowerCase() === 'needsyou') return 'needsYou';
+      if (raw?.trim().toLowerCase() === 'notifications') return 'notifications';
+      if (raw?.trim().toLowerCase() === 'unread') return 'unread';
       return 'inbox';
   }
 }

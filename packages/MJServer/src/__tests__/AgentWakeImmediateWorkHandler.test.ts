@@ -7,11 +7,15 @@ const { runClaimedImmediateMock, userByIdMock } = vi.hoisted(() => ({
     userByIdMock: vi.fn(),
 }));
 
-vi.mock('@memberjunction/scheduling-engine', () => ({
-    UserRoutineDispatcherDriver: class {
-        RunClaimedRoutineImmediate = runClaimedImmediateMock;
-    },
-}));
+vi.mock('@memberjunction/scheduling-engine', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/scheduling-engine')>();
+    return {
+        ...actual,
+        UserRoutineDispatcherDriver: class {
+            RunClaimedRoutineImmediate = runClaimedImmediateMock;
+        },
+    };
+});
 
 vi.mock('@memberjunction/generic-database-provider', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/generic-database-provider')>();

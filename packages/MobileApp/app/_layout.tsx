@@ -9,6 +9,7 @@ import { AppLockGate } from '@/auth/AppLockGate';
 import { BootGate } from '@/boot/BootGate';
 import { OfflineQueueBoot } from '@/hooks/useOfflineQueue';
 import { PushNotificationsBoot } from '@/hooks/usePushRegistration';
+import { RegisterBackgroundNotificationSyncTask } from '@/data/services/background-notification-task';
 import { CompanionStoresLifecycleBoot } from '@/host/companion-lifecycle-boot';
 import { PluginDeepLinkReplayBoot, PluginDeepLinksBoot } from '@/navigation/plugin-deep-link-dispatcher';
 import { LoadHostedMobileResources } from '@/host/registry';
@@ -21,6 +22,10 @@ import { UpdateBanner } from '@/updates';
 
 // Configure crash telemetry sinks from resolved Env BEFORE RootErrorBoundary can mount or capture.
 ConfigureMobileTelemetry();
+
+// Register the module-scope background notification sync task (`expo-task-manager` + `expo-notifications`)
+// so silent cross-device badge & lock-screen dismissal runs even when the app is backgrounded or killed.
+void RegisterBackgroundNotificationSyncTask();
 
 // Hosted application surfaces register via `@RegisterClass` module side effects, which a bundler
 // will eliminate unless something references them. This call is that reference — see

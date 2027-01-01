@@ -920,4 +920,265 @@ describe('DesktopAppShell windows whose page is still loading', () => {
         shell.Dispose();
         expect(factory.Loads[0]!.Window.IsDestroyed()).toBe(true);
     });
+
+    it('hides main window to tray on close (Decision A3), shows one-time Windows notice, supports --launch-hidden & Launch-at-Login, and wakes directly to /app/inbox?notification=<id>', async () => {
+        const appHost = new FakeElectronAppHost('win32', '6.3.0-edge.8');
+        const factory = new FakeBrowserWindowFactory();
+        const screenHost = new FakeScreenHost();
+        const trayHost = new FakeTrayHost();
+        const notifFactory = new FakeNotificationFactory();
+        const stateStore = new InMemoryDesktopStateStore();
+        const notificationManager = new DesktopNotificationManager({
+            NotificationFactory: notifFactory,
+            AppHost: appHost,
+        });
+        const trayController = new DesktopTrayController({
+            TrayHost: trayHost,
+            WindowFactory: factory,
+            ScreenHost: screenHost,
+            Platform: 'win32',
+            AppName: 'MemberJunction',
+        });
+
+        const shell = new DesktopAppShell({
+            AppHost: appHost,
+            WindowFactory: factory,
+            ScreenHost: screenHost,
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+            NotificationManager: notificationManager,
+            TrayController: trayController,
+            StateStore: stateStore,
+            KeepRunningInBackground: true,
+            LaunchHidden: true,
+        });
+
+        await shell.Start();
+        const mainWin = shell.MainWindow as FakeBrowserWindow;
+        expect(mainWin).not.toBeNull();
+        // Launched hidden in background resident mode (--launch-hidden)
+        expect(mainWin.IsVisible()).toBe(false);
+
+        // Waking via OpenInbox(undefined, notificationId) restores/shows/focuses and routes directly to /app/inbox?notification=<id>
+        mainWin.Minimize();
+        await shell.OpenInbox(undefined, 'notif-abc-123');
+        expect(mainWin.IsMinimized()).toBe(false);
+        expect(mainWin.IsVisible()).toBe(true);
+        expect(appHost.FocusCalls).toBeGreaterThanOrEqual(1);
+        expect(shell.CurrentNavigation.WebPath).toBe('/app/inbox?notification=notif-abc-123');
+
+        // Closing main window hides to tray instead of destroying & emits one-time Windows notice
+        mainWin.Close();
+        expect(mainWin.IsDestroyed()).toBe(false);
+        expect(mainWin.IsVisible()).toBe(false);
+        expect(notifFactory.Created).toHaveLength(1);
+        expect(notifFactory.Created[0]?.Options.Title).toContain('running in the background');
+
+        // Second hide does NOT repeat the one-time Windows notice
+        await shell.EnsureMainWindow();
+        mainWin.Close();
+        expect(notifFactory.Created).toHaveLength(1);
+
+        // Launch-at-Login toggles OS login item with --launch-hidden arg
+        const updated = await shell.SetResidentSettings({ LaunchAtLogin: true });
+        expect(updated.LaunchAtLogin).toBe(true);
+        expect(appHost.LoginItemSettings).toEqual({
+            OpenAtLogin: true,
+            OpenAsHidden: true,
+            Args: ['--launch-hidden'],
+        });
+
+        // Windows taskbar overlay badge updates
+        shell.UpdateTaskbarBadge(7);
+        expect(mainWin.OverlayBadgeCount).toBe(7);
+
+        // Explicit QuitApp allows close and calls appHost.Quit()
+        shell.QuitApp();
+        expect(shell.IsQuitting).toBe(true);
+        expect(appHost.QuitCount).toBe(1);
+        mainWin.Close();
+        expect(mainWin.IsDestroyed()).toBe(true);
+
+        shell.Dispose();
+    });
+
+    it('never traps auto-updater QuitAndInstall, honors session-end, detects macOS WasOpenedAtLogin, and queries Windows login args (Opus P1-1, P2-1, P2-6, P2-7)', async () => {
+        // 1. P1-1: macOS QuitAndInstall closes windows BEFORE emitting before-quit
+        const macApp = new FakeElectronAppHost('darwin', '6.3.0-edge.8');
+        macApp.LoginItemSettings = { OpenAtLogin: true, WasOpenedAtLogin: true };
+        const macFactory = new FakeBrowserWindowFactory();
+        const macScreen = new FakeScreenHost();
+        const macTray = new FakeTrayHost();
+        const macTrayController = new DesktopTrayController({
+            TrayHost: macTray,
+            WindowFactory: macFactory,
+            ScreenHost: macScreen,
+            Platform: 'darwin',
+            AppName: 'MemberJunction',
+        });
+
+        let macShellRef: DesktopAppShell | null = null;
+        const macShell = new DesktopAppShell({
+            AppHost: macApp,
+            WindowFactory: macFactory,
+            ScreenHost: macScreen,
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+            TrayController: macTrayController,
+            KeepRunningInBackground: true,
+        });
+        macShellRef = macShell;
+
+        await macShell.Start();
+        const macWin = macShell.MainWindow as FakeBrowserWindow;
+        // P2-1 + P2-7: macOS login launch boots hidden and ignores spurious startup activate
+        expect(macWin.IsVisible()).toBe(false);
+        macApp.Emit('activate');
+        expect(macWin.IsVisible()).toBe(false);
+
+        // Explicit wake shows window
+        await macShell.EnsureMainWindow();
+        expect(macWin.IsVisible()).toBe(true);
+
+        // Simulate ElectronUpdateHostAdapter calling BeginQuitForUpdate before closing windows (no before-quit yet!)
+        macShellRef.BeginQuitForUpdate();
+        macWin.Close();
+        expect(macWin.IsDestroyed()).toBe(true);
+        macShell.Dispose();
+
+        // 2. P2-1 & P2-6: Windows reads login item with --launch-hidden args and allows close on session-end
+        const winApp = new FakeElectronAppHost('win32', '6.3.0-edge.8');
+        const winFactory = new FakeBrowserWindowFactory();
+        const winScreen = new FakeScreenHost();
+        const winTray = new FakeTrayHost();
+        const winTrayController = new DesktopTrayController({
+            TrayHost: winTray,
+            WindowFactory: winFactory,
+            ScreenHost: winScreen,
+            Platform: 'win32',
+            AppName: 'MemberJunction',
+        });
+        const winShell = new DesktopAppShell({
+            AppHost: winApp,
+            WindowFactory: winFactory,
+            ScreenHost: winScreen,
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+            TrayController: winTrayController,
+            KeepRunningInBackground: true,
+        });
+        await winShell.Start();
+        expect(winApp.LastGetLoginItemOptions).toEqual({ Args: ['--launch-hidden'] });
+        const winMain = winShell.MainWindow as FakeBrowserWindow;
+        winMain.Emit('session-end');
+        expect(winShell.IsQuitting).toBe(true);
+        winMain.Close();
+        expect(winMain.IsDestroyed()).toBe(true);
+        winShell.Dispose();
+    });
+
+    it('sets explicit Resizable: true and documented Electron titleBarStyle/Frame chrome across main, secondary, and tear-off windows, and keeps local connect header draggable', async () => {
+        const stateStore = new InMemoryDesktopStateStore();
+        const registry = new WorkspaceRegistry({ StateStore: stateStore });
+        await registry.Upsert({
+            Name: 'Drag UX Workspace',
+            ExplorerUrl: 'https://drag-ux.example.com',
+            SetActive: true,
+        });
+
+        // 1. macOS Connected Explorer: main, additional, and tear-off URL windows set Frame: true + hiddenInset + Resizable: true
+        const macFactory = new FakeBrowserWindowFactory();
+        const macShell = new DesktopAppShell({
+            AppHost: new FakeElectronAppHost('darwin', '6.3.0-edge.8'),
+            WindowFactory: macFactory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+            WorkspaceRegistry: registry,
+        });
+        await macShell.Start();
+        const macMain = macFactory.CreatedWindows[0]!;
+        expect(macMain.Options.Frame).toBe(true);
+        expect(macMain.Options.TitleBarStyle).toBe('hiddenInset');
+        expect(macMain.Options.Resizable).toBe(true);
+        expect(macMain.Options.TrafficLightPosition).toEqual(DesktopAppShell.MACOS_EXPLORER_TRAFFIC_LIGHT_POSITION);
+
+        const macAdditional = (await macShell.OpenAdditionalWindow()) as FakeBrowserWindow;
+        expect(macAdditional.Options.Frame).toBe(true);
+        expect(macAdditional.Options.TitleBarStyle).toBe('hiddenInset');
+        expect(macAdditional.Options.Resizable).toBe(true);
+
+        expect(await macShell.TearOffUrl('/app/crm/accounts', 'Accounts')).toBe(true);
+        const macTearOff = macFactory.CreatedWindows.at(-1)!;
+        expect(macTearOff.Options.Frame).toBe(true);
+        expect(macTearOff.Options.TitleBarStyle).toBe('hiddenInset');
+        expect(macTearOff.Options.Resizable).toBe(true);
+        expect(macTearOff.Options.TrafficLightPosition).toEqual(DesktopAppShell.MACOS_TEAR_OFF_TRAFFIC_LIGHT_POSITION);
+        macShell.Dispose();
+
+        // 2. macOS Local Connect Screen & local TearOffDashboard set Frame: true + hiddenInset + Resizable: true
+        const macLocalFactory = new FakeBrowserWindowFactory();
+        const macLocalShell = new DesktopAppShell({
+            AppHost: new FakeElectronAppHost('darwin', '6.3.0-edge.8'),
+            WindowFactory: macLocalFactory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+        });
+        await macLocalShell.Start();
+        expect(macLocalFactory.CreatedWindows[0]!.Options.Frame).toBe(true);
+        expect(macLocalFactory.CreatedWindows[0]!.Options.TitleBarStyle).toBe('hiddenInset');
+        expect(macLocalFactory.CreatedWindows[0]!.Options.Resizable).toBe(true);
+
+        const macLocalDash = (await macLocalShell.TearOffDashboard('dash-1')) as FakeBrowserWindow;
+        expect(macLocalDash.Options.Frame).toBe(true);
+        expect(macLocalDash.Options.TitleBarStyle).toBe('hiddenInset');
+        expect(macLocalDash.Options.Resizable).toBe(true);
+        macLocalShell.Dispose();
+
+        // 3. Windows Connected Explorer sets Frame: true + titleBarStyle: 'hidden' + TitleBarOverlay + Resizable: true
+        const winConnectedFactory = new FakeBrowserWindowFactory();
+        const winConnectedShell = new DesktopAppShell({
+            AppHost: new FakeElectronAppHost('win32', '6.3.0-edge.8'),
+            WindowFactory: winConnectedFactory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+            WorkspaceRegistry: registry,
+        });
+        await winConnectedShell.Start();
+        expect(winConnectedFactory.CreatedWindows[0]!.Options.Frame).toBe(true);
+        expect(winConnectedFactory.CreatedWindows[0]!.Options.TitleBarStyle).toBe('hidden');
+        expect(winConnectedFactory.CreatedWindows[0]!.Options.TitleBarOverlay).toBeDefined();
+        expect(winConnectedFactory.CreatedWindows[0]!.Options.Resizable).toBe(true);
+        winConnectedShell.Dispose();
+
+        // 4. Windows Local Connect Screen renders custom HTML window controls so it stays Frame: false + Resizable: true
+        const winLocalFactory = new FakeBrowserWindowFactory();
+        const winLocalShell = new DesktopAppShell({
+            AppHost: new FakeElectronAppHost('win32', '6.3.0-edge.8'),
+            WindowFactory: winLocalFactory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+        });
+        await winLocalShell.Start();
+        expect(winLocalFactory.CreatedWindows[0]!.Options.Frame).toBe(false);
+        expect(winLocalFactory.CreatedWindows[0]!.Options.TitleBarStyle).toBe('hidden');
+        expect(winLocalFactory.CreatedWindows[0]!.Options.TitleBarOverlay).toBeUndefined();
+        expect(winLocalFactory.CreatedWindows[0]!.Options.Resizable).toBe(true);
+        winLocalShell.Dispose();
+
+        // 5. Local renderer titlebar keeps header-left draggable and sets both unprefixed app-region & -webkit-app-region
+        const rendererComponent = readFileSync(
+            resolve(pkgRoot, 'renderer-app', 'app', 'desktop-shell-app.component.ts'),
+            'utf8'
+        );
+        const rendererStyles = readFileSync(resolve(pkgRoot, 'renderer-app', 'styles.scss'), 'utf8');
+        expect(rendererComponent).not.toContain('mj-desk-header-left mj-desk-no-drag');
+        expect(rendererStyles).toMatch(/(?:^|[\s;{])app-region\s*:\s*drag;/m);
+        expect(rendererStyles).toContain('-webkit-app-region: drag;');
+        expect(rendererStyles).toMatch(/(?:^|[\s;{])app-region\s*:\s*no-drag;/m);
+        expect(rendererStyles).toContain('-webkit-app-region: no-drag;');
+    });
 });

@@ -240,6 +240,21 @@ describe('OS Notification Host Adapters', () => {
             });
             expect(relUrlRes).toEqual({ Delivered: true, NotificationId: 'n-rel' });
 
+            // Inbox notification URLs translate to mj://open/app/inbox?notification=<id> for Desktop deep-link routing
+            const inboxRes = await adapter.Show({
+                Id: 'notif-inbox-1',
+                Title: 'Approval Needed',
+                Body: 'Please review Q4 budget',
+                Tag: 'mj-notif:notif-inbox-1',
+                DeepLink: { Url: '/app/inbox?notification=notif-inbox-1' },
+            });
+            expect(inboxRes).toEqual({ Delivered: true, NotificationId: 'notif-inbox-1' });
+            expect(strictBridge.Show).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    ClickDeepLinkUrl: 'mj://open/app/inbox?notification=notif-inbox-1',
+                })
+            );
+
             // Click correlation still restores cached Route deep link when IPC omits ClickDeepLinkUrl
             capturedHandler!({ Tag: 'brief-1' });
             expect(clicks).toHaveLength(1);

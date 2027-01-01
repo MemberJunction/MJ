@@ -511,10 +511,17 @@ describe('Overnight Track A1 — Front Door Phase 0 Server Audit Fixes', () => {
 
       expect(
         ExtractSenderNameFromSourceItem({
-          from: { emailAddress: { name: '   ', address: 'claire@partner.org' } },
+          from: { emailAddress: { name: '   ', address: '' } },
           sender: { emailAddress: { name: 'Fallback Sender', address: 'claire@partner.org' } },
         }),
       ).toBe('Fallback Sender');
+
+      expect(
+        ExtractSenderNameFromSourceItem({
+          from: { emailAddress: { name: '   ', address: 'claire@partner.org' } },
+          sender: { emailAddress: { name: 'Different Sender', address: 'other@partner.org' } },
+        }),
+      ).toBeNull();
 
       expect(
         ExtractSenderNameFromSourceItem({

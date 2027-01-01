@@ -20,7 +20,17 @@ import { PrefsStorage } from '@/data/preferences';
 import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import type { UserInfo } from '@memberjunction/core';
+import { NormalizeUUID, UUIDSet } from '@memberjunction/global';
 import { RemovePushToken, SavePushToken } from './push-token-store';
+
+/** Android notification channel ID for High-priority / NeedsAction alerts. */
+export const ANDROID_CHANNEL_HIGH = 'mj-high';
+/** Android notification channel ID for standard Normal-priority alerts. */
+export const ANDROID_CHANNEL_DEFAULT = 'mj-default';
+/** Android notification channel ID for Low-priority silent FYI alerts. */
+export const ANDROID_CHANNEL_LOW = 'mj-low';
+/** Silent push payload `type` dispatched when a notification is marked read/completed elsewhere. */
+export const SILENT_NOTIFICATION_SYNC_TYPE = 'mj:notification-sync';
 
 /** `MJ: User Settings` key under which this user's push token bundle is stored. */
 // The setting key lives with the store that owns it; re-exported here for existing callers.
@@ -67,13 +77,150 @@ const DEVICE_ID_PREF_KEY = 'mobile.pushDeviceId';
  */
 export function ConfigureNotificationHandler(): void {
     Notifications.setNotificationHandler({
-        handleNotification: async () => ({
-            shouldShowBanner: true,
-            shouldShowList: true,
-            shouldPlaySound: false,
-            shouldSetBadge: false,
-        }),
+        handleNotification: async (notification) => {
+            const rawData = notification?.request?.content?.data as Record<string, unknown> | undefined;
+            if (rawData?.type === SILENT_NOTIFICATION_SYNC_TYPE) {
+                return {
+                    shouldShowBanner: false,
+                    shouldShowList: false,
+                    shouldPlaySound: false,
+                    shouldSetBadge: false,
+                };
+            }
+            return {
+                shouldShowBanner: true,
+                shouldShowList: true,
+                shouldPlaySound: false,
+                shouldSetBadge: false,
+            };
+        },
     });
+}
+
+/**
+ * Registers the 3 native Android 8+ notification channels (`mj-high`, `mj-default`, `mj-low`)
+ * matching `NotificationEngine`'s semantic priority mapping. Safe no-op on iOS/web or when
+ * `setNotificationChannelAsync` is unavailable.
+ */
+export async function EnsureAndroidNotificationChannels(): Promise<void> {
+    if (Platform.OS !== 'android') {
+        return;
+    }
+    if (typeof Notifications.setNotificationChannelAsync !== 'function') {
+        return;
+    }
+    const importance = Notifications.AndroidImportance ?? { HIGH: 4, DEFAULT: 3, LOW: 2 };
+    try {
+        await Notifications.setNotificationChannelAsync(ANDROID_CHANNEL_HIGH, {
+            name: 'Urgent & Action Required',
+            importance: importance.HIGH,
+            sound: 'default',
+            vibrationPattern: [0, 250, 150, 250],
+            showBadge: true,
+        });
+        await Notifications.setNotificationChannelAsync(ANDROID_CHANNEL_DEFAULT, {
+            name: 'Notifications',
+            importance: importance.DEFAULT,
+            sound: 'default',
+            showBadge: true,
+        });
+        await Notifications.setNotificationChannelAsync(ANDROID_CHANNEL_LOW, {
+            name: 'Low Priority / FYI',
+            importance: importance.LOW,
+            sound: null,
+            enableVibrate: false,
+            showBadge: true,
+        });
+    } catch (e) {
+        console.warn('[notifications] failed to register Android notification channels:', errText(e));
+    }
+}
+
+/** Resolves a human-readable device name for Settings → Registered Devices (`Constants.deviceName` fallback). */
+export function ResolveMobileDeviceName(): string {
+    const rawName = typeof Constants.deviceName === 'string' ? Constants.deviceName.trim() : '';
+    if (rawName.length > 0) {
+        return rawName;
+    }
+    if (Platform.OS === 'ios') {
+        return 'iOS Device';
+    }
+    if (Platform.OS === 'android') {
+        return 'Android Device';
+    }
+    return 'Mobile Device';
+}
+
+/** Updates the native iOS/Android launcher icon unread badge count safely (never throws). */
+export async function SetAppBadgeCount(unreadCount: number): Promise<void> {
+    if (typeof Notifications.setBadgeCountAsync !== 'function') {
+        return;
+    }
+    const normalized = Math.max(0, Math.floor(Number.isFinite(unreadCount) ? unreadCount : 0));
+    try {
+        await Notifications.setBadgeCountAsync(normalized);
+    } catch (e) {
+        console.log('[notifications] setBadgeCountAsync no-op:', errText(e));
+    }
+}
+
+/**
+ * Handles a silent cross-device notification sync push (`type: 'mj:notification-sync'`):
+ * updates the OS app icon badge to the server's authoritative `unreadCount` and dismisses
+ * every matching presented lock-screen banner for `clearNotificationIds` / `clearNotificationId`.
+ */
+export async function HandleSilentNotificationSync(rawData: unknown): Promise<boolean> {
+    if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) {
+        return false;
+    }
+    const data = rawData as Record<string, unknown>;
+    if (data.type !== SILENT_NOTIFICATION_SYNC_TYPE) {
+        return false;
+    }
+
+    if (typeof data.unreadCount === 'number' && Number.isFinite(data.unreadCount)) {
+        await SetAppBadgeCount(data.unreadCount);
+    }
+
+    const idsToClear = new Set<string>();
+    if (Array.isArray(data.clearNotificationIds)) {
+        for (const entry of data.clearNotificationIds) {
+            if (typeof entry === 'string' && entry.trim().length > 0) {
+                idsToClear.add(entry.trim());
+            }
+        }
+    }
+    if (typeof data.clearNotificationId === 'string' && data.clearNotificationId.trim().length > 0) {
+        idsToClear.add(data.clearNotificationId.trim());
+    }
+
+    if (
+        idsToClear.size > 0 &&
+        typeof Notifications.getPresentedNotificationsAsync === 'function' &&
+        typeof Notifications.dismissNotificationAsync === 'function'
+    ) {
+        try {
+            const presented = await Notifications.getPresentedNotificationsAsync();
+            const clearIdSet = new UUIDSet(idsToClear);
+            const expectedTags = new Set(
+                Array.from(idsToClear).map((id) => `mj-notif:${NormalizeUUID(id)}`),
+            );
+            for (const item of presented) {
+                const itemData = item?.request?.content?.data as Record<string, unknown> | undefined;
+                const itemNotifId =
+                    typeof itemData?.notificationId === 'string' ? itemData.notificationId.trim() : '';
+                const itemTag = typeof itemData?.tag === 'string' ? itemData.tag.trim().toLowerCase() : '';
+                const matchedById = itemNotifId.length > 0 && clearIdSet.Has(itemNotifId);
+                const matchedByTag = itemTag.length > 0 && expectedTags.has(itemTag);
+                if (matchedById || matchedByTag) {
+                    await Notifications.dismissNotificationAsync(item.request.identifier);
+                }
+            }
+        } catch (e) {
+            console.log('[notifications] dismissNotificationAsync no-op:', errText(e));
+        }
+    }
+    return true;
 }
 
 /**
@@ -132,7 +279,8 @@ export async function GetExpoPushToken(): Promise<string | null> {
  */
 export async function RegisterDeviceToken(token: string, contextUser?: UserInfo): Promise<boolean> {
     const appSlug = typeof Constants.expoConfig?.slug === 'string' ? Constants.expoConfig.slug : null;
-    return SavePushToken(DeviceInstallationId(), token, Platform.OS, contextUser, appSlug);
+    const deviceName = ResolveMobileDeviceName();
+    return SavePushToken(DeviceInstallationId(), token, Platform.OS, contextUser, appSlug, deviceName);
 }
 
 /**
@@ -163,6 +311,7 @@ export async function UnregisterDeviceToken(contextUser?: UserInfo): Promise<boo
  */
 export async function RegisterForPushNotifications(contextUser?: UserInfo): Promise<PushRegistrationResult> {
     ConfigureNotificationHandler();
+    await EnsureAndroidNotificationChannels();
 
     const granted = await RequestNotificationPermission();
     if (!granted) {

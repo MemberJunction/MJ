@@ -558,7 +558,7 @@ describe('Standing MJ Button-Order Audit — Primary Action MUST ALWAYS Be Leftm
     );
     attachCtrl.Destroy();
 
-    // 4. Connected Accounts & Channel Plugins modal + Outlook Folder Picker
+    // 4. Connected Accounts & Channels modal (Sticky Modal Footer: Save Changes left of Cancel) + Outlook Folder Flyout
     const chanHost = document.createElement('div');
     root.appendChild(chanHost);
     const chanCtrl = new MJInboxChannelRegistryController({
@@ -574,18 +574,20 @@ describe('Standing MJ Button-Order Audit — Primary Action MUST ALWAYS Be Leftm
     });
     chanCtrl.Mount(chanHost);
     assertPrimaryBeforeSecondary(
-      chanHost.querySelector('[data-testid="inbox-open-connected-accounts-btn"]'),
-      chanHost.querySelector('[data-testid="inbox-channels-done-btn"]'),
-      'Channel Registry Modal',
+      chanHost.querySelector('[data-testid="inbox-channels-save-btn"]'),
+      chanHost.querySelector('[data-testid="inbox-channels-cancel-btn"]'),
+      'Connected Accounts Modal Footer',
     );
-    chanHost.querySelector<HTMLButtonElement>('[data-testid="inbox-folders-acct-acct-1"]')!.click();
+    const anchorBtn = document.createElement('button');
+    root.appendChild(anchorBtn);
+    chanCtrl.OpenFolders(sampleAccount, anchorBtn);
     await vi.waitFor(() => {
       expect(chanHost.querySelector('[data-testid="inbox-save-folders-acct-1"]')).not.toBeNull();
     });
     assertPrimaryBeforeSecondary(
       chanHost.querySelector('[data-testid="inbox-save-folders-acct-1"]'),
       chanHost.querySelector('[data-testid="inbox-cancel-folders-acct-1"]'),
-      'Channel Registry Folder Picker',
+      'Channel Registry Folder Flyout',
     );
     chanCtrl.Destroy();
 

@@ -270,13 +270,30 @@ export class MJNotificationService {
       const details = this.readObjectField(statusObj, 'details');
       const action = this.readStringField(statusObj, 'action')?.toLowerCase()
         ?? this.readStringField(details, 'action')?.toLowerCase();
+      const notificationId = this.readStringField(statusObj, 'notificationId');
+
+      // Cross-device dismissal: when marked read or completed elsewhere, dismiss matching OS banner & refresh count.
+      if (action === 'read' || action === 'complete') {
+        const dismissTag = this.readStringField(statusObj, 'tag')
+          ?? (notificationId ? `mj-notif:${NormalizeUUID(notificationId)}` : null);
+        if (dismissTag && this.OSNotifications) {
+          void this.OSNotifications.Dismiss(dismissTag);
+        }
+        if (notificationId && this.OSNotifications) {
+          void this.OSNotifications.Dismiss(notificationId);
+        }
+        MJNotificationService.RefreshUserNotifications(true);
+        return;
+      }
+
       if (action === 'create') {
         // Always refresh the notification list (badge count, unread state, popover), bypassing
         // LocalCacheManager so we never read stale cached rows if PushStatusUpdates wins the race
         // against CACHE_INVALIDATION.
-        MJNotificationService.RefreshUserNotifications(true);
+        if (statusObj['desktopOSOnly'] !== true) {
+          MJNotificationService.RefreshUserNotifications(true);
+        }
 
-        const notificationId = this.readStringField(statusObj, 'notificationId');
         if (notificationId && this.consumeClientCreatedNotificationId(notificationId)) {
           // This tab just created & toasted this notification locally; avoid duplicate toast.
           return;
@@ -288,7 +305,7 @@ export class MJNotificationService {
         // Check if the consuming app wants to suppress this toast
         // (e.g., user is actively viewing the conversation that triggered it)
         const suppress = this.ShouldSuppressToast?.(statusObj) ?? false;
-        if (!suppress) {
+        if (!suppress && statusObj['desktopOSOnly'] !== true) {
           this.displayPushNotificationToast(statusObj, notificationId);
         }
 
@@ -372,6 +389,14 @@ export class MJNotificationService {
     if (!osService) {
       return;
     }
+    // Decision A1 + Opus PR1 P3: gate OS banners on server-authoritative desktopOSEnabled when present.
+    if (statusObj['desktopOSEnabled'] === false) {
+      return;
+    }
+    // Decision A5: suppress Browser OS banners whenever DesktopApp is connected on the same account.
+    if (statusObj['desktopActive'] === true && osService.HostKind === 'browser') {
+      return;
+    }
     if (suppressToast && !osService.IsWindowUnfocused()) {
       return;
     }
@@ -384,8 +409,13 @@ export class MJNotificationService {
     notificationId: string | null
   ): OSNotificationPayload {
     const resourceConfig = this.readObjectField(statusObj, 'resourceConfiguration');
-    const title = this.readStringField(statusObj, 'title') ?? 'New Notification';
-    const body = this.readStringField(statusObj, 'message') ?? '';
+    // Decision A4: use server privacy-projected osTitle / osMessage when provided.
+    const title = this.readStringField(statusObj, 'osTitle')
+      ?? this.readStringField(statusObj, 'title')
+      ?? 'New Notification';
+    const body = (typeof statusObj['osMessage'] === 'string' ? statusObj['osMessage'] : null)
+      ?? this.readStringField(statusObj, 'message')
+      ?? '';
     const conversationId = this.readStringField(statusObj, 'conversationId')
       ?? this.readStringField(resourceConfig, 'conversationId');
     const messageId = this.readStringField(statusObj, 'messageId')
@@ -396,9 +426,12 @@ export class MJNotificationService {
       ?? this.readStringField(resourceConfig, 'viewId');
     const resourceTypeId = this.readStringField(statusObj, 'resourceTypeId');
     const resourceRecordId = this.readStringField(statusObj, 'resourceRecordId');
+    const inboxUrl = this.readStringField(statusObj, 'inboxUrl')
+      ?? (notificationId ? `/app/inbox?notification=${encodeURIComponent(notificationId)}` : undefined);
 
     const data: JsonObject = {};
     if (notificationId) data['notificationId'] = notificationId;
+    if (inboxUrl) data['inboxUrl'] = inboxUrl;
     if (conversationId) data['conversationId'] = conversationId;
     if (messageId) data['messageId'] = messageId;
     if (routineId) data['routineId'] = routineId;
@@ -408,6 +441,7 @@ export class MJNotificationService {
     }
 
     const candidateDeepLink: OSNotificationDeepLink = {
+      ...(inboxUrl ? { Route: inboxUrl } : {}),
       ...(resourceTypeId ? { ResourceTypeId: resourceTypeId } : {}),
       ...(resourceRecordId ? { ResourceRecordId: resourceRecordId } : {}),
       ...(Object.keys(data).length > 0 ? { Config: data } : {}),
@@ -418,17 +452,22 @@ export class MJNotificationService {
 
     const resourceType = this.readStringField(resourceConfig, 'type')?.toLowerCase() ?? '';
     const id = notificationId ?? `push-${Date.now()}`;
-    const tag = conversationId && resourceType !== 'userroutine'
-      ? FormatConversationNotificationTag(conversationId)
-      : (notificationId
-        ? `notification:${NormalizeUUID(notificationId)}`
-        : (conversationId ? FormatConversationNotificationTag(conversationId) : id));
+    const tag = this.readStringField(statusObj, 'tag')
+      ?? (conversationId && resourceType !== 'userroutine'
+        ? FormatConversationNotificationTag(conversationId)
+        : (notificationId
+          ? `mj-notif:${NormalizeUUID(notificationId)}`
+          : (conversationId ? FormatConversationNotificationTag(conversationId) : id)));
+    const effectivePriority = this.readStringField(statusObj, 'effectivePriority');
+    const needsAction = statusObj['needsAction'] === true;
 
     return {
       Id: id,
       Title: title,
       Body: body,
       Tag: tag,
+      ...(effectivePriority === 'High' || needsAction ? { Urgent: true } : {}),
+      ...(effectivePriority === 'Low' ? { Silent: true } : {}),
       ...(Object.keys(data).length > 0 ? { Data: data } : {}),
       ...(deepLink ? { DeepLink: deepLink } : {}),
     };

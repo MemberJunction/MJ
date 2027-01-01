@@ -1,0 +1,24 @@
+[
+  {
+    "fields": {
+      "ApplicationID": null,
+      "Name": "NotificationShareFanOutEnabled",
+      "Value": "true",
+      "Comments": "Controls whether sharing a resource, record, or project with a Role or Team fans out individual notifications to active group members. Defaults to true. Public/unauthenticated pseudo-groups (such as Everyone or Public) are always skipped."
+    },
+    "primaryKey": {
+      "ID": "93B2B246-0C10-44DD-9716-C2F3B9E17195"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": null,
+      "Name": "NotificationShareFanOutMaxRecipients",
+      "Value": "",
+      "Comments": "Optional maximum number of individual recipients notified during a Role or Team share fan-out. Leave blank (or null) for unlimited fan-out in bounded batches. Set a positive integer to cap recipient fan-out per share grant."
+    },
+    "primaryKey": {
+      "ID": "25C14213-10A4-417C-9CC9-D9075B0FAFFF"
+    }
+  }
+]

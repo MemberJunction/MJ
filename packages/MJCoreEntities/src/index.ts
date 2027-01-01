@@ -79,6 +79,7 @@ export * from './engines/MCPEngine';
 export * from './engines/QueryEngine';
 export * from './custom/typedQuery';
 export * from './engines/conversations';
+export * from './engines/projects';
 export * from './engines/knowledgeHubMetadata';
 export * from './engines/InstanceConfigEngine';
 export * from './engines/SearchEngineBase';
@@ -95,6 +96,7 @@ export * from './graph/GraphOverlayConfig';
 
 export * from './custom/PermissionProviders';
 export * from './custom/Permissions';
+export * from './custom/AgentRequests/agentRequestNotification';
 export * from './custom/FormScope/FormScopeRules';
 export * from './custom/FormScope/FormContributionRow';
 export * from './custom/FormScope/FormContributionClaims';

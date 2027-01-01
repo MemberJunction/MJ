@@ -94,6 +94,21 @@ export interface ElectronAppEventPayload {
     WorkingDirectory?: string;
 }
 
+/** Login-item startup state reported by Electron `app.getLoginItemSettings()`. */
+export interface DesktopLoginItemSettings {
+    readonly OpenAtLogin: boolean;
+    readonly OpenAsHidden?: boolean;
+    readonly WasOpenedAtLogin?: boolean;
+    readonly WasOpenedAsHidden?: boolean;
+}
+
+/** Input options passed to Electron `app.setLoginItemSettings()`. */
+export interface DesktopLoginItemSettingsInput {
+    readonly OpenAtLogin: boolean;
+    readonly OpenAsHidden?: boolean;
+    readonly Args?: readonly string[];
+}
+
 /** Minimal typed `Electron.app` host interface. */
 export interface ElectronAppHost {
     GetVersion(): string;
@@ -102,6 +117,14 @@ export interface ElectronAppHost {
     IsPackaged(): boolean;
     GetLocale(): string;
     SetAsDefaultProtocolClient(protocol: string): boolean;
+    /** Sets Windows AppUserModelID before creating windows/toasts so Windows 10/11 notifications render cleanly. */
+    SetAppUserModelId?(appId: string): void;
+    /** Reads OS Launch-at-Login status (`app.getLoginItemSettings`), forwarding `Args` on Windows for accurate lookup. */
+    GetLoginItemSettings?(options?: { readonly Args?: readonly string[] }): DesktopLoginItemSettings;
+    /** Updates OS Launch-at-Login settings (`app.setLoginItemSettings`). */
+    SetLoginItemSettings?(settings: DesktopLoginItemSettingsInput): void;
+    /** Raises the application to the foreground (e.g. `app.focus({ steal: true })` on macOS). */
+    Focus?(options?: { readonly Steal?: boolean }): void;
     RequestSingleInstanceLock?(): boolean;
     SetBadgeCount?(count: number): boolean;
     GetBadgeCount?(): number;
@@ -186,7 +209,15 @@ export interface ElectronBrowserWindowOptions {
 }
 
 /** Lifecycle events emitted by a managed {@link ElectronBrowserWindow}. */
-export type ElectronWindowEventName = 'closed' | 'focus' | 'blur' | 'move' | 'resize' | 'ready-to-show';
+export type ElectronWindowEventName =
+    | 'closed'
+    | 'focus'
+    | 'blur'
+    | 'move'
+    | 'resize'
+    | 'ready-to-show'
+    | 'query-session-end'
+    | 'session-end';
 
 /** Managed native BrowserWindow abstraction. */
 export interface ElectronBrowserWindow {
@@ -207,6 +238,12 @@ export interface ElectronBrowserWindow {
     SetIgnoreMouseEvents?(ignore: boolean, options?: { Forward?: boolean }): void;
     Send(channel: string, payload: JsonValue): void;
     On(event: ElectronWindowEventName, listener: () => void): () => void;
+    /** Intercepts native window `close` events before destruction so resident mode can hide to tray. */
+    OnBeforeClose?(listener: (preventDefault: () => void) => void): () => void;
+    Restore?(): void;
+    IsMinimized?(): boolean;
+    /** Updates the Windows taskbar unread overlay badge (no-op on macOS/Linux). */
+    SetOverlayBadge?(count: number, description?: string): void;
     Minimize?(): void;
     Maximize?(): void;
     Unmaximize?(): void;
@@ -268,7 +305,8 @@ export interface ElectronTrayMenuItem {
     Id: string;
     Label: string;
     Enabled?: boolean;
-    Type?: 'normal' | 'separator';
+    Type?: 'normal' | 'separator' | 'checkbox';
+    Checked?: boolean;
     OnClick?: () => void;
 }
 
@@ -276,6 +314,10 @@ export interface ElectronTrayMenuItem {
 export interface ElectronTrayHost {
     SetToolTip(text: string): void;
     SetTitle?(title: string): void;
+    /** Updates platform tray icon unread badge indicator (e.g., Windows badged tray icon). */
+    SetUnreadBadge?(count: number): void;
+    /** Returns `true` when the native OS tray icon was successfully created and is active. */
+    IsActive?(): boolean;
     SetContextMenu(items: readonly ElectronTrayMenuItem[]): void;
     GetBounds?(): DisplayBounds;
     OnClick(listener: (bounds?: DisplayBounds) => void): () => void;
@@ -313,6 +355,7 @@ export interface ElectronNotificationOptions {
     Tag?: string;
     Silent?: boolean;
     Urgency?: 'normal' | 'critical' | 'low';
+    IconPath?: string;
     Actions?: readonly ElectronNotificationAction[];
 }
 
@@ -415,7 +458,7 @@ export type DesktopMediaPermissionKind = 'microphone' | 'camera' | 'screen';
 export type DesktopMediaAccessStatus = 'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown';
 
 /** System Preferences / OS Settings privacy panes opened by helper IPC calls. */
-export type DesktopSystemPreferencesPane = 'screen' | 'accessibility' | 'microphone' | 'camera';
+export type DesktopSystemPreferencesPane = 'screen' | 'accessibility' | 'microphone' | 'camera' | 'notifications';
 
 /** Screen or window capture source kind returned by Electron `desktopCapturer`. */
 export type DesktopCaptureSourceKind = 'screen' | 'window';

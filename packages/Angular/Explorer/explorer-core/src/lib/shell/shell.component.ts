@@ -20,7 +20,8 @@ import {
   type MeetActiveSessionSnapshot
 } from '@memberjunction/ng-base-application';
 import { Metadata, EntityInfo, LogStatus, LogError, StartupManager, CompositeKey, EncodeNewRecordValuesForURL, IsNewEntityRecordUrlId, NEW_ENTITY_RECORD_URL_ID, NEW_RECORD_VALUES_QUERY_PARAM, RecordUrlMatchesTab, ResourceUrlsEquivalent, type IMetadataProvider } from '@memberjunction/core';
-import { MJEventType, MJGlobal, uuidv4 , UUIDsEqual } from '@memberjunction/global';
+import { MJEventType, MJGlobal, NormalizeUUID, uuidv4, UUIDsEqual } from '@memberjunction/global';
+import { INBOX_APPLICATION_ID } from '@memberjunction/notifications-core';
 import { EventCodes, NavigationService, SharedService, SYSTEM_APP_ID, TitleService, DeveloperModeService, ThemeService, HomeAppPinService, ActivityService, ActivityItem, SetRecordOpenStyle, RecordOpenStyle, IsRecordsRegionTab, IsRecordsTabConfiguration, NormalizeRecordIdForMatch, FormatEntityRecordDisplayTitle, ResolveRecordTabDisplayTitle, FORM_MODE_QUERY_PARAM, ReadStandardFormQuery, FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem, ResolveRetiredApplication } from '@memberjunction/ng-shared';
 import { StartupValidationService } from '../services/startup-validation.service';
 import { LazyModuleRegistry } from '../services/lazy-module-registry';
@@ -321,7 +322,11 @@ export function ResolveDesktopCompanionBrandName(
 
 /** Maps `MJ: User Notifications` records into strongly-typed desktop companion tray items. */
 export function MapUserNotificationsToCompanionItems(
-  notifications: readonly Pick<MJUserNotificationEntity, 'ID' | 'Title' | 'Message' | 'ResourceRecordID'>[] | null | undefined
+  notifications:
+    | readonly (Pick<MJUserNotificationEntity, 'ID' | 'Title' | 'Message' | 'ResourceRecordID'> &
+        Partial<Pick<MJUserNotificationEntity, 'NeedsAction' | 'Priority' | 'Unread' | '__mj_CreatedAt'>>)[]
+    | null
+    | undefined
 ): DesktopCompanionRecentItem[] {
   if (!Array.isArray(notifications) || notifications.length === 0) {
     return [];
@@ -340,12 +345,28 @@ export function MapUserNotificationsToCompanionItems(
       typeof notification.ResourceRecordID === 'string' && notification.ResourceRecordID.trim().length > 0
         ? notification.ResourceRecordID.trim()
         : undefined;
+    const createdAt =
+      notification.__mj_CreatedAt instanceof Date
+        ? notification.__mj_CreatedAt.toISOString()
+        : typeof notification.__mj_CreatedAt === 'string' && notification.__mj_CreatedAt.trim().length > 0
+          ? notification.__mj_CreatedAt.trim()
+          : undefined;
+    const priority =
+      notification.Priority === 'Low' || notification.Priority === 'Normal' || notification.Priority === 'High'
+        ? notification.Priority
+        : undefined;
     items.push({
       Id: id,
       Kind: 'notification',
       Title: title,
+      NotificationId: id,
+      InboxPath: `/app/inbox?notification=${encodeURIComponent(id)}`,
       ...(subtitle ? { Subtitle: subtitle } : {}),
       ...(recordKey ? { RecordKey: recordKey } : {}),
+      ...(typeof notification.NeedsAction === 'boolean' ? { NeedsAction: notification.NeedsAction } : {}),
+      ...(priority ? { Priority: priority } : {}),
+      ...(typeof notification.Unread === 'boolean' ? { IsUnread: notification.Unread } : {}),
+      ...(createdAt ? { CreatedAt: createdAt } : {}),
     });
   }
   return items;
@@ -885,10 +906,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /** @deprecated Use {@link UnreadNotificationCount}. */
   set unreadNotificationCount(value) {
     this.UnreadNotificationCount = value;
-  } // Notification badge count
-
-  /** True while the header Notifications dropdown popover is open. */
-  NotificationsPopoverOpen = false;
+  } // Notification badge count (unread notifications only — Decision A5)
 
   // Global Activity indicator (P3)
   ActivityItems: ActivityItem[] = [];
@@ -2013,6 +2031,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           });
         })
       );
+      void this.bootstrapNotificationClientConfigAndPresence();
     }
 
     // Subscribe to active app changes
@@ -2242,6 +2261,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // Listen for avatar updates from settings page
     this.subscriptions.push(
       MJGlobal.Instance.GetEventListener(false).subscribe(async (updateEvent) => {
+        if (updateEvent.eventCode === 'MJ:OpenNotificationPreferences') {
+          this.OnPaletteSettingsRequested();
+          return;
+        }
         if (updateEvent.eventCode === EventCodes.AvatarUpdated) {
           const md = this.ProviderToUse;
           const currentUserInfo = md.CurrentUser;
@@ -4117,6 +4140,16 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.userMenu?.Destroy();
     this.desktopCompanionSync?.Stop();
     this.desktopCompanionUser$?.complete();
+    if (this.presenceHeartbeatTimer) {
+      clearInterval(this.presenceHeartbeatTimer);
+      this.presenceHeartbeatTimer = null;
+    }
+    if (this.presenceCleanupFns) {
+      for (const cleanup of this.presenceCleanupFns) {
+        cleanup();
+      }
+      this.presenceCleanupFns.length = 0;
+    }
     if (this.recentlyClosedDesktopTabs) {
       this.recentlyClosedDesktopTabs.length = 0;
     }
@@ -4184,7 +4217,6 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private closeStockHeaderSurfaces(): void {
     this.MobileNavOpen = false;
     this.UserMenuVisible = false;
-    this.NotificationsPopoverOpen = false;
     this.ActivityOpen = false;
     this.IsSearchOpen = false;
   }
@@ -4682,7 +4714,6 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.UserMenuVisible = !this.UserMenuVisible;
 
     if (this.UserMenuVisible) {
-      this.NotificationsPopoverOpen = false;
       this.ActivityOpen = false;
       // Close menu when clicking outside .user-menu. CAPTURE phase so clicks whose
       // bubbling something stopped (e.g. the origin crumb's GL-focus
@@ -5242,12 +5273,122 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    */
   async OnLogout(): Promise<void> {
     this.UserMenuVisible = false;
+    // Wait (bounded to 3s) for Web Push unsubscribe & presence disconnect BEFORE tearing down auth tokens
+    // so a shared browser does not continue receiving the previous user's notifications.
+    const LOGOUT_CLEANUP_TIMEOUT_MS = 3000; // Bounded grace timeout so logout never hangs on slow networks
+    await Promise.race([
+      Promise.allSettled([
+        this.osNotificationService?.UnsubscribeWebPush({ Provider: this.ProviderToUse }) ?? Promise.resolve(true),
+        this.reportNotificationPresence(false, true),
+      ]),
+      new Promise<void>((resolve) => setTimeout(resolve, LOGOUT_CLEANUP_TIMEOUT_MS)),
+    ]);
     // Global sign-out: the only place a Meet session is cleared without its owner's token.
     this.meetActiveSession?.ForceClearSession();
     this.publishDesktopCompanionUser(null);
     this.authBase.logout();
     localStorage.removeItem('auth');
     localStorage.removeItem('claims');
+  }
+
+  private readonly notificationPresenceSessionId = `mj-client-${ShellComponent.generatePresenceSessionToken()}`;
+  private presenceCleanupFns: Array<() => void> = [];
+  private presenceHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
+  private static generatePresenceSessionToken(): string {
+    const cryptoObj = globalThis.crypto;
+    if (typeof cryptoObj?.randomUUID === 'function') {
+      return cryptoObj.randomUUID();
+    }
+    if (typeof cryptoObj?.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      cryptoObj.getRandomValues(bytes);
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    return `${Date.now().toString(36)}`;
+  }
+
+  /**
+   * Fetches client-safe Web Push / privacy floor config (`GetNotificationClientConfig`), syncs any
+   * existing Web Push subscription, and attaches focus/visibility presence heartbeats (Decision A5).
+   */
+  private async bootstrapNotificationClientConfigAndPresence(): Promise<void> {
+    const provider = this.ProviderToUse;
+    if (provider instanceof GraphQLDataProvider) {
+      try {
+        const res = await provider.ExecuteGQL(
+          `query GetNotificationClientConfig {
+            GetNotificationClientConfig {
+              WebPushEnabled
+              VapidPublicKey
+              MinPrivacyMode
+            }
+          }`,
+          {}
+        ) as { GetNotificationClientConfig?: { WebPushEnabled: boolean; VapidPublicKey: string | null; MinPrivacyMode?: 'Full' | 'TitleOnly' | 'Generic' } };
+        const cfg = res?.GetNotificationClientConfig;
+        if (cfg && this.osNotificationService) {
+          this.osNotificationService.ConfigureWebPush(cfg);
+          await this.osNotificationService.SyncExistingWebPushSubscription({ Provider: provider });
+        }
+      } catch {
+        // Non-fatal: older servers or unconfigured deployments may not expose Web Push config.
+      }
+    }
+    this.attachNotificationPresenceHeartbeats();
+  }
+
+  private attachNotificationPresenceHeartbeats(): void {
+    if (typeof window === 'undefined' || typeof document === 'undefined' || this.presenceCleanupFns.length > 0) {
+      return;
+    }
+    const PRESENCE_HEARTBEAT_INTERVAL_MS = 30_000; // 30s focus heartbeat within Decision A5 60s active window
+    const sendState = (): void => {
+      const focused = !document.hidden && (typeof document.hasFocus === 'function' ? document.hasFocus() : true);
+      void this.reportNotificationPresence(focused, false);
+    };
+    const onFocus = (): void => void this.reportNotificationPresence(true, false);
+    const onBlur = (): void => void this.reportNotificationPresence(false, false);
+    const onUnload = (): void => void this.reportNotificationPresence(false, true);
+
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', sendState);
+    window.addEventListener('beforeunload', onUnload);
+
+    this.presenceCleanupFns.push(
+      () => window.removeEventListener('focus', onFocus),
+      () => window.removeEventListener('blur', onBlur),
+      () => document.removeEventListener('visibilitychange', sendState),
+      () => window.removeEventListener('beforeunload', onUnload),
+    );
+    sendState();
+    this.presenceHeartbeatTimer = setInterval(sendState, PRESENCE_HEARTBEAT_INTERVAL_MS);
+  }
+
+  private async reportNotificationPresence(focused: boolean, disconnected: boolean): Promise<void> {
+    const provider = this.ProviderToUse;
+    if (!(provider instanceof GraphQLDataProvider)) {
+      return;
+    }
+    const clientKind = this.osNotificationService?.HostKind === 'electron' ? 'desktop' : 'browser';
+    try {
+      await provider.ExecuteGQL(
+        `mutation ReportNotificationClientPresence($SessionID: String!, $ClientKind: String!, $Focused: Boolean!, $Disconnected: Boolean) {
+          ReportNotificationClientPresence(SessionID: $SessionID, ClientKind: $ClientKind, Focused: $Focused, Disconnected: $Disconnected) {
+            Success
+          }
+        }`,
+        {
+          SessionID: this.notificationPresenceSessionId,
+          ClientKind: clientKind,
+          Focused: focused,
+          Disconnected: disconnected,
+        }
+      );
+    } catch {
+      // Presence heartbeat is best-effort; never interrupt UI interactions.
+    }
   }
 
   /** @deprecated Use {@link OnLogout}. */
@@ -5420,6 +5561,48 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         ? this.meetActiveSession.State$.pipe(map(MapMeetSessionToMiniBarPatch))
         : undefined,
     });
+    this.subscribeDesktopCompanionNotificationActions();
+  }
+
+  /** Handles Tray Popover quick actions (e.g., inline Mark Read) pushed from Electron main. */
+  private subscribeDesktopCompanionNotificationActions(): void {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const bridge = Reflect.get(window, 'mjDesktopBridge');
+    const companion = bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'Companion') : null;
+    const onAction =
+      companion && typeof companion === 'object' ? Reflect.get(companion, 'OnNotificationAction') : null;
+    if (typeof onAction !== 'function') {
+      return;
+    }
+    const unsubscribe = onAction((payload: Record<string, string | number | boolean | null>) => {
+      if (payload?.['Action'] === 'mark-read' && typeof payload['NotificationId'] === 'string') {
+        void this.markCompanionNotificationRead(payload['NotificationId']);
+      }
+    });
+    if (typeof unsubscribe === 'function') {
+      this.presenceCleanupFns.push(unsubscribe);
+    }
+  }
+
+  private async markCompanionNotificationRead(notificationId: string): Promise<void> {
+    const trimmed = notificationId.trim();
+    if (!trimmed) {
+      return;
+    }
+    const target = UserInfoEngine.Instance.UserNotifications.find((n) => UUIDsEqual(n.ID, trimmed));
+    if (!target || !target.Unread) {
+      return;
+    }
+    target.Unread = false;
+    MJNotificationService.UpdateNotificationObservables();
+    void this.osNotificationService?.Dismiss(`mj-notif:${NormalizeUUID(trimmed)}`);
+    const saved = await target.Save();
+    if (!saved) {
+      target.Unread = true;
+      MJNotificationService.UpdateNotificationObservables();
+    }
   }
 
   /** Emits the signed-in user's display name plus active brand/server metadata to the desktop companion sync stream. */
@@ -5835,11 +6018,6 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           return;
       }
 
-      if (event.key === 'Escape' && this.NotificationsPopoverOpen) {
-          this.NotificationsPopoverOpen = false;
-          this.cdr.detectChanges();
-          return;
-      }
       const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
       const isCtrlOrCmd = isMac ? event.metaKey : event.ctrlKey;
       if (!isCtrlOrCmd) {
@@ -5986,7 +6164,6 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     event.stopPropagation();
     this.ActivityOpen = !this.ActivityOpen;
     if (this.ActivityOpen) {
-      this.NotificationsPopoverOpen = false;
       this.UserMenuVisible = false;
     }
     this.cdr.detectChanges();
@@ -5997,41 +6174,22 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     return this.ToggleActivity(event);
   }
 
-  /** Toggle the anchored header Notifications popover. */
-  ToggleNotificationsPopover(event: Event): void {
-    event.stopPropagation();
-    this.NotificationsPopoverOpen = !this.NotificationsPopoverOpen;
-    if (this.NotificationsPopoverOpen) {
-      this.ActivityOpen = false;
-      this.UserMenuVisible = false;
-    }
-    this.cdr.detectChanges();
-  }
-
-  /** Close the anchored header Notifications popover. */
-  CloseNotificationsPopover(): void {
-    if (this.NotificationsPopoverOpen) {
-      this.NotificationsPopoverOpen = false;
-      this.cdr.detectChanges();
-    }
-  }
-
-  /** Open the full Notifications tab from the popover footer. */
-  OnNotificationPopoverViewAll(): void {
+  /**
+   * Handle the header notification bell click (Decisions A1 & A5):
+   * Auto-adopts the Unified Inbox app for the session if needed and jumps directly to
+   * `/app/inbox?view=notifications` (no intermediate dropdown popover).
+   */
+  public OnNotificationsBellClick(event?: Event): void {
+    event?.stopPropagation();
     if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
       Kind: 'user-menu',
       Label: 'notifications'
     })) {
       return;
     }
-    this.CloseNotificationsPopover();
+    this.ActivityOpen = false;
+    this.UserMenuVisible = false;
     this.showNotifications();
-  }
-
-  /** Open the Profile/Preferences dialog from the popover gear shortcut. */
-  OnNotificationPopoverPreferences(): void {
-    this.CloseNotificationsPopover();
-    this.OnPaletteSettingsRequested();
   }
 
   /** Clear finished activities from the tracker. */
@@ -6044,17 +6202,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     return this.ClearFinishedActivity();
   }
 
-  /** Close header drawers/popovers (Activity, Notifications, Tours) when clicking anywhere outside them. */
+  /** Close header drawers/popovers (Activity, Tours) when clicking anywhere outside them. */
   @HostListener('document:click', ['$event'])
   onDocumentClickCloseActivity(event?: Event): void {
     const target = event?.target as HTMLElement | null;
     let changed = false;
     if (this.ActivityOpen && !target?.closest?.('.activity-indicator')) {
       this.ActivityOpen = false;
-      changed = true;
-    }
-    if (this.NotificationsPopoverOpen && !target?.closest?.('.notification-wrap')) {
-      this.NotificationsPopoverOpen = false;
       changed = true;
     }
     if (
@@ -6339,18 +6493,49 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       args: {}
     });
 
-    // Open notifications in a tab
-    // Use 'Custom' resource type with explicit driverClass to load NotificationsResource component
-    this.tabService.OpenTab({
-      ApplicationId: SYSTEM_APP_ID,
-      Title: 'Notifications',
-      Configuration: {
-        resourceType: 'Custom',
-        driverClass: 'NotificationsResource',
-        route: 'notifications'
-      },
-      IsPinned: false
-    });
+    const inboxAppId =
+      this.appManager?.GetAppByPath?.('inbox')?.ID ??
+      this.appManager?.GetAppByName?.('Inbox')?.ID ??
+      INBOX_APPLICATION_ID;
+
+    // Decision A1: Session auto-adopt Inbox app when clicking the bell or opening notifications.
+    this.appManager?.AdoptSessionApplication?.(inboxAppId);
+
+    // Decision A5: Jump directly to Unified Inbox Notifications view.
+    const openFallbackTab = (): void => {
+      this.tabService.OpenTab({
+        ApplicationId: SYSTEM_APP_ID,
+        Title: 'Notifications',
+        Configuration: {
+          resourceType: 'Custom',
+          driverClass: 'NotificationsResource',
+          route: 'notifications'
+        },
+        IsPinned: false
+      });
+    };
+
+    if (this.navigationService?.SwitchToApp) {
+      void this.navigationService
+        .SwitchToApp(
+          inboxAppId,
+          'Inbox',
+          { channel: 'notifications' },
+          { ReplaceQueryParams: true, ForceQueryParamDelivery: true }
+        )
+        .then((switched) => {
+          if (switched === false) {
+            openFallbackTab();
+          }
+        })
+        .catch(() => {
+          openFallbackTab();
+        });
+      return;
+    }
+
+    // Fallback for stripped test shells without NavigationService: open NotificationsResource redirect shim.
+    openFallbackTab();
   }
 
   /**

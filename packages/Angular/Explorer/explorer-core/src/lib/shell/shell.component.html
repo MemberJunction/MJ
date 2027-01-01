@@ -199,13 +199,10 @@
         <div class="notification-wrap">
           <button type="button"
                   class="icon-btn desktop-only notification-btn"
-                  [class.is-open]="NotificationsPopoverOpen"
                   title="Notifications"
                   data-mj-tour-anchor="core.shell.notifications"
                   [attr.aria-label]="unreadNotificationCount > 0 ? 'Notifications (' + unreadNotificationCount + ' unread)' : 'Notifications'"
-                  aria-haspopup="dialog"
-                  [attr.aria-expanded]="NotificationsPopoverOpen"
-                  (click)="ToggleNotificationsPopover($event)">
+                  (click)="OnNotificationsBellClick($event)">
             <i class="fa-solid fa-bell" aria-hidden="true"></i>
             @if (unreadNotificationCount > 0) {
               <span class="notification-badge">
@@ -213,12 +210,6 @@
               </span>
             }
           </button>
-          <mj-notification-popover
-            [IsOpen]="NotificationsPopoverOpen"
-            (CloseRequested)="CloseNotificationsPopover()"
-            (ViewAllRequested)="OnNotificationPopoverViewAll()"
-            (PreferencesRequested)="OnNotificationPopoverPreferences()">
-          </mj-notification-popover>
         </div>
       }
       <!-- Nav Bar Apps: Left of User Menu -->

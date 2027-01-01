@@ -489,3 +489,150 @@ input:focus-visible {
     gap: 1.5rem;
   }
 }
+
+/* -----------------------------------------------------------------------------
+   Delivery Ergonomics (Quiet Hours, Privacy Mode) & Registered Devices
+   ----------------------------------------------------------------------------- */
+.delivery-ergonomics-card,
+.registered-devices-card {
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-strong);
+  border-radius: var(--mj-radius-lg);
+  padding: 1.25rem;
+  margin-bottom: 1.25rem;
+}
+
+.ergonomics-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.ergonomics-header h4 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: var(--mj-font-semibold);
+  color: var(--mj-text-primary);
+}
+
+.ergonomics-subtitle {
+  margin: 0.25rem 0 0;
+  font-size: 0.85rem;
+  color: var(--mj-text-secondary);
+}
+
+.ergonomics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 1rem;
+}
+
+.ergonomics-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.ergonomics-field > label {
+  font-size: 0.85rem;
+  font-weight: var(--mj-font-medium);
+  color: var(--mj-text-primary);
+}
+
+.ergonomics-select,
+.ergonomics-input {
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--mj-radius-md);
+  border: 1px solid var(--mj-border-strong);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  font-size: 0.85rem;
+}
+
+.ergonomics-select--compact {
+  min-width: 140px;
+}
+
+.ergonomics-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+  color: var(--mj-text-primary);
+  cursor: pointer;
+}
+
+.ergonomics-hint {
+  font-size: 0.78rem;
+  color: var(--mj-status-warning-text);
+}
+
+.quiet-hours-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.quiet-hours-row label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  color: var(--mj-text-secondary);
+}
+
+.devices-empty {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--mj-text-muted);
+}
+
+.devices-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.75rem;
+  border-radius: var(--mj-radius-md);
+  background: var(--mj-bg-surface-card);
+  border: 1px solid var(--mj-border-default);
+}
+
+.device-info {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.device-info i {
+  font-size: 1.1rem;
+  color: var(--mj-brand-primary);
+}
+
+.device-name {
+  font-size: 0.9rem;
+  font-weight: var(--mj-font-medium);
+  color: var(--mj-text-primary);
+}
+
+.device-meta {
+  font-size: 0.78rem;
+  color: var(--mj-text-muted);
+}
+
+.device-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}

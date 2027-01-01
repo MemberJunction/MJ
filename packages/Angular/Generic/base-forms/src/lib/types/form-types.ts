@@ -122,6 +122,13 @@ export interface FormContext {
    */
   enableRecordLinks?: boolean;
   /**
+   * Whether inline in-app **app** chips (`Kind: 'app'` navigation) are interactive. Hosts whose
+   * navigation handler only understands record events (inspector drawer, embedded detail panels)
+   * set this false so app chips render inert instead of silently doing nothing. Undefined / true
+   * means live (requires {@link enableRecordLinks} too).
+   */
+  enableAppLinks?: boolean;
+  /**
    * Section-visibility rules, propagated from {@link EntityFormConfig}. Read by
    * every collapsible panel — including slot-injected `BaseFormPanel`s — so
    * per-instance show/hide applies uniformly across generated, custom, and

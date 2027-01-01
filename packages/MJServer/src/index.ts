@@ -365,6 +365,7 @@ export * from './resolvers/PipelineProgressResolver.js';
 export * from './resolvers/IntegrationProgressResolver.js';
 export * from './resolvers/IdentityClaimRedemptionResolver.js';
 export * from './resolvers/UserAvatarResolver.js';
+export * from './resolvers/NotificationClientConfigResolver.js';
 export * from './resolvers/avatarInputValidation.js';
 export * from './resolvers/ClientToolRequestResolver.js';
 export * from './resolvers/AutotagPipelineResolver.js';
@@ -652,7 +653,7 @@ import type { ApolloServerPlugin } from '@apollo/server';
 import { subscribe, type GraphQLSchema } from 'graphql';
 import { BaseServerMiddleware, ServerMiddlewareContext } from './middleware/BaseServerMiddleware.js';
 import { HumanTaskProviderDefaults, SuppressTaskGraphSubmission } from '@memberjunction/ai-core-plus';
-import { NotificationEngine } from '@memberjunction/notifications';
+import { NotificationEngine, WarnIfAppBaseUrlMissingInProduction } from '@memberjunction/notifications';
 
 export type MJServerOptions = {
   /**
@@ -2524,6 +2525,12 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   NotificationEngine.SMSProviderNames = configInfo.notifications?.smsProviders;
   NotificationEngine.SMSMessageTypeName = configInfo.notifications?.smsMessageType;
   NotificationEngine.PushProviderName = configInfo.notifications?.pushProvider;
+  NotificationEngine.WebPushProviderName = configInfo.notifications?.webPushProvider;
+  NotificationEngine.WebPushCredentials = configInfo.notifications?.webPush;
+  NotificationEngine.AppBaseUrl = configInfo.notifications?.appBaseUrl;
+  NotificationEngine.AllowFallbackEmailWithoutTemplate = configInfo.notifications?.allowFallbackEmailWithoutTemplate;
+  NotificationEngine.MinPrivacyMode = configInfo.notifications?.minPrivacyMode;
+  WarnIfAppBaseUrlMissingInProduction();
 
   // Wire multi-channel notification delivery for Metadata Override alerts and run the universal
   // pre-listen override reconciliation behind CreateStartupGate (HTTP 503) & BeginServerWakeStartupGuard,
@@ -3551,7 +3558,11 @@ export {
   DEFAULT_TOAST_PREVIEW_MAX_LENGTH,
   BuildNotificationToastPreview,
   BuildUserNotificationPushPayload,
+  BuildUserNotificationSyncPayload,
   PublishUserNotificationCreated,
+  PublishUserNotificationSynced,
+  PublishDesktopOSOnlyNotification,
+  CreateWebSocketDesktopOSDispatcher,
   RegisterUserNotificationPushBridge,
   type UserNotificationPushSource,
   type UserNotificationPushPayload,

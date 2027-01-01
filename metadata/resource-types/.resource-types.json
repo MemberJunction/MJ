@@ -11,10 +11,6 @@
     },
     "primaryKey": {
       "ID": "D8AFCCEC-6A37-EF11-86D4-000D3A4E707E"
-    },
-    "sync": {
-      "lastModified": "2026-02-13T21:08:23.839Z",
-      "checksum": "90b58322bb7ef58a506ed33e691a4956b46e21477846593c6996530f4c770c88"
     }
   },
   {
@@ -29,10 +25,6 @@
     },
     "primaryKey": {
       "ID": "D9AFCCEC-6A37-EF11-86D4-000D3A4E707E"
-    },
-    "sync": {
-      "lastModified": "2026-02-13T21:08:23.840Z",
-      "checksum": "313c58cab754f0861b05155263cfc407b5c152e38f04f6a1978fb4e19c40dc43"
     }
   },
   {
@@ -47,10 +39,6 @@
     },
     "primaryKey": {
       "ID": "DAAFCCEC-6A37-EF11-86D4-000D3A4E707E"
-    },
-    "sync": {
-      "lastModified": "2025-12-30T23:06:45.400Z",
-      "checksum": "ccc2584ad93413cdcb21f8087890318ef72dfe42867f71717119d06fe2109376"
     }
   },
   {
@@ -65,10 +53,6 @@
     },
     "primaryKey": {
       "ID": "DCAFCCEC-6A37-EF11-86D4-000D3A4E707E"
-    },
-    "sync": {
-      "lastModified": "2025-12-30T23:06:45.408Z",
-      "checksum": "652c6d0a7296bd5550bbe92bcc66800ec61a3304d1370a0099933aa2151fc179"
     }
   },
   {
@@ -83,10 +67,6 @@
     },
     "primaryKey": {
       "ID": "DDAFCCEC-6A37-EF11-86D4-000D3A4E707E"
-    },
-    "sync": {
-      "lastModified": "2026-02-13T21:08:23.842Z",
-      "checksum": "2599f0dbb50edbe18dbc830c5f272b4c73b216556c95fb6e3aa5b4a6d374edd6"
     }
   },
   {
@@ -101,10 +81,6 @@
     },
     "primaryKey": {
       "ID": "E64D433E-F36B-1410-8560-0041FA62858A"
-    },
-    "sync": {
-      "lastModified": "2026-02-13T21:08:23.844Z",
-      "checksum": "e233c20d633246eac5b869eb61bc6ab1c6c4b15da45e7664982e1c2aa3a4cdad"
     }
   },
   {
@@ -119,10 +95,6 @@
     },
     "primaryKey": {
       "ID": "81D4BC3D-9FEB-EF11-B01A-286B35C04427"
-    },
-    "sync": {
-      "lastModified": "2026-02-13T21:08:23.828Z",
-      "checksum": "cf9e9e9e54b96766aa13261c75a2a0d4b13d93a25bffbbf78e7ff250c8e9898c"
     }
   },
   {
@@ -137,10 +109,6 @@
     },
     "primaryKey": {
       "ID": "6BA617C4-0CBA-4C79-B037-456DF4B03D3D"
-    },
-    "sync": {
-      "lastModified": "2026-02-13T21:08:23.829Z",
-      "checksum": "c02fc6a8323da62ef03046c6bb6e216675d90c7296fe6aa849cbcfb657019384"
     }
   },
   {
@@ -155,10 +123,6 @@
     },
     "primaryKey": {
       "ID": "DB542786-AA10-431B-85B0-7B08CFD5B968"
-    },
-    "sync": {
-      "lastModified": "2025-12-30T23:06:45.429Z",
-      "checksum": "8e554b8e0ccc802155cf33b80424127018b6e4083e710fdddd744dc06dba48a8"
     }
   },
   {
@@ -173,28 +137,20 @@
     },
     "primaryKey": {
       "ID": "372A1572-9836-4846-BD2C-3F613CD6E15C"
-    },
-    "sync": {
-      "lastModified": "2026-06-09T06:31:50.129Z",
-      "checksum": "8c7c2243e7df7cfe7c5a4fd6c933265eb34634006bef2eaaf8a154f39ab4012c"
     }
   },
   {
     "fields": {
       "Name": "Projects",
-      "DisplayName": "Conversation Folders",
-      "Description": "Conversation folders that organize conversations and support folder-level sharing",
-      "Icon": "fa-solid fa-folder",
+      "DisplayName": "Projects",
+      "Description": "Cross-app workspaces that organize docs, conversations, views, queries, inbox threads, meetings, tasks, and domain records with Google-Drive-style User and Role sharing.",
+      "Icon": "fa-solid fa-layer-group",
       "DriverClass": null,
       "EntityID": "@lookup:MJ: Entities.Name=MJ: Projects",
       "CategoryEntityID": null
     },
     "primaryKey": {
       "ID": "88D0DF27-AF8F-43AC-9EC4-2AC314F49355"
-    },
-    "sync": {
-      "lastModified": "2026-11-03T23:46:01.029Z",
-      "checksum": "77b38f69a91e40d6083f5bdeb81433f330a3134581879a1eb665bd902db1c0d9"
     }
   },
   {
@@ -209,10 +165,6 @@
     },
     "primaryKey": {
       "ID": "75118906-967B-49E3-9C6F-AC41DC675986"
-    },
-    "sync": {
-      "lastModified": "2026-12-10T03:03:26.163Z",
-      "checksum": "759760753492d97d2c3c1604ccf3279f86d857a2e256a2ef0067664adf77cb1e"
     }
   },
   {
@@ -227,10 +179,6 @@
     },
     "primaryKey": {
       "ID": "349BB2CB-CDF0-4B3C-99A1-D7E0111C4E2A"
-    },
-    "sync": {
-      "lastModified": "2026-12-10T03:03:26.184Z",
-      "checksum": "df8b9292cb09b037d55b28db5deb5095af1ce30404e396f8fb580dc313cd6dee"
     }
   },
   {
@@ -245,10 +193,6 @@
     },
     "primaryKey": {
       "ID": "4EA358F2-87DC-453D-9CC2-64990F687A89"
-    },
-    "sync": {
-      "lastModified": "2026-12-13T10:14:55.196Z",
-      "checksum": "a2b07d146ed58bf06582063581633b750ed3f8459fbec5276104745646492da4"
     }
   }
 ]

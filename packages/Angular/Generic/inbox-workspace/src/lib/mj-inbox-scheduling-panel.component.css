@@ -576,6 +576,24 @@
   border-top: 1px solid var(--mj-border-subtle);
 }
 
+.mj-sched-btn--copied {
+  background: var(--mj-status-success-bg);
+  border-color: var(--mj-status-success-border);
+  color: var(--mj-status-success-text, var(--mj-status-success));
+}
+
+.mj-sched-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .mj-sched-preview-shell {
   border: 1px solid var(--mj-border-default);
   background: var(--mj-bg-surface);

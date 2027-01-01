@@ -52,7 +52,6 @@ import { SingleDashboardComponent } from './lib/single-dashboard/single-dashboar
 import { SingleQueryComponent } from './lib/single-query/single-query.component';
 import { SingleRecordComponent } from './lib/single-record/single-record.component';
 import { SingleSearchResultComponent } from './lib/single-search-result/single-search-result.component';
-import { UserNotificationsComponent } from './lib/user-notifications/user-notifications.component';
 import { UserProfileComponent } from './lib/user-profile/user-profile.component';
 import { AppRoutingModule, CustomReuseStrategy } from './app-routing.module';
 import { GenericDialogModule } from '@memberjunction/ng-generic-dialog';
@@ -89,7 +88,6 @@ import { PaginationComponent } from '@memberjunction/ng-pagination';
     AddItemComponent,
     DeleteItemComponent,
     EditDashboardComponent,
-    UserNotificationsComponent,
     QueryResource,
     SingleListDetailComponent,
     ListDetailResource,
@@ -151,7 +149,6 @@ import { PaginationComponent } from '@memberjunction/ng-pagination';
     AddItemComponent,
     DeleteItemComponent,
     EditDashboardComponent,
-    UserNotificationsComponent,
     ListDetailResource,
     DashboardPreferencesDialogComponent,
     PublicArtifactGuestComponent

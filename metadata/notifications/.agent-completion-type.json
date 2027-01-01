@@ -15,8 +15,8 @@
     "AllowUserPreference": true,
     "EmailTemplateID": "@lookup:MJ: Templates.Name=Agent Completion - Email",
     "SMSTemplateID": "@lookup:MJ: Templates.Name=Agent Completion - SMS",
-    "Icon": "fa-robot",
-    "Color": "#4CAF50",
+    "Icon": "fa-solid fa-robot",
+    "Color": "#15803D",
     "AutoExpireDays": 7,
     "Priority": 10
   }

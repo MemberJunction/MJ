@@ -17,6 +17,7 @@ import {
 import { FormsModule } from '@angular/forms';
 import { DomSanitizer, type SafeResourceUrl } from '@angular/platform-browser';
 import { RunView, type RunViewParams } from '@memberjunction/core';
+import { ProjectHubEngine, type ProjectRecordLinkSummary } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
   GraphQLDataProvider,
@@ -36,6 +37,7 @@ import {
 } from '@memberjunction/livekit-room-core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MintMediaAccessUrl } from '@memberjunction/ng-media-player';
+import { ProjectsModule } from '@memberjunction/ng-projects';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import {
   BuildReplayPlaylist,
@@ -142,7 +144,7 @@ interface WhiteboardArtifactRow {
   selector: 'mj-meeting-replay',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, FormsModule, MJButtonDirective],
+  imports: [CommonModule, FormsModule, MJButtonDirective, ProjectsModule],
   template: `
     <section class="mj-mr" data-testid="meeting-replay">
       @if (Loading) {
@@ -182,9 +184,26 @@ interface WhiteboardArtifactRow {
                   <i class="fa-solid fa-link" aria-hidden="true"></i> {{ LinkedRecordLabel }}
                 </span>
               }
+              @for (pLink of LinkedProjects; track pLink.ProjectID) {
+                <mj-project-pill
+                  [LinkSummary]="pLink"
+                  Size="xs"
+                  (OpenHub)="OnOpenProjectPill($event.ID)">
+                </mj-project-pill>
+              }
             </div>
           </div>
           <div class="mj-mr__header-actions">
+            <button
+              mjButton
+              type="button"
+              Size="sm"
+              Variant="outline"
+              data-testid="replay-save-to-project-btn"
+              (click)="OpenSaveToProjectDialog()">
+              <i class="fa-solid fa-folder-plus" aria-hidden="true"></i>
+              <span>Save recap &amp; action items to Project</span>
+            </button>
             @if (HasRecording && HasCaptions) {
               <button
                 mjButton
@@ -573,6 +592,17 @@ interface WhiteboardArtifactRow {
           <span>Select a completed meeting to open its recap.</span>
         </div>
       }
+      <mj-link-to-project-dialog
+        [Visible]="ShowSaveToProjectDialog"
+        EntityName="MJ: Meetings"
+        [RecordID]="ResolvedMeeting?.ID || ''"
+        [DisplayLabel]="ResolvedMeeting?.Title || 'Meeting'"
+        DefaultLinkType="Source"
+        [Provider]="Provider"
+        (VisibleChange)="ShowSaveToProjectDialog = $event"
+        (Linked)="OnMeetingLinkedToProject($event)"
+        (Unlinked)="OnMeetingUnlinkedFromProject()">
+      </mj-link-to-project-dialog>
     </section>
   `,
   styles: [
@@ -1439,6 +1469,74 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
     }
   }
 
+  public LinkedProjects: ProjectRecordLinkSummary[] = [];
+  public ShowSaveToProjectDialog = false;
+
+  @Output() public ProjectOpened = new EventEmitter<string>();
+
+  public OpenSaveToProjectDialog(): void {
+    if (!this.ResolvedMeeting) {
+      return;
+    }
+    this.ShowSaveToProjectDialog = true;
+    this.cdr.markForCheck();
+  }
+
+  public OnOpenProjectPill(projectId: string): void {
+    this.ProjectOpened.emit(projectId);
+  }
+
+  public async OnMeetingLinkedToProject(ev: { ProjectID: string; ProjectName: string }): Promise<void> {
+    const meeting = this.ResolvedMeeting;
+    const provider = this.ProviderToUse;
+    const user = provider?.CurrentUser;
+    if (meeting && provider && user) {
+      for (const wb of this.SavedWhiteboards) {
+        await ProjectHubEngine.Instance.LinkRecordToProject(
+          {
+            ProjectID: ev.ProjectID,
+            EntityNameOrID: 'MJ: Artifacts',
+            RecordID: wb.ArtifactID,
+            DisplayLabel: wb.Name,
+            ProjectLinkTypeName: 'Output',
+            Notes: `Meeting whiteboard from ${meeting.Title}`,
+          },
+          user,
+          provider,
+        ).catch(() => undefined);
+      }
+      await this.loadMeetingProjects(meeting.ID);
+    }
+  }
+
+  public OnMeetingUnlinkedFromProject(): void {
+    if (this.ResolvedMeeting) {
+      void this.loadMeetingProjects(this.ResolvedMeeting.ID);
+    }
+  }
+
+  private async loadMeetingProjects(meetingId: string): Promise<void> {
+    const provider = this.ProviderToUse;
+    const user = provider?.CurrentUser;
+    if (!provider || !user || !meetingId) {
+      this.LinkedProjects = [];
+      return;
+    }
+    try {
+      const map = await ProjectHubEngine.Instance.GetProjectsForRecords(
+        'MJ: Meetings',
+        [meetingId],
+        user,
+        provider,
+      );
+      this.LinkedProjects = map.Get(meetingId) ?? [];
+    } catch {
+      this.LinkedProjects = [];
+    } finally {
+      this.cdr.markForCheck();
+    }
+  }
+
   public ngOnDestroy(): void {
     this.revokeCaptionObjectUrl();
   }
@@ -1693,6 +1791,7 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
       }
 
       this.ResolvedMeeting = meeting;
+      void this.loadMeetingProjects(meeting.ID);
       const [segments, transcriptData, chat, whiteboards] = await Promise.all([
         this.loadSegmentsWithUrls(meeting.ID),
         this.loadTranscriptCues(meeting),

@@ -1,0 +1,672 @@
+<div class="mj-proj-form" [class]="'mj-proj-form mj-proj-tone-' + AccentColorKey">
+  <mj-record-form-container
+    #formContainer
+    [Record]="record"
+    [FormComponent]="this"
+    (Navigate)="OnFormNavigate($event)"
+    (DeleteRequested)="OnDeleteRequested()"
+    (FavoriteToggled)="OnFavoriteToggled()"
+    (HistoryRequested)="OnHistoryRequested()"
+    (ListManagementRequested)="OnListManagementRequested()">
+
+    <!-- Sticky Project Hero Header -->
+    <div before-toolbar>
+      <header class="mj-pf-hero">
+        <div class="mj-pf-hero-left">
+          <div class="mj-pf-hero-avatar" aria-hidden="true">
+            <i [class]="ProjectIcon"></i>
+          </div>
+          <div class="mj-pf-hero-meta">
+            <div class="mj-pf-hero-title-row">
+              <h1 class="mj-pf-hero-title">{{ record.Name || 'New Project' }}</h1>
+              @if (Contents) {
+                <mj-badge Tone="info" Variant="subtle" Pill>{{ Contents.Visibility }}</mj-badge>
+                <mj-badge Tone="neutral" Variant="subtle" Pill>{{ Contents.EffectivePermission }}</mj-badge>
+              }
+              @if (record.IsArchived) {
+                <mj-badge Tone="warning" Variant="subtle" Pill>Archived</mj-badge>
+              }
+            </div>
+            @if (record.Description) {
+              <p class="mj-pf-hero-desc">{{ record.Description }}</p>
+            }
+          </div>
+        </div>
+
+        <div class="mj-pf-hero-right">
+          @if (Contents) {
+            <div class="mj-pf-hero-stats">
+              <mj-stat-tile
+                Label="Linked Items"
+                [Value]="Contents.Items.length"
+                IconName="layers"
+                IconTone="info"
+                Tone="info"
+                Size="sm"
+                Level="elevated"
+                Elevation="sm"
+                Interactive
+                (AfterActivate)="NavigateToSection('docs')" />
+              <mj-stat-tile
+                Label="Sub-Projects"
+                [Value]="Contents.SubProjects.length"
+                IconName="activity"
+                IconTone="success"
+                Tone="success"
+                Size="sm"
+                Level="elevated"
+                Elevation="sm"
+                Interactive
+                (AfterActivate)="NavigateToSection('overview')" />
+              <mj-stat-tile
+                Label="Connected Apps"
+                [Value]="Contents.OtherByApplication.length"
+                IconName="database"
+                IconTone="neutral"
+                Tone="neutral"
+                Size="sm"
+                Level="elevated"
+                Elevation="sm"
+                Interactive
+                (AfterActivate)="NavigateToSection('other')" />
+            </div>
+          }
+          @if (record.IsSaved && CanEditProject) {
+            <button
+              type="button"
+              mjButton
+              variant="primary"
+              size="sm"
+              (click)="OpenLinkRecordModal()">
+              <i class="fa-solid fa-link" aria-hidden="true"></i>
+              Link Record
+            </button>
+          }
+        </div>
+      </header>
+    </div>
+
+    <mj-form-panel-slot Entity="MJ: Projects" Slot="before-fields" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
+
+    <!-- 1. Overview Section -->
+    <mj-collapsible-panel
+      SectionKey="overview"
+      SectionName="Overview"
+      Icon="fa-solid fa-house"
+      [Form]="this"
+      [FormContext]="formContext"
+      [DefaultExpanded]="true">
+      <div class="mj-pf-overview">
+        <!-- Core editable properties -->
+        <div class="mj-pf-card">
+          <h3 class="mj-pf-card-title">
+            <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+            Project Details
+          </h3>
+          <div class="mj-pf-field-grid">
+            <mj-form-field
+              [Record]="record"
+              [ShowLabel]="true"
+              FieldName="Name"
+              Type="textbox"
+              [EditMode]="EditMode"
+              [FormContext]="formContext">
+            </mj-form-field>
+            <mj-form-field
+              [Record]="record"
+              [ShowLabel]="true"
+              FieldName="ParentID"
+              Type="textbox"
+              [EditMode]="EditMode"
+              [FormContext]="formContext"
+              LinkType="Record">
+            </mj-form-field>
+            <mj-form-field
+              [Record]="record"
+              [ShowLabel]="true"
+              FieldName="Color"
+              Type="textbox"
+              [EditMode]="EditMode"
+              [FormContext]="formContext">
+            </mj-form-field>
+            <mj-form-field
+              [Record]="record"
+              [ShowLabel]="true"
+              FieldName="Icon"
+              Type="textbox"
+              [EditMode]="EditMode"
+              [FormContext]="formContext">
+            </mj-form-field>
+            <mj-form-field
+              [Record]="record"
+              [ShowLabel]="true"
+              FieldName="OwnerUserID"
+              Type="textbox"
+              [EditMode]="EditMode"
+              [FormContext]="formContext"
+              LinkType="Record">
+            </mj-form-field>
+            <mj-form-field
+              [Record]="record"
+              [ShowLabel]="true"
+              FieldName="IsArchived"
+              Type="checkbox"
+              [EditMode]="EditMode"
+              [FormContext]="formContext">
+            </mj-form-field>
+          </div>
+          <div class="mj-pf-full-field">
+            <mj-form-field
+              [Record]="record"
+              [ShowLabel]="true"
+              FieldName="Description"
+              Type="textarea"
+              [EditMode]="EditMode"
+              [FormContext]="formContext">
+            </mj-form-field>
+          </div>
+        </div>
+
+        <!-- AI & Team Instructions Card -->
+        <div class="mj-pf-card">
+          <div class="mj-pf-card-head">
+            <div>
+              <h3 class="mj-pf-card-title">
+                <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                Project Instructions
+              </h3>
+              <p class="mj-pf-card-sub">
+                Standing context and guardrails automatically surfaced to Chief of Staff, Sage, and project chats.
+              </p>
+            </div>
+            @if (record.IsSaved && CanEditProject && !EditMode && !EditingInstructions) {
+              <button
+                type="button"
+                mjButton
+                variant="outline"
+                size="sm"
+                (click)="StartEditInstructions()">
+                <i class="fa-solid fa-pen" aria-hidden="true"></i>
+                Edit Instructions
+              </button>
+            }
+          </div>
+
+          @if (EditMode) {
+            <mj-form-field
+              [Record]="record"
+              [ShowLabel]="false"
+              FieldName="Instructions"
+              Type="textarea"
+              [EditMode]="true"
+              [FormContext]="formContext">
+            </mj-form-field>
+          } @else if (EditingInstructions) {
+            <textarea
+              class="mj-pf-textarea"
+              rows="5"
+              [(ngModel)]="InstructionsDraft"
+              placeholder="Write goals, naming conventions, key stakeholders, or AI agent instructions for this project...">
+            </textarea>
+            <div class="mj-pf-inline-actions">
+              <button
+                type="button"
+                mjButton
+                variant="primary"
+                size="sm"
+                [disabled]="SavingInstructions"
+                (click)="SaveInstructionsInline()">
+                {{ SavingInstructions ? 'Saving...' : 'Save Instructions' }}
+              </button>
+              <button
+                type="button"
+                mjButton
+                variant="outline"
+                size="sm"
+                [disabled]="SavingInstructions"
+                (click)="CancelEditInstructions()">
+                Cancel
+              </button>
+            </div>
+          } @else if (record.Instructions) {
+            <div class="mj-pf-instructions-text">{{ record.Instructions }}</div>
+          } @else {
+            <div class="mj-pf-empty-inline">
+              No instructions defined yet. Add standing guidance so agents and teammates share the same context.
+            </div>
+          }
+        </div>
+
+        <!-- Sub-Projects Card -->
+        @if (record.IsSaved) {
+          <div class="mj-pf-card">
+            <div class="mj-pf-card-head">
+              <h3 class="mj-pf-card-title">
+                <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
+                Sub-Projects ({{ Contents?.SubProjects?.length || 0 }})
+              </h3>
+              @if (CanEditProject) {
+                <button
+                  type="button"
+                  mjButton
+                  variant="outline"
+                  size="sm"
+                  (click)="ShowNewSubProject = !ShowNewSubProject">
+                  <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                  Sub-Project
+                </button>
+              }
+            </div>
+
+            @if (ShowNewSubProject) {
+              <div class="mj-pf-sub-form">
+                <input
+                  type="text"
+                  class="mj-pf-input"
+                  [(ngModel)]="NewSubProjectName"
+                  placeholder="Sub-project name" />
+                <input
+                  type="text"
+                  class="mj-pf-input"
+                  [(ngModel)]="NewSubProjectDescription"
+                  placeholder="Description (optional)" />
+                <div class="mj-pf-inline-actions">
+                  <button
+                    type="button"
+                    mjButton
+                    variant="primary"
+                    size="sm"
+                    [disabled]="CreatingSubProject || !NewSubProjectName.trim()"
+                    (click)="CreateSubProject()">
+                    {{ CreatingSubProject ? 'Creating...' : 'Create Sub-Project' }}
+                  </button>
+                  <button
+                    type="button"
+                    mjButton
+                    variant="outline"
+                    size="sm"
+                    (click)="ShowNewSubProject = false">
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            }
+
+            @if (Contents && Contents.SubProjects.length > 0) {
+              <div class="mj-pf-sub-list">
+                @for (sub of Contents.SubProjects; track sub.ID) {
+                  <mj-project-pill
+                    [Project]="ToSubProjectSummary(sub)"
+                    Size="md"
+                    [ShowExternalArrow]="true"
+                    (OpenHub)="OpenSubProject(sub.ID)">
+                  </mj-project-pill>
+                }
+              </div>
+            } @else if (!ShowNewSubProject) {
+              <div class="mj-pf-empty-inline">No sub-projects yet.</div>
+            }
+          </div>
+
+          <!-- Pinned Highlights -->
+          @if (PinnedItems.length > 0) {
+            <div class="mj-pf-card">
+              <h3 class="mj-pf-card-title">
+                <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
+                Pinned Highlights
+              </h3>
+              <div class="mj-pf-items-grid">
+                @for (item of PinnedItems; track item.EntityID + ':' + item.RecordID) {
+                  <mj-project-item-card
+                    [Item]="item"
+                    [CanEdit]="CanEditProject"
+                    [Provider]="ProviderToUse"
+                    (OpenRequested)="OnOpenProjectItem($event)"
+                    (UnlinkRequested)="OnUnlinkProjectItem($event)"
+                    (PinToggled)="OnTogglePinProjectItem($event)">
+                  </mj-project-item-card>
+                }
+              </div>
+            </div>
+          }
+        }
+      </div>
+    </mj-collapsible-panel>
+
+    <mj-form-panel-slot Entity="MJ: Projects" Slot="after-fields" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
+
+    <!-- 2. Docs & Artifacts -->
+    <mj-collapsible-panel
+      SectionKey="docs"
+      SectionName="Docs & Artifacts"
+      Icon="fa-solid fa-file-lines"
+      Variant="related-entity"
+      [Form]="this"
+      [FormContext]="formContext"
+      [BadgeCount]="GetSectionRowCount('docs')"
+      [DefaultExpanded]="true">
+      <div class="mj-pf-section-wrap">
+        <div class="mj-pf-section-bar">
+          <input
+            type="text"
+            class="mj-pf-filter"
+            [(ngModel)]="SectionFilterText"
+            placeholder="Filter docs & artifacts..." />
+          @if (CanEditProject && record.IsSaved) {
+            <button type="button" mjButton variant="outline" size="sm" (click)="OpenLinkRecordModal()">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i>
+              Link Doc or Artifact
+            </button>
+          }
+        </div>
+        @if (GetFilteredSectionItems('docs').length === 0) {
+          <div class="mj-pf-empty-box">No docs, files, or artifacts linked to this project yet.</div>
+        } @else {
+          <div class="mj-pf-items-grid">
+            @for (item of GetFilteredSectionItems('docs'); track item.EntityID + ':' + item.RecordID) {
+              <mj-project-item-card
+                [Item]="item"
+                [CanEdit]="CanEditProject"
+                [Provider]="ProviderToUse"
+                (OpenRequested)="OnOpenProjectItem($event)"
+                (UnlinkRequested)="OnUnlinkProjectItem($event)"
+                (PinToggled)="OnTogglePinProjectItem($event)">
+              </mj-project-item-card>
+            }
+          </div>
+        }
+      </div>
+    </mj-collapsible-panel>
+
+    <!-- 3. Chats -->
+    <mj-collapsible-panel
+      SectionKey="chats"
+      SectionName="Chats"
+      Icon="fa-solid fa-comments"
+      Variant="related-entity"
+      [Form]="this"
+      [FormContext]="formContext"
+      [BadgeCount]="GetSectionRowCount('chats')"
+      [DefaultExpanded]="true">
+      <div class="mj-pf-section-wrap">
+        @if (GetFilteredSectionItems('chats').length === 0) {
+          <div class="mj-pf-empty-box">No AI chats or conversations linked to this project yet.</div>
+        } @else {
+          <div class="mj-pf-items-grid">
+            @for (item of GetFilteredSectionItems('chats'); track item.EntityID + ':' + item.RecordID) {
+              <mj-project-item-card
+                [Item]="item"
+                [CanEdit]="CanEditProject"
+                [Provider]="ProviderToUse"
+                (OpenRequested)="OnOpenProjectItem($event)"
+                (UnlinkRequested)="OnUnlinkProjectItem($event)"
+                (PinToggled)="OnTogglePinProjectItem($event)">
+              </mj-project-item-card>
+            }
+          </div>
+        }
+      </div>
+    </mj-collapsible-panel>
+
+    <!-- 4. Views & Queries -->
+    <mj-collapsible-panel
+      SectionKey="views-queries"
+      SectionName="Views & Queries"
+      Icon="fa-solid fa-table-columns"
+      Variant="related-entity"
+      [Form]="this"
+      [FormContext]="formContext"
+      [BadgeCount]="GetSectionRowCount('views-queries')"
+      [DefaultExpanded]="true">
+      <div class="mj-pf-section-wrap">
+        @if (GetFilteredSectionItems('views-queries').length === 0) {
+          <div class="mj-pf-empty-box">No Data Explorer views, SQL queries, or dashboards linked yet.</div>
+        } @else {
+          <div class="mj-pf-items-grid">
+            @for (item of GetFilteredSectionItems('views-queries'); track item.EntityID + ':' + item.RecordID) {
+              <mj-project-item-card
+                [Item]="item"
+                [CanEdit]="CanEditProject"
+                [Provider]="ProviderToUse"
+                (OpenRequested)="OnOpenProjectItem($event)"
+                (UnlinkRequested)="OnUnlinkProjectItem($event)"
+                (PinToggled)="OnTogglePinProjectItem($event)">
+              </mj-project-item-card>
+            }
+          </div>
+        }
+      </div>
+    </mj-collapsible-panel>
+
+    <!-- 5. Inbox -->
+    <mj-collapsible-panel
+      SectionKey="inbox"
+      SectionName="Inbox"
+      Icon="fa-solid fa-inbox"
+      Variant="related-entity"
+      [Form]="this"
+      [FormContext]="formContext"
+      [BadgeCount]="GetSectionRowCount('inbox')"
+      [DefaultExpanded]="true">
+      <div class="mj-pf-section-wrap">
+        @if (GetFilteredSectionItems('inbox').length === 0) {
+          <div class="mj-pf-empty-box">No Inbox threads linked to this project yet. Link threads directly from Unified Inbox or via Inbox triage rules.</div>
+        } @else {
+          <div class="mj-pf-items-grid">
+            @for (item of GetFilteredSectionItems('inbox'); track item.EntityID + ':' + item.RecordID) {
+              <mj-project-item-card
+                [Item]="item"
+                [CanEdit]="CanEditProject"
+                [Provider]="ProviderToUse"
+                (OpenRequested)="OnOpenProjectItem($event)"
+                (UnlinkRequested)="OnUnlinkProjectItem($event)"
+                (PinToggled)="OnTogglePinProjectItem($event)">
+              </mj-project-item-card>
+            }
+          </div>
+        }
+      </div>
+    </mj-collapsible-panel>
+
+    <!-- 6. Meetings -->
+    <mj-collapsible-panel
+      SectionKey="meetings"
+      SectionName="Meetings"
+      Icon="fa-solid fa-video"
+      Variant="related-entity"
+      [Form]="this"
+      [FormContext]="formContext"
+      [BadgeCount]="GetSectionRowCount('meetings')"
+      [DefaultExpanded]="true">
+      <div class="mj-pf-section-wrap">
+        @if (GetFilteredSectionItems('meetings').length === 0) {
+          <div class="mj-pf-empty-box">No meetings, recordings, or notetaker recaps linked yet.</div>
+        } @else {
+          <div class="mj-pf-items-grid">
+            @for (item of GetFilteredSectionItems('meetings'); track item.EntityID + ':' + item.RecordID) {
+              <mj-project-item-card
+                [Item]="item"
+                [CanEdit]="CanEditProject"
+                [Provider]="ProviderToUse"
+                (OpenRequested)="OnOpenProjectItem($event)"
+                (UnlinkRequested)="OnUnlinkProjectItem($event)"
+                (PinToggled)="OnTogglePinProjectItem($event)">
+              </mj-project-item-card>
+            }
+          </div>
+        }
+      </div>
+    </mj-collapsible-panel>
+
+    <!-- 7. Members & Permissions -->
+    <mj-collapsible-panel
+      SectionKey="members"
+      SectionName="Members & Permissions"
+      Icon="fa-solid fa-users"
+      Variant="related-entity"
+      [Form]="this"
+      [FormContext]="formContext"
+      [DefaultExpanded]="true">
+      @if (record.IsSaved) {
+        <div class="mj-pf-card">
+          <mj-resource-permissions
+            [ResourceTypeID]="ProjectsResourceTypeID"
+            [ResourceRecordID]="record.ID"
+            [ShowSaveButton]="true"
+            [ShowUserErrorMessages]="true"
+            [AllowAddPermissions]="CanManageMembers"
+            [AllowEditPermissions]="CanManageMembers"
+            [AllowDeletePermissions]="CanManageMembers">
+          </mj-resource-permissions>
+        </div>
+      } @else {
+        <div class="mj-pf-empty-box">Save this project first to manage User and Role sharing permissions.</div>
+      }
+    </mj-collapsible-panel>
+
+    <!-- 8. Other (Auto-Grouped by MJ: Applications) -->
+    <mj-collapsible-panel
+      SectionKey="other"
+      SectionName="Other"
+      Icon="fa-solid fa-cubes"
+      Variant="related-entity"
+      [Form]="this"
+      [FormContext]="formContext"
+      [BadgeCount]="GetSectionRowCount('other')"
+      [DefaultExpanded]="true">
+      <div class="mj-pf-section-wrap">
+        @if (!Contents || Contents.OtherByApplication.length === 0) {
+          <div class="mj-pf-empty-box">
+            No other application records linked yet. Any linked CRM, Tasks, Planning, or custom entity record automatically groups here by its MemberJunction Application.
+          </div>
+        } @else {
+          @for (group of Contents.OtherByApplication; track group.ApplicationID) {
+            <div class="mj-pf-app-group">
+              <div class="mj-pf-app-group-head">
+                <i [class]="group.ApplicationIcon || 'fa-solid fa-cubes'" aria-hidden="true"></i>
+                <span>{{ group.ApplicationName }}</span>
+                <span class="mj-pf-app-count">{{ group.Items.length }}</span>
+              </div>
+              <div class="mj-pf-items-grid">
+                @for (item of group.Items; track item.EntityID + ':' + item.RecordID) {
+                  <mj-project-item-card
+                    [Item]="item"
+                    [CanEdit]="CanEditProject"
+                    [Provider]="ProviderToUse"
+                    (OpenRequested)="OnOpenProjectItem($event)"
+                    (UnlinkRequested)="OnUnlinkProjectItem($event)"
+                    (PinToggled)="OnTogglePinProjectItem($event)">
+                  </mj-project-item-card>
+                }
+              </div>
+            </div>
+          }
+        }
+      </div>
+    </mj-collapsible-panel>
+
+    <!-- Open App Form Contributions slot (bizapps-tasks, bizapps-planning, etc.) -->
+    <mj-form-panel-slot Entity="MJ: Projects" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
+  </mj-record-form-container>
+</div>
+
+<!-- Link Any Record Modal -->
+<mj-dialog
+  [Visible]="ShowLinkRecordDialog"
+  Title="Link Record to Project"
+  Width="520px"
+  (Close)="ShowLinkRecordDialog = false">
+  <div class="mj-pf-modal-body">
+    <div class="mj-pf-modal-field">
+      <label class="mj-pf-modal-label" for="mj-pf-ent">Entity</label>
+      <select
+        id="mj-pf-ent"
+        class="mj-pf-input"
+        [(ngModel)]="SelectedLinkEntityName"
+        (ngModelChange)="SelectedLinkRecordID = ''; SearchLinkableRecords()">
+        @for (ent of LinkableEntities; track ent.ID) {
+          <option [value]="ent.Name">{{ ent.DisplayName || ent.Name }}</option>
+        }
+      </select>
+    </div>
+    <div class="mj-pf-modal-field">
+      <label class="mj-pf-modal-label" for="mj-pf-search">Find Record</label>
+      <div class="mj-pf-search-row">
+        <input
+          id="mj-pf-search"
+          type="text"
+          class="mj-pf-input"
+          [(ngModel)]="LinkRecordSearch"
+          (keydown.enter)="SearchLinkableRecords()"
+          placeholder="Search by record name..." />
+        <button type="button" mjButton variant="outline" size="sm" (click)="SearchLinkableRecords()">
+          Search
+        </button>
+      </div>
+      <div class="mj-pf-match-list">
+        @if (SearchingRecords) {
+          <div class="mj-pf-empty-inline">Searching...</div>
+        } @else if (LinkRecordMatches.length === 0) {
+          <div class="mj-pf-empty-inline">No matching records found.</div>
+        } @else {
+          @for (m of LinkRecordMatches; track m.ID) {
+            <button
+              type="button"
+              class="mj-pf-match-row"
+              [class.mj-pf-match-row--active]="SelectedLinkRecordID === m.ID"
+              (click)="OnSelectLinkRecordMatch(m)">
+              <span>{{ m.Label }}</span>
+              @if (SelectedLinkRecordID === m.ID) {
+                <i class="fa-solid fa-check" aria-hidden="true"></i>
+              }
+            </button>
+          }
+        }
+      </div>
+    </div>
+    <div class="mj-pf-modal-grid">
+      <div class="mj-pf-modal-field">
+        <label class="mj-pf-modal-label" for="mj-pf-ltype">Relationship</label>
+        <select id="mj-pf-ltype" class="mj-pf-input" [(ngModel)]="SelectedLinkTypeName">
+          <option value="Reference">Reference</option>
+          <option value="Member">Member</option>
+          <option value="Deliverable">Deliverable</option>
+          <option value="Source">Source</option>
+          <option value="Output">Output</option>
+        </select>
+      </div>
+      <label class="mj-pf-modal-check">
+        <input type="checkbox" [(ngModel)]="LinkRecordPinned" />
+        <span>Pin to Overview</span>
+      </label>
+    </div>
+    <div class="mj-pf-modal-field">
+      <label class="mj-pf-modal-label" for="mj-pf-notes">Notes (optional)</label>
+      <input
+        id="mj-pf-notes"
+        type="text"
+        class="mj-pf-input"
+        [(ngModel)]="LinkRecordNotes"
+        placeholder="Why does this record belong to the project?" />
+    </div>
+  </div>
+  <mj-dialog-actions>
+    <button
+      type="button"
+      mjButton
+      variant="primary"
+      [disabled]="!SelectedLinkRecordID || LinkingRecord"
+      (click)="ConfirmLinkRecord()">
+      <i class="fa-solid fa-link" aria-hidden="true"></i>
+      {{ LinkingRecord ? 'Linking...' : 'Link Record' }}
+    </button>
+    <button
+      type="button"
+      mjButton
+      variant="outline"
+      [disabled]="LinkingRecord"
+      (click)="ShowLinkRecordDialog = false">
+      Cancel
+    </button>
+  </mj-dialog-actions>
+</mj-dialog>

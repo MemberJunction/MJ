@@ -122,6 +122,7 @@ Schema Files/
 # Keep hand-written documentation alongside generated TypeDoc output.
 /docs/*
 !/docs/assets/
+!/docs/images/
 !/docs/decisions/
 !/docs/performance/
 !/docs/telemetry-shareable-schema.md

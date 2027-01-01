@@ -1623,11 +1623,39 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
     const driverSyncSpy = vi.fn().mockResolvedValue({ SyncedThreads: 0, SyncedMessages: 0, NewMessageIDs: [], NextCursorJSON: null });
     vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue({ SyncAccount: driverSyncSpy } as unknown as ReturnType<typeof svc.ChannelRegistry.ResolveDriver>);
 
-    // 1. R3-M07: Unrestricted background job (no AllowedDriverClasses) skips non-inbound Slack inside lease without calling provider!
-    const slackBgRes = await svc.SyncAccount(fakeProvider, alice, ACCT_A_ID, false, { Mode: 'background' });
-    expect(slackBgRes.Success).toBe(true);
-    expect(slackBgRes.SyncedMessages).toBe(0);
+    vi.spyOn(
+      svc as unknown as { loadIncompleteIngestionMessageIds: () => Promise<{ MessageIDs: string[]; QueryFailed: boolean }> },
+      'loadIncompleteIngestionMessageIds',
+    ).mockResolvedValue({ MessageIDs: [], QueryFailed: false });
+    vi.spyOn(
+      svc as unknown as { loadPendingRuleRetryMessageIds: () => Promise<{ MessageIDs: string[]; QueryFailed: boolean }> },
+      'loadPendingRuleRetryMessageIds',
+    ).mockResolvedValue({ MessageIDs: [], QueryFailed: false });
+    vi.spyOn(
+      svc as unknown as { ReconcilePendingSnoozeMirrors: () => Promise<void> },
+      'ReconcilePendingSnoozeMirrors',
+    ).mockResolvedValue(undefined);
+    vi.spyOn(
+      svc as unknown as {
+        commitAccountSyncBookkeeping: () => Promise<{ Committed: boolean; Reason: string; ShouldSendReauthNotification: boolean }>;
+      },
+      'commitAccountSyncBookkeeping',
+    ).mockResolvedValue({ Committed: true, Reason: 'OK', ShouldSendReauthNotification: false });
+
+    // 1. R3-M07: Unrestricted background job (no AllowedDriverClasses) now covers inbound-capable Slack inside lease,
+    //    while an explicit AllowedDriverClasses filter excluding Slack still skips it without calling provider!
+    const slackExcludedBgRes = await svc.SyncAccount(fakeProvider, alice, ACCT_A_ID, false, {
+      Mode: 'background',
+      AllowedDriverClasses: ['OutlookGraph'],
+    });
+    expect(slackExcludedBgRes.Success).toBe(true);
+    expect(slackExcludedBgRes.SyncedMessages).toBe(0);
     expect(driverSyncSpy).not.toHaveBeenCalled();
+
+    const slackIncludedBgRes = await svc.SyncAccount(fakeProvider, alice, ACCT_A_ID, false, { Mode: 'background' });
+    expect(slackIncludedBgRes.Success).toBe(true);
+    expect(driverSyncSpy).toHaveBeenCalledTimes(1);
+    driverSyncSpy.mockClear();
 
     // 2. R3-H09: auto_foreground respects active future Throttled cooldown without calling provider!
     activeAccount = {
@@ -1654,24 +1682,6 @@ describe('Inbox Scheduled Background Sync — Lease, Backoff, Retry-After & Poli
     expect(driverSyncSpy).not.toHaveBeenCalled();
 
     // 4. R3-H09: auto_foreground AUTOMATICALLY RESUMES an expired Throttled account!
-    vi.spyOn(
-      svc as unknown as { loadIncompleteIngestionMessageIds: () => Promise<{ MessageIDs: string[]; QueryFailed: boolean }> },
-      'loadIncompleteIngestionMessageIds',
-    ).mockResolvedValue({ MessageIDs: [], QueryFailed: false });
-    vi.spyOn(
-      svc as unknown as { loadPendingRuleRetryMessageIds: () => Promise<{ MessageIDs: string[]; QueryFailed: boolean }> },
-      'loadPendingRuleRetryMessageIds',
-    ).mockResolvedValue({ MessageIDs: [], QueryFailed: false });
-    vi.spyOn(
-      svc as unknown as { ReconcilePendingSnoozeMirrors: () => Promise<void> },
-      'ReconcilePendingSnoozeMirrors',
-    ).mockResolvedValue(undefined);
-    vi.spyOn(
-      svc as unknown as {
-        commitAccountSyncBookkeeping: () => Promise<{ Committed: boolean; Reason: string; ShouldSendReauthNotification: boolean }>;
-      },
-      'commitAccountSyncBookkeeping',
-    ).mockResolvedValue({ Committed: true, Reason: 'OK', ShouldSendReauthNotification: false });
     activeAccount = {
       ...activeAccount,
       HealthStatus: 'Throttled',

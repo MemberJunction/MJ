@@ -68,7 +68,6 @@ function createHarness(options: {
   Reflect.set(shell, 'UnreadNotificationCount', 0);
   Reflect.set(shell, 'MobileNavOpen', false);
   Reflect.set(shell, 'UserMenuVisible', false);
-  Reflect.set(shell, 'NotificationsPopoverOpen', false);
   Reflect.set(shell, 'ActivityOpen', false);
   Reflect.set(shell, 'IsSearchOpen', false);
   Reflect.set(shell, '_chromeFlags', null);
@@ -175,7 +174,6 @@ describe('ShellComponent per-app shell layout', () => {
     const { shell, applyShellLayout } = createHarness();
     shell.MobileNavOpen = true;
     shell.UserMenuVisible = true;
-    shell.NotificationsPopoverOpen = true;
     shell.ActivityOpen = true;
     shell.IsSearchOpen = true;
 
@@ -186,7 +184,6 @@ describe('ShellComponent per-app shell layout', () => {
 
     expect(shell.MobileNavOpen).toBe(false);
     expect(shell.UserMenuVisible).toBe(false);
-    expect(shell.NotificationsPopoverOpen).toBe(false);
     expect(shell.ActivityOpen).toBe(false);
     expect(shell.IsSearchOpen).toBe(false);
   });

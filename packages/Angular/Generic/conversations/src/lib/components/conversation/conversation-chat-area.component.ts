@@ -2,7 +2,7 @@ import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ChangeDetect
 import { CdkOverlayOrigin, type ConnectedPosition } from '@angular/cdk/overlay';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { BaseEntity, BaseEntityEvent, UserInfo, RunView, RunQuery, CompositeKey, LogStatusEx, TransformSimpleObjectToEntityObject, DataSnapshot } from '@memberjunction/core';
-import { MJConversationEntity, MJConversationDetailEntity, type MJUserEntity, type MJUserSettingEntity, MJAIAgentRunEntity, MJArtifactEntity, MJTaskEntity, type MJAIAgentConfigurationEntity, ArtifactMetadataEngine, ConversationEngine, ShouldReplaceDetailAgentRun, CONVERSATIONS_FORK_AUTHORIZATION, CONVERSATIONS_FORKING_SETTING_KEY, UserInfoEngine, ConversationDetailComplete, RatingJSON, ArtifactJSON, ConversationBranchRow, WorkflowSaveOperation, type WorkflowSaveInput, type ConversationScope, type CreateForkInput, type MJConversationBranchEntity, type ForkPoint, type ForkKind, type ForkParticipant, type ForkSummary } from '@memberjunction/core-entities';
+import { MJConversationEntity, MJConversationDetailEntity, type MJProjectEntity, type MJUserEntity, type MJUserSettingEntity, MJAIAgentRunEntity, MJArtifactEntity, MJTaskEntity, type MJAIAgentConfigurationEntity, ArtifactMetadataEngine, ConversationEngine, ShouldReplaceDetailAgentRun, CONVERSATIONS_FORK_AUTHORIZATION, CONVERSATIONS_FORKING_SETTING_KEY, UserInfoEngine, ConversationDetailComplete, RatingJSON, ArtifactJSON, ConversationBranchRow, WorkflowSaveOperation, type WorkflowSaveInput, type ConversationScope, type CreateForkInput, type MJConversationBranchEntity, type ForkPoint, type ForkKind, type ForkParticipant, type ForkSummary } from '@memberjunction/core-entities';
 import { MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, CaptureDataSnapshotCommand, AppContextSnapshot, ConversationUtility, OpenResourceCommand, type ExecuteAgentResult, type WorkflowSpec, type TaskGraphSpec } from "@memberjunction/ai-core-plus";
 import { ActionableCommandRequest, UICommandHandlerService } from '../../services/ui-command-handler.service';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -43,6 +43,7 @@ import { ConversationEmptyStateComponent } from './conversation-empty-state.comp
 import { TestFeedbackDialogData, TestFeedbackDialogResult } from '@memberjunction/ng-testing';
 import { DialogService as ConversationsDialogService } from '../../services/dialog.service';
 import { ConfirmMoveIntoFolder } from '../../utils/folder-move';
+import { GetProjectColorClass, NormalizeProjectIcon } from '../../utils/project-ux-core';
 import { Subject, firstValueFrom } from 'rxjs';
 import { debounceTime, filter, map, takeUntil } from 'rxjs/operators';
 import { ConversationStreamingService } from '../../services/conversation-streaming.service';
@@ -743,6 +744,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   @Input() set isNewConversation(value: boolean) {
     this.IsNewConversation = value;
   }
+
+  /** Optional target Project ID for a new unsaved conversation (assigned on first message). */
+  @Input() PendingProjectId: string | null = null;
 
   // Using getter/setter to ensure correct type handling
   private _pendingMessage: string | null = null;
@@ -2414,6 +2418,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     this.ShowMembersModal = value;
   }
   public ShowProjectSelector: boolean = false;
+  private projectSelectorReturnFocusEl: HTMLElement | null = null;
 
   /** @deprecated Use {@link ShowProjectSelector}. */
   public get showProjectSelector(): boolean {
@@ -7764,11 +7769,53 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     }
   }
 
+  /** Currently assigned project entity for the active conversation (if loaded in engine). */
+  public get ActiveProject(): MJProjectEntity | null {
+    const pid = this.Conversation?.ProjectID;
+    if (!pid) return null;
+    return this.engine?.Projects?.find((p) => UUIDsEqual(p.ID, pid)) ?? null;
+  }
+
+  /** Project entity matching {@link PendingProjectId} while composing a new unsaved conversation. */
+  public get PendingProject(): MJProjectEntity | null {
+    if (!this.PendingProjectId) return null;
+    return this.engine?.Projects?.find((p) => UUIDsEqual(p.ID, this.PendingProjectId)) ?? null;
+  }
+
+  /** Semantic color class for the active (or pending new-chat) project pill. */
+  public get ActiveProjectColorClass(): string {
+    return GetProjectColorClass(this.ActiveProject?.Color ?? this.PendingProject?.Color);
+  }
+
+  /** Normalized Font Awesome icon token for the active (or pending new-chat) project pill. */
+  public get ActiveProjectIcon(): string {
+    return NormalizeProjectIcon(this.ActiveProject?.Icon ?? this.PendingProject?.Icon, 'fa-folder');
+  }
+
+  /** True when the current user can assign or change this conversation's project. */
+  public get CanAssignProject(): boolean {
+    if (!this.Conversation || this.EffectiveReadOnly || !this.CurrentUser) {
+      return false;
+    }
+    return this.engine?.CanMoveConversation?.(this.Conversation, this.CurrentUser.ID) ?? true;
+  }
+
   OpenProjectSelector(): void {
-    if (this.EffectiveReadOnly) {
+    if (this.EffectiveReadOnly || !this.CanAssignProject) {
       return;
     }
+    this.projectSelectorReturnFocusEl =
+      typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
     this.ShowProjectSelector = true;
+  }
+
+  /** Closes the Assign to Project command palette and restores focus to the trigger element. */
+  public CloseProjectSelector(): void {
+    if (!this.ShowProjectSelector) return;
+    this.ShowProjectSelector = false;
+    const returnEl = this.projectSelectorReturnFocusEl;
+    this.projectSelectorReturnFocusEl = null;
+    queueMicrotask(() => returnEl?.focus?.());
   }
 
   /** @deprecated Use {@link OpenProjectSelector}. */
@@ -8217,13 +8264,13 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     // Only the owner moves a conversation (the server refuses anyone else), and a move of an inheriting
     // conversation into a Shared or Public folder shares it, so it asks first: the same rules as the list.
     if (!this.CurrentUser || !this.engine.CanMoveConversation(this.Conversation, this.CurrentUser.ID)) {
-      await this.confirmDialog.alert('Cannot Move', "Only the conversation's owner can move it to another folder.");
+      await this.confirmDialog.alert('Cannot Move', "Only the conversation's owner can move it to another project.");
       return;
     }
     if (!(await ConfirmMoveIntoFolder(this.confirmDialog, this.engine, projectId, [this.Conversation]))) return;
     try {
       await this.engine.SaveConversation(this.Conversation.ID, { ProjectID: projectId }, this.CurrentUser);
-      this.ShowProjectSelector = false;
+      this.CloseProjectSelector();
     } catch (error) {
       console.error(projectId ? 'Failed to assign project:' : 'Failed to remove project:', error);
     }
@@ -9557,7 +9604,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         this.EnvironmentId,
         this.CurrentUser,
         undefined,
-        undefined,
+        this.PendingProjectId ?? undefined,
         {
           applicationScope: effectiveScope,
           applicationId: effectiveScope === 'Global' ? null : this.ApplicationId,

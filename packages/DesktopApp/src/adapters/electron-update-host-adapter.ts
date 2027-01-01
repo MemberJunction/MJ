@@ -104,6 +104,10 @@ export interface ElectronUpdateHostAdapterOptions {
     readonly MinSupportedClientVersion?: string;
     readonly ReleaseNotesUrl?: string;
     readonly ResolvePolicy?: () => Promise<DesktopUpdatePolicy> | DesktopUpdatePolicy;
+    /** Invoked right before `autoUpdater.QuitAndInstall()` so hide-to-tray shells allow windows to close cleanly. */
+    readonly OnBeforeQuitForUpdate?: () => void;
+    /** Invoked if `autoUpdater.QuitAndInstall()` throws so the shell can revert its quitting guard. */
+    readonly OnQuitForUpdateFailed?: () => void;
     readonly SnapshotStorageKey?: string;
     readonly ProgressThrottleMs?: number;
     readonly Now?: () => number;
@@ -181,6 +185,8 @@ export class ElectronUpdateHostAdapter {
     private readonly stateStore?: DesktopStateStore;
     private readonly workspaceStateProvider?: DesktopWorkspaceStateProvider;
     private readonly resolvePolicy?: ElectronUpdateHostAdapterOptions['ResolvePolicy'];
+    private readonly onBeforeQuitForUpdate?: () => void;
+    private readonly onQuitForUpdateFailed?: () => void;
     private readonly snapshotStorageKey: string;
     private readonly progressThrottleMs: number;
     private readonly now: () => number;
@@ -198,6 +204,8 @@ export class ElectronUpdateHostAdapter {
         this.stateStore = options.StateStore;
         this.workspaceStateProvider = options.WorkspaceStateProvider;
         this.resolvePolicy = options.ResolvePolicy;
+        this.onBeforeQuitForUpdate = options.OnBeforeQuitForUpdate;
+        this.onQuitForUpdateFailed = options.OnQuitForUpdateFailed;
         this.snapshotStorageKey = options.SnapshotStorageKey ?? DEFAULT_WORKSPACE_SNAPSHOT_KEY;
         this.progressThrottleMs = options.ProgressThrottleMs ?? DEFAULT_PROGRESS_EMIT_THROTTLE_MS;
         this.now = options.Now ?? (() => Date.now());
@@ -289,9 +297,11 @@ export class ElectronUpdateHostAdapter {
         }
 
         await this.persistWorkspaceSnapshotBeforeRestart();
+        this.onBeforeQuitForUpdate?.();
         try {
             this.autoUpdater.QuitAndInstall(false, true);
         } catch (err) {
+            this.onQuitForUpdateFailed?.();
             const msg = err instanceof Error ? err.message : 'quitAndInstall failed';
             this.recoverToIdleWithError(buildError('apply-failed', msg, true));
             throw err;

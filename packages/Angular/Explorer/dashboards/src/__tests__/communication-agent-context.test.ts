@@ -60,6 +60,8 @@ describe('communicationTabLabel', () => {
         expect(CommunicationTabLabel('logs')).toBe('Logs');
         expect(CommunicationTabLabel('providers')).toBe('Providers');
         expect(CommunicationTabLabel('templates')).toBe('Templates');
+        expect(CommunicationTabLabel('notification-channels')).toBe('Notification Channels');
+        expect(CommunicationTabLabel('notification-preview')).toBe('Notification Preview');
         expect(CommunicationTabLabel('runs')).toBe('Runs');
         expect(CommunicationTabLabel('compliance')).toBe('Compliance & Admin');
         expect(CommunicationTabLabel('settings')).toBe('Settings');

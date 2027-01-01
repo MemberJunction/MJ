@@ -56,6 +56,14 @@ export interface DesktopMediaPermissionsView {
   readonly Screen: DesktopMediaAccessStatus;
 }
 
+/** Background-resident, Launch-at-Login, and snooze-pause settings surfaced in Tray Popover UI. */
+export interface DesktopResidentSettingsView {
+  readonly KeepRunningInBackground: boolean;
+  readonly LaunchAtLogin: boolean;
+  readonly WindowsTrayNoticeShown: boolean;
+  readonly PausedUntilIso: string | null;
+}
+
 const INITIAL_MINIBAR_STATE: RealtimeMiniBarState = {
   Active: false,
   Status: 'disconnected',
@@ -362,6 +370,64 @@ export class DesktopCompanionBridgeService implements OnDestroy {
     return parsed;
   }
 
+  public async OpenNotificationSettings(): Promise<boolean> {
+    const bridge = this.getFullBridge();
+    if (bridge?.Notifications && typeof bridge.Notifications.OpenOSSettings === 'function') {
+      return bridge.Notifications.OpenOSSettings();
+    }
+    return this.OpenSystemPreferences('notifications');
+  }
+
+  public async GetResidentSettings(): Promise<DesktopResidentSettingsView> {
+    const bridge = this.getFullBridge();
+    if (!bridge?.Notifications || typeof bridge.Notifications.GetResidentSettings !== 'function') {
+      return {
+        KeepRunningInBackground: true,
+        LaunchAtLogin: false,
+        WindowsTrayNoticeShown: false,
+        PausedUntilIso: null,
+      };
+    }
+    const raw = await bridge.Notifications.GetResidentSettings();
+    return parseResidentSettingsView(raw);
+  }
+
+  public async SetResidentSettings(patch: {
+    readonly KeepRunningInBackground?: boolean;
+    readonly LaunchAtLogin?: boolean;
+    readonly PausedUntilIso?: string | null;
+  }): Promise<DesktopResidentSettingsView> {
+    const bridge = this.getFullBridge();
+    if (!bridge?.Notifications || typeof bridge.Notifications.SetResidentSettings !== 'function') {
+      return {
+        KeepRunningInBackground: patch.KeepRunningInBackground ?? true,
+        LaunchAtLogin: patch.LaunchAtLogin ?? false,
+        WindowsTrayNoticeShown: false,
+        PausedUntilIso: patch.PausedUntilIso ?? null,
+      };
+    }
+    const body: JsonObject = {};
+    if (patch.KeepRunningInBackground !== undefined) {
+      body['KeepRunningInBackground'] = patch.KeepRunningInBackground;
+    }
+    if (patch.LaunchAtLogin !== undefined) {
+      body['LaunchAtLogin'] = patch.LaunchAtLogin;
+    }
+    if (patch.PausedUntilIso !== undefined) {
+      body['PausedUntilIso'] = patch.PausedUntilIso;
+    }
+    const raw = await bridge.Notifications.SetResidentSettings(body);
+    return parseResidentSettingsView(raw);
+  }
+
+  public async MarkNotificationRead(notificationId: string): Promise<boolean> {
+    const companion = this.getCompanionBridge();
+    if (!companion || typeof companion.MarkNotificationRead !== 'function') {
+      return false;
+    }
+    return companion.MarkNotificationRead(notificationId);
+  }
+
   public async QuitApp(): Promise<void> {
     const companion = this.getCompanionBridge();
     if (companion) {
@@ -665,6 +731,12 @@ function parseRecentItems(raw: object | string | number | boolean | null | undef
     const recordKey = Reflect.get(item, 'RecordKey');
     const conversationId = Reflect.get(item, 'ConversationId');
     const deepLinkUrl = Reflect.get(item, 'DeepLinkUrl');
+    const notificationId = Reflect.get(item, 'NotificationId');
+    const needsAction = Reflect.get(item, 'NeedsAction');
+    const priority = Reflect.get(item, 'Priority');
+    const isUnread = Reflect.get(item, 'IsUnread');
+    const createdAt = Reflect.get(item, 'CreatedAt');
+    const inboxPath = Reflect.get(item, 'InboxPath');
     if (
       typeof id === 'string' &&
       typeof title === 'string' &&
@@ -679,10 +751,26 @@ function parseRecentItems(raw: object | string | number | boolean | null | undef
         ...(typeof recordKey === 'string' ? { RecordKey: recordKey } : {}),
         ...(typeof conversationId === 'string' ? { ConversationId: conversationId } : {}),
         ...(typeof deepLinkUrl === 'string' ? { DeepLinkUrl: deepLinkUrl } : {}),
+        ...(typeof notificationId === 'string' ? { NotificationId: notificationId } : {}),
+        ...(typeof needsAction === 'boolean' ? { NeedsAction: needsAction } : {}),
+        ...(priority === 'Low' || priority === 'Normal' || priority === 'High' ? { Priority: priority } : {}),
+        ...(typeof isUnread === 'boolean' ? { IsUnread: isUnread } : {}),
+        ...(typeof createdAt === 'string' ? { CreatedAt: createdAt } : {}),
+        ...(typeof inboxPath === 'string' ? { InboxPath: inboxPath } : {}),
       });
     }
   }
   return out;
+}
+
+function parseResidentSettingsView(raw: JsonObject): DesktopResidentSettingsView {
+  const pausedRaw = Reflect.get(raw, 'PausedUntilIso');
+  return {
+    KeepRunningInBackground: Reflect.get(raw, 'KeepRunningInBackground') !== false,
+    LaunchAtLogin: Reflect.get(raw, 'LaunchAtLogin') === true,
+    WindowsTrayNoticeShown: Reflect.get(raw, 'WindowsTrayNoticeShown') === true,
+    PausedUntilIso: typeof pausedRaw === 'string' && pausedRaw.trim().length > 0 ? pausedRaw.trim() : null,
+  };
 }
 
 function isValidMiniBarAction(action: string): action is RealtimeMiniBarActionType {

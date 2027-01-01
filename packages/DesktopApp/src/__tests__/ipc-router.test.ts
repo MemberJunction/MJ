@@ -335,8 +335,8 @@ afterEach(() => {
 describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
     it('wires every DESKTOP_IPC_CHANNELS channel end-to-end from preload bridge to adapters and controllers', async () => {
         const h = await createIpcHarness();
-        expect(Object.values(DESKTOP_IPC_CHANNELS)).toHaveLength(80);
-        expect(h.Router.RegisteredChannels).toHaveLength(80);
+        expect(Object.values(DESKTOP_IPC_CHANNELS)).toHaveLength(85);
+        expect(h.Router.RegisteredChannels).toHaveLength(85);
         expect(h.Router.InvokeChannels).toEqual(DESKTOP_INVOKE_IPC_CHANNELS);
         expect(h.Router.EventChannels).toEqual(DESKTOP_EVENT_IPC_CHANNELS);
 
@@ -802,6 +802,11 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         expect(ParseDesktopLaunchArgs(['--preview'])).toEqual({
             PreviewMode: true,
             TargetUrl: DEFAULT_PREVIEW_SHELL_URL,
+        });
+        expect(ParseDesktopLaunchArgs(['--launch-hidden'])).toEqual({
+            PreviewMode: false,
+            TargetUrl: DEFAULT_DESKTOP_SHELL_URL,
+            LaunchHidden: true,
         });
         expect(ParseDesktopLaunchArgs(['--url=https://explorer.memberjunction.org', '--capture-screenshot=./shot.png'])).toMatchObject({
             PreviewMode: false,
@@ -2273,6 +2278,49 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
                 Success: true,
                 Workspace: { ExplorerOrigin: 'https://tenant-c.example.com', IsActive: true },
             });
+
+            // --- Opus PR 3 P2-2: Resident settings, OS notification settings, and MarkNotificationRead reject remote Explorer origins ---
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.NotifySetResidentSettings,
+                    { LaunchAtLogin: true },
+                    { SenderOrigin: 'https://tenant-c.example.com' }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
+
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.NotifyOpenOSSettings,
+                    undefined,
+                    { SenderOrigin: 'https://tenant-c.example.com' }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
+
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.CompanionMarkNotificationRead,
+                    { NotificationId: 'notif-1' },
+                    { SenderOrigin: 'https://tenant-c.example.com' }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
+
+            // Rejects malformed PausedUntilIso and clamps far-future ISO timestamps to <= 7 days
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.NotifySetResidentSettings,
+                    { PausedUntilIso: 'not-a-date' },
+                    { SenderOrigin: 'app://mj-shell' }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
+
+            const clampedRes = (await h.IpcMain.Invoke(
+                DESKTOP_IPC_CHANNELS.NotifySetResidentSettings,
+                { PausedUntilIso: '2099-12-31T00:00:00.000Z' },
+                { SenderOrigin: 'app://mj-shell' }
+            )) as { PausedUntilIso: string | null };
+            expect(clampedRes.PausedUntilIso).toBeTruthy();
+            const deltaMs = Date.parse(clampedRes.PausedUntilIso!) - Date.now();
+            expect(deltaMs).toBeLessThanOrEqual(7 * 24 * 60 * 60 * 1000 + 5_000);
         } finally {
             controlManager.Dispose();
             hardenedRouter.Dispose();

@@ -269,6 +269,7 @@ Admin UI that writes these records should offer the edit only to Owners and show
 
 - **[Agent Skills & Plan Mode Guide](AGENT_SKILLS_AND_PLAN_MODE_GUIDE.md)** — a live worked example of adding a new permission domain (`AI Skill Permissions`) end-to-end, including the runtime helper + `/skill` picker filtering.
 - **[Magic Link Guide](MAGIC_LINK_GUIDE.md)** — passwordless external-user access; how a restricted role + entity permissions scope what a magic-link guest can reach.
+- **[Cross-App Projects Guide](PROJECTS_GUIDE.md)** — how Cross-App Projects (`MJ: Resource Types` ID `88D0DF27-AF8F-43AC-9EC4-2AC314F49355`, renamed from `"Conversation Folders"` to `"Projects"`) combine `MJ: Resource Permissions` (`View`/`Edit`/`Owner`), native RLS filters on `MJ: Project Record Links`, and per-agent `AIAgentUserPolicy.ProjectScopeMode` ceilings.
 - **[Search Scopes & RAG Guide](SEARCH_SCOPES_AND_RAG_GUIDE.md)** — how search results are scoped per user (permissions applied to retrieval).
 - **`@memberjunction/ng-resource-permissions`** ([README](../packages/Angular/Generic/resource-permissions/README.md)) — the reusable share dialog + adapter pattern over the polymorphic `Resource Permissions` domain.
 

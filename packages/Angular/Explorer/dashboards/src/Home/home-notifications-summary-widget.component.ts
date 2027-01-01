@@ -19,6 +19,7 @@ import {
     UUIDsEqual,
 } from '@memberjunction/global';
 import type { JsonObject, WidgetHostProps } from '@memberjunction/interactive-component-types';
+import { INBOX_APPLICATION_ID } from '@memberjunction/notifications-core';
 import { ApplicationManager, NavItem } from '@memberjunction/ng-base-application';
 import {
     BaseDashboardPart,
@@ -279,7 +280,7 @@ export class HomeNotificationsSummaryWidgetComponent extends BaseDashboardPart {
 
     public OpenAllNotifications(event?: Event): void {
         event?.stopPropagation();
-        if (!this.navigationService || typeof this.navigationService.OpenNavItem !== 'function') {
+        if (!this.navigationService) {
             return;
         }
         MJGlobal.Instance.RaiseEvent({
@@ -288,18 +289,29 @@ export class HomeNotificationsSummaryWidgetComponent extends BaseDashboardPart {
             eventCode: EventCodes.ViewNotifications,
             args: {},
         });
-        const notificationsNavItem: NavItem = {
-            Label: 'Notifications',
-            Icon: 'fa-solid fa-bell',
-            ResourceType: 'Custom',
-            DriverClass: 'NotificationsResource',
-            Route: 'notifications',
-        };
-        this.navigationService.OpenNavItem(
-            SYSTEM_APP_ID,
-            notificationsNavItem,
-            this.navigationService.ExplorerAppColor ?? '',
-        );
+        const inboxAppId =
+            this.appManager?.GetAppByPath?.('inbox')?.ID ??
+            this.appManager?.GetAppByName?.('Inbox')?.ID ??
+            INBOX_APPLICATION_ID;
+        this.appManager?.AdoptSessionApplication?.(inboxAppId);
+        if (typeof this.navigationService.SwitchToApp === 'function') {
+            void this.navigationService.SwitchToApp(inboxAppId, 'Inbox', { view: 'notifications' });
+            return;
+        }
+        if (typeof this.navigationService.OpenNavItem === 'function') {
+            const notificationsNavItem: NavItem = {
+                Label: 'Notifications',
+                Icon: 'fa-solid fa-bell',
+                ResourceType: 'Custom',
+                DriverClass: 'NotificationsResource',
+                Route: 'notifications',
+            };
+            this.navigationService.OpenNavItem(
+                SYSTEM_APP_ID,
+                notificationsNavItem,
+                this.navigationService.ExplorerAppColor ?? '',
+            );
+        }
     }
 
     /**

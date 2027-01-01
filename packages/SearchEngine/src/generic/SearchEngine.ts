@@ -37,8 +37,12 @@ import {
     ScopeBundle,
     LoadCoreVisibilityRules,
     NeutralGraphNodeLabel,
+    ProjectHubEngine,
+    IntersectProjectPolicyScopes,
+    ProjectPolicyScope,
 } from '@memberjunction/core-entities';
-import { BaseSingleton, EscapeSQLString, IsValidUUID, MJGlobal, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { BaseSingleton, EscapeSQLString, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { FileStorageEngine, StorageAccessEvaluator } from '@memberjunction/storage';
 import {
     SearchParams,
@@ -723,6 +727,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             const permissionStats = { OriginGateRemoved: 0 };
             const requestAuditCollector = new Map<string, VisibilityDecision>();
             results = await this.filterByPermissions(results, contextUser, permissionStats, requestAuditCollector);
+            results = await this.filterByProjectScope(results, params, contextUser);
             if (permissionStats.OriginGateRemoved > 0) {
                 // By design, not a push-down gap: content derived from a record the user may not read.
                 const removed = permissionStats.OriginGateRemoved;
@@ -1052,6 +1057,13 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             FusionWeightsOverride: params.FusionWeightsOverride ?? undefined,
             PermissionOverfetchFactor: params.PermissionOverfetchFactor ?? undefined,
             AIAgentID: params.AIAgentID ?? undefined,
+            ProjectID: params.ProjectID ? NormalizeUUID(params.ProjectID) : undefined,
+            ProjectScope: params.ProjectScope
+                ? {
+                      Mode: params.ProjectScope.Mode,
+                      ProjectIDs: [...params.ProjectScope.ProjectIDs].map((id) => NormalizeUUID(id)).sort(),
+                  }
+                : undefined,
             // Same reasoning as AIAgentID, and Phase D is what makes it load-bearing: a skill is
             // a principal that can reach a scope the user's own roles do not grant, and it binds
             // into expansion queries. Two searches identical but for the active skill are NOT
@@ -3727,6 +3739,184 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         permitted.sort((a, b) => (inputIndex.get(a) ?? 0) - (inputIndex.get(b) ?? 0));
 
         return permitted;
+    }
+
+    /**
+     * Enforces Cross-App Project scoping on search results:
+     * combines explicit `params.ProjectID`, `params.ProjectScope`, and the calling
+     * agent's active `MJ: AI Agent User Policies` (`ProjectScopeMode` +
+     * `MJ: AI Agent User Policy Projects`) when `params.AIAgentID` is set.
+     *
+     * - `All` (default): passes all results through with zero extra DB queries.
+     * - `Include`: retains ONLY records linked to at least one included Project
+     *   (via `MJ: Project Record Links` or direct `ProjectID` FKs) or the included
+     *   `MJ: Projects` records themselves. Fails closed to `[]` if `ProjectIDs` is empty.
+     * - `Exclude`: drops any record linked to an excluded Project (or excluded `MJ: Projects` records).
+     */
+    protected async filterByProjectScope(
+        results: SearchResultItem[],
+        params: SearchParams,
+        contextUser: UserInfo,
+    ): Promise<SearchResultItem[]> {
+        if (results.length === 0) {
+            return results;
+        }
+        const scopes: Array<ProjectPolicyScope | null | undefined> = [];
+        if (params.ProjectID?.trim()) {
+            scopes.push({ Mode: 'Include', ProjectIDs: [params.ProjectID.trim()] });
+        }
+        if (params.ProjectScope) {
+            scopes.push(params.ProjectScope);
+        }
+
+        // Collect executing agent + active ceiling ancestors so neither sub-agents nor
+        // callers that omit params.AIAgentID (e.g. __Internal_Search) can escape parent policy ceilings.
+        const agentIdSet = new UUIDSet();
+        if (params.AIAgentID?.trim()) {
+            agentIdSet.Add(params.AIAgentID.trim());
+        }
+        const activeExecutingAgentId = AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID();
+        if (activeExecutingAgentId?.trim()) {
+            agentIdSet.Add(activeExecutingAgentId.trim());
+        }
+        for (const ceilingId of AgentUserPolicyEngine.Instance.GetActivePolicyCeilingAgentIDs()) {
+            if (ceilingId?.trim()) {
+                agentIdSet.Add(ceilingId.trim());
+            }
+        }
+        const agentIds = [...agentIdSet];
+        if (agentIds.length > 0 && contextUser?.ID) {
+            const policyScope = await ProjectHubEngine.Instance.ResolveEffectiveAgentProjectScope(
+                contextUser.ID,
+                agentIds,
+                contextUser,
+                this.ProviderToUse,
+            );
+            scopes.push(policyScope);
+        }
+
+        const effectiveScope = IntersectProjectPolicyScopes(scopes);
+        if (effectiveScope.Mode === 'All') {
+            return results;
+        }
+        if (effectiveScope.Mode !== 'Include' && effectiveScope.Mode !== 'Exclude') {
+            // Fail closed on any unrecognized policy mode.
+            return [];
+        }
+        if (effectiveScope.Mode === 'Include' && effectiveScope.ProjectIDs.length === 0) {
+            return [];
+        }
+        if (effectiveScope.Mode === 'Exclude' && effectiveScope.ProjectIDs.length === 0) {
+            return results;
+        }
+
+        const membership = await this.buildProjectMembershipKeySet(effectiveScope.ProjectIDs, results, contextUser);
+        if (membership.Failed) {
+            // Fail closed if membership could not be determined so excluded records can never leak.
+            return [];
+        }
+        const scopedProjectSet = new UUIDSet(effectiveScope.ProjectIDs);
+
+        return results.filter((item) => {
+            const belongs = this.doesSearchHitBelongToProjectSet(item, membership.Keys, scopedProjectSet);
+            if (effectiveScope.Mode === 'Include') {
+                return belongs;
+            }
+            if (effectiveScope.Mode === 'Exclude') {
+                return !belongs;
+            }
+            return false;
+        });
+    }
+
+    private doesSearchHitBelongToProjectSet(
+        item: SearchResultItem,
+        matchedKeys: ReadonlySet<string>,
+        scopedProjectSet: UUIDSet,
+    ): boolean {
+        const entityName = (item.EntityName ?? '').trim();
+        const recordId = (item.RecordID ?? '').trim();
+        if (!entityName || !recordId) {
+            return false;
+        }
+        if (entityName.toLowerCase() === 'mj: projects') {
+            return scopedProjectSet.Has(recordId);
+        }
+        const entityInfo = this.ProviderToUse.EntityByName(entityName);
+        if (!entityInfo) {
+            return false;
+        }
+        const normalizedRecord = CompositeKey.FromURLSegment(entityInfo, recordId).ToCompactURLSegment().toLowerCase();
+        return matchedKeys.has(`${NormalizeUUID(entityInfo.ID)}::${normalizedRecord}`);
+    }
+
+    private async buildProjectMembershipKeySet(
+        projectIds: ReadonlyArray<string>,
+        results: ReadonlyArray<SearchResultItem>,
+        contextUser: UserInfo,
+    ): Promise<{ Keys: Set<string>; Failed: boolean }> {
+        const keys = new Set<string>();
+        const md = this.ProviderToUse;
+        const rv = RunView.FromMetadataProvider(md);
+        const inClause = projectIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+
+        const hitEntityNames = new Set(
+            results.map((r) => (r.EntityName ?? '').trim().toLowerCase()).filter(Boolean),
+        );
+        const directDescriptors = ProjectHubEngine.Instance.DiscoverDirectProjectEntities(md).filter(
+            (d) =>
+                hitEntityNames.has(d.EntityInfo.Name.toLowerCase()) &&
+                d.EntityInfo.Name !== 'MJ: Project Record Links' &&
+                d.EntityInfo.Name !== 'MJ: AI Agent User Policy Projects' &&
+                d.EntityInfo.GetUserPermisions(contextUser).CanRead,
+        );
+
+        const views: RunViewParams[] = [
+            {
+                EntityName: 'MJ: Project Record Links',
+                Fields: ['EntityID', 'RecordID'],
+                ExtraFilter: `ProjectID IN (${inClause})`,
+                ResultType: 'simple',
+            },
+            ...directDescriptors.map((d) => ({
+                EntityName: d.EntityInfo.Name,
+                Fields: d.EntityInfo.PrimaryKeys.map((pk) => pk.Name),
+                ExtraFilter: `${d.ProjectFieldName} IN (${inClause})`,
+                ResultType: 'simple' as const,
+            })),
+        ];
+
+        const batch = await rv.RunViews(views, contextUser);
+        const entityById = IndexByUUID(md.Entities, (e) => e.ID);
+        const linkRes = batch[0];
+        if (!linkRes?.Success) {
+            LogError(`SearchEngine.buildProjectMembershipKeySet: failed to load ProjectRecordLinks: ${linkRes?.ErrorMessage ?? 'unknown error'}`);
+            return { Keys: keys, Failed: true };
+        }
+        for (const row of (linkRes.Results as Array<{ EntityID: string; RecordID: string }>) ?? []) {
+            if (row.EntityID && row.RecordID) {
+                const targetEntity = entityById.Get(row.EntityID);
+                const normalizedRecord = targetEntity
+                    ? CompositeKey.FromURLSegment(targetEntity, row.RecordID).ToCompactURLSegment().toLowerCase()
+                    : row.RecordID.trim().toLowerCase();
+                keys.add(`${NormalizeUUID(row.EntityID)}::${normalizedRecord}`);
+            }
+        }
+
+        for (let i = 0; i < directDescriptors.length; i++) {
+            const desc = directDescriptors[i]!;
+            const res = batch[i + 1];
+            if (!res?.Success) {
+                LogError(`SearchEngine.buildProjectMembershipKeySet: failed to load direct FK rows for '${desc.EntityInfo.Name}': ${res?.ErrorMessage ?? 'unknown error'}`);
+                return { Keys: keys, Failed: true };
+            }
+            for (const row of (res.Results as Array<Record<string, unknown>>) ?? []) {
+                const ck = CompositeKey.FromEntityRecord(desc.EntityInfo, row);
+                keys.add(`${NormalizeUUID(desc.EntityInfo.ID)}::${ck.ToCompactURLSegment().toLowerCase()}`);
+            }
+        }
+
+        return { Keys: keys, Failed: false };
     }
 
     /**

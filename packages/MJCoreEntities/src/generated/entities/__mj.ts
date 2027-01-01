@@ -51,6 +51,7 @@ import type {
   MJAIAgentTypeEntityType,
   MJAIAgentUserPolicyEntityType,
   MJAIAgentUserPolicyCommunicationChannelEntityType,
+  MJAIAgentUserPolicyProjectEntityType,
   MJAIAgentEntityType,
   MJAIArchitectureEntityType,
   MJAIBridgeAgentIdentityEntityType,
@@ -428,6 +429,8 @@ import type {
   MJProcessRunItemEntityType,
   MJProcessRunEntityType,
   MJProcessScheduleStateEntityType,
+  MJProjectLinkTypeEntityType,
+  MJProjectRecordLinkEntityType,
   MJProjectEntityType,
   MJPublicEndpointEntityType,
   MJPublicLinkEntityType,
@@ -18250,6 +18253,25 @@ export class MJAIAgentUserPolicyEntity extends BaseEntity<MJAIAgentUserPolicyEnt
     }
 
     /**
+    * * Field Name: ProjectScopeMode
+    * * Display Name: Project Scope Mode
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: All
+    * * Value List Type: List
+    * * Possible Values 
+    *   * All
+    *   * Exclude
+    *   * Include
+    * * Description: Controls which Projects this agent may access on behalf of the user: All (every project accessible to the user, default), Include (only projects listed in AIAgentUserPolicyProject), or Exclude (all accessible projects except those listed in AIAgentUserPolicyProject).
+    */
+    get ProjectScopeMode(): 'All' | 'Exclude' | 'Include' {
+        return this.Get('ProjectScopeMode');
+    }
+    set ProjectScopeMode(value: 'All' | 'Exclude' | 'Include') {
+        this.Set('ProjectScopeMode', value);
+    }
+
+    /**
     * * Field Name: Agent
     * * Display Name: Agent Name
     * * SQL Data Type: nvarchar(255)
@@ -18501,6 +18523,106 @@ export class MJAIAgentUserPolicyCommunicationChannelEntity extends BaseEntity<MJ
     */
     get CommunicationProvider(): string | null {
         return this.Get('CommunicationProvider');
+    }
+}
+
+
+/**
+ * MJ: AI Agent User Policy Projects - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: AIAgentUserPolicyProject
+ * * Base View: vwAIAgentUserPolicyProjects
+ * * @description Join table listing the specific Projects included or excluded by an AIAgentUserPolicy when ProjectScopeMode is Include or Exclude.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: AI Agent User Policy Projects')
+export class MJAIAgentUserPolicyProjectEntity extends BaseEntity<MJAIAgentUserPolicyProjectEntityType> {
+    /**
+    * Loads the MJ: AI Agent User Policy Projects record from the database
+    * @param ID: string - primary key value to load the MJ: AI Agent User Policy Projects record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJAIAgentUserPolicyProjectEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: AIAgentUserPolicyID
+    * * Display Name: AI Agent User Policy ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent User Policies (vwAIAgentUserPolicies.ID)
+    */
+    get AIAgentUserPolicyID(): string {
+        return this.Get('AIAgentUserPolicyID');
+    }
+    set AIAgentUserPolicyID(value: string) {
+        this.Set('AIAgentUserPolicyID', value);
+    }
+
+    /**
+    * * Field Name: ProjectID
+    * * Display Name: Project ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Projects (vwProjects.ID)
+    */
+    get ProjectID(): string {
+        return this.Get('ProjectID');
+    }
+    set ProjectID(value: string) {
+        this.Set('ProjectID', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Project
+    * * Display Name: Project
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Project(): string | null {
+        return this.Get('Project');
     }
 }
 
@@ -46719,6 +46841,14 @@ export interface MJBrandKitAssetEntity_IBrandWebTokens {
     WordmarkFileID?: string;
     /** `MJ: Files` ID for the browser favicon. */
     FaviconFileID?: string;
+    /** Optional public HTTPS URL for the light-surface logo mark (alternative to LightMarkFileID). */
+    LightMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the dark-surface logo mark (alternative to DarkMarkFileID). */
+    DarkMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the horizontal wordmark (alternative to WordmarkFileID). */
+    WordmarkExternalURL?: string;
+    /** Optional public HTTPS URL for the browser favicon (alternative to FaviconFileID). */
+    FaviconExternalURL?: string;
 }
 
 /** `Brand.Configuration` — brand-level metadata, social profiles, and disclosure defaults. */
@@ -46795,8 +46925,10 @@ export interface MJBrandKitAssetEntity_IBrandKitConfiguration {
 export interface MJBrandKitAssetEntity_IBrandKitAssetSnapshotItem {
     /** Source `MJ: Brand Kit Assets` ID at publish time. */
     AssetID: string;
-    /** Referenced `MJ: Files` ID. */
-    FileID: string;
+    /** Referenced `MJ: Files` ID (nullable when backed solely by ExternalURL). */
+    FileID?: string | null;
+    /** Optional externally hosted HTTPS URL captured at publish time. */
+    ExternalURL?: string | null;
     /** Asset display name. */
     Name: string;
     /** AssetType value (Logo, LogoMark, Font, Image, etc.). */
@@ -46910,10 +47042,10 @@ export class MJBrandKitAssetEntity extends BaseEntity<MJBrandKitAssetEntityType>
     * * Related Entity/Foreign Key: MJ: Files (vwFiles.ID)
     * * Description: The stored file (MJ: Files).
     */
-    get FileID(): string {
+    get FileID(): string | null {
         return this.Get('FileID');
     }
-    set FileID(value: string) {
+    set FileID(value: string | null) {
         this.Set('FileID', value);
     }
 
@@ -47032,6 +47164,19 @@ export class MJBrandKitAssetEntity extends BaseEntity<MJBrandKitAssetEntityType>
     }
     set ConfigurationObject(value: MJBrandKitAssetEntity_IBrandKitAssetConfiguration | null) {
         this.SetJSONFieldObject<MJBrandKitAssetEntity_IBrandKitAssetConfiguration>('Configuration', value);
+    }
+
+    /**
+    * * Field Name: ExternalURL
+    * * Display Name: External URL
+    * * SQL Data Type: nvarchar(2048)
+    * * Description: Optional public HTTPS URL pointing to an externally hosted image asset (for example a CDN-hosted logo). Validated against SSRF/private IP rules and image MIME checks; at least one of FileID or ExternalURL must be populated.
+    */
+    get ExternalURL(): string | null {
+        return this.Get('ExternalURL');
+    }
+    set ExternalURL(value: string | null) {
+        this.Set('ExternalURL', value);
     }
 
     /**
@@ -47196,6 +47341,14 @@ export interface MJBrandKitVersionEntity_IBrandWebTokens {
     WordmarkFileID?: string;
     /** `MJ: Files` ID for the browser favicon. */
     FaviconFileID?: string;
+    /** Optional public HTTPS URL for the light-surface logo mark (alternative to LightMarkFileID). */
+    LightMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the dark-surface logo mark (alternative to DarkMarkFileID). */
+    DarkMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the horizontal wordmark (alternative to WordmarkFileID). */
+    WordmarkExternalURL?: string;
+    /** Optional public HTTPS URL for the browser favicon (alternative to FaviconFileID). */
+    FaviconExternalURL?: string;
 }
 
 /** `Brand.Configuration` — brand-level metadata, social profiles, and disclosure defaults. */
@@ -47272,8 +47425,10 @@ export interface MJBrandKitVersionEntity_IBrandKitConfiguration {
 export interface MJBrandKitVersionEntity_IBrandKitAssetSnapshotItem {
     /** Source `MJ: Brand Kit Assets` ID at publish time. */
     AssetID: string;
-    /** Referenced `MJ: Files` ID. */
-    FileID: string;
+    /** Referenced `MJ: Files` ID (nullable when backed solely by ExternalURL). */
+    FileID?: string | null;
+    /** Optional externally hosted HTTPS URL captured at publish time. */
+    ExternalURL?: string | null;
     /** Asset display name. */
     Name: string;
     /** AssetType value (Logo, LogoMark, Font, Image, etc.). */
@@ -47760,6 +47915,14 @@ export interface MJBrandKitEntity_IBrandWebTokens {
     WordmarkFileID?: string;
     /** `MJ: Files` ID for the browser favicon. */
     FaviconFileID?: string;
+    /** Optional public HTTPS URL for the light-surface logo mark (alternative to LightMarkFileID). */
+    LightMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the dark-surface logo mark (alternative to DarkMarkFileID). */
+    DarkMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the horizontal wordmark (alternative to WordmarkFileID). */
+    WordmarkExternalURL?: string;
+    /** Optional public HTTPS URL for the browser favicon (alternative to FaviconFileID). */
+    FaviconExternalURL?: string;
 }
 
 /** `Brand.Configuration` — brand-level metadata, social profiles, and disclosure defaults. */
@@ -47836,8 +47999,10 @@ export interface MJBrandKitEntity_IBrandKitConfiguration {
 export interface MJBrandKitEntity_IBrandKitAssetSnapshotItem {
     /** Source `MJ: Brand Kit Assets` ID at publish time. */
     AssetID: string;
-    /** Referenced `MJ: Files` ID. */
-    FileID: string;
+    /** Referenced `MJ: Files` ID (nullable when backed solely by ExternalURL). */
+    FileID?: string | null;
+    /** Optional externally hosted HTTPS URL captured at publish time. */
+    ExternalURL?: string | null;
     /** Asset display name. */
     Name: string;
     /** AssetType value (Logo, LogoMark, Font, Image, etc.). */
@@ -48320,6 +48485,14 @@ export interface MJBrandEntity_IBrandWebTokens {
     WordmarkFileID?: string;
     /** `MJ: Files` ID for the browser favicon. */
     FaviconFileID?: string;
+    /** Optional public HTTPS URL for the light-surface logo mark (alternative to LightMarkFileID). */
+    LightMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the dark-surface logo mark (alternative to DarkMarkFileID). */
+    DarkMarkExternalURL?: string;
+    /** Optional public HTTPS URL for the horizontal wordmark (alternative to WordmarkFileID). */
+    WordmarkExternalURL?: string;
+    /** Optional public HTTPS URL for the browser favicon (alternative to FaviconFileID). */
+    FaviconExternalURL?: string;
 }
 
 /** `Brand.Configuration` — brand-level metadata, social profiles, and disclosure defaults. */
@@ -48396,8 +48569,10 @@ export interface MJBrandEntity_IBrandKitConfiguration {
 export interface MJBrandEntity_IBrandKitAssetSnapshotItem {
     /** Source `MJ: Brand Kit Assets` ID at publish time. */
     AssetID: string;
-    /** Referenced `MJ: Files` ID. */
-    FileID: string;
+    /** Referenced `MJ: Files` ID (nullable when backed solely by ExternalURL). */
+    FileID?: string | null;
+    /** Optional externally hosted HTTPS URL captured at publish time. */
+    ExternalURL?: string | null;
     /** Asset display name. */
     Name: string;
     /** AssetType value (Logo, LogoMark, Font, Image, etc.). */
@@ -127283,6 +127458,371 @@ export class MJProcessScheduleStateEntity extends BaseEntity<MJProcessScheduleSt
 
 
 /**
+ * MJ: Project Link Types - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: ProjectLinkType
+ * * Base View: vwProjectLinkTypes
+ * * @description Extensible lookup table classifying the semantic role of a record linked to a Project (e.g., Member, Deliverable, Reference, Source, Output). Seeded via metadata/project-link-types/.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Project Link Types')
+export class MJProjectLinkTypeEntity extends BaseEntity<MJProjectLinkTypeEntityType> {
+    /**
+    * Loads the MJ: Project Link Types record from the database
+    * @param ID: string - primary key value to load the MJ: Project Link Types record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJProjectLinkTypeEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Unique canonical name of the project link type (e.g., Member, Deliverable, Reference, Source, Output).
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Human-readable description explaining when to assign this link type.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: Icon
+    * * Display Name: Icon
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional Font Awesome icon class rendered on link type badges (e.g., fa-solid fa-flag-checkered).
+    */
+    get Icon(): string | null {
+        return this.Get('Icon');
+    }
+    set Icon(value: string | null) {
+        this.Set('Icon', value);
+    }
+
+    /**
+    * * Field Name: Color
+    * * Display Name: Color
+    * * SQL Data Type: nvarchar(30)
+    * * Description: Optional semantic color key or CSS token hint for link type pill styling.
+    */
+    get Color(): string | null {
+        return this.Get('Color');
+    }
+    set Color(value: string | null) {
+        this.Set('Color', value);
+    }
+
+    /**
+    * * Field Name: DefaultSortOrder
+    * * Display Name: Default Sort Order
+    * * SQL Data Type: int
+    * * Default Value: 100
+    * * Description: Default display ordering for this link type in pickers and grouped project views.
+    */
+    get DefaultSortOrder(): number {
+        return this.Get('DefaultSortOrder');
+    }
+    set DefaultSortOrder(value: number) {
+        this.Set('DefaultSortOrder', value);
+    }
+
+    /**
+    * * Field Name: IsActive
+    * * Display Name: Is Active
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Indicates whether this link type is available for new project record links.
+    */
+    get IsActive(): boolean {
+        return this.Get('IsActive');
+    }
+    set IsActive(value: boolean) {
+        this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+}
+
+
+/**
+ * MJ: Project Record Links - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: ProjectRecordLink
+ * * Base View: vwProjectRecordLinks
+ * * @description Universal polymorphic link table associating any record from any MJ or downstream BizApp entity with an MJ: Projects workspace, without requiring per-entity registration.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Project Record Links')
+export class MJProjectRecordLinkEntity extends BaseEntity<MJProjectRecordLinkEntityType> {
+    /**
+    * Loads the MJ: Project Record Links record from the database
+    * @param ID: string - primary key value to load the MJ: Project Record Links record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJProjectRecordLinkEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: ProjectID
+    * * Display Name: Project ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Projects (vwProjects.ID)
+    */
+    get ProjectID(): string {
+        return this.Get('ProjectID');
+    }
+    set ProjectID(value: string) {
+        this.Set('ProjectID', value);
+    }
+
+    /**
+    * * Field Name: EntityID
+    * * Display Name: Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get EntityID(): string {
+        return this.Get('EntityID');
+    }
+    set EntityID(value: string) {
+        this.Set('EntityID', value);
+    }
+
+    /**
+    * * Field Name: RecordID
+    * * Display Name: Record ID
+    * * SQL Data Type: nvarchar(750)
+    * * Description: Primary key value (single GUID/scalar or concatenated composite key) of the linked record within the entity identified by EntityID.
+    */
+    get RecordID(): string {
+        return this.Get('RecordID');
+    }
+    set RecordID(value: string) {
+        this.Set('RecordID', value);
+    }
+
+    /**
+    * * Field Name: ProjectLinkTypeID
+    * * Display Name: Project Link Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Project Link Types (vwProjectLinkTypes.ID)
+    */
+    get ProjectLinkTypeID(): string | null {
+        return this.Get('ProjectLinkTypeID');
+    }
+    set ProjectLinkTypeID(value: string | null) {
+        this.Set('ProjectLinkTypeID', value);
+    }
+
+    /**
+    * * Field Name: DisplayLabel
+    * * Display Name: Display Label
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional display label override or cached title shown in Project Hub cards when the user customizes the link title or before full record hydration.
+    */
+    get DisplayLabel(): string | null {
+        return this.Get('DisplayLabel');
+    }
+    set DisplayLabel(value: string | null) {
+        this.Set('DisplayLabel', value);
+    }
+
+    /**
+    * * Field Name: IsPinned
+    * * Display Name: Is Pinned
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When true, pins this item to the top of the Project Hub and Single Project Widget highlights.
+    */
+    get IsPinned(): boolean {
+        return this.Get('IsPinned');
+    }
+    set IsPinned(value: boolean) {
+        this.Set('IsPinned', value);
+    }
+
+    /**
+    * * Field Name: SortOrder
+    * * Display Name: Sort Order
+    * * SQL Data Type: int
+    * * Default Value: 100
+    * * Description: Manual display sort order within the project (lower values sort first; default 100).
+    */
+    get SortOrder(): number {
+        return this.Get('SortOrder');
+    }
+    set SortOrder(value: number) {
+        this.Set('SortOrder', value);
+    }
+
+    /**
+    * * Field Name: AddedByUserID
+    * * Display Name: Added By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get AddedByUserID(): string | null {
+        return this.Get('AddedByUserID');
+    }
+    set AddedByUserID(value: string | null) {
+        this.Set('AddedByUserID', value);
+    }
+
+    /**
+    * * Field Name: Notes
+    * * Display Name: Notes
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: Optional contextual note explaining why this record belongs to the project.
+    */
+    get Notes(): string | null {
+        return this.Get('Notes');
+    }
+    set Notes(value: string | null) {
+        this.Set('Notes', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Project
+    * * Display Name: Project
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Project(): string | null {
+        return this.Get('Project');
+    }
+
+    /**
+    * * Field Name: Entity
+    * * Display Name: Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Entity(): string | null {
+        return this.Get('Entity');
+    }
+
+    /**
+    * * Field Name: ProjectLinkType
+    * * Display Name: Project Link Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get ProjectLinkType(): string | null {
+        return this.Get('ProjectLinkType');
+    }
+
+    /**
+    * * Field Name: AddedByUser
+    * * Display Name: Added By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get AddedByUser(): string | null {
+        return this.Get('AddedByUser');
+    }
+}
+
+
+/**
  * MJ: Projects - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: Project
@@ -127450,6 +127990,19 @@ export class MJProjectEntity extends BaseEntity<MJProjectEntityType> {
     }
     set OwnerUserID(value: string | null) {
         this.Set('OwnerUserID', value);
+    }
+
+    /**
+    * * Field Name: Instructions
+    * * Display Name: Instructions
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional persistent instructions, domain context, goals, and guardrails for this project. Automatically injected into AI Chat, Chief of Staff, and Sage sessions scoped to the project.
+    */
+    get Instructions(): string | null {
+        return this.Get('Instructions');
+    }
+    set Instructions(value: string | null) {
+        this.Set('Instructions', value);
     }
 
     /**
@@ -146676,6 +147229,23 @@ export class MJScopedNotificationConfigEntity extends BaseEntity<MJScopedNotific
     }
     set Push(value: 'Allow' | 'Deny' | null) {
         this.Set('Push', value);
+    }
+
+    /**
+    * * Field Name: DesktopOS
+    * * Display Name: Desktop OS
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Allow
+    *   * Deny
+    * * Description: The Desktop/Browser OS notification channel: Allow, Deny, or NULL to leave it to the next scoped config row.
+    */
+    get DesktopOS(): 'Allow' | 'Deny' | null {
+        return this.Get('DesktopOS');
+    }
+    set DesktopOS(value: 'Allow' | 'Deny' | null) {
+        this.Set('DesktopOS', value);
     }
 
     /**
@@ -171887,6 +172457,37 @@ export class MJUserNotificationPreferenceEntity extends BaseEntity<MJUserNotific
     }
 
     /**
+    * * Field Name: UserPriority
+    * * Display Name: User Priority
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * High
+    *   * Low
+    *   * Normal
+    * * Description: Optional per-user priority override (Low, Normal, or High) for this notification type. NULL inherits the notification or type default priority.
+    */
+    get UserPriority(): 'High' | 'Low' | 'Normal' | null {
+        return this.Get('UserPriority');
+    }
+    set UserPriority(value: 'High' | 'Low' | 'Normal' | null) {
+        this.Set('UserPriority', value);
+    }
+
+    /**
+    * * Field Name: DesktopOSEnabled
+    * * Display Name: Desktop OS Enabled
+    * * SQL Data Type: bit
+    * * Description: User preference for Desktop and Browser OS notifications (NULL = inherit notification type default).
+    */
+    get DesktopOSEnabled(): boolean | null {
+        return this.Get('DesktopOSEnabled');
+    }
+    set DesktopOSEnabled(value: boolean | null) {
+        this.Set('DesktopOSEnabled', value);
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User Name
     * * SQL Data Type: nvarchar(100)
@@ -172154,6 +172755,94 @@ export class MJUserNotificationTypeEntity extends BaseEntity<MJUserNotificationT
     }
 
     /**
+    * * Field Name: DefaultPriority
+    * * Display Name: Default Priority
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Normal
+    * * Value List Type: List
+    * * Possible Values 
+    *   * High
+    *   * Low
+    *   * Normal
+    * * Description: Default semantic priority level (Low, Normal, or High) applied to newly created notifications of this type unless overridden by user preference or caller.
+    */
+    get DefaultPriority(): 'High' | 'Low' | 'Normal' {
+        return this.Get('DefaultPriority');
+    }
+    set DefaultPriority(value: 'High' | 'Low' | 'Normal') {
+        this.Set('DefaultPriority', value);
+    }
+
+    /**
+    * * Field Name: DefaultNeedsAction
+    * * Display Name: Default Needs Action
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When true, notifications of this type default to NeedsAction = 1 and surface in the Unified Inbox Needs you group.
+    */
+    get DefaultNeedsAction(): boolean {
+        return this.Get('DefaultNeedsAction');
+    }
+    set DefaultNeedsAction(value: boolean) {
+        this.Set('DefaultNeedsAction', value);
+    }
+
+    /**
+    * * Field Name: CardDriverClass
+    * * Display Name: Card Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional @RegisterClass driver key for rendering a custom notification card in Unified Inbox. When NULL, the standard notification card is rendered.
+    */
+    get CardDriverClass(): string | null {
+        return this.Get('CardDriverClass');
+    }
+    set CardDriverClass(value: string | null) {
+        this.Set('CardDriverClass', value);
+    }
+
+    /**
+    * * Field Name: WrapInBrandKit
+    * * Display Name: Wrap In Brand Kit
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: When true, email notifications of this type are wrapped in the resolved Brand Kit HTML chrome (inline CSS, dark-mode safe).
+    */
+    get WrapInBrandKit(): boolean {
+        return this.Get('WrapInBrandKit');
+    }
+    set WrapInBrandKit(value: boolean) {
+        this.Set('WrapInBrandKit', value);
+    }
+
+    /**
+    * * Field Name: BrandKitID
+    * * Display Name: Brand Kit ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Brand Kits (vwBrandKits.ID)
+    * * Description: Optional explicit Brand Kit used when wrapping email notifications of this type. Resolution order: BrandKitID -> company default kit -> org default kit -> neutral fallback.
+    */
+    get BrandKitID(): string | null {
+        return this.Get('BrandKitID');
+    }
+    set BrandKitID(value: string | null) {
+        this.Set('BrandKitID', value);
+    }
+
+    /**
+    * * Field Name: DefaultDesktopOS
+    * * Display Name: Default Desktop OS
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether Desktop and Browser OS notifications (Electron banners, Browser alerts, and Browser Web Push) are enabled by default for this notification type.
+    */
+    get DefaultDesktopOS(): boolean {
+        return this.Get('DefaultDesktopOS');
+    }
+    set DefaultDesktopOS(value: boolean) {
+        this.Set('DefaultDesktopOS', value);
+    }
+
+    /**
     * * Field Name: EmailTemplate
     * * Display Name: Email Template Name
     * * SQL Data Type: nvarchar(255)
@@ -172169,6 +172858,15 @@ export class MJUserNotificationTypeEntity extends BaseEntity<MJUserNotificationT
     */
     get SMSTemplate(): string | null {
         return this.Get('SMSTemplate');
+    }
+
+    /**
+    * * Field Name: BrandKit
+    * * Display Name: Brand Kit
+    * * SQL Data Type: nvarchar(255)
+    */
+    get BrandKit(): string | null {
+        return this.Get('BrandKit');
     }
 }
 
@@ -172356,6 +173054,108 @@ export class MJUserNotificationEntity extends BaseEntity<MJUserNotificationEntit
     }
 
     /**
+    * * Field Name: Priority
+    * * Display Name: Priority
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Normal
+    * * Value List Type: List
+    * * Possible Values 
+    *   * High
+    *   * Low
+    *   * Normal
+    * * Description: Semantic priority level for this notification (Low, Normal, or High). Stamped at creation from user preference override, caller priority, or notification type default.
+    */
+    get Priority(): 'High' | 'Low' | 'Normal' {
+        return this.Get('Priority');
+    }
+    set Priority(value: 'High' | 'Low' | 'Normal') {
+        this.Set('Priority', value);
+    }
+
+    /**
+    * * Field Name: NeedsAction
+    * * Display Name: Needs Action
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When true, this notification requires an explicit user action (such as answering an Agent Request) and appears in the Unified Inbox Needs you group until ActionCompletedAt is set.
+    */
+    get NeedsAction(): boolean {
+        return this.Get('NeedsAction');
+    }
+    set NeedsAction(value: boolean) {
+        this.Set('NeedsAction', value);
+    }
+
+    /**
+    * * Field Name: ActionCompletedAt
+    * * Display Name: Action Completed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when the user completed the required action or marked the notification done. Clears the item from the Needs you group while preserving history.
+    */
+    get ActionCompletedAt(): Date | null {
+        return this.Get('ActionCompletedAt');
+    }
+    set ActionCompletedAt(value: Date | null) {
+        this.Set('ActionCompletedAt', value);
+    }
+
+    /**
+    * * Field Name: SourceApplicationID
+    * * Display Name: Source Application ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Applications (vwApplications.ID)
+    * * Description: Optional provenance reference to the MJ: Applications record that originated this notification, enabling indexed application filtering in Unified Inbox.
+    */
+    get SourceApplicationID(): string | null {
+        return this.Get('SourceApplicationID');
+    }
+    set SourceApplicationID(value: string | null) {
+        this.Set('SourceApplicationID', value);
+    }
+
+    /**
+    * * Field Name: SourceAgentID
+    * * Display Name: Source Agent ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+    * * Description: Optional provenance reference to the MJ: AI Agents record that originated this notification.
+    */
+    get SourceAgentID(): string | null {
+        return this.Get('SourceAgentID');
+    }
+    set SourceAgentID(value: string | null) {
+        this.Set('SourceAgentID', value);
+    }
+
+    /**
+    * * Field Name: SourceConversationDetailID
+    * * Display Name: Source Conversation Detail ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Conversation Details (vwConversationDetails.ID)
+    * * Description: Optional provenance reference to the MJ: Conversation Details message that originated this notification.
+    */
+    get SourceConversationDetailID(): string | null {
+        return this.Get('SourceConversationDetailID');
+    }
+    set SourceConversationDetailID(value: string | null) {
+        this.Set('SourceConversationDetailID', value);
+    }
+
+    /**
+    * * Field Name: SourceInboxMessageID
+    * * Display Name: Source Inbox Message ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Inbox Messages (vwInboxMessages.ID)
+    * * Description: Optional provenance reference to the MJ: Inbox Messages record associated with or originating this notification.
+    */
+    get SourceInboxMessageID(): string | null {
+        return this.Get('SourceInboxMessageID');
+    }
+    set SourceInboxMessageID(value: string | null) {
+        this.Set('SourceInboxMessageID', value);
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User
     * * SQL Data Type: nvarchar(100)
@@ -172380,6 +173180,33 @@ export class MJUserNotificationEntity extends BaseEntity<MJUserNotificationEntit
     */
     get NotificationType(): string | null {
         return this.Get('NotificationType');
+    }
+
+    /**
+    * * Field Name: SourceApplication
+    * * Display Name: Source Application
+    * * SQL Data Type: nvarchar(100)
+    */
+    get SourceApplication(): string | null {
+        return this.Get('SourceApplication');
+    }
+
+    /**
+    * * Field Name: SourceAgent
+    * * Display Name: Source Agent
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SourceAgent(): string | null {
+        return this.Get('SourceAgent');
+    }
+
+    /**
+    * * Field Name: SourceConversationDetail
+    * * Display Name: Source Conversation Detail
+    * * SQL Data Type: nvarchar(100)
+    */
+    get SourceConversationDetail(): string | null {
+        return this.Get('SourceConversationDetail');
     }
 }
 
@@ -172482,7 +173309,7 @@ export class MJUserPushDeviceEntity extends BaseEntity<MJUserPushDeviceEntityTyp
     /**
     * * Field Name: DeviceToken
     * * Display Name: Device Token
-    * * SQL Data Type: nvarchar(400)
+    * * SQL Data Type: nvarchar(1000)
     * * Description: Provider-issued push destination token or subscription endpoint (for example ExponentPushToken[...]).
     */
     get DeviceToken(): string {
@@ -172616,6 +173443,63 @@ export class MJUserPushDeviceEntity extends BaseEntity<MJUserPushDeviceEntityTyp
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: TokenHash
+    * * Display Name: Token Hash
+    * * SQL Data Type: nvarchar(64)
+    * * Description: SHA-256 hex digest of DeviceToken used to enforce per-user, per-provider token uniqueness across long Web Push endpoints.
+    */
+    get TokenHash(): string | null {
+        return this.Get('TokenHash');
+    }
+    set TokenHash(value: string | null) {
+        this.Set('TokenHash', value);
+    }
+
+    /**
+    * * Field Name: NotificationPrivacyMode
+    * * Display Name: Notification Privacy Mode
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Full
+    *   * Generic
+    *   * TitleOnly
+    * * Description: Optional per-device lock-screen and OS banner privacy override (Full, TitleOnly, or Generic). NULL inherits the user global privacy mode subject to the org minimum floor.
+    */
+    get NotificationPrivacyMode(): 'Full' | 'Generic' | 'TitleOnly' | null {
+        return this.Get('NotificationPrivacyMode');
+    }
+    set NotificationPrivacyMode(value: 'Full' | 'Generic' | 'TitleOnly' | null) {
+        this.Set('NotificationPrivacyMode', value);
+    }
+
+    /**
+    * * Field Name: UserAgent
+    * * Display Name: User Agent
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional sanitized browser or runtime User-Agent summary displayed in the user Registered Devices settings list.
+    */
+    get UserAgent(): string | null {
+        return this.Get('UserAgent');
+    }
+    set UserAgent(value: string | null) {
+        this.Set('UserAgent', value);
+    }
+
+    /**
+    * * Field Name: OSVersion
+    * * Display Name: OS Version
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional operating system name and version summary for device diagnostics (for example macOS 15.2 or iOS 18.1).
+    */
+    get OSVersion(): string | null {
+        return this.Get('OSVersion');
+    }
+    set OSVersion(value: string | null) {
+        this.Set('OSVersion', value);
     }
 
     /**

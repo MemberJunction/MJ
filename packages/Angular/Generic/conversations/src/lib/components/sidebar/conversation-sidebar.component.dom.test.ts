@@ -104,7 +104,7 @@ describe('ConversationSidebarComponent (DOM) — pass-throughs + re-emits', () =
     expect(list.showNewConversationButton).toBe(true);
     expect(list.showHeaderMenu).toBe(true);
     expect(list.showSectionHeaders).toBe(true);
-    expect(list.FolderEditLabel).toBe('Rename');
+    expect(list.FolderEditLabel).toBe('Edit project');
   });
 
   it('forwards FolderEditLabel and re-emits BeforeFolderEdit / AfterFolderEdit', () => {

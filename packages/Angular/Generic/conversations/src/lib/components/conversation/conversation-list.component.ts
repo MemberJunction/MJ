@@ -28,6 +28,14 @@ import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { BeforeFolderEditEventArgs, AfterFolderEditEventArgs } from '../../events/chat-events';
+import {
+  FormatProjectCountBreakdown,
+  FormatVisibilitySummary,
+  GetProjectColorClass,
+  NormalizeProjectIcon,
+  type ProjectVisibilityKind,
+  type VisibilityDisplayInfo
+} from '../../utils/project-ux-core';
 
 /**
  * A node in the conversation folder tree. Each node holds its project (folder),
@@ -43,6 +51,16 @@ interface FolderNode {
   totalCount: number;
   /** True when this folder or any descendant has at least one (filtered) conversation. */
   hasContent: boolean;
+  /** Precomputed semantic color class (`mj-proj-color-*`). */
+  colorClass: string;
+  /** Precomputed normalized FA 6 Free icon class. */
+  iconClass: string;
+  /** Precomputed visibility display metadata (icon, label, tooltip). */
+  visibility: VisibilityDisplayInfo;
+  /** Precomputed item breakdown tooltip (`"3 conversations · 1 subproject"`). */
+  breakdown: string;
+  /** Precomputed rich hover tooltip for the row. */
+  tooltip: string;
 }
 
 /** Resource type the conversation share rows are written against. */
@@ -104,8 +122,8 @@ interface ListContextMenu {
               <button class="selection-bar-btn"
                       (click)="BarOpenMoveMenu($event)"
                       [disabled]="!CanMoveAny(SelectedIds)"
-                      [title]="CanMoveAny(SelectedIds) ? 'Move to folder' : MoveRefusedReason"
-                      aria-label="Move to folder">
+                      [title]="CanMoveAny(SelectedIds) ? 'Move to project' : MoveRefusedReason"
+                      aria-label="Move to project">
                 <i class="fas fa-folder-tree"></i>
               </button>
               <button class="selection-bar-btn"
@@ -126,38 +144,99 @@ interface ListContextMenu {
           } @else {
             @if (showSearch) {
               <div class="search-box">
+                <i class="fas fa-magnifying-glass search-icon" aria-hidden="true"></i>
                 <input
                   #searchInput
                   type="text"
                   class="search-input"
-                  placeholder="Search conversations..."
+                  placeholder="Filter conversations & projects..."
+                  aria-label="Filter conversations and projects"
                   [(ngModel)]="SearchQuery"
                   (keydown)="OnSearchKeydown($event)">
                 @if (IsSearching) {
-                  <button class="search-clear" (click)="ClearSearch()" title="Clear search">
-                    <i class="fas fa-xmark"></i>
+                  <button type="button" class="search-clear" (click)="ClearSearch()" title="Clear filter" aria-label="Clear filter">
+                    <i class="fas fa-xmark" aria-hidden="true"></i>
                   </button>
                 }
               </div>
             }
             @if (ShowHeaderMenu) {
               <div class="header-menu-container">
-                <button class="btn-menu" (click)="ToggleHeaderMenu($event)" title="Options">
-                  <i class="fas fa-ellipsis-v"></i>
+                <button #headerMenuBtn
+                        type="button"
+                        class="btn-menu"
+                        [class.active]="IsHeaderMenuOpen"
+                        (click)="ToggleHeaderMenu($event)"
+                        title="Options"
+                        aria-label="Conversation list options"
+                        aria-haspopup="menu"
+                        [attr.aria-expanded]="IsHeaderMenuOpen">
+                  <i class="fas fa-ellipsis-v" aria-hidden="true"></i>
                 </button>
                 @if (IsHeaderMenuOpen) {
-                  <div class="header-dropdown-menu">
-                    <button class="dropdown-item" (click)="OnRefreshConversationsClick($event)" [disabled]="IsRefreshing">
-                      <i class="fas fa-sync-alt" [class.fa-spin]="IsRefreshing"></i>
+                  <div #headerDropdownMenu
+                       class="header-dropdown-menu"
+                       role="menu"
+                       aria-label="Conversation list options"
+                       (keydown)="OnHeaderMenuKeydown($event)">
+                    <div role="group" aria-label="Sort by">
+                      <div class="dropdown-section-label" role="presentation">Sort by</div>
+                      <button type="button"
+                              role="menuitemradio"
+                              class="dropdown-item"
+                              [class.active]="SortBy === 'date'"
+                              [attr.aria-checked]="SortBy === 'date'"
+                              data-testid="header-menu-sort-date"
+                              [title]="SortBy === 'date' ? (SortDirection === 'asc' ? 'Oldest first — click to reverse' : 'Newest first — click to reverse') : 'Sort by date'"
+                              (click)="OnSortMenuClick('date', $event)">
+                        <i class="fas" [ngClass]="SortIcon('date')" aria-hidden="true"></i>
+                        <span>Sort by Date</span>
+                        @if (SortBy === 'date') {
+                          <span class="dropdown-item-meta">{{ SortDirectionLabel('date') }}</span>
+                          <i class="fas fa-check dropdown-check" aria-hidden="true"></i>
+                        }
+                      </button>
+                      <button type="button"
+                              role="menuitemradio"
+                              class="dropdown-item"
+                              [class.active]="SortBy === 'name'"
+                              [attr.aria-checked]="SortBy === 'name'"
+                              data-testid="header-menu-sort-name"
+                              [title]="SortBy === 'name' ? (SortDirection === 'asc' ? 'A to Z — click to reverse' : 'Z to A — click to reverse') : 'Sort by name'"
+                              (click)="OnSortMenuClick('name', $event)">
+                        <i class="fas" [ngClass]="SortIcon('name')" aria-hidden="true"></i>
+                        <span>Sort by Name</span>
+                        @if (SortBy === 'name') {
+                          <span class="dropdown-item-meta">{{ SortDirectionLabel('name') }}</span>
+                          <i class="fas fa-check dropdown-check" aria-hidden="true"></i>
+                        }
+                      </button>
+                    </div>
+                    <div class="dropdown-divider" role="separator"></div>
+                    <button type="button"
+                            role="menuitem"
+                            class="dropdown-item"
+                            [class.active]="IsQuickFilterOpen || IsSearching"
+                            data-testid="header-menu-quick-filter"
+                            (click)="OnQuickFilterMenuClick($event)">
+                      <i class="fas fa-filter" aria-hidden="true"></i>
+                      <span>{{ !showSearch && IsQuickFilterOpen ? 'Hide quick filter' : 'Quick filter' }}</span>
+                      @if (IsSearching) {
+                        <i class="fas fa-check dropdown-check" aria-hidden="true"></i>
+                      }
+                    </button>
+                    <div class="dropdown-divider" role="separator"></div>
+                    <button type="button" role="menuitem" class="dropdown-item" (click)="OnRefreshConversationsClick($event)" [disabled]="IsRefreshing">
+                      <i class="fas fa-sync-alt" [class.fa-spin]="IsRefreshing" aria-hidden="true"></i>
                       <span>{{ IsRefreshing ? 'Refreshing...' : 'Refresh' }}</span>
                     </button>
-                    <button class="dropdown-item" (click)="OnToggleGroupByClick($event)">
-                      <i class="fas" [class.fa-folder-tree]="GroupBy !== 'project'" [class.fa-list]="GroupBy === 'project'"></i>
-                      <span>{{ GroupBy === 'project' ? 'Show as flat list' : 'Group by folder' }}</span>
+                    <button type="button" role="menuitem" class="dropdown-item" (click)="OnToggleGroupByClick($event)">
+                      <i class="fas" [class.fa-folder-tree]="GroupBy !== 'project'" [class.fa-list]="GroupBy === 'project'" aria-hidden="true"></i>
+                      <span>{{ GroupBy === 'project' ? 'Show as flat list' : 'Group by project' }}</span>
                     </button>
                     @if (!IsMobileView) {
-                      <button class="dropdown-item" (click)="OnUnpinSidebarClick($event)">
-                        <i class="fas fa-table-columns"></i>
+                      <button type="button" role="menuitem" class="dropdown-item" (click)="OnUnpinSidebarClick($event)">
+                        <i class="fas fa-table-columns" aria-hidden="true"></i>
                         <span>Hide Sidebar</span>
                       </button>
                     }
@@ -167,23 +246,28 @@ interface ListContextMenu {
             }
           }
         </div>
-        <!-- Sort controls. Live in the header strip, so a host that hides all
-             chrome (showSearch + ShowHeaderMenu both false) gets no sort row.
-             They stay put while selecting, so the list does not jump. -->
-        @if (showSearch || ShowHeaderMenu) {
-          <div class="sort-row">
-            <button class="sort-btn" [class.active]="SortBy === 'date'"
-                    (click)="SetSort('date')"
-                    [title]="SortBy === 'date' ? (SortDirection === 'asc' ? 'Oldest first' : 'Newest first') : 'Sort by date'">
-              <i class="fas" [ngClass]="SortIcon('date')"></i>
-              <span>Date</span>
-            </button>
-            <button class="sort-btn" [class.active]="SortBy === 'name'"
-                    (click)="SetSort('name')"
-                    [title]="SortBy === 'name' ? (SortDirection === 'asc' ? 'A to Z' : 'Z to A') : 'Sort by name'">
-              <i class="fas" [ngClass]="SortIcon('name')"></i>
-              <span>Name</span>
-            </button>
+        @if (!showSearch && IsQuickFilterOpen) {
+          <div class="quick-filter-bar" data-testid="quick-filter-bar">
+            <div class="search-box">
+              <i class="fas fa-magnifying-glass search-icon" aria-hidden="true"></i>
+              <input
+                #quickFilterInput
+                type="text"
+                class="search-input quick-filter-input"
+                data-testid="quick-filter-input"
+                placeholder="Filter conversations & projects..."
+                aria-label="Filter conversations and projects"
+                [(ngModel)]="SearchQuery"
+                (keydown)="OnSearchKeydown($event)">
+              <button type="button"
+                      class="search-clear"
+                      data-testid="quick-filter-clear"
+                      (click)="OnQuickFilterClearClick()"
+                      [title]="IsSearching ? 'Clear filter' : 'Close filter'"
+                      [attr.aria-label]="IsSearching ? 'Clear filter' : 'Close filter'">
+                <i class="fas fa-xmark" aria-hidden="true"></i>
+              </button>
+            </div>
           </div>
         }
       </div>
@@ -224,10 +308,10 @@ interface ListContextMenu {
              ever drag it back out (a one-way door). Flat + headerless is the
              coherent chrome-less rendering. -->
         @if (ShowSectionHeaders && GroupBy === 'project') {
-          <!-- Folders Section. NOTE: this whole branch is already gated on
+          <!-- Projects Section. NOTE: this whole branch is already gated on
                ShowSectionHeaders above, so the header + collapse state here are
-               unconditional — a headerless folder tree never renders. -->
-          <div class="sidebar-section folders-section">
+               unconditional — a headerless project tree never renders. -->
+          <div class="sidebar-section folders-section" aria-label="Projects">
             <div class="section-header" [class.expanded]="FoldersExpanded"
                  [class.drag-over]="DragOverTargetId === 'folders-root'"
                  (click)="ToggleFolders()"
@@ -236,10 +320,15 @@ interface ListContextMenu {
                  (drop)="OnFoldersRootDrop($event)">
               <div class="section-title">
                 <i class="fas fa-chevron-right"></i>
-                <span>Folders</span>
+                <span>Projects</span>
+                <span class="section-count-pill">{{ VisibleFolderCount }}</span>
               </div>
-              <button class="section-action-btn" (click)="CreateFolder(null, $event)" title="New Folder">
-                <i class="fas fa-folder-plus"></i>
+              <button type="button"
+                      class="section-action-btn"
+                      (click)="CreateFolder(null, $event)"
+                      title="Create new Project"
+                      aria-label="Create new Project">
+                <i class="fas fa-plus"></i>
               </button>
             </div>
             <div class="chat-list" [class.expanded]="FoldersExpanded">
@@ -249,22 +338,25 @@ interface ListContextMenu {
                 }
               }
               @if (FolderTree.length === 0) {
-                <div class="folder-empty-hint">No folders yet — create one to organize conversations.</div>
+                <div class="folder-empty-hint">No projects yet — create one to organize conversations.</div>
               }
             </div>
           </div>
 
-          <!-- Ungrouped Section (drop target to remove from folder) -->
+          <!-- Recent / Unassigned Section (drop target to remove from project) -->
           <div class="sidebar-section ungrouped-section"
                [class.drag-over]="DragOverTargetId === 'ungrouped'"
                (dragover)="OnUngroupedDragOver($event)"
                (dragleave)="OnDragLeave('ungrouped')"
                (drop)="OnUngroupedDrop($event)">
-            <!-- Same as Folders above: reached only when ShowSectionHeaders is true. -->
+            <!-- Same as Projects above: reached only when ShowSectionHeaders is true. -->
             <div class="section-header" [class.expanded]="UngroupedExpanded" (click)="ToggleUngrouped()">
               <div class="section-title">
                 <i class="fas fa-chevron-right"></i>
-                <span>{{ FolderTree.length > 0 ? 'Ungrouped' : 'Messages' }}</span>
+                <span>{{ FolderTree.length > 0 ? 'Recent' : 'Messages' }}</span>
+                @if (FolderTree.length > 0 && UngroupedConversations.length > 0) {
+                  <span class="section-count-pill">{{ UngroupedConversations.length }}</span>
+                }
               </div>
             </div>
             <div class="chat-list" [class.expanded]="UngroupedExpanded">
@@ -291,6 +383,12 @@ interface ListContextMenu {
             </div>
           </div>
         }
+        @if (IsSearching && !HasSearchMatches) {
+          <div class="filter-empty-state" data-testid="filter-empty-state">
+            <i class="fas fa-filter" aria-hidden="true"></i>
+            <span>No conversations or projects match &ldquo;{{ SearchQuery.trim() }}&rdquo;</span>
+          </div>
+        }
       </div>
 
       <!-- Escalate the in-place filter to a full cross-entity search. Pinned below the
@@ -305,66 +403,88 @@ interface ListContextMenu {
       }
     </div>
 
-    <!-- Recursive folder node: header + nested children + direct conversations -->
+    <!-- Recursive project node: header + drop target banner + nested subprojects + direct conversations -->
     <ng-template #folderNode let-node>
-      <div class="folder-row"
-           [class.drag-over]="DragOverTargetId === node.project.ID"
-           [class.dragging]="DraggedFolderId === node.project.ID"
-           [style.paddingLeft.px]="12 + node.depth * 14"
-           [draggable]="true"
-           (dragstart)="OnFolderDragStart(node, $event)"
-           (dragend)="OnFolderDragEnd()"
-           (click)="ToggleFolder(node.project.ID)"
-           (dragover)="OnFolderDragOver(node.project.ID, $event)"
-           (dragleave)="OnDragLeave(node.project.ID)"
-           (drop)="OnFolderDrop(node.project, $event)"
-           (contextmenu)="OnFolderContextMenu(node.project, $event)"
-           [title]="node.project.Name">
-        <i class="fas fa-chevron-right folder-chevron" [class.expanded]="IsFolderExpanded(node.project.ID)"></i>
-        <i class="fas {{ node.project.Icon || 'fa-folder' }} folder-icon" [style.color]="node.project.Color || null"></i>
-        <span class="folder-name">{{ node.project.Name }}</span>
-        <!-- SHARED is the marked state, not personal. Two reasons: it is the state with
-             consequences for other people ("anyone here can read this folder's name"),
-             and personal is the create-time default, so marking personal would badge
-             nearly every row in steady state while marking shared thins out over time.
-             On an environment upgrading to this column every existing folder is shared
-             and so every row is badged — which is exactly the disclosure people need at
-             that moment. Sits beside the name it describes rather than at the right
-             edge, which belongs to the count. -->
-        @if (!node.project.OwnerUserID) {
-          <!-- role="img" so the aria-label is actually announced: on a bare span with no
-               role, an aria-label is not reliably exposed, and the <i> carrying the glyph
-               is aria-hidden. -->
-          <span class="folder-shared" role="img"
-                title="Public — everyone can see this folder, and the conversations in it whose owners turn on folder access"
-                aria-label="Public folder">
-            <i class="fas fa-users" aria-hidden="true"></i>
+      <div class="project-group"
+           [class.expanded]="IsFolderExpanded(node.project.ID)"
+           [class.drag-over]="DragOverTargetId === node.project.ID">
+        <div class="folder-row"
+             tabindex="0"
+             [class.drag-over]="DragOverTargetId === node.project.ID"
+             [class.dragging]="DraggedFolderId === node.project.ID"
+             [class.menu-open]="IsProjectMenuOpen(node.project.ID)"
+             [style.paddingLeft.px]="10 + node.depth * 14"
+             [draggable]="true"
+             (dragstart)="OnFolderDragStart(node, $event)"
+             (dragend)="OnFolderDragEnd()"
+             (click)="ToggleFolder(node.project.ID)"
+             (keydown)="OnFolderRowKeydown(node.project, $event)"
+             (dragover)="OnFolderDragOver(node.project.ID, $event)"
+             (dragleave)="OnDragLeave(node.project.ID)"
+             (drop)="OnFolderDrop(node.project, $event)"
+             (contextmenu)="OnFolderContextMenu(node.project, $event)"
+             [title]="node.tooltip">
+          <i class="fas fa-chevron-right folder-chevron" [class.expanded]="IsFolderExpanded(node.project.ID)"></i>
+          <span class="project-icon-badge" [ngClass]="node.colorClass">
+            <i class="fa-solid {{ node.iconClass }}" aria-hidden="true"></i>
           </span>
-        } @else if (GetProjectVisibilityTier(node.project) === 'Shared') {
-          <span class="folder-shared" role="img"
-                title="Shared — people and roles granted access can see this folder, and the conversations in it whose owners turn on folder access"
-                aria-label="Shared folder">
-            <i class="fas fa-user-group" aria-hidden="true"></i>
+          <span class="folder-name">{{ node.project.Name }}</span>
+          <!-- Approved Projects UX shows both shared (👥/🌐 accent) and subtle private (🔒 muted) indicators -->
+          <span class="folder-shared"
+                [class.folder-shared--shared]="node.visibility.IsSharedStyle"
+                role="img"
+                [title]="node.visibility.Tooltip"
+                [attr.aria-label]="node.visibility.PillLabel + ' project'">
+            <i class="fa-solid {{ node.visibility.IconClass }}" aria-hidden="true"></i>
           </span>
-        }
-        <span class="folder-spacer"></span>
-        <span class="folder-count">{{ node.totalCount }}</span>
-      </div>
-      @if (IsFolderExpanded(node.project.ID)) {
-        <div class="folder-children">
-          @for (child of node.children; track child.project.ID) {
-            @if (!IsSearching || child.hasContent) {
-              <ng-container [ngTemplateOutlet]="folderNode" [ngTemplateOutletContext]="{ $implicit: child }"></ng-container>
-            }
-          }
-          @for (conversation of node.conversations; track conversation.ID) {
-            <ng-container [ngTemplateOutlet]="conversationItem" [ngTemplateOutletContext]="{ $implicit: conversation, depth: node.depth + 1 }"></ng-container>
-          }
-          @if (node.totalCount === 0 && !IsSearching) {
-            <div class="folder-empty-hint" [style.paddingLeft.px]="26 + node.depth * 14">Empty — drop a conversation here</div>
-          }
+          <span class="folder-spacer"></span>
+          <span class="folder-count" [title]="node.breakdown">{{ node.totalCount }}</span>
+          <button type="button"
+                  class="project-overflow-btn"
+                  (click)="OpenProjectMenu(node.project, $event)"
+                  title="Project actions"
+                  [attr.aria-label]="'Project actions for ' + node.project.Name">
+            <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
+          </button>
         </div>
-      }
+
+        @if (DragOverTargetId === node.project.ID && DraggedConversationIds.length > 0) {
+          <div class="project-drop-banner">
+            <i class="fa-solid fa-inbox" aria-hidden="true"></i>
+            <span>Drop to move into {{ node.project.Name }}</span>
+          </div>
+        }
+
+        @if (IsFolderExpanded(node.project.ID)) {
+          <div class="folder-children">
+            @for (child of node.children; track child.project.ID) {
+              @if (!IsSearching || child.hasContent) {
+                <ng-container [ngTemplateOutlet]="folderNode" [ngTemplateOutletContext]="{ $implicit: child }"></ng-container>
+              }
+            }
+            @for (conversation of node.conversations; track conversation.ID) {
+              <ng-container [ngTemplateOutlet]="conversationItem" [ngTemplateOutletContext]="{ $implicit: conversation, depth: node.depth + 1 }"></ng-container>
+            }
+            @if (node.totalCount === 0 && !IsSearching) {
+              <div class="project-empty-state" [style.marginLeft.px]="24 + node.depth * 14">
+                <div class="project-empty-top">
+                  <i class="fa-regular fa-folder-open" aria-hidden="true"></i>
+                  <span>No conversations yet</span>
+                </div>
+                <div class="project-empty-desc">
+                  Drag a chat here or start a new thread in <strong>{{ node.project.Name }}</strong>.
+                </div>
+                <button type="button"
+                        class="project-empty-cta"
+                        (click)="CreateConversationInProject(node.project, $event)">
+                  <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                  <span>New chat in project</span>
+                </button>
+              </div>
+            }
+          </div>
+        }
+      </div>
     </ng-template>
 
     <!-- Shared conversation row used by Pinned, folders, and Ungrouped/Messages -->
@@ -432,7 +552,7 @@ interface ListContextMenu {
             }
             @if (!conversation.ParentID && conversation.ProjectID && IsConversationInheritingFolderAccess(conversation)) {
               <i class="fas fa-folder-open shared-indicator inherits-indicator"
-                 title="Shown to people with access to its folder: inherits folder access"></i>
+                 title="Shown to people with access to its project: inherits project access"></i>
             }
           </div>
           <div class="conversation-preview">{{ conversation.Description }}</div>
@@ -469,27 +589,29 @@ interface ListContextMenu {
             @if (IsMoveSubmenuOpen) {
               <button class="menu-item back" (click)="CloseMoveSubmenu($event)">
                 <i class="fas fa-chevron-left"></i>
-                <span>Move to folder</span>
+                <span>Move to project</span>
               </button>
               <div class="menu-divider"></div>
               <div class="move-folder-list">
                 <button class="menu-item" [class.current]="IsSingleTargetInFolder(null)" (click)="ContextMoveToFolder(null)">
                   <i class="fas fa-inbox"></i>
-                  <span>No folder</span>
+                  <span>No project</span>
                 </button>
                 @for (f of FlatFolders; track f.project.ID) {
                   <button class="menu-item" [class.current]="IsSingleTargetInFolder(f.project.ID)"
                           [style.paddingLeft.px]="14 + f.depth * 12"
                           (click)="ContextMoveToFolder(f.project.ID)">
-                    <i class="fas {{ f.project.Icon || 'fa-folder' }}" [style.color]="f.project.Color || null"></i>
+                    <span class="menu-project-dot" [ngClass]="GetProjectColorClassForEntity(f.project)">
+                      <i class="fa-solid {{ GetProjectIconForEntity(f.project) }}" aria-hidden="true"></i>
+                    </span>
                     <span>{{ f.project.Name }}</span>
                   </button>
                 }
               </div>
               <div class="menu-divider"></div>
               <button class="menu-item" (click)="ContextMoveToNewFolder($event)">
-                <i class="fas fa-folder-plus"></i>
-                <span>New folder&hellip;</span>
+                <i class="fas fa-plus"></i>
+                <span>New project&hellip;</span>
               </button>
             } @else {
               @if (ContextMenu.targets.length > 1) {
@@ -526,7 +648,7 @@ interface ListContextMenu {
                       [disabled]="!CanMoveAny(ContextMenu.targets)"
                       [attr.title]="CanMoveAny(ContextMenu.targets) ? null : MoveRefusedReason">
                 <i class="fas fa-folder-tree"></i>
-                <span>Move to folder</span>
+                <span>Move to project</span>
                 <i class="fas fa-chevron-right submenu-arrow"></i>
               </button>
               <button class="menu-item"
@@ -542,7 +664,7 @@ interface ListContextMenu {
                         [disabled]="!CanMoveAny(ContextMenu.targets)"
                         [attr.title]="CanMoveAny(ContextMenu.targets) ? null : MoveRefusedReason">
                   <i class="fas" [ngClass]="IsConversationInheritingFolderAccess(ContextMenu.conversation) ? 'fa-lock' : 'fa-folder-open'"></i>
-                  <span>{{ IsConversationInheritingFolderAccess(ContextMenu.conversation) ? 'Restrict folder access' : 'Inherit folder access' }}</span>
+                  <span>{{ IsConversationInheritingFolderAccess(ContextMenu.conversation) ? 'Restrict project access' : 'Inherit project access' }}</span>
                 </button>
               }
               @if (ContextMenu.targets.length === 1) {
@@ -561,26 +683,36 @@ interface ListContextMenu {
             }
           }
           @case ('folder') {
-            <button class="menu-item" (click)="ContextCreateSubfolder($event)">
-              <i class="fas fa-folder-plus"></i>
-              <span>New Subfolder</span>
+            <button class="menu-item" (click)="ContextNewChatInProject($event)">
+              <i class="fa-solid fa-message"></i>
+              <span>New chat in project</span>
             </button>
+            @if (CanManageFolder(ContextMenu.folder)) {
+              <button class="menu-item" (click)="ContextEditFolder($event)">
+                <i class="fa-solid fa-pen"></i>
+                <span>{{ FolderEditLabel }}</span>
+              </button>
+            }
             <button class="menu-item"
                     (click)="ContextShareFolder($event)"
                     [disabled]="!CanShareFolder(ContextMenu.folder)"
                     [attr.title]="CanShareFolder(ContextMenu.folder) ? null : FolderShareRefusedReason">
-              <i class="fas fa-user-plus"></i>
-              <span>Share</span>
+              <i class="fa-solid fa-users"></i>
+              <span>Share &amp; permissions</span>
+            </button>
+            <button class="menu-item" (click)="ContextCreateSubfolder($event)">
+              <i class="fa-solid fa-folder-plus"></i>
+              <span>New subproject</span>
             </button>
             @if (CanManageFolder(ContextMenu.folder)) {
-              <button class="menu-item" (click)="ContextEditFolder($event)">
-                <i class="fas fa-pen"></i>
-                <span>{{ FolderEditLabel }}</span>
-              </button>
               <div class="menu-divider"></div>
+              <button class="menu-item" (click)="ContextArchiveFolder($event)">
+                <i class="fa-solid fa-box-archive"></i>
+                <span>Archive project</span>
+              </button>
               <button class="menu-item danger" (click)="ContextDeleteFolder($event)">
-                <i class="fas fa-trash"></i>
-                <span>Delete</span>
+                <i class="fa-solid fa-trash"></i>
+                <span>Delete project</span>
               </button>
             }
           }
@@ -590,8 +722,8 @@ interface ListContextMenu {
               <span>New Conversation</span>
             </button>
             <button class="menu-item" (click)="ContextCreateRootFolder($event)">
-              <i class="fas fa-folder-plus"></i>
-              <span>New Folder</span>
+              <i class="fas fa-plus"></i>
+              <span>New Project</span>
             </button>
             <div class="menu-divider"></div>
             <button class="menu-item" (click)="ContextSelectAll()">
@@ -607,6 +739,10 @@ interface ListContextMenu {
     :host {
       display: block;
       height: 100%;
+      font-family: var(--mj-chat-font-sans, var(--mj-inbox-font-sans, system-ui, sans-serif));
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
       /* White-label theming tokens for the list panel. The public
          --mj-chat-list-* custom properties are host-overridable (set
          them at :root or on any ancestor); the private --conv-list-* names
@@ -634,9 +770,20 @@ interface ListContextMenu {
       --conv-list-accent-hover: var(--mj-chat-list-accent-hover, var(--mj-brand-primary-hover));
       --conv-list-hover-bg: var(--mj-chat-list-hover-bg, color-mix(in srgb, var(--conv-list-ink) 8%, transparent));
     }
-    .conversation-list { display: flex; flex-direction: column; height: 100%; background: var(--conv-list-bg); }
+    .conversation-list { display: flex; flex-direction: column; height: 100%; background: var(--conv-list-bg); font-family: inherit; }
+    .conversation-list button,
+    .conversation-list input { font-family: inherit; }
     .list-header { padding: 8px; border-bottom: 1px solid color-mix(in srgb, var(--conv-list-ink) 10%, transparent); }
-    .search-box { position: relative; flex: 1; min-width: 0; display: flex; }
+    .search-box { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; }
+    .search-icon {
+      position: absolute;
+      left: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      font-size: 12px;
+      color: color-mix(in srgb, var(--conv-list-ink) 50%, transparent);
+      pointer-events: none;
+    }
     .search-clear {
       position: absolute;
       right: 4px;
@@ -656,39 +803,35 @@ interface ListContextMenu {
       cursor: pointer;
       transition: all 0.2s;
     }
-    .sort-row { display: flex; gap: 6px; margin-top: 8px; }
-    .sort-btn {
+    .quick-filter-bar {
+      margin-top: 8px;
       display: flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 10px;
-      background: transparent;
-      border: 1px solid color-mix(in srgb, var(--conv-list-ink) 20%, transparent);
-      border-radius: 6px;
-      color: color-mix(in srgb, var(--conv-list-ink) 70%, transparent);
-      font-size: 12px;
-      cursor: pointer;
-      transition: all 0.2s;
-    }
-    .sort-btn i { font-size: 11px; }
-    .sort-btn:hover { background: var(--conv-list-hover-bg); color: var(--conv-list-ink); }
-    .sort-btn.active {
-      background: color-mix(in srgb, var(--conv-list-accent) 18%, transparent);
-      border-color: var(--conv-list-accent);
-      color: var(--conv-list-ink);
-      font-weight: 600;
     }
     .search-clear:hover { background: color-mix(in srgb, var(--conv-list-ink) 12%, transparent); color: var(--conv-list-ink); }
     .search-input {
+      box-sizing: border-box;
       width: 100%;
-      padding: 8px 28px 8px 12px;
+      padding: 7px 28px 7px 30px;
       background: color-mix(in srgb, var(--conv-list-ink) 10%, transparent);
       border: 1px solid color-mix(in srgb, var(--conv-list-ink) 20%, transparent);
       border-radius: 6px;
       color: var(--conv-list-ink);
       font-size: 13px;
+      line-height: 1.4;
       transition: all 0.2s;
     }
+    .filter-empty-state {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 16px 14px;
+      font-size: 12.5px;
+      line-height: 1.4;
+      color: color-mix(in srgb, var(--conv-list-ink) 60%, transparent);
+    }
+    .filter-empty-state i { font-size: 12px; flex-shrink: 0; opacity: 0.75; }
     .search-input::placeholder { color: color-mix(in srgb, var(--conv-list-ink) 50%, transparent); }
     .search-input:focus { outline: none; background: color-mix(in srgb, var(--conv-list-ink) 15%, transparent); border-color: var(--conv-list-accent); }
     .btn-new-conversation {
@@ -1176,6 +1319,7 @@ interface ListContextMenu {
     .header-menu-container {
       position: relative;
       flex-shrink: 0;
+      margin-left: auto;
     }
 
     .btn-menu {
@@ -1192,17 +1336,18 @@ interface ListContextMenu {
       transition: all 0.2s;
     }
 
-    .btn-menu:hover {
-      background: color-mix(in srgb, var(--conv-list-ink) 10%, transparent);
+    .btn-menu:hover,
+    .btn-menu.active {
+      background: color-mix(in srgb, var(--conv-list-ink) 12%, transparent);
       color: var(--conv-list-ink);
-      border-color: color-mix(in srgb, var(--conv-list-ink) 30%, transparent);
+      border-color: color-mix(in srgb, var(--conv-list-ink) 32%, transparent);
     }
 
     .header-dropdown-menu {
       position: absolute;
       top: calc(100% + 4px);
       right: 0;
-      min-width: 200px;
+      min-width: 224px;
       background: var(--conv-list-bg);
       border: 1px solid color-mix(in srgb, var(--conv-list-ink) 15%, transparent);
       border-radius: 8px;
@@ -1212,16 +1357,33 @@ interface ListContextMenu {
       padding: 4px 0;
     }
 
+    .header-dropdown-menu .dropdown-section-label {
+      padding: 6px 14px 4px;
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: color-mix(in srgb, var(--conv-list-ink) 50%, transparent);
+      user-select: none;
+    }
+
+    .header-dropdown-menu .dropdown-divider {
+      height: 1px;
+      background: color-mix(in srgb, var(--conv-list-ink) 12%, transparent);
+      margin: 4px 0;
+    }
+
     .header-dropdown-menu .dropdown-item {
       width: 100%;
       display: flex;
       align-items: center;
       gap: 10px;
-      padding: 10px 14px;
+      padding: 9px 14px;
       background: transparent;
       border: none;
       color: color-mix(in srgb, var(--conv-list-ink) 85%, transparent);
       font-size: 13px;
+      line-height: 1.4;
       text-align: left;
       cursor: pointer;
       transition: all 0.15s;
@@ -1232,14 +1394,49 @@ interface ListContextMenu {
       color: var(--conv-list-ink);
     }
 
+    .header-dropdown-menu .dropdown-item.active {
+      background: color-mix(in srgb, var(--conv-list-accent) 12%, transparent);
+      color: var(--conv-list-ink);
+      font-weight: 600;
+    }
+
     .header-dropdown-menu .dropdown-item i {
       width: 16px;
       font-size: 13px;
       color: color-mix(in srgb, var(--conv-list-ink) 60%, transparent);
+      flex-shrink: 0;
+      text-align: center;
     }
 
     .header-dropdown-menu .dropdown-item:hover i {
       color: var(--conv-list-ink);
+    }
+
+    .header-dropdown-menu .dropdown-item.active i:first-child {
+      color: var(--conv-list-accent);
+    }
+
+    .header-dropdown-menu .dropdown-item-meta {
+      margin-left: auto;
+      font-size: 11px;
+      font-weight: 500;
+      color: color-mix(in srgb, var(--conv-list-ink) 58%, transparent);
+    }
+
+    .header-dropdown-menu .dropdown-item .dropdown-check {
+      width: auto;
+      margin-left: auto;
+      font-size: 11px;
+      color: var(--conv-list-accent);
+      flex-shrink: 0;
+    }
+
+    .header-dropdown-menu .dropdown-item .dropdown-item-meta + .dropdown-check {
+      margin-left: 6px;
+    }
+
+    .header-dropdown-menu .dropdown-item:hover .dropdown-check {
+      color: var(--conv-list-accent);
     }
 
     .header-dropdown-menu .dropdown-item .shortcut {
@@ -1273,7 +1470,17 @@ interface ListContextMenu {
     }
 
 
-    /* Folders */
+    /* Projects (left rail) */
+    .section-count-pill {
+      font-size: 10.5px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: color-mix(in srgb, var(--conv-list-ink) 62%, transparent);
+      background: color-mix(in srgb, var(--conv-list-ink) 10%, transparent);
+      padding: 0 6px;
+      border-radius: 9999px;
+      line-height: 16px;
+    }
     .section-action-btn {
       width: 24px;
       height: 24px;
@@ -1282,33 +1489,48 @@ interface ListContextMenu {
       justify-content: center;
       background: transparent;
       border: none;
-      border-radius: 4px;
-      color: color-mix(in srgb, var(--conv-list-ink) 60%, transparent);
+      border-radius: 5px;
+      color: color-mix(in srgb, var(--conv-list-ink) 65%, transparent);
       cursor: pointer;
-      transition: all 0.2s;
+      transition: all 0.15s ease;
     }
     .section-action-btn:hover {
-      background: color-mix(in srgb, var(--conv-list-ink) 15%, transparent);
+      background: color-mix(in srgb, var(--conv-list-accent) 22%, transparent);
       color: var(--conv-list-ink);
     }
-    .section-action-btn i { font-size: 12px; }
+    .section-action-btn i { font-size: 11px; }
+
+    .project-group {
+      margin: 0 6px 3px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .project-group.drag-over {
+      background: color-mix(in srgb, var(--conv-list-accent) 16%, transparent);
+      border: 1.5px dashed var(--conv-list-accent);
+    }
 
     .folder-row {
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 5px 8px 5px 12px;
+      gap: 7px;
+      padding: 6px 6px 6px 10px;
+      border-radius: 7px;
       cursor: pointer;
-      color: color-mix(in srgb, var(--conv-list-ink) 80%, transparent);
+      color: color-mix(in srgb, var(--conv-list-ink) 88%, transparent);
       font-size: 13px;
-      transition: background 0.15s;
+      transition: background 0.15s ease, color 0.15s ease;
       user-select: none;
       position: relative;
     }
-    .folder-row:hover { background: color-mix(in srgb, var(--conv-list-ink) 8%, transparent); }
+    .folder-row:hover,
+    .folder-row.menu-open {
+      background: var(--conv-list-hover-bg);
+      color: var(--conv-list-ink);
+    }
     .folder-row.drag-over {
-      background: color-mix(in srgb, var(--conv-list-accent) 25%, transparent);
-      box-shadow: inset 0 0 0 1px var(--conv-list-accent);
+      background: color-mix(in srgb, var(--conv-list-accent) 20%, transparent);
     }
     .folder-row.dragging { opacity: 0.4; }
     .section-header.drag-over {
@@ -1318,20 +1540,94 @@ interface ListContextMenu {
     }
     .folder-chevron {
       font-size: 9px;
-      width: 10px;
+      width: 12px;
+      text-align: center;
       flex-shrink: 0;
-      transition: transform 0.2s;
-      color: color-mix(in srgb, var(--conv-list-ink) 55%, transparent);
+      transition: transform 0.18s ease;
+      color: color-mix(in srgb, var(--conv-list-ink) 50%, transparent);
     }
-    .folder-chevron.expanded { transform: rotate(90deg); }
-    .folder-icon { font-size: 12px; width: 16px; text-align: center; flex-shrink: 0; }
+    .folder-chevron.expanded { transform: rotate(90deg); color: color-mix(in srgb, var(--conv-list-ink) 78%, transparent); }
+
+    .project-icon-badge {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      flex-shrink: 0;
+      border: 1px solid var(--proj-bd, color-mix(in srgb, var(--conv-list-ink) 20%, transparent));
+      background: var(--proj-bg, color-mix(in srgb, var(--conv-list-ink) 12%, transparent));
+      color: var(--proj-fg, var(--conv-list-ink));
+    }
+
+    .menu-project-dot {
+      width: 20px;
+      height: 20px;
+      border-radius: 5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      flex-shrink: 0;
+      border: 1px solid var(--proj-bd, color-mix(in srgb, var(--conv-list-ink) 20%, transparent));
+      background: var(--proj-bg, color-mix(in srgb, var(--conv-list-ink) 12%, transparent));
+      color: var(--proj-fg, var(--conv-list-ink));
+    }
+    .menu-project-dot i {
+      width: auto;
+      font-size: 10px;
+      color: inherit;
+    }
+
+    /* Curated MJ semantic project color palette (100% token-backed, zero hardcoded colors) */
+    .mj-proj-color-blue {
+      --proj-fg: var(--mj-status-info);
+      --proj-bg: color-mix(in srgb, var(--mj-status-info) 18%, transparent);
+      --proj-bd: color-mix(in srgb, var(--mj-status-info) 38%, transparent);
+    }
+    .mj-proj-color-indigo {
+      --proj-fg: var(--mj-agent-accent-indigo);
+      --proj-bg: color-mix(in srgb, var(--mj-agent-accent-indigo) 18%, transparent);
+      --proj-bd: color-mix(in srgb, var(--mj-agent-accent-indigo) 38%, transparent);
+    }
+    .mj-proj-color-violet {
+      --proj-fg: var(--mj-agent-accent-violet);
+      --proj-bg: color-mix(in srgb, var(--mj-agent-accent-violet) 18%, transparent);
+      --proj-bd: color-mix(in srgb, var(--mj-agent-accent-violet) 38%, transparent);
+    }
+    .mj-proj-color-emerald {
+      --proj-fg: var(--mj-status-success);
+      --proj-bg: color-mix(in srgb, var(--mj-status-success) 18%, transparent);
+      --proj-bd: color-mix(in srgb, var(--mj-status-success) 38%, transparent);
+    }
+    .mj-proj-color-teal {
+      --proj-fg: var(--mj-brand-tertiary);
+      --proj-bg: color-mix(in srgb, var(--mj-brand-tertiary) 18%, transparent);
+      --proj-bd: color-mix(in srgb, var(--mj-brand-tertiary) 38%, transparent);
+    }
+    .mj-proj-color-amber {
+      --proj-fg: var(--mj-status-warning);
+      --proj-bg: color-mix(in srgb, var(--mj-status-warning) 18%, transparent);
+      --proj-bd: color-mix(in srgb, var(--mj-status-warning) 38%, transparent);
+    }
+    .mj-proj-color-rose {
+      --proj-fg: var(--mj-status-error);
+      --proj-bg: color-mix(in srgb, var(--mj-status-error) 18%, transparent);
+      --proj-bd: color-mix(in srgb, var(--mj-status-error) 38%, transparent);
+    }
+    .mj-proj-color-slate {
+      --proj-fg: var(--mj-text-muted);
+      --proj-bg: color-mix(in srgb, var(--mj-text-muted) 18%, transparent);
+      --proj-bd: color-mix(in srgb, var(--mj-text-muted) 36%, transparent);
+    }
+
     .folder-name {
-      /* NOT flex: 1. Growing to fill the row would push the shared badge to the right
-         edge, beside the count, instead of beside the name it describes. The
-         .folder-spacer after the badge takes the slack instead. Shrink + min-width:0
-         keeps the ellipsis behaviour on a long name. */
       flex: 0 1 auto;
       min-width: 0;
+      line-height: 1.4;
+      padding: 1px 0;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -1340,11 +1636,60 @@ interface ListContextMenu {
     .folder-count {
       font-size: 11px;
       font-weight: 600;
-      color: color-mix(in srgb, var(--conv-list-ink) 50%, transparent);
+      font-variant-numeric: tabular-nums;
+      color: color-mix(in srgb, var(--conv-list-ink) 62%, transparent);
+      background: color-mix(in srgb, var(--conv-list-ink) 9%, transparent);
+      padding: 1px 6px;
+      border-radius: 9999px;
       flex-shrink: 0;
       margin-left: auto;
-      padding-left: 6px;
-      text-align: right;
+      text-align: center;
+    }
+    .project-overflow-btn {
+      width: 0;
+      height: 24px;
+      padding: 0;
+      border-radius: 5px;
+      border: none;
+      background: transparent;
+      color: color-mix(in srgb, var(--conv-list-ink) 70%, transparent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      cursor: pointer;
+      flex-shrink: 0;
+      opacity: 0;
+      overflow: hidden;
+      transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease, width 0.15s ease;
+    }
+    .project-overflow-btn:hover {
+      background: color-mix(in srgb, var(--conv-list-ink) 14%, transparent);
+      color: var(--conv-list-ink);
+    }
+    .project-overflow-btn:focus-visible {
+      outline: 2px solid var(--conv-list-accent);
+      outline-offset: -1px;
+    }
+    .folder-row:focus-visible {
+      outline: 2px solid var(--conv-list-accent);
+      outline-offset: -2px;
+    }
+    .folder-row:hover .folder-count,
+    .folder-row:focus-within .folder-count,
+    .folder-row.menu-open .folder-count {
+      display: none;
+    }
+    .folder-row:hover .project-overflow-btn,
+    .folder-row:focus-within .project-overflow-btn,
+    .folder-row.menu-open .project-overflow-btn,
+    .project-overflow-btn:focus-visible {
+      width: 24px;
+      opacity: 1;
+    }
+    @media (hover: none) {
+      .folder-count { display: none; }
+      .project-overflow-btn { width: 24px; opacity: 1; }
     }
     .folder-spacer {
       flex: 1 1 auto;
@@ -1352,19 +1697,73 @@ interface ListContextMenu {
     }
     .folder-shared {
       flex-shrink: 0;
-      margin-left: 6px;
+      margin-left: 4px;
       font-size: 10px;
       line-height: 1;
-      /* Same muted treatment as .folder-count, so it reads as metadata and does not
-         compete with the folder's own colour. */
-      color: color-mix(in srgb, var(--conv-list-ink) 50%, transparent);
+      color: color-mix(in srgb, var(--conv-list-ink) 45%, transparent);
     }
-    .folder-children { display: block; }
+    .folder-shared--shared {
+      color: var(--conv-list-accent);
+    }
+    .project-drop-banner {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      margin: 2px 6px 6px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      background: var(--conv-list-accent);
+      color: var(--conv-list-accent-ink);
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .folder-children { display: block; padding-bottom: 2px; }
     .folder-empty-hint {
       padding: 6px 16px;
+      font-size: 11.5px;
+      color: color-mix(in srgb, var(--conv-list-ink) 62%, transparent);
+    }
+    .project-empty-state {
+      margin: 4px 8px 6px 24px;
+      padding: 10px 11px;
+      border-radius: 8px;
+      border: 1px dashed color-mix(in srgb, var(--conv-list-ink) 22%, transparent);
+      background: color-mix(in srgb, var(--conv-list-ink) 5%, transparent);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .project-empty-top {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: color-mix(in srgb, var(--conv-list-ink) 85%, transparent);
+    }
+    .project-empty-desc {
       font-size: 11px;
-      font-style: italic;
-      color: color-mix(in srgb, var(--conv-list-ink) 75%, transparent);
+      line-height: 1.4;
+      color: color-mix(in srgb, var(--conv-list-ink) 62%, transparent);
+    }
+    .project-empty-cta {
+      align-self: flex-start;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border: none;
+      border-radius: 5px;
+      background: color-mix(in srgb, var(--conv-list-accent) 22%, transparent);
+      color: var(--conv-list-ink);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .project-empty-cta:hover {
+      background: var(--conv-list-accent);
+      color: var(--conv-list-accent-ink);
     }
     .ungrouped-section.drag-over {
       background: color-mix(in srgb, var(--conv-list-accent) 12%, transparent);
@@ -1397,8 +1796,11 @@ export class ConversationListComponent implements OnInit, OnDestroy {
    *  search so a hidden filter can't keep silently narrowing the list. */
   @Input()
   set showSearch(value: boolean) {
-    if (!value && this._searchQuery) {
-      this.SearchQuery = ''; // setter rebuilds the groupings
+    if (!value) {
+      this.IsQuickFilterOpen = false;
+      if (this._searchQuery) {
+        this.SearchQuery = ''; // setter rebuilds the groupings
+      }
     }
     this._showSearch = value;
   }
@@ -1416,9 +1818,9 @@ export class ConversationListComponent implements OnInit, OnDestroy {
    *  header, so a headerless tree would allow one-way folder nesting) — the
    *  chrome-less rendering for embedded hosts. */
   @Input() ShowSectionHeaders: boolean = true;
-  /** Label shown on the folder right-click menu's edit action (default `'Rename'`).
+  /** Label shown on the project menu's edit action (default `'Edit project'`).
    *  Hosts that open a full project/workspace editor can set this to `'Edit'`. */
-  @Input() FolderEditLabel: string = 'Rename';
+  @Input() FolderEditLabel: string = 'Edit project';
   /** @deprecated Use {@link FolderEditLabel}. */
   @Input() set folderEditLabel(value: string) {
     this.FolderEditLabel = value;
@@ -1447,6 +1849,12 @@ export class ConversationListComponent implements OnInit, OnDestroy {
    */
   @Output() conversationDeleted = this.ConversationDeleted; // Emits the deleted conversation ID
   @Output() NewConversationRequested = new EventEmitter<void>();
+  /**
+   * Emitted when the user requests starting a new unsaved conversation scoped to a specific project.
+   * Follows the same lazy-creation pattern as {@link NewConversationRequested}: no DB record is
+   * created until the user sends the first message.
+   */
+  @Output() NewConversationInProjectRequested = new EventEmitter<MJProjectEntity>();
   /**
    * @deprecated Use {@link NewConversationRequested}.
    *
@@ -1548,14 +1956,14 @@ export class ConversationListComponent implements OnInit, OnDestroy {
 
   /** Why Delete is unavailable, shown on its disabled buttons. Same rule the server enforces. */
   public readonly DeleteRefusedReason = CONVERSATION_DELETE_REFUSED_REASON;
-  /** Why Folder Share is unavailable, shown on its disabled button. */
-  public readonly FolderShareRefusedReason = 'Only the folder owner, or someone with Owner access, can share a folder';
+  /** Why Project Share is unavailable, shown on its disabled button. */
+  public readonly FolderShareRefusedReason = 'Only the project owner, or someone with Owner access, can share a project';
 
   /** Why Move and Pin are unavailable, shown on their disabled buttons. */
   public readonly ChangeRefusedReason = 'You need Edit access to pin a conversation shared with you';
 
-  /** Why moving a conversation, or changing its folder access, is refused. */
-  public readonly MoveRefusedReason = "Only the conversation's owner can move it or change its folder access";
+  /** Why moving a conversation, or changing its project access, is refused. */
+  public readonly MoveRefusedReason = "Only the conversation's owner can move it or change its project access";
 
   /** How long a touch must rest on a row before it selects the row. */
   private static readonly longPressDelayMs = 500;
@@ -1581,10 +1989,15 @@ export class ConversationListComponent implements OnInit, OnDestroy {
   private ignoreNextRowClick = false;
 
   public IsHeaderMenuOpen: boolean = false;
+  /** True when the collapsible quick-filter bar under the header is open (used when showSearch is false). */
+  public IsQuickFilterOpen: boolean = false;
 
   public IsRefreshing: boolean = false;
 
   @ViewChild('searchInput') private searchInput?: ElementRef<HTMLInputElement>;
+  @ViewChild('quickFilterInput') private quickFilterInput?: ElementRef<HTMLInputElement>;
+  @ViewChild('headerMenuBtn') private headerMenuBtn?: ElementRef<HTMLButtonElement>;
+  @ViewChild('headerDropdownMenu') private headerDropdownMenu?: ElementRef<HTMLElement>;
   @ViewChild('contextMenuEl') private contextMenuEl?: ElementRef<HTMLElement>;
 
   /** UserInfoEngine key for persisting folder collapse state + group-by mode. */
@@ -1647,11 +2060,34 @@ export class ConversationListComponent implements OnInit, OnDestroy {
     this._searchQuery = value ?? '';
     this.rebuildGroups();
     this.dropHiddenRowsFromSelection();
+    this.cdr.markForCheck();
   }
 
   /** True when a search filter is active. */
   get IsSearching(): boolean {
     return this._searchQuery.trim().length > 0;
+  }
+
+  /** Number of top-level projects currently visible (respects active quick filter). */
+  public get VisibleFolderCount(): number {
+    if (!this.IsSearching) {
+      return this.FolderTree.length;
+    }
+    return this.FolderTree.filter(node => node.hasContent).length;
+  }
+
+  /** True when at least one conversation or project matches the active filter (or no filter is active). */
+  public get HasSearchMatches(): boolean {
+    if (!this.IsSearching) {
+      return true;
+    }
+    if (this.PinnedConversations.length > 0) {
+      return true;
+    }
+    if (this.ShowSectionHeaders && this.GroupBy === 'project') {
+      return this.UngroupedConversations.length > 0 || this.FolderTree.some(node => node.hasContent);
+    }
+    return this.UnpinnedConversations.length > 0;
   }
 
   /** Hand the current filter term to the host to search across every Chat entity. */
@@ -1662,22 +2098,62 @@ export class ConversationListComponent implements OnInit, OnDestroy {
   /** Clears the search box and returns focus to it. */
   public ClearSearch(): void {
     this.SearchQuery = '';
-    this.searchInput?.nativeElement.focus();
+    const input = this.searchInput?.nativeElement ?? this.quickFilterInput?.nativeElement;
+    input?.focus();
   }
 
-  /** Escape in the search box clears it without closing any host overlay. */
-  public OnSearchKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape' && this.IsSearching) {
-      event.stopPropagation();
-      this.ClearSearch();
+  /** Clears active quick-filter text or collapses the filter bar when already empty (restoring focus to the menu button). */
+  public OnQuickFilterClearClick(): void {
+    if (this.IsSearching) {
+      this.SearchQuery = '';
+      this.quickFilterInput?.nativeElement?.focus();
+    } else {
+      this.IsQuickFilterOpen = false;
+      this.restoreHeaderMenuFocus();
     }
+  }
+
+  /** Escape in the filter input clears the query first; pressing Escape again when empty closes the collapsible bar and restores focus. */
+  public OnSearchKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape') {
+      return;
+    }
+    if (this.IsSearching) {
+      event.stopPropagation();
+      this.SearchQuery = '';
+      return;
+    }
+    if (this.IsQuickFilterOpen) {
+      event.stopPropagation();
+      this.IsQuickFilterOpen = false;
+      this.restoreHeaderMenuFocus();
+    }
+  }
+
+  private restoreHeaderMenuFocus(): void {
+    queueMicrotask(() => this.headerMenuBtn?.nativeElement?.focus());
+  }
+
+  private getHeaderMenuItems(): HTMLButtonElement[] {
+    const menuEl = this.headerDropdownMenu?.nativeElement;
+    if (!menuEl) return [];
+    return Array.from(
+      menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled)')
+    );
+  }
+
+  private focusHeaderMenuItem(index: number): void {
+    const items = this.getHeaderMenuItems();
+    if (items.length === 0) return;
+    const clamped = ((index % items.length) + items.length) % items.length;
+    items[clamped]?.focus();
   }
 
   private filterConversations(conversations: MJConversationEntity[]): MJConversationEntity[] {
     if (!this.IsSearching) {
       return conversations;
     }
-    const lowerQuery = this._searchQuery.toLowerCase();
+    const lowerQuery = this._searchQuery.trim().toLowerCase();
     return conversations.filter(c =>
       (c.Name?.toLowerCase().includes(lowerQuery)) ||
       (c.Description?.toLowerCase().includes(lowerQuery))
@@ -1800,6 +2276,11 @@ export class ConversationListComponent implements OnInit, OnDestroy {
 
   @HostListener('document:keydown.escape')
   onDocumentEscape(): void {
+    if (this.IsHeaderMenuOpen) {
+      this.CloseHeaderMenu();
+      this.restoreHeaderMenuFocus();
+      return;
+    }
     if (this.ContextMenu) {
       this.CloseContextMenu();
       return;
@@ -1812,10 +2293,77 @@ export class ConversationListComponent implements OnInit, OnDestroy {
   public ToggleHeaderMenu(event: Event): void {
     event.stopPropagation();
     this.IsHeaderMenuOpen = !this.IsHeaderMenuOpen;
+    if (this.IsHeaderMenuOpen) {
+      this.cdr.detectChanges();
+      queueMicrotask(() => this.focusHeaderMenuItem(0));
+    }
   }
 
   public CloseHeaderMenu(): void {
     this.IsHeaderMenuOpen = false;
+  }
+
+  public OnHeaderMenuKeydown(event: KeyboardEvent): void {
+    const items = this.getHeaderMenuItems();
+    const activeIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      this.focusHeaderMenuItem(activeIdx >= 0 ? activeIdx + 1 : 0);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      this.focusHeaderMenuItem(activeIdx >= 0 ? activeIdx - 1 : items.length - 1);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      this.focusHeaderMenuItem(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      this.focusHeaderMenuItem(items.length - 1);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.CloseHeaderMenu();
+      this.restoreHeaderMenuFocus();
+    } else if (event.key === 'Tab') {
+      this.CloseHeaderMenu();
+    }
+  }
+
+  public OnSortMenuClick(field: ConversationSortBy, event: Event): void {
+    event.stopPropagation();
+    this.SetSort(field);
+    this.CloseHeaderMenu();
+    this.restoreHeaderMenuFocus();
+  }
+
+  public OnQuickFilterMenuClick(event: Event): void {
+    event.stopPropagation();
+    this.CloseHeaderMenu();
+    if (this.showSearch) {
+      queueMicrotask(() => {
+        const el = this.searchInput?.nativeElement;
+        if (el) {
+          el.focus();
+          el.select();
+        }
+      });
+      return;
+    }
+    this.IsQuickFilterOpen = !this.IsQuickFilterOpen;
+    if (!this.IsQuickFilterOpen) {
+      this.SearchQuery = '';
+      this.restoreHeaderMenuFocus();
+    } else {
+      this.cdr.detectChanges();
+      queueMicrotask(() => this.quickFilterInput?.nativeElement?.focus());
+    }
+  }
+
+  public SortDirectionLabel(field: ConversationSortBy): string {
+    if (field === 'date') {
+      return this.SortDirection === 'asc' ? 'Oldest' : 'Newest';
+    }
+    return this.SortDirection === 'asc' ? 'A–Z' : 'Z–A';
   }
 
   public OnToggleGroupByClick(event: Event): void {
@@ -1941,12 +2489,27 @@ export class ConversationListComponent implements OnInit, OnDestroy {
   }
 
   private rebuildGroups(): void {
-    const matching = this.sortConversations(this.filterConversations(this.engine.Conversations));
+    const allSorted = this.sortConversations(this.engine.Conversations);
+    const matching = this.filterConversations(allSorted);
     this.PinnedConversations = matching.filter(c => c.IsPinned);
     this.UnpinnedConversations = matching.filter(c => !c.IsPinned);
 
     const projects = this.engine.Projects;
     const projectIds = new Set(projects.map(p => NormalizeUUID(p.ID)));
+    const lowerQuery = this._searchQuery.trim().toLowerCase();
+
+    // Bucket all unpinned conversations by project so a project that matches the
+    // quick-filter by its own Name/Description still displays its conversations.
+    const allConversationsByProject = new Map<string, MJConversationEntity[]>();
+    for (const c of allSorted) {
+      if (c.IsPinned) continue;
+      const pid = c.ProjectID ? NormalizeUUID(c.ProjectID) : null;
+      if (pid && projectIds.has(pid)) {
+        const arr = allConversationsByProject.get(pid) ?? [];
+        arr.push(c);
+        allConversationsByProject.set(pid, arr);
+      }
+    }
 
     // Bucket unpinned conversations by their folder (pinned ones live in the
     // Pinned section). Conversations with no/unknown folder are "ungrouped".
@@ -1975,17 +2538,51 @@ export class ConversationListComponent implements OnInit, OnDestroy {
       childrenByParent.set(key, arr);
     }
 
-    const build = (parentKey: string | null, depth: number): FolderNode[] => {
+    const build = (parentKey: string | null, depth: number, ancestorMatched: boolean): FolderNode[] => {
       const projectsAtLevel = childrenByParent.get(parentKey) ?? [];
       return projectsAtLevel.map(p => {
-        const children = build(NormalizeUUID(p.ID), depth + 1);
-        const conversations = conversationsByProject.get(NormalizeUUID(p.ID)) ?? [];
+        const pid = NormalizeUUID(p.ID);
+        const selfMatches = this.IsSearching && (
+          (p.Name?.toLowerCase().includes(lowerQuery) ?? false) ||
+          (p.Description?.toLowerCase().includes(lowerQuery) ?? false)
+        );
+        const subtreeMatched = ancestorMatched || selfMatches;
+        const children = build(pid, depth + 1, subtreeMatched);
+        // When a project (or any ancestor project) matches the filter query by name or
+        // description, consistently display its entire subtree (all direct conversations
+        // and nested subprojects).
+        const conversations = subtreeMatched
+          ? (allConversationsByProject.get(pid) ?? [])
+          : (conversationsByProject.get(pid) ?? []);
         const totalCount = conversations.length + children.reduce((sum, ch) => sum + ch.totalCount, 0);
-        const hasContent = conversations.length > 0 || children.some(ch => ch.hasContent);
-        return { project: p, depth, conversations, children, totalCount, hasContent };
+        const hasContent = subtreeMatched || conversations.length > 0 || children.some(ch => ch.hasContent);
+        const colorClass = this.GetProjectColorClassForEntity(p);
+        const iconClass = this.GetProjectIconForEntity(p);
+        const sharedCount = this.getProjectSharedPrincipalCount(p.ID);
+        const visibility = this.GetProjectVisibilityDisplay(p, sharedCount);
+        const breakdown = FormatProjectCountBreakdown(totalCount, children.length);
+        const parts = [p.Name];
+        if (p.Description?.trim()) {
+          parts.push(p.Description.trim());
+        }
+        parts.push(`${breakdown} · ${visibility.PillLabel}`);
+        const tooltip = parts.join(' — ');
+        return {
+          project: p,
+          depth,
+          conversations,
+          children,
+          totalCount,
+          hasContent,
+          colorClass,
+          iconClass,
+          visibility,
+          breakdown,
+          tooltip
+        };
       });
     };
-    this.FolderTree = build(null, 0);
+    this.FolderTree = build(null, 0, false);
     this.FlatFolders = this.flattenFolders(this.FolderTree);
   }
 
@@ -2354,6 +2951,70 @@ export class ConversationListComponent implements OnInit, OnDestroy {
     this.openContextMenu({ kind: 'folder', conversation: null, folder: project, targets: [] }, this.pointerAnchor(event));
   }
 
+  /** Keyboard handler on focusable project rows: Enter/Space toggles expansion unless a child button has focus. */
+  public OnFolderRowKeydown(project: MJProjectEntity, event: KeyboardEvent): void {
+    const target = event.target as HTMLElement | null;
+    if (target && target.closest('button')) return;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      this.ToggleFolder(project.ID);
+    }
+  }
+
+  /** Opens the project overflow menu anchored below the project row's `...` button. */
+  public OpenProjectMenu(project: MJProjectEntity, event: MouseEvent): void {
+    event.stopPropagation();
+    this.openContextMenu({ kind: 'folder', conversation: null, folder: project, targets: [] }, this.buttonAnchor(event));
+  }
+
+  /** True when the floating context menu is currently open for `projectId`. */
+  public IsProjectMenuOpen(projectId: string): boolean {
+    return this.ContextMenu?.kind === 'folder' && !!this.ContextMenu.folder && UUIDsEqual(this.ContextMenu.folder.ID, projectId);
+  }
+
+  /** Returns the curated semantic color class (`mj-proj-color-*`) for a project badge. */
+  public GetProjectColorClassForEntity(project: MJProjectEntity): string {
+    return GetProjectColorClass(project.Color);
+  }
+
+  /** Returns a normalized Font Awesome 6 Free icon class for a project badge. */
+  public GetProjectIconForEntity(project: MJProjectEntity): string {
+    return NormalizeProjectIcon(project.Icon, 'fa-folder');
+  }
+
+  private getProjectSharedPrincipalCount(projectId: string): number {
+    const perms = ResourcePermissionEngine.Instance?.GetResourcePermissions?.(
+      PROJECTS_RESOURCE_TYPE_ID,
+      projectId
+    ) ?? [];
+    return perms.filter((perm) => perm.Status === 'Approved').length;
+  }
+
+  /** Returns visibility display metadata (icon, label, tooltip) for a project row. */
+  public GetProjectVisibilityDisplay(project: MJProjectEntity, sharedPrincipalCount?: number): VisibilityDisplayInfo {
+    const tier: ProjectVisibilityKind = !project.OwnerUserID
+      ? 'Public'
+      : (this.GetProjectVisibilityTier(project) === 'Shared' ? 'Shared' : 'Private');
+    return FormatVisibilitySummary(tier, sharedPrincipalCount);
+  }
+
+  /** Formats the item breakdown for a project node (conversations + subprojects). */
+  public GetProjectBreakdown(node: FolderNode): string {
+    return node.breakdown ?? FormatProjectCountBreakdown(node.totalCount, node.children.length);
+  }
+
+  /** Rich native hover tooltip for a project row combining name, description, breakdown, and visibility. */
+  public GetProjectRowTooltip(node: FolderNode): string {
+    if (node.tooltip) return node.tooltip;
+    const parts = [node.project.Name];
+    if (node.project.Description?.trim()) {
+      parts.push(node.project.Description.trim());
+    }
+    const vis = this.GetProjectVisibilityDisplay(node.project);
+    parts.push(`${this.GetProjectBreakdown(node)} · ${vis.PillLabel}`);
+    return parts.join(' — ');
+  }
+
   /** Empty space: a click that landed on a row or folder is theirs, not the list's. */
   public OnBackgroundContextMenu(event: MouseEvent): void {
     const target = event.target as HTMLElement | null;
@@ -2554,10 +3215,10 @@ export class ConversationListComponent implements OnInit, OnDestroy {
 
     this.isSharingFolder = true;
     this.ShareAdapter = this.folderShareAdapter;
-    this.ShareResourceLabel = 'folder';
+    this.ShareResourceLabel = 'project';
     this.ShareContexts = [{
       ResourceID: folder.ID,
-      ResourceName: folder.Name ?? 'Folder',
+      ResourceName: folder.Name ?? 'Project',
       OwnerUserID: folder.OwnerUserID ?? this.CurrentUser?.ID ?? null,
       OwnerDisplayName: folder.OwnerUser ?? 'You',
       CurrentUserID: this.CurrentUser?.ID ?? null
@@ -2658,6 +3319,18 @@ export class ConversationListComponent implements OnInit, OnDestroy {
     void this.BulkDeleteConversations();
   }
 
+  public ContextNewChatInProject(event: Event): void {
+    const project = this.ContextMenu?.folder;
+    this.CloseContextMenu();
+    if (project) void this.CreateConversationInProject(project, event);
+  }
+
+  public ContextArchiveFolder(event: Event): void {
+    const project = this.ContextMenu?.folder;
+    this.CloseContextMenu();
+    if (project) void this.ArchiveProject(project, event);
+  }
+
   public ContextCreateSubfolder(event: Event): void {
     const folder = this.ContextMenu?.folder;
     this.CloseContextMenu();
@@ -2674,6 +3347,64 @@ export class ConversationListComponent implements OnInit, OnDestroy {
     const folder = this.ContextMenu?.folder;
     this.CloseContextMenu();
     if (folder) void this.DeleteFolder(folder, event);
+  }
+
+  public CreateConversationInProject(project: MJProjectEntity, event?: Event): void {
+    if (event) event.stopPropagation();
+    // Follow the same lazy-creation pattern as CreateNewConversation: do not write an empty DB
+    // record on click; pass the target project to the host so the conversation is created in this
+    // project when the user sends their first message (preserving first-message auto-naming).
+    this.collapsedFolderIds.delete(NormalizeUUID(project.ID));
+    this.saveFolderPrefs();
+    if (this.NewConversationInProjectRequested.observed) {
+      this.NewConversationInProjectRequested.emit(project);
+    } else {
+      this.NewConversationRequested.emit();
+    }
+  }
+
+  public async ArchiveProject(project: MJProjectEntity, event?: Event): Promise<void> {
+    if (event) event.stopPropagation();
+    if (!this.CurrentUser) return;
+    if (!this.CanManageFolder(project)) return;
+
+    const beforeArgs = new BeforeFolderEditEventArgs(project);
+    this.BeforeFolderEdit.emit(beforeArgs);
+    if (beforeArgs.Cancel) {
+      return;
+    }
+
+    const confirmed = await this.dialogService.confirm({
+      title: 'Archive Project',
+      message: `Archive "${project.Name}"? It will be hidden from the Chat sidebar and project picker (it can be restored later from MJ: Projects records). Its conversations will remain safely accessible in Recent, and any nested subprojects will move to top-level Projects.`,
+      okText: 'Archive',
+      cancelText: 'Cancel',
+    });
+    if (!confirmed) return;
+
+    try {
+      const provider = this.engine.ProviderToUse;
+      const entity = await provider.GetEntityObject<MJProjectEntity>('MJ: Projects', this.CurrentUser);
+      if (!(await entity.Load(project.ID))) {
+        throw new Error('Project not found.');
+      }
+      entity.IsArchived = true;
+      const saved = await entity.Save();
+      if (!saved) {
+        throw new Error(entity.LatestResult?.CompleteMessage || 'Failed to archive project.');
+      }
+      this.collapsedFolderIds.delete(NormalizeUUID(project.ID));
+      await this.engine.LoadConversations(this.EnvironmentId, this.CurrentUser, true);
+      this.rebuildGroups();
+      this.AfterFolderEdit.emit(new AfterFolderEditEventArgs(entity));
+      this.cdr.detectChanges();
+    } catch (error) {
+      console.error('Error archiving project:', error);
+      await this.dialogService.alert(
+        'Error',
+        error instanceof Error ? error.message : 'Failed to archive project. Please try again.'
+      );
+    }
   }
 
   public ContextNewConversation(): void {
@@ -2741,6 +3472,13 @@ export class ConversationListComponent implements OnInit, OnDestroy {
       this.cdr.detectChanges();
       if (onCreated) onCreated(saved);
     });
+    if (instance.ProjectDeleted) {
+      instance.ProjectDeleted.subscribe((deletedId: string) => {
+        this.collapsedFolderIds.delete(NormalizeUUID(deletedId));
+        this.rebuildGroups();
+        this.cdr.detectChanges();
+      });
+    }
   }
 
   public async DeleteFolder(project: MJProjectEntity, event?: Event): Promise<void> {
@@ -2750,17 +3488,17 @@ export class ConversationListComponent implements OnInit, OnDestroy {
     const total = node?.totalCount ?? 0;
     const childCount = node?.children.length ?? 0;
 
-    let message = `Are you sure you want to delete the folder "${project.Name}"?`;
+    let message = `Are you sure you want to delete the project "${project.Name}"?`;
     if (total > 0 || childCount > 0) {
-      message += `\n\nConversations inside will be moved out of the folder`;
-      message += childCount > 0 ? ` and subfolders will move up one level.` : `.`;
+      message += `\n\nConversations inside will be moved out of the project`;
+      message += childCount > 0 ? ` and subprojects will move up one level.` : `.`;
       message += ` Nothing is deleted.`;
     }
 
     const confirmed = await this.dialogService.confirm({
-      title: 'Delete Folder',
+      title: 'Delete Project',
       message,
-      okText: 'Delete',
+      okText: 'Delete Project',
       cancelText: 'Cancel',
       dangerous: true
     });
@@ -2772,10 +3510,10 @@ export class ConversationListComponent implements OnInit, OnDestroy {
       this.rebuildGroups();
       this.cdr.detectChanges();
     } catch (error) {
-      console.error('Error deleting folder:', error);
+      console.error('Error deleting project:', error);
       await this.dialogService.alert(
         'Error',
-        error instanceof Error ? error.message : 'Failed to delete folder. Please try again.'
+        error instanceof Error ? error.message : 'Failed to delete project. Please try again.'
       );
     }
   }

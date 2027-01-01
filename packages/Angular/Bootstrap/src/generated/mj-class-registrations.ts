@@ -97,7 +97,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (691 classes)
+// @memberjunction/core-entities (694 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -191,6 +191,7 @@ import {
     MJAIAgentTypeEntity,
     MJAIAgentUserPolicyCommunicationChannelEntity,
     MJAIAgentUserPolicyEntity,
+    MJAIAgentUserPolicyProjectEntity,
     MJAIArchitectureEntity,
     MJAIBridgeAgentIdentityEntity,
     MJAIBridgeProviderChannelEntity,
@@ -582,6 +583,8 @@ import {
     MJProcessScheduleStateEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
+    MJProjectLinkTypeEntity,
+    MJProjectRecordLinkEntity,
     MJPublicEndpointEntity,
     MJPublicLinkEntity,
     MJQueryCategoryEntity,
@@ -925,7 +928,7 @@ import {
     WhiteboardArtifactViewerComponent,
 } from '@memberjunction/ng-conversations';
 
-// @memberjunction/ng-core-entity-forms (105 classes)
+// @memberjunction/ng-core-entity-forms (107 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
@@ -981,6 +984,8 @@ import {
     MJFileFormComponentExtended,
     MJListFormComponentExtended,
     MJListFormPolicy,
+    MJProjectFormComponentExtended,
+    MJProjectFormPolicy,
     MJQueryFormComponentExtended,
     MJQueryFormPolicy,
     MJRubricBandFormComponentExtended,
@@ -1457,6 +1462,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentTypeEntity,
     MJAIAgentUserPolicyCommunicationChannelEntity,
     MJAIAgentUserPolicyEntity,
+    MJAIAgentUserPolicyProjectEntity,
     MJAIArchitectureEntity,
     MJAIBridgeAgentIdentityEntity,
     MJAIBridgeProviderChannelEntity,
@@ -1498,11 +1504,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAPIApplicationEntity,
     MJAPIApplicationScopeEntity,
     MJAPIKeyApplicationEntity,
-    MJAPIKeyEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAPIKeyEntity,
     MJAPIKeyScopeEntity,
     MJAPIKeyUsageLogEntity,
     MJAPIScopeEntity,
@@ -1702,11 +1708,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntitySettingEntity,
     MJEntityUniqueKeyEntity,
     MJEnvironmentEntity,
-    MJEnvironmentEntityExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJEnvironmentEntityExtended,
     MJErrorLogEntity,
     MJExperimentEntity,
     MJExperimentSessionEntity,
@@ -1856,6 +1862,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJProcessScheduleStateEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
+    MJProjectLinkTypeEntity,
+    MJProjectRecordLinkEntity,
     MJPublicEndpointEntity,
     MJPublicLinkEntity,
     MJQueryCategoryEntity,
@@ -1904,13 +1912,13 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJResourcePermissionEntityExtended,
     MJResourceTypeEntity,
     MJRoleEntity,
-    MJRowLevelSecurityFilterEntity,
-    MJRubricBandEntity,
-    MJRubricCategoryEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJRowLevelSecurityFilterEntity,
+    MJRubricBandEntity,
+    MJRubricCategoryEntity,
     MJRubricCriterionEntity,
     MJRubricCriterionExampleEntity,
     MJRubricCriterionLevelEntity,
@@ -2108,13 +2116,13 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AngularFormDetailContributionDriver,
     FieldSuggestionCardComponent,
     RichRecordInspectorDrawerComponent,
-    AudioArtifactViewerComponent,
-    CodeArtifactViewerComponent,
-    ComponentArtifactViewerComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    AudioArtifactViewerComponent,
+    CodeArtifactViewerComponent,
+    ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
     DiagramArtifactViewerComponent,
     DocxArtifactViewerComponent,
@@ -2203,6 +2211,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJFileFormComponentExtended,
     MJListFormComponentExtended,
     MJListFormPolicy,
+    MJProjectFormComponentExtended,
+    MJProjectFormPolicy,
     MJQueryFormComponentExtended,
     MJQueryFormPolicy,
     MJRubricBandFormComponentExtended,
@@ -2310,15 +2320,15 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdminSecurityWatchlistWidgetComponent,
     AdminSystemDevComponent,
     AdminTopMembersWidgetComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     AdminUsageAIComponent,
     AdminUsageContentComponent,
     AdminUsageMembersComponent,
     AgentConfigurationComponent,
     AgentRelaySlackResourceComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     AgentRelayTeamsResourceComponent,
     AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
@@ -2498,7 +2508,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1163;
+export const CLASS_REGISTRATIONS_COUNT = 1168;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -41,6 +41,14 @@ export interface MessageReactionsBarOptions {
   ) => void;
   OnToggleMorePicker: (messageID: string) => void;
   OnDismissError: (messageID: string) => void;
+  /** Optional hover card binder invoked for every rendered reaction pill (including read-only/disabled pills). */
+  OnBindReactionPillHover?: (
+    anchorEl: HTMLElement,
+    hoverTargetEl: HTMLElement,
+    message: InboxMessageModel,
+    reaction: InboxMessageReactionModel,
+    allReactions: ReadonlyArray<InboxMessageReactionModel>,
+  ) => void;
 }
 
 /**
@@ -215,31 +223,52 @@ export function BuildMessageReactionsBar(options: MessageReactionsBarOptions): H
       pill.dataset['emoji'] = r.Emoji;
       pill.dataset['testid'] = `inbox-reaction-pill-${message.ID}-${r.ReactionType}`;
       pill.setAttribute('aria-pressed', String(Boolean(r.ReactedByMe)));
-      const names = r.Users.map((u) => u.Name).filter(Boolean);
-      const tooltipBase = names.length > 0 ? names.join(', ') : GetReactionEmojiLabel(r.Emoji);
+      const emojiLabel = GetReactionEmojiLabel(r.Emoji);
+      const names = r.Users.map((u) => (u.IsSelf ? 'You' : u.Name)).filter(Boolean);
+      const tooltipBase = names.length > 0 ? names.join(', ') : emojiLabel;
       const blockedRemove = Boolean(r.ReactedByMe) && !canRemove;
       const blockedJoin =
         !r.ReactedByMe &&
         Array.isArray(caps.AllowedEmojis) &&
         !caps.AllowedEmojis.some((allowed) => ReactionEmojisEqual(allowed, r.Emoji));
-      pill.title = blockedRemove
-        ? `${tooltipBase} (cannot remove on this provider)`
+      const statusSuffix = blockedRemove
+        ? ' (cannot remove on this provider)'
         : blockedJoin
-          ? `${tooltipBase} (not available to add on this provider)`
-          : tooltipBase;
+          ? ' (not available to add on this provider)'
+          : '';
+      // Keep aria-label concise when a rich hover card is attached so screen readers don't read
+      // reactor names twice via aria-label + aria-describedby.
+      const accessibleLabel = options.OnBindReactionPillHover
+        ? `${emojiLabel}, ${r.Count} ${r.Count === 1 ? 'reaction' : 'reactions'}${statusSuffix}`
+        : names.length > 0
+          ? `${emojiLabel}, ${r.Count} ${r.Count === 1 ? 'reaction' : 'reactions'}: ${names.join(', ')}${statusSuffix}`
+          : `${emojiLabel}, ${r.Count} ${r.Count === 1 ? 'reaction' : 'reactions'}${statusSuffix}`;
+      pill.setAttribute('aria-label', accessibleLabel);
+      if (!options.OnBindReactionPillHover) {
+        pill.title = `${tooltipBase}${statusSuffix}`;
+      }
       pill.append(
         CreateEl(doc, 'span', 'mj-inbox-reaction-emoji', r.Emoji),
         CreateEl(doc, 'span', 'mj-inbox-reaction-count', String(r.Count)),
       );
-      if (canReact && !blockedRemove && !blockedJoin) {
+      const isInteractive = canReact && !blockedRemove && !blockedJoin;
+      if (isInteractive) {
         options.Listeners.Add(pill, 'click', (evt) => {
           evt.stopPropagation();
           options.OnToggleReaction(message, r.ReactionType, r.Emoji, r.ReactedByMe ? 'remove' : 'add');
+        });
+      } else if (options.OnBindReactionPillHover) {
+        // Use aria-disabled instead of native disabled so read-only pills remain keyboard-focusable
+        // and hoverable for inspecting "Who Reacted" while ignoring clicks and preventing bubble (M4/L2).
+        pill.setAttribute('aria-disabled', 'true');
+        options.Listeners.Add(pill, 'click', (evt) => {
+          evt.stopPropagation();
         });
       } else {
         pill.disabled = true;
       }
       bar.appendChild(pill);
+      options.OnBindReactionPillHover?.(pill, pill, message, r, reactions);
     }
 
     if (showQuickPicker) {

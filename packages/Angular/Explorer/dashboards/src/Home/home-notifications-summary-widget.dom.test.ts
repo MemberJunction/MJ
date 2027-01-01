@@ -351,6 +351,8 @@ describe('HomeNotificationsSummaryWidgetComponent Click & Read-State Behavior (D
                 if (name === 'AI') return aiApp;
                 return null;
             }),
+            GetAppByPath: vi.fn(() => null),
+            AdoptSessionApplication: vi.fn(() => true),
             GetActiveApp: vi.fn(() => null),
         };
         const navStub = {
@@ -359,6 +361,7 @@ describe('HomeNotificationsSummaryWidgetComponent Click & Read-State Behavior (D
             OpenView: vi.fn(),
             OpenNavItem: vi.fn(),
             OpenNavItemByName: vi.fn(async () => 'tab-1'),
+            SwitchToApp: vi.fn(async () => true),
             ExplorerAppColor: '',
         };
         const sharedStub = {
@@ -451,10 +454,16 @@ describe('HomeNotificationsSummaryWidgetComponent Click & Read-State Behavior (D
             notifications$.next([...notifications$.value]);
         });
 
+        const appManagerStub = {
+            GetAppByPath: vi.fn(() => null),
+            GetAppByName: vi.fn(() => null),
+            AdoptSessionApplication: vi.fn(() => true),
+        };
         const navStub = {
             OpenDashboard: vi.fn(),
             OpenEntityRecord: vi.fn(),
             OpenNavItem: vi.fn(),
+            SwitchToApp: vi.fn(async () => true),
             ExplorerAppColor: 'var(--mj-text-muted)',
         };
 
@@ -463,6 +472,7 @@ describe('HomeNotificationsSummaryWidgetComponent Click & Read-State Behavior (D
             declarations: [HomeNotificationsSummaryWidgetComponent],
             providers: [
                 { provide: NavigationService, useValue: navStub },
+                { provide: ApplicationManager, useValue: appManagerStub },
                 { provide: SharedService, useValue: { ResourceTypeByID: vi.fn(() => undefined) } },
             ],
             setup: (instance) => {
@@ -509,18 +519,16 @@ describe('HomeNotificationsSummaryWidgetComponent Click & Read-State Behavior (D
         expect(saveSpy).toHaveBeenCalledTimes(2);
         expect(fixture.componentInstance.UnreadCount).toBe(1);
 
-        // Clicking "All notifications" opens Explorer's native NotificationsResource tab
+        // Clicking "All notifications" auto-adopts Inbox and opens Unified Inbox Notifications view
         (Query(fixture, '.ns-open-all-btn') as HTMLButtonElement).click();
         fixture.detectChanges();
-        expect(navStub.OpenNavItem).toHaveBeenCalledWith(
-            SYSTEM_APP_ID,
-            expect.objectContaining({
-                Label: 'Notifications',
-                ResourceType: 'Custom',
-                DriverClass: 'NotificationsResource',
-                Route: 'notifications',
-            }),
-            'var(--mj-text-muted)',
+        expect(appManagerStub.AdoptSessionApplication).toHaveBeenCalledWith(
+            '78B0C46C-2E66-4956-9FBF-71B204FEFB68',
+        );
+        expect(navStub.SwitchToApp).toHaveBeenCalledWith(
+            '78B0C46C-2E66-4956-9FBF-71B204FEFB68',
+            'Inbox',
+            { view: 'notifications' },
         );
 
         // Clicking "Dismiss" collapses the detail panel

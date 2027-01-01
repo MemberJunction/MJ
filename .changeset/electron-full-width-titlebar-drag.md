@@ -1,0 +1,6 @@
+---
+"@memberjunction/desktop-app": patch
+"@memberjunction/ng-explorer-core": patch
+---
+
+Fix Electron DesktopApp full-width titlebar window dragging across MJ Explorer and the local connect screen. In `@memberjunction/ng-explorer-core`, stop marking `.shell-header` layout containers (`mj-app-nav` — which spans `flex: 1 1 auto` across the middle of the top bar — `.header-actions`, `.nav-bar-apps`, `mj-app-switcher`, `mj-records-hub-pill`) as `no-drag`, and instead scope `app-region: no-drag` / `-webkit-app-region: no-drag` to interactive controls, inputs, and anchored popovers across Angular child component boundaries via `::ng-deep`. Disable header dragging while modal dialogs, the app launcher `<dialog open>`, omnibar, or backdrops are open, mark floating overlays (toasts, tour popovers, Meet PiP) `no-drag`, and restore `user-select: text` inside header popovers/drawers — all gated on `[data-desktop-host="true"]` so standard web browsers are unaffected. In `@memberjunction/desktop-app`, make the local connect screen header draggable across `.mj-desk-header-left`, emit standard `app-region` alongside `-webkit-app-region`, and explicitly set `Resizable: true` and Electron's documented `titleBarStyle` / `Frame` options across main, secondary, and tear-off windows.

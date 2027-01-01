@@ -65,6 +65,7 @@ import { MJAIAgentSuggestionFormComponent } from "./Entities/MJAIAgentSuggestion
 import { MJAIAgentTypeFormComponent } from "./Entities/MJAIAgentType/mjaiagenttype.form.component";
 import { MJAIAgentUserPolicyCommunicationChannelFormComponent } from "./Entities/MJAIAgentUserPolicyCommunicationChannel/mjaiagentuserpolicycommunicationchannel.form.component";
 import { MJAIAgentUserPolicyFormComponent } from "./Entities/MJAIAgentUserPolicy/mjaiagentuserpolicy.form.component";
+import { MJAIAgentUserPolicyProjectFormComponent } from "./Entities/MJAIAgentUserPolicyProject/mjaiagentuserpolicyproject.form.component";
 import { MJAIArchitectureFormComponent } from "./Entities/MJAIArchitecture/mjaiarchitecture.form.component";
 import { MJAIBridgeAgentIdentityFormComponent } from "./Entities/MJAIBridgeAgentIdentity/mjaibridgeagentidentity.form.component";
 import { MJAIBridgeProviderChannelFormComponent } from "./Entities/MJAIBridgeProviderChannel/mjaibridgeproviderchannel.form.component";
@@ -441,6 +442,8 @@ import { MJProcessRunFormComponent } from "./Entities/MJProcessRun/mjprocessrun.
 import { MJProcessRunItemFormComponent } from "./Entities/MJProcessRunItem/mjprocessrunitem.form.component";
 import { MJProcessScheduleStateFormComponent } from "./Entities/MJProcessScheduleState/mjprocessschedulestate.form.component";
 import { MJProjectFormComponent } from "./Entities/MJProject/mjproject.form.component";
+import { MJProjectLinkTypeFormComponent } from "./Entities/MJProjectLinkType/mjprojectlinktype.form.component";
+import { MJProjectRecordLinkFormComponent } from "./Entities/MJProjectRecordLink/mjprojectrecordlink.form.component";
 import { MJPublicEndpointFormComponent } from "./Entities/MJPublicEndpoint/mjpublicendpoint.form.component";
 import { MJPublicLinkFormComponent } from "./Entities/MJPublicLink/mjpubliclink.form.component";
 import { MJQueryCategoryFormComponent } from "./Entities/MJQueryCategory/mjquerycategory.form.component";
@@ -1076,6 +1079,7 @@ declarations: [
     MJMLAlgorithmUseCaseFormComponent,
     MJOAuthAuthorizationStateFormComponent,
     MJProcessRunItemFormComponent,
+    MJProjectLinkTypeFormComponent,
     MJScopedNotificationConfigFormComponent,
     MJTagSynonymFormComponent,
     MJUserNotificationPreferenceFormComponent,
@@ -1426,6 +1430,7 @@ export class GeneratedForms_SubModule_21 { }
 @NgModule({
 declarations: [
     MJAIAgentConfigurationFormComponent,
+    MJAIAgentUserPolicyProjectFormComponent,
     MJAPIKeyApplicationFormComponent,
     MJContentItemDuplicateFormComponent,
     MJConversationDetailSourceTypeFormComponent,
@@ -1769,6 +1774,7 @@ declarations: [
     MJIntegrationURLFormatFormComponent,
     MJMCPServerConnectionPermissionFormComponent,
     MJMessagingAppAgentFormComponent,
+    MJProjectRecordLinkFormComponent,
     MJQuerySQLFormComponent,
     MJRecommendationRunFormComponent,
     MJRecordDigestCitationFormComponent,

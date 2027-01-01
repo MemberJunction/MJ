@@ -177,6 +177,12 @@ export interface DesktopCompanionRecentItem {
   readonly RecordKey?: string;
   readonly ConversationId?: string;
   readonly DeepLinkUrl?: string;
+  readonly NotificationId?: string;
+  readonly NeedsAction?: boolean;
+  readonly Priority?: 'Low' | 'Normal' | 'High';
+  readonly IsUnread?: boolean;
+  readonly CreatedAt?: string;
+  readonly InboxPath?: string;
 }
 
 /** Brand logo URLs mirrored into Electron companion overlays. */
@@ -222,6 +228,7 @@ export interface DesktopBridgeCompanionNamespace {
   UpdateMiniBarState?(patch: DesktopMiniBarStatePatch): Promise<Record<string, string | number | boolean | null | object>>;
   ShowMiniBar?(initialState?: DesktopMiniBarStatePatch): Promise<Record<string, string | number | boolean | null | object>>;
   HideMiniBar?(): Promise<void>;
+  OnNotificationAction?(listener: (payload: Record<string, string | number | boolean | null>) => void): () => void;
 }
 
 /** Shell navigation, tear-off, widget, and native window control bridge exposed on `window.mjDesktopBridge.Shell`. */

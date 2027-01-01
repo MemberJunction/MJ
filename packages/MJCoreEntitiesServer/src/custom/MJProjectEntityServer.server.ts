@@ -12,7 +12,7 @@ import {
     WellKnownUserSource
 } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { MAX_BRANCH_DEPTH, MJConversationEntity, MJProjectEntity, MJProjectEntityExtended } from '@memberjunction/core-entities';
+import { MAX_BRANCH_DEPTH, MJConversationEntity, MJProjectEntity, MJProjectEntityExtended, MJProjectRecordLinkEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 
@@ -65,7 +65,7 @@ export class MJProjectEntityServer extends MJProjectEntityExtended {
         if (typeof contents === 'string') {
             return this.refuseDelete(contents);
         }
-        if (contents.FolderIDs.length === 0 && contents.ConversationIDs.length === 0) {
+        if (contents.FolderIDs.length === 0 && contents.ConversationIDs.length === 0 && contents.RecordLinkIDs.length === 0) {
             return super.Delete(options);
         }
         return this.deleteWithContentsMoved(contents, systemUser, options);
@@ -108,19 +108,21 @@ export class MJProjectEntityServer extends MJProjectEntityExtended {
     private async readContents(systemUser: UserInfo): Promise<FolderContents | string> {
         const rv = new RunView(this.RunViewProviderToUse);
         const id = EscapeSQLString(this.ID);
-        const [folders, conversations] = await rv.RunViews(
+        const [folders, conversations, recordLinks] = await rv.RunViews(
             [
                 { EntityName: 'MJ: Projects', ExtraFilter: `ParentID='${id}'`, Fields: ['ID'], ResultType: 'simple' },
                 { EntityName: 'MJ: Conversations', ExtraFilter: `ProjectID='${id}'`, Fields: ['ID'], ResultType: 'simple' },
+                { EntityName: 'MJ: Project Record Links', ExtraFilter: `ProjectID='${id}'`, Fields: ['ID'], ResultType: 'simple' },
             ],
             systemUser,
         );
-        if (!folders?.Success || !conversations?.Success) {
-            return `Could not read what the folder holds: ${folders?.ErrorMessage || conversations?.ErrorMessage || 'unknown error'}`;
+        if (!folders?.Success || !conversations?.Success || !recordLinks?.Success) {
+            return `Could not read what the folder holds: ${folders?.ErrorMessage || conversations?.ErrorMessage || recordLinks?.ErrorMessage || 'unknown error'}`;
         }
         return {
             FolderIDs: (folders.Results as Array<{ ID: string }>).map((r) => r.ID),
             ConversationIDs: (conversations.Results as Array<{ ID: string }>).map((r) => r.ID),
+            RecordLinkIDs: (recordLinks.Results as Array<{ ID: string }>).map((r) => r.ID),
         };
     }
 
@@ -153,6 +155,16 @@ export class MJProjectEntityServer extends MJProjectEntityExtended {
             conversation.TransactionGroup = group;
             if (!(await conversation.Save())) {
                 return this.refuseDelete(conversation.LatestResult?.CompleteMessage || 'Could not take a conversation out of the folder.');
+            }
+        }
+        for (const linkId of contents.RecordLinkIDs) {
+            const link = await md.GetEntityObject<MJProjectRecordLinkEntity>('MJ: Project Record Links', systemUser);
+            if (!(await link.Load(linkId))) {
+                return this.refuseDelete('Could not load a linked record entry to remove it from the project.');
+            }
+            link.TransactionGroup = group;
+            if (!(await link.Delete())) {
+                return this.refuseDelete(link.LatestResult?.CompleteMessage || 'Could not remove a linked record entry from the project.');
             }
         }
         this.TransactionGroup = group;
@@ -230,6 +242,7 @@ export class MJProjectEntityServer extends MJProjectEntityExtended {
 interface FolderContents {
     FolderIDs: string[];
     ConversationIDs: string[];
+    RecordLinkIDs: string[];
 }
 
 /**

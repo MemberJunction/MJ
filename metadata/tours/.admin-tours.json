@@ -134,8 +134,8 @@
             "StepKey": "admin-summary",
             "Sequence": 4,
             "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Banner",
-            "Title": "Check Tour Notifications & Preferences",
-            "Body": "Assign learning paths to roles via Actions or Tour Studio to automatically deliver clickable Tour notifications.",
+            "Title": "Check Tour Notifications in Unified Inbox",
+            "Body": "Assign learning paths to roles via Actions or Tour Studio to automatically deliver clickable Tour notifications directly into each user's **Unified Inbox** (accessible from the bell in the top bar).",
             "Configuration": {
               "Tone": "info",
               "CtaText": "Finish",
