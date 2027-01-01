@@ -6,6 +6,21 @@
 
 import { OpenConnectedAccountsRequestedEventArgs } from '../events/inbox-events.js';
 import {
+  CreateDefaultChannelSubscriptionConfig,
+  FormatChannelSubscriptionSummary,
+  IsChannelSubscriptionSupportedDriver,
+  NormalizeChannelSubscriptionConfig,
+  ShouldIncludeChannel,
+  ToggleChannelInSubscription,
+  type ChannelSubscriptionConfig,
+  type ChannelSubscriptionFilterMode,
+  type ChannelSubscriptionMode,
+  type InboxDiscoverableChannelModel,
+  type InboxListDiscoverableChannelsResult,
+  type InboxUpdateChannelSubscriptionRequest,
+  type InboxUpdateChannelSubscriptionResult,
+} from '../engines/channel-subscription.engine.js';
+import {
   DEFAULT_INBOX_SYNC_LOOKBACK_DAYS,
   DEFAULT_INBOX_BACKGROUND_SYNC_INTERVAL_MINUTES,
   INBOX_BACKGROUND_SYNC_INTERVAL_PRESET_MINUTES,
@@ -39,6 +54,10 @@ export interface InboxChannelRegistryControllerOptions {
   OnUpdateAccountSyncPolicy?: (
     request: InboxUpdateAccountSyncPolicyRequest,
   ) => Promise<InboxUpdateAccountSyncPolicyResult>;
+  OnListDiscoverableChannels?: (accountID: string) => Promise<InboxListDiscoverableChannelsResult>;
+  OnUpdateChannelSubscription?: (
+    request: InboxUpdateChannelSubscriptionRequest,
+  ) => Promise<InboxUpdateChannelSubscriptionResult>;
   OnOpenConnectedAccounts?: (args: OpenConnectedAccountsRequestedEventArgs) => void;
   /**
    * Optional host handler launching the shared L2 Connect Account OAuth dialog directly
@@ -75,6 +94,14 @@ export class MJInboxChannelRegistryController {
   private draftFoldersByAccountId = new Map<string, Set<string>>();
   private folderErrorByAccountId = new Map<string, string>();
   private intervalErrorByAccountId = new Map<string, string>();
+  private openChannelsAccountId: string | null = null;
+  private loadingChannelsAccountId: string | null = null;
+  private discoverableChannelsByAccountId = new Map<string, InboxDiscoverableChannelModel[]>();
+  private draftSubscriptionByAccountId = new Map<string, ChannelSubscriptionConfig>();
+  private channelSearchByAccountId = new Map<string, string>();
+  private channelNoticeByAccountId = new Map<string, string>();
+  private channelErrorByAccountId = new Map<string, string>();
+  private channelLoadSeqByAccountId = new Map<string, number>();
 
   constructor(options: InboxChannelRegistryControllerOptions) {
     this.options = {
@@ -124,6 +151,7 @@ export class MJInboxChannelRegistryController {
   public Close(): void {
     this.folderAnchor = null;
     this.openFoldersAccountId = null;
+    this.openChannelsAccountId = null;
     this.options.IsOpen = false;
     this.Render();
     this.options.OnClose?.();
@@ -136,6 +164,7 @@ export class MJInboxChannelRegistryController {
   public Render(): void {
     if (!this.container) return;
     this.listeners.Clear();
+    this.listListeners.Clear();
     ClearEl(this.container);
 
     const doc = this.container.ownerDocument;
@@ -168,6 +197,7 @@ export class MJInboxChannelRegistryController {
 
   public Destroy(): void {
     this.listeners.Clear();
+    this.listListeners.Clear();
     if (this.container) {
       ClearEl(this.container);
       this.container = null;
@@ -277,7 +307,9 @@ export class MJInboxChannelRegistryController {
         const folderNote =
           acct.DriverClass === 'OutlookGraph'
             ? ` · Folders: ${(acct.IncludedFolders && acct.IncludedFolders.length > 0 ? acct.IncludedFolders : ['Inbox']).join(', ')}`
-            : '';
+            : IsChannelSubscriptionSupportedDriver(acct.DriverClass)
+              ? ` · ${FormatChannelSubscriptionSummary(acct.ChannelSubscription)}`
+              : '';
         info.append(
           CreateEl(doc, 'strong', undefined, acct.DisplayLabel),
           CreateEl(
@@ -321,6 +353,24 @@ export class MJInboxChannelRegistryController {
             void this.handleToggleFolders(acct);
           });
           actions.appendChild(foldersBtn);
+        }
+
+        if (
+          IsChannelSubscriptionSupportedDriver(acct.DriverClass) &&
+          (this.options.OnListDiscoverableChannels || this.options.OnUpdateChannelSubscription)
+        ) {
+          const isChannelsOpen = this.openChannelsAccountId === acctKey;
+          const channelsBtn = CreateBtn(
+            doc,
+            'mj-inbox-btn-subtle',
+            isChannelsOpen ? 'Channels ▲' : 'Channels',
+            `inbox-channels-acct-${acct.ID}`,
+          );
+          channelsBtn.setAttribute('aria-expanded', String(isChannelsOpen));
+          this.listeners.Add(channelsBtn, 'click', () => {
+            void this.handleToggleChannelSubscription(acct);
+          });
+          actions.appendChild(channelsBtn);
         }
 
         const isSyncing = this.syncingAccountIds.has(acctKey);
@@ -376,6 +426,10 @@ export class MJInboxChannelRegistryController {
 
         if (this.openFoldersAccountId === acctKey) {
           card.appendChild(this.buildFolderPickerPanel(doc, acct, isSaving));
+        }
+
+        if (this.openChannelsAccountId === acctKey) {
+          card.appendChild(this.buildChannelSubscriptionPanel(doc, acct, isSaving));
         }
 
         list.appendChild(card);
@@ -520,6 +574,300 @@ export class MJInboxChannelRegistryController {
     footerActions.append(saveBtn, cancelBtn);
     panel.appendChild(footerActions);
     return panel;
+  }
+
+  private readonly listListeners = new InboxDomListenerBag();
+
+  private buildChannelSubscriptionPanel(
+    doc: Document,
+    acct: InboxAccountModel,
+    isSaving: boolean,
+  ): HTMLElement {
+    const acctKey = acct.ID.toLowerCase();
+    const panel = CreateEl(doc, 'div', 'mj-inbox-folder-panel mj-inbox-channel-sub-panel');
+    panel.dataset['testid'] = `inbox-channel-sub-panel-${acct.ID}`;
+
+    if (this.loadingChannelsAccountId === acctKey) {
+      const loadingEl = CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', 'Loading channels...');
+      loadingEl.setAttribute('role', 'status');
+      loadingEl.setAttribute('aria-busy', 'true');
+      panel.appendChild(loadingEl);
+      return panel;
+    }
+
+    const notice = this.channelNoticeByAccountId.get(acctKey);
+    if (notice) {
+      const noticeEl = CreateEl(doc, 'div', 'mj-inbox-channel-sub-notice', notice);
+      noticeEl.dataset['testid'] = `inbox-channel-sub-notice-${acct.ID}`;
+      noticeEl.setAttribute('role', 'status');
+      panel.appendChild(noticeEl);
+    }
+
+    const err = this.channelErrorByAccountId.get(acctKey);
+    if (err) {
+      const errEl = CreateEl(doc, 'div', 'mj-inbox-preflight', err);
+      errEl.dataset['testid'] = `inbox-channel-sub-error-${acct.ID}`;
+      errEl.setAttribute('role', 'alert');
+      panel.appendChild(errEl);
+    }
+
+    const draft =
+      this.draftSubscriptionByAccountId.get(acctKey) ??
+      NormalizeChannelSubscriptionConfig(acct.ChannelSubscription ?? CreateDefaultChannelSubscriptionConfig());
+
+    // 1. Mode selector
+    const modeRow = CreateEl(doc, 'div', 'mj-inbox-lookback-row');
+    modeRow.appendChild(CreateEl(doc, 'span', 'mj-inbox-lookback-label', 'Channel sync mode'));
+    const modeGroup = CreateEl(doc, 'div', 'mj-inbox-view-modes');
+    modeGroup.setAttribute('role', 'group');
+    modeGroup.setAttribute('aria-label', `Channel sync mode for ${acct.DisplayLabel}`);
+    const modeOptions: ReadonlyArray<{ Value: ChannelSubscriptionMode; Label: string }> = [
+      { Value: 'all_except_suppressed', Label: 'All channels (auto-include new)' },
+      { Value: 'selected_only', Label: 'Selected channels only' },
+      { Value: 'none', Label: 'Off' },
+    ];
+    for (const opt of modeOptions) {
+      const btn = CreateBtn(doc, 'mj-inbox-view-mode', opt.Label, `inbox-ch-mode-${acct.ID}-${opt.Value}`);
+      btn.setAttribute('aria-pressed', String(draft.Mode === opt.Value));
+      btn.disabled = isSaving;
+      this.listeners.Add(btn, 'click', () => {
+        const latest = this.draftSubscriptionByAccountId.get(acctKey) ?? draft;
+        this.draftSubscriptionByAccountId.set(acctKey, { ...latest, Mode: opt.Value });
+        this.Render();
+      });
+      modeGroup.appendChild(btn);
+    }
+    modeRow.appendChild(modeGroup);
+    panel.appendChild(modeRow);
+
+    // 2. Message filter selector
+    if (draft.Mode !== 'none') {
+      const filterRow = CreateEl(doc, 'div', 'mj-inbox-lookback-row');
+      filterRow.appendChild(CreateEl(doc, 'span', 'mj-inbox-lookback-label', 'Message filter'));
+      const filterGroup = CreateEl(doc, 'div', 'mj-inbox-view-modes');
+      filterGroup.setAttribute('role', 'group');
+      filterGroup.setAttribute('aria-label', `Message filter for ${acct.DisplayLabel}`);
+      const filterOptions: ReadonlyArray<{ Value: ChannelSubscriptionFilterMode; Label: string }> = [
+        { Value: 'all_messages', Label: 'All messages' },
+        { Value: 'mentions_and_participating', Label: "@mentions & threads I'm in" },
+      ];
+      for (const opt of filterOptions) {
+        const btn = CreateBtn(doc, 'mj-inbox-view-mode', opt.Label, `inbox-ch-filter-${acct.ID}-${opt.Value}`);
+        btn.setAttribute('aria-pressed', String(draft.FilterMode === opt.Value));
+        btn.disabled = isSaving;
+        this.listeners.Add(btn, 'click', () => {
+          const latest = this.draftSubscriptionByAccountId.get(acctKey) ?? draft;
+          this.draftSubscriptionByAccountId.set(acctKey, { ...latest, FilterMode: opt.Value });
+          this.Render();
+        });
+        filterGroup.appendChild(btn);
+      }
+      filterRow.appendChild(filterGroup);
+      panel.appendChild(filterRow);
+
+      // 3. Search + channel checkboxes (filter list container in place to preserve search focus/caret)
+      const channels = this.discoverableChannelsByAccountId.get(acctKey) ?? [];
+      const searchQuery = this.channelSearchByAccountId.get(acctKey) ?? '';
+      const searchInput = doc.createElement('input');
+      searchInput.type = 'search';
+      searchInput.className = 'mj-inbox-input mj-inbox-channel-sub-search';
+      searchInput.placeholder = 'Search channels or teams...';
+      searchInput.value = searchQuery;
+      searchInput.dataset['testid'] = `inbox-ch-search-${acct.ID}`;
+      searchInput.setAttribute('aria-label', `Search channels for ${acct.DisplayLabel}`);
+
+      const hintText =
+        draft.Mode === 'all_except_suppressed'
+          ? 'New channels you join are included automatically. Uncheck any channel to suppress it.'
+          : 'Only checked channels below will sync into Inbox.';
+
+      const listContainer = CreateEl(doc, 'div', 'mj-inbox-channel-sub-list-container');
+      const renderChannelListInPlace = (query: string): void => {
+        this.listListeners.Clear();
+        ClearEl(listContainer);
+        const currentDraft =
+          this.draftSubscriptionByAccountId.get(acctKey) ?? draft;
+        const qLower = query.trim().toLowerCase();
+        const visible = qLower
+          ? channels.filter(
+              (c) =>
+                c.Name.toLowerCase().includes(qLower) ||
+                (c.GroupName ?? '').toLowerCase().includes(qLower) ||
+                (c.Description ?? '').toLowerCase().includes(qLower),
+            )
+          : channels;
+
+        if (visible.length === 0) {
+          listContainer.appendChild(
+            CreateEl(
+              doc,
+              'div',
+              'mj-inbox-rail-item-sub',
+              channels.length === 0 ? 'No channels discovered for this account.' : 'No channels match your search.',
+            ),
+          );
+          return;
+        }
+        const grouped = new Map<string, InboxDiscoverableChannelModel[]>();
+        for (const ch of visible) {
+          const groupLabel = ch.GroupName?.trim() || 'Channels';
+          const bucket = grouped.get(groupLabel) ?? [];
+          bucket.push(ch);
+          grouped.set(groupLabel, bucket);
+        }
+        for (const [groupLabel, groupChannels] of grouped.entries()) {
+          const groupWrap = CreateEl(doc, 'div', 'mj-inbox-channel-sub-group');
+          groupWrap.appendChild(CreateEl(doc, 'div', 'mj-inbox-channel-sub-group-title', groupLabel));
+          const grid = CreateEl(doc, 'div', 'mj-inbox-folder-list');
+          for (const ch of groupChannels) {
+            const label = CreateEl(doc, 'label', 'mj-inbox-folder-item');
+            const left = CreateEl(doc, 'span', 'mj-inbox-folder-item-left');
+            const cb = doc.createElement('input');
+            cb.type = 'checkbox';
+            cb.dataset['testid'] = `inbox-ch-checkbox-${acct.ID}-${ch.ID}`;
+            cb.checked = ShouldIncludeChannel(ch.ID, currentDraft);
+            cb.disabled = isSaving;
+            this.listListeners.Add(cb, 'change', () => {
+              const latestDraft = this.draftSubscriptionByAccountId.get(acctKey) ?? currentDraft;
+              const updated = ToggleChannelInSubscription(latestDraft, ch.ID, cb.checked);
+              this.draftSubscriptionByAccountId.set(acctKey, updated);
+              cb.checked = ShouldIncludeChannel(ch.ID, updated);
+            });
+            const prefix = ch.IsPrivate ? '🔒 ' : '# ';
+            left.append(cb, CreateEl(doc, 'span', 'mj-inbox-folder-item-name', `${prefix}${ch.Name}`));
+            label.appendChild(left);
+            if (ch.IsShared) {
+              label.appendChild(CreateEl(doc, 'span', 'mj-inbox-pill', 'Shared'));
+            }
+            grid.appendChild(label);
+          }
+          groupWrap.appendChild(grid);
+          listContainer.appendChild(groupWrap);
+        }
+      };
+
+      this.listeners.Add(searchInput, 'input', () => {
+        this.channelSearchByAccountId.set(acctKey, searchInput.value);
+        renderChannelListInPlace(searchInput.value);
+      });
+      renderChannelListInPlace(searchQuery);
+      panel.append(searchInput, CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', hintText), listContainer);
+    }
+
+    // MJ Convention: Primary Save LEFT, Cancel RIGHT
+    const footerActions = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
+    const saveBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-primary',
+      isSaving ? 'Saving...' : 'Save Channels',
+      `inbox-save-channels-${acct.ID}`,
+    );
+    saveBtn.disabled = isSaving || !this.options.OnUpdateChannelSubscription;
+    this.listeners.Add(saveBtn, 'click', () => {
+      void this.handleSaveChannelSubscription(acct);
+    });
+    const cancelBtn = CreateBtn(doc, 'mj-inbox-btn-secondary', 'Cancel', `inbox-cancel-channels-${acct.ID}`);
+    cancelBtn.disabled = isSaving;
+    this.listeners.Add(cancelBtn, 'click', () => {
+      this.openChannelsAccountId = null;
+      this.Render();
+    });
+    footerActions.append(saveBtn, cancelBtn);
+    panel.appendChild(footerActions);
+    return panel;
+  }
+
+  private async handleToggleChannelSubscription(acct: InboxAccountModel): Promise<void> {
+    const acctKey = acct.ID.toLowerCase();
+    const seq = (this.channelLoadSeqByAccountId.get(acctKey) ?? 0) + 1;
+    this.channelLoadSeqByAccountId.set(acctKey, seq);
+
+    if (this.openChannelsAccountId === acctKey) {
+      this.openChannelsAccountId = null;
+      if (this.loadingChannelsAccountId === acctKey) {
+        this.loadingChannelsAccountId = null;
+      }
+      this.Render();
+      return;
+    }
+    this.openChannelsAccountId = acctKey;
+    this.channelErrorByAccountId.delete(acctKey);
+    this.channelNoticeByAccountId.delete(acctKey);
+    this.draftSubscriptionByAccountId.set(
+      acctKey,
+      NormalizeChannelSubscriptionConfig(acct.ChannelSubscription ?? CreateDefaultChannelSubscriptionConfig()),
+    );
+    if (!this.options.OnListDiscoverableChannels) {
+      this.Render();
+      return;
+    }
+    this.loadingChannelsAccountId = acctKey;
+    this.Render();
+    try {
+      const res = await this.options.OnListDiscoverableChannels(acct.ID);
+      if (this.channelLoadSeqByAccountId.get(acctKey) !== seq || this.openChannelsAccountId !== acctKey) {
+        return;
+      }
+      if (res.Success) {
+        this.discoverableChannelsByAccountId.set(acctKey, res.Channels);
+        this.draftSubscriptionByAccountId.set(acctKey, NormalizeChannelSubscriptionConfig(res.Subscription));
+        if (res.WarningMessage) {
+          this.channelNoticeByAccountId.set(acctKey, res.WarningMessage);
+        } else if (res.AdminConsentRequired) {
+          const scopes = (res.MissingScopes ?? []).join(', ');
+          this.channelNoticeByAccountId.set(
+            acctKey,
+            scopes
+              ? `Admin consent is required for scopes: ${scopes}.`
+              : 'Administrator consent is required to list channels for this account.',
+          );
+        }
+      } else {
+        this.channelErrorByAccountId.set(acctKey, res.ErrorMessage ?? 'Could not load channels.');
+      }
+    } catch (err) {
+      if (this.channelLoadSeqByAccountId.get(acctKey) !== seq) {
+        return;
+      }
+      this.channelErrorByAccountId.set(acctKey, err instanceof Error ? err.message : String(err));
+    } finally {
+      if (this.channelLoadSeqByAccountId.get(acctKey) === seq && this.loadingChannelsAccountId === acctKey) {
+        this.loadingChannelsAccountId = null;
+      }
+      if (this.container && this.channelLoadSeqByAccountId.get(acctKey) === seq) {
+        this.Render();
+      }
+    }
+  }
+
+  private async handleSaveChannelSubscription(acct: InboxAccountModel): Promise<void> {
+    if (!this.options.OnUpdateChannelSubscription) return;
+    const acctKey = acct.ID.toLowerCase();
+    if (this.savingAccountIds.has(acctKey)) return;
+    const draft =
+      this.draftSubscriptionByAccountId.get(acctKey) ??
+      NormalizeChannelSubscriptionConfig(acct.ChannelSubscription ?? CreateDefaultChannelSubscriptionConfig());
+
+    this.savingAccountIds.add(acctKey);
+    this.channelErrorByAccountId.delete(acctKey);
+    this.Render();
+    try {
+      // Let server decide cursor reset strictly when subscription semantically changed (M7).
+      const res = await this.options.OnUpdateChannelSubscription({
+        AccountID: acct.ID,
+        Subscription: draft,
+      });
+      if (res.Success) {
+        this.openChannelsAccountId = null;
+      } else {
+        this.channelErrorByAccountId.set(acctKey, res.ErrorMessage ?? 'Failed to save channel subscription.');
+      }
+    } catch (err) {
+      this.channelErrorByAccountId.set(acctKey, err instanceof Error ? err.message : String(err));
+    } finally {
+      this.savingAccountIds.delete(acctKey);
+      if (this.container) this.Render();
+    }
   }
 
   private formatTelemetryTimestamp(iso: string | null | undefined): string | null {

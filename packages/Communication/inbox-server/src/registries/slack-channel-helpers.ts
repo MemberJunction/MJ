@@ -10,6 +10,7 @@ import type {
 } from './base-channel-provider.js';
 
 export const SLACK_MAX_TRACKED_THREADS_PER_CHANNEL = 50; // bounds persisted active thread cursors per channel in SyncCursorJSON
+export const SLACK_MAX_TRACKED_THREADS_POLLED_PER_SWEEP = 10; // bounds conversations.replies polling per channel per sweep with fair rotation
 export const SLACK_TRACKED_THREAD_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000; // ages out idle threads after 14 days so reply polling stays bounded
 
 /** Channel subscription mode configured in `MJ: Inbox Accounts.SyncPolicyJSON`. */
@@ -50,6 +51,8 @@ export interface SlackSyncCursorState {
   ChannelCursors: Record<string, string>;
   PendingBackfills: Record<string, SlackChannelPendingBackfill>;
   ThreadCursors: Record<string, Record<string, string>>;
+  /** Per-channel rotation offset for polling tracked threads when >10 active threads exist. */
+  ThreadPollOffsets?: Record<string, number>;
   /** Channel ID to resume from on the next sweep after an HTTP 429 throttle so later channels never starve. */
   ResumeFromChannelID?: string;
 }
@@ -226,6 +229,15 @@ export function ParseSlackSyncCursor(cursorJson: string | null | undefined): Sla
         }
       }
     }
+    const threadPollOffsets: Record<string, number> = {};
+    const rawOffsets = obj['threadPollOffsets'];
+    if (rawOffsets && typeof rawOffsets === 'object' && !Array.isArray(rawOffsets)) {
+      for (const [chId, val] of Object.entries(rawOffsets as Record<string, unknown>)) {
+        if (chId.trim() && typeof val === 'number' && Number.isInteger(val) && val > 0) {
+          threadPollOffsets[chId.trim()] = val;
+        }
+      }
+    }
     const resumeFrom =
       typeof obj['resumeFromChannelId'] === 'string' && obj['resumeFromChannelId'].trim()
         ? obj['resumeFromChannelId'].trim()
@@ -235,6 +247,7 @@ export function ParseSlackSyncCursor(cursorJson: string | null | undefined): Sla
       ChannelCursors: channelCursors,
       PendingBackfills: parsePendingBackfillsMap(obj['pendingBackfills']),
       ThreadCursors: parseThreadCursorsMap(obj['threadCursors']),
+      ...(Object.keys(threadPollOffsets).length > 0 ? { ThreadPollOffsets: threadPollOffsets } : {}),
       ...(resumeFrom ? { ResumeFromChannelID: resumeFrom } : {}),
     };
   } catch {
@@ -282,6 +295,7 @@ export function SerializeSlackCursorJson(
   delete baseObj['channelCursors'];
   delete baseObj['pendingBackfills'];
   delete baseObj['threadCursors'];
+  delete baseObj['threadPollOffsets'];
   delete baseObj['resumeFromChannelId'];
 
   if (Object.keys(state.ChannelCursors).length > 0) baseObj['channelCursors'] = { ...state.ChannelCursors };
@@ -294,6 +308,15 @@ export function SerializeSlackCursorJson(
     if (Object.keys(pruned).length > 0) prunedThreads[chId] = pruned;
   }
   if (Object.keys(prunedThreads).length > 0) baseObj['threadCursors'] = prunedThreads;
+  if (state.ThreadPollOffsets) {
+    const cleanOffsets: Record<string, number> = {};
+    for (const [chId, offset] of Object.entries(state.ThreadPollOffsets)) {
+      if (prunedThreads[chId] && Number.isInteger(offset) && offset > 0) {
+        cleanOffsets[chId] = offset;
+      }
+    }
+    if (Object.keys(cleanOffsets).length > 0) baseObj['threadPollOffsets'] = cleanOffsets;
+  }
 
   return Object.keys(baseObj).length > 0 ? JSON.stringify(baseObj) : null;
 }
@@ -327,6 +350,19 @@ export function FormatSlackConversationSubject(
   if (conv.IsIm) return `DM: ${dmPartnerName || conv.UserID || channelId}`;
   if (conv.IsMpim) return `Group DM: ${(conv.Name || channelId).replace(/^mpdm-/, '')}`;
   return `#${(conv.Name || channelId).replace(/^#/, '')}`;
+}
+
+/** Resolve displayable plain text for a Slack message, synthesizing a descriptive fallback for textless `file_share` posts. */
+export function ResolveSlackMessagePlainText(msg: {
+  Text: string;
+  Files: ReadonlyArray<SlackFileMetadataInput>;
+}): string {
+  if (msg.Text.trim().length > 0) return msg.Text;
+  if (msg.Files.length > 0) {
+    const names = msg.Files.map((f) => (f.Title || f.Name || '').trim()).filter(Boolean);
+    return names.length > 0 ? `[File shared in Slack: ${names.join(', ')}]` : '[File shared in Slack]';
+  }
+  return '';
 }
 
 export function MapSlackFilesToAttachments(

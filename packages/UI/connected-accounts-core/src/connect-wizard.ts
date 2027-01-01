@@ -102,6 +102,8 @@ export function FormatInboxChannelFriendlyName(driverClass: string, displayName:
       return 'Outlook Email';
     case 'TeamsDelegatedChat':
       return 'Microsoft Teams';
+    case 'TeamsDelegatedChannels':
+      return 'Microsoft Teams Channels';
     case 'GmailOAuth':
       return 'Gmail';
     case 'SlackOAuth':
@@ -122,7 +124,9 @@ export function FormatInboxChannelDescription(
     case 'OutlookGraph':
       return 'Read, triage, and reply to Microsoft Outlook email and calendar invites';
     case 'TeamsDelegatedChat':
-      return 'Follow and reply to Microsoft Teams chats and channels';
+      return 'Follow and reply to Microsoft Teams 1:1 and group chats';
+    case 'TeamsDelegatedChannels':
+      return 'Follow and reply to Microsoft Teams team channels (requires Teams channel permissions)';
     case 'GmailOAuth':
       return 'Read, triage, and reply to Gmail threads with label sync';
     case 'SlackOAuth':
@@ -146,6 +150,8 @@ export function ResolveInboxChannelIconClass(
     case 'OutlookGraph':
     case 'GmailOAuth':
       return 'fa-solid fa-envelope';
+    case 'TeamsDelegatedChannels':
+      return 'fa-solid fa-hashtag';
     case 'TeamsDelegatedChat':
     case 'SlackOAuth':
     case 'SlackChannelProvider':
@@ -187,7 +193,12 @@ export function ResolveEligibleInboxChannelsForAccount(params: {
       addIfUnique(ct);
       continue;
     }
-    if (M365_TYPE_CODES.has(cleanCode) && (ct.DriverClass === 'OutlookGraph' || ct.DriverClass === 'TeamsDelegatedChat')) {
+    if (
+      M365_TYPE_CODES.has(cleanCode) &&
+      (ct.DriverClass === 'OutlookGraph' ||
+        ct.DriverClass === 'TeamsDelegatedChat' ||
+        ct.DriverClass === 'TeamsDelegatedChannels')
+    ) {
       addIfUnique(ct);
       continue;
     }
@@ -204,7 +215,8 @@ export function ResolveEligibleInboxChannelsForAccount(params: {
   const driverOrder = (driver: string): number => {
     if (driver === 'OutlookGraph' || driver === 'GmailOAuth') return 0;
     if (driver === 'TeamsDelegatedChat') return 1;
-    if (driver.toLowerCase().includes('slack')) return 2;
+    if (driver === 'TeamsDelegatedChannels') return 2;
+    if (driver.toLowerCase().includes('slack')) return 3;
     return 10;
   };
   matchedTypes.sort((a, b) => {

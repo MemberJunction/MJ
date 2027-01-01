@@ -3599,6 +3599,24 @@ export class MJInboxConnectedWorkspaceComponent
         return getAdapter().GetAttachmentThumbnail(messageID, attachmentID);
       },
       OnListAccountFolders: (accountID) => getAdapter().ListAccountFolders(accountID),
+      OnListDiscoverableChannels: (accountID) => getAdapter().ListDiscoverableChannels(accountID),
+      OnUpdateChannelSubscription: async (request) => {
+        const res = await getAdapter().UpdateChannelSubscription(request);
+        if (res.Success) {
+          const nextSub = res.Subscription ?? request.Subscription;
+          const updatedAccounts = this.WorkspaceData.Accounts.map((a) =>
+            UUIDsEqual(a.ID, request.AccountID)
+              ? { ...a, ChannelSubscription: nextSub }
+              : a,
+          );
+          this.WorkspaceData = {
+            ...this.WorkspaceData,
+            Accounts: updatedAccounts,
+          };
+          this.cdr.markForCheck();
+        }
+        return res;
+      },
       OnUpdateAccountSyncPolicy: async (request) => {
         const res = await getAdapter().UpdateAccountSyncPolicy(request);
         if (res.Success) {

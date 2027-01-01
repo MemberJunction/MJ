@@ -1,4 +1,5 @@
 import { LogError } from '@memberjunction/core';
+import type { InboxDiscoverableChannelModel } from '@memberjunction/inbox-core';
 import {
   InboxChannelError,
   ParseRetryAfterSeconds,
@@ -30,12 +31,15 @@ const SLACK_REAUTH_ERRORS: ReadonlySet<string> = new Set([
 interface SlackWireResponseBase {
   ok?: boolean;
   error?: string;
+  needed?: string;
   response_metadata?: { next_cursor?: string };
 }
 
 interface SlackWireAuthTestResponse extends SlackWireResponseBase {
   user_id?: string;
+  user?: string;
   team_id?: string;
+  team?: string;
 }
 
 interface SlackWireConversation {
@@ -47,8 +51,12 @@ interface SlackWireConversation {
   is_channel?: boolean;
   is_member?: boolean;
   is_archived?: boolean;
+  is_shared?: boolean;
   is_ext_shared?: boolean;
   is_org_shared?: boolean;
+  num_members?: number;
+  topic?: { value?: string };
+  purpose?: { value?: string };
   user?: string;
   last_read?: string;
 }
@@ -96,6 +104,8 @@ interface SlackWireUsersInfoResponse extends SlackWireResponseBase {
     id?: string;
     team_id?: string;
     is_stranger?: boolean;
+    is_restricted?: boolean;
+    is_ultra_restricted?: boolean;
     name?: string;
     real_name?: string;
     profile?: { display_name?: string; real_name?: string; email?: string };
@@ -112,7 +122,10 @@ export interface SlackConversation {
   IsChannel: boolean;
   IsMember: boolean | undefined;
   IsArchived: boolean;
+  IsShared: boolean;
   IsExtShared: boolean;
+  MemberCount: number | null;
+  Description: string | null;
   UserID: string | null;
   LastReadTs: string | null;
 }
@@ -147,12 +160,15 @@ export interface SlackUserProfile {
   Email: string | null;
   TeamID: string | null;
   IsStranger: boolean;
+  IsRestricted: boolean;
 }
 
 /** Authenticated Slack self-identity resolved from `auth.test`. */
 export interface SlackSelfIdentity {
   UserID: string | null;
+  UserName: string | null;
   TeamID: string | null;
+  TeamName: string | null;
 }
 
 /** Paged Slack `conversations.history` outcome with resumable backfill state. */
@@ -182,6 +198,12 @@ export function ExtractSlackErrorCode(err: unknown): string | null {
   return /failed:\s*([a-z0-9_]+)/i.exec(msg)?.[1]?.toLowerCase() ?? null;
 }
 
+/** Extract the missing OAuth scope (`needed`) reported by a Slack `missing_scope` error, if present. */
+export function ExtractSlackMissingScope(err: unknown): string | null {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /\(needed:\s*([^)]+)\)/i.exec(msg)?.[1]?.trim() ?? null;
+}
+
 function mapWireConversation(raw: SlackWireConversation): SlackConversation | null {
   const id = raw.id?.trim();
   if (!id) return null;
@@ -194,7 +216,10 @@ function mapWireConversation(raw: SlackWireConversation): SlackConversation | nu
     IsChannel: raw.is_channel === true,
     IsMember: raw.is_member,
     IsArchived: raw.is_archived === true,
+    IsShared: raw.is_shared === true,
     IsExtShared: raw.is_ext_shared === true,
+    MemberCount: typeof raw.num_members === 'number' ? raw.num_members : null,
+    Description: raw.purpose?.value?.trim() || raw.topic?.value?.trim() || null,
     UserID: raw.user?.trim() || null,
     LastReadTs: raw.last_read?.trim() || null,
   };
@@ -251,6 +276,7 @@ async function callSlackGetApi<T extends SlackWireResponseBase>(
   const payload = (await res.json().catch(() => ({}))) as T;
   if (!res.ok || !payload.ok) {
     const errCode = payload.error?.trim() || '';
+    const neededSuffix = payload.needed?.trim() ? ` (needed: ${payload.needed.trim()})` : '';
     const isThrottled = res.status === 429 || errCode === 'ratelimited';
     const retryAfterSeconds = isThrottled ? ParseRetryAfterSeconds(res.headers.get('retry-after')) : undefined;
     const health = isThrottled
@@ -259,7 +285,7 @@ async function callSlackGetApi<T extends SlackWireResponseBase>(
         ? 'Reauth Required'
         : 'Disconnected';
     throw new InboxChannelError(
-      `Slack ${method} failed: ${errCode || `HTTP ${res.status}`}`,
+      `Slack ${method} failed: ${errCode || `HTTP ${res.status}`}${neededSuffix}`,
       health,
       'Definite',
       retryAfterSeconds,
@@ -268,19 +294,24 @@ async function callSlackGetApi<T extends SlackWireResponseBase>(
   return payload;
 }
 
-/** Resolve the authenticated Slack user ID and workspace team ID via `auth.test`. */
+/** Resolve the authenticated Slack user ID, user name, workspace team ID, and team name via `auth.test`. */
 export async function FetchSlackSelfIdentity(
   accessToken: string,
   abortSignal?: AbortSignal,
 ): Promise<SlackSelfIdentity> {
   try {
     const authRes = await callSlackGetApi<SlackWireAuthTestResponse>(accessToken, 'auth.test', {}, abortSignal);
-    return { UserID: authRes.user_id?.trim() || null, TeamID: authRes.team_id?.trim() || null };
+    return {
+      UserID: authRes.user_id?.trim() || null,
+      UserName: authRes.user?.trim() || null,
+      TeamID: authRes.team_id?.trim() || null,
+      TeamName: authRes.team?.trim() || null,
+    };
   } catch (err) {
     if (err instanceof InboxChannelError && (err.HealthStatus === 'Throttled' || err.HealthStatus === 'Reauth Required')) {
       throw err;
     }
-    return { UserID: null, TeamID: null };
+    return { UserID: null, UserName: null, TeamID: null, TeamName: null };
   }
 }
 
@@ -331,6 +362,7 @@ export async function ListSlackConversations(
     if (ExtractSlackErrorCode(err) !== 'missing_scope' || types.length <= 1) throw err;
     const byId = new Map<string, SlackConversation>();
     const missingTypes: string[] = [];
+    const missingScopes: string[] = [];
     let succeededAny = false;
     for (const singleType of types) {
       if (abortSignal?.aborted) break;
@@ -344,15 +376,96 @@ export async function ListSlackConversations(
         if (singleErr instanceof InboxChannelError && (singleErr.HealthStatus === 'Throttled' || singleErr.HealthStatus === 'Reauth Required')) {
           throw singleErr;
         }
-        if (ExtractSlackErrorCode(singleErr) === 'missing_scope') missingTypes.push(singleType);
-        else throw singleErr;
+        if (ExtractSlackErrorCode(singleErr) === 'missing_scope') {
+          missingTypes.push(singleType);
+          const needed = ExtractSlackMissingScope(singleErr);
+          if (needed) missingScopes.push(needed);
+        } else {
+          throw singleErr;
+        }
       }
     }
     if (!succeededAny) throw err;
     if (missingTypes.length > 0) {
       LogError(`[SlackInboxProvider] Partial Slack discovery scope: skipped conversation types (${missingTypes.join(', ')}).`);
     }
+    void missingScopes;
     return [...byId.values()];
+  }
+}
+
+function mapConversationsToDiscoverableChannels(
+  conversations: ReadonlyArray<SlackConversation>,
+  teamId: string | null,
+  teamName: string | null,
+): InboxDiscoverableChannelModel[] {
+  const seen = new Set<string>();
+  const out: InboxDiscoverableChannelModel[] = [];
+  for (const conv of conversations) {
+    if (seen.has(conv.ChannelID) || conv.IsArchived || conv.IsMember !== true) continue;
+    seen.add(conv.ChannelID);
+    out.push({
+      ID: conv.ChannelID,
+      Name: conv.Name ?? conv.ChannelID,
+      GroupID: teamId ?? 'slack-workspace',
+      GroupName: teamName ?? 'Slack Workspace',
+      Description: conv.Description,
+      IsPrivate: conv.IsPrivate,
+      IsShared: conv.IsExtShared || conv.IsShared,
+      IsArchived: conv.IsArchived,
+      IsMember: conv.IsMember,
+      MemberCount: conv.MemberCount,
+    });
+  }
+  out.sort((a, b) => a.Name.localeCompare(b.Name));
+  return out;
+}
+
+/**
+ * Discover joined Slack public & private channels for the channel subscription picker UI,
+ * gracefully falling back to `public_channel` when `groups:read` has not been granted.
+ */
+export async function FetchSlackDiscoverableChannels(
+  accessToken: string,
+  teamId: string | null,
+  teamName: string | null,
+  abortSignal?: AbortSignal,
+): Promise<{
+  Channels: InboxDiscoverableChannelModel[];
+  MissingScopes: string[];
+  WarningMessage?: string;
+}> {
+  try {
+    const convs = await listSlackConversationsForTypeSpec(accessToken, 'public_channel,private_channel', abortSignal);
+    return { Channels: mapConversationsToDiscoverableChannels(convs, teamId, teamName), MissingScopes: [] };
+  } catch (err) {
+    if (ExtractSlackErrorCode(err) !== 'missing_scope') throw err;
+    const missingScope = ExtractSlackMissingScope(err) ?? 'channels:read';
+    if (missingScope === 'groups:read') {
+      const warning =
+        'Private Slack channels are hidden because the groups:read scope has not been granted. Showing public channels.';
+      try {
+        const publicConvs = await listSlackConversationsForTypeSpec(accessToken, 'public_channel', abortSignal);
+        return {
+          Channels: mapConversationsToDiscoverableChannels(publicConvs, teamId, teamName),
+          MissingScopes: ['groups:read'],
+          WarningMessage: warning,
+        };
+      } catch (pubErr) {
+        if (ExtractSlackErrorCode(pubErr) !== 'missing_scope') throw pubErr;
+        const pubScope = ExtractSlackMissingScope(pubErr) ?? 'channels:read';
+        return {
+          Channels: [],
+          MissingScopes: [...new Set(['groups:read', pubScope])],
+          WarningMessage: `Slack channel discovery requires '${pubScope}'. Reconnect Slack in My Connected Accounts.`,
+        };
+      }
+    }
+    return {
+      Channels: [],
+      MissingScopes: [missingScope],
+      WarningMessage: `Slack channel discovery requires '${missingScope}'. Reconnect Slack in My Connected Accounts.`,
+    };
   }
 }
 
@@ -453,7 +566,7 @@ export async function ResolveSlackUserProfile(
   const cached = userState.ProfileCache.get(cleaned);
   if (cached) return cached;
 
-  const fallback: SlackUserProfile = { DisplayName: cleaned, Email: null, TeamID: null, IsStranger: false };
+  const fallback: SlackUserProfile = { DisplayName: cleaned, Email: null, TeamID: null, IsStranger: false, IsRestricted: false };
   if (!cleaned || userState.SkipLookups) return fallback;
   try {
     const resp = await callSlackGetApi<SlackWireUsersInfoResponse>(accessToken, 'users.info', { user: cleaned }, abortSignal);
@@ -463,6 +576,7 @@ export async function ResolveSlackUserProfile(
       Email: u?.profile?.email?.trim() || null,
       TeamID: u?.team_id?.trim() || null,
       IsStranger: u?.is_stranger === true,
+      IsRestricted: u?.is_restricted === true || u?.is_ultra_restricted === true,
     };
     userState.ProfileCache.set(cleaned, profile);
     userState.DisplayNames.set(cleaned, profile.DisplayName);

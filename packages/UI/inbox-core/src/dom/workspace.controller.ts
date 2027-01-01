@@ -162,6 +162,11 @@ import {
   type InboxWorkspaceData,
   type InboxWorkspaceLayoutPrefs,
 } from '../types/inbox-models.js';
+import type {
+  InboxListDiscoverableChannelsResult,
+  InboxUpdateChannelSubscriptionRequest,
+  InboxUpdateChannelSubscriptionResult,
+} from '../engines/channel-subscription.engine.js';
 import { MJInboxAttachModalController } from './attach-modal.controller.js';
 import { CanPreviewInboxDocument } from '../engines/attachment-preview.engine.js';
 import { CollectInboxRecordLinks } from '../engines/connected-records.engine.js';
@@ -329,6 +334,10 @@ export interface InboxWorkspaceControllerCallbacks {
   OnUpdateAccountSyncPolicy?: (
     request: InboxUpdateAccountSyncPolicyRequest,
   ) => Promise<InboxUpdateAccountSyncPolicyResult>;
+  OnListDiscoverableChannels?: (accountID: string) => Promise<InboxListDiscoverableChannelsResult>;
+  OnUpdateChannelSubscription?: (
+    request: InboxUpdateChannelSubscriptionRequest,
+  ) => Promise<InboxUpdateChannelSubscriptionResult>;
   OnTriageThread?: (threadID: string) => Promise<InboxTriageThreadResult>;
   OnExplainThreadTriage?: (threadID: string) => Promise<InboxExplainThreadTriageResult>;
   OnExecuteProviderAction?: (
@@ -2683,6 +2692,10 @@ export class MJInboxWorkspaceController {
       OnUpdateAccountSyncPolicy: this.callbacks.OnUpdateAccountSyncPolicy
         ? (req) => this.handleUpdateAccountSyncPolicy(req)
         : undefined,
+      OnListDiscoverableChannels: this.callbacks.OnListDiscoverableChannels,
+      OnUpdateChannelSubscription: this.callbacks.OnUpdateChannelSubscription
+        ? (req) => this.handleUpdateChannelSubscription(req)
+        : undefined,
       OnOpenConnectedAccounts: this.callbacks.OnOpenConnectedAccountsRequested,
       OnConnectAccount: this.callbacks.OnConnectAccountRequested,
       OnRegisterDownstreamPlugin: hostPluginHandler
@@ -4394,6 +4407,39 @@ export class MJInboxWorkspaceController {
 
   private emitLayoutChange(): void {
     this.callbacks.OnLayoutChange?.({ ...this.layoutPrefs });
+  }
+
+  private async handleUpdateChannelSubscription(
+    request: InboxUpdateChannelSubscriptionRequest,
+  ): Promise<InboxUpdateChannelSubscriptionResult> {
+    if (!this.callbacks.OnUpdateChannelSubscription) {
+      return { Success: false, AccountID: request.AccountID, ErrorMessage: 'Not supported.' };
+    }
+    let res: InboxUpdateChannelSubscriptionResult;
+    try {
+      res = await this.callbacks.OnUpdateChannelSubscription(request);
+    } catch (error) {
+      res = {
+        Success: false,
+        AccountID: request.AccountID,
+        ErrorMessage: error instanceof Error ? error.message : 'Unable to update channel subscription.',
+      };
+    }
+    if (this.isDestroyed) return res;
+    if (res.Success) {
+      const nextSub = res.Subscription ?? request.Subscription;
+      const accounts = this.data.Accounts.map((account) =>
+        InboxIdsEqual(account.ID, request.AccountID)
+          ? { ...account, ChannelSubscription: nextSub }
+          : account,
+      );
+      this.data = { ...this.data, Accounts: accounts };
+      this.syncView(true);
+      this.pushToast('Updated channel subscription settings.', 'success');
+    } else {
+      this.pushToast(res.ErrorMessage ?? 'Failed to update channel subscription.', 'error');
+    }
+    return res;
   }
 
   private async handleUpdateAccountSyncPolicy(

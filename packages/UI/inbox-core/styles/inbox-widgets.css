@@ -1729,6 +1729,39 @@
     white-space: nowrap;
   }
 
+  .mj-inbox-channel-sub-panel {
+    gap: 10px;
+  }
+
+  .mj-inbox-channel-sub-notice {
+    padding: 8px 10px;
+    border-radius: var(--mj-inbox-radius-sm);
+    border: 1px solid var(--mj-status-warning-border);
+    background: var(--mj-status-warning-bg);
+    color: var(--mj-status-warning-text);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  .mj-inbox-channel-sub-search {
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .mj-inbox-channel-sub-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .mj-inbox-channel-sub-group-title {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--mj-text-muted);
+  }
+
   .mj-inbox-collapsed-banner {
     border: 1px dashed var(--mj-inbox-border-subtle);
     background: var(--mj-inbox-bg-subtle);

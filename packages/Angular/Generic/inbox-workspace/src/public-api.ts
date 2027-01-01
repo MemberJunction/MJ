@@ -47,3 +47,6 @@ export {
   type InboxSchedulingNotificationEvent,
   type InboxSchedulingSubView,
 } from './lib/mj-inbox-scheduling-panel.component';
+export {
+  MJInboxChannelSubscriptionPickerComponent,
+} from './lib/mj-inbox-channel-subscription-picker.component';
