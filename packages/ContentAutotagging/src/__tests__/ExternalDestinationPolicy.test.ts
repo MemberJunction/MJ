@@ -383,7 +383,9 @@ describe('WebsiteCrawl — bounded single-hop external destination crawling', ()
         const defaultOpts = CreateSingleOrgExternalDestinationOptions(undefined, { UrlValidator: mockPublicValidator });
         expect(defaultOpts.MaxExternalHops).toBe(1);
         expect(defaultOpts.MaxExternalHosts).toBe(1);
+        expect(defaultOpts.MaxExternalRoots).toBe(1);
         expect(defaultOpts.ScopeToLandingPathPrefix).toBe(true);
+        expect(defaultOpts.RequireNonRootPathOnExactHosts).toBe(true);
         expect(defaultOpts.IncludeIframeSources).toBe(true);
         expect(defaultOpts.EnforceSSRFGuard).toBe(true);
         expect(defaultOpts.AllowedHostPatterns).toEqual(COMMON_PUBLIC_ATS_HOST_PATTERNS);
@@ -419,6 +421,82 @@ describe('WebsiteCrawl — bounded single-hop external destination crawling', ()
         expect(allowedWorkday.Allowed).toBe(true);
         expect(allowedWorkday.ExternalRootURL).toBe('https://orgacme.wd5.myworkdayjobs.com/External_Careers');
 
+        // F-5: JazzHR public boards live on *.applytojob.com and subdomain hosts may land at '/'.
+        const allowedJazzHR = await defaultPolicy.EvaluateTransition(
+            'https://org.test/careers',
+            'https://orgacme.applytojob.com/apply',
+            {
+                SeedURL: 'https://org.test/careers',
+                RootURL: 'https://org.test/',
+                CurrentExternalHops: 0,
+                NextExternalHops: 1,
+                TransitionKind: 'link',
+                AdmittedExternalOrigins: [],
+            },
+        );
+        expect(allowedJazzHR.Allowed).toBe(true);
+        expect(allowedJazzHR.ExternalRootURL).toBe('https://orgacme.applytojob.com/apply');
+
+        const allowedSubdomainRoot = await defaultPolicy.EvaluateTransition(
+            'https://org.test/careers',
+            'https://orgacme.bamboohr.com/',
+            {
+                SeedURL: 'https://org.test/careers',
+                RootURL: 'https://org.test/',
+                CurrentExternalHops: 0,
+                NextExternalHops: 1,
+                TransitionKind: 'link',
+                AdmittedExternalOrigins: [],
+            },
+        );
+        expect(allowedSubdomainRoot.Allowed).toBe(true);
+        expect(allowedSubdomainRoot.ExternalRootURL).toBe('https://orgacme.bamboohr.com/');
+
+        // F-1(b): Bare shared path-tenant hosts without a tenant path prefix MUST be rejected.
+        const rejectedBareSharedHost = await defaultPolicy.EvaluateTransition(
+            'https://org.test/careers',
+            'https://jobs.lever.co/',
+            {
+                SeedURL: 'https://org.test/careers',
+                RootURL: 'https://org.test/',
+                CurrentExternalHops: 0,
+                NextExternalHops: 1,
+                TransitionKind: 'link',
+                AdmittedExternalOrigins: [],
+            },
+        );
+        expect(rejectedBareSharedHost.Allowed).toBe(false);
+
+        // F-2(a): Query-string multi-tenant portals (e.g. Paycom ?clientkey=) are excluded from default allowlist.
+        const rejectedPaycom = await defaultPolicy.EvaluateTransition(
+            'https://org.test/careers',
+            'https://www.paycomonline.net/v4/ats/web.php/jobs?clientkey=ACME',
+            {
+                SeedURL: 'https://org.test/careers',
+                RootURL: 'https://org.test/',
+                CurrentExternalHops: 0,
+                NextExternalHops: 1,
+                TransitionKind: 'link',
+                AdmittedExternalOrigins: [],
+            },
+        );
+        expect(rejectedPaycom.Allowed).toBe(false);
+
+        // F-2(b): Greenhouse /embed/job_board without valid ?for= tenant is rejected.
+        const rejectedBareGhEmbed = await defaultPolicy.EvaluateTransition(
+            'https://org.test/careers',
+            'https://boards.greenhouse.io/embed/job_board',
+            {
+                SeedURL: 'https://org.test/careers',
+                RootURL: 'https://org.test/',
+                CurrentExternalHops: 0,
+                NextExternalHops: 1,
+                TransitionKind: 'iframe',
+                AdmittedExternalOrigins: [],
+            },
+        );
+        expect(rejectedBareGhEmbed.Allowed).toBe(false);
+
         const rejectedUnlisted = await defaultPolicy.EvaluateTransition(
             'https://org.test/careers',
             'https://evil-greenhouse.io/org-acme',
@@ -450,5 +528,124 @@ describe('WebsiteCrawl — bounded single-hop external destination crawling', ()
             },
         );
         expect(rejectedWhenEmpty.Allowed).toBe(false);
+    });
+
+    it('F-1 regression: MaxExternalRoots: 1 blocks a second tenant linked from the root page and persists across resume tokens', async () => {
+        const reads: string[] = [];
+        const site: Record<string, CrawlPage> = {
+            'https://org.test/': {
+                Html:
+                    '<a href="https://boards.greenhouse.io/acme">Our Jobs</a>' +
+                    '<a href="https://boards.greenhouse.io/acme/jobs/2">Direct Acme Job</a>' +
+                    '<a href="https://boards.greenhouse.io/partner">Partner Org Jobs</a>',
+                FinalURL: 'https://org.test/',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/acme': {
+                Html: '<a href="/acme/jobs/1">Acme Job 1</a>',
+                FinalURL: 'https://boards.greenhouse.io/acme',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/acme/jobs/1': {
+                Html: '<h1>Acme Job 1</h1>',
+                FinalURL: 'https://boards.greenhouse.io/acme/jobs/1',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/acme/jobs/2': {
+                Html: '<h1>Acme Job 2</h1>',
+                FinalURL: 'https://boards.greenhouse.io/acme/jobs/2',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/partner': {
+                Html: '<a href="/partner/jobs/9">Partner Job 9</a>',
+                FinalURL: 'https://boards.greenhouse.io/partner',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/partner/jobs/9': {
+                Html: '<h1>Should never be crawled</h1>',
+                FinalURL: 'https://boards.greenhouse.io/partner/jobs/9',
+                Status: 200,
+            },
+        };
+        const fetchers: CrawlFetchers = {
+            Page: async (url) => {
+                reads.push(url);
+                return site[url] ?? { Html: '', FinalURL: url, Status: 404 };
+            },
+            Text: async () => null,
+        };
+        const extOpts = CreateSingleOrgExternalDestinationOptions(undefined, {
+            UrlValidator: mockPublicValidator,
+        });
+
+        const found: string[] = [];
+        let token: string | undefined | null = null;
+        for (let step = 0; step < 10; step++) {
+            const part = await drain(
+                new WebsiteCrawl(makeOptions({ Deadline: new Date(0), ExternalDestination: extOpts }), fetchers),
+                token,
+            );
+            found.push(...part.found);
+            token = part.token;
+            if (!token) {
+                break;
+            }
+        }
+
+        expect(found).toContain('https://org.test/');
+        expect(found).toContain('https://boards.greenhouse.io/acme');
+        expect(found).toContain('https://boards.greenhouse.io/acme/jobs/1');
+        expect(found).toContain('https://boards.greenhouse.io/acme/jobs/2');
+        expect(reads).not.toContain('https://boards.greenhouse.io/partner');
+        expect(reads).not.toContain('https://boards.greenhouse.io/partner/jobs/9');
+    });
+
+    it('F-2 regression: Greenhouse embed iframe normalizes ?for=acme to /acme root, allows /acme/jobs/1, and blocks ?for=other', async () => {
+        const reads: string[] = [];
+        const site: Record<string, CrawlPage> = {
+            'https://org.test/': {
+                Html: '<iframe src="https://boards.greenhouse.io/embed/job_board?for=acme"></iframe>',
+                FinalURL: 'https://org.test/',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/embed/job_board?for=acme': {
+                Html:
+                    '<a href="https://boards.greenhouse.io/acme/jobs/1">Acme Job 1</a>' +
+                    '<a href="https://boards.greenhouse.io/embed/job_board?for=other">Other Tenant Embed</a>',
+                FinalURL: 'https://boards.greenhouse.io/embed/job_board?for=acme',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/acme/jobs/1': {
+                Html: '<h1>Acme Job 1</h1>',
+                FinalURL: 'https://boards.greenhouse.io/acme/jobs/1',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/embed/job_board?for=other': {
+                Html: '<h1>Other Tenant</h1>',
+                FinalURL: 'https://boards.greenhouse.io/embed/job_board?for=other',
+                Status: 200,
+            },
+        };
+        const fetchers: CrawlFetchers = {
+            Page: async (url) => {
+                reads.push(url);
+                return site[url] ?? { Html: '', FinalURL: url, Status: 404 };
+            },
+            Text: async () => null,
+        };
+        const extOpts = CreateSingleOrgExternalDestinationOptions(undefined, {
+            UrlValidator: mockPublicValidator,
+        });
+
+        const { found } = await drain(
+            new WebsiteCrawl(makeOptions({ ExternalDestination: extOpts }), fetchers),
+        );
+
+        expect(found).toEqual([
+            'https://org.test/',
+            'https://boards.greenhouse.io/embed/job_board?for=acme',
+            'https://boards.greenhouse.io/acme/jobs/1',
+        ]);
+        expect(reads).not.toContain('https://boards.greenhouse.io/embed/job_board?for=other');
     });
 });

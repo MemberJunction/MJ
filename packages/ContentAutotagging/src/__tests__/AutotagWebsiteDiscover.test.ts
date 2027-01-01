@@ -591,14 +591,13 @@ describe('AutotagWebsite.Discover: robots.txt obedience and single-org off-site 
 
         const driver = new CareersPortalWebsiteDriver();
         const found: string[] = [];
-        const walkReq: DiscoverRequest = {
+        const walkReq: DiscoverRequest = request({
             ContentSourceID: 'S-CAREERS',
             URL: 'https://assoc.test/careers',
             Parameters: {},
             Configuration: { Website: { MaxDepth: 3, CrawlDelayMs: 0 } },
-            Access: { Headers: { Authorization: 'Bearer root-secret' } },
-            Signal: new AbortController().signal,
-        };
+            Access: { Headers: { Authorization: 'Bearer root-secret', Cookie: 'sid=root-secret' } },
+        });
         for await (const item of driver.Discover(walkReq) as AsyncGenerator<{ URL: string }, unknown>) {
             found.push(item.URL);
         }
@@ -617,11 +616,20 @@ describe('AutotagWebsite.Discover: robots.txt obedience and single-org off-site 
         expect(fetchedUrlList).not.toContain('https://boards.greenhouse.io/other-org/jobs/999');
         expect(fetchedUrlList).not.toContain('https://jobs.lever.co/assoc-one');
 
-        // Root session Authorization header must NEVER leak to the external ATS host (pages or robots.txt).
+        // Root-origin requests MUST carry the session Authorization and Cookie headers.
+        const rootRequests = requestedUrls.filter((r) => r.url.startsWith('https://assoc.test'));
+        expect(rootRequests.length).toBeGreaterThan(0);
+        for (const req of rootRequests) {
+            expect(req.headers?.Authorization).toBe('Bearer root-secret');
+            expect(req.headers?.Cookie).toBe('sid=root-secret');
+        }
+
+        // Root session Authorization & Cookie headers must NEVER leak to the external ATS host (pages or robots.txt).
         const externalRequests = requestedUrls.filter((r) => r.url.startsWith('https://boards.greenhouse.io'));
         expect(externalRequests.length).toBeGreaterThan(0);
         for (const req of externalRequests) {
             expect(req.headers?.Authorization).toBeUndefined();
+            expect(req.headers?.Cookie).toBeUndefined();
         }
     });
 
@@ -660,13 +668,15 @@ describe('AutotagWebsite.Discover: robots.txt obedience and single-org off-site 
         }
 
         const found: string[] = [];
-        for await (const item of new CareersSelectiveDriver().Discover({
-            ContentSourceID: 'S-SELECT',
-            URL: 'https://assoc.test/',
-            Parameters: {},
-            Configuration: { Website: { MaxDepth: 3, CrawlDelayMs: 0 } },
-            Signal: new AbortController().signal,
-        }) as AsyncGenerator<{ URL: string }, unknown>) {
+        for await (const item of new CareersSelectiveDriver().Discover(
+            request({
+                ContentSourceID: 'S-SELECT',
+                URL: 'https://assoc.test/',
+                Parameters: {},
+                Configuration: { Website: { MaxDepth: 3, CrawlDelayMs: 0 } },
+                Access: undefined,
+            }),
+        ) as AsyncGenerator<{ URL: string }, unknown>) {
             found.push(item.URL);
         }
 
