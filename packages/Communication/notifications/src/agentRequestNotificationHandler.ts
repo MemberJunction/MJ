@@ -12,14 +12,14 @@ import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { NotificationEngine } from './NotificationEngine';
 
-const AGENT_REQUEST_NOTIFICATION_TYPE = 'Agent Request';
+const AGENT_REQUEST_NOTIFICATION_TYPE = 'Agent Feedback Request';
 const STEWARD_FANOUT_BATCH_SIZE = 25;
 
 /**
  * Builds the `NotificationEngine`-backed lifecycle handler for `MJ: AI Agent Requests`.
  * - `'created'`: notifies `RequestForUserID` (or active Canon stewards when unassigned).
  * - `'reassigned'`: marks the previous assignee's open notification(s) done (`ActionCompletedAt`)
- *   and sends a new `'Agent Request'` notification to the new assignee.
+ *   and sends a new `'Agent Feedback Request'` notification to the new assignee.
  * - `'resolved'`: marks ALL open notifications referencing `ResourceRecordID = RequestID` done
  *   so every assignee / Canon steward sees the item clear from `Needs you` immediately.
  */

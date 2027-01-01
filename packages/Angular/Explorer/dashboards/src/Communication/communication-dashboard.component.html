@@ -70,6 +70,17 @@
               }
             </div>
           }
+          @case ('notification-channels') {
+            <div class="tab-content">
+              @if (HasVisited('notification-channels')) {
+                <mj-notification-admin-channels
+                  [Provider]="ProviderToUse"
+                  (OpenEmailPreviewRequested)="OnTabChange('notification-preview')"
+                  (OpenProvidersRequested)="OnTabChange('providers')">
+                </mj-notification-admin-channels>
+              }
+            </div>
+          }
           @case ('notification-preview') {
             <div class="tab-content">
               @if (HasVisited('notification-preview')) {

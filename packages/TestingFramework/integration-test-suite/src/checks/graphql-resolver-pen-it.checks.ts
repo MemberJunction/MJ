@@ -76,6 +76,8 @@ export const GR_COVERAGE_MANIFEST_CLAIMS = {
         'FinalizeScopedAttachmentUpload',
         'HandleAgentActionableCommand',
         'GetNotificationClientConfig',
+        'GetNotificationAdminChannelsStatus',
+        'SendNotificationChannelTest',
         'ReportNotificationClientPresence',
     ],
     authNegative: [
@@ -94,6 +96,8 @@ export const GR_COVERAGE_MANIFEST_CLAIMS = {
         'FinalizeScopedAttachmentUpload',
         'HandleAgentActionableCommand',
         'GetNotificationClientConfig',
+        'GetNotificationAdminChannelsStatus',
+        'SendNotificationChannelTest',
         'ReportNotificationClientPresence',
         'RunRuntimeSchemaUpdate',
         'RunRuntimeSchemaUpdateBatch',
@@ -284,6 +288,19 @@ export const HIGH_RISK_UNAUTH_PROBES: readonly ResolverAuthProbe[] = [
         Query: 'query { GetNotificationClientConfig { WebPushEnabled VapidPublicKey MinPrivacyMode } }',
     },
     {
+        Label: 'NotificationClientConfigResolver.GetNotificationAdminChannelsStatus',
+        ResolverFile: 'NotificationClientConfigResolver.ts',
+        OperationField: 'GetNotificationAdminChannelsStatus',
+        Query: 'query { GetNotificationAdminChannelsStatus { AppBaseUrlConfigured MinPrivacyMode } }',
+    },
+    {
+        Label: 'NotificationClientConfigResolver.SendNotificationChannelTest',
+        ResolverFile: 'NotificationClientConfigResolver.ts',
+        OperationField: 'SendNotificationChannelTest',
+        Query: 'mutation($input: NotificationChannelTestSendInput!) { SendNotificationChannelTest(Input: $input) { Success Errors } }',
+        Variables: { input: { NotificationTypeIDOrName: 'Agent Feedback Request', Channels: [] } },
+    },
+    {
         Label: 'NotificationClientConfigResolver.ReportNotificationClientPresence',
         ResolverFile: 'NotificationClientConfigResolver.ts',
         OperationField: 'ReportNotificationClientPresence',
@@ -311,6 +328,19 @@ export const SYSTEM_ONLY_PROBES: readonly ResolverAuthProbe[] = [
         ResolverFile: 'CacheStatsResolver.ts',
         OperationField: 'EngineStateCensus',
         Query: 'query { EngineStateCensus { EngineClass } }',
+    },
+    {
+        Label: 'NotificationClientConfigResolver.GetNotificationAdminChannelsStatus',
+        ResolverFile: 'NotificationClientConfigResolver.ts',
+        OperationField: 'GetNotificationAdminChannelsStatus',
+        Query: 'query { GetNotificationAdminChannelsStatus { AppBaseUrlConfigured MinPrivacyMode } }',
+    },
+    {
+        Label: 'NotificationClientConfigResolver.SendNotificationChannelTest',
+        ResolverFile: 'NotificationClientConfigResolver.ts',
+        OperationField: 'SendNotificationChannelTest',
+        Query: 'mutation($input: NotificationChannelTestSendInput!) { SendNotificationChannelTest(Input: $input) { Success Errors } }',
+        Variables: { input: { NotificationTypeIDOrName: 'Agent Feedback Request', Channels: [] } },
     },
     {
         Label: 'SearchKnowledgeSystemUserResolver.SearchKnowledgeAsSystemUser',
@@ -1017,6 +1047,42 @@ export async function CheckGr4IdorAndScratchIsolation(ctx: IntegrationCheckConte
         ) {
             findings.push(
                 `NotificationClientConfigResolver.ReportNotificationClientPresence (authenticated positive control): unexpected response (HTTP ${notifPresenceRes.Status}, body=${notifPresenceRes.RawBody.slice(0, 180)})`
+            );
+        }
+
+        const systemHeaders = BuildSystemApiKeyHeaders(endpoint);
+        const adminChannelsRes = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: 'query { GetNotificationAdminChannelsStatus { AppBaseUrlConfigured MinPrivacyMode Email { Status } WebPush { Status } MobilePush { Status } SMS { Status } } }',
+            Headers: systemHeaders,
+        });
+        const adminChannelsPayload = adminChannelsRes.Data?.GetNotificationAdminChannelsStatus as
+            | { AppBaseUrlConfigured?: boolean; Email?: { Status?: string } }
+            | undefined;
+        if (
+            adminChannelsRes.Status !== 200 ||
+            adminChannelsRes.Errors.length > 0 ||
+            typeof adminChannelsPayload?.AppBaseUrlConfigured !== 'boolean'
+        ) {
+            findings.push(
+                `NotificationClientConfigResolver.GetNotificationAdminChannelsStatus (admin positive control): unexpected response (HTTP ${adminChannelsRes.Status}, body=${adminChannelsRes.RawBody.slice(0, 180)})`
+            );
+        }
+
+        const adminTestSendRes = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: 'mutation($input: NotificationChannelTestSendInput!) { SendNotificationChannelTest(Input: $input) { Success Errors } }',
+            Variables: { input: { NotificationTypeIDOrName: 'Agent Feedback Request', Channels: [] } },
+            Headers: systemHeaders,
+        });
+        const adminTestSendPayload = adminTestSendRes.Data?.SendNotificationChannelTest as
+            | { Success?: boolean; Errors?: string[] }
+            | undefined;
+        if (
+            adminTestSendRes.Status !== 200 ||
+            adminTestSendRes.Errors.length > 0 ||
+            typeof adminTestSendPayload?.Success !== 'boolean'
+        ) {
+            findings.push(
+                `NotificationClientConfigResolver.SendNotificationChannelTest (admin positive control): unexpected response (HTTP ${adminTestSendRes.Status}, body=${adminTestSendRes.RawBody.slice(0, 180)})`
             );
         }
 

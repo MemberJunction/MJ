@@ -28,7 +28,9 @@ export type CommsAdminTabId =
   | 'endpoints'
   | 'principal-preferences'
   | 'policies'
-  | 'domains';
+  | 'domains'
+  | 'notification-channels'
+  | 'notification-preview';
 
 export interface CommsAdminTabDef {
   Key: CommsAdminTabId;
@@ -44,6 +46,8 @@ export const COMMS_ADMIN_TABS: readonly CommsAdminTabDef[] = [
   { Key: 'principal-preferences', Label: 'Principal Preferences', Icon: 'fa-solid fa-user-check' },
   { Key: 'policies', Label: 'Policies & Principals', Icon: 'fa-solid fa-shield-halved' },
   { Key: 'domains', Label: 'Sending Domains & DNS', Icon: 'fa-solid fa-globe' },
+  { Key: 'notification-channels', Label: 'Notification Channels', Icon: 'fa-solid fa-bell' },
+  { Key: 'notification-preview', Label: 'Branded Email Preview', Icon: 'fa-solid fa-envelope-open-text' },
 ] as const;
 
 export interface CommsCredentialSummary {

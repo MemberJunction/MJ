@@ -19,6 +19,7 @@ import { CommunicationTemplatesResourceComponent } from './Communication/communi
 import { CommunicationsNewMessageResource } from './Communication/communication-new-message-resource.component';
 import { CommsSendTestModalComponent } from './Communication/comms-send-test-modal.component';
 import { CommsTestResultPreviewComponent } from './Communication/comms-test-result-preview.component';
+import { NotificationAdminChannelsComponent } from './Communication/notification-admin-channels.component';
 import { NotificationEmailPreviewComponent } from './Communication/notification-email-preview.component';
 import { CommunicationsAdminDashboardComponent } from './Communication/compliance/communications-admin-dashboard.component';
 import { CommunicationComplianceAdminResourceComponent } from './Communication/compliance/communication-compliance-admin-resource.component';
@@ -86,6 +87,7 @@ import { CommsSendingDomainsTabComponent } from './Communication/compliance/comm
     CommsSendingDomainsTabComponent,
     CommsSendTestModalComponent,
     CommsTestResultPreviewComponent,
+    NotificationAdminChannelsComponent,
     NotificationEmailPreviewComponent
   ],
   exports: [
@@ -99,6 +101,7 @@ import { CommsSendingDomainsTabComponent } from './Communication/compliance/comm
     CommunicationsNewMessageResource,
     CommunicationsAdminDashboardComponent,
     CommunicationComplianceAdminResourceComponent,
+    NotificationAdminChannelsComponent,
     NotificationEmailPreviewComponent
   ]
 })

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { RunView } from '@memberjunction/core';
+import { UserInfoEngine } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { NotificationEngine } from '../NotificationEngine';
 import {
@@ -384,7 +385,7 @@ describe('Wave 1 Notifications — Base URL, HMAC, Branded Email, Share Fan-Out 
             expect(sendSpy).toHaveBeenCalledWith(
                 expect.objectContaining({
                     userId: 'user-target-1',
-                    typeNameOrId: 'Agent Request',
+                    typeNameOrId: 'Agent Feedback Request',
                     priority: 'High',
                     needsAction: true,
                     sourceAgentId: 'agent-1',
@@ -408,6 +409,70 @@ describe('Wave 1 Notifications — Base URL, HMAC, Branded Email, Share Fan-Out 
 
             expect(openRow.ActionCompletedAt).toBeInstanceOf(Date);
             expect(openRow.Save).toHaveBeenCalledTimes(1);
+        });
+
+        it('reassignment stamps previous assignee row matching Agent Feedback Request and notifies new assignee', async () => {
+            vi.spyOn(UserCache, 'Instance', 'get').mockReturnValue({
+                Users: [MOCK_USER],
+                GetSystemUser: () => MOCK_USER,
+            } as unknown as UserCache);
+            vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue({
+                NotificationTypes: [
+                    { ID: '972C9F5F-4A9F-4D80-BA5E-6015145F2426', Name: 'Agent Feedback Request' },
+                ],
+            } as unknown as UserInfoEngine);
+            vi.spyOn(NotificationEngine.Instance, 'Config').mockResolvedValue();
+            const sendSpy = vi.spyOn(NotificationEngine.Instance, 'SendNotification').mockResolvedValue({
+                success: true,
+                inAppNotificationId: 'notif-ar-2',
+                deliveryChannels: { inApp: true, email: false, sms: false },
+            });
+
+            const priorRow = {
+                ID: 'notif-ar-prior',
+                ActionCompletedAt: null as Date | null,
+                Save: vi.fn().mockResolvedValue(true),
+            };
+            const runViewMock = vi.fn().mockResolvedValue({ Success: true, Results: [priorRow] });
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: runViewMock,
+            } as unknown as RunView);
+
+            const fakeProvider = {} as unknown as IMetadataProvider;
+            const handler = CreateAgentRequestNotificationHandler();
+
+            const ok = await handler({
+                Kind: 'reassigned',
+                Provider: fakeProvider,
+                ContextUser: MOCK_USER,
+                RequestID: 'req-2',
+                AgentID: 'agent-1',
+                RequestTypeID: null,
+                RequestText: 'Please review reassigned approval',
+                Status: 'Requested',
+                PreviousAssigneeUserID: 'user-old-1',
+                RequestForUserID: 'user-new-2',
+                IsCanonGovernance: false,
+            });
+
+            expect(ok).toBe(true);
+            expect(runViewMock).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    EntityName: 'MJ: User Notifications',
+                    ExtraFilter: expect.stringContaining("NotificationTypeID='972C9F5F-4A9F-4D80-BA5E-6015145F2426'"),
+                }),
+                MOCK_USER,
+            );
+            expect(priorRow.ActionCompletedAt).toBeInstanceOf(Date);
+            expect(priorRow.Save).toHaveBeenCalledTimes(1);
+            expect(sendSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    userId: 'user-new-2',
+                    typeNameOrId: 'Agent Feedback Request',
+                    resourceRecordId: 'req-2',
+                }),
+                MOCK_USER,
+            );
         });
     });
 });

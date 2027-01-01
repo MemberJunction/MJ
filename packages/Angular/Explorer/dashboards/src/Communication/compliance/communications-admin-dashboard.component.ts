@@ -122,6 +122,16 @@ import {
                 (RefreshRequested)="LoadMetadata()"
               />
             }
+            @case ('notification-channels') {
+              <mj-notification-admin-channels
+                [Provider]="ProviderToUse"
+                (OpenEmailPreviewRequested)="SelectTab('notification-preview')"
+                (OpenProvidersRequested)="SelectTab('senders')"
+              />
+            }
+            @case ('notification-preview') {
+              <mj-notification-email-preview [Provider]="ProviderToUse" />
+            }
           }
         </mj-page-body-interior>
       </mj-left-nav-content>
