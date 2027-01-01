@@ -452,6 +452,25 @@ export class OSNotificationService implements IOSNotificationHostAdapter, OnDest
         }
     }
 
+    /** Returns the active browser Web Push endpoint URL, or null when not subscribed. */
+    public async GetCurrentWebPushEndpoint(): Promise<string | null> {
+        if (this.HostKind === 'electron') {
+            return null;
+        }
+        const swContainer = this.doc?.defaultView?.navigator?.serviceWorker;
+        if (!swContainer || typeof swContainer.getRegistration !== 'function') {
+            return null;
+        }
+        try {
+            const registration = await swContainer.getRegistration();
+            const existing = await registration?.pushManager?.getSubscription();
+            const endpoint = existing?.endpoint?.trim();
+            return endpoint && endpoint.length > 0 ? endpoint : null;
+        } catch {
+            return null;
+        }
+    }
+
     /**
      * Unsubscribes this browser's Service Worker from Web Push and marks the corresponding
      * `MJ: User Push Devices` row `IsActive = false` (called on sign-out and Settings revoke).

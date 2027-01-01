@@ -1,5 +1,15 @@
 import { createCipheriv, createECDH, createPrivateKey, hkdfSync, randomBytes, sign } from 'node:crypto';
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
+
+/** Canonical browser Web Push service host suffixes permitted by default (SSRF defense-in-depth). */
+export const DEFAULT_ALLOWED_WEB_PUSH_HOST_SUFFIXES: readonly string[] = [
+  '.googleapis.com',
+  '.push.services.mozilla.com',
+  '.notify.windows.com',
+  '.push.apple.com',
+  '.webpush.apple.com',
+];
 
 const UNCOMPRESSED_P256_PUBLIC_KEY_BYTES = 65; // 0x04 prefix + 32-byte X + 32-byte Y (SEC 1 uncompressed P-256 point)
 const P256_COORDINATE_BYTES = 32; // 256-bit NIST P-256 scalar/coordinate length in bytes
@@ -38,11 +48,14 @@ export function EncodeBase64Url(bytes: Uint8Array): string {
 }
 
 /**
- * Validates that a Web Push subscription endpoint is a public HTTPS URL (SSRF protection).
- * Rejects non-HTTPS schemes, embedded credentials, localhost, `.local`/`.internal`, and
- * private/loopback/link-local IP literals.
+ * Validates that a Web Push subscription endpoint is a public HTTPS URL targeting an allowlisted
+ * browser push service host (SSRF protection). Rejects non-HTTPS schemes, embedded credentials,
+ * localhost, private/reserved IP literals, and non-allowlisted domains.
  */
-export function ValidateWebPushEndpointUrl(endpoint: string): URL {
+export function ValidateWebPushEndpointUrl(
+  endpoint: string,
+  allowedHostSuffixes: readonly string[] = DEFAULT_ALLOWED_WEB_PUSH_HOST_SUFFIXES,
+): URL {
   let parsed: URL;
   try {
     parsed = new URL(endpoint);
@@ -66,7 +79,37 @@ export function ValidateWebPushEndpointUrl(endpoint: string): URL {
   if (ipVersion === 6 && isPrivateOrReservedIpv6(hostname)) {
     throw new Error(`Web Push endpoint IP '${hostname}' is not permitted.`);
   }
+  if (ipVersion !== 0) {
+    throw new Error('Web Push endpoint must use a push service domain name, not a raw IP literal.');
+  }
+  if (!matchesAllowedHostSuffix(hostname, allowedHostSuffixes)) {
+    throw new Error(`Web Push endpoint host '${hostname}' is not an allowed push service domain.`);
+  }
   return parsed;
+}
+
+/**
+ * Resolves the endpoint hostname via DNS and verifies that every returned IP address is
+ * public (defense against DNS rebinding and internal split-horizon redirects).
+ */
+export async function AssertPublicResolvedPushHost(
+  hostname: string,
+  lookupFn: typeof dnsLookup = dnsLookup,
+): Promise<void> {
+  const records = await lookupFn(hostname, { all: true, verbatim: true });
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new Error(`Web Push endpoint host '${hostname}' did not resolve to any IP address.`);
+  }
+  for (const record of records) {
+    const addr = record.address.trim();
+    const version = isIP(addr);
+    if (version === 4 && isPrivateOrReservedIpv4(addr)) {
+      throw new Error(`Web Push endpoint host '${hostname}' resolved to a non-public IPv4 address.`);
+    }
+    if (version === 6 && isPrivateOrReservedIpv6(addr)) {
+      throw new Error(`Web Push endpoint host '${hostname}' resolved to a non-public IPv6 address.`);
+    }
+  }
 }
 
 /** Validates VAPID subject (`mailto:...` or `https://...`) and P-256 key lengths. */
@@ -203,14 +246,39 @@ function isPrivateOrReservedIpv4(ip: string): boolean {
   );
 }
 
+function matchesAllowedHostSuffix(hostname: string, suffixes: readonly string[]): boolean {
+  const lowerHost = hostname.toLowerCase();
+  return suffixes.some((rawSuffix) => {
+    const suffix = rawSuffix.trim().toLowerCase();
+    if (!suffix) return false;
+    if (suffix.startsWith('.')) {
+      return lowerHost.endsWith(suffix) && lowerHost.length > suffix.length;
+    }
+    return lowerHost === suffix || lowerHost.endsWith(`.${suffix}`);
+  });
+}
+
 function isPrivateOrReservedIpv6(ip: string): boolean {
   const lower = ip.toLowerCase();
-  return (
+  if (
     lower === '::1' ||
     lower === '::' ||
     lower.startsWith('fc') ||
     lower.startsWith('fd') ||
     lower.startsWith('fe80:') ||
-    lower.startsWith('::ffff:')
-  );
+    lower.startsWith('fe9') ||
+    lower.startsWith('fea') ||
+    lower.startsWith('feb') ||
+    lower.startsWith('fec') ||
+    lower.startsWith('fed') ||
+    lower.startsWith('fee') ||
+    lower.startsWith('fef') ||
+    lower.startsWith('ff') ||
+    lower.startsWith('64:ff9b:') ||
+    lower.startsWith('::ffff:') ||
+    lower.startsWith('0:0:0:0:0:ffff:')
+  ) {
+    return true;
+  }
+  return false;
 }

@@ -95,6 +95,7 @@ function createStubOSNotificationService(initialPermission: PermissionState = 'd
     }),
     SubscribeWebPush: vi.fn().mockResolvedValue({ Success: true }),
     UnsubscribeWebPush: vi.fn().mockResolvedValue(true),
+    GetCurrentWebPushEndpoint: vi.fn().mockResolvedValue(null),
     DismissBanner: vi.fn(() => dismissed$.next(true)),
     SetEnabledPreference: vi.fn((val: boolean) => enabled$.next(val)),
     Dispatch: vi.fn().mockResolvedValue({ Delivered: true, NotificationId: 'test' }),
@@ -200,11 +201,12 @@ describe('NotificationPreferencesComponent (DOM)', () => {
     expect(fixture.componentInstance.IsAlertsPaused).toBe(false);
   });
 
-  it('renders Registered Devices and revokes a device by setting IsActive = false', async () => {
+  it('renders Registered Devices and revokes a device by setting IsActive = false and unsubscribing PushManager if current browser', async () => {
     stubChatApps([]);
     const fakeDevice = {
       ID: 'dev-web-1',
       DeviceName: 'Chrome on macOS',
+      DeviceToken: 'https://fcm.googleapis.com/fcm/send/current-browser-endpoint',
       Platform: 'Web',
       Provider: 'WebPush',
       NotificationPrivacyMode: null as string | null,
@@ -217,6 +219,9 @@ describe('NotificationPreferencesComponent (DOM)', () => {
       Results: [fakeDevice],
     });
     const fixture = await render(provider);
+    fixture.osService.GetCurrentWebPushEndpoint.mockResolvedValueOnce(
+      'https://fcm.googleapis.com/fcm/send/current-browser-endpoint',
+    );
 
     expect(fixture.componentInstance.RegisteredDevices).toHaveLength(1);
     expect(fixture.nativeElement.textContent).toContain('Chrome on macOS');
@@ -224,6 +229,7 @@ describe('NotificationPreferencesComponent (DOM)', () => {
     await fixture.componentInstance.OnRevokeDevice(fakeDevice as unknown as import('@memberjunction/core-entities').MJUserPushDeviceEntity);
     expect(fakeDevice.IsActive).toBe(false);
     expect(fakeDevice.Save).toHaveBeenCalledTimes(1);
+    expect(fixture.osService.UnsubscribeWebPush).toHaveBeenCalledTimes(1);
     expect(fixture.componentInstance.RegisteredDevices).toHaveLength(0);
   });
 

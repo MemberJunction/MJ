@@ -431,11 +431,17 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
     this.cdr.markForCheck();
   }
 
-  /** Revokes a registered push device by marking `IsActive = false`. */
+  /** Revokes a registered push device by marking `IsActive = false` (and unsubscribing PushManager if it is this browser). */
   public async OnRevokeDevice(device: MJUserPushDeviceEntity): Promise<void> {
     this.RevokingDeviceId = device.ID;
     this.cdr.markForCheck();
     try {
+      if (device.Provider === 'WebPush' && this.osNotifications && typeof this.osNotifications.GetCurrentWebPushEndpoint === 'function') {
+        const currentEndpoint = await this.osNotifications.GetCurrentWebPushEndpoint();
+        if (currentEndpoint && device.DeviceToken?.trim() === currentEndpoint) {
+          await this.osNotifications.UnsubscribeWebPush({ Provider: this.ProviderToUse });
+        }
+      }
       device.IsActive = false;
       const saved = await device.Save();
       if (saved) {

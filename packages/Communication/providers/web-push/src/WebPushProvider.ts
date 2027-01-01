@@ -18,12 +18,18 @@ import { LogError, LogStatus } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import * as Config from './config';
 import {
+  AssertPublicResolvedPushHost,
   BuildVapidAuthorizationHeader,
+  DEFAULT_ALLOWED_WEB_PUSH_HOST_SUFFIXES,
   EncryptWebPushPayload,
   ValidateVapidKeys,
   ValidateWebPushEndpointUrl,
   type WebPushSubscriptionPayload,
 } from './vapid';
+
+const WEB_PUSH_REQUEST_TIMEOUT_MS = 10_000; // 10s network timeout so hung push relays cannot tie up notification workers
+const MAX_WEB_PUSH_TITLE_CHARS = 200; // Bound title length so total JSON stays well below the 3993-byte RFC 8291 cap
+const MAX_WEB_PUSH_BODY_CHARS = 1200; // Bound body preview so total encrypted payload never exceeds RFC 8291 single-record limit
 
 /** Sentinel error token emitted on HTTP 404 / 410 Gone responses so NotificationEngine deactivates stale subscriptions. */
 export const WEB_PUSH_ERROR_SUBSCRIPTION_EXPIRED = 'WebPushSubscriptionExpired';
@@ -47,6 +53,10 @@ export interface WebPushCredentials extends ProviderCredentialsBase {
   publicKey?: string;
   privateKey?: string;
   ttlSeconds?: number;
+  /** Optional override for allowed push-service host suffixes (defaults to FCM/Mozilla/Apple/WNS). */
+  allowedHostSuffixes?: readonly string[];
+  /** Optional DNS verification toggle for isolated unit tests (defaults to `true` in production). */
+  skipDnsVerification?: boolean;
 }
 
 interface ResolvedWebPushCredentials {
@@ -79,7 +89,11 @@ export class WebPushProvider extends BaseCommunicationProvider {
     try {
       const creds = this.resolveCredentials(credentials);
       const subscription = this.extractSubscription(message);
-      const endpointUrl = ValidateWebPushEndpointUrl(subscription.endpoint);
+      const allowedSuffixes = credentials?.allowedHostSuffixes ?? DEFAULT_ALLOWED_WEB_PUSH_HOST_SUFFIXES;
+      const endpointUrl = ValidateWebPushEndpointUrl(subscription.endpoint, allowedSuffixes);
+      if (credentials?.skipDnsVerification !== true) {
+        await AssertPublicResolvedPushHost(endpointUrl.hostname);
+      }
       const payloadJson = this.buildWirePayload(message);
       const encryptedBody = EncryptWebPushPayload(payloadJson, subscription.keys.p256dh, subscription.keys.auth);
       const authHeader = BuildVapidAuthorizationHeader(endpointUrl, creds.subject, creds.publicKey, creds.privateKey);
@@ -89,19 +103,25 @@ export class WebPushProvider extends BaseCommunicationProvider {
         method: 'POST',
         headers,
         body: new Uint8Array(encryptedBody),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(WEB_PUSH_REQUEST_TIMEOUT_MS),
       });
 
+      if (response.status >= 300 && response.status < 400) {
+        const errorMsg = `Web Push service responded with disallowed redirect (HTTP ${response.status}).`;
+        LogError(`[WebPushProvider] ${errorMsg}`);
+        return { Message: message, Success: false, Error: errorMsg };
+      }
+
       if (response.status === 404 || response.status === 410) {
-        const bodyText = await safeReadResponseText(response);
-        const errorMsg = `${WEB_PUSH_ERROR_SUBSCRIPTION_EXPIRED} (HTTP ${response.status})${bodyText ? `: ${bodyText}` : ''}`;
+        const errorMsg = `${WEB_PUSH_ERROR_SUBSCRIPTION_EXPIRED} (HTTP ${response.status})`;
         LogStatus(`[WebPushProvider] Subscription expired (${response.status}) for host ${endpointUrl.host}.`);
         return { Message: message, Success: false, Error: errorMsg };
       }
 
       if (!response.ok) {
-        const bodyText = await safeReadResponseText(response);
-        const errorMsg = `Web Push service returned HTTP ${response.status}${bodyText ? `: ${bodyText}` : ''}`;
-        LogError(`[WebPushProvider] ${errorMsg}`);
+        const errorMsg = `Web Push service returned HTTP ${response.status}`;
+        LogError(`[WebPushProvider] ${errorMsg} for host ${endpointUrl.host}.`);
         return { Message: message, Success: false, Error: errorMsg };
       }
 
@@ -183,10 +203,19 @@ export class WebPushProvider extends BaseCommunicationProvider {
           ? `/app/inbox?notification=${encodeURIComponent(notificationId)}`
           : '/app/inbox';
 
+    const rawTitle = message.ProcessedSubject || message.Subject || 'MemberJunction';
+    const rawBody = message.ProcessedBody || message.Body || '';
+    const title = rawTitle.length > MAX_WEB_PUSH_TITLE_CHARS
+      ? `${rawTitle.slice(0, MAX_WEB_PUSH_TITLE_CHARS - 1).trimEnd()}…`
+      : rawTitle;
+    const body = rawBody.length > MAX_WEB_PUSH_BODY_CHARS
+      ? `${rawBody.slice(0, MAX_WEB_PUSH_BODY_CHARS - 1).trimEnd()}…`
+      : rawBody;
+
     const payload: Record<string, unknown> = {
       id: notificationId ?? `mj-webpush-${Date.now()}`,
-      title: message.ProcessedSubject || message.Subject || 'MemberJunction',
-      body: message.ProcessedBody || message.Body || '',
+      title,
+      body,
       url,
     };
     if (tag) {
@@ -201,8 +230,17 @@ export class WebPushProvider extends BaseCommunicationProvider {
     if (typeof context?.pushBadge === 'number' && Number.isFinite(context.pushBadge) && context.pushBadge >= 0) {
       payload.unreadCount = Math.floor(context.pushBadge);
     }
+    // Keep Web Push data compact (IDs + inboxUrl only) so encrypted payloads stay strictly under RFC 8291's 3993-byte ceiling.
     if (pushData && typeof pushData === 'object') {
-      payload.data = pushData;
+      const compactData: Record<string, unknown> = {};
+      for (const key of ['notificationId', 'notificationTypeId', 'notificationType', 'inboxUrl'] as const) {
+        if (typeof pushData[key] === 'string' && pushData[key].trim().length > 0) {
+          compactData[key] = pushData[key];
+        }
+      }
+      if (Object.keys(compactData).length > 0) {
+        payload.data = compactData;
+      }
     }
     return JSON.stringify(payload);
   }
@@ -266,13 +304,4 @@ function resolveWebPushUrgency(priority: unknown): 'high' | 'normal' | 'low' {
     return 'low';
   }
   return 'normal';
-}
-
-async function safeReadResponseText(response: Response): Promise<string> {
-  try {
-    const text = await response.text();
-    return text.trim().slice(0, 300);
-  } catch {
-    return '';
-  }
 }

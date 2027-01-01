@@ -5251,9 +5251,16 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    */
   async OnLogout(): Promise<void> {
     this.UserMenuVisible = false;
-    // Unsubscribe Web Push and clear cross-device presence before tearing down auth tokens
-    void this.osNotificationService?.UnsubscribeWebPush({ Provider: this.ProviderToUse });
-    void this.reportNotificationPresence(false, true);
+    // Wait (bounded to 3s) for Web Push unsubscribe & presence disconnect BEFORE tearing down auth tokens
+    // so a shared browser does not continue receiving the previous user's notifications.
+    const LOGOUT_CLEANUP_TIMEOUT_MS = 3000; // Bounded grace timeout so logout never hangs on slow networks
+    await Promise.race([
+      Promise.allSettled([
+        this.osNotificationService?.UnsubscribeWebPush({ Provider: this.ProviderToUse }) ?? Promise.resolve(true),
+        this.reportNotificationPresence(false, true),
+      ]),
+      new Promise<void>((resolve) => setTimeout(resolve, LOGOUT_CLEANUP_TIMEOUT_MS)),
+    ]);
     // Global sign-out: the only place a Meet session is cleared without its owner's token.
     this.meetActiveSession?.ForceClearSession();
     this.publishDesktopCompanionUser(null);

@@ -4,12 +4,16 @@ import {
     BaseEntityResult,
     EntityDeleteOptions,
     EntitySaveOptions,
+    LogError,
+    LogStatus,
+    RunView,
     ValidationErrorInfo,
     ValidationErrorType,
     ValidationResult,
 } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJUserPushDeviceEntity } from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/generic-database-provider';
 
 /** Maximum character length of `UserPushDevice.DeviceToken` (`NVARCHAR(1000)` / `VARCHAR(1000)`). */
 export const MAX_PUSH_DEVICE_TOKEN_LENGTH = 1000;
@@ -72,7 +76,75 @@ export class MJUserPushDeviceEntityServer extends MJUserPushDeviceEntity {
                 'Only an Owner may perform a ReplayOnly save on a push device record.',
             );
         }
-        return super.Save(options);
+        const saved = await super.Save(options);
+        if (saved && this.IsActive && this.TokenHash && this.Provider === 'WebPush') {
+            await this.deactivateOtherUsersSharingWebPushEndpoint();
+        }
+        return saved;
+    }
+
+    /**
+     * Prevents cross-user notification leakage on shared browsers (Opus PR 2 P1-4):
+     * when a user registers or reactivates a `WebPush` endpoint (`TokenHash`), deactivate any
+     * other user's active `MJ: User Push Devices` rows sharing that exact `TokenHash` as the
+     * system user via `BaseEntity.Save()`.
+     */
+    private async deactivateOtherUsersSharingWebPushEndpoint(): Promise<void> {
+        const provider = this.RunViewProviderToUse;
+        const tokenHash = this.TokenHash?.trim();
+        const currentUserId = this.UserID?.trim();
+        if (!provider || !tokenHash || !currentUserId) {
+            return;
+        }
+        const systemUser =
+            typeof UserCache.Instance?.GetSystemUser === 'function'
+                ? UserCache.Instance.GetSystemUser()
+                : undefined;
+        const queryUser = systemUser ?? this.ActiveUser ?? this.ContextCurrentUser;
+        if (!queryUser) {
+            return;
+        }
+        try {
+            const rv = new RunView(provider);
+            const result = await rv.RunView<MJUserPushDeviceEntity>(
+                {
+                    EntityName: 'MJ: User Push Devices',
+                    ExtraFilter: `Provider='WebPush' AND TokenHash='${EscapeSQLString(tokenHash)}' AND IsActive=1 AND UserID<>'${EscapeSQLString(currentUserId)}'`,
+                    ResultType: 'entity_object',
+                },
+                queryUser,
+            );
+            if (!result.Success || !result.Results || result.Results.length === 0) {
+                return;
+            }
+            const now = new Date();
+            let deactivatedCount = 0;
+            for (const staleDevice of result.Results) {
+                if (UUIDsEqual(staleDevice.UserID, currentUserId)) {
+                    continue;
+                }
+                staleDevice.IsActive = false;
+                staleDevice.LastError = 'Endpoint reassigned to another user session';
+                staleDevice.LastErrorAt = now;
+                const ok = await staleDevice.Save();
+                if (ok) {
+                    deactivatedCount += 1;
+                } else {
+                    LogError(
+                        `[MJUserPushDeviceEntityServer] Failed to deactivate shared WebPush endpoint ${staleDevice.ID}: ` +
+                        `${staleDevice.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
+            }
+            if (deactivatedCount > 0) {
+                LogStatus(
+                    `[MJUserPushDeviceEntityServer] Deactivated ${deactivatedCount} prior user WebPush registration(s) sharing TokenHash ${tokenHash.slice(0, 12)}…`,
+                );
+            }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            LogError(`[MJUserPushDeviceEntityServer] Error deactivating shared WebPush endpoints: ${message}`);
+        }
     }
 
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {

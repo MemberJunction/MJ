@@ -2021,12 +2021,7 @@ function isDeviceNotRegisteredError(errorMessage: string | null | undefined): bo
     return false;
   }
   const lower = errorMessage.toLowerCase();
-  return (
-    lower.includes('devicenotregistered') ||
-    lower.includes('webpushsubscriptionexpired') ||
-    lower.includes('http 410') ||
-    lower.includes('http 404')
-  );
+  return lower.includes('devicenotregistered') || lower.includes('webpushsubscriptionexpired');
 }
 
 /**

@@ -25,7 +25,12 @@ import {
   WebPushProvider,
   type WebPushCredentials,
 } from '../WebPushProvider';
-import { DecodeBase64Url, EncodeBase64Url, ValidateWebPushEndpointUrl } from '../vapid';
+import {
+  AssertPublicResolvedPushHost,
+  DecodeBase64Url,
+  EncodeBase64Url,
+  ValidateWebPushEndpointUrl,
+} from '../vapid';
 
 function generateP256KeyPair() {
   const ecdh = createECDH('prime256v1');
@@ -114,6 +119,7 @@ describe('WebPushProvider (RFC 8291 + RFC 8292)', () => {
       privateKey: vapid.privateKey,
       ttlSeconds: 3600,
       disableEnvironmentFallback: true,
+      skipDnsVerification: true,
     };
 
     const res = await provider.SendSingleMessage(msg, creds);
@@ -122,6 +128,7 @@ describe('WebPushProvider (RFC 8291 + RFC 8292)', () => {
 
     const [calledUrl, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(calledUrl).toBe(endpoint);
+    expect(init.redirect).toBe('manual');
     const headers = init.headers as Record<string, string>;
     expect(headers['Content-Encoding']).toBe('aes128gcm');
     expect(headers['Urgency']).toBe('high');
@@ -173,6 +180,7 @@ describe('WebPushProvider (RFC 8291 + RFC 8292)', () => {
       publicKey: vapid.publicKey,
       privateKey: vapid.privateKey,
       disableEnvironmentFallback: true,
+      skipDnsVerification: true,
     };
 
     for (const status of [404, 410]) {
@@ -208,5 +216,93 @@ describe('WebPushProvider (RFC 8291 + RFC 8292)', () => {
     expect(() => ValidateWebPushEndpointUrl('https://127.0.0.1/push')).toThrow(/not permitted/i);
     expect(() => ValidateWebPushEndpointUrl('https://169.254.169.254/latest/meta-data')).toThrow(/not permitted/i);
     expect(() => ValidateWebPushEndpointUrl('https://localhost/push')).toThrow(/not permitted/i);
+    expect(() => ValidateWebPushEndpointUrl('https://evil.example.com/push')).toThrow(/allowed push service domain/i);
+    expect(() => ValidateWebPushEndpointUrl('https://[::ffff:127.0.0.1]/push')).toThrow(/not permitted/i);
+    expect(() => ValidateWebPushEndpointUrl('https://[64:ff9b::1]/push')).toThrow(/not permitted/i);
+  });
+
+  it('rejects 3xx redirect responses and non-public DNS resolutions (Opus P1-2 SSRF defense)', async () => {
+    const vapid = generateP256KeyPair();
+    const subscriber = generateP256KeyPair();
+    const endpoint = 'https://fcm.googleapis.com/fcm/send/redirect-target';
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(null, { status: 307, headers: { Location: 'http://169.254.169.254/latest/meta-data' } }),
+    );
+
+    const msg = createProcessedMessage({
+      To: endpoint,
+      Subject: 'Test',
+      Body: 'Body',
+      ContextData: {
+        webPushSubscription: { endpoint, keys: { p256dh: subscriber.publicKey, auth: EncodeBase64Url(randomBytes(16)) } },
+      },
+    });
+
+    const res = await provider.SendSingleMessage(msg, {
+      subject: 'mailto:alerts@memberjunction.com',
+      publicKey: vapid.publicKey,
+      privateKey: vapid.privateKey,
+      disableEnvironmentFallback: true,
+      skipDnsVerification: true,
+    });
+    expect(res.Success).toBe(false);
+    expect(res.Error).toMatch(/disallowed redirect/i);
+
+    await expect(
+      AssertPublicResolvedPushHost('fcm.googleapis.com', (async () => [
+        { address: '10.0.0.1', family: 4 },
+      ]) as unknown as Parameters<typeof AssertPublicResolvedPushHost>[1]),
+    ).rejects.toThrow(/non-public IPv4/i);
+
+    await expect(
+      AssertPublicResolvedPushHost('fcm.googleapis.com', (async () => [
+        { address: '::ffff:127.0.0.1', family: 6 },
+      ]) as unknown as Parameters<typeof AssertPublicResolvedPushHost>[1]),
+    ).rejects.toThrow(/non-public IPv6/i);
+
+    await expect(
+      AssertPublicResolvedPushHost('fcm.googleapis.com', (async () => [
+        { address: '142.250.80.46', family: 4 },
+      ]) as unknown as Parameters<typeof AssertPublicResolvedPushHost>[1]),
+    ).resolves.toBeUndefined();
+  });
+
+  it('compacts oversized titles, bodies, and resourceConfiguration so encrypted payloads stay under 3993 bytes', async () => {
+    const vapid = generateP256KeyPair();
+    const subscriber = generateP256KeyPair();
+    const authSecret = randomBytes(16);
+    const endpoint = 'https://fcm.googleapis.com/fcm/send/oversized-payload';
+
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 201 }));
+
+    const msg = createProcessedMessage({
+      To: endpoint,
+      Subject: 'T'.repeat(500),
+      Body: 'B'.repeat(5000),
+      ContextData: {
+        webPushSubscription: { endpoint, keys: { p256dh: subscriber.publicKey, auth: EncodeBase64Url(authSecret) } },
+        pushData: {
+          notificationId: '11111111-1111-4111-8111-111111111111',
+          inboxUrl: '/app/inbox?notification=11111111-1111-4111-8111-111111111111',
+          resourceConfiguration: { hugeBlob: 'X'.repeat(8000) },
+        },
+      },
+    });
+
+    const res = await provider.SendSingleMessage(msg, {
+      subject: 'mailto:alerts@memberjunction.com',
+      publicKey: vapid.publicKey,
+      privateKey: vapid.privateKey,
+      disableEnvironmentFallback: true,
+      skipDnsVerification: true,
+    });
+    expect(res.Success).toBe(true);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const decrypted = decryptAes128GcmPayload(init.body as Uint8Array, subscriber.ecdh, authSecret);
+    const parsed = JSON.parse(decrypted) as { title: string; body: string; data: Record<string, unknown> };
+    expect(parsed.title.length).toBeLessThanOrEqual(200);
+    expect(parsed.body.length).toBeLessThanOrEqual(1200);
+    expect(parsed.data).not.toHaveProperty('resourceConfiguration');
   });
 });

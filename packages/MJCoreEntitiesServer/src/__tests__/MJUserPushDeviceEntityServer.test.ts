@@ -14,6 +14,30 @@ interface StubField {
     OldValue: string | null;
 }
 
+const runViewMock = vi.fn();
+const getSystemUserMock = vi.fn();
+
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    class MockRunView {
+        public async RunView(params: unknown, contextUser?: unknown) {
+            return runViewMock(params, contextUser);
+        }
+    }
+    return {
+        ...actual,
+        RunView: MockRunView,
+    };
+});
+
+vi.mock('@memberjunction/generic-database-provider', () => ({
+    UserCache: {
+        Instance: {
+            GetSystemUser: () => getSystemUserMock(),
+        },
+    },
+}));
+
 vi.mock('@memberjunction/core-entities', () => {
     class StubUserPushDeviceEntity {
         public ID = 'dev-1';
@@ -22,8 +46,12 @@ vi.mock('@memberjunction/core-entities', () => {
         public Provider: 'Expo' | 'WebPush' | 'APNs' | 'FCM' = 'WebPush';
         public DeviceToken = '';
         public TokenHash: string | null = null;
+        public IsActive = true;
+        public LastError: string | null = null;
+        public LastErrorAt: Date | null = null;
         public IsSaved = false;
         public ContextCurrentUser: { ID: string; Type: string } | null = null;
+        public RunViewProviderToUse: unknown = { RunView: vi.fn() };
         public SuperSaveCalled = false;
         public SuperDeleteCalled = false;
         public ResultHistory: Array<{ Success: boolean; Message: string }> = [];
@@ -91,6 +119,10 @@ describe('MJUserPushDeviceEntityServer', () => {
     let device: TestDevice;
 
     beforeEach(() => {
+        runViewMock.mockReset();
+        runViewMock.mockResolvedValue({ Success: true, Results: [] });
+        getSystemUserMock.mockReset();
+        getSystemUserMock.mockReturnValue(owner);
         device = new MJUserPushDeviceEntityServer() as TestDevice;
     });
 
@@ -154,5 +186,44 @@ describe('MJUserPushDeviceEntityServer', () => {
 
         expect(await device.Delete()).toBe(true);
         expect(device.SuperDeleteCalled).toBe(true);
+    });
+
+    it('deactivates other users active WebPush devices sharing the same TokenHash on Save (Opus P1-4)', async () => {
+        const sharedEndpoint = 'https://fcm.googleapis.com/fcm/send/shared-browser-sub';
+        const staleOtherUserDevice = {
+            ID: 'stale-user-a-device',
+            UserID: userA.ID,
+            IsActive: true,
+            LastError: null as string | null,
+            LastErrorAt: null as Date | null,
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        runViewMock.mockResolvedValueOnce({
+            Success: true,
+            Results: [staleOtherUserDevice],
+        });
+
+        device.IsSaved = false;
+        device.UserID = userB.ID;
+        device.Provider = 'WebPush';
+        device.Platform = 'Web';
+        device.IsActive = true;
+        device.DeviceToken = sharedEndpoint;
+        device.ContextCurrentUser = userB as unknown as typeof device.ContextCurrentUser;
+
+        const saved = await device.Save();
+        expect(saved).toBe(true);
+        expect(runViewMock).toHaveBeenCalledTimes(1);
+        expect(runViewMock).toHaveBeenCalledWith(
+            expect.objectContaining({
+                EntityName: 'MJ: User Push Devices',
+                ExtraFilter: expect.stringContaining(`TokenHash='${ComputePushDeviceTokenHash(sharedEndpoint)}'`),
+            }),
+            owner,
+        );
+        expect(staleOtherUserDevice.IsActive).toBe(false);
+        expect(staleOtherUserDevice.LastError).toBe('Endpoint reassigned to another user session');
+        expect(staleOtherUserDevice.LastErrorAt).toBeInstanceOf(Date);
+        expect(staleOtherUserDevice.Save).toHaveBeenCalledTimes(1);
     });
 });
