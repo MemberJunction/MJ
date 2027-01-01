@@ -79,6 +79,7 @@ export * from './engines/MCPEngine';
 export * from './engines/QueryEngine';
 export * from './custom/typedQuery';
 export * from './engines/conversations';
+export * from './engines/projects';
 export * from './engines/knowledgeHubMetadata';
 export * from './engines/InstanceConfigEngine';
 export * from './engines/SearchEngineBase';

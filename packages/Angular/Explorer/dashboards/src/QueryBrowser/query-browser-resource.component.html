@@ -122,6 +122,19 @@
 
     <!-- Status Filters -->
     <div class="status-filter-bar">
+      @if (AccessibleProjects.length > 0) {
+        <select
+          class="qb-project-filter-select"
+          aria-label="Filter queries by project"
+          data-testid="qb-project-filter"
+          [ngModel]="SelectedProjectId"
+          (ngModelChange)="OnProjectFilterChange($event)">
+          <option value="">All Projects</option>
+          @for (proj of AccessibleProjects; track proj.ID) {
+            <option [value]="proj.ID">{{ proj.Name }}</option>
+          }
+        </select>
+      }
       @for (status of AllStatuses; track status) {
         @if (getStatusCount(status) > 0) {
           <button class="status-filter-chip"
@@ -251,8 +264,26 @@
         <div class="query-viewer-title">
           <i class="fa-solid fa-file-code"></i>
           <span>{{ selectedQuery.Name }}</span>
+          @for (pLink of GetProjectsForQuery(selectedQuery.ID); track pLink.ProjectID) {
+            <mj-project-pill
+              [LinkSummary]="pLink"
+              Size="xs"
+              (OpenHub)="OpenProjectRecord($event.ID)">
+            </mj-project-pill>
+          }
         </div>
         <div class="query-viewer-header-actions">
+          <button
+            mjButton
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="qb-link-project-btn"
+            (click)="OpenLinkSelectedQueryToProject()"
+            title="Link this query to a Cross-App Project">
+            <i class="fa-solid fa-folder-plus" aria-hidden="true"></i>
+            <span>Link to Project</span>
+          </button>
           @if (selectedQuery.Status !== 'Approved') {
             <span class="query-viewer-status-pill"
               [style.background]="getStatusColor(selectedQuery.Status)">
@@ -619,3 +650,15 @@
   (Closed)="OnRefreshDialogClosed()"
   (Applied)="OnRefreshApplied()"
   (OpenQuery)="OnRefreshOpenQuery($event)" />
+
+<!-- Link Query to Cross-App Project Dialog -->
+<mj-link-to-project-dialog
+  [Visible]="ShowLinkQueryToProject"
+  EntityName="MJ: Queries"
+  [RecordID]="selectedQuery?.ID || ''"
+  [DisplayLabel]="selectedQuery?.Name || null"
+  [Provider]="Provider"
+  (VisibleChange)="ShowLinkQueryToProject = $event"
+  (Linked)="OnQueryProjectLinkChanged()"
+  (Unlinked)="OnQueryProjectLinkChanged()">
+</mj-link-to-project-dialog>

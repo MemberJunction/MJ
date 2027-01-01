@@ -16,6 +16,7 @@ import {
   IsChatConversationModel,
   ResolveThreadCapabilities,
 } from './channel-capabilities.engine.js';
+import { InboxIdsEqual } from './inbox-ids.js';
 
 /**
  * Return `true` when `message` represents a real received or sent message — excluding
@@ -106,6 +107,8 @@ export interface InboxStreamFilterState {
   ActiveUserViewIsCustom?: boolean;
   ChannelTypeID: string | null;
   AccountID: string | null;
+  /** Optional Cross-App Project filter (`MJ: Projects.ID`) toggled from the Inbox left rail. */
+  ProjectID?: string | null;
   UnreadOnly: boolean;
   HasAttachmentsOnly?: boolean;
   /** Optional ephemeral client-side text filter applied to the currently loaded thread list. */
@@ -184,6 +187,7 @@ export function CreateInitialStreamState(
     ActiveUserViewIsCustom: overrides?.ActiveUserViewIsCustom ?? false,
     ChannelTypeID: overrides?.ChannelTypeID ?? null,
     AccountID: overrides?.AccountID ?? null,
+    ProjectID: overrides?.ProjectID ?? null,
     UnreadOnly: overrides?.UnreadOnly ?? false,
     HasAttachmentsOnly: overrides?.HasAttachmentsOnly ?? false,
     ListFilterQuery: overrides?.ListFilterQuery ?? '',
@@ -422,6 +426,14 @@ export function SelectVisibleThreads(
     }
     if (state.AccountID && thread.AccountID.toLowerCase() !== state.AccountID.toLowerCase()) {
       return false;
+    }
+    if (state.ProjectID) {
+      const hasProject = (thread.Projects ?? []).some(
+        (p) => InboxIdsEqual(p.ProjectID, state.ProjectID),
+      );
+      if (!hasProject) {
+        return false;
+      }
     }
     if (state.UnreadOnly && thread.IsRead) {
       return false;

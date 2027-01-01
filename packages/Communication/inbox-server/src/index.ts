@@ -11,6 +11,7 @@ export * from './promotion/promotion-service.js';
 export * from './registries/base-agent-extension.js';
 export * from './registries/inbox-agent-extension-registry.js';
 export * from './registries/base-message-action.js';
+export * from './registries/project-link-message-action.js';
 export * from './registries/base-promotion-sink.js';
 export * from './registries/inbox-promotion-sink-registry.js';
 export * from './registries/base-entity-resolver.js';
@@ -62,6 +63,7 @@ export * from './engine/inbox-semantic-link-service.js';
 export * from './scheduling/index.js';
 
 import { SemanticSpanEntityResolver } from './registries/semantic-span-entity-resolver.js';
+import { LinkThreadToProjectMessageAction } from './registries/project-link-message-action.js';
 import { LoadInboxCalendarOperations } from './operations/calendar-remote-operations.js';
 import {
   FindMutualMeetingTimesAction,
@@ -188,6 +190,7 @@ export function LoadInboxServer(): void {
   void InboxSendTestNotificationEmailServerOperation;
   void InboxGraphContributor;
   void SemanticSpanEntityResolver;
+  void LinkThreadToProjectMessageAction;
   LoadInboxCalendarOperations();
   void InboxGetViewCountsServerOperation;
   void InboxCheckAgentEmailAvailabilityServerOperation;

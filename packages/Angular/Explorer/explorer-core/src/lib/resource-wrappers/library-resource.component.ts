@@ -224,6 +224,8 @@ export class LibraryResource extends BaseResourceComponent implements OnInit, On
       mode: params['mode'] ?? null,
       tab: params['tab'] ?? null,
       section: params['section'] ?? null,
+      scope: params['scope'] ?? null,
+      projectId: params['projectId'] ?? null,
       collectionId: params['collectionId'] ?? null,
       driveId: params['driveId'] ?? null,
       folder: params['folder'] ?? null,
@@ -280,6 +282,8 @@ export class LibraryResource extends BaseResourceComponent implements OnInit, On
       mode: pickStr('mode'),
       tab: pickStr('tab'),
       section: pickStr('section'),
+      scope: pickStr('scope'),
+      projectId: pickStr('projectId'),
       collectionId: pickStr('collectionId'),
       driveId: pickStr('driveId'),
       folder: pickStr('folder'),
@@ -314,6 +318,7 @@ export class LibraryResource extends BaseResourceComponent implements OnInit, On
         (state.Mode === 'hub' || state.NavigatorSection === 'collection') && state.CollectionId
           ? state.CollectionId
           : null,
+      projectId: state.ProjectId || null,
       driveId: state.DriveId || null,
       folder: state.DriveId && state.DriveFolderPrefix ? state.DriveFolderPrefix : null,
       artifactId: state.ActiveArtifactId || null,
@@ -333,6 +338,10 @@ export class LibraryResource extends BaseResourceComponent implements OnInit, On
   private updateTabDisplayName(state: LibraryWorkspaceState): void {
     if (state.ActiveArtifactName) {
       this.NotifyDisplayNameChanged(state.ActiveArtifactName);
+      return;
+    }
+    if (state.ProjectName) {
+      this.NotifyDisplayNameChanged(state.ProjectName);
       return;
     }
     if (state.CollectionName) {

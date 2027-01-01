@@ -687,6 +687,13 @@
       "reason": "NOT NULL reference; the row cannot exist without the entity."
     },
     {
+      "table": "ProjectRecordLink",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL polymorphic reference; project record links for a deleted entity cannot survive without the entity."
+    },
+    {
       "table": "PublicEndpoint",
       "column": "ResourceEntityID",
       "nullable": false,

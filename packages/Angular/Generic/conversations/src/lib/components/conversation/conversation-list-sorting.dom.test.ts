@@ -125,13 +125,13 @@ describe('ConversationListComponent (DOM) — search clear', () => {
   });
 });
 
-describe('ConversationListComponent (DOM) — sort buttons', () => {
+describe('ConversationListComponent (DOM) — top overflow menu sort & quick filter', () => {
   beforeEach(() => {
     vi.spyOn(ConversationListComponent.prototype, 'ngOnInit').mockImplementation(() => {});
   });
 
-  const project = (id: string, name: string) =>
-    ({ ID: id, Name: name, ParentID: null, Icon: null, Color: null } as unknown as MJProjectEntity);
+  const project = (id: string, name: string, description: string | null = null, parentId: string | null = null) =>
+    ({ ID: id, Name: name, Description: description, ParentID: parentId, Icon: null, Color: null } as unknown as MJProjectEntity);
 
   // Alphabetical order (Alpha, Beta, Cedar) is the reverse of newest-first, so a
   // test that passes under one sort cannot pass under the other.
@@ -143,19 +143,42 @@ describe('ConversationListComponent (DOM) — sort buttons', () => {
 
   const names = (list: MJConversationEntity[]) => list.map(c => c.Name);
 
-  const renderSeeded = (setup?: (c: ConversationListComponent) => void) =>
-    render({}, (c) => {
+  const renderSeeded = (
+    setup?: (c: ConversationListComponent) => void,
+    inputs: Record<string, unknown> = {}
+  ) =>
+    render(inputs, (c) => {
       (c as unknown as { engine: unknown }).engine = stubEngine(seeded);
       setup?.(c);
       (c as unknown as { rebuildGroups: () => void }).rebuildGroups();
     });
 
-  it('renders a Date and a Name sort button', () => {
+  const openHeaderMenu = (f: ReturnType<typeof render>) => {
+    (query(f, '.btn-menu') as HTMLButtonElement).click();
+    f.detectChanges();
+  };
+
+  it('does not render standalone Date/Name sort pills in the header', () => {
     const f = renderSeeded();
-    const labels = queryAll(f, '.sort-btn').map(b => b.textContent?.trim());
-    expect(labels.length).toBe(2);
-    expect(labels.some(l => l?.includes('Date'))).toBe(true);
-    expect(labels.some(l => l?.includes('Name'))).toBe(true);
+    expect(query(f, '.sort-row')).toBeNull();
+    expect(queryAll(f, '.sort-btn')).toHaveLength(0);
+  });
+
+  it('renders Sort by Date and Sort by Name inside the top overflow menu with active checkmark', () => {
+    const f = renderSeeded();
+    openHeaderMenu(f);
+
+    const sortDate = query(f, '[data-testid="header-menu-sort-date"]') as HTMLButtonElement;
+    const sortName = query(f, '[data-testid="header-menu-sort-name"]') as HTMLButtonElement;
+    expect(sortDate).not.toBeNull();
+    expect(sortName).not.toBeNull();
+    expect(sortDate.textContent).toContain('Sort by Date');
+    expect(sortDate.textContent).toContain('Newest');
+    expect(sortDate.getAttribute('aria-checked')).toBe('true');
+    expect(sortDate.querySelector('.dropdown-check')).not.toBeNull();
+    expect(sortName.textContent).toContain('Sort by Name');
+    expect(sortName.getAttribute('aria-checked')).toBe('false');
+    expect(sortName.querySelector('.dropdown-check')).toBeNull();
   });
 
   it('defaults to newest first', () => {
@@ -163,23 +186,46 @@ describe('ConversationListComponent (DOM) — sort buttons', () => {
     expect(names(f.componentInstance.ungroupedConversations)).toEqual(['Cedar', 'Beta', 'Alpha']);
   });
 
-  it('sorts A→Z when Name is clicked', () => {
+  it('sorts A→Z when Sort by Name is clicked in the overflow menu and moves the checkmark', () => {
     const f = renderSeeded();
-    f.componentInstance.SetSort('name');
+    openHeaderMenu(f);
+    (query(f, '[data-testid="header-menu-sort-name"]') as HTMLButtonElement).click();
+    f.detectChanges();
+
+    expect(f.componentInstance.IsHeaderMenuOpen).toBe(false);
     expect(names(f.componentInstance.ungroupedConversations)).toEqual(['Alpha', 'Beta', 'Cedar']);
+
+    openHeaderMenu(f);
+    const sortDate = query(f, '[data-testid="header-menu-sort-date"]') as HTMLButtonElement;
+    const sortName = query(f, '[data-testid="header-menu-sort-name"]') as HTMLButtonElement;
+    expect(sortName.classList.contains('active')).toBe(true);
+    expect(sortName.getAttribute('aria-checked')).toBe('true');
+    expect(sortName.textContent).toContain('A–Z');
+    expect(sortName.querySelector('.dropdown-check')).not.toBeNull();
+    expect(sortName.querySelector('.fa-arrow-up-a-z')).not.toBeNull();
+    expect(sortDate.querySelector('.dropdown-check')).toBeNull();
   });
 
-  it('flips to Z→A when the active Name button is clicked again', () => {
+  it('flips to Z→A when the active Sort by Name option is clicked again', () => {
     const f = renderSeeded();
     f.componentInstance.SetSort('name');
     f.componentInstance.SetSort('name');
     expect(names(f.componentInstance.ungroupedConversations)).toEqual(['Cedar', 'Beta', 'Alpha']);
+
+    openHeaderMenu(f);
+    const sortName = query(f, '[data-testid="header-menu-sort-name"]') as HTMLButtonElement;
+    expect(sortName.textContent).toContain('Z–A');
+    expect(sortName.querySelector('.dropdown-check')).not.toBeNull();
   });
 
-  it('flips to oldest first when the active Date button is clicked again', () => {
+  it('flips to oldest first when the active Sort by Date option is clicked again', () => {
     const f = renderSeeded();
     f.componentInstance.SetSort('date');
     expect(names(f.componentInstance.ungroupedConversations)).toEqual(['Alpha', 'Beta', 'Cedar']);
+
+    openHeaderMenu(f);
+    const sortDate = query(f, '[data-testid="header-menu-sort-date"]') as HTMLButtonElement;
+    expect(sortDate.textContent).toContain('Oldest');
   });
 
   it('switching back to Date restores newest first rather than the last Date direction', () => {
@@ -190,15 +236,58 @@ describe('ConversationListComponent (DOM) — sort buttons', () => {
     expect(names(f.componentInstance.ungroupedConversations)).toEqual(['Cedar', 'Beta', 'Alpha']);
   });
 
-  it('marks the active sort button and shows its direction', () => {
+  it('closes the top overflow menu on Escape and supports Arrow/Home/End keyboard navigation with role=group', async () => {
     const f = renderSeeded();
-    const nameBtn = queryAll(f, '.sort-btn').find(b => b.textContent?.includes('Name')) as HTMLButtonElement;
-    nameBtn.click();
-    f.detectChanges();
-    const active = queryAll(f, '.sort-btn.active');
-    expect(active.length).toBe(1);
-    expect(active[0].textContent).toContain('Name');
-    expect(query(f, '.sort-btn.active .fa-arrow-up-a-z')).not.toBeNull();
+    const el = f.nativeElement as HTMLElement;
+    document.body.appendChild(el);
+    try {
+      openHeaderMenu(f);
+      await Promise.resolve();
+      const menu = query(f, '.header-dropdown-menu') as HTMLElement;
+      expect(menu).not.toBeNull();
+      expect(menu.querySelector('[role="group"][aria-label="Sort by"]')).not.toBeNull();
+
+      const sortDate = query(f, '[data-testid="header-menu-sort-date"]') as HTMLButtonElement;
+      const sortName = query(f, '[data-testid="header-menu-sort-name"]') as HTMLButtonElement;
+      expect(document.activeElement).toBe(sortDate);
+
+      menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      expect(document.activeElement).toBe(sortName);
+
+      menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+      expect(document.activeElement).toBe(sortDate);
+
+      menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+      expect(document.activeElement).not.toBe(sortDate);
+
+      menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+      expect(document.activeElement).toBe(sortDate);
+
+      menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      f.detectChanges();
+      await Promise.resolve();
+      expect(query(f, '.header-dropdown-menu')).toBeNull();
+      expect(document.activeElement).toBe(query(f, '.btn-menu'));
+    } finally {
+      el.remove();
+    }
+  });
+
+  it('focuses and selects the main search input when Quick filter is clicked with showSearch=true', async () => {
+    const f = renderSeeded();
+    const el = f.nativeElement as HTMLElement;
+    document.body.appendChild(el);
+    try {
+      openHeaderMenu(f);
+      (query(f, '[data-testid="header-menu-quick-filter"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      await Promise.resolve();
+
+      expect(f.componentInstance.IsHeaderMenuOpen).toBe(false);
+      expect(document.activeElement).toBe(query(f, '.search-input'));
+    } finally {
+      el.remove();
+    }
   });
 
   it('sorts the pinned section and each folder, not just the ungrouped list', () => {
@@ -227,5 +316,114 @@ describe('ConversationListComponent (DOM) — sort buttons', () => {
       c.SetSort('name');
     });
     expect(names(f.componentInstance.ungroupedConversations)).toEqual(['Alpha', '']);
+  });
+
+  it('quick-filter matches projects (and their full subtrees) by name/description as well as conversations', () => {
+    const f = render({}, (c) => {
+      (c as unknown as { engine: unknown }).engine = stubEngine(
+        [
+          conv('c1', 'Slide deck', '2026-03-01', { ProjectID: 'p-board' }),
+          conv('c1b', 'Board narrative', '2026-03-02', { ProjectID: 'p-board' }),
+          conv('c1c', 'Appendix notes', '2026-03-01', { ProjectID: 'p-board-sub' }),
+          conv('c2', 'Access review', '2026-02-01', { ProjectID: 'p-sec' }),
+          conv('c3', 'Random chat', '2026-01-01')
+        ],
+        [
+          project('p-board', 'Q1 Board Prep', 'ARR bridge'),
+          project('p-board-sub', 'Financials', 'Subproject', 'p-board'),
+          project('p-sec', 'Security Audit', 'SOC2 controls'),
+          project('p-empty', 'Empty Launch', 'Upcoming')
+        ]
+      );
+      (c as unknown as { rebuildGroups: () => void }).rebuildGroups();
+    });
+    f.detectChanges();
+
+    const typeInSearch = (value: string) => {
+      const input = query(f, '.search-input') as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      f.detectChanges();
+    };
+
+    // Filter by parent project name — matching project, all its chats, and nested subproject remain visible
+    typeInSearch('Board');
+    const visibleFolders = queryAll(f, '.folder-row').map(el => el.textContent?.trim() ?? '');
+    expect(visibleFolders).toHaveLength(2);
+    expect(visibleFolders[0]).toContain('Q1 Board Prep');
+    expect(visibleFolders[1]).toContain('Financials');
+    const visibleConvNames = queryAll(f, '.conversation-item').map(el => el.textContent?.trim() ?? '');
+    expect(visibleConvNames).toHaveLength(3);
+    expect(query(f, '.folders-section .section-count-pill')?.textContent?.trim()).toBe('1');
+
+    // Empty project is also findable by its name
+    typeInSearch('Empty Launch');
+    expect(queryAll(f, '.folder-row').map(el => el.textContent?.trim() ?? '')).toEqual([expect.stringContaining('Empty Launch')]);
+
+    // Non-matching query displays the empty filter state
+    typeInSearch('zzzz-no-match');
+    expect(query(f, '[data-testid="filter-empty-state"]')).not.toBeNull();
+  });
+
+  it('opens collapsible quick-filter bar from the top menu when showSearch=false, filters live, and restores focus on close', async () => {
+    const f = renderSeeded(undefined, { showSearch: false });
+    const el = f.nativeElement as HTMLElement;
+    document.body.appendChild(el);
+    try {
+      expect(query(f, '[data-testid="quick-filter-bar"]')).toBeNull();
+
+      openHeaderMenu(f);
+      (query(f, '[data-testid="header-menu-quick-filter"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      await Promise.resolve();
+
+      expect(query(f, '[data-testid="quick-filter-bar"]')).not.toBeNull();
+      const input = query(f, '[data-testid="quick-filter-input"]') as HTMLInputElement;
+      expect(input).not.toBeNull();
+      expect(document.activeElement).toBe(input);
+
+      // Typing filters conversations live
+      input.value = 'Alpha';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      f.detectChanges();
+      expect(queryAll(f, '.conversation-item')).toHaveLength(1);
+      expect(query(f, '.conversation-item')?.textContent).toContain('Alpha');
+
+      // First click on clear button clears text while keeping bar open
+      (query(f, '[data-testid="quick-filter-clear"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(f.componentInstance.SearchQuery).toBe('');
+      expect(query(f, '[data-testid="quick-filter-bar"]')).not.toBeNull();
+
+      // Second click on clear button closes the collapsible bar and restores focus to the menu button
+      (query(f, '[data-testid="quick-filter-clear"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      await Promise.resolve();
+      expect(query(f, '[data-testid="quick-filter-bar"]')).toBeNull();
+      expect(document.activeElement).toBe(query(f, '.btn-menu'));
+
+      // Re-open, type, and press Escape twice: first clears, second closes and restores focus
+      openHeaderMenu(f);
+      (query(f, '[data-testid="header-menu-quick-filter"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      await Promise.resolve();
+      const inputAgain = query(f, '[data-testid="quick-filter-input"]') as HTMLInputElement;
+      inputAgain.value = 'Beta';
+      inputAgain.dispatchEvent(new Event('input', { bubbles: true }));
+      f.detectChanges();
+
+      inputAgain.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      f.detectChanges();
+      expect(f.componentInstance.SearchQuery).toBe('');
+      expect(query(f, '[data-testid="quick-filter-bar"]')).not.toBeNull();
+
+      inputAgain.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      f.detectChanges();
+      await Promise.resolve();
+      expect(query(f, '[data-testid="quick-filter-bar"]')).toBeNull();
+      expect(document.activeElement).toBe(query(f, '.btn-menu'));
+    } finally {
+      el.remove();
+    }
   });
 });

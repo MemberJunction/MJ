@@ -1706,6 +1706,7 @@ export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
         OrgOnly: input.TriageContext.IsOrgShared,
         UserTriagePreferences: input.TriageContext.UserTriageSteering,
         ResolvedEntityContext: input.TriageContext.ResolvedEntityContext,
+        ActiveProjects: input.TriageContext.ActiveProjects,
         DeclaredProviderActions: input.TriageContext.DeclaredProviderActions,
         SmartOverride: smartOverride,
         FastDecisionBaseline: input.FastDecision ?? null,

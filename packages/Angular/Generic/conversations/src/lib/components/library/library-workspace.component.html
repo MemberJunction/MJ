@@ -164,9 +164,91 @@
 
         @if (!LeftRailCollapsed) {
           <div class="rail-scroll">
-            <!-- Quick Views -->
+            <!-- Cross-App Projects -->
+            <div class="rail-group" data-testid="library-rail-projects">
+              <div class="rail-group-header-row">
+                <span class="rail-group-header">Projects</span>
+                <button
+                  type="button"
+                  class="rail-mini-btn"
+                  (click)="OpenNewProjectDialog()"
+                  title="New Project"
+                  aria-label="New Project"
+                  data-testid="rail-new-project-btn"
+                >
+                  <i class="fa-solid fa-plus"></i>
+                </button>
+              </div>
+              <button
+                type="button"
+                class="rail-item"
+                [class.active]="UnifiedScope === 'projects-all'"
+                (click)="SetUnifiedScope('projects-all')"
+                data-testid="rail-nav-projects-all"
+              >
+                <i class="fa-solid fa-layer-group rail-item-icon"></i>
+                <span class="rail-item-label">All Projects</span>
+                <span class="rail-badge">{{ ActiveProjectsCount }}</span>
+              </button>
+              <button
+                type="button"
+                class="rail-item"
+                [class.active]="UnifiedScope === 'projects-mine'"
+                (click)="SetUnifiedScope('projects-mine')"
+                data-testid="rail-nav-projects-mine"
+              >
+                <i class="fa-solid fa-user rail-item-icon"></i>
+                <span class="rail-item-label">My Projects</span>
+                @if (MyProjectsCount > 0) {
+                  <span class="rail-badge">{{ MyProjectsCount }}</span>
+                }
+              </button>
+              <button
+                type="button"
+                class="rail-item"
+                [class.active]="UnifiedScope === 'projects-shared'"
+                (click)="SetUnifiedScope('projects-shared')"
+                data-testid="rail-nav-projects-shared"
+              >
+                <i class="fa-solid fa-users rail-item-icon"></i>
+                <span class="rail-item-label">Shared with Me</span>
+                @if (SharedProjectsCount > 0) {
+                  <span class="rail-badge">{{ SharedProjectsCount }}</span>
+                }
+              </button>
+              <button
+                type="button"
+                class="rail-item"
+                [class.active]="UnifiedScope === 'projects-archived'"
+                (click)="SetUnifiedScope('projects-archived')"
+                data-testid="rail-nav-projects-archived"
+              >
+                <i class="fa-solid fa-box-archive rail-item-icon"></i>
+                <span class="rail-item-label">Archived</span>
+                @if (ArchivedProjectsCount > 0) {
+                  <span class="rail-badge">{{ ArchivedProjectsCount }}</span>
+                }
+              </button>
+
+              @if (PinnedProjects.length > 0) {
+                <div class="rail-sub-header">Pinned Projects</div>
+                @for (proj of PinnedProjects; track proj.ID) {
+                  <button
+                    type="button"
+                    class="rail-item rail-item--pinned-proj mj-proj-tone-{{ ResolveProjectColorKey(proj.Color) }}"
+                    [class.active]="UnifiedScope === 'project' && SelectedProjectId === proj.ID"
+                    (click)="OpenProjectById(proj.ID)"
+                  >
+                    <i [class]="ResolveProjectIconClass(proj.Icon) + ' rail-item-icon rail-proj-icon'"></i>
+                    <span class="rail-item-label">{{ proj.Name }}</span>
+                  </button>
+                }
+              }
+            </div>
+
+            <!-- Docs & Artifacts Quick Views -->
             <div class="rail-group">
-              <div class="rail-group-header">Library</div>
+              <div class="rail-group-header">Docs &amp; Artifacts</div>
               <button
                 type="button"
                 class="rail-item"
@@ -271,13 +353,13 @@
       <div class="navigator-main-pane">
         <!-- Unified Topbar: Breadcrumbs + Search + Layout Switch (Grid | List | Split) -->
         <div class="unified-topbar">
-          <nav class="unified-breadcrumbs" aria-label="Library breadcrumbs">
+          <nav class="unified-breadcrumbs" aria-label="Library breadcrumbs" data-testid="library-breadcrumbs">
             @for (crumb of LibraryBreadcrumbs; track $index; let isLast = $last) {
               <button
                 type="button"
                 class="unified-crumb-btn"
                 [class.current]="isLast"
-                (click)="SetUnifiedScope(crumb.Scope, crumb.CollectionId)"
+                (click)="SetUnifiedScope(crumb.Scope, crumb.CollectionId, crumb.ProjectId)"
               >
                 @if ($index === 0) {
                   <i class="fa-solid fa-book-open"></i>
@@ -291,7 +373,41 @@
           </nav>
 
           <div class="unified-topbar-controls">
-            @if (UnifiedScope !== 'drive') {
+            @if (IsProjectsMode) {
+              @if (UnifiedScope !== 'project') {
+                <input
+                  type="search"
+                  class="library-inline-filter"
+                  [(ngModel)]="ProjectFilterText"
+                  placeholder="Filter projects..."
+                  aria-label="Filter projects"
+                  data-testid="library-projects-filter"
+                />
+                <button
+                  type="button"
+                  mjButton
+                  variant="primary"
+                  size="sm"
+                  (click)="OpenNewProjectDialog()"
+                  data-testid="library-new-project-btn"
+                >
+                  <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                  New Project
+                </button>
+              } @else if (SelectedProjectId) {
+                <button
+                  type="button"
+                  mjButton
+                  variant="outline"
+                  size="sm"
+                  (click)="OpenProjectFullForm(SelectedProjectId)"
+                  data-testid="library-open-project-form-btn"
+                >
+                  <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                  Open Full Form
+                </button>
+              }
+            } @else if (UnifiedScope !== 'drive') {
               <mj-page-search
                 AriaLabel="Search library"
                 Placeholder="Search library..."
@@ -313,6 +429,7 @@
             }
 
             <!-- Layout-only switch: preserves active collection & scope -->
+            @if (!IsProjectsMode) {
             <div class="unified-layout-switch" role="group" aria-label="Layout mode">
               <button
                 type="button"
@@ -350,8 +467,9 @@
                 </button>
               }
             </div>
+            }
 
-            @if (UnifiedScope !== 'drive') {
+            @if (!IsProjectsMode && UnifiedScope !== 'drive') {
               <button
                 type="button"
                 class="layout-switch-btn"
@@ -371,7 +489,7 @@
         </div>
 
         <!-- Category Filter Chips Bar -->
-        @if (UnifiedScope !== 'drive') {
+        @if (!IsProjectsMode && UnifiedScope !== 'drive') {
           <div class="unified-category-bar">
             <div class="category-chip-row">
               <button
@@ -458,6 +576,47 @@
             ActionIcon="fa-solid fa-rotate-right"
             (Action)="ReloadWorkspaceData()"
           ></mj-empty-state>
+        } @else if (UnifiedScope === 'project' && SelectedProjectId) {
+          <div class="library-project-hub-host" data-testid="library-project-hub">
+            <mj-project-hub-view
+              [ProjectID]="SelectedProjectId"
+              [AllProjects]="AllProjects"
+              [Provider]="Provider"
+              (OpenRecord)="OnProjectOpenRecord($event)"
+              (OpenProject)="OpenProjectById($event)"
+              (ProjectChanged)="ReloadProjects()">
+            </mj-project-hub-view>
+          </div>
+        } @else if (IsProjectsMode) {
+          <div class="unified-scroll-canvas" data-testid="library-projects-directory">
+            @if (IsLoadingProjects && ProjectSummaries.length === 0) {
+              <div class="library-loading-box">
+                <mj-loading text="Loading projects..." size="medium"></mj-loading>
+              </div>
+            } @else if (FilteredProjectSummaries.length === 0) {
+              <mj-empty-state
+                Icon="fa-solid fa-layer-group"
+                Title="No projects match this view"
+                Message="Create a Cross-App Project to unify Docs, AI Chats, Data Explorer Views & Queries, Inbox threads, and Meetings in one place."
+                ActionText="Create Project"
+                ActionIcon="fa-solid fa-plus"
+                (Action)="OpenNewProjectDialog()">
+              </mj-empty-state>
+            } @else {
+              <div class="library-projects-grid">
+                @for (proj of FilteredProjectSummaries; track proj.ID) {
+                  <mj-project-card
+                    [Project]="proj"
+                    Density="rich"
+                    [ShowPinToggle]="true"
+                    [Provider]="Provider"
+                    (OpenProject)="OpenProjectById($event.ID)"
+                    (PinToggle)="TogglePinProject($event)">
+                  </mj-project-card>
+                }
+              </div>
+            }
+          </div>
         } @else if (UnifiedScope === 'drive' && SelectedDrive) {
           <div class="navigator-drive-host">
             <mj-library-remote-drive-pane
@@ -1233,6 +1392,17 @@
           } @else {
             <p class="card-desc muted">{{ item.TypeName }}</p>
           }
+          @if (GetProjectsForArtifact(item.Id).length > 0) {
+            <div class="card-project-pills" (click)="$event.stopPropagation()">
+              @for (pLink of GetProjectsForArtifact(item.Id).slice(0, 2); track pLink.ProjectID) {
+                <mj-project-pill
+                  [LinkSummary]="pLink"
+                  Size="xs"
+                  (OpenHub)="OpenProjectById($event.ID)">
+                </mj-project-pill>
+              }
+            </div>
+          }
         </div>
 
         <!-- Card Footer -->
@@ -1255,6 +1425,14 @@
                 <span>Split</span>
               </button>
             }
+            <button
+              type="button"
+              class="card-mini-btn"
+              title="Link to Project"
+              (click)="OpenLinkArtifactToProject(item, $event)"
+            >
+              <i class="fa-solid fa-folder-plus"></i>
+            </button>
             @if (item.CanShare) {
               <button
                 type="button"
@@ -1352,7 +1530,15 @@
               >
                 <i class="fa-solid fa-table-columns"></i>
               </button>
-              @if (item.CanShare) {
+              <button
+              type="button"
+              class="card-mini-btn"
+              title="Link to Project"
+              (click)="OpenLinkArtifactToProject(item, $event)"
+            >
+              <i class="fa-solid fa-folder-plus"></i>
+            </button>
+            @if (item.CanShare) {
                 <button
                   type="button"
                   class="card-mini-btn"
@@ -1538,3 +1724,87 @@
   (TransferCompleted)="OnTransferCompleted()"
   (Closed)="IsTransferDialogOpen = false"
 ></mj-artifact-transfer-dialog>
+
+<!-- New Project Dialog -->
+<mj-dialog
+  [Visible]="ShowNewProjectDialog"
+  Title="Create Project"
+  Width="500px"
+  (Close)="ShowNewProjectDialog = false">
+  <div class="library-new-proj-form">
+    <div class="library-new-proj-field">
+      <label class="library-new-proj-label" for="lib-new-proj-name">Project Name</label>
+      <input
+        id="lib-new-proj-name"
+        type="text"
+        class="library-new-proj-input"
+        [(ngModel)]="NewProjectName"
+        placeholder="e.g. Q1 Board Prep"
+        maxlength="255" />
+    </div>
+    <div class="library-new-proj-field">
+      <label class="library-new-proj-label" for="lib-new-proj-desc">Description</label>
+      <input
+        id="lib-new-proj-desc"
+        type="text"
+        class="library-new-proj-input"
+        [(ngModel)]="NewProjectDescription"
+        placeholder="What is this cross-app project coordinating?" />
+    </div>
+    <div class="library-new-proj-field">
+      <label class="library-new-proj-label" for="lib-new-proj-inst">AI &amp; Team Instructions (optional)</label>
+      <textarea
+        id="lib-new-proj-inst"
+        class="library-new-proj-input"
+        rows="3"
+        [(ngModel)]="NewProjectInstructions"
+        placeholder="Standing guidance for Chief of Staff, Sage, and project chats..."></textarea>
+    </div>
+    <div class="library-new-proj-field">
+      <span class="library-new-proj-label">Accent Color</span>
+      <div class="library-proj-swatch-row">
+        @for (sw of ProjectColorPalette; track sw.Key) {
+          <button
+            type="button"
+            class="library-proj-swatch mj-proj-tone-{{ sw.Key }}"
+            [class.active]="NewProjectColor === sw.Hex"
+            [title]="sw.Label"
+            [attr.aria-label]="sw.Label"
+            (click)="NewProjectColor = sw.Hex">
+          </button>
+        }
+      </div>
+    </div>
+  </div>
+  <mj-dialog-actions>
+    <button
+      type="button"
+      mjButton
+      variant="primary"
+      [disabled]="!NewProjectName.trim() || IsCreatingProject"
+      (click)="CreateNewProject()">
+      <i class="fa-solid fa-plus" aria-hidden="true"></i>
+      {{ IsCreatingProject ? 'Creating...' : 'Create Project' }}
+    </button>
+    <button
+      type="button"
+      mjButton
+      variant="outline"
+      [disabled]="IsCreatingProject"
+      (click)="ShowNewProjectDialog = false">
+      Cancel
+    </button>
+  </mj-dialog-actions>
+</mj-dialog>
+
+<!-- Link Artifact to Project Dialog -->
+<mj-link-to-project-dialog
+  [Visible]="ShowLinkArtifactToProject"
+  EntityName="MJ: Artifacts"
+  [RecordID]="LinkingArtifactItem?.Id || ''"
+  [DisplayLabel]="LinkingArtifactItem?.Name || null"
+  [Provider]="Provider"
+  (VisibleChange)="ShowLinkArtifactToProject = $event"
+  (Linked)="OnArtifactProjectLinkChanged()"
+  (Unlinked)="OnArtifactProjectLinkChanged()">
+</mj-link-to-project-dialog>

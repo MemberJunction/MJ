@@ -374,6 +374,7 @@ export const MEETINGS_RESOURCE_TEMPLATE = `
               [Provider]="ProviderToUse"
               [AskAgentHandler]="RecapAskHandler"
               (RecordOpened)="OnRecapRecordOpened($event)"
+              (ProjectOpened)="OnReplayProjectOpened($event)"
               (WhiteboardOpened)="OnReplayWhiteboardOpened($event)"
               (CloseRequested)="OnReplayClosed()"
             ></mj-meeting-replay>
@@ -2021,6 +2022,11 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     const saving = this.SavingBizAppsMeetingID;
     const id = item.CoreMeeting?.ID;
     return Boolean(saving && id && UUIDsEqual(saving, id));
+  }
+
+  /** Opens a Cross-App Project clicked from `<mj-meeting-replay>`. */
+  public OnReplayProjectOpened(projectId: string): void {
+    this.navigationService?.OpenEntityRecord('MJ: Projects', CompositeKey.FromID(projectId));
   }
 
   /** Opens a saved whiteboard artifact from `<mj-meeting-replay>` via Explorer `NavigationService`. */

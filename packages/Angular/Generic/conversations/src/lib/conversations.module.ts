@@ -42,6 +42,7 @@ import { MarkdownModule } from '@memberjunction/ng-markdown';
 
 // Resource permissions (generic share dialog)
 import { ResourcePermissionsModule } from '@memberjunction/ng-resource-permissions';
+import { ProjectsModule } from '@memberjunction/ng-projects';
 
 // Composer (mention editor + dropdown + message input box) — extracted to @memberjunction/ng-composer
 import { ComposerModule } from '@memberjunction/ng-composer';
@@ -280,6 +281,7 @@ const COMPONENTS = [
     MarkdownModule,
     DynamicFormsModule,
     ResourcePermissionsModule,
+    ProjectsModule,
     // Standalone components
     TasksFullViewComponent,
     CollectionShareModalComponent,

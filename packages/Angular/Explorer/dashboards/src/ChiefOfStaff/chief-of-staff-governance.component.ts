@@ -9,10 +9,13 @@ import {
     MJAIAgentRequestEntity,
     MJAIAgentUserPolicyCommunicationChannelEntity,
     MJAIAgentUserPolicyEntity,
+    MJAIAgentUserPolicyProjectEntity,
     MJAIPersonaEntity,
+    MJProjectEntity,
     MJUserRoutineEntity,
+    ProjectHubEngine,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import {
     BuildUpdatedAgentUserPolicySettingsBag,
@@ -117,6 +120,36 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     /** Explicit `?tab=` deep-link value that must win over saved/default user preferences until the user clicks another tab. */
     private explicitTabFromQueryParam: AgentDetailSubTab | null = null;
 
+    // ── Project Access Scoping (`AIAgentUserPolicy.ProjectScopeMode` + join rows) ────────
+    public AccessibleProjects: MJProjectEntity[] = [];
+    public PolicyProjectRows: MJAIAgentUserPolicyProjectEntity[] = [];
+    public ProjectScopeFilterText = '';
+    public readonly ProjectScopeModeOptions: ReadonlyArray<{
+        Value: MJAIAgentUserPolicyEntity['ProjectScopeMode'];
+        Label: string;
+        Description: string;
+        Icon: string;
+    }> = [
+        {
+            Value: 'All',
+            Label: 'All Projects (default)',
+            Description: 'Agent can access any project you have permission to view.',
+            Icon: 'fa-solid fa-globe',
+        },
+        {
+            Value: 'Include',
+            Label: 'Only Selected Projects',
+            Description: 'Strictly restrict search, skills, and actions to the projects checked below.',
+            Icon: 'fa-solid fa-circle-check',
+        },
+        {
+            Value: 'Exclude',
+            Label: 'Exclude Selected Projects',
+            Description: 'Allow all accessible projects except the projects checked below.',
+            Icon: 'fa-solid fa-ban',
+        },
+    ];
+
     // ── Hero quick actions state ─────────────────────────────────────────────────────────
     public IsUpdatingPrimary = false;
 
@@ -136,6 +169,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     public PolicyDirty = false;
     public PolicySettingValidationErrors: Record<string, string> = {};
     public PolicyChannelRows: MJAIAgentUserPolicyCommunicationChannelEntity[] = [];
+    private policyProjectLoadSeq = 0;
     public DraftUntrustedSenders: UntrustedSendersPolicyDraft = BuildUntrustedSendersDraftFromChannelRows([]);
     public DraftAllowInboxOrganization = false;
     public readonly InboundUntrustedChannels = INBOUND_UNTRUSTED_CHANNELS;
@@ -1067,6 +1101,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         this.ConfirmArchiveOpen = false;
         this.syncPersonaDraftFromCache();
         void this.LoadPolicyChannelRows();
+        void this.LoadPolicyProjectRows();
         void this.LoadAgentPermissions();
         if (this.IsAdminUser) {
             void this.LoadAdminPolicySizeAudit();
@@ -1078,6 +1113,177 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
         this.DraftAllowInboxOrganization = BuildAllowInboxOrganizationFromChannelRows(this.PolicyChannelRows);
         this.cdr.markForCheck();
+    }
+
+    public async LoadPolicyProjectRows(): Promise<void> {
+        const provider = this.ProviderToUse;
+        const user = provider?.CurrentUser;
+        if (!provider || !user) {
+            return;
+        }
+        const seq = ++this.policyProjectLoadSeq;
+        const expectedPolicyId = this.PolicyEntity?.ID ?? null;
+        try {
+            const projects = await ProjectHubEngine.Instance.LoadAccessibleProjects(
+                { IncludeArchived: false },
+                user,
+                provider,
+            );
+            if (seq !== this.policyProjectLoadSeq) {
+                return;
+            }
+            this.AccessibleProjects = projects;
+        } catch {
+            if (seq !== this.policyProjectLoadSeq) {
+                return;
+            }
+            this.AccessibleProjects = [];
+        }
+
+        if (!expectedPolicyId) {
+            if (seq !== this.policyProjectLoadSeq || this.PolicyEntity?.ID) {
+                return;
+            }
+            this.PolicyProjectRows = [];
+            this.DraftPolicy = {
+                ...this.DraftPolicy,
+                ProjectScopeMode: this.DraftPolicy.ProjectScopeMode ?? 'All',
+                ProjectScopeProjectIDs: [],
+            };
+            this.cdr.markForCheck();
+            return;
+        }
+
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<MJAIAgentUserPolicyProjectEntity>(
+                {
+                    EntityName: 'MJ: AI Agent User Policy Projects',
+                    ExtraFilter: `AIAgentUserPolicyID='${EscapeSQLString(expectedPolicyId)}'`,
+                    ResultType: 'entity_object',
+                },
+                user,
+            );
+            if (seq !== this.policyProjectLoadSeq || !UUIDsEqual(this.PolicyEntity?.ID, expectedPolicyId)) {
+                return;
+            }
+            if (!res.Success) {
+                this.showBanner('error', res.ErrorMessage || 'Failed to load policy project restrictions.');
+                return;
+            }
+            this.PolicyProjectRows = res.Results ?? [];
+            this.DraftPolicy = {
+                ...this.DraftPolicy,
+                ProjectScopeMode: this.PolicyEntity?.ProjectScopeMode ?? 'All',
+                ProjectScopeProjectIDs: this.PolicyProjectRows.map((r) => r.ProjectID),
+            };
+        } catch (err) {
+            if (seq !== this.policyProjectLoadSeq || !UUIDsEqual(this.PolicyEntity?.ID, expectedPolicyId)) {
+                return;
+            }
+            const msg = err instanceof Error ? err.message : 'Failed to load policy project restrictions.';
+            this.showBanner('error', msg);
+        } finally {
+            if (seq === this.policyProjectLoadSeq) {
+                this.cdr.markForCheck();
+            }
+        }
+    }
+
+    public get FilteredAccessibleProjects(): MJProjectEntity[] {
+        const q = this.ProjectScopeFilterText.trim().toLowerCase();
+        if (!q) {
+            return this.AccessibleProjects;
+        }
+        return this.AccessibleProjects.filter(
+            (p) =>
+                p.Name.toLowerCase().includes(q) ||
+                (p.Description ?? '').toLowerCase().includes(q),
+        );
+    }
+
+    public SetProjectScopeMode(mode: MJAIAgentUserPolicyEntity['ProjectScopeMode']): void {
+        if (this.DraftPolicy.ProjectScopeMode === mode) {
+            return;
+        }
+        this.DraftPolicy = {
+            ...this.DraftPolicy,
+            ProjectScopeMode: mode,
+        };
+        this.MarkPolicyDirty();
+    }
+
+    public IsProjectInScopeList(projectId: string): boolean {
+        return (this.DraftPolicy.ProjectScopeProjectIDs ?? []).some((id) => UUIDsEqual(id, projectId));
+    }
+
+    public ToggleProjectInScopeList(projectId: string): void {
+        const current = this.DraftPolicy.ProjectScopeProjectIDs ?? [];
+        const exists = current.some((id) => UUIDsEqual(id, projectId));
+        const next = exists
+            ? current.filter((id) => !UUIDsEqual(id, projectId))
+            : [...current, projectId];
+        this.DraftPolicy = {
+            ...this.DraftPolicy,
+            ProjectScopeProjectIDs: next,
+        };
+        this.MarkPolicyDirty();
+    }
+
+    public OnProjectScopeFilterInput(event: Event): void {
+        if (event.target instanceof HTMLInputElement) {
+            this.ProjectScopeFilterText = event.target.value;
+            this.cdr.markForCheck();
+        }
+    }
+
+    private async persistPolicyProjectScopeRows(
+        policyId: string,
+    ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+        const provider = this.ProviderToUse;
+        const user = provider.CurrentUser;
+        const desiredIds =
+            this.DraftPolicy.ProjectScopeMode === 'All'
+                ? []
+                : [...new UUIDSet(this.DraftPolicy.ProjectScopeProjectIDs ?? [])];
+        const desiredSet = new UUIDSet(desiredIds);
+        const ownedRows = this.PolicyProjectRows.filter((r) => UUIDsEqual(r.AIAgentUserPolicyID, policyId));
+        const existingSet = new UUIDSet(ownedRows.map((r) => r.ProjectID));
+
+        const errors: string[] = [];
+        const nextRows: MJAIAgentUserPolicyProjectEntity[] = [];
+        for (const row of ownedRows) {
+            if (!desiredSet.Has(row.ProjectID)) {
+                const deleted = await row.Delete();
+                if (!deleted) {
+                    errors.push(row.LatestResult?.CompleteMessage || `Failed to remove project '${row.ProjectID}' from scope.`);
+                    nextRows.push(row);
+                }
+            } else {
+                nextRows.push(row);
+            }
+        }
+        for (const projId of desiredIds) {
+            if (!existingSet.Has(projId)) {
+                const created = await provider.GetEntityObject<MJAIAgentUserPolicyProjectEntity>(
+                    'MJ: AI Agent User Policy Projects',
+                    user,
+                );
+                created.NewRecord();
+                created.AIAgentUserPolicyID = policyId;
+                created.ProjectID = projId;
+                const saved = await created.Save();
+                if (saved) {
+                    nextRows.push(created);
+                } else {
+                    errors.push(created.LatestResult?.CompleteMessage || `Failed to add project '${projId}' to scope.`);
+                }
+            }
+        }
+        this.PolicyProjectRows = nextRows;
+        return errors.length === 0
+            ? { Success: true }
+            : { Success: false, ErrorMessage: errors.join(' ') };
     }
 
     private syncPersonaDraftFromCache(): void {
@@ -1371,11 +1577,14 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     }
 
     public ResetDraftPolicy(): void {
-        this.DraftPolicy = BuildPolicyDraftFromEntity(
-            this.PolicyEntity,
-            this.SelectedAgentName,
-            this.ActivePolicySettingsSchema,
-        );
+        this.DraftPolicy = {
+            ...BuildPolicyDraftFromEntity(
+                this.PolicyEntity,
+                this.SelectedAgentName,
+                this.ActivePolicySettingsSchema,
+            ),
+            ProjectScopeProjectIDs: this.PolicyProjectRows.map((r) => r.ProjectID),
+        };
         this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
         this.DraftAllowInboxOrganization = BuildAllowInboxOrganizationFromChannelRows(this.PolicyChannelRows);
         this.PolicySettingValidationErrors = {};
@@ -1464,6 +1673,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                 this.DraftPolicy.InstructionsOverride.trim().length > 0
                     ? this.DraftPolicy.InstructionsOverride.trim()
                     : null;
+            entity.ProjectScopeMode = this.DraftPolicy.ProjectScopeMode ?? 'All';
 
             if (normalizedSettings !== null) {
                 const updatedBag = BuildUpdatedAgentUserPolicySettingsBag(
@@ -1501,11 +1711,28 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                         allowInboxOrganization: this.DraftAllowInboxOrganization,
                     });
                 }
+                const scopePersist = await this.persistPolicyProjectScopeRows(entity.ID);
                 this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
                 this.DraftAllowInboxOrganization = BuildAllowInboxOrganizationFromChannelRows(this.PolicyChannelRows);
-                this.DraftPolicy = BuildPolicyDraftFromEntity(entity, this.SelectedAgentName, activeSchema);
-                this.PolicyDirty = false;
-                this.showBanner('success', `${this.SelectedAgentName} governance policy saved.`);
+                if (!scopePersist.Success) {
+                    this.DraftPolicy = {
+                        ...BuildPolicyDraftFromEntity(entity, this.SelectedAgentName, activeSchema),
+                        ProjectScopeMode: this.DraftPolicy.ProjectScopeMode,
+                        ProjectScopeProjectIDs: this.DraftPolicy.ProjectScopeProjectIDs,
+                    };
+                    this.PolicyDirty = true;
+                    this.showBanner(
+                        'error',
+                        `Policy saved, but updating project access failed: ${scopePersist.ErrorMessage ?? 'Unknown error'}`,
+                    );
+                } else {
+                    this.DraftPolicy = {
+                        ...BuildPolicyDraftFromEntity(entity, this.SelectedAgentName, activeSchema),
+                        ProjectScopeProjectIDs: this.PolicyProjectRows.map((r) => r.ProjectID),
+                    };
+                    this.PolicyDirty = false;
+                    this.showBanner('success', `${this.SelectedAgentName} governance policy saved.`);
+                }
                 this.publishAgentContext();
             } else {
                 const errText =

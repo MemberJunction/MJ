@@ -1,0 +1,480 @@
+<div class="mj-phv" [class]="'mj-phv mj-proj-tone-' + AccentColorKey">
+  @if (Loading && !Contents) {
+    <div class="mj-phv-loading">
+      <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+      <span>Loading project workspace...</span>
+    </div>
+  } @else if (ErrorMessage) {
+    <div class="mj-phv-error" role="alert">
+      <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+      <span>{{ ErrorMessage }}</span>
+    </div>
+  } @else if (Contents) {
+    @if (ShowHeader) {
+      <header class="mj-phv-header">
+        <div class="mj-phv-header-left">
+          <div class="mj-phv-avatar" aria-hidden="true">
+            <i [class]="ProjectIcon"></i>
+          </div>
+          <div class="mj-phv-heading">
+            <div class="mj-phv-title-row">
+              <h2 class="mj-phv-title">{{ Contents.Project.Name }}</h2>
+              <span class="mj-phv-vis-badge">{{ Contents.Visibility }}</span>
+              @if (Contents.Project.IsArchived) {
+                <span class="mj-phv-archived-badge">Archived</span>
+              }
+            </div>
+            @if (Contents.Project.Description) {
+              <p class="mj-phv-desc">{{ Contents.Project.Description }}</p>
+            }
+          </div>
+        </div>
+        <div class="mj-phv-header-actions">
+          @if (CanEdit) {
+            <button
+              type="button"
+              mjButton
+              variant="outline"
+              size="sm"
+              (click)="OpenLinkRecordModal()">
+              <i class="fa-solid fa-link" aria-hidden="true"></i>
+              Link Record
+            </button>
+          }
+          <button
+            type="button"
+            mjButton
+            variant="primary"
+            size="sm"
+            (click)="AskAI.emit(Contents.Project)">
+            <i class="fa-solid fa-sparkles" aria-hidden="true"></i>
+            Ask AI
+          </button>
+        </div>
+      </header>
+    }
+
+    <div class="mj-phv-layout" [class.mj-phv-layout--no-rail]="!ShowSectionRail">
+      @if (ShowSectionRail) {
+        <nav class="mj-phv-rail" aria-label="Project sections">
+          @for (nav of SectionNavItems; track nav.Key) {
+            <button
+              type="button"
+              class="mj-phv-rail-item"
+              [class.mj-phv-rail-item--active]="ActiveSection === nav.Key"
+              (click)="SelectSection(nav.Key)">
+              <i [class]="nav.Icon" aria-hidden="true"></i>
+              <span class="mj-phv-rail-label">{{ nav.Label }}</span>
+              @if (nav.Count > 0 && nav.Key !== 'overview') {
+                <span class="mj-phv-rail-count">{{ nav.Count }}</span>
+              }
+            </button>
+          }
+        </nav>
+      }
+
+      <section class="mj-phv-main">
+        @if (ActiveSection === 'overview') {
+          <div class="mj-phv-overview">
+            <!-- Quick summary strip -->
+            <div class="mj-phv-stats">
+              <div class="mj-phv-stat">
+                <span class="mj-phv-stat__value">{{ Contents.Items.length }}</span>
+                <span class="mj-phv-stat__label">Linked Items</span>
+              </div>
+              <div class="mj-phv-stat">
+                <span class="mj-phv-stat__value">{{ Contents.SubProjects.length }}</span>
+                <span class="mj-phv-stat__label">Sub-Projects</span>
+              </div>
+              <div class="mj-phv-stat">
+                <span class="mj-phv-stat__value">{{ Contents.OtherByApplication.length }}</span>
+                <span class="mj-phv-stat__label">Connected Apps</span>
+              </div>
+              <div class="mj-phv-stat">
+                <span class="mj-phv-stat__value">{{ Contents.EffectivePermission }}</span>
+                <span class="mj-phv-stat__label">Your Access</span>
+              </div>
+            </div>
+
+            <!-- AI & Collaboration Instructions -->
+            <div class="mj-phv-panel">
+              <div class="mj-phv-panel-head">
+                <div>
+                  <h3 class="mj-phv-panel-title">
+                    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                    Project Instructions
+                  </h3>
+                  <p class="mj-phv-panel-sub">
+                    Automatically injected into Chief of Staff, Sage, and project chats whenever this project is in scope.
+                  </p>
+                </div>
+                @if (CanEdit && !EditingInstructions) {
+                  <button
+                    type="button"
+                    mjButton
+                    variant="outline"
+                    size="sm"
+                    (click)="StartEditInstructions()">
+                    <i class="fa-solid fa-pen" aria-hidden="true"></i>
+                    Edit
+                  </button>
+                }
+              </div>
+
+              @if (EditingInstructions) {
+                <textarea
+                  class="mj-phv-textarea"
+                  rows="5"
+                  [(ngModel)]="InstructionsDraft"
+                  placeholder="Describe goals, terminology, key stakeholders, tone, or guardrails for AI agents working in this project...">
+                </textarea>
+                <div class="mj-phv-inline-actions">
+                  <button
+                    type="button"
+                    mjButton
+                    variant="primary"
+                    size="sm"
+                    [disabled]="SavingInstructions"
+                    (click)="SaveInstructions()">
+                    {{ SavingInstructions ? 'Saving...' : 'Save Instructions' }}
+                  </button>
+                  <button
+                    type="button"
+                    mjButton
+                    variant="outline"
+                    size="sm"
+                    [disabled]="SavingInstructions"
+                    (click)="CancelEditInstructions()">
+                    Cancel
+                  </button>
+                </div>
+              } @else if (Contents.Project.Instructions) {
+                <div class="mj-phv-instructions-body">{{ Contents.Project.Instructions }}</div>
+              } @else {
+                <div class="mj-phv-empty-inline">
+                  No project instructions yet. Add standing guidance so AI assistants understand this project's goals and conventions.
+                </div>
+              }
+            </div>
+
+            <!-- Sub-Projects -->
+            <div class="mj-phv-panel">
+              <div class="mj-phv-panel-head">
+                <h3 class="mj-phv-panel-title">
+                  <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
+                  Sub-Projects ({{ Contents.SubProjects.length }})
+                </h3>
+                @if (CanEdit) {
+                  <button
+                    type="button"
+                    mjButton
+                    variant="outline"
+                    size="sm"
+                    (click)="ShowNewSubProject = !ShowNewSubProject">
+                    <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                    Sub-Project
+                  </button>
+                }
+              </div>
+
+              @if (ShowNewSubProject) {
+                <div class="mj-phv-subproject-form">
+                  <input
+                    type="text"
+                    class="mj-phv-input"
+                    [(ngModel)]="NewSubProjectName"
+                    placeholder="Sub-project name" />
+                  <input
+                    type="text"
+                    class="mj-phv-input"
+                    [(ngModel)]="NewSubProjectDescription"
+                    placeholder="Short description (optional)" />
+                  <div class="mj-phv-inline-actions">
+                    <button
+                      type="button"
+                      mjButton
+                      variant="primary"
+                      size="sm"
+                      [disabled]="CreatingSubProject || !NewSubProjectName.trim()"
+                      (click)="CreateSubProject()">
+                      {{ CreatingSubProject ? 'Creating...' : 'Create Sub-Project' }}
+                    </button>
+                    <button
+                      type="button"
+                      mjButton
+                      variant="outline"
+                      size="sm"
+                      (click)="ShowNewSubProject = false">
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              }
+
+              @if (Contents.SubProjects.length > 0) {
+                <div class="mj-phv-subproject-grid">
+                  @for (sub of Contents.SubProjects; track sub.ID) {
+                    <mj-project-pill
+                      [Project]="ToSubProjectSummary(sub)"
+                      Size="md"
+                      [ShowExternalArrow]="true"
+                      (OpenHub)="OpenProject.emit(sub.ID)">
+                    </mj-project-pill>
+                  }
+                </div>
+              } @else if (!ShowNewSubProject) {
+                <div class="mj-phv-empty-inline">No sub-projects yet.</div>
+              }
+            </div>
+
+            <!-- Pinned Items -->
+            @if (PinnedItems.length > 0) {
+              <div class="mj-phv-panel">
+                <div class="mj-phv-panel-head">
+                  <h3 class="mj-phv-panel-title">
+                    <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
+                    Pinned Highlights
+                  </h3>
+                </div>
+                <div class="mj-phv-items-grid">
+                  @for (item of PinnedItems; track item.EntityID + ':' + item.RecordID) {
+                    <mj-project-item-card
+                      [Item]="item"
+                      [CanEdit]="CanEdit"
+                      [Provider]="Provider"
+                      (OpenRequested)="OnOpenItem($event)"
+                      (UnlinkRequested)="OnUnlinkItem($event)"
+                      (PinToggled)="OnTogglePinItem($event)">
+                    </mj-project-item-card>
+                  }
+                </div>
+              </div>
+            }
+          </div>
+        } @else if (ActiveSection === 'members') {
+          <div class="mj-phv-panel">
+            <div class="mj-phv-panel-head">
+              <div>
+                <h3 class="mj-phv-panel-title">
+                  <i class="fa-solid fa-users" aria-hidden="true"></i>
+                  Members &amp; Permissions
+                </h3>
+                <p class="mj-phv-panel-sub">
+                  Powered by MemberJunction Unified Resource Permissions (User &amp; Role View, Edit, and Owner grants).
+                </p>
+              </div>
+            </div>
+            <mj-resource-permissions
+              [ResourceTypeID]="ProjectsResourceTypeID"
+              [ResourceRecordID]="Contents.Project.ID"
+              [ShowSaveButton]="true"
+              [ShowUserErrorMessages]="true"
+              [AllowAddPermissions]="CanManageMembers"
+              [AllowEditPermissions]="CanManageMembers"
+              [AllowDeletePermissions]="CanManageMembers">
+            </mj-resource-permissions>
+          </div>
+        } @else if (ActiveSection === 'other') {
+          <div class="mj-phv-section-body">
+            <div class="mj-phv-section-toolbar">
+              <input
+                type="text"
+                class="mj-phv-filter"
+                [(ngModel)]="FilterText"
+                placeholder="Filter records across applications..." />
+              @if (CanEdit) {
+                <button
+                  type="button"
+                  mjButton
+                  variant="outline"
+                  size="sm"
+                  (click)="OpenLinkRecordModal()">
+                  <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                  Link Record
+                </button>
+              }
+            </div>
+
+            @if (Contents.OtherByApplication.length === 0) {
+              <div class="mj-phv-empty-state">
+                <i class="fa-solid fa-grid-2" aria-hidden="true"></i>
+                <p>No additional application records linked yet.</p>
+                <span>Link records from CRM, Tasks, Planning, or any MJ entity — they are automatically grouped by application.</span>
+              </div>
+            } @else {
+              @for (group of Contents.OtherByApplication; track group.ApplicationID) {
+                <div class="mj-phv-app-group">
+                  <div class="mj-phv-app-group-head">
+                    <i [class]="group.ApplicationIcon || 'fa-solid fa-cubes'" aria-hidden="true"></i>
+                    <span class="mj-phv-app-group-name">{{ group.ApplicationName }}</span>
+                    <span class="mj-phv-app-group-count">{{ group.Items.length }}</span>
+                  </div>
+                  <div class="mj-phv-items-grid">
+                    @for (item of group.Items; track item.EntityID + ':' + item.RecordID) {
+                      <mj-project-item-card
+                        [Item]="item"
+                        [CanEdit]="CanEdit"
+                        [Provider]="Provider"
+                        (OpenRequested)="OnOpenItem($event)"
+                        (UnlinkRequested)="OnUnlinkItem($event)"
+                        (PinToggled)="OnTogglePinItem($event)">
+                      </mj-project-item-card>
+                    }
+                  </div>
+                </div>
+              }
+            }
+          </div>
+        } @else {
+          <div class="mj-phv-section-body">
+            <div class="mj-phv-section-toolbar">
+              <input
+                type="text"
+                class="mj-phv-filter"
+                [(ngModel)]="FilterText"
+                placeholder="Filter items in this section..." />
+              @if (CanEdit) {
+                <button
+                  type="button"
+                  mjButton
+                  variant="outline"
+                  size="sm"
+                  (click)="OpenLinkRecordModal()">
+                  <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                  Link Record
+                </button>
+              }
+            </div>
+
+            @if (CurrentSectionItems.length === 0) {
+              <div class="mj-phv-empty-state">
+                <i class="fa-solid fa-folder-open" aria-hidden="true"></i>
+                <p>No items in this section yet.</p>
+                <span>Link existing records or ask your AI assistant to organize work into this project.</span>
+              </div>
+            } @else {
+              <div class="mj-phv-items-grid">
+                @for (item of CurrentSectionItems; track item.EntityID + ':' + item.RecordID) {
+                  <mj-project-item-card
+                    [Item]="item"
+                    [CanEdit]="CanEdit"
+                    [Provider]="Provider"
+                    (OpenRequested)="OnOpenItem($event)"
+                    (UnlinkRequested)="OnUnlinkItem($event)"
+                    (PinToggled)="OnTogglePinItem($event)">
+                  </mj-project-item-card>
+                }
+              </div>
+            }
+          </div>
+        }
+      </section>
+    </div>
+  }
+</div>
+
+<!-- Link Any Record Modal -->
+<mj-dialog
+  [Visible]="ShowLinkRecordDialog"
+  Title="Link Record to Project"
+  Width="520px"
+  (Close)="ShowLinkRecordDialog = false">
+  <div class="mj-phv-modal-body">
+    <div class="mj-phv-modal-field">
+      <label class="mj-phv-modal-label" for="mj-phv-ent">Entity</label>
+      <select
+        id="mj-phv-ent"
+        class="mj-phv-input"
+        [(ngModel)]="SelectedLinkEntityName"
+        (ngModelChange)="SelectedLinkRecordID = ''; SearchLinkableRecords()">
+        @for (ent of LinkableEntities; track ent.ID) {
+          <option [value]="ent.Name">{{ ent.DisplayName || ent.Name }}</option>
+        }
+      </select>
+    </div>
+    <div class="mj-phv-modal-field">
+      <label class="mj-phv-modal-label" for="mj-phv-rec-search">Find Record</label>
+      <div class="mj-phv-search-row">
+        <input
+          id="mj-phv-rec-search"
+          type="text"
+          class="mj-phv-input"
+          [(ngModel)]="LinkRecordSearch"
+          (keydown.enter)="SearchLinkableRecords()"
+          placeholder="Search by name..." />
+        <button
+          type="button"
+          mjButton
+          variant="outline"
+          size="sm"
+          (click)="SearchLinkableRecords()">
+          Search
+        </button>
+      </div>
+      <div class="mj-phv-match-list">
+        @if (SearchingRecords) {
+          <div class="mj-phv-empty-inline">Searching...</div>
+        } @else if (LinkRecordMatches.length === 0) {
+          <div class="mj-phv-empty-inline">No records matched.</div>
+        } @else {
+          @for (m of LinkRecordMatches; track m.ID) {
+            <button
+              type="button"
+              class="mj-phv-match-row"
+              [class.mj-phv-match-row--active]="SelectedLinkRecordID === m.ID"
+              (click)="OnSelectRecordMatch(m)">
+              <span>{{ m.Label }}</span>
+              @if (SelectedLinkRecordID === m.ID) {
+                <i class="fa-solid fa-check" aria-hidden="true"></i>
+              }
+            </button>
+          }
+        }
+      </div>
+    </div>
+    <div class="mj-phv-modal-grid">
+      <div class="mj-phv-modal-field">
+        <label class="mj-phv-modal-label" for="mj-phv-ltype">Relationship</label>
+        <select id="mj-phv-ltype" class="mj-phv-input" [(ngModel)]="SelectedLinkTypeName">
+          <option value="Reference">Reference</option>
+          <option value="Member">Member</option>
+          <option value="Deliverable">Deliverable</option>
+          <option value="Source">Source</option>
+          <option value="Output">Output</option>
+        </select>
+      </div>
+      <label class="mj-phv-modal-check">
+        <input type="checkbox" [(ngModel)]="LinkRecordPinned" />
+        <span>Pin to Overview</span>
+      </label>
+    </div>
+    <div class="mj-phv-modal-field">
+      <label class="mj-phv-modal-label" for="mj-phv-notes">Notes (optional)</label>
+      <input
+        id="mj-phv-notes"
+        type="text"
+        class="mj-phv-input"
+        [(ngModel)]="LinkRecordNotes"
+        placeholder="Context note..." />
+    </div>
+  </div>
+  <mj-dialog-actions>
+    <button
+      type="button"
+      mjButton
+      variant="primary"
+      [disabled]="!SelectedLinkRecordID || LinkingRecord"
+      (click)="ConfirmLinkRecord()">
+      <i class="fa-solid fa-link" aria-hidden="true"></i>
+      {{ LinkingRecord ? 'Linking...' : 'Link Record' }}
+    </button>
+    <button
+      type="button"
+      mjButton
+      variant="outline"
+      [disabled]="LinkingRecord"
+      (click)="ShowLinkRecordDialog = false">
+      Cancel
+    </button>
+  </mj-dialog-actions>
+</mj-dialog>

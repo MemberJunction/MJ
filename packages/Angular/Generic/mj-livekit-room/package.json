@@ -47,6 +47,7 @@
     "@memberjunction/ng-dashboard-viewer": "6.3.0-edge.8",
     "@memberjunction/ng-livekit-room": "6.3.0-edge.8",
     "@memberjunction/ng-media-player": "6.3.0-edge.8",
+    "@memberjunction/ng-projects": "6.3.0-edge.8",
     "@memberjunction/ng-realtime-media": "6.3.0-edge.8",
     "@memberjunction/ng-ui-components": "6.3.0-edge.8",
     "livekit-client": "^2.19.2",

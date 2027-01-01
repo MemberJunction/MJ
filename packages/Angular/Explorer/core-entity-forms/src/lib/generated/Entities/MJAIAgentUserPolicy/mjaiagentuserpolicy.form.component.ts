@@ -24,7 +24,8 @@ export class MJAIAgentUserPolicyFormComponent extends BaseFormComponent {
             { sectionKey: 'approvalGates', sectionName: 'Approval Gates', isExpanded: true },
             { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
-            { sectionKey: 'mJAIAgentUserPolicyCommunicationChannels', sectionName: 'AI Agent User Policy Communication Channels', isExpanded: false }
+            { sectionKey: 'mJAIAgentUserPolicyCommunicationChannels', sectionName: 'AI Agent User Policy Communication Channels', isExpanded: false },
+            { sectionKey: 'mJAIAgentUserPolicyProjects', sectionName: 'AI Agent User Policy Projects', isExpanded: false }
         ]);
     }
 }

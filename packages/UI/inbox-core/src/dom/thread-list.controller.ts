@@ -2605,6 +2605,19 @@ export class MJInboxThreadListController {
       );
     }
 
+    const threadProjects = thread.Projects ?? [];
+    if (threadProjects.length > 0) {
+      const maxVisibleProjects = 2;
+      for (const proj of threadProjects.slice(0, maxVisibleProjects)) {
+        const projChip = CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-project');
+        projChip.dataset['testid'] = 'inbox-list-project-pill';
+        const projIcon = CreateEl(doc, 'i', proj.ProjectIcon || 'fa-solid fa-layer-group');
+        projIcon.setAttribute('aria-hidden', 'true');
+        projChip.append(projIcon, doc.createTextNode(` ${proj.ProjectName}`));
+        meta.appendChild(projChip);
+      }
+    }
+
     const threadTags = (thread.Tags ?? []).map((t) => t.trim()).filter(Boolean);
     if (threadTags.length > 0) {
       const maxVisibleTags = 2;
