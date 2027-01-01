@@ -55,8 +55,8 @@
  *          the entire unified aggregate for every user. Left failing deliberately; a product fix
  *          is a human decision. Mutation-tier, so the default CI gate is unaffected.
  *
- * DEGRADATION: PE6–PE10 depend on discoverable real-world shapes (a zero-grant non-owned agent /
- * skill, the seeded no-grant user, a non-empty Authorization catalog). When a piece is absent the
+ * DEGRADATION: PE6–PE10 depend on seeded or discoverable shapes (the seeded agent and skill with no
+ * permission rows, the seeded no-grant user, a non-empty Authorization catalog). When a piece is absent the
  * check SKIPS-AS-PASS with a loud warning rather than asserting something vacuous. The seeded
  * principals come from the sibling `metadata-optional/integration-test/` root — seed them with
  * `npx mj sync push --dir=metadata-optional/integration-test`.
@@ -112,6 +112,14 @@ const SEEDED_NOGRANT_EMAIL = 'it-nogrant@integration.test';
 
 /** The entity the seeded scoped role grants Read on; the role-less user must NOT have it. */
 const SEEDED_RLS_ENTITY = 'MJ: AI Agent Runs';
+
+/**
+ * Seeded agent and skill with no permission rows (`metadata-optional/integration-test/ai-agents/
+ * .it-permission-fixture-agents.json` and `ai-skills/.it-permission-fixture-skills.json`), owned by
+ * `it-permission-fixture-owner@integration.test`. PE6 and PE7 prove a non-owner is refused on them.
+ */
+const ZERO_GRANT_AGENT_ID = '7F57F31A-BDC4-4B57-9CC0-79BC50228E3B';
+const ZERO_GRANT_SKILL_ID = 'C6D9AEE8-EF62-4415-BC06-5C681BCEB875';
 
 /** The command that seeds the integration principals — printed in every skip-as-pass warning. */
 const SEED_FIXTURES_COMMAND = 'npx mj sync push --dir=metadata-optional/integration-test';
@@ -239,23 +247,32 @@ async function nonOwnerIdentity(ctx: IntegrationCheckContext): Promise<{ User: U
 }
 
 /**
- * Find an agent with ZERO rows in `MJ: AI Agent Permissions` that the given user does NOT own.
- * Both conditions matter: zero rows exercises the default policy, and non-ownership stops the
- * helper's owner short-circuit from masking it. Returns undefined when no such agent exists.
+ * The seeded agent with NO `MJ: AI Agent Permissions` rows, or undefined when the seed is absent.
+ * Its owner is a seeded user who is neither the system user nor the no-grant principal, so the
+ * catalog backfill leaves it without rows and the helper's owner short-circuit cannot mask the
+ * default. Fails when it carries a row: the check would no longer exercise the default.
  */
-function findZeroGrantNonOwnedAgent(engine: AIEngineBase, user: UserInfo): MJAIAgentEntity | undefined {
-    const granted = new Set(engine.AgentPermissions.map(p => p.AgentID.toLowerCase()));
-    return engine.Agents.find(a =>
-        !granted.has(a.ID.toLowerCase()) && !UUIDsEqual(a.OwnerUserID, user.ID)
-    );
+function seededZeroGrantAgent(engine: AIEngineBase, user: UserInfo): MJAIAgentEntity | undefined {
+    const agent = engine.Agents.find(a => UUIDsEqual(a.ID, ZERO_GRANT_AGENT_ID));
+    if (!agent) {
+        return undefined;
+    }
+    const rows = engine.AgentPermissions.filter(p => UUIDsEqual(p.AgentID, agent.ID)).length;
+    AssertEqual(rows, 0, `fixture agent '${agent.Name}' must have no permission rows, found ${rows}`);
+    Assert(!UUIDsEqual(agent.OwnerUserID, user.ID), `fixture agent '${agent.Name}' must not be owned by the evaluated user`);
+    return agent;
 }
 
-/** Skill sibling of {@link findZeroGrantNonOwnedAgent} (owner column is `CreatedByUserID`). */
-function findZeroGrantNonOwnedSkill(engine: AIEngineBase, user: UserInfo): MJAISkillEntity | undefined {
-    const granted = new Set(engine.SkillPermissions.map(p => p.SkillID.toLowerCase()));
-    return engine.Skills.find(s =>
-        !granted.has(s.ID.toLowerCase()) && !UUIDsEqual(s.CreatedByUserID, user.ID)
-    );
+/** Skill sibling of {@link seededZeroGrantAgent} (owner column is `CreatedByUserID`). */
+function seededZeroGrantSkill(engine: AIEngineBase, user: UserInfo): MJAISkillEntity | undefined {
+    const skill = engine.Skills.find(s => UUIDsEqual(s.ID, ZERO_GRANT_SKILL_ID));
+    if (!skill) {
+        return undefined;
+    }
+    const rows = engine.SkillPermissions.filter(p => UUIDsEqual(p.SkillID, skill.ID)).length;
+    AssertEqual(rows, 0, `fixture skill '${skill.Name}' must have no permission rows, found ${rows}`);
+    Assert(!UUIDsEqual(skill.CreatedByUserID, user.ID), `fixture skill '${skill.Name}' must not be owned by the evaluated user`);
+    return skill;
 }
 
 /**
@@ -642,11 +659,9 @@ export async function CheckPe6AgentDualPathDefault(ctx: IntegrationCheckContext)
     Assert(ai.Agents.length > 0, 'no AI Agents in metadata — cannot exercise the agent permission paths');
 
     const identity = await dualPathIdentity(ctx);
-    const agent = findZeroGrantNonOwnedAgent(ai, identity.User);
+    const agent = seededZeroGrantAgent(ai, identity.User);
     if (!agent) {
-        SkipCheck(`no agent with zero 'MJ: AI Agent Permissions' rows that '${identity.Label}' does not own ` +
-            `(${ai.Agents.length} agents, ${ai.AgentPermissions.length} grant rows)` +
-            (identity.Seeded ? '' : ` — seed a low-privilege identity with: ${SEED_FIXTURES_COMMAND}`));
+        SkipCheck(`the seeded agent ${ZERO_GRANT_AGENT_ID} with no permission rows is missing — seed with: ${SEED_FIXTURES_COMMAND}`);
     }
 
     // Path 1 — cached runtime helper: nothing for a non-owner when there are no rows.
@@ -696,11 +711,9 @@ export async function CheckPe7SkillDualPathDefault(ctx: IntegrationCheckContext)
     }
 
     const identity = await dualPathIdentity(ctx);
-    const skill = findZeroGrantNonOwnedSkill(ai, identity.User);
+    const skill = seededZeroGrantSkill(ai, identity.User);
     if (!skill) {
-        SkipCheck(`no skill with zero 'MJ: AI Skill Permissions' rows that '${identity.Label}' does not own ` +
-            `(${ai.Skills.length} skills, ${ai.SkillPermissions.length} grant rows)` +
-            (identity.Seeded ? '' : ` — seed a low-privilege identity with: ${SEED_FIXTURES_COMMAND}`));
+        SkipCheck(`the seeded skill ${ZERO_GRANT_SKILL_ID} with no permission rows is missing — seed with: ${SEED_FIXTURES_COMMAND}`);
     }
 
     const helper = await AISkillPermissionHelper.GetEffectivePermissions(skill.ID, identity.User);
