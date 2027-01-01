@@ -18,6 +18,8 @@ import {
 
 const ALLOWED_CLIENT_KINDS = new Set<ClientPresenceKind>(['desktop', 'browser', 'mobile']);
 const ALLOWED_TEST_CHANNELS = new Set(['inApp', 'email', 'messaging', 'push', 'sms']);
+const MAX_TEST_TITLE_LENGTH = 200; // Caps admin test notification title to standard header length
+const MAX_TEST_MESSAGE_LENGTH = 2_000; // Caps admin test notification body to stay well under email/push payload bounds
 
 /**
  * Public client-safe notification configuration returned by `GetNotificationClientConfig`.
@@ -363,10 +365,11 @@ export class NotificationClientConfigResolver extends ResolverBase {
     const typeKey = input.NotificationTypeIDOrName?.trim() || 'Agent Feedback Request';
     await NotificationEngine.Instance.Config(false, caller, provider);
 
-    const title = input.SampleTitle?.trim() || `Admin Channel Test (${typeKey})`;
-    const message =
+    const title = (input.SampleTitle?.trim() || `Admin Channel Test (${typeKey})`).slice(0, MAX_TEST_TITLE_LENGTH);
+    const message = (
       input.SampleMessage?.trim() ||
-      'Live test notification triggered from MemberJunction Admin Notification Channels to verify end-to-end delivery.';
+      'Live test notification triggered from MemberJunction Admin Notification Channels to verify end-to-end delivery.'
+    ).slice(0, MAX_TEST_MESSAGE_LENGTH);
 
     const errors: string[] = [];
     const wantInApp = requestedChannels.has('inApp');
@@ -420,7 +423,11 @@ export class NotificationClientConfigResolver extends ResolverBase {
         errors.push(...sendRes.errors);
       }
       if (wantMessaging && !messagingSent) {
-        errors.push('No Teams or Slack notification sender is currently registered on this server.');
+        errors.push(
+          NotificationEngine.Instance.MessagingSenders.length === 0
+            ? 'No Teams or Slack notification sender is currently registered on this server.'
+            : 'Teams/Slack sender is registered, but delivery did not complete (verify your user has an active bot DM conversation or scoped channel target).',
+        );
       }
     }
 

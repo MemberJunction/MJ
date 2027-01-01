@@ -6,7 +6,7 @@ import {
   SMS_BASE_MESSAGE_TYPE,
 } from '@memberjunction/notifications';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
-import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { UUIDSet } from '@memberjunction/global';
 
 export type NotificationChannelReadiness = 'ready' | 'warning' | 'unconfigured';
 
@@ -632,9 +632,4 @@ async function loadCount(
   } catch {
     return 0;
   }
-}
-
-/** Ensures `UUIDsEqual` helper stays available when matching provider IDs across SQL/PG casing. */
-export function MatchesProviderId(left: string | null | undefined, right: string | null | undefined): boolean {
-  return UUIDsEqual(left, right);
 }

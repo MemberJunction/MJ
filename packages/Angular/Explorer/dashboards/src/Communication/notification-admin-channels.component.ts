@@ -9,7 +9,8 @@ import {
   Output,
   inject,
 } from '@angular/core';
-import { RunView, type IMetadataProvider, type IRunViewProvider } from '@memberjunction/core';
+import { RunView, type IMetadataProvider } from '@memberjunction/core';
+import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import type { MJUserNotificationTypeEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
@@ -67,14 +68,12 @@ interface RawAgentInboxAccountRow {
 const SAVE_CONFIRMATION_DURATION_MS = 2_400; // Transient "Saved" pill visibility window after BaseEntity persistence
 const CLIPBOARD_CONFIRMATION_DURATION_MS = 2_000; // Transient "Copied" label visibility window for VAPID public key
 
-function resolveRunViewProvider(provider: IMetadataProvider): IRunViewProvider | null {
-  const candidate = provider as Partial<IRunViewProvider>;
-  return typeof candidate.RunView === 'function' ? (candidate as IRunViewProvider) : null;
-}
-
 function resolveGqlProvider(provider: IMetadataProvider | null): GqlCapableProvider | null {
   if (!provider) return null;
-  const candidate = provider as unknown as GqlCapableProvider;
+  if (provider instanceof GraphQLDataProvider) {
+    return provider;
+  }
+  const candidate = provider as Partial<GqlCapableProvider>;
   return typeof candidate.ExecuteGQL === 'function' ? candidate : null;
 }
 
@@ -391,7 +390,7 @@ export class NotificationAdminChannelsComponent implements OnInit, OnDestroy {
 
   private async loadEntityReferenceData(): Promise<void> {
     if (!this.Provider) return;
-    const rv = new RunView(resolveRunViewProvider(this.Provider));
+    const rv = RunView.FromMetadataProvider(this.Provider);
     const [typesRes, accountsRes] = await Promise.all([
       rv.RunView<RawNotificationTypeRow>({
         EntityName: 'MJ: User Notification Types',
