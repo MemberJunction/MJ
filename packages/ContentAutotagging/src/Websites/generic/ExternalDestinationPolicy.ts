@@ -99,6 +99,66 @@ function isGreenhouseEmbedPath(rawUrl: string): boolean {
     }
 }
 
+/** Shared exact hosts where a known first path segment is a shared namespace preceding the tenant slug. */
+const SHARED_HOST_FIXED_PREFIXES: Readonly<Record<string, readonly string[]>> = {
+    'jobs.jobvite.com': ['careers'],
+};
+
+/**
+ * Derives the organization-level tenant root URL for a single-org external destination crawl:
+ * - Greenhouse `/embed/job_board?for=<tenant>` → `https://<host>/<tenant>`
+ * - Subdomain-tenant hosts (matched via `*.domain` wildcard patterns) → `https://<host>/`
+ * - Shared exact-match hosts (e.g. `boards.greenhouse.io/<tenant>/jobs/1`) → `https://<host>/<tenant>`
+ *   (or `https://<host>/<fixed>/<tenant>` for hosts with a fixed namespace prefix like `jobs.jobvite.com/careers/<tenant>`)
+ * Returns `null` when a shared exact-match host lacks a valid tenant segment (e.g. bare `/` or bare `/careers`).
+ */
+function resolveSingleOrgTenantRoot(
+    landingUrl: string,
+    allowedPatterns: readonly string[],
+    scopeToLandingPathPrefix: boolean,
+): string | null {
+    const ghEmbedRoot = resolveGreenhouseEmbedRoot(landingUrl);
+    if (ghEmbedRoot) {
+        return ghEmbedRoot;
+    }
+    if (!scopeToLandingPathPrefix) {
+        return DeriveExternalRootURL(landingUrl, false);
+    }
+
+    let parsed: URL;
+    try {
+        parsed = new URL(landingUrl);
+    } catch {
+        return null;
+    }
+
+    const matchedPatterns = allowedPatterns.filter((pattern) => HostMatchesPattern(parsed, pattern));
+    const hasWildcardMatch = matchedPatterns.some((pattern) => pattern.trim().toLowerCase().startsWith('*.'));
+    if (hasWildcardMatch) {
+        // Subdomain itself isolates the tenant (e.g. <tenant>.bamboohr.com, careers-<tenant>.icims.com).
+        return `${parsed.origin}/`;
+    }
+
+    const isExactOnlyMatch = matchedPatterns.length > 0 && matchedPatterns.every((pattern) => !pattern.trim().toLowerCase().startsWith('*.'));
+    if (!isExactOnlyMatch) {
+        return DeriveExternalRootURL(landingUrl, true);
+    }
+
+    const segments = parsed.pathname.split('/').filter((s) => s.length > 0);
+    if (segments.length === 0) {
+        return null;
+    }
+    const host = normalizeHostname(parsed.hostname);
+    const fixedPrefixes = SHARED_HOST_FIXED_PREFIXES[host];
+    if (fixedPrefixes && fixedPrefixes.includes(segments[0].toLowerCase())) {
+        if (segments.length < 2) {
+            return null;
+        }
+        return `${parsed.origin}/${segments[0]}/${segments[1]}`;
+    }
+    return `${parsed.origin}/${segments[0]}`;
+}
+
 /**
  * Builds bounded, SSRF-hardened {@link ExternalDestinationOptions} for crawling a single organization's
  * primary website plus at most one off-site hosted portal (such as an ATS career board).
@@ -106,8 +166,8 @@ function isGreenhouseEmbedPath(rawUrl: string): boolean {
  * Defaults:
  * - `MaxExternalHops: 1` (never chains from the portal onto third-party sites)
  * - `MaxExternalHosts: 1` (at most one external portal origin per crawl)
- * - `MaxExternalRoots: 1` (at most one external tenant root prefix per crawl, preventing sibling-tenant drift on shared ATS hosts)
- * - `ScopeToLandingPathPrefix: true` (multi-tenant portals stay locked to the landing tenant's prefix)
+ * - `MaxExternalRoots: 1` (at most one external tenant root per crawl, preventing sibling-tenant drift on shared ATS hosts)
+ * - `ScopeToLandingPathPrefix: true` (derives the tenant root: `/<tenant>` on shared exact-match hosts, `/` on subdomain-tenant wildcard hosts)
  * - `RequireNonRootPathOnExactHosts: true` (shared exact-host boards like `jobs.lever.co/` must include a tenant path segment)
  * - `IncludeIframeSources: true` (discovers embedded `<iframe src="...">` job boards, normalizing Greenhouse `/embed/job_board?for=<tenant>` to `/<tenant>`)
  * - `EnforceSSRFGuard: true` (DNS-backed public IP validation on every external transition)
@@ -129,6 +189,7 @@ export function CreateSingleOrgExternalDestinationOptions(
 
     const callerAllow = overrides?.AllowExternalHost;
     const callerResolveRoot = overrides?.ResolveExternalRootURL;
+    const scopeToPrefix = overrides?.ScopeToLandingPathPrefix !== false;
     const hasAnyAuthorizedHostRule =
         resolvedPatterns.length > 0 || Boolean(callerAllow) || overrides?.AllowAnyPublicExternalHost === true;
 
@@ -146,17 +207,19 @@ export function CreateSingleOrgExternalDestinationOptions(
             if (callerResolveRoot) {
                 return callerResolveRoot(landingUrl);
             }
-            const ghEmbedRoot = resolveGreenhouseEmbedRoot(landingUrl);
-            if (ghEmbedRoot) {
-                return ghEmbedRoot;
-            }
-            return DeriveExternalRootURL(landingUrl, overrides?.ScopeToLandingPathPrefix !== false);
+            const tenantRoot = resolveSingleOrgTenantRoot(landingUrl, resolvedPatterns, scopeToPrefix);
+            return tenantRoot ?? DeriveExternalRootURL(landingUrl, scopeToPrefix);
         },
         ...(hasAnyAuthorizedHostRule
             ? {
                   AllowExternalHost: async (fromUrl, toUrl, context) => {
-                      if (isGreenhouseEmbedPath(toUrl) && !resolveGreenhouseEmbedRoot(toUrl)) {
-                          return false;
+                      if (!callerResolveRoot) {
+                          if (isGreenhouseEmbedPath(toUrl) && !resolveGreenhouseEmbedRoot(toUrl)) {
+                              return false;
+                          }
+                          if (scopeToPrefix && resolveSingleOrgTenantRoot(toUrl, resolvedPatterns, true) === null) {
+                              return false;
+                          }
                       }
                       if (callerAllow) {
                           return callerAllow(fromUrl, toUrl, context);

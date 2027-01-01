@@ -419,9 +419,9 @@ describe('WebsiteCrawl — bounded single-hop external destination crawling', ()
             },
         );
         expect(allowedWorkday.Allowed).toBe(true);
-        expect(allowedWorkday.ExternalRootURL).toBe('https://orgacme.wd5.myworkdayjobs.com/External_Careers');
+        expect(allowedWorkday.ExternalRootURL).toBe('https://orgacme.wd5.myworkdayjobs.com/');
 
-        // F-5: JazzHR public boards live on *.applytojob.com and subdomain hosts may land at '/'.
+        // F-5: JazzHR public boards live on *.applytojob.com and subdomain hosts scope to origin '/'.
         const allowedJazzHR = await defaultPolicy.EvaluateTransition(
             'https://org.test/careers',
             'https://orgacme.applytojob.com/apply',
@@ -435,7 +435,37 @@ describe('WebsiteCrawl — bounded single-hop external destination crawling', ()
             },
         );
         expect(allowedJazzHR.Allowed).toBe(true);
-        expect(allowedJazzHR.ExternalRootURL).toBe('https://orgacme.applytojob.com/apply');
+        expect(allowedJazzHR.ExternalRootURL).toBe('https://orgacme.applytojob.com/');
+
+        // Jobvite fixed prefix '/careers' requires a tenant slug as second segment; bare '/careers' is rejected.
+        const rejectedBareJobvite = await defaultPolicy.EvaluateTransition(
+            'https://org.test/careers',
+            'https://jobs.jobvite.com/careers',
+            {
+                SeedURL: 'https://org.test/careers',
+                RootURL: 'https://org.test/',
+                CurrentExternalHops: 0,
+                NextExternalHops: 1,
+                TransitionKind: 'link',
+                AdmittedExternalOrigins: [],
+            },
+        );
+        expect(rejectedBareJobvite.Allowed).toBe(false);
+
+        const allowedJobvite = await defaultPolicy.EvaluateTransition(
+            'https://org.test/careers',
+            'https://jobs.jobvite.com/careers/acme/job/42',
+            {
+                SeedURL: 'https://org.test/careers',
+                RootURL: 'https://org.test/',
+                CurrentExternalHops: 0,
+                NextExternalHops: 1,
+                TransitionKind: 'link',
+                AdmittedExternalOrigins: [],
+            },
+        );
+        expect(allowedJobvite.Allowed).toBe(true);
+        expect(allowedJobvite.ExternalRootURL).toBe('https://jobs.jobvite.com/careers/acme');
 
         const allowedSubdomainRoot = await defaultPolicy.EvaluateTransition(
             'https://org.test/careers',
@@ -530,15 +560,19 @@ describe('WebsiteCrawl — bounded single-hop external destination crawling', ()
         expect(rejectedWhenEmpty.Allowed).toBe(false);
     });
 
-    it('F-1 regression: MaxExternalRoots: 1 blocks a second tenant linked from the root page and persists across resume tokens', async () => {
+    it('F-1 & F-7 regression: MaxExternalRoots: 1 persists across resume tokens when a second page links a sibling tenant', async () => {
         const reads: string[] = [];
         const site: Record<string, CrawlPage> = {
             'https://org.test/': {
                 Html:
                     '<a href="https://boards.greenhouse.io/acme">Our Jobs</a>' +
-                    '<a href="https://boards.greenhouse.io/acme/jobs/2">Direct Acme Job</a>' +
-                    '<a href="https://boards.greenhouse.io/partner">Partner Org Jobs</a>',
+                    '<a href="/about">About Partners</a>',
                 FinalURL: 'https://org.test/',
+                Status: 200,
+            },
+            'https://org.test/about': {
+                Html: '<a href="https://boards.greenhouse.io/partner">Partner Org Jobs</a>',
+                FinalURL: 'https://org.test/about',
                 Status: 200,
             },
             'https://boards.greenhouse.io/acme': {
@@ -549,11 +583,6 @@ describe('WebsiteCrawl — bounded single-hop external destination crawling', ()
             'https://boards.greenhouse.io/acme/jobs/1': {
                 Html: '<h1>Acme Job 1</h1>',
                 FinalURL: 'https://boards.greenhouse.io/acme/jobs/1',
-                Status: 200,
-            },
-            'https://boards.greenhouse.io/acme/jobs/2': {
-                Html: '<h1>Acme Job 2</h1>',
-                FinalURL: 'https://boards.greenhouse.io/acme/jobs/2',
                 Status: 200,
             },
             'https://boards.greenhouse.io/partner': {
@@ -580,7 +609,8 @@ describe('WebsiteCrawl — bounded single-hop external destination crawling', ()
 
         const found: string[] = [];
         let token: string | undefined | null = null;
-        for (let step = 0; step < 10; step++) {
+        let resumeCount = 0;
+        for (let step = 0; step < 12; step++) {
             const part = await drain(
                 new WebsiteCrawl(makeOptions({ Deadline: new Date(0), ExternalDestination: extOpts }), fetchers),
                 token,
@@ -590,14 +620,113 @@ describe('WebsiteCrawl — bounded single-hop external destination crawling', ()
             if (!token) {
                 break;
             }
+            resumeCount++;
         }
 
+        expect(resumeCount).toBeGreaterThanOrEqual(2);
         expect(found).toContain('https://org.test/');
+        expect(found).toContain('https://org.test/about');
         expect(found).toContain('https://boards.greenhouse.io/acme');
         expect(found).toContain('https://boards.greenhouse.io/acme/jobs/1');
-        expect(found).toContain('https://boards.greenhouse.io/acme/jobs/2');
         expect(reads).not.toContain('https://boards.greenhouse.io/partner');
         expect(reads).not.toContain('https://boards.greenhouse.io/partner/jobs/9');
+    });
+
+    it('F-6 regression: landing on a deep job posting first still crawls sibling postings and board root for the same tenant while blocking other tenants', async () => {
+        const reads: string[] = [];
+        const site: Record<string, CrawlPage> = {
+            'https://org.test/': {
+                Html:
+                    '<a href="https://boards.greenhouse.io/acme/jobs/1">Featured Role</a>' +
+                    '<a href="https://boards.greenhouse.io/acme/jobs/2">Second Role</a>' +
+                    '<a href="https://boards.greenhouse.io/acme">View All Jobs</a>' +
+                    '<a href="https://boards.greenhouse.io/partner/jobs/9">Partner Role</a>',
+                FinalURL: 'https://org.test/',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/acme/jobs/1': {
+                Html: '<h1>Featured Role</h1>',
+                FinalURL: 'https://boards.greenhouse.io/acme/jobs/1',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/acme/jobs/2': {
+                Html: '<h1>Second Role</h1>',
+                FinalURL: 'https://boards.greenhouse.io/acme/jobs/2',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/acme': {
+                Html: '<a href="/acme/jobs/3">Third Role</a>',
+                FinalURL: 'https://boards.greenhouse.io/acme',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/acme/jobs/3': {
+                Html: '<h1>Third Role</h1>',
+                FinalURL: 'https://boards.greenhouse.io/acme/jobs/3',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/partner/jobs/9': {
+                Html: '<h1>Should never be crawled</h1>',
+                FinalURL: 'https://boards.greenhouse.io/partner/jobs/9',
+                Status: 200,
+            },
+        };
+        const fetchers: CrawlFetchers = {
+            Page: async (url) => {
+                reads.push(url);
+                return site[url] ?? { Html: '', FinalURL: url, Status: 404 };
+            },
+            Text: async () => null,
+        };
+        const extOpts = CreateSingleOrgExternalDestinationOptions(undefined, {
+            UrlValidator: mockPublicValidator,
+        });
+
+        const { found } = await drain(
+            new WebsiteCrawl(makeOptions({ ExternalDestination: extOpts }), fetchers),
+        );
+
+        expect(found).toContain('https://boards.greenhouse.io/acme/jobs/1');
+        expect(found).toContain('https://boards.greenhouse.io/acme/jobs/2');
+        expect(found).toContain('https://boards.greenhouse.io/acme');
+        expect(found).toContain('https://boards.greenhouse.io/acme/jobs/3');
+        expect(reads).not.toContain('https://boards.greenhouse.io/partner/jobs/9');
+    });
+
+    it('F-6 regression: subdomain-tenant host landing on a search path can follow job postings under sibling paths on the same subdomain', async () => {
+        const site: Record<string, CrawlPage> = {
+            'https://org.test/': {
+                Html: '<a href="https://careers-acme.icims.com/jobs/search">Careers</a>',
+                FinalURL: 'https://org.test/',
+                Status: 200,
+            },
+            'https://careers-acme.icims.com/jobs/search': {
+                Html: '<a href="/jobs/1234/ceo/job">Chief Executive Officer</a>',
+                FinalURL: 'https://careers-acme.icims.com/jobs/search',
+                Status: 200,
+            },
+            'https://careers-acme.icims.com/jobs/1234/ceo/job': {
+                Html: '<h1>Chief Executive Officer</h1>',
+                FinalURL: 'https://careers-acme.icims.com/jobs/1234/ceo/job',
+                Status: 200,
+            },
+        };
+        const fetchers: CrawlFetchers = {
+            Page: async (url) => site[url] ?? { Html: '', FinalURL: url, Status: 404 },
+            Text: async () => null,
+        };
+        const extOpts = CreateSingleOrgExternalDestinationOptions(undefined, {
+            UrlValidator: mockPublicValidator,
+        });
+
+        const { found } = await drain(
+            new WebsiteCrawl(makeOptions({ ExternalDestination: extOpts }), fetchers),
+        );
+
+        expect(found).toEqual([
+            'https://org.test/',
+            'https://careers-acme.icims.com/jobs/search',
+            'https://careers-acme.icims.com/jobs/1234/ceo/job',
+        ]);
     });
 
     it('F-2 regression: Greenhouse embed iframe normalizes ?for=acme to /acme root, allows /acme/jobs/1, and blocks ?for=other', async () => {
