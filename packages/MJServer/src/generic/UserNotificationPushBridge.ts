@@ -1,7 +1,9 @@
 import { BaseEntity, BaseEntityEvent, LogError } from '@memberjunction/core';
 import type { MJUserNotificationEntity } from '@memberjunction/core-entities';
 import { MJEventType, MJGlobal, SafeJSONParse } from '@memberjunction/global';
+import { GetExpoPushReceipts } from '@memberjunction/communication-expo-push';
 import {
+  ExpoPushReceiptPoller,
   NotificationEngine,
   NotificationPresenceTracker,
   ProjectNotificationForPrivacyMode,
@@ -533,6 +535,8 @@ export function RegisterUserNotificationPushBridge(
 
   const dispatcher = CreateWebSocketDesktopOSDispatcher(pubSub);
   NotificationEngine.Instance.RegisterDesktopOSDispatcher(dispatcher);
+  ExpoPushReceiptPoller.Instance.RegisterReceiptFetcher((ticketIds) => GetExpoPushReceipts(ticketIds));
+  ExpoPushReceiptPoller.Instance.StartPolling();
 
   const subscription = MJGlobal.Instance.GetEventListener(false).subscribe((event) => {
     if (event.event !== MJEventType.ComponentEvent || event.eventCode !== BaseEntity.BaseEventCode) {
@@ -555,6 +559,11 @@ export function RegisterUserNotificationPushBridge(
         if (syncAction) {
           NotificationEngine.Instance.CancelDeferredPushForNotification(entity.ID);
           PublishUserNotificationSynced(entity, syncAction, pubSub);
+          NotificationEngine.Instance.ScheduleSilentNotificationSync(
+            entity.UserID,
+            entity.ID,
+            entity.ContextCurrentUser,
+          );
         }
       }
     } catch (error) {
@@ -569,6 +578,9 @@ export function RegisterUserNotificationPushBridge(
     Dispose(): void {
       subscription.unsubscribe();
       NotificationEngine.Instance.UnregisterDesktopOSDispatcher(WS_DESKTOP_OS_DISPATCHER_NAME);
+      NotificationEngine.Instance.ClearPendingSilentSyncs();
+      ExpoPushReceiptPoller.Instance.StopPolling();
+      ExpoPushReceiptPoller.Instance.RegisterReceiptFetcher(null);
       if (activeBridgeSubscription === subscription) {
         activeBridgeSubscription = null;
       }

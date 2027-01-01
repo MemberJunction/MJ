@@ -787,6 +787,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         threadKey: string,
         provider?: IMetadataProvider,
         contextUser?: UserInfo,
+        options?: { readonly PreferredSource?: InboxDataSourceMode },
     ): Promise<EnsureInboxThreadResult> {
         const cleanKey = threadKey.trim();
         if (!cleanKey) {
@@ -794,6 +795,20 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         }
         const seq = ++this.ensureSeq;
         this.SetSelectedThreadKey(cleanKey);
+
+        const preferredSource = options?.PreferredSource;
+        if (preferredSource) {
+            if (this.snapshot.Loaded) {
+                await this.SetActiveSource(preferredSource);
+                if (seq !== this.ensureSeq) {
+                    return 'not_found';
+                }
+            } else {
+                // Cold start before first Refresh: preserve preferred source so Refresh selects it
+                // as soon as tenant capabilities are detected.
+                this.userSelectedSource = preferredSource;
+            }
+        }
 
         const existing = findThreadByKey(this.snapshot.State.Threads, cleanKey);
         if (existing) {
@@ -808,6 +823,13 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         await this.Refresh(provider, contextUser);
         if (seq !== this.ensureSeq) {
             return 'not_found';
+        }
+
+        if (preferredSource && this.snapshot.ActiveSource !== preferredSource) {
+            await this.SetActiveSource(preferredSource);
+            if (seq !== this.ensureSeq) {
+                return 'not_found';
+            }
         }
 
         const refreshedMatch = findThreadByKey(this.snapshot.State.Threads, cleanKey);

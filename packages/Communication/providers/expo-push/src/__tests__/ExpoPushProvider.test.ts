@@ -25,6 +25,7 @@ vi.mock('dotenv', () => ({
 // Mock config.ts directly to avoid dotenv/env-var import concerns
 vi.mock('../config', () => ({
   EXPO_PUSH_API_URL: 'https://exp.host/--/api/v2/push/send',
+  EXPO_PUSH_RECEIPTS_API_URL: 'https://exp.host/--/api/v2/push/getReceipts',
   EXPO_ACCESS_TOKEN: '',
 }));
 
@@ -56,7 +57,12 @@ vi.mock('@memberjunction/core', () => ({
 // Import after mocks
 // ---------------------------------------------------------------------------
 
-import { ExpoPushProvider, EXPO_ERROR_DEVICE_NOT_REGISTERED, IsExpoDeviceNotRegisteredError } from '../ExpoPushProvider';
+import {
+  ExpoPushProvider,
+  EXPO_ERROR_DEVICE_NOT_REGISTERED,
+  GetExpoPushReceipts,
+  IsExpoDeviceNotRegisteredError,
+} from '../ExpoPushProvider';
 import type { ProcessedMessage } from '@memberjunction/communication-types';
 
 // ---------------------------------------------------------------------------
@@ -264,6 +270,76 @@ describe('ExpoPushProvider', () => {
       expect(IsExpoDeviceNotRegisteredError('HTTP 429 Too Many Requests')).toBe(false);
       expect(IsExpoDeviceNotRegisteredError(null)).toBe(false);
       expect(IsExpoDeviceNotRegisteredError(undefined)).toBe(false);
+    });
+
+    it('should forward interruptionLevel and categoryId, return ProviderMessageID ticket ID, and send silent _contentAvailable pushes without unsupported collapseId (PR 4)', async () => {
+      mockFetch.mockResolvedValueOnce(mockResponse({ data: { status: 'ok', id: 'ticket-high-1' } }));
+      const highMsg = createMessage({
+        ContextData: {
+          pushData: { notificationId: 'n-high', tag: 'mj-notif:n-high' },
+          pushSound: 'default',
+          pushBadge: 4,
+          pushChannelId: 'mj-high',
+          pushPriority: 'high',
+          pushInterruptionLevel: 'time-sensitive',
+          pushCategoryId: 'mj-approval',
+        },
+      } as unknown as Partial<ProcessedMessage>);
+      const highRes = await provider.SendSingleMessage(highMsg);
+      expect(highRes.Success).toBe(true);
+      expect(highRes.ProviderMessageID).toBe('ticket-high-1');
+      expect((highMsg.ContextData as Record<string, unknown>).expoPushTicketId).toBeUndefined();
+      expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual({
+        to: 'ExponentPushToken[abc123]',
+        title: 'New Message',
+        body: 'You have a new message',
+        data: { notificationId: 'n-high', tag: 'mj-notif:n-high' },
+        sound: 'default',
+        badge: 4,
+        channelId: 'mj-high',
+        priority: 'high',
+        interruptionLevel: 'time-sensitive',
+        categoryId: 'mj-approval',
+      });
+
+      // Silent _contentAvailable push omits title/body/sound/interruptionLevel
+      mockFetch.mockResolvedValueOnce(mockResponse({ data: { status: 'ok', id: 'ticket-silent-1' } }));
+      const silentMsg = createMessage({
+        ContextData: {
+          pushContentAvailable: true,
+          pushBadge: 2,
+          pushPriority: 'normal',
+          pushData: { type: 'mj:notification-sync', clearNotificationId: 'n-high', unreadCount: 2 },
+        },
+      } as unknown as Partial<ProcessedMessage>);
+      const silentRes = await provider.SendSingleMessage(silentMsg);
+      expect(silentRes.Success).toBe(true);
+      expect(JSON.parse(mockFetch.mock.calls[1][1].body)).toEqual({
+        to: 'ExponentPushToken[abc123]',
+        _contentAvailable: true,
+        badge: 2,
+        priority: 'normal',
+        data: { type: 'mj:notification-sync', clearNotificationId: 'n-high', unreadCount: 2 },
+      });
+    });
+
+    it('should query Expo Push Receipts API via GetExpoPushReceipts', async () => {
+      mockFetch.mockResolvedValueOnce(
+        mockResponse({
+          data: {
+            't-1': { status: 'ok' },
+            't-2': { status: 'error', message: 'Not registered', details: { error: 'DeviceNotRegistered' } },
+          },
+        }),
+      );
+      const res = await GetExpoPushReceipts(['t-1', 't-2', 't-1'], { accessToken: 'tok-xyz' });
+      expect(res.Success).toBe(true);
+      expect(res.Receipts['t-1']).toEqual({ status: 'ok' });
+      expect(res.Receipts['t-2']?.details?.error).toBe('DeviceNotRegistered');
+      const [url, init] = mockFetch.mock.calls[0];
+      expect(url).toBe('https://exp.host/--/api/v2/push/getReceipts');
+      expect(init.headers.Authorization).toBe('Bearer tok-xyz');
+      expect(JSON.parse(init.body)).toEqual({ ids: ['t-1', 't-2'] });
     });
   });
 

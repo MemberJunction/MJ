@@ -28,8 +28,31 @@ const state = vi.hoisted(() => ({
     deletedKeys: [] as string[],
 }));
 
+const notifMocks = vi.hoisted(() => ({
+    setNotificationChannelAsync: vi.fn().mockResolvedValue(undefined),
+    setBadgeCountAsync: vi.fn().mockResolvedValue(true),
+    getPresentedNotificationsAsync: vi.fn().mockResolvedValue([]),
+    dismissNotificationAsync: vi.fn().mockResolvedValue(undefined),
+    registerTaskAsync: vi.fn().mockResolvedValue(null),
+}));
+
+const taskManagerMocks = vi.hoisted(() => ({
+    defineTask: vi.fn(),
+    isTaskDefined: vi.fn().mockReturnValue(false),
+    isAvailableAsync: vi.fn().mockResolvedValue(true),
+    isTaskRegisteredAsync: vi.fn().mockResolvedValue(false),
+}));
+
+vi.mock('expo-task-manager', () => ({
+    defineTask: taskManagerMocks.defineTask,
+    isTaskDefined: taskManagerMocks.isTaskDefined,
+    isAvailableAsync: taskManagerMocks.isAvailableAsync,
+    isTaskRegisteredAsync: taskManagerMocks.isTaskRegisteredAsync,
+}));
+
 vi.mock('expo-constants', () => ({
     default: {
+        deviceName: "Amith's iPhone 16 Pro",
         expoConfig: {
             slug: 'mj-mobile',
             version: '6.3.0',
@@ -49,7 +72,13 @@ vi.mock('@/data/preferences', () => {
 
 vi.mock('expo-notifications', () => ({
     IosAuthorizationStatus: { NOT_DETERMINED: 0, DENIED: 1, AUTHORIZED: 2, PROVISIONAL: 3, EPHEMERAL: 4 },
+    AndroidImportance: { LOW: 2, DEFAULT: 3, HIGH: 4 },
     setNotificationHandler: vi.fn(),
+    setNotificationChannelAsync: notifMocks.setNotificationChannelAsync,
+    setBadgeCountAsync: notifMocks.setBadgeCountAsync,
+    getPresentedNotificationsAsync: notifMocks.getPresentedNotificationsAsync,
+    dismissNotificationAsync: notifMocks.dismissNotificationAsync,
+    registerTaskAsync: notifMocks.registerTaskAsync,
     getPermissionsAsync: () => Promise.resolve(state.perm),
     requestPermissionsAsync: () => Promise.resolve(state.requestPerm),
     getExpoPushTokenAsync: () =>
@@ -128,12 +157,26 @@ vi.mock('@memberjunction/core-entities', () => {
 });
 
 import {
+    ANDROID_CHANNEL_DEFAULT,
+    ANDROID_CHANNEL_HIGH,
+    ANDROID_CHANNEL_LOW,
+    EnsureAndroidNotificationChannels,
     GetExpoPushToken,
+    HandleSilentNotificationSync,
     RegisterDeviceToken,
     RegisterForPushNotifications,
     RequestNotificationPermission,
+    SetAppBadgeCount,
+    SILENT_NOTIFICATION_SYNC_TYPE,
     UnregisterDeviceToken,
 } from '@/data/services/notifications';
+import {
+    BACKGROUND_NOTIFICATION_SYNC_TASK,
+    ExtractSilentSyncDataFromBackgroundTaskPayload,
+    HandleBackgroundNotificationTaskPayload,
+    RegisterBackgroundNotificationSyncTask,
+    ResetBackgroundNotificationSyncRegistrationForTests,
+} from '@/data/services/background-notification-task';
 import { ParsePushTokenMap } from '@/data/services/push-token-store';
 
 beforeEach(() => {
@@ -339,5 +382,131 @@ describe('MJ: User Push Devices persistence (Slice 0B + 2B)', () => {
 
         expect(await UnregisterDeviceToken()).toBe(true);
         expect(state.pushDevices[0].IsActive).toBe(false);
+    });
+
+    it('stamps DeviceName, updates app badge count, and handles silent notification sync dismissal (PR 4)', async () => {
+        notifMocks.setBadgeCountAsync.mockClear();
+        notifMocks.dismissNotificationAsync.mockClear();
+        expect(await RegisterDeviceToken('ExponentPushToken[named]')).toBe(true);
+        expect(state.pushDevices[0].DeviceName).toBe("Amith's iPhone 16 Pro");
+
+        await SetAppBadgeCount(5);
+        expect(notifMocks.setBadgeCountAsync).toHaveBeenCalledWith(5);
+
+        notifMocks.getPresentedNotificationsAsync.mockResolvedValueOnce([
+            {
+                request: {
+                    identifier: 'os-req-1',
+                    content: { data: { notificationId: '11111111-1111-4111-8111-111111111111' } },
+                },
+            },
+            {
+                request: {
+                    identifier: 'os-req-2',
+                    content: { data: { notificationId: '22222222-2222-4222-8222-222222222222' } },
+                },
+            },
+        ]);
+
+        const handled = await HandleSilentNotificationSync({
+            type: SILENT_NOTIFICATION_SYNC_TYPE,
+            clearNotificationId: '11111111-1111-4111-8111-111111111111',
+            unreadCount: 1,
+        });
+        expect(handled).toBe(true);
+        expect(notifMocks.setBadgeCountAsync).toHaveBeenLastCalledWith(1);
+        expect(notifMocks.dismissNotificationAsync).toHaveBeenCalledTimes(1);
+        expect(notifMocks.dismissNotificationAsync).toHaveBeenCalledWith('os-req-1');
+
+        // Constants verified for Android channel registration
+        expect([ANDROID_CHANNEL_HIGH, ANDROID_CHANNEL_DEFAULT, ANDROID_CHANNEL_LOW]).toEqual([
+            'mj-high',
+            'mj-default',
+            'mj-low',
+        ]);
+        await EnsureAndroidNotificationChannels();
+    });
+
+    it('P2-1 & P1-2: dismisses coalesced clearNotificationIds arrays and handles Android/iOS background notification tasks', async () => {
+        notifMocks.setBadgeCountAsync.mockClear();
+        notifMocks.dismissNotificationAsync.mockClear();
+        notifMocks.registerTaskAsync.mockClear();
+        ResetBackgroundNotificationSyncRegistrationForTests();
+
+        // Background task registration defines task with TaskManager and registers with expo-notifications
+        const registered = await RegisterBackgroundNotificationSyncTask();
+        expect(registered).toBe(true);
+        expect(taskManagerMocks.defineTask).toHaveBeenCalledWith(
+            BACKGROUND_NOTIFICATION_SYNC_TASK,
+            expect.any(Function),
+        );
+        expect(notifMocks.registerTaskAsync).toHaveBeenCalledWith(BACKGROUND_NOTIFICATION_SYNC_TASK);
+
+        // Android headless FCM dataString shape carrying multiple coalesced clearNotificationIds
+        notifMocks.getPresentedNotificationsAsync.mockResolvedValueOnce([
+            {
+                request: {
+                    identifier: 'os-1',
+                    content: { data: { notificationId: '11111111-1111-4111-8111-111111111111' } },
+                },
+            },
+            {
+                request: {
+                    identifier: 'os-2',
+                    content: { data: { tag: 'mj-notif:22222222-2222-4222-8222-222222222222' } },
+                },
+            },
+            {
+                request: {
+                    identifier: 'os-3',
+                    content: { data: { notificationId: '33333333-3333-4333-8333-333333333333' } },
+                },
+            },
+        ]);
+
+        const handledAndroid = await HandleBackgroundNotificationTaskPayload({
+            data: {
+                notification: null,
+                data: {
+                    dataString: JSON.stringify({
+                        type: SILENT_NOTIFICATION_SYNC_TYPE,
+                        clearNotificationId: '22222222-2222-4222-8222-222222222222',
+                        clearNotificationIds: [
+                            '11111111-1111-4111-8111-111111111111',
+                            '22222222-2222-4222-8222-222222222222',
+                        ],
+                        unreadCount: 1,
+                    }),
+                },
+            },
+        });
+        expect(handledAndroid).toBe(true);
+        expect(notifMocks.setBadgeCountAsync).toHaveBeenLastCalledWith(1);
+        expect(notifMocks.dismissNotificationAsync).toHaveBeenCalledTimes(2);
+        expect(notifMocks.dismissNotificationAsync).toHaveBeenCalledWith('os-1');
+        expect(notifMocks.dismissNotificationAsync).toHaveBeenCalledWith('os-2');
+
+        // iOS APNs userInfo body shape + ignoring NotificationResponse tap events
+        expect(
+            ExtractSilentSyncDataFromBackgroundTaskPayload({
+                data: {
+                    body: {
+                        type: SILENT_NOTIFICATION_SYNC_TYPE,
+                        clearNotificationIds: ['44444444-4444-4444-8444-444444444444'],
+                        unreadCount: 0,
+                    },
+                },
+            }),
+        ).toEqual({
+            type: SILENT_NOTIFICATION_SYNC_TYPE,
+            clearNotificationIds: ['44444444-4444-4444-8444-444444444444'],
+            unreadCount: 0,
+        });
+        expect(
+            ExtractSilentSyncDataFromBackgroundTaskPayload({
+                actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+                notification: { request: { identifier: 'tap-1' } },
+            }),
+        ).toBeNull();
     });
 });

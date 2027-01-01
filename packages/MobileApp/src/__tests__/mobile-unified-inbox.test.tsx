@@ -74,7 +74,11 @@ import type {
     RunViewParams,
 } from '@memberjunction/core';
 import { SetAppearance } from '@/data/preferences';
-import { MJ_INBOX_ENTITY_NAME, MJ_USER_SETTINGS_ENTITY_NAME } from '@/data/services/inbox';
+import {
+    CountUnreadNotificationsFromMJ,
+    MJ_INBOX_ENTITY_NAME,
+    MJ_USER_SETTINGS_ENTITY_NAME,
+} from '@/data/services/inbox';
 import {
     BuildUnifiedInboxMessagesExtraFilter,
     BuildUnifiedInboxThreadsExtraFilter,
@@ -1063,5 +1067,36 @@ describe('MobileInboxScreen & MobileInboxThreadDetail interactive UI and Light/D
         );
         expect(screenSrc.match(hexPattern) ?? []).toEqual([]);
         expect(detailSrc.match(hexPattern) ?? []).toEqual([]);
+    });
+
+    it('P2-5 & P2-6: EnsureThreadVisible(PreferredSource=notifications) succeeds on cold start before first Refresh, and CountUnreadNotificationsFromMJ matches server filter', async () => {
+        const { provider } = createFullTenantProvider({
+            HasUnifiedInbox: true,
+            HasNotifications: true,
+        });
+        const store = MobileInboxStore.Instance;
+        // Cold start: store has NOT loaded yet
+        expect(store.GetSnapshot().Loaded).toBe(false);
+        expect(store.GetSnapshot().HasNotifications).toBe(false);
+
+        const result = await store.EnsureThreadVisible(NOTIF_1_ID, provider, undefined, {
+            PreferredSource: 'notifications',
+        });
+        expect(result).toBe('found');
+        expect(store.GetSnapshot().ActiveSource).toBe('notifications');
+        expect(store.GetSnapshot().State.SelectedThreadKey).toBe(NOTIF_1_ID);
+
+        // Authoritative server-matching unread count_only query
+        const countProvider = {
+            CurrentUser: { ID: USER_ID },
+            EntityByName: vi.fn((n: string) => (n === MJ_INBOX_ENTITY_NAME ? { Name: n } : undefined)),
+            RunView: vi.fn(async (params: RunViewParams) => {
+                expect(params.EntityName).toBe(MJ_INBOX_ENTITY_NAME);
+                expect(params.ExtraFilter).toBe(`UserID='${USER_ID}' AND Unread=1`);
+                expect(params.ResultType).toBe('count_only');
+                return { Success: true, Results: [], TotalRowCount: 7 };
+            }),
+        } as unknown as MockProvider;
+        expect(await CountUnreadNotificationsFromMJ(countProvider)).toBe(7);
     });
 });

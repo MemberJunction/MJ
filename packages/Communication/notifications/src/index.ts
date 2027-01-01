@@ -32,7 +32,12 @@
  * ```
  */
 
-export { NotificationEngine, RenderNotificationTemplatePreviewHtml } from './NotificationEngine';
+export {
+    NotificationEngine,
+    RenderNotificationTemplatePreviewHtml,
+    MapNotificationPriorityToPushOptions,
+    type MobilePushPriorityMapping,
+} from './NotificationEngine';
 export {
     SendNotificationParams,
     NotificationResult,
@@ -73,6 +78,18 @@ export {
     type ClientPresenceSession,
     type UserPresenceSnapshot,
 } from './client-presence';
+export {
+    ExpoPushReceiptPoller,
+    MIN_RECEIPT_POLL_AGE_MS,
+    MAX_RECEIPT_TICKET_TTL_MS,
+    MAX_PENDING_RECEIPT_TICKETS,
+    DEFAULT_RECEIPT_POLL_INTERVAL_MS,
+    type PendingExpoPushReceipt,
+    type ExpoPushReceiptFetchResult,
+    type ExpoPushReceiptFetcher,
+    type PendingExpoTicketEntry,
+    type ExpoPushReceiptPollSummary,
+} from './expo-push-receipt-poller';
 export {
     RegisterResourceSharedNotificationHandler,
     CreateResourceSharedHandler, createResourceSharedHandler,

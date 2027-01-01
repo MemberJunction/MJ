@@ -126,6 +126,7 @@ async function savePushTokenToEntity(
     token: string,
     platform: string,
     appSlug?: string | null,
+    deviceName?: string | null,
 ): Promise<boolean> {
     const candidates = await findExistingPushDevices(currentUser.ID, installationId, token, currentUser);
     // Prefer exact DeviceToken match first to avoid UQ_UserPushDevice_User_Provider_Token
@@ -146,6 +147,9 @@ async function savePushTokenToEntity(
     device.DeviceToken = token;
     device.InstallationID = installationId;
     device.AppSlug = appSlug?.trim() || null;
+    if (typeof deviceName === 'string' && deviceName.trim().length > 0) {
+        device.DeviceName = deviceName.trim().slice(0, 200);
+    }
     device.IsActive = true;
     device.LastSeenAt = new Date();
     device.LastError = null;
@@ -236,6 +240,7 @@ export async function SavePushToken(
     platform: string,
     contextUser?: UserInfo,
     appSlug?: string | null,
+    deviceName?: string | null,
 ): Promise<boolean> {
     const resolved = await resolveUser(contextUser);
     if (!resolved) {
@@ -244,7 +249,15 @@ export async function SavePushToken(
     }
 
     if (hasPushDevicesEntity(resolved.md)) {
-        return savePushTokenToEntity(resolved.md, resolved.user, installationId, token, platform, appSlug);
+        return savePushTokenToEntity(
+            resolved.md,
+            resolved.user,
+            installationId,
+            token,
+            platform,
+            appSlug,
+            deviceName,
+        );
     }
 
     return saveLegacyPushToken(resolved.user, installationId, token, platform);

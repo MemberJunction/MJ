@@ -252,5 +252,80 @@ describe('Notification Tap Deep Link Routing (Slice 2B)', () => {
             // Disabled plugin does not match
             expect(ResolveMobileRouteFromDeepLink(urlLink, [])).toBeNull();
         });
+
+        it('routes /app/inbox?notification=<id>, memberjunction://inbox?notification=<id>, and flat notificationId push payloads straight to Mobile Inbox (PR 4)', () => {
+            const notifId = '11111111-1111-4111-8111-111111111111';
+            expect(
+                ResolveMobileRouteFromDeepLink({ Url: `https://app.example.com/app/inbox?notification=${notifId}` }),
+            ).toEqual({
+                Pathname: '/(tabs)/(inbox)/inbox',
+                Params: { NotificationId: notifId },
+            });
+            expect(
+                ResolveMobileRouteFromDeepLink({ Route: `/app/inbox?notification=${notifId}` }),
+            ).toEqual({
+                Pathname: '/(tabs)/(inbox)/inbox',
+                Params: { NotificationId: notifId },
+            });
+            expect(
+                ResolveMobileRouteFromDeepLink({ Url: `memberjunction://inbox?notification=${notifId}` }),
+            ).toEqual({
+                Pathname: '/(tabs)/(inbox)/inbox',
+                Params: { NotificationId: notifId },
+            });
+            expect(
+                ResolveMobileRouteFromDeepLink({ Route: `/app/inbox/thr-42?notification=${notifId}` }),
+            ).toEqual({
+                Pathname: '/(tabs)/(inbox)/inbox',
+                Params: { NotificationId: notifId, ThreadKey: 'thr-42' },
+            });
+            const flatInbox = ExtractDeepLinkFromNotificationData({
+                notificationId: notifId,
+                inboxUrl: `https://app.example.com/app/inbox?notification=${notifId}`,
+            });
+            expect(ResolveMobileRouteFromDeepLink(flatInbox)).toEqual({
+                Pathname: '/(tabs)/(inbox)/inbox',
+                Params: { NotificationId: notifId },
+            });
+            const idOnly = ExtractDeepLinkFromNotificationData({
+                notificationId: notifId,
+            });
+            expect(ResolveMobileRouteFromDeepLink(idOnly)).toEqual({
+                Pathname: '/(tabs)/(inbox)/inbox',
+                Params: { NotificationId: notifId },
+            });
+        });
+
+        it('P1-1 regression: Full-privacy payloads with resourceEntityName + resourceRecordId + inboxUrl still route to /chat/[id] or /explorer/record/[id], not Inbox', () => {
+            const notifId = '33333333-3333-4333-8333-333333333333';
+            const convWithInboxFallback = ExtractDeepLinkFromNotificationData({
+                notificationId: notifId,
+                notificationType: 'Agent Completion',
+                resourceEntityName: 'MJ: Conversations',
+                resourceRecordId: 'conv-42',
+                inboxUrl: `https://app.example.com/app/inbox?notification=${notifId}`,
+            });
+            expect(ResolveMobileRouteFromDeepLink(convWithInboxFallback)).toEqual({
+                Pathname: '/chat/[id]',
+                Params: { Id: 'conv-42' },
+            });
+
+            const recordWithInboxFallback = ExtractDeepLinkFromNotificationData({
+                notificationId: notifId,
+                resourceEntityName: 'Accounts',
+                resourceRecordId: 'acct-7',
+                inboxUrl: `/app/inbox?notification=${notifId}`,
+            });
+            expect(ResolveMobileRouteFromDeepLink(recordWithInboxFallback)).toEqual({
+                Pathname: '/explorer/record/[id]',
+                Params: { Id: 'acct-7', Entity: 'Accounts' },
+            });
+
+            // Unsafe inboxUrl fails closed when no resource fields exist
+            const unsafeInboxUrl = ExtractDeepLinkFromNotificationData({
+                inboxUrl: 'javascript:alert(1)',
+            });
+            expect(ResolveMobileRouteFromDeepLink(unsafeInboxUrl)).toBeNull();
+        });
     });
 });
