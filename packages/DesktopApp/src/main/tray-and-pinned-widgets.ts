@@ -18,6 +18,7 @@ import {
 } from '@memberjunction/interactive-component-types';
 import {
     IsDisplayBounds,
+    type DesktopPlatform,
     type DesktopStateStore,
     type DisplayBounds,
     type ElectronBrowserWindow,
@@ -77,15 +78,24 @@ export interface DesktopTrayControllerOptions {
     readonly TrayHost: ElectronTrayHost;
     readonly WindowFactory: ElectronBrowserWindowFactory;
     readonly ScreenHost: ElectronScreenHost;
+    /** Active desktop OS platform (`darwin`, `win32`, `linux`) controlling Menu Bar title vs Tray badge. */
+    readonly Platform?: DesktopPlatform;
     /** Active brand display name used in tray tooltip, context menu labels, and popover window title. */
     readonly AppName?: string;
     readonly PreloadScriptPath?: string;
     readonly PopoverUrl?: string;
     readonly Widgets?: readonly TrayWidgetPlacement[];
+    readonly KeepRunningInBackground?: boolean;
+    readonly LaunchAtLogin?: boolean;
+    readonly NotificationsPaused?: boolean;
     readonly OnOpenMainShell?: () => void;
     readonly OnOpenInbox?: () => void;
     readonly OnQuickSummon?: () => void;
     readonly OnStartVoiceCall?: () => void;
+    readonly OnToggleKeepRunningInBackground?: (next: boolean) => void;
+    readonly OnToggleLaunchAtLogin?: (next: boolean) => void;
+    readonly OnTogglePauseNotifications?: (pauseOneHour: boolean) => void;
+    readonly OnOpenNotificationSettings?: () => void;
     readonly OnQuitApp?: () => void;
     readonly OnRecordOpenRequested?: (request: WidgetOpenRecordRequest) => Promise<void> | void;
 }
@@ -177,6 +187,7 @@ export class DesktopTrayController {
     private readonly trayHost: ElectronTrayHost;
     private readonly windowFactory: ElectronBrowserWindowFactory;
     private readonly screenHost: ElectronScreenHost;
+    private readonly platform: DesktopPlatform;
     private readonly appName: string;
     private readonly preloadScriptPath?: string;
     private readonly popoverUrl: string;
@@ -185,28 +196,49 @@ export class DesktopTrayController {
     private readonly onOpenInbox?: () => void;
     private readonly onQuickSummon?: () => void;
     private readonly onStartVoiceCall?: () => void;
+    private readonly onToggleKeepRunningInBackground?: (next: boolean) => void;
+    private readonly onToggleLaunchAtLogin?: (next: boolean) => void;
+    private readonly onTogglePauseNotifications?: (pauseOneHour: boolean) => void;
+    private readonly onOpenNotificationSettings?: () => void;
     private readonly onQuitApp?: () => void;
     private readonly onRecordOpenRequested?: (request: WidgetOpenRecordRequest) => Promise<void> | void;
 
     private popoverWindow: ElectronBrowserWindow | null = null;
     private readonly unsubscribers: Array<() => void> = [];
     private inboxAvailable = true;
+    private unreadCount = 0;
+    private keepRunningInBackground: boolean;
+    private launchAtLogin: boolean;
+    private notificationsPaused: boolean;
     private initialized = false;
 
     constructor(options: DesktopTrayControllerOptions) {
         this.trayHost = options.TrayHost;
         this.windowFactory = options.WindowFactory;
         this.screenHost = options.ScreenHost;
+        this.platform = options.Platform ?? (typeof process !== 'undefined' && process.platform === 'darwin' ? 'darwin' : typeof process !== 'undefined' && process.platform === 'win32' ? 'win32' : 'linux');
         this.appName = options.AppName?.trim() || 'MemberJunction';
         this.preloadScriptPath = options.PreloadScriptPath;
         this.popoverUrl = options.PopoverUrl ?? 'app://mj-shell/tray.html';
         this.widgets = [...(options.Widgets ?? DEFAULT_TRAY_WIDGET_PLACEMENTS)];
+        this.keepRunningInBackground = options.KeepRunningInBackground ?? true;
+        this.launchAtLogin = options.LaunchAtLogin ?? false;
+        this.notificationsPaused = options.NotificationsPaused ?? false;
         this.onOpenMainShell = options.OnOpenMainShell;
         this.onOpenInbox = options.OnOpenInbox;
         this.onQuickSummon = options.OnQuickSummon;
         this.onStartVoiceCall = options.OnStartVoiceCall;
+        this.onToggleKeepRunningInBackground = options.OnToggleKeepRunningInBackground;
+        this.onToggleLaunchAtLogin = options.OnToggleLaunchAtLogin;
+        this.onTogglePauseNotifications = options.OnTogglePauseNotifications;
+        this.onOpenNotificationSettings = options.OnOpenNotificationSettings;
         this.onQuitApp = options.OnQuitApp;
         this.onRecordOpenRequested = options.OnRecordOpenRequested;
+    }
+
+    /** Returns the current unread notification count reflected on the tray icon/title. */
+    public get UnreadCount(): number {
+        return this.unreadCount;
     }
 
     /** Returns the live tray popover window handle, if created and not destroyed. */
@@ -227,13 +259,68 @@ export class DesktopTrayController {
     /** Initializes the OS tray tooltip, context menu, and click-to-toggle handler. */
     public Initialize(): void {
         this.initialized = true;
-        this.trayHost.SetToolTip(this.appName);
+        this.applyUnreadVisuals();
         this.trayHost.SetContextMenu(this.buildContextMenuItems());
         this.unsubscribers.push(
             this.trayHost.OnClick((bounds) => {
                 void this.TogglePopover(bounds);
             })
         );
+    }
+
+    /**
+     * Updates the live unread notification badge across macOS Menu Bar (`tray.setTitle`),
+     * Windows/Linux badged tray icon (`SetUnreadBadge`), and tray tooltip (`${appName} — N unread`).
+     */
+    public SetUnreadCount(count: number): number {
+        const clamped = Math.max(0, Math.floor(Number.isFinite(count) ? count : 0));
+        this.unreadCount = clamped;
+        if (this.initialized) {
+            this.applyUnreadVisuals();
+        }
+        return clamped;
+    }
+
+    /** Updates tray context-menu resident/pause toggle states and refreshes the native menu. */
+    public SetResidentMenuState(state: {
+        readonly KeepRunningInBackground?: boolean;
+        readonly LaunchAtLogin?: boolean;
+        readonly NotificationsPaused?: boolean;
+    }): void {
+        let changed = false;
+        if (
+            state.KeepRunningInBackground !== undefined &&
+            state.KeepRunningInBackground !== this.keepRunningInBackground
+        ) {
+            this.keepRunningInBackground = state.KeepRunningInBackground;
+            changed = true;
+        }
+        if (state.LaunchAtLogin !== undefined && state.LaunchAtLogin !== this.launchAtLogin) {
+            this.launchAtLogin = state.LaunchAtLogin;
+            changed = true;
+        }
+        if (
+            state.NotificationsPaused !== undefined &&
+            state.NotificationsPaused !== this.notificationsPaused
+        ) {
+            this.notificationsPaused = state.NotificationsPaused;
+            changed = true;
+        }
+        if (changed && this.initialized) {
+            this.trayHost.SetContextMenu(this.buildContextMenuItems());
+        }
+    }
+
+    private applyUnreadVisuals(): void {
+        const tooltip =
+            this.unreadCount > 0 ? `${this.appName} — ${this.unreadCount} unread` : this.appName;
+        this.trayHost.SetToolTip(tooltip);
+        if (this.platform === 'darwin') {
+            const titleText =
+                this.unreadCount > 0 ? (this.unreadCount > 99 ? '99+' : String(this.unreadCount)) : '';
+            this.trayHost.SetTitle?.(titleText);
+        }
+        this.trayHost.SetUnreadBadge?.(this.unreadCount);
     }
 
     /**
@@ -289,6 +376,55 @@ export class DesktopTrayController {
                 Label: `Open ${this.appName} Window`,
                 OnClick: () => this.onOpenMainShell?.(),
             },
+            ...(this.onTogglePauseNotifications ||
+            this.onToggleKeepRunningInBackground ||
+            this.onToggleLaunchAtLogin ||
+            this.onOpenNotificationSettings
+                ? [{ Id: 'tray-sep-settings', Label: '', Type: 'separator' as const }]
+                : []),
+            ...(this.onTogglePauseNotifications
+                ? [
+                      {
+                          Id: 'tray-toggle-pause-notifications',
+                          Label: this.notificationsPaused
+                              ? 'Resume Notifications'
+                              : 'Pause Notifications (1h)',
+                          OnClick: () => this.onTogglePauseNotifications?.(!this.notificationsPaused),
+                      },
+                  ]
+                : []),
+            ...(this.onToggleKeepRunningInBackground
+                ? [
+                      {
+                          Id: 'tray-keep-running-background',
+                          Label: 'Keep Running in Background',
+                          Type: 'checkbox' as const,
+                          Checked: this.keepRunningInBackground,
+                          OnClick: () =>
+                              this.onToggleKeepRunningInBackground?.(!this.keepRunningInBackground),
+                      },
+                  ]
+                : []),
+            ...(this.onToggleLaunchAtLogin
+                ? [
+                      {
+                          Id: 'tray-launch-at-login',
+                          Label: 'Start at Login',
+                          Type: 'checkbox' as const,
+                          Checked: this.launchAtLogin,
+                          OnClick: () => this.onToggleLaunchAtLogin?.(!this.launchAtLogin),
+                      },
+                  ]
+                : []),
+            ...(this.onOpenNotificationSettings
+                ? [
+                      {
+                          Id: 'tray-open-notification-settings',
+                          Label: 'OS Notification Settings...',
+                          OnClick: () => this.onOpenNotificationSettings?.(),
+                      },
+                  ]
+                : []),
             ...(this.onQuitApp
                 ? [
                       { Id: 'tray-sep-quit', Label: '', Type: 'separator' as const },

@@ -102,11 +102,12 @@ export interface MjNotetakerDeepLink {
     readonly SessionId: string;
 }
 
-/** Parsed `<scheme>://inbox` or `<scheme>://inbox/:threadKey` Unified Inbox handoff route. */
+/** Parsed `<scheme>://inbox` or `<scheme>://inbox/:threadKey?notification=:id` Unified Inbox handoff route. */
 export interface MjInboxDeepLink {
     readonly Kind: 'inbox';
     readonly RawUrl: string;
     readonly ThreadKey?: string;
+    readonly NotificationId?: string;
 }
 
 /** Parsed `mj://auth/callback?code=...&state=...` OAuth 2.0 PKCE callback route (main-process only). */
@@ -160,7 +161,7 @@ export interface DesktopNotificationInput {
 /** Outcome returned by {@link DesktopNotificationManager.ShowNotification}. */
 export interface DesktopNotificationDispatchResult {
     readonly Delivered: boolean;
-    readonly SuppressedReason?: 'unsupported' | 'do-not-disturb';
+    readonly SuppressedReason?: 'unsupported' | 'do-not-disturb' | 'screen-share' | 'paused';
     readonly BadgeCount: number;
 }
 
@@ -191,12 +192,16 @@ export class DesktopNotificationManager {
     private readonly onAction?: DesktopNotificationManagerOptions['OnAction'];
     private unreadBadgeCount = 0;
     private manualDndOverride: boolean | undefined;
+    private screenShareActive = false;
+    private pausedUntilMs: number | null = null;
+    private readonly nowProvider: () => number;
 
-    constructor(options: DesktopNotificationManagerOptions) {
+    constructor(options: DesktopNotificationManagerOptions & { readonly Now?: () => number }) {
         this.notificationFactory = options.NotificationFactory;
         this.appHost = options.AppHost;
         this.allowUrgentDuringDnd = options.AllowUrgentDuringDnd ?? true;
         this.onAction = options.OnAction;
+        this.nowProvider = options.Now ?? (() => Date.now());
     }
 
     /** Returns the current unread badge count tracked by the notification manager. */
@@ -207,6 +212,48 @@ export class DesktopNotificationManager {
     /** Overrides Do Not Disturb mode explicitly (or clears override with `undefined`). */
     public SetDoNotDisturbOverride(enabled: boolean | undefined): void {
         this.manualDndOverride = enabled;
+    }
+
+    /** Marks whether the user is actively screen-sharing so OS banners are automatically shielded. */
+    public SetScreenShareActive(active: boolean): void {
+        this.screenShareActive = active;
+    }
+
+    /** Returns `true` when screen-share notification shielding is active. */
+    public get IsScreenShareActive(): boolean {
+        return this.screenShareActive;
+    }
+
+    /** Pauses native OS notifications until the supplied ISO timestamp (or clears pause with `null`). */
+    public SetPausedUntil(isoTimestamp: string | null): string | null {
+        if (!isoTimestamp) {
+            this.pausedUntilMs = null;
+            return null;
+        }
+        const parsed = Date.parse(isoTimestamp);
+        if (!Number.isFinite(parsed) || parsed <= this.nowProvider()) {
+            this.pausedUntilMs = null;
+            return null;
+        }
+        this.pausedUntilMs = parsed;
+        return new Date(parsed).toISOString();
+    }
+
+    /** Returns the active pause-until ISO timestamp, or `null` when notifications are not paused. */
+    public get PausedUntilIso(): string | null {
+        if (this.pausedUntilMs === null) {
+            return null;
+        }
+        if (this.pausedUntilMs <= this.nowProvider()) {
+            this.pausedUntilMs = null;
+            return null;
+        }
+        return new Date(this.pausedUntilMs).toISOString();
+    }
+
+    /** Returns `true` when notifications are currently paused by the user. */
+    public get IsPaused(): boolean {
+        return this.PausedUntilIso !== null;
     }
 
     /** Returns `true` when Do Not Disturb is active via manual override or OS host check. */
@@ -232,7 +279,7 @@ export class DesktopNotificationManager {
 
     /**
      * Dispatches a native OS notification with optional action buttons and badge increment,
-     * honoring Do Not Disturb suppression for non-urgent notifications.
+     * honoring pause windows, screen-share shielding, and Do Not Disturb suppression.
      */
     public ShowNotification(input: DesktopNotificationInput): DesktopNotificationDispatchResult {
         const nextBadge = input.IncrementBadge
@@ -241,6 +288,14 @@ export class DesktopNotificationManager {
 
         if (!this.notificationFactory.IsSupported()) {
             return { Delivered: false, SuppressedReason: 'unsupported', BadgeCount: nextBadge };
+        }
+
+        if (this.IsPaused) {
+            return { Delivered: false, SuppressedReason: 'paused', BadgeCount: nextBadge };
+        }
+
+        if (this.screenShareActive && !input.Urgent) {
+            return { Delivered: false, SuppressedReason: 'screen-share', BadgeCount: nextBadge };
         }
 
         const dndActive = this.IsDoNotDisturbActive();
@@ -376,15 +431,26 @@ export function ParseMjDeepLink(rawUrl: string, allowedSchemes?: readonly string
                 RawUrl: trimmed,
                 SessionId: rawSegments[0],
             };
-        case 'inbox':
+        case 'inbox': {
             if (rawSegments.length > 1) {
                 return null;
             }
+            const rawNotificationId = parsed.searchParams.get('notification')?.trim();
+            const notificationId =
+                rawNotificationId &&
+                !DEEP_LINK_CONTROL_CHAR_PATTERN.test(rawNotificationId) &&
+                !rawNotificationId.includes('..') &&
+                !rawNotificationId.includes('/') &&
+                !rawNotificationId.includes('\\')
+                    ? rawNotificationId
+                    : undefined;
             return {
                 Kind: 'inbox',
                 RawUrl: trimmed,
                 ...(rawSegments.length === 1 ? { ThreadKey: rawSegments[0] } : {}),
+                ...(notificationId ? { NotificationId: notificationId } : {}),
             };
+        }
         case 'auth':
             return parseAuthCallbackDeepLink(trimmed, rawSegments, parsed.searchParams);
         case 'open':

@@ -395,8 +395,18 @@ describe('ShellComponent desktop wiring helpers', () => {
     });
 
     it('maps MJUserNotificationEntity records into valid DesktopCompanionRecentItem entries', () => {
-      const mockNotifications: readonly Pick<MJUserNotificationEntity, 'ID' | 'Title' | 'Message' | 'ResourceRecordID'>[] = [
-        { ID: 'n-1', Title: 'Approval Needed', Message: 'Review Q4 budget', ResourceRecordID: 'rec-42' },
+      const createdAt = new Date('2026-12-31T18:00:00.000Z');
+      const mockNotifications = [
+        {
+          ID: 'n-1',
+          Title: 'Approval Needed',
+          Message: 'Review Q4 budget',
+          ResourceRecordID: 'rec-42',
+          NeedsAction: true,
+          Priority: 'High' as const,
+          Unread: true,
+          __mj_CreatedAt: createdAt,
+        },
         { ID: 'n-2', Title: 'Ping', Message: 'Ping', ResourceRecordID: null },
         { ID: '  ', Title: 'Invalid empty ID', Message: null, ResourceRecordID: null },
       ];
@@ -406,13 +416,21 @@ describe('ShellComponent desktop wiring helpers', () => {
           Id: 'n-1',
           Kind: 'notification',
           Title: 'Approval Needed',
+          NotificationId: 'n-1',
+          InboxPath: '/app/inbox?notification=n-1',
           Subtitle: 'Review Q4 budget',
           RecordKey: 'rec-42',
+          NeedsAction: true,
+          Priority: 'High',
+          IsUnread: true,
+          CreatedAt: '2026-12-31T18:00:00.000Z',
         },
         {
           Id: 'n-2',
           Kind: 'notification',
           Title: 'Ping',
+          NotificationId: 'n-2',
+          InboxPath: '/app/inbox?notification=n-2',
         },
       ]);
       expect(MapUserNotificationsToCompanionItems(null)).toEqual([]);

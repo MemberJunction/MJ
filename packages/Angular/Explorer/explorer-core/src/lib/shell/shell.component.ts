@@ -20,7 +20,7 @@ import {
   type MeetActiveSessionSnapshot
 } from '@memberjunction/ng-base-application';
 import { Metadata, EntityInfo, LogStatus, LogError, StartupManager, CompositeKey, EncodeNewRecordValuesForURL, IsNewEntityRecordUrlId, NEW_ENTITY_RECORD_URL_ID, NEW_RECORD_VALUES_QUERY_PARAM, RecordUrlMatchesTab, ResourceUrlsEquivalent, type IMetadataProvider } from '@memberjunction/core';
-import { MJEventType, MJGlobal, uuidv4 , UUIDsEqual } from '@memberjunction/global';
+import { MJEventType, MJGlobal, NormalizeUUID, uuidv4, UUIDsEqual } from '@memberjunction/global';
 import { INBOX_APPLICATION_ID } from '@memberjunction/notifications-core';
 import { EventCodes, NavigationService, SharedService, SYSTEM_APP_ID, TitleService, DeveloperModeService, ThemeService, HomeAppPinService, ActivityService, ActivityItem, SetRecordOpenStyle, RecordOpenStyle, IsRecordsRegionTab, IsRecordsTabConfiguration, NormalizeRecordIdForMatch, FormatEntityRecordDisplayTitle, ResolveRecordTabDisplayTitle, FORM_MODE_QUERY_PARAM, ReadStandardFormQuery, FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem, ResolveRetiredApplication } from '@memberjunction/ng-shared';
 import { StartupValidationService } from '../services/startup-validation.service';
@@ -322,7 +322,11 @@ export function ResolveDesktopCompanionBrandName(
 
 /** Maps `MJ: User Notifications` records into strongly-typed desktop companion tray items. */
 export function MapUserNotificationsToCompanionItems(
-  notifications: readonly Pick<MJUserNotificationEntity, 'ID' | 'Title' | 'Message' | 'ResourceRecordID'>[] | null | undefined
+  notifications:
+    | readonly (Pick<MJUserNotificationEntity, 'ID' | 'Title' | 'Message' | 'ResourceRecordID'> &
+        Partial<Pick<MJUserNotificationEntity, 'NeedsAction' | 'Priority' | 'Unread' | '__mj_CreatedAt'>>)[]
+    | null
+    | undefined
 ): DesktopCompanionRecentItem[] {
   if (!Array.isArray(notifications) || notifications.length === 0) {
     return [];
@@ -341,12 +345,28 @@ export function MapUserNotificationsToCompanionItems(
       typeof notification.ResourceRecordID === 'string' && notification.ResourceRecordID.trim().length > 0
         ? notification.ResourceRecordID.trim()
         : undefined;
+    const createdAt =
+      notification.__mj_CreatedAt instanceof Date
+        ? notification.__mj_CreatedAt.toISOString()
+        : typeof notification.__mj_CreatedAt === 'string' && notification.__mj_CreatedAt.trim().length > 0
+          ? notification.__mj_CreatedAt.trim()
+          : undefined;
+    const priority =
+      notification.Priority === 'Low' || notification.Priority === 'Normal' || notification.Priority === 'High'
+        ? notification.Priority
+        : undefined;
     items.push({
       Id: id,
       Kind: 'notification',
       Title: title,
+      NotificationId: id,
+      InboxPath: `/app/inbox?notification=${encodeURIComponent(id)}`,
       ...(subtitle ? { Subtitle: subtitle } : {}),
       ...(recordKey ? { RecordKey: recordKey } : {}),
+      ...(typeof notification.NeedsAction === 'boolean' ? { NeedsAction: notification.NeedsAction } : {}),
+      ...(priority ? { Priority: priority } : {}),
+      ...(typeof notification.Unread === 'boolean' ? { IsUnread: notification.Unread } : {}),
+      ...(createdAt ? { CreatedAt: createdAt } : {}),
     });
   }
   return items;
@@ -5526,6 +5546,48 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         ? this.meetActiveSession.State$.pipe(map(MapMeetSessionToMiniBarPatch))
         : undefined,
     });
+    this.subscribeDesktopCompanionNotificationActions();
+  }
+
+  /** Handles Tray Popover quick actions (e.g., inline Mark Read) pushed from Electron main. */
+  private subscribeDesktopCompanionNotificationActions(): void {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const bridge = Reflect.get(window, 'mjDesktopBridge');
+    const companion = bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'Companion') : null;
+    const onAction =
+      companion && typeof companion === 'object' ? Reflect.get(companion, 'OnNotificationAction') : null;
+    if (typeof onAction !== 'function') {
+      return;
+    }
+    const unsubscribe = onAction((payload: Record<string, string | number | boolean | null>) => {
+      if (payload?.['Action'] === 'mark-read' && typeof payload['NotificationId'] === 'string') {
+        void this.markCompanionNotificationRead(payload['NotificationId']);
+      }
+    });
+    if (typeof unsubscribe === 'function') {
+      this.presenceCleanupFns.push(unsubscribe);
+    }
+  }
+
+  private async markCompanionNotificationRead(notificationId: string): Promise<void> {
+    const trimmed = notificationId.trim();
+    if (!trimmed) {
+      return;
+    }
+    const target = UserInfoEngine.Instance.UserNotifications.find((n) => UUIDsEqual(n.ID, trimmed));
+    if (!target || !target.Unread) {
+      return;
+    }
+    target.Unread = false;
+    MJNotificationService.UpdateNotificationObservables();
+    void this.osNotificationService?.Dismiss(`mj-notif:${NormalizeUUID(trimmed)}`);
+    const saved = await target.Save();
+    if (!saved) {
+      target.Unread = true;
+      MJNotificationService.UpdateNotificationObservables();
+    }
   }
 
   /** Emits the signed-in user's display name plus active brand/server metadata to the desktop companion sync stream. */

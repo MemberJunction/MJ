@@ -8,6 +8,7 @@ import type { CompanionRecentItem } from '../../src/main/desktop-companion-windo
 import {
   DesktopCompanionBridgeService,
   type DesktopMediaPermissionsView,
+  type DesktopResidentSettingsView,
 } from './desktop-companion-bridge.service';
 import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
 
@@ -151,35 +152,130 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
 
           <section class="mj-tray-section mj-tray-section-grow">
             <div class="mj-tray-section-header">
-              <span>Recent Notifications &amp; Approvals</span>
-              @if (summary.UnreadNotificationCount > 0) {
-                <span class="mj-tray-unread-pill">{{ summary.UnreadNotificationCount }}</span>
-              }
-            </div>
-            <div class="mj-tray-list">
-              @for (item of summary.RecentNotifications; track item.Id) {
+              <span>Notifications</span>
+              <div class="mj-tray-section-header-right">
+                @if (summary.UnreadNotificationCount > 0) {
+                  <span class="mj-tray-unread-pill" data-testid="tray-unread-count">{{ summary.UnreadNotificationCount }}</span>
+                }
                 <button
                   type="button"
-                  class="mj-tray-item"
-                  (click)="OnOpenNotificationItem(item)"
+                  class="mj-tray-link-btn"
+                  [title]="IsNotificationsPaused ? 'Resume OS notifications' : 'Pause OS notifications for 1 hour'"
+                  data-testid="tray-pause-toggle-btn"
+                  (click)="OnTogglePauseOneHour()"
                 >
-                  <span class="mj-tray-item-icon" aria-hidden="true">
-                    <i [class]="item.Kind === 'approval' ? 'fa-solid fa-check-double' : 'fa-solid fa-bell'"></i>
-                  </span>
-                  <span class="mj-tray-item-text">
-                    <span class="mj-tray-item-title">{{ item.Title }}</span>
-                    @if (item.Subtitle) {
-                      <span class="mj-tray-item-sub">{{ item.Subtitle }}</span>
-                    }
-                  </span>
+                  <i [class]="IsNotificationsPaused ? 'fa-solid fa-bell-slash' : 'fa-regular fa-clock'" aria-hidden="true"></i>
+                  <span>{{ IsNotificationsPaused ? 'Paused' : 'Pause 1h' }}</span>
                 </button>
-              } @empty {
+              </div>
+            </div>
+            <div class="mj-tray-list">
+              @if (GetNeedsYouItems(summary.RecentNotifications).length > 0) {
+                <div class="mj-tray-group-label" data-testid="tray-needs-you-header">Needs you</div>
+                @for (item of GetNeedsYouItems(summary.RecentNotifications); track item.Id) {
+                  <div class="mj-tray-item-row is-needs-action" [class.is-unread]="item.IsUnread !== false">
+                    <button
+                      type="button"
+                      class="mj-tray-item"
+                      (click)="OnOpenNotificationItem(item)"
+                    >
+                      <span class="mj-tray-item-icon is-needs-action" aria-hidden="true">
+                        <i [class]="item.Kind === 'approval' ? 'fa-solid fa-check-double' : 'fa-solid fa-circle-exclamation'"></i>
+                      </span>
+                      <span class="mj-tray-item-text">
+                        <span class="mj-tray-item-title">{{ item.Title }}</span>
+                        @if (item.Subtitle) {
+                          <span class="mj-tray-item-sub">{{ item.Subtitle }}</span>
+                        }
+                      </span>
+                    </button>
+                    @if (item.IsUnread !== false && (item.NotificationId || item.Id)) {
+                      <button
+                        type="button"
+                        class="mj-tray-mark-read-btn"
+                        title="Mark as read"
+                        data-testid="tray-mark-read-btn"
+                        (click)="OnMarkItemRead($event, item)"
+                      >
+                        <i class="fa-solid fa-check" aria-hidden="true"></i>
+                      </button>
+                    }
+                  </div>
+                }
+              }
+              @if (GetRecentItems(summary.RecentNotifications).length > 0) {
+                @if (GetNeedsYouItems(summary.RecentNotifications).length > 0) {
+                  <div class="mj-tray-group-label">Recent</div>
+                }
+                @for (item of GetRecentItems(summary.RecentNotifications); track item.Id) {
+                  <div class="mj-tray-item-row" [class.is-unread]="item.IsUnread !== false">
+                    <button
+                      type="button"
+                      class="mj-tray-item"
+                      (click)="OnOpenNotificationItem(item)"
+                    >
+                      <span class="mj-tray-item-icon" aria-hidden="true">
+                        <i class="fa-solid fa-bell"></i>
+                      </span>
+                      <span class="mj-tray-item-text">
+                        <span class="mj-tray-item-title">{{ item.Title }}</span>
+                        @if (item.Subtitle) {
+                          <span class="mj-tray-item-sub">{{ item.Subtitle }}</span>
+                        }
+                      </span>
+                    </button>
+                    @if (item.IsUnread !== false && (item.NotificationId || item.Id)) {
+                      <button
+                        type="button"
+                        class="mj-tray-mark-read-btn"
+                        title="Mark as read"
+                        data-testid="tray-mark-read-btn"
+                        (click)="OnMarkItemRead($event, item)"
+                      >
+                        <i class="fa-solid fa-check" aria-hidden="true"></i>
+                      </button>
+                    }
+                  </div>
+                }
+              }
+              @if (summary.RecentNotifications.length === 0) {
                 <div class="mj-tray-empty">
                   <i class="fa-regular fa-circle-check" aria-hidden="true"></i>
                   <span>All caught up — no pending approvals or unread alerts.</span>
                 </div>
               }
             </div>
+          </section>
+
+          <section class="mj-tray-resident-bar" data-testid="tray-resident-controls">
+            <label class="mj-tray-toggle-label">
+              <input
+                type="checkbox"
+                data-testid="tray-launch-at-login-checkbox"
+                [checked]="ResidentSettings.LaunchAtLogin"
+                (change)="OnToggleLaunchAtLogin($event)"
+              />
+              <span>Start at login</span>
+            </label>
+            <label class="mj-tray-toggle-label">
+              <input
+                type="checkbox"
+                data-testid="tray-keep-running-checkbox"
+                [checked]="ResidentSettings.KeepRunningInBackground"
+                (change)="OnToggleKeepRunning($event)"
+              />
+              <span>Keep in tray</span>
+            </label>
+            <button
+              type="button"
+              class="mj-tray-link-btn"
+              title="Open OS Notification Settings"
+              data-testid="tray-os-notif-settings-btn"
+              (click)="OnOpenNotificationSettings()"
+            >
+              <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+              <span>OS Alerts</span>
+            </button>
           </section>
 
           <footer class="mj-tray-footer">
@@ -561,6 +657,84 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       white-space: nowrap;
     }
 
+    .mj-tray-section-header-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .mj-tray-group-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--mj-text-muted);
+      padding: 4px 2px 2px;
+    }
+
+    .mj-tray-item-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .mj-tray-item-row .mj-tray-item {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .mj-tray-item-row.is-needs-action .mj-tray-item-icon {
+      background: var(--mj-status-warning-bg);
+      color: var(--mj-status-warning-text);
+    }
+
+    .mj-tray-mark-read-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      border: 1px solid var(--mj-border-subtle);
+      background: var(--mj-bg-surface-card);
+      color: var(--mj-text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      font-size: 11px;
+    }
+
+    .mj-tray-mark-read-btn:hover {
+      background: var(--mj-bg-surface-hover);
+      color: var(--mj-brand-primary);
+      border-color: var(--mj-brand-primary);
+    }
+
+    .mj-tray-resident-bar {
+      padding: 7px 14px;
+      border-top: 1px solid var(--mj-border-subtle);
+      background: var(--mj-bg-surface-card);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+      font-size: 11px;
+      color: var(--mj-text-secondary);
+    }
+
+    .mj-tray-toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .mj-tray-toggle-label input {
+      accent-color: var(--mj-brand-primary);
+      cursor: pointer;
+    }
+
     .mj-tray-empty {
       flex: 1;
       padding: 18px 12px;
@@ -636,6 +810,20 @@ export class DesktopTrayPopoverComponent implements OnInit {
     Camera: 'unknown',
     Screen: 'unknown',
   };
+  public ResidentSettings: DesktopResidentSettingsView = {
+    KeepRunningInBackground: true,
+    LaunchAtLogin: false,
+    WindowsTrayNoticeShown: false,
+    PausedUntilIso: null,
+  };
+
+  public get IsNotificationsPaused(): boolean {
+    if (!this.ResidentSettings.PausedUntilIso) {
+      return false;
+    }
+    const ts = Date.parse(this.ResidentSettings.PausedUntilIso);
+    return Number.isFinite(ts) && ts > Date.now();
+  }
 
   public get ShortcutLabel(): string {
     return this.companion.Platform === 'darwin' ? '⌥Space' : 'Alt+Space';
@@ -644,11 +832,56 @@ export class DesktopTrayPopoverComponent implements OnInit {
   public ngOnInit(): void {
     void this.companion.RefreshCompanionState();
     void this.RefreshPermissions();
+    void this.RefreshResidentSettings();
   }
 
   public async RefreshPermissions(): Promise<void> {
     this.Permissions = await this.companion.GetAllPermissions();
     this.cdr.markForCheck();
+  }
+
+  public async RefreshResidentSettings(): Promise<void> {
+    this.ResidentSettings = await this.companion.GetResidentSettings();
+    this.cdr.markForCheck();
+  }
+
+  public GetNeedsYouItems(items: readonly CompanionRecentItem[]): readonly CompanionRecentItem[] {
+    return items.filter((item) => item.NeedsAction === true || item.Kind === 'approval');
+  }
+
+  public GetRecentItems(items: readonly CompanionRecentItem[]): readonly CompanionRecentItem[] {
+    return items.filter((item) => item.NeedsAction !== true && item.Kind !== 'approval');
+  }
+
+  public async OnTogglePauseOneHour(): Promise<void> {
+    const ONE_HOUR_MS = 60 * 60 * 1000; // 1-hour notification pause matching Tray context menu and Notification Preferences
+    const nextIso = this.IsNotificationsPaused ? null : new Date(Date.now() + ONE_HOUR_MS).toISOString();
+    this.ResidentSettings = await this.companion.SetResidentSettings({ PausedUntilIso: nextIso });
+    this.cdr.markForCheck();
+  }
+
+  public async OnToggleLaunchAtLogin(event: Event): Promise<void> {
+    const checked = (event.target as HTMLInputElement).checked;
+    this.ResidentSettings = await this.companion.SetResidentSettings({ LaunchAtLogin: checked });
+    this.cdr.markForCheck();
+  }
+
+  public async OnToggleKeepRunning(event: Event): Promise<void> {
+    const checked = (event.target as HTMLInputElement).checked;
+    this.ResidentSettings = await this.companion.SetResidentSettings({ KeepRunningInBackground: checked });
+    this.cdr.markForCheck();
+  }
+
+  public async OnOpenNotificationSettings(): Promise<void> {
+    await this.companion.OpenNotificationSettings();
+  }
+
+  public OnMarkItemRead(event: Event, item: CompanionRecentItem): void {
+    event.stopPropagation();
+    const notificationId = item.NotificationId ?? item.Id;
+    if (notificationId) {
+      void this.companion.MarkNotificationRead(notificationId);
+    }
   }
 
   public OnTalkToAgent(agentId?: string, agentName?: string): void {
@@ -690,6 +923,25 @@ export class DesktopTrayPopoverComponent implements OnInit {
 
   public OnOpenNotificationItem(item: CompanionRecentItem): void {
     void this.companion.HideTrayPopover();
+    const notificationId = item.NotificationId ?? (item.Kind === 'notification' ? item.Id : undefined);
+    if (item.InboxPath) {
+      void this.companion.SubmitQuickSummon({
+        Route: 'explorer',
+        AppSlug: 'inbox',
+        WebPath: item.InboxPath,
+        ...(notificationId ? { NotificationId: notificationId } : {}),
+      });
+      return;
+    }
+    if (notificationId) {
+      void this.companion.SubmitQuickSummon({
+        Route: 'explorer',
+        AppSlug: 'inbox',
+        NotificationId: notificationId,
+        WebPath: `/app/inbox?notification=${encodeURIComponent(notificationId)}`,
+      });
+      return;
+    }
     void this.companion.SubmitQuickSummon({
       ...(item.ConversationId ? { ConversationId: item.ConversationId, Route: 'chat' } : {}),
       ...(item.EntityName ? { EntityName: item.EntityName, Route: 'explorer' } : {}),

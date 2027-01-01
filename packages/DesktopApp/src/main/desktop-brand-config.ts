@@ -17,6 +17,7 @@ import {
 
 /** Default brand-neutral desktop runtime identity constants. */
 export const DEFAULT_DESKTOP_BRAND_SLUG = 'memberjunction';
+export const DEFAULT_DESKTOP_APP_ID = 'org.memberjunction.desktop';
 export const DEFAULT_DESKTOP_BRAND_DISPLAY_NAME = 'MemberJunction Desktop';
 export const DEFAULT_DESKTOP_BRAND_SCHEME = 'mj';
 export const DEFAULT_DESKTOP_BRAND_API_URL = 'http://localhost:4000/graphql';
@@ -154,6 +155,8 @@ export interface DesktopBrandUpdateDefaults {
 
 /** Combined main-process resolved brand result. */
 export interface ResolvedDesktopBrandBundle {
+    /** Application ID used for Windows AppUserModelID (`app.setAppUserModelId`) and OS notifications. */
+    readonly AppId: string;
     readonly RuntimeConfig: DesktopSafeRuntimeBrandConfig;
     readonly OpenAppsManifest: DesktopRuntimeOpenAppsManifest;
     readonly UpdateDefaults: DesktopBrandUpdateDefaults;
@@ -557,7 +560,15 @@ export function ResolveDesktopRuntimeBrandBundle(options: {
                   ? updateProvider !== 'generic'
                   : !isCustomBrand;
 
+    const rawIdentity = isRecord(parsedRaw) && isRecord(parsedRaw['identity']) ? parsedRaw['identity'] : {};
+    const resolvedAppId =
+        readNonEmptyString(rawIdentity['desktopAppId']) ??
+        readNonEmptyString(rawIdentity['appId']) ??
+        readNonEmptyString(rawIdentity['bundleId']) ??
+        DEFAULT_DESKTOP_APP_ID;
+
     return {
+        AppId: resolvedAppId,
         RuntimeConfig: runtimeConfig,
         OpenAppsManifest: openAppsManifest,
         UpdateDefaults: {

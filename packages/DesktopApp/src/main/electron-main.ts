@@ -157,6 +157,7 @@ export interface DesktopLaunchOptions {
     readonly PreviewMode: boolean;
     readonly TargetUrl: string;
     readonly CaptureScreenshotPath?: string;
+    readonly LaunchHidden?: boolean;
 }
 
 /** Minimal raw Electron `nativeImage` result returned by `webContents.capturePage()` or `createFromPath()`. */
@@ -230,6 +231,12 @@ export interface RawElectronBrowserWindow {
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
     minimize?(): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    restore?(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    isMinimized?(): boolean;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    setOverlayIcon?(overlay: RawElectronNativeImage | object | null, description: string): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
     maximize?(): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
     unmaximize?(): void;
@@ -242,9 +249,9 @@ export interface RawElectronBrowserWindow {
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
     setWindowButtonVisibility?(visible: boolean): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
-    on(event: string, listener: () => void): void;
+    on(event: string, listener: (...args: RuntimeValue[]) => void): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
-    removeListener?(event: string, listener: () => void): void;
+    removeListener?(event: string, listener: (...args: RuntimeValue[]) => void): void;
 }
 
 /** Minimal raw Electron `BrowserWindow` constructor signature. */
@@ -262,6 +269,14 @@ export interface RawElectronApp {
     getLocale(): string;
     // case-violation-ok-legacy-back-compat: mirrors Electron app API
     setAsDefaultProtocolClient(protocol: string): boolean;
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    setAppUserModelId?(id: string): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    getLoginItemSettings?(): { openAtLogin?: boolean; openAsHidden?: boolean };
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    setLoginItemSettings?(settings: { openAtLogin: boolean; openAsHidden?: boolean; args?: readonly string[] }): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    focus?(options?: { steal?: boolean }): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron app API
     requestSingleInstanceLock?(): boolean;
     // case-violation-ok-legacy-back-compat: mirrors Electron app API
@@ -350,6 +365,8 @@ export interface RawElectronTray {
     // case-violation-ok-legacy-back-compat: mirrors Electron Tray API
     setTitle?(title: string): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron Tray API
+    setImage?(image: string | object): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Tray API
     setContextMenu(menu: object): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron Tray API
     getBounds?(): { x: number; y: number; width: number; height: number };
@@ -383,6 +400,8 @@ export interface RawElectronNativeImageStatic {
     createEmpty(): RawElectronNativeImage | object;
     // case-violation-ok-legacy-back-compat: mirrors Electron nativeImage API
     createFromPath?(filePath: string): RawElectronNativeImage;
+    // case-violation-ok-legacy-back-compat: mirrors Electron nativeImage API
+    createFromDataURL?(dataUrl: string): RawElectronNativeImage;
 }
 
 /** Minimal raw Electron `Notification` instance surface. */
@@ -642,12 +661,15 @@ export interface DesktopElectronBootstrapResult {
 export function ParseDesktopLaunchArgs(argv: readonly string[]): DesktopLaunchOptions {
     let rawUrl: string | undefined;
     let previewFlag = false;
+    let launchHidden = false;
     let screenshotPath: string | undefined;
 
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
         if (arg === '--preview') {
             previewFlag = true;
+        } else if (arg === '--launch-hidden') {
+            launchHidden = true;
         } else if (arg.startsWith('--url=')) {
             rawUrl = arg.slice('--url='.length);
         } else if (arg === '--url' && i + 1 < argv.length) {
@@ -677,6 +699,7 @@ export function ParseDesktopLaunchArgs(argv: readonly string[]): DesktopLaunchOp
     return {
         PreviewMode: previewMode,
         TargetUrl: targetUrl,
+        ...(launchHidden ? { LaunchHidden: true } : {}),
         ...(normalizedScreenshot ? { CaptureScreenshotPath: resolve(normalizedScreenshot) } : {}),
     };
 }
@@ -709,6 +732,7 @@ export function BuildElectronHostAdapters(
                 WebContentsBoundOrigins: webContentsBoundOrigins,
                 OpenExternalUrl: (url) => shellExternalHost.OpenExternal(url),
                 MenuStatic: electronMod.Menu,
+                NativeImageStatic: electronMod.NativeImage,
                 IsPackaged: () => electronMod.App.isPackaged,
                 AllowDevAuth: () => ShouldAllowDesktopDevAuth(electronMod.App.isPackaged, process.env),
                 EnsurePartitionHandlers: (partitionId) => sessionPermissionsHost.EnsurePartitionHandlers?.(partitionId),
@@ -755,6 +779,29 @@ export function CreateElectronAppHost(rawApp: RawElectronApp): ElectronAppHost {
         IsPackaged: () => rawApp.isPackaged,
         GetLocale: () => rawApp.getLocale(),
         SetAsDefaultProtocolClient: (scheme) => rawApp.setAsDefaultProtocolClient(scheme),
+        SetAppUserModelId: rawApp.setAppUserModelId
+            ? (appId: string) => rawApp.setAppUserModelId!(appId)
+            : undefined,
+        GetLoginItemSettings: rawApp.getLoginItemSettings
+            ? () => {
+                  const raw = rawApp.getLoginItemSettings!();
+                  return {
+                      OpenAtLogin: raw?.openAtLogin === true,
+                      ...(raw?.openAsHidden !== undefined ? { OpenAsHidden: raw.openAsHidden } : {}),
+                  };
+              }
+            : undefined,
+        SetLoginItemSettings: rawApp.setLoginItemSettings
+            ? (settings) =>
+                  rawApp.setLoginItemSettings!({
+                      openAtLogin: settings.OpenAtLogin,
+                      ...(settings.OpenAsHidden !== undefined ? { openAsHidden: settings.OpenAsHidden } : {}),
+                      ...(settings.Args ? { args: settings.Args } : {}),
+                  })
+            : undefined,
+        Focus: rawApp.focus
+            ? (opts) => rawApp.focus!(opts?.Steal !== undefined ? { steal: opts.Steal } : undefined)
+            : undefined,
         RequestSingleInstanceLock: rawApp.requestSingleInstanceLock
             ? () => rawApp.requestSingleInstanceLock!()
             : undefined,
@@ -779,6 +826,7 @@ export interface ElectronBrowserWindowFactoryExtras {
     readonly WebContentsBoundOrigins?: WeakMap<object, string>;
     readonly OpenExternalUrl?: (url: string) => Promise<boolean> | void;
     readonly MenuStatic?: RawElectronMenu;
+    readonly NativeImageStatic?: RawElectronNativeImageStatic;
     readonly IsPackaged?: () => boolean;
     readonly AllowDevAuth?: () => boolean;
     readonly EnsurePartitionHandlers?: (partitionId: string) => void;
@@ -809,7 +857,7 @@ export function CreateElectronBrowserWindowFactory(
             webContentsWindowIds.set(rawWin.webContents, rawWin.id);
             extras.WebContentsBoundOrigins?.set(rawWin.webContents, windowBoundOrigin);
             hardenWebContentsNavigation(rawWin, windowBoundOrigin, extras);
-            const wrapped = wrapRawBrowserWindow(rawWin);
+            const wrapped = wrapRawBrowserWindow(rawWin, extras.NativeImageStatic);
             windowMap.set(wrapped, rawWin);
             return wrapped;
         },
@@ -930,6 +978,21 @@ export function CreateElectronTrayHost(
     return {
         SetToolTip: (text: string) => ensureTray()?.setToolTip(text),
         SetTitle: (title: string) => ensureTray()?.setTitle?.(title),
+        SetUnreadBadge: (count: number) => {
+            const tray = ensureTray();
+            if (!tray || !tray.setImage) {
+                return;
+            }
+            const platform = resolveNodePlatform();
+            if (platform === 'darwin') {
+                return;
+            }
+            const icon =
+                count > 0
+                    ? createUnreadTrayBadgeIcon(NativeImageStatic, trayIconPath)
+                    : createPlatformTrayIcon(NativeImageStatic, trayIconPath);
+            tray.setImage(icon);
+        },
         SetContextMenu: (items: readonly ElectronTrayMenuItem[]) => {
             const tray = ensureTray();
             if (!tray || !MenuStatic) {
@@ -940,6 +1003,7 @@ export function CreateElectronTrayHost(
                 label: item.Label,
                 enabled: item.Enabled ?? true,
                 type: item.Type ?? 'normal',
+                ...(item.Checked !== undefined ? { checked: item.Checked } : {}),
                 click: item.OnClick,
             }));
             tray.setContextMenu(MenuStatic.buildFromTemplate(template));
@@ -1008,6 +1072,44 @@ function createPlatformTrayIcon(
     return NativeImageStatic ? NativeImageStatic.createEmpty() : '';
 }
 
+function createUnreadTrayBadgeIcon(
+    NativeImageStatic?: RawElectronNativeImageStatic,
+    explicitPath?: string
+): string | object {
+    const candidateUnreadPath = explicitPath
+        ? explicitPath.replace(/\.png$/i, '-unread.png')
+        : resolve(dirname(fileURLToPath(import.meta.url)), '../../assets/tray/tray-icon-unread.png');
+    if (NativeImageStatic?.createFromPath && existsSync(candidateUnreadPath)) {
+        const img = NativeImageStatic.createFromPath(candidateUnreadPath);
+        if (!img.isEmpty?.()) {
+            return img;
+        }
+    }
+    if (NativeImageStatic?.createFromDataURL) {
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0076B6"/><circle cx="24" cy="8" r="7" fill="#DC2626" stroke="#FFFFFF" stroke-width="2"/></svg>`;
+        const dataUrl = `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+        const img = NativeImageStatic.createFromDataURL(dataUrl);
+        if (!img.isEmpty?.()) {
+            return img;
+        }
+    }
+    return createPlatformTrayIcon(NativeImageStatic, explicitPath);
+}
+
+function createWindowsTaskbarOverlayBadge(
+    NativeImageStatic: RawElectronNativeImageStatic | undefined,
+    count: number
+): RawElectronNativeImage | object | null {
+    if (count <= 0 || !NativeImageStatic?.createFromDataURL) {
+        return null;
+    }
+    const label = count > 99 ? '99+' : String(count);
+    const fontSize = label.length >= 3 ? 8 : label.length === 2 ? 10 : 11;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="8" fill="#DC2626"/><text x="8" y="11.5" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="${fontSize}" font-weight="700" fill="#FFFFFF">${label}</text></svg>`;
+    const dataUrl = `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+    return NativeImageStatic.createFromDataURL(dataUrl);
+}
+
 function mapApplicationMenuItem(item: ElectronApplicationMenuItem): object {
     return {
         ...(item.Id ? { id: item.Id } : {}),
@@ -1028,12 +1130,19 @@ export function CreateElectronNotificationFactory(
     return {
         IsSupported: () => NotificationCtor.isSupported(),
         Create: (options: ElectronNotificationOptions): ElectronNotificationInstance => {
+            const platform = resolveNodePlatform();
+            const defaultIcon =
+                options.IconPath ??
+                (platform !== 'darwin' && existsSync(ResolveDefaultTrayIconPath(platform))
+                    ? ResolveDefaultTrayIconPath(platform)
+                    : undefined);
             const instance = new NotificationCtor({
                 title: options.Title,
                 body: options.Body,
                 tag: options.Tag,
                 silent: options.Silent,
                 urgency: options.Urgency,
+                ...(defaultIcon ? { icon: defaultIcon } : {}),
                 actions: options.Actions?.map((a) => ({ type: a.Type, text: a.Text })),
             });
             return {
@@ -1799,6 +1908,10 @@ export async function StartDesktopElectronApp(
         UpdateChannel: updateChannel,
     });
 
+    if (adapters.AppHost.GetPlatform() === 'win32') {
+        adapters.AppHost.SetAppUserModelId?.(brandBundle.AppId);
+    }
+
     if (!launchOptions.CaptureScreenshotPath) {
         const gotLock = adapters.AppHost.RequestSingleInstanceLock
             ? adapters.AppHost.RequestSingleInstanceLock()
@@ -1856,6 +1969,8 @@ export async function StartDesktopElectronApp(
             ScreenPickerPreloadScriptPath: options.ScreenPickerPreloadScriptPath,
             WorkspaceRegistry: workspaceRegistry,
             InitialWorkspace: initialWorkspace,
+            LaunchHidden: launchOptions.LaunchHidden === true,
+            KeepRunningInBackground: !launchOptions.CaptureScreenshotPath,
             OnWorkspaceChanged: (ws) => syncActiveAllowedOrigins(ws?.ExplorerOrigin ?? null),
         }
     );
@@ -2030,6 +2145,8 @@ function wireDesktopShell(
         readonly ScreenPickerPreloadScriptPath?: string;
         readonly WorkspaceRegistry?: WorkspaceRegistry;
         readonly InitialWorkspace?: SavedWorkspaceEntry | null;
+        readonly LaunchHidden?: boolean;
+        readonly KeepRunningInBackground?: boolean;
         readonly OnWorkspaceChanged?: (workspace: SavedWorkspaceEntry | null) => void;
     } = {}
 ): {
@@ -2065,6 +2182,7 @@ function wireDesktopShell(
     });
     let shellRef: DesktopAppShell | null = null;
     let routerRef: DesktopIpcRouterHandle | null = null;
+    let notificationManagerRef: DesktopNotificationManager | null = null;
     let lastMiniBarScreenShare = false;
 
     const platform = adapters.AppHost.GetPlatform();
@@ -2227,6 +2345,7 @@ function wireDesktopShell(
             if (nextScreenShare !== lastMiniBarScreenShare) {
                 lastMiniBarScreenShare = nextScreenShare;
                 void controlManager.SetScreenShareActive(nextScreenShare);
+                notificationManagerRef?.SetScreenShareActive(nextScreenShare);
             }
         },
         OnAction: async (action) => {
@@ -2257,6 +2376,7 @@ function wireDesktopShell(
             }
         },
     });
+    notificationManagerRef = notificationManager;
     const shortcutManager = new DesktopShortcutManager({
         GlobalShortcutHost: adapters.GlobalShortcutHost,
         Platform: adapters.AppHost.GetPlatform(),
@@ -2288,12 +2408,29 @@ function wireDesktopShell(
         TrayHost: adapters.TrayHost,
         WindowFactory: adapters.WindowFactory,
         ScreenHost: adapters.ScreenHost,
+        Platform: platform,
         AppName: brandDisplayName,
         PreloadScriptPath: preloadPath,
+        KeepRunningInBackground: shellOptions.KeepRunningInBackground ?? true,
         OnOpenMainShell: () => void shellRef?.EnsureMainWindow(),
         OnOpenInbox: () => void shellRef?.OpenInbox(),
         OnQuickSummon: () => void shellRef?.ToggleQuickSummon(false),
         OnStartVoiceCall: () => void shellRef?.StartVoiceCall(),
+        OnToggleKeepRunningInBackground: (next) => {
+            void shellRef?.SetResidentSettings({ KeepRunningInBackground: next });
+        },
+        OnToggleLaunchAtLogin: (next) => {
+            void shellRef?.SetResidentSettings({ LaunchAtLogin: next });
+        },
+        OnTogglePauseNotifications: (pauseOneHour) => {
+            const ONE_HOUR_MS = 60 * 60 * 1000; // 1-hour snooze window matching Tray Popover & Notification Preferences
+            void shellRef?.SetResidentSettings({
+                PausedUntilIso: pauseOneHour ? new Date(Date.now() + ONE_HOUR_MS).toISOString() : null,
+            });
+        },
+        OnOpenNotificationSettings: () => {
+            void mediaPermissionsManager?.OpenSystemPreferences('notifications');
+        },
         OnQuitApp: () => shellRef?.QuitApp(),
         OnRecordOpenRequested: (req) => shellRef?.OpenRecord(req),
     });
@@ -2367,7 +2504,10 @@ function wireDesktopShell(
         MediaPermissionsManager: mediaPermissionsManager,
         MenuHost: adapters.MenuHost,
         WorkspaceRegistry: shellOptions.WorkspaceRegistry,
+        StateStore: stateStore,
         InitialWorkspace: shellOptions.InitialWorkspace,
+        KeepRunningInBackground: shellOptions.KeepRunningInBackground ?? true,
+        LaunchHidden: shellOptions.LaunchHidden === true,
         AppName: brandDisplayName,
         DocsUrl: brandDocsUrl,
         PreloadScriptPath: preloadPath,
@@ -2461,6 +2601,9 @@ function wireAppLifecycleCleanup(
     onDisposeExtra?: () => void
 ): void {
     appHost.On('window-all-closed', () => {
+        if (appShell.KeepRunningInBackground && appShell.HasActiveTray && !appShell.IsQuitting) {
+            return;
+        }
         if (appHost.GetPlatform() !== 'darwin') {
             appHost.Quit();
         }
@@ -2772,7 +2915,10 @@ function invokePreventDefault(eventRaw: RuntimeValue): void {
     }
 }
 
-function wrapRawBrowserWindow(rawWin: RawElectronBrowserWindow): ElectronBrowserWindow {
+function wrapRawBrowserWindow(
+    rawWin: RawElectronBrowserWindow,
+    nativeImageStatic?: RawElectronNativeImageStatic
+): ElectronBrowserWindow {
     return {
         Id: rawWin.id,
         LoadURL: (url: string) => rawWin.loadURL(url),
@@ -2808,6 +2954,21 @@ function wrapRawBrowserWindow(rawWin: RawElectronBrowserWindow): ElectronBrowser
             rawWin.on(event, listener);
             return () => rawWin.removeListener?.(event, listener);
         },
+        OnBeforeClose: (listener: (preventDefault: () => void) => void) => {
+            const wrapped = (eventRaw: RuntimeValue): void => {
+                listener(() => invokePreventDefault(eventRaw));
+            };
+            rawWin.on('close', wrapped);
+            return () => rawWin.removeListener?.('close', wrapped);
+        },
+        Restore: rawWin.restore ? () => rawWin.restore!() : undefined,
+        IsMinimized: rawWin.isMinimized ? () => rawWin.isMinimized!() : undefined,
+        SetOverlayBadge: rawWin.setOverlayIcon
+            ? (count: number, description: string = '') => {
+                  const icon = createWindowsTaskbarOverlayBadge(nativeImageStatic, count);
+                  rawWin.setOverlayIcon!(icon, description);
+              }
+            : undefined,
         Minimize: rawWin.minimize ? () => rawWin.minimize!() : undefined,
         Maximize: rawWin.maximize ? () => rawWin.maximize!() : undefined,
         Unmaximize: rawWin.unmaximize ? () => rawWin.unmaximize!() : undefined,

@@ -920,4 +920,85 @@ describe('DesktopAppShell windows whose page is still loading', () => {
         shell.Dispose();
         expect(factory.Loads[0]!.Window.IsDestroyed()).toBe(true);
     });
+
+    it('hides main window to tray on close (Decision A3), shows one-time Windows notice, supports --launch-hidden & Launch-at-Login, and wakes directly to /app/inbox?notification=<id>', async () => {
+        const appHost = new FakeElectronAppHost('win32', '6.3.0-edge.8');
+        const factory = new FakeBrowserWindowFactory();
+        const screenHost = new FakeScreenHost();
+        const trayHost = new FakeTrayHost();
+        const notifFactory = new FakeNotificationFactory();
+        const stateStore = new InMemoryDesktopStateStore();
+        const notificationManager = new DesktopNotificationManager({
+            NotificationFactory: notifFactory,
+            AppHost: appHost,
+        });
+        const trayController = new DesktopTrayController({
+            TrayHost: trayHost,
+            WindowFactory: factory,
+            ScreenHost: screenHost,
+            Platform: 'win32',
+            AppName: 'MemberJunction',
+        });
+
+        const shell = new DesktopAppShell({
+            AppHost: appHost,
+            WindowFactory: factory,
+            ScreenHost: screenHost,
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+            NotificationManager: notificationManager,
+            TrayController: trayController,
+            StateStore: stateStore,
+            KeepRunningInBackground: true,
+            LaunchHidden: true,
+        });
+
+        await shell.Start();
+        const mainWin = shell.MainWindow as FakeBrowserWindow;
+        expect(mainWin).not.toBeNull();
+        // Launched hidden in background resident mode (--launch-hidden)
+        expect(mainWin.IsVisible()).toBe(false);
+
+        // Waking via OpenInbox(undefined, notificationId) restores/shows/focuses and routes directly to /app/inbox?notification=<id>
+        mainWin.Minimize();
+        await shell.OpenInbox(undefined, 'notif-abc-123');
+        expect(mainWin.IsMinimized()).toBe(false);
+        expect(mainWin.IsVisible()).toBe(true);
+        expect(appHost.FocusCalls).toBeGreaterThanOrEqual(1);
+        expect(shell.CurrentNavigation.WebPath).toBe('/app/inbox?notification=notif-abc-123');
+
+        // Closing main window hides to tray instead of destroying & emits one-time Windows notice
+        mainWin.Close();
+        expect(mainWin.IsDestroyed()).toBe(false);
+        expect(mainWin.IsVisible()).toBe(false);
+        expect(notifFactory.Created).toHaveLength(1);
+        expect(notifFactory.Created[0]?.Options.Title).toContain('running in the background');
+
+        // Second hide does NOT repeat the one-time Windows notice
+        await shell.EnsureMainWindow();
+        mainWin.Close();
+        expect(notifFactory.Created).toHaveLength(1);
+
+        // Launch-at-Login toggles OS login item with --launch-hidden arg
+        const updated = await shell.SetResidentSettings({ LaunchAtLogin: true });
+        expect(updated.LaunchAtLogin).toBe(true);
+        expect(appHost.LoginItemSettings).toEqual({
+            OpenAtLogin: true,
+            OpenAsHidden: true,
+            Args: ['--launch-hidden'],
+        });
+
+        // Windows taskbar overlay badge updates
+        shell.UpdateTaskbarBadge(7);
+        expect(mainWin.OverlayBadgeCount).toBe(7);
+
+        // Explicit QuitApp allows close and calls appHost.Quit()
+        shell.QuitApp();
+        expect(shell.IsQuitting).toBe(true);
+        expect(appHost.QuitCount).toBe(1);
+        mainWin.Close();
+        expect(mainWin.IsDestroyed()).toBe(true);
+
+        shell.Dispose();
+    });
 });

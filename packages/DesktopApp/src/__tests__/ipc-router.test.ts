@@ -335,8 +335,8 @@ afterEach(() => {
 describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
     it('wires every DESKTOP_IPC_CHANNELS channel end-to-end from preload bridge to adapters and controllers', async () => {
         const h = await createIpcHarness();
-        expect(Object.values(DESKTOP_IPC_CHANNELS)).toHaveLength(80);
-        expect(h.Router.RegisteredChannels).toHaveLength(80);
+        expect(Object.values(DESKTOP_IPC_CHANNELS)).toHaveLength(85);
+        expect(h.Router.RegisteredChannels).toHaveLength(85);
         expect(h.Router.InvokeChannels).toEqual(DESKTOP_INVOKE_IPC_CHANNELS);
         expect(h.Router.EventChannels).toEqual(DESKTOP_EVENT_IPC_CHANNELS);
 
@@ -802,6 +802,11 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         expect(ParseDesktopLaunchArgs(['--preview'])).toEqual({
             PreviewMode: true,
             TargetUrl: DEFAULT_PREVIEW_SHELL_URL,
+        });
+        expect(ParseDesktopLaunchArgs(['--launch-hidden'])).toEqual({
+            PreviewMode: false,
+            TargetUrl: DEFAULT_DESKTOP_SHELL_URL,
+            LaunchHidden: true,
         });
         expect(ParseDesktopLaunchArgs(['--url=https://explorer.memberjunction.org', '--capture-screenshot=./shot.png'])).toMatchObject({
             PreviewMode: false,

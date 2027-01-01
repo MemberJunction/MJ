@@ -61,6 +61,12 @@ export interface CompanionRecentItem {
     readonly RecordKey?: string;
     readonly ConversationId?: string;
     readonly DeepLinkUrl?: string;
+    readonly NotificationId?: string;
+    readonly NeedsAction?: boolean;
+    readonly Priority?: 'Low' | 'Normal' | 'High';
+    readonly IsUnread?: boolean;
+    readonly CreatedAt?: string;
+    readonly InboxPath?: string;
 }
 
 /** Brand logos mirrored from the main desktop shell into companion surfaces (Tray Popover). */
@@ -524,6 +530,24 @@ function serializeCompanionRecentItem(item: CompanionRecentItem): JsonObject {
     }
     if (item.DeepLinkUrl !== undefined) {
         obj.DeepLinkUrl = item.DeepLinkUrl;
+    }
+    if (item.NotificationId !== undefined) {
+        obj.NotificationId = item.NotificationId;
+    }
+    if (item.NeedsAction !== undefined) {
+        obj.NeedsAction = item.NeedsAction;
+    }
+    if (item.Priority !== undefined) {
+        obj.Priority = item.Priority;
+    }
+    if (item.IsUnread !== undefined) {
+        obj.IsUnread = item.IsUnread;
+    }
+    if (item.CreatedAt !== undefined) {
+        obj.CreatedAt = item.CreatedAt;
+    }
+    if (item.InboxPath !== undefined) {
+        obj.InboxPath = item.InboxPath;
     }
     return obj;
 }
