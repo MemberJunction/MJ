@@ -2060,6 +2060,85 @@ describe('ApolloPersonSyncEngine with JunctionRelationshipStoreAdapter', () => {
             expect(events).toHaveLength(0);
         }
     });
+
+    it('Cycle 4 F-1 & F-2 regressions: null/blank incoming titles never emit false events on differing Person/Rel titles, and EffectiveDate ignores another employer entry', async () => {
+        const setTitles = (personTitle: string | null, relTitle: string | null): void => {
+            const p = world.Rows('People').find((row) => row.ID === 'person-jane');
+            const r = world.Rows('Relationships').find((row) => row.ID === 'rel-jane-orga');
+            if (p) p.Title = personTitle;
+            if (r) r.Title = relTitle;
+        };
+
+        // F-1(a): OverwriteAll + null incoming title with differing Person ('CTO') and Rel ('Director') -> no TitleChangeEvent
+        setTitles('CTO', 'Director');
+        const eventsA: unknown[] = [];
+        const resA = await engine.SyncPerson(
+            {
+                Match: makeMatch({ ApolloPersonID: 'ap-jane-1', FirstName: 'Jane', LastName: 'Doe', Title: null, Email: 'jane@orga.example.org', LinkedInURL: 'https://www.linkedin.com/in/jane-doe' }),
+                TargetOrganizationID: ORG_A_ID,
+                TargetOrganizationName: 'Org Alpha',
+            },
+            { PersonFieldMergePolicy: 'OverwriteAll', OnTitleChange: (ev) => { eventsA.push(ev); } },
+        );
+        expect(resA.TitleChangeEvent).toBeNull();
+        expect(eventsA).toHaveLength(0);
+
+        // F-1(b): OverwriteNonEmpty + null incoming title with stale Person ('Director') and newer Rel ('VP') -> no TitleChangeEvent
+        setTitles('Director', 'VP');
+        const eventsB: unknown[] = [];
+        const resB = await engine.SyncPerson(
+            {
+                Match: makeMatch({ ApolloPersonID: 'ap-jane-1', FirstName: 'Jane', LastName: 'Doe', Title: null, Email: 'jane@orga.example.org', LinkedInURL: 'https://www.linkedin.com/in/jane-doe' }),
+                TargetOrganizationID: ORG_A_ID,
+                TargetOrganizationName: 'Org Alpha',
+            },
+            { PersonFieldMergePolicy: 'OverwriteNonEmpty', OnTitleChange: (ev) => { eventsB.push(ev); } },
+        );
+        expect(resB.TitleChangeEvent).toBeNull();
+        expect(eventsB).toHaveLength(0);
+
+        // F-1(c): OverwriteNonEmpty + whitespace-only incoming title -> no TitleChangeEvent and relationship title is NOT blanked
+        setTitles('Director', 'VP');
+        const eventsC: unknown[] = [];
+        const resC = await engine.SyncPerson(
+            {
+                Match: makeMatch({ ApolloPersonID: 'ap-jane-1', FirstName: 'Jane', LastName: 'Doe', Title: '   ', Email: 'jane@orga.example.org', LinkedInURL: 'https://www.linkedin.com/in/jane-doe' }),
+                TargetOrganizationID: ORG_A_ID,
+                TargetOrganizationName: 'Org Alpha',
+            },
+            { PersonFieldMergePolicy: 'OverwriteNonEmpty', OnTitleChange: (ev) => { eventsC.push(ev); } },
+        );
+        expect(resC.TitleChangeEvent).toBeNull();
+        expect(eventsC).toHaveLength(0);
+        expect(world.Rows('Relationships').find((r) => r.ID === 'rel-jane-orga')?.Title).toBe('Director');
+
+        // F-2: Matching title belongs only to a different employer (Globex) -> EffectiveDate falls back to ObservedAt
+        setTitles('Director', 'Director');
+        const observedAt = new Date('2026-09-01T00:00:00Z');
+        const resD = await engine.SyncPerson({
+            Match: makeMatch({
+                ApolloPersonID: 'ap-jane-1',
+                FirstName: 'Jane',
+                LastName: 'Doe',
+                Title: 'CEO',
+                Email: 'jane@orga.example.org',
+                LinkedInURL: 'https://www.linkedin.com/in/jane-doe',
+                Organization: { ApolloOrganizationID: 'ap-globex', Name: 'Globex', Domain: 'globex.com' },
+                Employment: [
+                    { ApolloOrganizationID: 'ap-globex', OrganizationDomain: 'globex.com', OrganizationName: 'Globex', Title: 'CEO', StartDate: '2020-01-01T00:00:00Z', EndDate: null, IsCurrent: true },
+                ],
+            }),
+            TargetOrganizationID: ORG_A_ID,
+            TargetOrganizationName: 'Org Alpha',
+            ObservedAt: observedAt,
+        });
+        expect(resD.TitleChangeEvent).toMatchObject({
+            PreviousTitle: 'Director',
+            NewTitle: 'CEO',
+            OrganizationID: ORG_A_ID,
+            EffectiveDate: observedAt,
+        });
+    });
 });
 
 // ── Suite 2: FlatFKContactStoreAdapter ────────────────────────────────────────
