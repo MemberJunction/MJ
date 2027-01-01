@@ -336,6 +336,8 @@ export class InboxNotificationDetailRenderer {
     readBtn.className = 'mj-inbox-btn-subtle';
     readBtn.disabled = input.IsBusy;
     readBtn.setAttribute('data-testid', 'inbox-notif-action-read');
+    readBtn.setAttribute('data-skip-auto-mark-read', 'true');
+    readBtn.dataset['action'] = item.IsUnread ? 'mark-read' : 'mark-unread';
     readBtn.textContent = item.IsUnread ? 'Mark Read' : 'Mark Unread';
     readBtn.addEventListener('click', () => callbacks.OnMarkReadChange(item.ID, !item.IsUnread));
     quick.appendChild(readBtn);
@@ -358,6 +360,7 @@ export class InboxNotificationDetailRenderer {
       prefsBtn.title = 'Notification preferences';
       prefsBtn.setAttribute('aria-label', 'Notification preferences');
       prefsBtn.setAttribute('data-testid', 'inbox-notif-action-prefs');
+      prefsBtn.setAttribute('data-skip-auto-mark-read', 'true');
       const gear = doc.createElement('i');
       gear.className = 'fa-solid fa-sliders';
       gear.setAttribute('aria-hidden', 'true');
@@ -403,6 +406,7 @@ export class InboxNotificationDetailRenderer {
     btn.type = 'button';
     btn.className = 'mj-inbox-btn-primary';
     btn.setAttribute('data-testid', 'notif-deeplink-back-btn');
+    btn.setAttribute('data-skip-auto-mark-read', 'true');
     btn.textContent = 'Back to Inbox';
     btn.addEventListener('click', () => callbacks.OnClearDeepLink(), { once: true });
 

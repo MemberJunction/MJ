@@ -16,6 +16,7 @@ export interface SemanticEmailMentions {
   Links: readonly InboxEntityLinkModel[];
   Listeners: InboxDomListenerBag;
   OnIntent: (link: InboxEntityLinkModel, rect: RecordPreviewAnchorRect, intent: Intent, restoreFocus: () => void) => void;
+  OnLinkActivate?: () => void;
 }
 
 const bridges = new WeakMap<HTMLIFrameElement, (linkID: string, command: Feedback) => void>();
@@ -250,6 +251,10 @@ const bootstrap = `
         break;
     }
   });
+  document.addEventListener('click', event => {
+    const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
+    if (anchor) send({ Type: 'LinkActivate' });
+  });
   document.body.classList.add('interactive');
   send({ Type: 'Ready' });
 })();
@@ -258,7 +263,7 @@ const bootstrap = `
 interface FrameEvent {
   Version: number;
   Capability: string;
-  Type: Intent | 'Ready';
+  Type: Intent | 'Ready' | 'LinkActivate';
   MentionID?: string;
   Rect?: { X: number; Y: number; Width: number; Height: number };
 }
@@ -302,6 +307,10 @@ function listen(frame: HTMLIFrameElement, options: SemanticEmailMentions, occurr
     if (data.Type === 'Ready') {
       ready = true;
       pending.splice(0).forEach(post => post());
+      return;
+    }
+    if (data.Type === 'LinkActivate') {
+      if (ready) options.OnLinkActivate?.();
       return;
     }
     const key = data.MentionID;

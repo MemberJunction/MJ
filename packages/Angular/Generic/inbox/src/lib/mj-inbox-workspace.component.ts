@@ -403,6 +403,11 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
     return this.controller?.IsDraggingSplitter() ?? false;
   }
 
+  /** Synchronize a host-driven manual read-state toggle (e.g. Notification detail header/card) into sticky-unread state. */
+  public NotifyManualReadStateChange(threadID: string, isRead: boolean): void {
+    this.controller?.NotifyManualReadStateChange(threadID, isRead);
+  }
+
   private buildMergedCallbacks(): InboxWorkspaceControllerCallbacks {
     const cb = this.callbacks;
     return {

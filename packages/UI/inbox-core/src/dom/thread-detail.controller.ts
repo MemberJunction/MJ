@@ -220,6 +220,8 @@ export interface InboxThreadDetailControllerOptions {
   OnThreadAction?: (threadID: string, action: InboxThreadActionKind) => Promise<boolean> | boolean;
   /** Optional unified action dispatcher supplied by workspace controller so button & keyboard paths are identical. */
   OnExecuteThreadAction?: (threadID: string, action: InboxThreadActionKind) => Promise<void> | void;
+  /** Optional callback notified when the user explicitly activates interactive content inside a sandboxed email body (e.g. an inline entity mention). */
+  OnDetailInteraction?: (threadID: string) => void;
   OnRetryHydrateThread?: (threadID: string) => Promise<void> | void;
   OnOpenAttachModal?: (thread: InboxThreadModel) => void;
   /** Optional 1-click user-initiated AI Triage callback (`Inbox.TriageThread`). */
@@ -1495,6 +1497,7 @@ export class MJInboxThreadDetailController {
 
   private buildRecordsToggle(doc: Document, count: number): HTMLButtonElement {
     const button = CreateBtn(doc, 'mj-inbox-btn-subtle mj-inbox-record-toggle', 'Records', 'inbox-toggle-inspector');
+    button.dataset['skipAutoMarkRead'] = 'true';
     button.appendChild(CreateEl(doc, 'span', 'mj-inbox-pill', String(count)));
     button.setAttribute('aria-expanded', String(!this.options.InspectorCollapsed));
     this.listeners.Add(button, 'click', () => {
@@ -1923,6 +1926,7 @@ export class MJInboxThreadDetailController {
     if (this.options.OnTriageThread) {
       const isTriaging = this.triagingThreadIds.has(thread.ID.toLowerCase());
       const triageBtn = CreateBtn(doc, 'mj-inbox-btn-subtle mj-inbox-triage-action', '', 'inbox-action-ai-triage');
+      triageBtn.dataset['skipAutoMarkRead'] = 'true';
       const sparkIcon = CreateEl(doc, 'i', 'fa-solid fa-wand-magic-sparkles');
       sparkIcon.setAttribute('aria-hidden', 'true');
       triageBtn.append(sparkIcon, doc.createTextNode(isTriaging ? 'Triaging...' : 'AI Triage'));
@@ -3609,6 +3613,13 @@ export class MJInboxThreadDetailController {
       Snooze: 'fa-regular fa-clock', Star: 'fa-regular fa-star', Unstar: 'fa-solid fa-star',
     };
     const btn = CreateInboxIconButton(doc, icons[action], label, testId);
+    btn.dataset['skipAutoMarkRead'] = 'true';
+    btn.dataset['action'] =
+      action === 'MarkUnread'
+        ? 'mark-unread'
+        : action === 'MarkRead'
+          ? 'mark-read'
+          : action.toLowerCase();
     btn.appendChild(CreateEl(doc, 'span', 'mj-inbox-sr-only', label));
     this.listeners.Add(btn, 'click', () => {
       void this.triggerThreadAction(thread.ID, action);
@@ -4495,7 +4506,15 @@ export class MJInboxThreadDetailController {
             OnIntent: (link, rect, intent, restoreFocus) => {
               if (intent === 'Escape') this.CloseHovercard();
               else if (intent === 'PointerLeave' || intent === 'Blur') this.previewHost?.LeaveVirtualAnchor(link);
-              else this.previewHost?.OpenVirtualAnchor(link, rect, intent !== 'PointerEnter', restoreFocus, intent === 'Activate');
+              else {
+                if (intent === 'Activate') {
+                  this.options.OnDetailInteraction?.(thread.ID);
+                }
+                this.previewHost?.OpenVirtualAnchor(link, rect, intent !== 'PointerEnter', restoreFocus, intent === 'Activate');
+              }
+            },
+            OnLinkActivate: () => {
+              this.options.OnDetailInteraction?.(thread.ID);
             },
           },
           IsDarkTheme: isDarkTheme,
