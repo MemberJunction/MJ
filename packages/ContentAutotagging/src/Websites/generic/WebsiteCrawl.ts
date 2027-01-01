@@ -1051,22 +1051,14 @@ export class WebsiteCrawl {
         if (!decision.Allowed || !decision.ExternalRootURL || decision.ExternalHops === undefined) {
             return { Allowed: false, Meta: null };
         }
-        if (decision.TargetOrigin) {
-            const nextOrigins = decision.ReplacesOrigin
-                ? admitted.filter((o) => o !== decision.ReplacesOrigin)
-                : [...admitted];
-            if (!nextOrigins.includes(decision.TargetOrigin)) {
-                nextOrigins.push(decision.TargetOrigin);
+        if (!decision.AliasEquivalent) {
+            if (decision.TargetOrigin && !admitted.includes(decision.TargetOrigin)) {
+                state.AdmittedExternalOrigins = [...admitted, decision.TargetOrigin];
             }
-            state.AdmittedExternalOrigins = nextOrigins;
+            if (!admittedRoots.includes(decision.ExternalRootURL)) {
+                state.AdmittedExternalRoots = [...admittedRoots, decision.ExternalRootURL];
+            }
         }
-        const nextRoots = decision.ReplacesRoot
-            ? admittedRoots.filter((r) => r !== decision.ReplacesRoot)
-            : [...admittedRoots];
-        if (!nextRoots.includes(decision.ExternalRootURL)) {
-            nextRoots.push(decision.ExternalRootURL);
-        }
-        state.AdmittedExternalRoots = nextRoots;
         return { Allowed: true, Meta: { Hops: decision.ExternalHops, RootURL: decision.ExternalRootURL } };
     }
 

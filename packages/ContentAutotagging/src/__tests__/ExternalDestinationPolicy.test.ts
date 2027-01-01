@@ -988,4 +988,134 @@ describe('WebsiteCrawl — bounded single-hop external destination crawling', ()
         );
         expect(workableShort.Allowed).toBe(false);
     });
+
+    it('F-13 regression: SmartRecruiters board linking absolutely to alias host jobs.smartrecruiters.com crawls same tenant and blocks sibling tenants', async () => {
+        const reads: string[] = [];
+        const site: Record<string, CrawlPage> = {
+            'https://org.test/': {
+                Html: '<a href="https://careers.smartrecruiters.com/AcmeOrg">Careers</a>',
+                FinalURL: 'https://org.test/',
+                Status: 200,
+            },
+            'https://careers.smartrecruiters.com/AcmeOrg': {
+                Html:
+                    '<a href="https://jobs.smartrecruiters.com/AcmeOrg/123-director-role">Director</a>' +
+                    '<a href="https://jobs.smartrecruiters.com/OtherOrg/9">Sibling Org</a>',
+                FinalURL: 'https://careers.smartrecruiters.com/AcmeOrg',
+                Status: 200,
+            },
+            'https://jobs.smartrecruiters.com/AcmeOrg/123-director-role': {
+                Html: '<h1>Director</h1>',
+                FinalURL: 'https://jobs.smartrecruiters.com/AcmeOrg/123-director-role',
+                Status: 200,
+            },
+            'https://jobs.smartrecruiters.com/OtherOrg/9': {
+                Html: '<h1>Should never be crawled</h1>',
+                FinalURL: 'https://jobs.smartrecruiters.com/OtherOrg/9',
+                Status: 200,
+            },
+        };
+        const extOpts = CreateSingleOrgExternalDestinationOptions(undefined, { UrlValidator: mockPublicValidator });
+        const { found } = await drain(
+            new WebsiteCrawl(makeOptions({ ExternalDestination: extOpts }), {
+                Page: async (url) => {
+                    reads.push(url);
+                    return site[url] ?? { Html: '', FinalURL: url, Status: 404 };
+                },
+                Text: async () => null,
+            }),
+        );
+
+        expect(found).toEqual([
+            'https://org.test/',
+            'https://careers.smartrecruiters.com/AcmeOrg',
+            'https://jobs.smartrecruiters.com/AcmeOrg/123-director-role',
+        ]);
+        expect(reads).not.toContain('https://jobs.smartrecruiters.com/OtherOrg/9');
+    });
+
+    it('F-14 regression: featured-job-first alias redirect still admits board link on /careers (including across resume) while blocking partner tenant', async () => {
+        const site: Record<string, CrawlPage> = {
+            'https://org.test/': {
+                Html:
+                    '<a href="https://boards.greenhouse.io/acme/jobs/1">Featured Job</a>' +
+                    '<a href="/careers">All Careers</a>',
+                FinalURL: 'https://org.test/',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/acme/jobs/1': {
+                Html: '<h1>Featured Job</h1>',
+                FinalURL: 'https://job-boards.greenhouse.io/acme/jobs/1',
+                Status: 200,
+            },
+            'https://org.test/careers': {
+                Html:
+                    '<a href="https://boards.greenhouse.io/acme">All Acme Jobs</a>' +
+                    '<a href="https://boards.greenhouse.io/partner">Partner Board</a>',
+                FinalURL: 'https://org.test/careers',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/acme': {
+                Html: '<a href="/acme/jobs/2">Job 2</a>',
+                FinalURL: 'https://job-boards.greenhouse.io/acme',
+                Status: 200,
+            },
+            'https://job-boards.greenhouse.io/acme/jobs/2': {
+                Html: '<h1>Job 2</h1>',
+                FinalURL: 'https://job-boards.greenhouse.io/acme/jobs/2',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/partner': {
+                Html: '<h1>Should never be crawled</h1>',
+                FinalURL: 'https://job-boards.greenhouse.io/partner',
+                Status: 200,
+            },
+        };
+        const extOpts = CreateSingleOrgExternalDestinationOptions(undefined, { UrlValidator: mockPublicValidator });
+
+        // (1) Single continuous crawl
+        const readsSingle: string[] = [];
+        const singleRes = await drain(
+            new WebsiteCrawl(makeOptions({ ExternalDestination: extOpts }), {
+                Page: async (url) => {
+                    readsSingle.push(url);
+                    return site[url] ?? { Html: '', FinalURL: url, Status: 404 };
+                },
+                Text: async () => null,
+            }),
+        );
+        expect(singleRes.found).toContain('https://boards.greenhouse.io/acme/jobs/1');
+        expect(singleRes.found).toContain('https://boards.greenhouse.io/acme');
+        expect(singleRes.found).toContain('https://job-boards.greenhouse.io/acme/jobs/2');
+        expect(readsSingle).not.toContain('https://boards.greenhouse.io/partner');
+
+        // (2) Resumed across resume tokens (Deadline = epoch 0)
+        const readsResumed: string[] = [];
+        const foundResumed: string[] = [];
+        let token: string | undefined | null = null;
+        let resumeCount = 0;
+        for (let step = 0; step < 15; step++) {
+            const part = await drain(
+                new WebsiteCrawl(makeOptions({ Deadline: new Date(0), ExternalDestination: extOpts }), {
+                    Page: async (url) => {
+                        readsResumed.push(url);
+                        return site[url] ?? { Html: '', FinalURL: url, Status: 404 };
+                    },
+                    Text: async () => null,
+                }),
+                token,
+            );
+            foundResumed.push(...part.found);
+            token = part.token;
+            if (!token) {
+                break;
+            }
+            resumeCount++;
+        }
+        expect(resumeCount).toBeGreaterThanOrEqual(2);
+        expect(foundResumed).toContain('https://boards.greenhouse.io/acme/jobs/1');
+        expect(foundResumed).toContain('https://boards.greenhouse.io/acme');
+        expect(foundResumed).toContain('https://job-boards.greenhouse.io/acme/jobs/2');
+        expect(readsResumed).not.toContain('https://boards.greenhouse.io/partner');
+    });
 });

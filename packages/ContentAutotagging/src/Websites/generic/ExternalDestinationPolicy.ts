@@ -363,10 +363,11 @@ export interface ExternalDestinationDecision {
     ExternalHops?: number;
     /** Normalized target origin (`scheme://host[:port]`) when parsed. */
     TargetOrigin?: string;
-    /** When a same-vendor alias redirect rebases an admitted external origin, names the prior origin it replaces. */
-    ReplacesOrigin?: string;
-    /** When a same-vendor alias redirect rebases an admitted external tenant root, names the prior root it replaces. */
-    ReplacesRoot?: string;
+    /**
+     * True when the transition matched an already-admitted external destination via `AliasHostGroups`
+     * with the identical non-root tenant path (so no extra origin or root slot is consumed).
+     */
+    AliasEquivalent?: boolean;
     /** Diagnostic reason when rejected. */
     Reason?: string;
 }
@@ -551,8 +552,18 @@ export class ExternalDestinationPolicy {
             return { Allowed: false, Reason: syntax.Reason };
         }
         const targetOrigin = syntax.Parsed.origin;
-        const aliasRedirect = this.matchSameTenantAliasRedirect(fromUrl, syntax.Parsed, context);
-        const effectiveNextHops = aliasRedirect ? context.CurrentExternalHops : context.NextExternalHops;
+        const derivedRootURL = this.resolveRootForLanding(syntax.Parsed.href);
+        const admittedRoots = context.AdmittedExternalRoots ?? [];
+
+        // Same-vendor alias equivalence (e.g. boards.greenhouse.io <-> job-boards.greenhouse.io,
+        // careers.smartrecruiters.com <-> jobs.smartrecruiters.com) for the exact same non-root tenant:
+        // - Preserves CurrentExternalHops when transitioning between alias hosts on an already-external page.
+        // - Reuses the already-admitted origin & root slot from either an external page or a root-site page.
+        const isSameTenantAliasHop =
+            context.CurrentExternalHops > 0 && this.isAliasSameTenantTransition(fromUrl, derivedRootURL);
+        const matchesAdmittedAliasTenant =
+            isSameTenantAliasHop || admittedRoots.some((admitted) => this.areAliasSameTenantRoots(derivedRootURL, admitted));
+        const effectiveNextHops = isSameTenantAliasHop ? context.CurrentExternalHops : context.NextExternalHops;
 
         if (effectiveNextHops > this.MaxExternalHops) {
             return {
@@ -563,7 +574,7 @@ export class ExternalDestinationPolicy {
         }
 
         const alreadyAdmitted = context.AdmittedExternalOrigins.includes(targetOrigin);
-        if (!aliasRedirect && !alreadyAdmitted && context.AdmittedExternalOrigins.length >= this.MaxExternalHosts) {
+        if (!matchesAdmittedAliasTenant && !alreadyAdmitted && context.AdmittedExternalOrigins.length >= this.MaxExternalHosts) {
             return {
                 Allowed: false,
                 TargetOrigin: targetOrigin,
@@ -594,8 +605,6 @@ export class ExternalDestinationPolicy {
             }
         }
 
-        const derivedRootURL = this.resolveRootForLanding(syntax.Parsed.href);
-
         if (this.requireNonRootPathOnExactHosts && this.matchedOnlyExactHostPatterns(syntax.Parsed) && isRootPathOnly(derivedRootURL)) {
             return {
                 Allowed: false,
@@ -605,8 +614,7 @@ export class ExternalDestinationPolicy {
         }
 
         let effectiveRootURL = derivedRootURL;
-        if (!aliasRedirect && this.MaxExternalRoots !== null) {
-            const admittedRoots = context.AdmittedExternalRoots ?? [];
+        if (!matchesAdmittedAliasTenant && this.MaxExternalRoots !== null) {
             const matchingAdmittedRoot = admittedRoots.find((admitted) => isSameOrSubRoot(derivedRootURL, admitted));
             if (matchingAdmittedRoot) {
                 effectiveRootURL = matchingAdmittedRoot;
@@ -624,45 +632,47 @@ export class ExternalDestinationPolicy {
             ExternalRootURL: effectiveRootURL,
             ExternalHops: effectiveNextHops,
             TargetOrigin: targetOrigin,
-            ...(aliasRedirect ? { ReplacesOrigin: aliasRedirect.FromOrigin, ReplacesRoot: aliasRedirect.FromRoot } : {}),
+            ...(matchesAdmittedAliasTenant ? { AliasEquivalent: true } : {}),
         };
     }
 
+    /** Returns true when `fromUrl` and `targetRootURL` are alias hosts for the identical non-root tenant. */
+    private isAliasSameTenantTransition(fromUrl: string, targetRootURL: string): boolean {
+        if (this.aliasHostGroups.length === 0) {
+            return false;
+        }
+        const fromRoot = this.resolveRootForLanding(fromUrl);
+        return this.areAliasSameTenantRoots(fromRoot, targetRootURL);
+    }
+
     /**
-     * Checks whether a `redirect` transition moves between two hostnames in the same configured
-     * `AliasHostGroups` group while preserving the exact tenant root path (never matching sibling tenants).
+     * Returns true when `rootA` and `rootB` sit on two hostnames in the same configured `AliasHostGroups`
+     * group and share the exact same non-root tenant path (case-insensitive, never matching `'/'` or sibling tenants).
      */
-    private matchSameTenantAliasRedirect(
-        fromUrl: string,
-        targetParsed: URL,
-        context: ExternalDestinationContext,
-    ): { FromOrigin: string; FromRoot: string } | null {
-        if (context.TransitionKind !== 'redirect' || context.CurrentExternalHops <= 0 || this.aliasHostGroups.length === 0) {
-            return null;
+    private areAliasSameTenantRoots(rootA: string, rootB: string): boolean {
+        if (this.aliasHostGroups.length === 0) {
+            return false;
         }
-        let fromParsed: URL;
+        let parsedA: URL;
+        let parsedB: URL;
         try {
-            fromParsed = new URL(fromUrl);
+            parsedA = new URL(rootA);
+            parsedB = new URL(rootB);
         } catch {
-            return null;
+            return false;
         }
-        const fromHost = normalizeHostname(fromParsed.hostname);
-        const toHost = normalizeHostname(targetParsed.hostname);
-        if (fromHost === toHost) {
-            return null;
+        const hostA = normalizeHostname(parsedA.hostname);
+        const hostB = normalizeHostname(parsedB.hostname);
+        if (hostA === hostB) {
+            return false;
         }
-        const sameVendorGroup = this.aliasHostGroups.some((group) => group.has(fromHost) && group.has(toHost));
+        const sameVendorGroup = this.aliasHostGroups.some((group) => group.has(hostA) && group.has(hostB));
         if (!sameVendorGroup) {
-            return null;
+            return false;
         }
-        const fromRoot = this.resolveRootForLanding(fromParsed.href);
-        const toRoot = this.resolveRootForLanding(targetParsed.href);
-        const fromPath = normalizedRootPath(fromRoot);
-        const toPath = normalizedRootPath(toRoot);
-        if (!fromPath || !toPath || fromPath === '/' || fromPath.toLowerCase() !== toPath.toLowerCase()) {
-            return null;
-        }
-        return { FromOrigin: fromParsed.origin, FromRoot: fromRoot };
+        const pathA = normalizedRootPath(rootA);
+        const pathB = normalizedRootPath(rootB);
+        return Boolean(pathA && pathB && pathA !== '/' && pathA.toLowerCase() === pathB.toLowerCase());
     }
 
     /** Checks whether `parsedUrl` is permitted by `AllowedHostPatterns` or explicit opt-in flags. */
