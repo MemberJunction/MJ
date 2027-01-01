@@ -1,4 +1,8 @@
 .message-item {
+  font-family: var(--mj-chat-font-sans, var(--mj-inbox-font-sans, system-ui, sans-serif));
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   transition: background-color 150ms ease;
   animation: var(--mj-chat-row-entry, fadeIn 0.3s ease);
 }
@@ -276,7 +280,7 @@
   display: inline-block;
   font-size: 10px;
   font-weight: 600;
-  font-family: 'SF Mono', 'Monaco', 'Inconsolata', 'Roboto Mono', 'Courier New', monospace;
+  font-family: var(--mj-font-family-mono);
   background: rgba(255, 255, 255, 0.25);
   padding: 2px 6px;
   border-radius: 4px;
@@ -1313,7 +1317,7 @@
   font-size: 13px;
   color: var(--mj-text-primary);
   font-weight: 600;
-  font-family: 'Monaco', 'Menlo', 'Consolas', monospace;
+  font-family: var(--mj-font-family-mono);
 }
 
 /* Status badge in details */
@@ -1415,7 +1419,7 @@
   color: var(--mj-brand-primary);
   font-size: 11px;
   font-weight: 600;
-  font-family: monospace;
+  font-family: var(--mj-font-family-mono);
   border-radius: 4px;
   vertical-align: middle;
 }
@@ -1856,7 +1860,7 @@
   align-items: center;
   justify-content: center;
   border-radius: 6px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mj-font-family-mono);
   font-size: 11px;
   font-weight: 700;
   background: var(--mj-bg-surface-card);

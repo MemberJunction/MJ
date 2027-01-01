@@ -73,12 +73,14 @@ import type { InboxRelatedContextLoadResult } from '@memberjunction/inbox-core/d
 import {
   BuildEffectiveInternalDomains,
   CreateFailClosedGovernancePolicy,
+  ExtractChannelContainerMetadataFromObject,
   InferAttachmentMimeType,
   InferAttachmentSourceLabel,
   IsChannelSubscriptionSupportedDriver,
   IsEligibleReplyAnchorMessage,
   IsFallbackSenderName,
   IsUuidIdentifier,
+  NormalizeChannelSubContainerName,
   NormalizeChannelSubscriptionConfig,
   NormalizeMessageReactions,
   ParseChannelSubscriptionFromSyncPolicy,
@@ -310,6 +312,7 @@ export interface InboxThreadSummaryRow {
   ThreadID: string;
   SenderName: string;
   SenderAddress: string;
+  SenderExternalUserID?: string | null;
   LastInboundAt?: string | null;
   LastMessageDirection?: 'Inbound' | 'Outbound';
   LastMessageSenderName?: string;
@@ -337,6 +340,9 @@ export interface InboxThreadSummaryRow {
   ReactionCapabilities?: InboxReactionCapabilities;
   Capabilities?: Partial<InboxChannelCapabilitiesModel>;
   ChannelIconUrl?: string | null;
+  ContainerName?: string | null;
+  SubContainerName?: string | null;
+  ContainerDeepLinkUrl?: string | null;
   MeetingInvite?: InboxMeetingInviteModel | null;
 }
 
@@ -1485,6 +1491,7 @@ export function ScrubRevokedThreadState(
     ...thread,
     Subject: '',
     Snippet: '',
+    SenderExternalUserID: null,
     LastMessageDirection: null,
     LastMessageSenderName: null,
     LastMessageSenderAddress: null,
@@ -4557,14 +4564,53 @@ export class InboxRemoteDataAdapter {
         ? null
         : (output.AudienceHash ?? null);
     let latestProvenance: InboxTriageProvenanceModel | null = null;
+    let hydratedContainerName: string | null = thread.ContainerName ?? null;
+    let hydratedSubContainerName: string | null = thread.SubContainerName ?? null;
+    let hydratedContainerDeepLinkUrl: string | null = thread.ContainerDeepLinkUrl ?? null;
+    let hydratedIsDmConversation = false;
     for (let i = rawMessages.length - 1; i >= 0; i--) {
-      const meta = safeParseRecord<{ triageProvenance?: InboxTriageProvenanceModel }>(
-        rawMessages[i]?.MetadataJSON,
-        {},
-      );
-      if (meta.triageProvenance && typeof meta.triageProvenance === 'object') {
-        latestProvenance = meta.triageProvenance;
-        break;
+      const metaJson = rawMessages[i]?.MetadataJSON;
+      if (!metaJson) continue;
+      const metaObj = safeParseRecord<Record<string, unknown>>(metaJson, {});
+      if (!latestProvenance) {
+        const prov = metaObj['triageProvenance'];
+        if (prov && typeof prov === 'object' && !Array.isArray(prov)) {
+          latestProvenance = prov as InboxTriageProvenanceModel;
+        }
+      }
+      const convKind = typeof metaObj['conversationKind'] === 'string'
+        ? metaObj['conversationKind'].trim().toLowerCase()
+        : '';
+      const legacyDm = convKind === 'im' || convKind === 'mpim';
+      const containerMeta = ExtractChannelContainerMetadataFromObject(metaObj);
+      if (legacyDm || containerMeta.ConversationModelOverride === 'chat-stream') {
+        hydratedIsDmConversation = true;
+      } else {
+        if (!hydratedContainerName) {
+          const legacyContainer =
+            (typeof metaObj['teamsTeamName'] === 'string' && metaObj['teamsTeamName'].trim()) ||
+            (typeof metaObj['slackTeamName'] === 'string' && metaObj['slackTeamName'].trim()) ||
+            null;
+          hydratedContainerName = containerMeta.ContainerName ?? legacyContainer;
+        }
+        if (!hydratedSubContainerName) {
+          const legacySub = NormalizeChannelSubContainerName(metaObj['teamsChannelName']);
+          hydratedSubContainerName = containerMeta.SubContainerName ?? legacySub;
+        }
+        if (!hydratedContainerDeepLinkUrl && containerMeta.ContainerDeepLinkUrl) {
+          hydratedContainerDeepLinkUrl = containerMeta.ContainerDeepLinkUrl;
+        }
+      }
+    }
+    if (!hydratedIsDmConversation && thread.SourceChannelKind === 'Slack') {
+      const ptid = (rawThread?.ProviderThreadID ?? '').trim();
+      const subj = (rawThread?.Subject ?? thread.Subject ?? '').trim();
+      if (
+        /^slack-D[A-Z0-9]/i.test(ptid) ||
+        /^DM:\s/i.test(subj) ||
+        /^Group DM:\s/i.test(subj)
+      ) {
+        hydratedIsDmConversation = true;
       }
     }
 
@@ -4658,6 +4704,7 @@ export class InboxRemoteDataAdapter {
       MessageCount: rawThread?.MessageCount ?? (messages.length || thread.MessageCount),
       SenderName: derived.SenderName,
       SenderAddress: derived.SenderAddress,
+      SenderExternalUserID: derived.SenderExternalUserID,
       LastMessageDirection: derived.LastMessageDirection,
       LastMessageSenderName: derived.LastMessageSenderName,
       LastMessageSenderAddress: derived.LastMessageSenderAddress,
@@ -4672,6 +4719,31 @@ export class InboxRemoteDataAdapter {
       Tags: tags.length > 0 ? tags : thread.Tags,
       AudienceHash: authoritativeAudienceHash,
       AudienceRecipients: authoritativeAudienceRecipients,
+      ...(!hydratedIsDmConversation && hydratedContainerName
+        ? { ContainerName: hydratedContainerName }
+        : {}),
+      ...(!hydratedIsDmConversation && hydratedSubContainerName
+        ? { SubContainerName: hydratedSubContainerName }
+        : {}),
+      ...(!hydratedIsDmConversation && hydratedContainerDeepLinkUrl
+        ? { ContainerDeepLinkUrl: hydratedContainerDeepLinkUrl }
+        : {}),
+      ...(hydratedIsDmConversation
+        ? {
+            Capabilities: {
+              ...(thread.Capabilities ?? {
+                Shape: thread.ChannelShape,
+                SupportsRichHtml: false,
+                SupportsThreads: true,
+                SupportsAttachments: true,
+                ReadStateMode: 'Bidirectional' as const,
+                CachePolicy: 'EncryptedBodyCache' as const,
+                ExternalAudienceAware: true,
+              }),
+              ConversationModel: 'chat-stream' as const,
+            },
+          }
+        : {}),
       IsHydrated: true,
       HydrationError: null,
     };
@@ -4690,6 +4762,7 @@ export class InboxRemoteDataAdapter {
   ): {
     SenderName: string;
     SenderAddress: string;
+    SenderExternalUserID: string | null;
     LastMessageDirection: 'Inbound' | 'Outbound' | null;
     LastMessageSenderName: string | null;
     LastMessageSenderAddress: string | null;
@@ -4708,6 +4781,7 @@ export class InboxRemoteDataAdapter {
           fallback.Subject,
         ),
         SenderAddress: fallback.SenderAddress,
+        SenderExternalUserID: fallback.SenderExternalUserID ?? null,
         LastMessageDirection: fallback.LastMessageDirection ?? null,
         LastMessageSenderName: fallback.LastMessageSenderName ?? null,
         LastMessageSenderAddress: fallback.LastMessageSenderAddress ?? null,
@@ -4759,16 +4833,56 @@ export class InboxRemoteDataAdapter {
     const lastMessageSenderAddress = latestSenderAddr || null;
 
     const participantMap = new Map<string, InboxParticipantModel>();
+    const participantByExtId = new Map<string, InboxParticipantModel>();
+    const participantByAddr = new Map<string, InboxParticipantModel>();
     const addParticipant = (p: InboxParticipantModel) => {
-      const key = p.Address.trim().toLowerCase();
+      const rawAddr = (p.Address ?? '').trim();
+      const isUuidAddr = Boolean(rawAddr && IsUuidIdentifier(rawAddr));
+      const cleanedAddr = isUuidAddr ? '' : rawAddr;
+      const cleanedExtId = (p.ExternalUserID ?? '').trim() || (isUuidAddr ? rawAddr : '');
+      const addrLower = cleanedAddr.toLowerCase();
+      const extLower = cleanedExtId.toLowerCase();
+      const key = addrLower || extLower;
       if (!key) return;
-      if (!participantMap.has(key)) {
-        const normalizedExternal =
-          effectiveInternalDomains.length > 0 && p.Address.includes('@')
-            ? isExternalAddress(p.Address, effectiveInternalDomains)
-            : p.IsExternal;
-        participantMap.set(key, { ...p, IsExternal: normalizedExternal });
+      let existing =
+        participantMap.get(key) ??
+        (extLower ? participantByExtId.get(extLower) : undefined) ??
+        (addrLower ? participantByAddr.get(addrLower) : undefined);
+      if (!existing && p.IsSelf && !cleanedAddr && cleanedExtId) {
+        for (const candidate of participantMap.values()) {
+          const candidateAddrLower = (candidate.Address ?? '').trim().toLowerCase();
+          if (candidate.IsSelf || (selfAddressLower && candidateAddrLower === selfAddressLower)) {
+            existing = candidate;
+            break;
+          }
+        }
       }
+      if (existing) {
+        if (!existing.Address && cleanedAddr) {
+          existing.Address = cleanedAddr;
+          participantByAddr.set(addrLower, existing);
+        }
+        if (!existing.ExternalUserID && cleanedExtId) {
+          existing.ExternalUserID = cleanedExtId;
+          participantByExtId.set(extLower, existing);
+        }
+        if (!existing.Name && p.Name) existing.Name = p.Name;
+        if (p.IsSelf) existing.IsSelf = true;
+        return;
+      }
+      const normalizedExternal =
+        effectiveInternalDomains.length > 0 && cleanedAddr.includes('@')
+          ? isExternalAddress(cleanedAddr, effectiveInternalDomains)
+          : p.IsExternal;
+      const entry: InboxParticipantModel = {
+        ...p,
+        Address: cleanedAddr,
+        ...(cleanedExtId ? { ExternalUserID: cleanedExtId } : {}),
+        IsExternal: normalizedExternal,
+      };
+      participantMap.set(key, entry);
+      if (addrLower) participantByAddr.set(addrLower, entry);
+      if (extLower) participantByExtId.set(extLower, entry);
     };
 
     let hasSent = fallback.HasSentMessage;
@@ -4799,14 +4913,25 @@ export class InboxRemoteDataAdapter {
         recentCount++;
       }
       if (IsEligibleReplyAnchorMessage(msg)) {
-        if (msg.SenderAddress) {
+        const rawSenderAddr = (msg.SenderAddress ?? '').trim();
+        const hasEmailSenderAddr = Boolean(rawSenderAddr && !IsUuidIdentifier(rawSenderAddr));
+        const msgSenderExtId =
+          (msg.SenderExternalUserID ?? '').trim() ||
+          (rawSenderAddr && IsUuidIdentifier(rawSenderAddr) ? rawSenderAddr : '');
+        const msgSenderIsSelf =
+          !isOrgShared &&
+          (msg.Direction === 'Outbound' ||
+            (hasEmailSenderAddr && selfAddressLower.length > 0 && rawSenderAddr.toLowerCase() === selfAddressLower));
+        if (hasEmailSenderAddr || (msgSenderExtId && (msg.Direction === 'Inbound' || msgSenderIsSelf))) {
           const senderExt =
-            effectiveInternalDomains.length > 0
-              ? isExternalAddress(msg.SenderAddress, effectiveInternalDomains)
+            effectiveInternalDomains.length > 0 && hasEmailSenderAddr && rawSenderAddr.includes('@')
+              ? isExternalAddress(rawSenderAddr, effectiveInternalDomains)
               : msg.IsExternalAudience;
           addParticipant({
-            Name: msg.SenderName || msg.SenderAddress,
-            Address: msg.SenderAddress,
+            Name: msg.SenderName || (hasEmailSenderAddr ? rawSenderAddr : msgSenderExtId),
+            Address: hasEmailSenderAddr ? rawSenderAddr : '',
+            ...(msgSenderExtId ? { ExternalUserID: msgSenderExtId } : {}),
+            ...(msgSenderIsSelf ? { IsSelf: true } : {}),
             Role: 'To',
             IsExternal: senderExt,
           });
@@ -4851,6 +4976,7 @@ export class InboxRemoteDataAdapter {
 
     let resolvedSenderAddress: string;
     let resolvedSenderName: string;
+    let resolvedSenderExternalUserID: string | null = null;
     if (chosenSenderMsg) {
       resolvedSenderAddress = chosenSenderMsg.SenderAddress?.trim() ?? '';
       resolvedSenderName = ResolveThreadDisplaySenderName(
@@ -4858,6 +4984,36 @@ export class InboxRemoteDataAdapter {
         resolvedSenderAddress,
         fallback.Subject,
       );
+      const hasResolvedEmail = Boolean(
+        resolvedSenderAddress && !IsUuidIdentifier(resolvedSenderAddress) && resolvedSenderAddress.includes('@'),
+      );
+      const sameAddressAsFallback = Boolean(
+        hasResolvedEmail &&
+          fallback.SenderAddress &&
+          resolvedSenderAddress.toLowerCase() === fallback.SenderAddress.trim().toLowerCase(),
+      );
+      // Never inherit fallback.SenderExternalUserID by display name alone when an email address is
+      // present or when multiple distinct participants share that display name.
+      let unambiguousFallbackNameMatch = false;
+      if (
+        !hasResolvedEmail &&
+        !fallback.SenderAddress?.trim() &&
+        resolvedSenderName &&
+        fallback.SenderName &&
+        resolvedSenderName.trim().toLowerCase() === fallback.SenderName.trim().toLowerCase()
+      ) {
+        const nameLower = resolvedSenderName.trim().toLowerCase();
+        const matchingNamesakes = [...participantMap.values()].filter(
+          (pt) => (pt.Name ?? '').trim().toLowerCase() === nameLower,
+        );
+        unambiguousFallbackNameMatch = matchingNamesakes.length <= 1;
+      }
+      resolvedSenderExternalUserID =
+        chosenSenderMsg.SenderExternalUserID?.trim() ||
+        (resolvedSenderAddress && IsUuidIdentifier(resolvedSenderAddress) ? resolvedSenderAddress : null) ||
+        (sameAddressAsFallback || unambiguousFallbackNameMatch
+          ? fallback.SenderExternalUserID?.trim() || null
+          : null);
     } else if (!IsFallbackSenderName(fallback.SenderName) || Boolean(fallback.SenderAddress?.trim())) {
       resolvedSenderAddress = fallback.SenderAddress?.trim() ?? '';
       resolvedSenderName = ResolveThreadDisplaySenderName(
@@ -4865,6 +5021,7 @@ export class InboxRemoteDataAdapter {
         resolvedSenderAddress,
         fallback.Subject,
       );
+      resolvedSenderExternalUserID = fallback.SenderExternalUserID?.trim() || null;
     } else {
       resolvedSenderAddress = '';
       resolvedSenderName = ResolveThreadDisplaySenderName('', '', fallback.Subject);
@@ -4873,6 +5030,7 @@ export class InboxRemoteDataAdapter {
     return {
       SenderName: resolvedSenderName,
       SenderAddress: resolvedSenderAddress,
+      SenderExternalUserID: resolvedSenderExternalUserID,
       LastMessageDirection: lastMessageDirection,
       LastMessageSenderName: lastMessageSenderName,
       LastMessageSenderAddress: lastMessageSenderAddress,
@@ -5411,6 +5569,9 @@ export class InboxRemoteDataAdapter {
         row.Subject,
       ),
       SenderAddress: summary?.SenderAddress?.trim() ?? '',
+      ...(summary?.SenderExternalUserID?.trim()
+        ? { SenderExternalUserID: summary.SenderExternalUserID.trim() }
+        : {}),
       ...(summary?.LastInboundAt ? { LastInboundAt: summary.LastInboundAt } : {}),
       ...(summary?.Capabilities
         ? {
@@ -5430,6 +5591,11 @@ export class InboxRemoteDataAdapter {
           }
         : {}),
       ...(summary?.ChannelIconUrl ? { ChannelIconUrl: summary.ChannelIconUrl } : {}),
+      ...(summary?.ContainerName ? { ContainerName: summary.ContainerName } : {}),
+      ...(summary?.SubContainerName ? { SubContainerName: summary.SubContainerName } : {}),
+      ...(summary?.ContainerDeepLinkUrl
+        ? { ContainerDeepLinkUrl: summary.ContainerDeepLinkUrl }
+        : {}),
       LastMessageDirection: summary?.LastMessageDirection ?? null,
       LastMessageSenderName: summary?.LastMessageSenderName ?? null,
       LastMessageSenderAddress: summary?.LastMessageSenderAddress ?? null,
@@ -5535,8 +5701,13 @@ export class InboxRemoteDataAdapter {
     const parsedMeta = safeParseRecord<{
       reactions?: InboxMessageReactionModel[];
       teamsSenderUserId?: string;
+      senderExternalUserId?: string;
       meetingInvite?: unknown;
     }>(row.MetadataJSON, {});
+    const resolvedMsgExternalUserId =
+      (typeof parsedMeta.teamsSenderUserId === 'string' && parsedMeta.teamsSenderUserId.trim()) ||
+      (typeof parsedMeta.senderExternalUserId === 'string' && parsedMeta.senderExternalUserId.trim()) ||
+      null;
     const meetingInvite = NormalizeMeetingInvite(parsedMeta.meetingInvite);
     const reactions = NormalizeMessageReactions(parsedMeta.reactions);
     const mappedOutboxState = MapOutboxState(row.OutboxState);
@@ -5562,7 +5733,7 @@ export class InboxRemoteDataAdapter {
       SourceChannelKind: row.SourceChannelKind ?? null,
       SenderName: safeSenderName,
       SenderAddress: safeSenderAddress,
-      ...(parsedMeta.teamsSenderUserId ? { SenderExternalUserID: parsedMeta.teamsSenderUserId } : {}),
+      ...(resolvedMsgExternalUserId ? { SenderExternalUserID: resolvedMsgExternalUserId } : {}),
       Recipients: recipients,
       Subject: row.Subject ?? '',
       BodyPlainText: row.BodyPlainText ?? '',

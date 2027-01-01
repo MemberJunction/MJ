@@ -4,9 +4,14 @@
  */
 
 import {
+  IsChannelThreadedModel,
   IsChatConversationModel,
   ResolveThreadCapabilities,
 } from '../engines/channel-capabilities.engine.js';
+import {
+  ResolveThreadChannelContext,
+  type InboxResolvedChannelContext,
+} from '../engines/channel-context.engine.js';
 import { CoalesceInboxConnectedRecords, CollectInboxRecordLinks } from '../engines/connected-records.engine.js';
 import {
   ComputeSnoozePresetIso,
@@ -47,17 +52,25 @@ import {
   type InboxViewKey,
 } from '../types/inbox-models.js';
 import {
+  AttachLazyAvatarPhoto,
   BuildThreadAvatarElement,
   ClearEl,
   CreateBtn,
   CreateEl,
   CreateVendorChannelIcon,
+  ExtractInitials,
   FormatFriendlyThreadSourceLabel,
   FormatShortTime,
   InboxDomListenerBag,
   InboxIdsEqual,
+  ResolveAvatarToneIndex,
+  ResolveThreadSenderAvatarLookupId,
   ResolveVendorIconKind,
 } from './dom-helpers.js';
+import {
+  DefaultInboxProviderRendererRegistry,
+  type InboxProviderRendererRegistry,
+} from './provider-renderer-registry.js';
 
 const MAX_UNREAD_PILL_DISPLAY_COUNT = 99; // standard compact badge ceiling ("99+") for thread list unread pills
 const INFINITE_SCROLL_ROOT_MARGIN = '240px 0px'; // trigger seamless append ~3 rows before reaching the scroll bottom
@@ -166,6 +179,17 @@ export interface InboxThreadListControllerOptions {
     options?: InboxThreadActionOptions,
     snoozeLabel?: string,
   ) => void;
+  /** Optional per-provider row renderer override registry (defaults to {@link DefaultInboxProviderRendererRegistry}). */
+  ProviderRendererRegistry?: InboxProviderRendererRegistry | null;
+  /**
+   * Optional callback invoked when the user clicks a channel eyebrow chip (`#ChannelName · Team`).
+   * Return `false` when no filter change occurred (e.g. filter already active) so the click falls
+   * through cleanly to normal row selection.
+   */
+  OnChannelEyebrowClick?: (
+    thread: InboxThreadModel,
+    channelContext: InboxResolvedChannelContext,
+  ) => boolean | void;
   /** Add or remove a tag across the multi-selected threads from the Bulk Action Bar. */
   OnBulkSetTag?: (tag: string, mode: 'add' | 'remove') => void;
 }
@@ -183,6 +207,7 @@ export class MJInboxThreadListController {
   private lastBulkBarFingerprint: string | null = null;
   private readonly rowFingerprintById = new Map<string, string>();
   private readonly rowElById = new Map<string, HTMLButtonElement>();
+  private readonly rowListenersById = new Map<string, InboxDomListenerBag>();
   private headerCountEl: HTMLElement | null = null;
   private bulkBarHostEl: HTMLElement | null = null;
   private unreadBtnEl: HTMLButtonElement | null = null;
@@ -371,6 +396,10 @@ export class MJInboxThreadListController {
     this.listeners.Clear();
     this.loadMoreListeners.Clear();
     this.bulkBarListeners.Clear();
+    for (const bag of this.rowListenersById.values()) {
+      bag.Clear();
+    }
+    this.rowListenersById.clear();
     this.disconnectScrollObserver();
     this.rowFingerprintById.clear();
     this.rowElById.clear();
@@ -485,6 +514,38 @@ export class MJInboxThreadListController {
     ]);
   }
 
+  private clearRowListeners(rowKey: string): void {
+    const existing = this.rowListenersById.get(rowKey);
+    if (existing) {
+      existing.Clear();
+      this.rowListenersById.delete(rowKey);
+    }
+  }
+
+  private acquireRowListeners(rowKey: string): InboxDomListenerBag {
+    this.clearRowListeners(rowKey);
+    const bag = new InboxDomListenerBag();
+    this.rowListenersById.set(rowKey, bag);
+    return bag;
+  }
+
+  private getProviderRendererRegistry(): InboxProviderRendererRegistry {
+    return this.options.ProviderRendererRegistry ?? DefaultInboxProviderRendererRegistry;
+  }
+
+  private computeRowFingerprintWithRegistry(thread: InboxThreadModel, threshold: number): string {
+    const base = ComputeInboxThreadRowFingerprint(thread, threshold);
+    const registry = this.getProviderRendererRegistry();
+    const hasCustom = registry.HasRowRenderer(thread.ChannelDriverClass);
+    const cacheKey = registry.GetCacheKey();
+    if (hasCustom) {
+      const isSelected = InboxIdsEqual(this.options.SelectedThreadID, thread.ID);
+      const isMulti = this.getSelectedThreadKeySet().has(this.normalizeRowKey(thread.ID));
+      return `${base}|customRow:${cacheKey}:s${isSelected ? 1 : 0}:m${isMulti ? 1 : 0}:d${this.options.Density}`;
+    }
+    return `${base}|defaultRow:${cacheKey}`;
+  }
+
   private computeRenderFingerprint(): string {
     const threshold = this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD;
     const showLoadMore = this.shouldShowLoadMore();
@@ -508,6 +569,8 @@ export class MJInboxThreadListController {
       Boolean(this.options.OnMarkAllNotificationsRead),
       Boolean(this.options.CanMarkAllNotificationsRead),
       Boolean(this.options.OnResolveParticipantAvatar),
+      Boolean(this.options.OnChannelEyebrowClick),
+      this.getProviderRendererRegistry().GetCacheKey(),
       selfAddresses,
       this.options.SelectedThreadID ? this.normalizeRowKey(this.options.SelectedThreadID) : '',
       multiSelectedKeys,
@@ -518,7 +581,7 @@ export class MJInboxThreadListController {
       showLoadOlder,
       Boolean(this.options.IsLoadingOlderHistory),
       this.options.OlderHistoryHint ?? '',
-      this.options.Threads.map((t) => ComputeInboxThreadRowFingerprint(t, threshold)),
+      this.options.Threads.map((t) => this.computeRowFingerprintWithRegistry(t, threshold)),
     ]);
   }
 
@@ -627,6 +690,7 @@ export class MJInboxThreadListController {
       const nextKeys = new Set(visibleAll.map((t) => this.normalizeRowKey(t.ID)));
       for (const [key, el] of [...this.rowElById.entries()]) {
         if (!nextKeys.has(key)) {
+          this.clearRowListeners(key);
           el.remove();
           this.rowElById.delete(key);
           this.rowFingerprintById.delete(key);
@@ -695,7 +759,7 @@ export class MJInboxThreadListController {
     let cursor = initialCursor;
     for (const thread of threads) {
       const key = this.normalizeRowKey(thread.ID);
-      const fingerprint = ComputeInboxThreadRowFingerprint(thread, threshold);
+      const fingerprint = this.computeRowFingerprintWithRegistry(thread, threshold);
       const existingEl = this.rowElById.get(key);
       const existingFp = this.rowFingerprintById.get(key);
       let rowEl: HTMLButtonElement;
@@ -1449,6 +1513,19 @@ export class MJInboxThreadListController {
         return;
       }
 
+      const eyebrowHit = target.closest('[data-channel-eyebrow-clickable="true"]');
+      if (eyebrowHit && this.options.OnChannelEyebrowClick) {
+        const clickedThread = this.options.Threads.find((t) => InboxIdsEqual(t.ID, threadId));
+        if (clickedThread) {
+          const ctx = ResolveThreadChannelContext(clickedThread, this.options.ChannelTypes);
+          const handled = this.options.OnChannelEyebrowClick(clickedThread, ctx);
+          if (handled !== false) {
+            mouseEvt.preventDefault();
+            return;
+          }
+        }
+      }
+
       if (mouseEvt.shiftKey && this.options.OnShiftSelectThread) {
         mouseEvt.preventDefault();
         doc.defaultView?.getSelection?.()?.removeAllRanges?.();
@@ -1545,7 +1622,7 @@ export class MJInboxThreadListController {
     const key = this.normalizeRowKey(thread.ID);
     const row = this.buildThreadRow(doc, thread, threshold, multiSelectedKeys.has(key));
     this.rowElById.set(key, row);
-    this.rowFingerprintById.set(key, ComputeInboxThreadRowFingerprint(thread, threshold));
+    this.rowFingerprintById.set(key, this.computeRowFingerprintWithRegistry(thread, threshold));
     parent.appendChild(row);
   }
 
@@ -1592,26 +1669,124 @@ export class MJInboxThreadListController {
     list.appendChild(section);
   }
 
+  private applyStandardRowContract(
+    row: HTMLButtonElement,
+    thread: InboxThreadModel,
+    isSelected: boolean,
+    isMultiSelected: boolean,
+    conversationModel: string,
+  ): HTMLButtonElement {
+    row.type = 'button';
+    if (!row.classList.contains('mj-inbox-thread-row')) {
+      row.classList.add('mj-inbox-thread-row');
+    }
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', String(isSelected));
+    row.dataset['multiSelected'] = String(isMultiSelected);
+    if (isMultiSelected) {
+      row.setAttribute('aria-description', 'Selected for bulk actions. Press Space to toggle.');
+    } else {
+      row.removeAttribute('aria-description');
+    }
+    row.dataset['unread'] = String(!thread.IsRead);
+    row.dataset['threadId'] = thread.ID;
+    row.dataset['itemKind'] = IsNotificationThread(thread) ? 'notification' : 'thread';
+    row.dataset['conversationModel'] = conversationModel;
+    if (!row.dataset['testid']) {
+      row.dataset['testid'] = `inbox-thread-row-${thread.ID}`;
+    }
+    return row;
+  }
+
   private buildThreadRow(
     doc: Document,
     thread: InboxThreadModel,
     threshold: number,
     isMultiSelected = false,
   ): HTMLButtonElement {
-    const row = doc.createElement('button');
-    row.type = 'button';
-    row.className = 'mj-inbox-thread-row';
-    row.setAttribute('role', 'option');
     const isSelected = InboxIdsEqual(this.options.SelectedThreadID, thread.ID);
-    row.setAttribute('aria-selected', String(isSelected));
-    row.dataset['multiSelected'] = String(isMultiSelected);
-    if (isMultiSelected) {
-      row.setAttribute('aria-description', 'Selected for bulk actions. Press Space to toggle.');
+    const caps = ResolveThreadCapabilities(thread, this.options.ChannelTypes);
+    const channelCtx = ResolveThreadChannelContext(thread, this.options.ChannelTypes);
+
+    const buildDefaultRow = (): HTMLButtonElement =>
+      this.buildDefaultThreadRow(doc, thread, threshold, isSelected, isMultiSelected, caps, channelCtx);
+
+    const customRenderer = this.getProviderRendererRegistry().GetRowRenderer(thread.ChannelDriverClass);
+    const rowKey = this.normalizeRowKey(thread.ID);
+    this.clearRowListeners(rowKey);
+    if (customRenderer) {
+      const rowListeners = this.acquireRowListeners(rowKey);
+      try {
+        const customEl = customRenderer.RenderRow({
+          Document: doc,
+          Thread: thread,
+          Capabilities: caps,
+          ChannelContext: channelCtx,
+          Density: this.options.Density,
+          IsSelected: isSelected,
+          IsMultiSelected: isMultiSelected,
+          IsMultiSelectEnabled: this.isMultiSelectEnabled(),
+          BusyChatCollapseThreshold: threshold,
+          CurrentUserAddresses: this.options.CurrentUserAddresses,
+          ChannelTypes: this.options.ChannelTypes,
+          Listeners: rowListeners,
+          OnResolveParticipantAvatar: this.options.OnResolveParticipantAvatar,
+          RenderDefaultRow: buildDefaultRow,
+        });
+        if (customEl) {
+          if (customEl.tagName === 'BUTTON') {
+            const btn = customEl as HTMLButtonElement;
+            btn.dataset['customRowRenderer'] = 'true';
+            return this.applyStandardRowContract(
+              btn,
+              thread,
+              isSelected,
+              isMultiSelected,
+              caps.ConversationModel,
+            );
+          }
+          const shell = doc.createElement('button');
+          shell.dataset['customRowRenderer'] = 'true';
+          this.applyStandardRowContract(
+            shell,
+            thread,
+            isSelected,
+            isMultiSelected,
+            caps.ConversationModel,
+          );
+          shell.appendChild(customEl);
+          return shell;
+        }
+        this.clearRowListeners(rowKey);
+      } catch {
+        // Fall back safely to default ConversationModel row renderer on provider override failure.
+        this.clearRowListeners(rowKey);
+      }
     }
-    row.dataset['unread'] = String(!thread.IsRead);
-    row.dataset['threadId'] = thread.ID;
-    row.dataset['itemKind'] = IsNotificationThread(thread) ? 'notification' : 'thread';
-    row.dataset['testid'] = `inbox-thread-row-${thread.ID}`;
+
+    return buildDefaultRow();
+  }
+
+  private buildDefaultThreadRow(
+    doc: Document,
+    thread: InboxThreadModel,
+    threshold: number,
+    isSelected: boolean,
+    isMultiSelected: boolean,
+    caps: ReturnType<typeof ResolveThreadCapabilities>,
+    channelCtx: InboxResolvedChannelContext,
+  ): HTMLButtonElement {
+    const row = doc.createElement('button');
+    this.applyStandardRowContract(row, thread, isSelected, isMultiSelected, caps.ConversationModel);
+
+    // Channel-threaded conversations (`ConversationModel === 'channel-threaded'`):
+    // Clean 3-line hierarchy:
+    // (1) Channel-first eyebrow `[Provider icon] #ChannelName · Team/Workspace` + timestamp + unread pill
+    // (2) Author avatar with crisp `#` badge + clean post title (no `(Team / #Channel)` clutter)
+    // (3) `Author: preview snippet...` + only non-redundant status/tag chips
+    if (IsChannelThreadedModel(caps) && !IsNotificationThread(thread)) {
+      return this.buildChannelThreadRow(doc, row, thread, threshold, isMultiSelected, channelCtx);
+    }
 
     const isGroupConversation = isMultiPartyConversationThread(thread, this.options.ChannelTypes);
     if (isGroupConversation) {
@@ -1640,6 +1815,184 @@ export class MJInboxThreadListController {
       }
     }
     return row;
+  }
+
+  private buildChannelThreadRow(
+    doc: Document,
+    row: HTMLButtonElement,
+    thread: InboxThreadModel,
+    threshold: number,
+    isMultiSelected: boolean,
+    channelCtx: InboxResolvedChannelContext,
+  ): HTMLButtonElement {
+    row.dataset['channelThread'] = 'true';
+    row.classList.add('mj-inbox-row--channel');
+    const vendorKind = ResolveVendorIconKind(thread);
+
+    // Line 1: Channel-first eyebrow chip (`[Provider icon] #ChannelName · Team/Workspace`) + timestamp + unread
+    const top = CreateEl(doc, 'div', 'mj-inbox-thread-top mj-inbox-channel-row-top');
+    const eyebrow = CreateEl(doc, 'span', 'mj-inbox-channel-eyebrow');
+    eyebrow.dataset['testid'] = 'inbox-channel-eyebrow';
+    eyebrow.dataset['vendor'] = vendorKind;
+    if (this.options.OnChannelEyebrowClick) {
+      eyebrow.dataset['channelEyebrowClickable'] = 'true';
+      eyebrow.title = `Filter by ${FormatFriendlyThreadSourceLabel(thread)}`;
+    }
+    eyebrow.appendChild(CreateVendorChannelIcon(doc, vendorKind, 12));
+
+    if (channelCtx.ChannelHashtagLabel) {
+      const chNameEl = CreateEl(
+        doc,
+        'span',
+        'mj-inbox-channel-eyebrow-name',
+        channelCtx.ChannelHashtagLabel,
+      );
+      chNameEl.dataset['testid'] = 'inbox-channel-eyebrow-name';
+      eyebrow.appendChild(chNameEl);
+      if (channelCtx.ContainerName) {
+        const sep = CreateEl(doc, 'span', 'mj-inbox-channel-eyebrow-sep', '·');
+        sep.setAttribute('aria-hidden', 'true');
+        const containerEl = CreateEl(
+          doc,
+          'span',
+          'mj-inbox-channel-eyebrow-container',
+          channelCtx.ContainerName,
+        );
+        containerEl.dataset['testid'] = 'inbox-channel-eyebrow-container';
+        eyebrow.append(sep, containerEl);
+      }
+    } else if (channelCtx.ContainerName) {
+      const containerEl = CreateEl(
+        doc,
+        'span',
+        'mj-inbox-channel-eyebrow-name',
+        channelCtx.ContainerName,
+      );
+      containerEl.dataset['testid'] = 'inbox-channel-eyebrow-name';
+      eyebrow.appendChild(containerEl);
+    } else {
+      const fallbackEl = CreateEl(
+        doc,
+        'span',
+        'mj-inbox-channel-eyebrow-name',
+        FormatFriendlyThreadSourceLabel(thread),
+      );
+      fallbackEl.dataset['testid'] = 'inbox-channel-eyebrow-name';
+      eyebrow.appendChild(fallbackEl);
+    }
+
+    const right = CreateEl(doc, 'span', 'mj-inbox-thread-top-right');
+    const attachmentBadge = this.buildAttachmentBadge(doc, thread);
+    if (attachmentBadge) {
+      right.appendChild(attachmentBadge);
+    }
+    right.appendChild(CreateEl(doc, 'span', 'mj-inbox-thread-time', FormatShortTime(thread.LastActivityAt)));
+    const unreadCount = resolveThreadUnreadPillCount(thread);
+    if (unreadCount > 0) {
+      const pill = CreateEl(doc, 'span', 'mj-inbox-unread-count-pill', formatUnreadPillLabel(unreadCount));
+      pill.dataset['testid'] = 'inbox-thread-unread-pill';
+      pill.setAttribute('aria-label', `${unreadCount} unread`);
+      right.appendChild(pill);
+    }
+    top.append(eyebrow, right);
+
+    // Line 2: Author avatar with crisp `#` channel badge + clean post title
+    const titleLine = CreateEl(doc, 'div', 'mj-inbox-channel-row-title-line');
+    const avatarWrap = this.buildChannelAvatarWithHashBadge(doc, thread);
+    titleLine.appendChild(this.buildAvatarWithSelectCheckbox(doc, thread, avatarWrap, isMultiSelected));
+
+    const authorDisplay = ResolveThreadDisplaySenderName(thread.SenderName, thread.SenderAddress, '');
+    const hasCleanTitle = channelCtx.CleanSubject.length > 0;
+    const line2Text = hasCleanTitle ? channelCtx.CleanSubject : authorDisplay;
+    const titleEl = CreateEl(
+      doc,
+      'span',
+      'mj-inbox-thread-subject mj-inbox-channel-row-title',
+      line2Text,
+    );
+    titleEl.dataset['testid'] = 'inbox-channel-row-title';
+    titleLine.appendChild(titleEl);
+
+    // Line 3: `Author: preview snippet...`
+    const snippet = this.buildChannelThreadSnippet(
+      doc,
+      thread,
+      hasCleanTitle ? channelCtx.CleanSubject : authorDisplay,
+    );
+
+    const meetingPreview = this.buildThreadMeetingPreview(doc, thread);
+    const meta = this.buildThreadMetaChips(doc, thread, threshold, /* omitSourceChip */ true);
+
+    row.append(top, titleLine);
+    if (meetingPreview) {
+      row.appendChild(meetingPreview);
+    }
+    row.appendChild(snippet);
+    if (meta.childElementCount > 0) {
+      row.appendChild(meta);
+    }
+    return row;
+  }
+
+  private buildChannelAvatarWithHashBadge(doc: Document, thread: InboxThreadModel): HTMLElement {
+    const avatarWrap = CreateEl(doc, 'span', 'mj-inbox-avatar-badge-wrap mj-inbox-channel-avatar-wrap');
+    const authorLabel = ResolveThreadDisplaySenderName(thread.SenderName, thread.SenderAddress, '');
+    const avatar = CreateEl(
+      doc,
+      'span',
+      'mj-inbox-avatar mj-inbox-channel-author-avatar',
+      ExtractInitials(authorLabel || '#'),
+    );
+    avatar.dataset['tone'] = String(
+      ResolveAvatarToneIndex(thread.SenderAddress || thread.SenderExternalUserID || authorLabel),
+    );
+    avatar.dataset['size'] = 'list';
+    avatar.setAttribute('aria-hidden', 'true');
+    const senderLookupId = ResolveThreadSenderAvatarLookupId(thread, authorLabel);
+    AttachLazyAvatarPhoto(
+      avatar,
+      thread.AccountID,
+      senderLookupId,
+      this.options.OnResolveParticipantAvatar,
+      authorLabel,
+    );
+
+    const hashBadge = CreateEl(doc, 'span', 'mj-inbox-channel-hash-badge', '#');
+    hashBadge.dataset['testid'] = 'inbox-channel-hash-badge';
+    hashBadge.setAttribute('aria-hidden', 'true');
+    avatarWrap.append(avatar, hashBadge);
+    return avatarWrap;
+  }
+
+  private buildChannelThreadSnippet(
+    doc: Document,
+    thread: InboxThreadModel,
+    displayedLine2Text: string,
+  ): HTMLElement {
+    const snippetEl = CreateEl(doc, 'div', 'mj-inbox-thread-snippet mj-inbox-channel-row-snippet');
+    const rawSnippet = thread.Snippet ?? '';
+    const attribution = ResolveThreadPreviewAttribution(
+      thread,
+      true,
+      this.options.CurrentUserAddresses,
+      displayedLine2Text,
+    );
+    if (attribution.SpeakerPrefix) {
+      const speakerEl = CreateEl(
+        doc,
+        'span',
+        'mj-inbox-snippet-speaker',
+        `${attribution.SpeakerPrefix}: `,
+      );
+      speakerEl.dataset['testid'] = 'inbox-thread-snippet-speaker';
+      if (attribution.IsSelf) {
+        speakerEl.dataset['self'] = 'true';
+      }
+      snippetEl.append(speakerEl, doc.createTextNode(rawSnippet));
+    } else {
+      snippetEl.textContent = rawSnippet;
+    }
+    return snippetEl;
   }
 
   private resolveThreadMeetingInvite(thread: InboxThreadModel): InboxMeetingInviteModel | null {
@@ -1834,14 +2187,17 @@ export class MJInboxThreadListController {
     doc: Document,
     thread: InboxThreadModel,
     threshold: number,
+    omitSourceChip = false,
   ): HTMLElement {
     const meta = CreateEl(doc, 'div', 'mj-inbox-thread-meta');
 
-    const chChip = CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-vendor');
-    const sourceLabel = FormatFriendlyThreadSourceLabel(thread);
-    const vendorIcon = CreateVendorChannelIcon(doc, ResolveVendorIconKind(thread), 13);
-    chChip.append(vendorIcon, doc.createTextNode(sourceLabel));
-    meta.appendChild(chChip);
+    if (!omitSourceChip) {
+      const chChip = CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-vendor');
+      const sourceLabel = FormatFriendlyThreadSourceLabel(thread);
+      const vendorIcon = CreateVendorChannelIcon(doc, ResolveVendorIconKind(thread), 13);
+      chChip.append(vendorIcon, doc.createTextNode(sourceLabel));
+      meta.appendChild(chChip);
+    }
 
     if (thread.IsExternalAudience) {
       meta.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-ext', 'External'));

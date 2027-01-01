@@ -190,10 +190,10 @@ describe('ConversationListComponent (DOM) — right-click menu on conversations'
     expect(labels.some(l => l === 'Unpin')).toBe(true);
   });
 
-  it('moves the whole selection through the Move to folder submenu', async () => {
+  it('moves the whole selection through the Move to project submenu', async () => {
     const { f, engine } = render((c) => selectRows(c, ['U1', 'U2']));
     rightClickOn(f, rowFor(f, 'Loose One'));
-    findItem(f, 'Move to folder').click();
+    findItem(f, 'Move to project').click();
     f.detectChanges();
     findItem(f, 'Work').click();
     await Promise.resolve();
@@ -203,9 +203,9 @@ describe('ConversationListComponent (DOM) — right-click menu on conversations'
   it('moves only the clicked row when it is not part of the selection', async () => {
     const { f, engine } = render((c) => selectRows(c, ['U1', 'U2']));
     rightClickOn(f, rowFor(f, 'Work One'));
-    findItem(f, 'Move to folder').click();
+    findItem(f, 'Move to project').click();
     f.detectChanges();
-    findItem(f, 'No folder').click();
+    findItem(f, 'No project').click();
     await Promise.resolve();
     expect(engine['MoveMultipleConversationsToProject']).toHaveBeenCalledWith(['A1'], null, currentUser);
   });
@@ -232,22 +232,27 @@ describe('ConversationListComponent (DOM) — right-click menu on folders and em
     vi.spyOn(ConversationListComponent.prototype, 'ngOnInit').mockImplementation(() => {});
   });
 
-  it('offers the folder actions on a folder row', () => {
+  it('offers the project actions on a project row', () => {
     const { f } = render();
     rightClickOn(f, query(f, '.folder-row') as Element);
     const labels = menuLabels(f);
-    expect(labels.some(l => l.includes('New Subfolder'))).toBe(true);
-    expect(labels.some(l => l.includes('Rename'))).toBe(true);
-    expect(labels.some(l => l.includes('Delete'))).toBe(true);
+    expect(labels.some(l => l.includes('New chat in project'))).toBe(true);
+    expect(labels.some(l => l.includes('Edit project'))).toBe(true);
+    expect(labels.some(l => l.includes('Share & permissions'))).toBe(true);
+    expect(labels.some(l => l.includes('New subproject'))).toBe(true);
+    expect(labels.some(l => l.includes('Archive project'))).toBe(true);
+    expect(labels.some(l => l.includes('Delete project'))).toBe(true);
   });
 
-  it('hides Rename and Delete on a folder the user may not manage, keeping New Subfolder', () => {
+  it('hides Edit, Archive, and Delete on a project the user may not manage, keeping New chat and New subproject', () => {
     const { f } = render(undefined, { CanManageProject: () => false });
     rightClickOn(f, query(f, '.folder-row') as Element);
     const labels = menuLabels(f);
-    expect(labels.some(l => l.includes('New Subfolder'))).toBe(true);
-    expect(labels.some(l => l.includes('Rename'))).toBe(false);
-    expect(labels.some(l => l.includes('Delete'))).toBe(false);
+    expect(labels.some(l => l.includes('New chat in project'))).toBe(true);
+    expect(labels.some(l => l.includes('New subproject'))).toBe(true);
+    expect(labels.some(l => l.includes('Edit project'))).toBe(false);
+    expect(labels.some(l => l.includes('Archive project'))).toBe(false);
+    expect(labels.some(l => l.includes('Delete project'))).toBe(false);
   });
 
   it('renders custom FolderEditLabel when configured', () => {
@@ -257,7 +262,7 @@ describe('ConversationListComponent (DOM) — right-click menu on folders and em
     rightClickOn(f, query(f, '.folder-row') as Element);
     const labels = menuLabels(f);
     expect(labels.some(l => l === 'Edit')).toBe(true);
-    expect(labels.some(l => l.includes('Rename'))).toBe(false);
+    expect(labels.some(l => l.includes('Edit project'))).toBe(false);
   });
 
   it('cancels the built-in folder modal when a BeforeFolderEdit listener sets Cancel = true', () => {
@@ -297,7 +302,7 @@ describe('ConversationListComponent (DOM) — right-click menu on folders and em
       c.AfterFolderEdit.subscribe(afterEdited);
     });
     rightClickOn(f, query(f, '.folder-row') as Element);
-    findItem(f, 'Rename').click();
+    findItem(f, 'Edit project').click();
     f.detectChanges();
     expect(openDialog).toHaveBeenCalledTimes(1);
     const savedProject = project('proj1', 'Work Updated');
@@ -306,17 +311,49 @@ describe('ConversationListComponent (DOM) — right-click menu on folders and em
     expect(afterEdited.mock.calls[0][0].Project).toBe(savedProject);
   });
 
-  it('drops the hover action icons from folder rows', () => {
+  it('renders Projects section header, semantic color badge, and hover overflow button on project rows', () => {
     const { f } = render();
-    expect(query(f, '.folder-action-btn')).toBeNull();
+    const headerTitle = query(f, '.folders-section .section-title')?.textContent ?? '';
+    expect(headerTitle).toContain('Projects');
+    expect(headerTitle).not.toContain('Folders');
+    expect(query(f, '.folder-row .project-icon-badge')).not.toBeNull();
+    const overflowBtn = query(f, '.folder-row .project-overflow-btn') as HTMLButtonElement | null;
+    expect(overflowBtn).not.toBeNull();
+    overflowBtn!.click();
+    f.detectChanges();
+    expect(menuLabels(f).some(l => l.includes('New chat in project'))).toBe(true);
   });
 
-  it('offers New Conversation, New Folder and Select All on empty space', () => {
+  it('renders graceful empty project state with New chat in project CTA (lazy creation via NewConversationInProjectRequested)', () => {
+    const createSpy = vi.fn();
+    const { f } = render((c) => {
+      const engine = (c as unknown as { engine: { Projects: MJProjectEntity[]; Conversations: MJConversationEntity[] } }).engine;
+      engine.Projects = [project('proj-empty', 'Empty Proj')];
+      engine.Conversations = [];
+      (c as unknown as { rebuildGroups: () => void }).rebuildGroups();
+    }, { CreateConversation: createSpy });
+    const inProjectSpy = vi.fn();
+    f.componentInstance.NewConversationInProjectRequested.subscribe(inProjectSpy);
+
+    const emptyState = query(f, '.project-empty-state');
+    expect(emptyState).not.toBeNull();
+    expect(emptyState?.textContent).toContain('No conversations yet');
+
+    const cta = query(f, '.project-empty-cta') as HTMLButtonElement;
+    cta.click();
+    f.detectChanges();
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(inProjectSpy).toHaveBeenCalledTimes(1);
+    expect(inProjectSpy.mock.calls[0][0].ID).toBe('proj-empty');
+  });
+
+  it('offers New Conversation, New Project and Select All on empty space', () => {
     const { f } = render();
     rightClickOn(f, query(f, '.list-content') as Element);
     const labels = menuLabels(f);
     expect(labels.some(l => l.includes('New Conversation'))).toBe(true);
-    expect(labels.some(l => l.includes('New Folder'))).toBe(true);
+    expect(labels.some(l => l.includes('New Project'))).toBe(true);
     expect(labels.some(l => l.includes('Select All'))).toBe(true);
   });
 
@@ -575,12 +612,12 @@ describe('ConversationListComponent (DOM) — the menu stays inside the window',
     expect(menuPosition(f).top).toBe('218px'); // button top 520 - 2 gap - 300
   });
 
-  it('keeps the taller folder picker inside the window', () => {
+  it('keeps the taller project picker inside the window', () => {
     const { f } = render();
     rightClickAt(f, rowFor(f, 'Loose One'), 120, 200);
     expect(menuPosition(f).top).toBe('200px');
     menuSize = { width: 200, height: 450 };
-    findItem(f, 'Move to folder').click();
+    findItem(f, 'Move to project').click();
     f.detectChanges();
     expect(menuPosition(f).top).toBe('142px'); // pinned to the bottom: 600 - 8 - 450
   });
@@ -612,27 +649,27 @@ describe('ConversationListComponent (DOM) — who can move and pin', () => {
     const { f } = renderWithGrant('View');
     rightClickOn(f, rowFor(f, 'Loose Two'));
     expect(findItem(f, 'Pin').disabled).toBe(true);
-    expect(findItem(f, 'Move to folder').disabled).toBe(true);
+    expect(findItem(f, 'Move to project').disabled).toBe(true);
   });
 
   it('offers Pin but not Move for a conversation shared with you at Edit level: only its owner moves it', () => {
     const { f } = renderWithGrant('Edit');
     rightClickOn(f, rowFor(f, 'Loose Two'));
     expect(findItem(f, 'Pin').disabled).toBe(false);
-    expect(findItem(f, 'Move to folder').disabled).toBe(true);
+    expect(findItem(f, 'Move to project').disabled).toBe(true);
   });
 
   it('moves only the conversations you own from a mixed selection', async () => {
     const { f, engine } = renderWithGrant('Edit', (c) => selectRows(c, ['U1', 'U2']));
     rightClickOn(f, rowFor(f, 'Loose One'));
-    findItem(f, 'Move to folder').click();
+    findItem(f, 'Move to project').click();
     f.detectChanges();
     findItem(f, 'Work').click();
     for (let i = 0; i < 4; i++) await Promise.resolve();
     expect(engine['MoveMultipleConversationsToProject']).toHaveBeenCalledWith(['U1'], 'proj1', currentUser);
   });
 
-  it('asks before moving an inheriting conversation into a shared folder, and moves nothing when you cancel', async () => {
+  it('asks before moving an inheriting conversation into a shared project, and moves nothing when you cancel', async () => {
     const { f, engine } = render(undefined, {
       GetProjectVisibilityTier: () => 'Shared',
       Conversations: seeded.map((c) => (c.ID === 'U1' ? conv('U1', 'Loose One', { AdditionalData: INHERITS }) : c)),
@@ -640,7 +677,7 @@ describe('ConversationListComponent (DOM) — who can move and pin', () => {
     const confirm = f.debugElement.injector.get(DialogService).confirm as unknown as ReturnType<typeof vi.fn>;
     confirm.mockResolvedValueOnce(false);
     rightClickOn(f, rowFor(f, 'Loose One'));
-    findItem(f, 'Move to folder').click();
+    findItem(f, 'Move to project').click();
     f.detectChanges();
     findItem(f, 'Work').click();
     for (let i = 0; i < 4; i++) await Promise.resolve();
@@ -649,11 +686,11 @@ describe('ConversationListComponent (DOM) — who can move and pin', () => {
     expect(engine['MoveMultipleConversationsToProject']).not.toHaveBeenCalled();
   });
 
-  it('moves a conversation that does not inherit into a shared folder without asking', async () => {
+  it('moves a conversation that does not inherit into a shared project without asking', async () => {
     const { f, engine } = render(undefined, { GetProjectVisibilityTier: () => 'Shared' });
     const confirm = f.debugElement.injector.get(DialogService).confirm as unknown as ReturnType<typeof vi.fn>;
     rightClickOn(f, rowFor(f, 'Loose One'));
-    findItem(f, 'Move to folder').click();
+    findItem(f, 'Move to project').click();
     f.detectChanges();
     findItem(f, 'Work').click();
     for (let i = 0; i < 4; i++) await Promise.resolve();
@@ -661,11 +698,11 @@ describe('ConversationListComponent (DOM) — who can move and pin', () => {
     expect(engine['MoveMultipleConversationsToProject']).toHaveBeenCalledWith(['U1'], 'proj1', currentUser);
   });
 
-  it('moves into a private folder without asking', async () => {
+  it('moves into a private project without asking', async () => {
     const { f, engine } = render();
     const confirm = f.debugElement.injector.get(DialogService).confirm as unknown as ReturnType<typeof vi.fn>;
     rightClickOn(f, rowFor(f, 'Loose One'));
-    findItem(f, 'Move to folder').click();
+    findItem(f, 'Move to project').click();
     f.detectChanges();
     findItem(f, 'Work').click();
     for (let i = 0; i < 4; i++) await Promise.resolve();
@@ -678,7 +715,7 @@ describe('ConversationListComponent (DOM) — who can move and pin', () => {
     rightClickOn(f, rowFor(f, 'Loose Two'));
     expect(findItem(f, 'Pin').disabled).toBe(false);
     expect(findItem(f, 'Unpin').disabled).toBe(false);
-    expect(findItem(f, 'Move to folder').disabled).toBe(false);
+    expect(findItem(f, 'Move to project').disabled).toBe(false);
   });
 
   for (const level of ['View', 'Edit'] as const) {
@@ -749,19 +786,19 @@ describe('ConversationListComponent (DOM) — folder sharing and conversation fo
     vi.spyOn(ConversationListComponent.prototype, 'ngOnInit').mockImplementation(() => {});
   });
 
-  it('opens the share dialog for a folder when Share is clicked on a folder row', () => {
+  it('opens the share dialog for a project when Share & permissions is clicked on a project row', () => {
     const { f } = render();
     rightClickOn(f, query(f, '.folder-row') as Element);
-    const shareBtn = findItem(f, 'Share');
+    const shareBtn = findItem(f, 'Share & permissions');
     expect(shareBtn).toBeTruthy();
     shareBtn.click();
     f.detectChanges();
     expect(f.componentInstance.IsShareDialogOpen).toBe(true);
-    expect(f.componentInstance.ShareResourceLabel).toBe('folder');
+    expect(f.componentInstance.ShareResourceLabel).toBe('project');
     expect(f.componentInstance.ShareContexts.map(c => c.ResourceID)).toEqual(['proj1']);
   });
 
-  it('disables Share on a folder owned by someone else without Owner permission', () => {
+  it('disables Share & permissions on a project owned by someone else without Owner permission', () => {
     const { f } = render((c) => {
       const engine = (c as unknown as { engine: { Projects: MJProjectEntity[] } }).engine;
       engine.Projects = [
@@ -772,10 +809,10 @@ describe('ConversationListComponent (DOM) — folder sharing and conversation fo
       GetEffectiveProjectPermission: () => ({ Level: 'View', SharedByUserID: 'someone-else', SharedByUser: 'Someone' })
     });
     rightClickOn(f, query(f, '.folder-row') as Element);
-    expect(findItem(f, 'Share').disabled).toBe(true);
+    expect(findItem(f, 'Share & permissions').disabled).toBe(true);
   });
 
-  it('offers Inherit folder access for a conversation in a folder, off by default and with no badge', async () => {
+  it('offers Inherit project access for a conversation in a project, off by default and with no badge', async () => {
     const setInheritSpy = vi.fn().mockResolvedValue(true);
     const { f } = render(undefined, {
       SetConversationFolderInheritance: setInheritSpy
@@ -784,14 +821,14 @@ describe('ConversationListComponent (DOM) — folder sharing and conversation fo
     expect(query(f, '.inherits-indicator')).toBeNull();
 
     rightClickOn(f, rowFor(f, 'Work One'));
-    const inheritBtn = findItem(f, 'Inherit folder access');
+    const inheritBtn = findItem(f, 'Inherit project access');
     expect(inheritBtn).toBeTruthy();
     inheritBtn.click();
     for (let i = 0; i < 4; i++) await Promise.resolve();
     expect(setInheritSpy).toHaveBeenCalledWith('A1', true, currentUser);
   });
 
-  it('asks before turning on Inherit folder access in a Shared or Public folder, and leaves it off when you cancel', async () => {
+  it('asks before turning on Inherit project access in a Shared or Public project, and leaves it off when you cancel', async () => {
     const setInheritSpy = vi.fn().mockResolvedValue(true);
     const { f } = render(undefined, {
       GetProjectVisibilityTier: () => 'Shared',
@@ -801,7 +838,7 @@ describe('ConversationListComponent (DOM) — folder sharing and conversation fo
     confirm.mockResolvedValueOnce(false);
 
     rightClickOn(f, rowFor(f, 'Work One'));
-    findItem(f, 'Inherit folder access').click();
+    findItem(f, 'Inherit project access').click();
     for (let i = 0; i < 4; i++) await Promise.resolve();
 
     expect(confirm).toHaveBeenCalledTimes(1);
@@ -809,7 +846,7 @@ describe('ConversationListComponent (DOM) — folder sharing and conversation fo
     expect(setInheritSpy).not.toHaveBeenCalled();
   });
 
-  it('badges an inheriting conversation, and its Restrict folder access calls SetConversationFolderInheritance(false) without asking', async () => {
+  it('badges an inheriting conversation, and its Restrict project access calls SetConversationFolderInheritance(false) without asking', async () => {
     const setInheritSpy = vi.fn().mockResolvedValue(true);
     const { f } = render((c) => {
       const engine = (c as unknown as { engine: { Conversations: MJConversationEntity[] } }).engine;
@@ -827,12 +864,91 @@ describe('ConversationListComponent (DOM) — folder sharing and conversation fo
     expect(query(f, '.inherits-indicator')).not.toBeNull();
 
     rightClickOn(f, rowFor(f, 'Work One'));
-    const restrictBtn = findItem(f, 'Restrict folder access');
+    const restrictBtn = findItem(f, 'Restrict project access');
     expect(restrictBtn).toBeTruthy();
     restrictBtn.click();
     for (let i = 0; i < 4; i++) await Promise.resolve();
     expect(confirm).not.toHaveBeenCalled();
     expect(setInheritSpy).toHaveBeenCalledWith('A1', false, currentUser);
+  });
+});
+
+describe('ConversationListComponent (DOM) — Projects rail lazy new chat, keyboard access, and archiving', () => {
+  beforeEach(() => {
+    vi.spyOn(ConversationListComponent.prototype, 'ngOnInit').mockImplementation(() => {});
+  });
+
+  it('New chat in project emits NewConversationInProjectRequested without writing an empty DB conversation', () => {
+    const createSpy = vi.fn();
+    const { f } = render(undefined, { CreateConversation: createSpy });
+    const inProjectSpy = vi.fn();
+    f.componentInstance.NewConversationInProjectRequested.subscribe(inProjectSpy);
+
+    rightClickOn(f, query(f, '.folder-row') as Element);
+    findItem(f, 'New chat in project').click();
+    f.detectChanges();
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(inProjectSpy).toHaveBeenCalledTimes(1);
+    expect(inProjectSpy.mock.calls[0][0].ID).toBe('proj1');
+  });
+
+  it('keeps project rows and overflow actions keyboard-accessible (tabindex + Enter toggle + non-display-none button)', () => {
+    const { f } = render();
+    const row = query(f, '.folder-row') as HTMLElement;
+    const overflowBtn = query(f, '.project-overflow-btn') as HTMLButtonElement;
+    expect(row.getAttribute('tabindex')).toBe('0');
+    expect(overflowBtn).not.toBeNull();
+    // Button stays in tab order (not display:none)
+    expect(getComputedStyle(overflowBtn).display).not.toBe('none');
+
+    const initiallyExpanded = f.componentInstance.IsFolderExpanded('proj1');
+    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    f.detectChanges();
+    expect(f.componentInstance.IsFolderExpanded('proj1')).toBe(!initiallyExpanded);
+  });
+
+  it('ArchiveProject honors BeforeFolderEdit cancellation, explains archive consequences, saves IsArchived, and emits AfterFolderEdit', async () => {
+    const savedEntity = {
+      ID: 'proj1',
+      Name: 'Work',
+      IsArchived: false,
+      Load: vi.fn().mockResolvedValue(true),
+      Save: vi.fn().mockResolvedValue(true),
+    };
+    const loadConversations = vi.fn().mockResolvedValue(undefined);
+    const { f } = render(undefined, {
+      ProviderToUse: {
+        GetEntityObject: vi.fn().mockResolvedValue(savedEntity),
+      },
+      LoadConversations: loadConversations,
+    });
+    const confirm = f.debugElement.injector.get(DialogService).confirm as unknown as ReturnType<typeof vi.fn>;
+
+    // 1. BeforeFolderEdit with Cancel = true aborts archiving before confirmation
+    const cancelSub = f.componentInstance.BeforeFolderEdit.subscribe((e) => {
+      e.Cancel = true;
+    });
+    await f.componentInstance.ArchiveProject(f.componentInstance.FolderTree[0].project);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(savedEntity.Save).not.toHaveBeenCalled();
+    cancelSub.unsubscribe();
+
+    // 2. When allowed and confirmed, archives and emits AfterFolderEdit
+    const afterSpy = vi.fn();
+    f.componentInstance.AfterFolderEdit.subscribe(afterSpy);
+    confirm.mockResolvedValueOnce(true);
+
+    await f.componentInstance.ArchiveProject(f.componentInstance.FolderTree[0].project);
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    const msg = String(confirm.mock.calls[0][0].message);
+    expect(msg).toContain('hidden from the Chat sidebar and project picker');
+    expect(msg).toContain('MJ: Projects');
+    expect(savedEntity.IsArchived).toBe(true);
+    expect(savedEntity.Save).toHaveBeenCalledTimes(1);
+    expect(loadConversations).toHaveBeenCalledWith('env1', currentUser, true);
+    expect(afterSpy).toHaveBeenCalledTimes(1);
   });
 });
 

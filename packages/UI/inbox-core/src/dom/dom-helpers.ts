@@ -34,6 +34,7 @@ import {
   IsNotificationThread,
   type InboxAccountModel,
   type InboxChannelTypeModel,
+  type InboxMessageModel,
   type InboxParticipantModel,
   type InboxPromotionSinkModel,
   type InboxProviderActionDescriptorModel,
@@ -1348,7 +1349,161 @@ export function ResolveParticipantAvatarLookupId(
     return addr;
   }
   const uid = (participant.ExternalUserID ?? '').trim();
-  return uid || null;
+  if (uid) return uid;
+  return addr && IsUuidIdentifier(addr) ? addr : null;
+}
+
+function findMatchingParticipantAvatarLookupId(
+  participants: ReadonlyArray<InboxParticipantModel> | null | undefined,
+  normalizedAddr: string,
+  normalizedNames: ReadonlyArray<string>,
+): string | null {
+  if (!participants || participants.length === 0) return null;
+  if (normalizedAddr) {
+    for (const pt of participants) {
+      if ((pt.Address ?? '').trim().toLowerCase() === normalizedAddr) {
+        const id = ResolveParticipantAvatarLookupId(pt);
+        if (id) return id;
+      }
+    }
+  }
+  if (normalizedNames.length > 0) {
+    let matchedId: string | null = null;
+    let matchedIdLower = '';
+    for (const pt of participants) {
+      const ptName = (pt.Name ?? '').trim().toLowerCase();
+      if (!ptName || !normalizedNames.includes(ptName)) continue;
+      const id = ResolveParticipantAvatarLookupId(pt);
+      // Ambiguous duplicate display name (either conflicting lookup IDs or an unidentifiable namesake):
+      // fail closed to initials rather than risking the wrong person's photo.
+      if (!id) {
+        return null;
+      }
+      const idLower = id.toLowerCase();
+      if (matchedIdLower && matchedIdLower !== idLower) {
+        return null;
+      }
+      matchedId = id;
+      matchedIdLower = idLower;
+    }
+    if (matchedId) return matchedId;
+  }
+  return null;
+}
+
+/**
+ * Resolve the best profile-photo lookup identifier (`email` or `ExternalUserID` / AAD user ID)
+ * for a single message's sender, with optional fallback to the parent thread's participant roster.
+ */
+export function ResolveMessageSenderAvatarLookupId(
+  message: Pick<InboxMessageModel, 'SenderName' | 'SenderAddress' | 'SenderExternalUserID'>,
+  thread?: Pick<InboxThreadModel, 'Participants' | 'AudienceRecipients'> | null,
+): string | null {
+  const rawAddr = (message.SenderAddress ?? '').trim();
+  if (rawAddr && !IsUuidIdentifier(rawAddr) && rawAddr.includes('@')) {
+    return rawAddr;
+  }
+  const extId = (message.SenderExternalUserID ?? '').trim();
+  if (extId) return extId;
+  if (rawAddr && IsUuidIdentifier(rawAddr)) {
+    return rawAddr;
+  }
+  if (thread) {
+    const normalizedName = (message.SenderName ?? '').trim().toLowerCase();
+    const names = normalizedName ? [normalizedName] : [];
+    const combinedParticipants = [
+      ...(thread.Participants ?? []),
+      ...(thread.AudienceRecipients ?? []),
+    ];
+    const fromParticipants = findMatchingParticipantAvatarLookupId(
+      combinedParticipants,
+      rawAddr.toLowerCase(),
+      names,
+    );
+    if (fromParticipants) return fromParticipants;
+  }
+  return null;
+}
+
+/**
+ * Resolve the best external profile-photo lookup identifier (`email` or `ExternalUserID` / AAD user ID)
+ * for a thread's primary sender using the exact same lookup pipeline as the right-pane message cards:
+ * 1. Non-UUID email `thread.SenderAddress` (contains `@`)
+ * 2. Explicit `thread.SenderExternalUserID` (or UUID `thread.SenderAddress`)
+ * 3. Unambiguous matching participant in `thread.Participants` / `thread.AudienceRecipients` via {@link ResolveParticipantAvatarLookupId}
+ * 4. Unambiguous matching hydrated message in `thread.Messages` via {@link ResolveMessageSenderAvatarLookupId}
+ */
+export function ResolveThreadSenderAvatarLookupId(
+  thread: Pick<
+    InboxThreadModel,
+    'SenderName' | 'SenderAddress' | 'SenderExternalUserID' | 'Participants' | 'AudienceRecipients' | 'Messages'
+  >,
+  displaySenderName?: string | null,
+): string | null {
+  const rawAddr = (thread.SenderAddress ?? '').trim();
+  if (rawAddr && !IsUuidIdentifier(rawAddr) && rawAddr.includes('@')) {
+    return rawAddr;
+  }
+  const extId = (thread.SenderExternalUserID ?? '').trim();
+  if (extId) return extId;
+  if (rawAddr && IsUuidIdentifier(rawAddr)) {
+    return rawAddr;
+  }
+
+  const normalizedAddr = rawAddr.toLowerCase();
+  const normalizedNames: string[] = [];
+  for (const candidate of [displaySenderName, thread.SenderName]) {
+    const cleaned = (candidate ?? '').trim().toLowerCase();
+    if (cleaned && !normalizedNames.includes(cleaned)) {
+      normalizedNames.push(cleaned);
+    }
+  }
+
+  const combinedParticipants = [
+    ...(thread.Participants ?? []),
+    ...(thread.AudienceRecipients ?? []),
+  ];
+  const fromParticipants = findMatchingParticipantAvatarLookupId(
+    combinedParticipants,
+    normalizedAddr,
+    normalizedNames,
+  );
+  if (fromParticipants) {
+    return fromParticipants;
+  }
+
+  const messages = thread.Messages ?? [];
+  let matchedByNameId: string | null = null;
+  let matchedByNameIdLower = '';
+  let nameMatchAmbiguous = false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (!msg || msg.IsDraft || msg.OutboxState === 'Cancelled') continue;
+    const msgAddr = (msg.SenderAddress ?? '').trim().toLowerCase();
+    const msgName = (msg.SenderName ?? '').trim().toLowerCase();
+    const matchesAddr = Boolean(normalizedAddr && msgAddr === normalizedAddr);
+    if (matchesAddr) {
+      const msgLookupId = ResolveMessageSenderAvatarLookupId(msg);
+      if (msgLookupId) return msgLookupId;
+      continue;
+    }
+    const matchesName = Boolean(msgName && normalizedNames.includes(msgName));
+    if (!matchesName) continue;
+    const msgLookupId = ResolveMessageSenderAvatarLookupId(msg);
+    if (!msgLookupId) {
+      nameMatchAmbiguous = true;
+      continue;
+    }
+    const idLower = msgLookupId.toLowerCase();
+    if (matchedByNameIdLower && matchedByNameIdLower !== idLower) {
+      nameMatchAmbiguous = true;
+      continue;
+    }
+    matchedByNameId = msgLookupId;
+    matchedByNameIdLower = idLower;
+  }
+
+  return !nameMatchAmbiguous ? matchedByNameId : null;
 }
 
 /**
@@ -1499,14 +1654,12 @@ export function BuildThreadAvatarElement(
 
   const fallbackSenderLabel = resolvedDisplaySender || thread.SenderAddress || thread.Subject || '';
   const avatar = CreateEl(doc, 'span', 'mj-inbox-avatar', ExtractInitials(fallbackSenderLabel));
-  avatar.dataset['tone'] = String(ResolveAvatarToneIndex(thread.SenderAddress || fallbackSenderLabel));
+  avatar.dataset['tone'] = String(
+    ResolveAvatarToneIndex(thread.SenderAddress || thread.SenderExternalUserID || fallbackSenderLabel),
+  );
   avatar.dataset['size'] = size;
   avatar.setAttribute('aria-hidden', 'true');
-  const senderLookupId =
-    (hasRealSenderAddress ? thread.SenderAddress : null) ??
-    thread.Participants.find((pt) => pt.Name === resolvedDisplaySender && (pt.Address || pt.ExternalUserID))?.Address ??
-    thread.Participants.find((pt) => pt.Name === resolvedDisplaySender && pt.ExternalUserID)?.ExternalUserID ??
-    null;
+  const senderLookupId = ResolveThreadSenderAvatarLookupId(thread, resolvedDisplaySender);
   AttachLazyAvatarPhoto(avatar, thread.AccountID, senderLookupId, resolver, fallbackSenderLabel);
   return avatar;
 }

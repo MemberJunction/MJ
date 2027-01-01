@@ -1442,6 +1442,12 @@ export interface InboxConversationAudienceInput {
   HasExpectedAudienceHash?: boolean;
   /** Deliberately requested new member additions distinct from echoed preview rosters (e.g. saved draft metadata, R5-H5). */
   ExplicitAddedRecipients?: ReadonlyArray<InboxRecipient>;
+  /**
+   * When `false`, the caller has verified via effective governance policy that strict member-by-member
+   * enumeration is not required (human send with `RequireExternalSendConfirm === false` and no lower-tier
+   * `InternalDomains` lock). Defaults conservatively to `true` (fail-closed) when omitted.
+   */
+  RequireStrictMemberVerification?: boolean;
 }
 
 export interface InboxConversationAudienceResult {
@@ -1449,6 +1455,12 @@ export interface InboxConversationAudienceResult {
   Recipients: InboxRecipient[];
   /** Explicit caller-requested additions preserved alongside live conversation members (e.g. MJ Collaboration). */
   PreservedExplicitRecipients?: InboxRecipient[];
+  /**
+   * True when live member enumeration was unavailable due to missing optional read scope (e.g. Teams
+   * `ChannelMember.Read.All` HTTP 403 under a non-strict policy) and a deterministic channel-level
+   * audience target was returned instead of an enumerated member roster.
+   */
+  MemberRosterUnverified?: boolean;
   ErrorMessage?: string;
 }
 
@@ -1509,6 +1521,11 @@ export interface InboxDispatchInput {
   ExpectedAudienceHash?: string | null;
   /** Explicit caller-requested recipient additions kept distinct from existing conversation readers (e.g. MJ Collaboration). */
   ExplicitAddedRecipients?: ReadonlyArray<InboxRecipient>;
+  /**
+   * Mirrors {@link InboxConversationAudienceInput.RequireStrictMemberVerification} at the provider
+   * dispatch write boundary. Defaults conservatively to `true` (fail-closed) when omitted.
+   */
+  RequireStrictMemberVerification?: boolean;
 }
 
 /**

@@ -7,6 +7,7 @@ import type {
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import {
   AssertTrustedTeamsGraphLink,
+  BuildTeamsChannelAudienceAddress,
   BuildTeamsChannelCompositeId,
   BuildTeamsChannelMessageProviderId,
   BuildTeamsChannelThreadProviderId,
@@ -16,10 +17,12 @@ import {
   ParseTeamsChannelCompositeId,
   ParseTeamsChannelMessageProviderId,
   ParseTeamsChannelThreadProviderId,
+  REQUIRED_TEAMS_CHANNEL_MEMBER_READ_SCOPE,
   TeamsDelegatedChannelsInboxProvider,
 } from '../registries/teams-channels-provider.js';
 import {
   AllowInMemoryAccountSyncLeaseForTestProvider,
+  InboxAudienceMismatchError,
   type InboxChannelProviderContext,
 } from '../index.js';
 import { InboxService } from '../engine/inbox-service.js';
@@ -393,6 +396,11 @@ describe('TeamsDelegatedChannelsInboxProvider', () => {
       expect(fetchedUrls.some((u) => u.includes('suppressed'))).toBe(false);
       expect(threads).toHaveLength(1);
       expect(threads[0]!['ProviderThreadID']).toBe('teams-channel-team-1::19:allowed@thread.tacv2::root-100');
+      // Newly synced channel posts keep Subject clean (no trailing `(Team / #Channel)`) and store structured container metadata
+      expect(threads[0]!['Subject']).toBe('Launch Checklist');
+      const rootMeta = JSON.parse(String(messages[0]!['MetadataJSON'] ?? '{}')) as Record<string, unknown>;
+      expect(rootMeta['containerName']).toBe('Product');
+      expect(rootMeta['subContainerName']).toBe('General');
       expect(messages.map((m) => m['ProviderMessageID'])).toEqual([
         'teams-channel-team-1::19:allowed@thread.tacv2::root-100::root-100',
         'teams-channel-team-1::19:allowed@thread.tacv2::root-100::reply-101',
@@ -953,6 +961,740 @@ describe('TeamsDelegatedChannelsInboxProvider', () => {
       const savedPolicy = JSON.parse(account.SyncPolicyJSON!) as Record<string, unknown>;
       expect(savedPolicy['syncLookbackDays']).toBe(90);
       expect(account.SyncCursorJSON).toBeNull();
+    });
+  });
+
+  describe('Channel audience resolution & outbound send without ChannelMember.Read.All (HTTP 403)', () => {
+    const THREAD_ID = '44444444-4444-4444-8444-444444444441';
+    const ROOT_MSG_ID = '55555555-5555-4555-8555-555555555551';
+    const POLICY_ORG_ID = '66666666-6666-4666-8666-666666666661';
+    const POLICY_ROLE_ID = '66666666-6666-4666-8666-666666666662';
+    const ROLE_ID = '77777777-7777-4777-8777-777777777771';
+    const TEAM_ID = 'team-ai';
+    const CHANNEL_ID = '19:allthingsai@thread.tacv2';
+    const PROVIDER_THREAD_ID = BuildTeamsChannelThreadProviderId(TEAM_ID, CHANNEL_ID, 'root-self-1');
+    const PROVIDER_ROOT_MSG_ID = BuildTeamsChannelMessageProviderId(TEAM_ID, CHANNEL_ID, 'root-self-1', 'root-self-1');
+
+    function mockTeamsToken(email = 'alice@contoso.com') {
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        ConnectedAccountID: UCA_M365_ID,
+        AccessToken: 'delegated-token-without-member-read',
+        ExternalEmail: email,
+      } as never);
+    }
+
+    function makeSelfAuthoredRootMessage() {
+      return {
+        ID: ROOT_MSG_ID,
+        ThreadID: THREAD_ID,
+        AccountID: ACCT_CHANNELS_ID,
+        OwnerUserID: USER_A_ID,
+        ProviderMessageID: PROVIDER_ROOT_MSG_ID,
+        Direction: 'Outbound',
+        MessageKind: 'Original',
+        SourceChannelKind: 'Teams',
+        SenderName: 'Alice',
+        SenderAddress: 'alice@contoso.com',
+        RecipientsJSON: '[]',
+        Subject: 'Weekly AI roundup',
+        BodyPlainText: 'Starting a thread in #All things AI!',
+        BodyHTML: '<p>Starting a thread in #All things AI!</p>',
+        IsDraft: false,
+        IsRead: true,
+        OutboxState: 'Sent',
+        SentAt: new Date('2026-12-30T10:00:00Z'),
+        ReceivedAt: new Date('2026-12-30T10:00:00Z'),
+        MetadataJSON: JSON.stringify({
+          containerName: 'Company Team',
+          subContainerName: 'All things AI!',
+          teamsTeamId: TEAM_ID,
+          teamsChannelId: CHANNEL_ID,
+          teamsChannelName: 'All things AI!',
+          teamsRootMessageId: 'root-self-1',
+          teamsMessageId: 'root-self-1',
+        }),
+      };
+    }
+
+    function makeFullServiceProvider(options: {
+      policies: Array<Record<string, unknown>>;
+      includeExistingThread?: boolean;
+    }) {
+      const channelType: Record<string, unknown> = {
+        ID: CH_TYPE_ID,
+        Name: 'TeamsDelegatedChannels',
+        DisplayName: 'Teams Channels',
+        DriverClass: 'TeamsDelegatedChannels',
+        IsActive: true,
+        CapabilitiesJSON: JSON.stringify({ CachePolicy: 'EncryptedBodyCache' }),
+        CachePolicy: 'EncryptedBodyCache',
+        GetAll: () => ({ ...channelType }),
+      };
+      const account: Record<string, unknown> = {
+        ID: ACCT_CHANNELS_ID,
+        ChannelTypeID: CH_TYPE_ID,
+        OwnerUserID: USER_A_ID,
+        UserConnectedAccountID: UCA_M365_ID,
+        AccountScope: 'Personal',
+        DisplayLabel: 'Alice — Teams Channels',
+        AddressOrHandle: 'alice@contoso.com',
+        SyncPolicyJSON: null,
+        SyncCursorJSON: null,
+        HealthStatus: 'Healthy',
+        IsActive: true,
+        Save: vi.fn(async () => true),
+        GetAll: () => ({ ...account }),
+      };
+      const existingThread: Record<string, unknown> = {
+        ID: THREAD_ID,
+        AccountID: ACCT_CHANNELS_ID,
+        OwnerUserID: USER_A_ID,
+        ProviderThreadID: PROVIDER_THREAD_ID,
+        Subject: 'Weekly AI roundup',
+        Snippet: 'Starting a thread in #All things AI!',
+        State: 'Open',
+        UnreadCount: 0,
+        MessageCount: 1,
+        IsExternalAudience: false,
+        ExternalParticipantsJSON: null,
+        LastMessageAt: new Date('2026-12-30T10:00:00Z'),
+        Save: vi.fn(async () => true),
+        Load: vi.fn(async () => true),
+        GetAll: () => ({ ...existingThread }),
+      };
+      const rootMsgRaw = makeSelfAuthoredRootMessage();
+      const rootMsg: Record<string, unknown> = {
+        ...rootMsgRaw,
+        Save: vi.fn(async () => true),
+        Load: vi.fn(async () => true),
+        GetAll: () => ({ ...rootMsg }),
+      };
+
+      const threads: Array<Record<string, unknown>> = options.includeExistingThread !== false ? [existingThread] : [];
+      const messages: Array<Record<string, unknown>> = options.includeExistingThread !== false ? [rootMsg] : [];
+
+      const makeEntityMeta = (id: string, name: string) => ({
+        ID: id,
+        Name: name,
+        Fields: [],
+        CheckPermissions: () => true,
+        GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
+      });
+      const entityMap = new Map<string, ReturnType<typeof makeEntityMeta>>([
+        ['MJ: Inbox Threads', makeEntityMeta('ent-threads', 'MJ: Inbox Threads')],
+        ['MJ: Inbox Messages', makeEntityMeta('ent-messages', 'MJ: Inbox Messages')],
+        ['MJ: Inbox Accounts', makeEntityMeta('ent-accounts', 'MJ: Inbox Accounts')],
+        ['MJ: Inbox Channel Types', makeEntityMeta('ent-ct', 'MJ: Inbox Channel Types')],
+        ['MJ: Inbox Governance Policies', makeEntityMeta('ent-pol', 'MJ: Inbox Governance Policies')],
+        [
+          'MJ: User Connected Account Bindings',
+          makeEntityMeta('ent-bindings', 'MJ: User Connected Account Bindings'),
+        ],
+      ]);
+
+      const provider = {
+        ProviderType: 'InMemory',
+        Entities: [...entityMap.values()],
+        EntityByName: (name: string) => entityMap.get(name),
+        RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; StartRow?: number; MaxRows?: number }) => {
+          const filter = (params.ExtraFilter ?? '').toLowerCase();
+          const paginate = <T>(rows: T[]) => {
+            const start = typeof params.StartRow === 'number' && params.StartRow > 0 ? params.StartRow : 0;
+            const end = typeof params.MaxRows === 'number' && params.MaxRows > 0 ? start + params.MaxRows : undefined;
+            return { Success: true, Results: rows.slice(start, end), TotalRowCount: rows.length };
+          };
+          if (params.EntityName === 'MJ: User Connected Account Bindings') {
+            return paginate([
+              {
+                ID: 'bind-1',
+                UserConnectedAccountID: UCA_M365_ID,
+                UserID: USER_A_ID,
+                TargetEntityID: 'ent-ai-agents',
+                TargetEntity: 'MJ: AI Agents',
+                TargetRecordID: '88888888-8888-4888-8888-888888888881',
+                IsEnabled: true,
+                AllowedScopesJSON: null,
+              },
+            ]);
+          }
+          if (params.EntityName === 'MJ: Inbox Governance Policies') {
+            return paginate([...options.policies]);
+          }
+          if (params.EntityName === 'MJ: Inbox Accounts') {
+            return paginate([account]);
+          }
+          if (params.EntityName === 'MJ: Inbox Channel Types') {
+            return paginate([channelType]);
+          }
+          if (params.EntityName === 'MJ: Inbox Threads') {
+            const matched = threads.filter((t) => {
+              const id = String(t['ID'] ?? '').toLowerCase();
+              const ptid = String(t['ProviderThreadID'] ?? '').toLowerCase();
+              if (/(?:^|\s)id = '/.test(filter) && !filter.includes(`'${id}'`)) return false;
+              if (filter.includes("providerthreadid = '") && !filter.includes(`'${ptid}'`)) return false;
+              return true;
+            });
+            return paginate(matched);
+          }
+          if (params.EntityName === 'MJ: Inbox Messages') {
+            const matched = messages.filter((m) => {
+              const id = String(m['ID'] ?? '').toLowerCase();
+              const tid = String(m['ThreadID'] ?? '').toLowerCase();
+              const state = String(m['OutboxState'] ?? '').toLowerCase();
+              if (filter.includes("threadid = '") && !filter.includes(`'${tid}'`)) return false;
+              if (/(?:^|\s)id = '/.test(filter) && !filter.includes(`'${id}'`)) return false;
+              if (filter.includes("outboxstate = 'queued undo'") && state !== 'queued undo') return false;
+              if (filter.includes("outboxstate = 'pending approval'") && state !== 'pending approval') return false;
+              return true;
+            });
+            return paginate(matched);
+          }
+          return paginate([]);
+        }),
+        GetEntityObject: vi.fn(async (entityName: string) => {
+          const record: Record<string, unknown> = {
+            ID: `rec-${Math.random().toString(36).slice(2, 10)}`,
+            Load: vi.fn(async (id: string) => {
+              const pool =
+                entityName === 'MJ: Inbox Threads'
+                  ? threads
+                  : entityName === 'MJ: Inbox Messages'
+                    ? messages
+                    : entityName === 'MJ: Inbox Accounts'
+                      ? [account]
+                      : entityName === 'MJ: Inbox Channel Types'
+                        ? [channelType]
+                        : [];
+              const found = pool.find((r) => String(r['ID']).toLowerCase() === id.toLowerCase());
+              if (!found) return false;
+              Object.assign(record, found);
+              return true;
+            }),
+            LoadFromData: vi.fn(async (data: Record<string, unknown>) => {
+              Object.assign(record, data);
+              return true;
+            }),
+            Save: vi.fn(async () => {
+              const pool =
+                entityName === 'MJ: Inbox Threads'
+                  ? threads
+                  : entityName === 'MJ: Inbox Messages'
+                    ? messages
+                    : null;
+              if (pool) {
+                const idx = pool.findIndex((r) => String(r['ID']).toLowerCase() === String(record['ID']).toLowerCase());
+                if (idx >= 0) {
+                  Object.assign(pool[idx]!, record);
+                } else {
+                  pool.push(record);
+                }
+              }
+              return true;
+            }),
+            GetAll: () => ({ ...record }),
+          };
+          return record;
+        }),
+      } as unknown as IMetadataProvider;
+
+      return { provider, threads, messages, account, channelType };
+    }
+
+    function makeOrgPolicy(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+      return {
+        ID: POLICY_ORG_ID,
+        Name: 'Default Org Policy',
+        ScopeLevel: 'Organization',
+        Priority: 1,
+        AllowExternalAutoSend: false,
+        AllowInternalAutoSend: false,
+        AllowAgentDrafting: true,
+        RequireApprovalForExternal: true,
+        RequireExternalSendConfirm: false,
+        MaxAutoSendsPerHour: 10,
+        UndoWindowSeconds: 0,
+        ReadDwellMs: 1500,
+        BusyChatCollapseThreshold: 5,
+        BodyRetentionDays: 90,
+        AllowedChannelTypeIDsJSON: null,
+        EnableAITriage: true,
+        ConfigJSON: JSON.stringify({ InternalDomains: ['contoso.com'], RequireExternalSendConfirm: false }),
+        IsActive: true,
+        ...overrides,
+      };
+    }
+
+    it('resolves deterministic channel-level audience and dispatches on HTTP 403 /members when strict verification is disabled', async () => {
+      mockTeamsToken();
+      const postCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+      globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.includes('/members')) {
+          return new Response('Forbidden: missing ChannelMember.Read.All', { status: 403 });
+        }
+        if (method === 'GET' && url.endsWith(`/teams/${TEAM_ID}/channels/${encodeURIComponent(CHANNEL_ID)}`)) {
+          return new Response(
+            JSON.stringify({ id: CHANNEL_ID, displayName: 'All things AI!', membershipType: 'standard' }),
+            { status: 200 },
+          );
+        }
+        if (method === 'POST' && url.includes('/messages/root-self-1/replies')) {
+          postCalls.push({ url, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> });
+          return new Response(JSON.stringify({ id: 'reply-created-42' }), { status: 201 });
+        }
+        return new Response('{}', { status: 404 });
+      }) as typeof fetch;
+
+      const { provider } = makeInMemoryProvider();
+      const ctx = makeContext(provider);
+      const driver = new TeamsDelegatedChannelsInboxProvider();
+      const selfOnlyThread = [makeSelfAuthoredRootMessage() as never];
+
+      const previewRes = await driver.ResolveConversationReplyAudience(ctx, {
+        ThreadProviderID: PROVIDER_THREAD_ID,
+        MessageKind: 'Reply',
+        ThreadMessages: selfOnlyThread,
+        Mode: 'preview',
+        RequireStrictMemberVerification: false,
+      });
+      const queueRes = await driver.ResolveConversationReplyAudience(ctx, {
+        ThreadProviderID: PROVIDER_THREAD_ID,
+        MessageKind: 'Reply',
+        ThreadMessages: selfOnlyThread,
+        Mode: 'queue',
+        RequireStrictMemberVerification: false,
+      });
+      const dispatchRes = await driver.ResolveConversationReplyAudience(ctx, {
+        ThreadProviderID: PROVIDER_THREAD_ID,
+        MessageKind: 'Reply',
+        ThreadMessages: selfOnlyThread,
+        Mode: 'dispatch',
+        RequireStrictMemberVerification: false,
+      });
+
+      const expectedAddr = BuildTeamsChannelAudienceAddress(TEAM_ID, CHANNEL_ID);
+      for (const res of [previewRes, queueRes, dispatchRes]) {
+        expect(res?.Authoritative).toBe(true);
+        expect(res?.MemberRosterUnverified).toBe(true);
+        expect(res?.ErrorMessage).toBeUndefined();
+        expect(res?.Recipients).toEqual([
+          { Name: '#All things AI!', Address: expectedAddr, Role: 'To', IsExternal: false },
+        ]);
+      }
+
+      // ResolveReplyAudience MUST NOT misclassify @thread.tacv2 inside teams-channel:... as external!
+      const classified = driver.ResolveReplyAudience(queueRes!.Recipients, ctx.HmacSecret, ctx.InternalDomains);
+      expect(classified.HasExternalRecipient).toBe(false);
+      expect(classified.Recipients[0]!.IsExternal).toBe(false);
+
+      // DispatchMessage with ExpectedAudienceHash passes write-boundary verification and posts reply
+      const receipt = await driver.DispatchMessage(ctx, {
+        ThreadProviderID: PROVIDER_THREAD_ID,
+        MessageKind: 'Reply',
+        Recipients: classified.Recipients,
+        Subject: '',
+        BodyPlainText: 'Replying to my own post!',
+        ExpectedAudienceHash: classified.AudienceHash,
+        RequireStrictMemberVerification: false,
+      });
+      expect(postCalls).toHaveLength(1);
+      expect(receipt.ProviderMessageID).toBe(
+        BuildTeamsChannelMessageProviderId(TEAM_ID, CHANNEL_ID, 'root-self-1', 'reply-created-42'),
+      );
+    });
+
+    it('marks shared channels IsExternal=true on fallback and blocks TOCTOU channel-type escalation before post', async () => {
+      mockTeamsToken();
+      let currentMembershipType = 'standard';
+      const postCalls: string[] = [];
+      globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.includes('/members')) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        if (method === 'GET' && url.endsWith(`/teams/${TEAM_ID}/channels/${encodeURIComponent(CHANNEL_ID)}`)) {
+          return new Response(
+            JSON.stringify({ id: CHANNEL_ID, displayName: 'Partner Shared', membershipType: currentMembershipType }),
+            { status: 200 },
+          );
+        }
+        if (method === 'POST') {
+          postCalls.push(url);
+          return new Response(JSON.stringify({ id: 'should-not-post' }), { status: 201 });
+        }
+        return new Response('{}', { status: 404 });
+      }) as typeof fetch;
+
+      const { provider } = makeInMemoryProvider();
+      const ctx = makeContext(provider);
+      const driver = new TeamsDelegatedChannelsInboxProvider();
+
+      // Queued while channel was 'standard'
+      const queuedAudience = await driver.ResolveConversationReplyAudience(ctx, {
+        ThreadProviderID: PROVIDER_THREAD_ID,
+        MessageKind: 'Reply',
+        Mode: 'queue',
+        RequireStrictMemberVerification: false,
+      });
+      const queuedClassified = driver.ResolveReplyAudience(queuedAudience!.Recipients, ctx.HmacSecret, ctx.InternalDomains);
+      expect(queuedClassified.HasExternalRecipient).toBe(false);
+
+      // Channel becomes 'shared' before dispatch -> fallback reports IsExternal=true AND TOCTOU blocks post!
+      currentMembershipType = 'shared';
+      const sharedAudience = await driver.ResolveConversationReplyAudience(ctx, {
+        ThreadProviderID: PROVIDER_THREAD_ID,
+        MessageKind: 'Reply',
+        Mode: 'preview',
+        RequireStrictMemberVerification: false,
+      });
+      expect(sharedAudience?.Recipients[0]?.IsExternal).toBe(true);
+
+      await expect(
+        driver.DispatchMessage(ctx, {
+          ThreadProviderID: PROVIDER_THREAD_ID,
+          MessageKind: 'Reply',
+          Recipients: queuedClassified.Recipients,
+          Subject: '',
+          BodyPlainText: 'Should be blocked by TOCTOU',
+          ExpectedAudienceHash: queuedClassified.AudienceHash,
+          RequireStrictMemberVerification: false,
+        }),
+      ).rejects.toBeInstanceOf(InboxAudienceMismatchError);
+      expect(postCalls).toHaveLength(0);
+    });
+
+    it('fails closed with an actionable ChannelMember.Read.All error when RequireStrictMemberVerification is true or omitted', async () => {
+      mockTeamsToken();
+      const postCalls: string[] = [];
+      globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/members')) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        if ((init?.method ?? 'GET').toUpperCase() === 'POST') {
+          postCalls.push(url);
+        }
+        return new Response('{}', { status: 404 });
+      }) as typeof fetch;
+
+      const { provider } = makeInMemoryProvider();
+      const ctx = makeContext(provider);
+      const driver = new TeamsDelegatedChannelsInboxProvider();
+
+      // Default (omitted RequireStrictMemberVerification) MUST fail closed
+      for (const mode of ['preview', 'queue', 'dispatch'] as const) {
+        const res = await driver.ResolveConversationReplyAudience(ctx, {
+          ThreadProviderID: PROVIDER_THREAD_ID,
+          MessageKind: 'Reply',
+          Mode: mode,
+        });
+        expect(res?.Authoritative).toBe(false);
+        expect(res?.Recipients).toEqual([]);
+        expect(res?.ErrorMessage).toContain(REQUIRED_TEAMS_CHANNEL_MEMBER_READ_SCOPE);
+      }
+
+      // Explicit RequireStrictMemberVerification: true on DispatchMessage MUST throw with ChannelMember.Read.All and never POST
+      await expect(
+        driver.DispatchMessage(ctx, {
+          ThreadProviderID: PROVIDER_THREAD_ID,
+          MessageKind: 'Reply',
+          Recipients: [],
+          Subject: '',
+          BodyPlainText: 'Blocked under strict policy',
+          ExpectedAudienceHash: 'some-hash',
+          RequireStrictMemberVerification: true,
+        }),
+      ).rejects.toThrow(REQUIRED_TEAMS_CHANNEL_MEMBER_READ_SCOPE);
+      expect(postCalls).toHaveLength(0);
+    });
+
+    it('still fails closed on non-403 /members errors and HTTP 404 channel metadata even when strict verification is false', async () => {
+      mockTeamsToken();
+      const { provider } = makeInMemoryProvider();
+      const ctx = makeContext(provider);
+      const driver = new TeamsDelegatedChannelsInboxProvider();
+
+      // Non-403 /members error (HTTP 500) -> fail closed
+      globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+        if (String(input).includes('/members')) {
+          return new Response('Internal Server Error', { status: 500 });
+        }
+        return new Response('{}', { status: 200 });
+      }) as typeof fetch;
+      const err500 = await driver.ResolveConversationReplyAudience(ctx, {
+        ThreadProviderID: PROVIDER_THREAD_ID,
+        MessageKind: 'Reply',
+        Mode: 'queue',
+        RequireStrictMemberVerification: false,
+      });
+      expect(err500?.Authoritative).toBe(false);
+      expect(err500?.ErrorMessage).toMatch(/Unable to verify current Microsoft Teams channel membership/i);
+
+      // HTTP 403 /members + HTTP 404 /channels/{channelId} (channel deleted) -> fail closed
+      globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+        if (String(input).includes('/members')) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        return new Response('Not Found', { status: 404 });
+      }) as typeof fetch;
+      const err404 = await driver.ResolveConversationReplyAudience(ctx, {
+        ThreadProviderID: PROVIDER_THREAD_ID,
+        MessageKind: 'Reply',
+        Mode: 'queue',
+        RequireStrictMemberVerification: false,
+      });
+      expect(err404?.Authoritative).toBe(false);
+      expect(err404?.ErrorMessage).toContain('404');
+
+      // HTTP 403 /members + HTTP 403 /channels/{channelId} (missing Channel.ReadBasic.All) -> fail closed with clear scope
+      globalThis.fetch = vi.fn(async () => new Response('Forbidden', { status: 403 })) as typeof fetch;
+      const err403Meta = await driver.ResolveConversationReplyAudience(ctx, {
+        ThreadProviderID: PROVIDER_THREAD_ID,
+        MessageKind: 'Reply',
+        Mode: 'queue',
+        RequireStrictMemberVerification: false,
+      });
+      expect(err403Meta?.Authoritative).toBe(false);
+      expect(err403Meta?.ErrorMessage).toContain('Channel.ReadBasic.All');
+    });
+
+    it('InboxService end-to-end: allows human reply to own 1-message channel post and new channel post when /members is HTTP 403 and no strict policy is active', async () => {
+      mockTeamsToken();
+      const postCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+      globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.includes('/members')) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        if (method === 'GET' && url.endsWith(`/teams/${TEAM_ID}/channels/${encodeURIComponent(CHANNEL_ID)}`)) {
+          return new Response(
+            JSON.stringify({ id: CHANNEL_ID, displayName: 'All things AI!', membershipType: 'standard' }),
+            { status: 200 },
+          );
+        }
+        if (method === 'POST' && url.includes(`/teams/${TEAM_ID}/channels/${encodeURIComponent(CHANNEL_ID)}/messages`)) {
+          postCalls.push({ url, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> });
+          return new Response(JSON.stringify({ id: `posted-${postCalls.length}` }), { status: 201 });
+        }
+        return new Response('{}', { status: 404 });
+      }) as typeof fetch;
+
+      const { provider } = makeFullServiceProvider({ policies: [makeOrgPolicy()] });
+      const alice = makeUser();
+      const svc = new InboxService({ HmacSecret: 'test-hmac-secret-32-bytes-minimum!!' });
+
+      // 1) PreviewAudience on 1-message self-authored thread succeeds with channel target
+      const preview = await svc.PreviewAudience(provider, alice, {
+        AccountID: ACCT_CHANNELS_ID,
+        ThreadID: THREAD_ID,
+        MessageKind: 'Reply',
+      });
+      expect(preview.Success).toBe(true);
+      expect(preview.HasExternalRecipient).toBe(false);
+      expect(preview.AudienceHash).toBeTruthy();
+      expect(preview.Recipients).toEqual([
+        {
+          Name: '#All things AI!',
+          Address: BuildTeamsChannelAudienceAddress(TEAM_ID, CHANNEL_ID),
+          Role: 'To',
+          IsExternal: false,
+        },
+      ]);
+
+      // 2) SendOrReply replies immediately (UndoWindowSeconds=0 -> queue + dispatch + POST /replies)
+      const sendRes = await svc.SendOrReply(provider, alice, {
+        AccountID: ACCT_CHANNELS_ID,
+        ThreadID: THREAD_ID,
+        MessageKind: 'Reply',
+        Subject: '',
+        BodyPlainText: 'Following up on my own post!',
+        ExpectedAudienceHash: preview.AudienceHash,
+      });
+      expect(sendRes.Success).toBe(true);
+      expect(sendRes.OutboxState).toBe('Sent');
+      expect(postCalls).toHaveLength(1);
+      expect(postCalls[0]!.url).toContain('/messages/root-self-1/replies');
+
+      // 3) New channel post via ComposeTarget also succeeds end-to-end
+      const newPostRes = await svc.SendOrReply(provider, alice, {
+        AccountID: ACCT_CHANNELS_ID,
+        MessageKind: 'Original',
+        ComposeTarget: { Source: 'TeamsChannel', TeamID: TEAM_ID, ChannelID: CHANNEL_ID },
+        Subject: 'New AI Topic',
+        BodyPlainText: 'Hello #All things AI!',
+      });
+      expect(newPostRes.Success).toBe(true);
+      expect(newPostRes.OutboxState).toBe('Sent');
+      expect(postCalls).toHaveLength(2);
+      expect(postCalls[1]!.url).toContain(`/teams/${TEAM_ID}/channels/${encodeURIComponent(CHANNEL_ID)}/messages`);
+      expect(postCalls[1]!.url).not.toContain('/replies');
+    });
+
+    it('InboxService end-to-end: blocks fail-closed with ChannelMember.Read.All under strict external-confirm, narrowed InternalDomains, and autonomous agent sends', async () => {
+      mockTeamsToken();
+      const postCalls: string[] = [];
+      globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.includes('/members')) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        if (method === 'GET' && url.endsWith(`/teams/${TEAM_ID}/channels/${encodeURIComponent(CHANNEL_ID)}`)) {
+          return new Response(
+            JSON.stringify({ id: CHANNEL_ID, displayName: 'All things AI!', membershipType: 'standard' }),
+            { status: 200 },
+          );
+        }
+        if (method === 'POST') {
+          postCalls.push(url);
+          return new Response(JSON.stringify({ id: 'should-never-post' }), { status: 201 });
+        }
+        return new Response('{}', { status: 404 });
+      }) as typeof fetch;
+
+      const alice = makeUser();
+      const svc = new InboxService({ HmacSecret: 'test-hmac-secret-32-bytes-minimum!!' });
+
+      // A) Org enforces RequireExternalSendConfirm: true -> PreviewAudience and SendOrReply MUST fail closed
+      const strictConfirmEnv = makeFullServiceProvider({
+        policies: [
+          makeOrgPolicy({
+            RequireExternalSendConfirm: true,
+            ConfigJSON: JSON.stringify({ InternalDomains: ['contoso.com'], RequireExternalSendConfirm: true }),
+          }),
+        ],
+      });
+      const strictPreview = await svc.PreviewAudience(strictConfirmEnv.provider, alice, {
+        AccountID: ACCT_CHANNELS_ID,
+        ThreadID: THREAD_ID,
+        MessageKind: 'Reply',
+      });
+      expect(strictPreview.Success).toBe(false);
+      expect(strictPreview.ErrorMessage).toContain(REQUIRED_TEAMS_CHANNEL_MEMBER_READ_SCOPE);
+
+      const strictSend = await svc.SendOrReply(strictConfirmEnv.provider, alice, {
+        AccountID: ACCT_CHANNELS_ID,
+        ThreadID: THREAD_ID,
+        MessageKind: 'Reply',
+        Subject: '',
+        BodyPlainText: 'Should be blocked by RequireExternalSendConfirm',
+      });
+      expect(strictSend.Success).toBe(false);
+      expect(strictSend.ErrorMessage).toContain(REQUIRED_TEAMS_CHANNEL_MEMBER_READ_SCOPE);
+
+      // B) Autonomous agent send (even when RequireExternalSendConfirm is false) -> MUST fail closed
+      const agentEnv = makeFullServiceProvider({
+        policies: [
+          makeOrgPolicy({
+            AllowInternalAutoSend: true,
+            AllowExternalAutoSend: false,
+          }),
+        ],
+      });
+      const agentSend = await svc.SendOrReply(agentEnv.provider, alice, {
+        AccountID: ACCT_CHANNELS_ID,
+        ThreadID: THREAD_ID,
+        MessageKind: 'Reply',
+        Subject: '',
+        BodyPlainText: 'Autonomous agent post must require verified roster',
+        TrustedAgentID: '88888888-8888-4888-8888-888888888881',
+        TrustedAgentRunID: '99999999-9999-4999-8999-999999999991',
+      });
+      expect(agentSend.Success).toBe(false);
+      expect(agentSend.ErrorMessage).toContain(REQUIRED_TEAMS_CHANNEL_MEMBER_READ_SCOPE);
+
+      // C) Lower-tier Role policy narrowed InternalDomains -> InternalDomainsLockedByLowerTier=true -> MUST fail closed
+      const aliceWithRole = {
+        ...alice,
+        UserRoles: [{ RoleID: ROLE_ID }],
+      } as unknown as UserInfo;
+      const narrowedEnv = makeFullServiceProvider({
+        policies: [
+          makeOrgPolicy(),
+          {
+            ...makeOrgPolicy({
+              ID: POLICY_ROLE_ID,
+              Name: 'Strict Role Domain Policy',
+              ScopeLevel: 'Role',
+              RoleID: ROLE_ID,
+              ConfigJSON: JSON.stringify({ InternalDomains: [] }),
+            }),
+          },
+        ],
+      });
+      const narrowedSend = await svc.SendOrReply(narrowedEnv.provider, aliceWithRole, {
+        AccountID: ACCT_CHANNELS_ID,
+        ThreadID: THREAD_ID,
+        MessageKind: 'Reply',
+        Subject: '',
+        BodyPlainText: 'Should be blocked when lower tier locks InternalDomains',
+      });
+      expect(narrowedSend.Success).toBe(false);
+      expect(narrowedSend.ErrorMessage).toContain(REQUIRED_TEAMS_CHANNEL_MEMBER_READ_SCOPE);
+
+      expect(postCalls).toHaveLength(0);
+    });
+
+    it('InboxService end-to-end: cancels queued send if admin enables RequireExternalSendConfirm during undo window', async () => {
+      mockTeamsToken();
+      const postCalls: string[] = [];
+      globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.includes('/members')) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        if (method === 'GET' && url.endsWith(`/teams/${TEAM_ID}/channels/${encodeURIComponent(CHANNEL_ID)}`)) {
+          return new Response(
+            JSON.stringify({ id: CHANNEL_ID, displayName: 'All things AI!', membershipType: 'standard' }),
+            { status: 200 },
+          );
+        }
+        if (method === 'POST') {
+          postCalls.push(url);
+          return new Response(JSON.stringify({ id: 'should-never-post' }), { status: 201 });
+        }
+        return new Response('{}', { status: 404 });
+      }) as typeof fetch;
+
+      const policies = [makeOrgPolicy({ UndoWindowSeconds: 5 })];
+      const { provider, messages } = makeFullServiceProvider({ policies });
+      const alice = makeUser();
+      const svc = new InboxService({ HmacSecret: 'test-hmac-secret-32-bytes-minimum!!' });
+
+      // Queue succeeds while RequireExternalSendConfirm is false
+      const queued = await svc.SendOrReply(provider, alice, {
+        AccountID: ACCT_CHANNELS_ID,
+        ThreadID: THREAD_ID,
+        MessageKind: 'Reply',
+        Subject: '',
+        BodyPlainText: 'Queued during permissive policy',
+      });
+      expect(queued.Success).toBe(true);
+      expect(queued.OutboxState).toBe('Queued Undo');
+      expect(queued.MessageID).toBeTruthy();
+
+      // Admin enables RequireExternalSendConfirm BEFORE undo window flushes
+      policies[0] = makeOrgPolicy({
+        UndoWindowSeconds: 5,
+        RequireExternalSendConfirm: true,
+        ConfigJSON: JSON.stringify({ InternalDomains: ['contoso.com'], RequireExternalSendConfirm: true }),
+      });
+      const queuedMsg = messages.find((m) => m['ID'] === queued.MessageID);
+      expect(queuedMsg).toBeTruthy();
+      queuedMsg!['OutboxSendsAt'] = new Date(Date.now() - 1000);
+
+      const dispatchedCount = await svc.FlushDueOutboxMessages(provider, alice);
+      expect(dispatchedCount).toBe(0);
+      expect(queuedMsg!['OutboxState']).toBe('Cancelled');
+      expect(String(queuedMsg!['OutboxError'] ?? '')).toContain(REQUIRED_TEAMS_CHANNEL_MEMBER_READ_SCOPE);
+      expect(postCalls).toHaveLength(0);
     });
   });
 });

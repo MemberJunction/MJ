@@ -64,3 +64,9 @@ export {
 export {
   MJInboxChannelSubscriptionPickerComponent,
 } from './lib/mj-inbox-channel-subscription-picker.component';
+export {
+  BaseInboxProviderDetailRenderer,
+  BaseInboxProviderRowRenderer,
+  CreateMJInboxProviderRendererRegistry,
+  type MJInboxProviderRendererRegistryHandle,
+} from './lib/inbox-provider-renderer-registry';

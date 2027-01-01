@@ -63,6 +63,8 @@ import { CompareSlackTs } from '@memberjunction/communication-engine';
 import {
   ApplyOptimisticMeetingRsvp,
   ChannelSubscriptionConfigsEqual,
+  ExtractChannelContainerMetadataFromObject,
+  NormalizeChannelSubContainerName,
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
   InferAttachmentMimeType,
   MergeChannelSubscriptionIntoSyncPolicy,
@@ -1233,6 +1235,8 @@ export interface InboxThreadSummary {
   ThreadID: string;
   SenderName: string;
   SenderAddress: string;
+  /** Optional external provider user ID (e.g. Microsoft Entra / Teams AAD user ID) for the primary sender's avatar lookup. */
+  SenderExternalUserID?: string | null;
   /** Direction of the latest non-draft message driving `Snippet` (`'Inbound' | 'Outbound'`). */
   LastMessageDirection?: MJInboxMessageEntity['Direction'];
   /** ISO timestamp of the latest inbound non-draft message on this thread (for BumpOnOwnReply sorting). */
@@ -1261,6 +1265,12 @@ export interface InboxThreadSummary {
   Capabilities?: InboxChannelCapabilities;
   /** Optional channel/chat icon URL provided by Graph/provider metadata. */
   ChannelIconUrl?: string | null;
+  /** Structured parent Team / Workspace / Space name for channel-threaded conversations. */
+  ContainerName?: string | null;
+  /** Structured sub-container / channel / room name (without leading `#`). */
+  SubContainerName?: string | null;
+  /** Strictly validated `https://` deep-link URL to open this post/channel in the source provider. */
+  ContainerDeepLinkUrl?: string | null;
   /** Latest normalized meeting invite metadata on the thread for compact list previews. */
   MeetingInvite?: InboxMeetingInviteModel | null;
 }
@@ -1462,6 +1472,14 @@ function normalizeApprovalComposeTarget(
       return null;
     }
     return { Source: 'Teams', ChatID: chatId };
+  }
+  if (target.Source === 'TeamsChannel') {
+    const teamId = target.TeamID.trim();
+    const channelId = target.ChannelID.trim();
+    if (!teamId || !channelId) {
+      return null;
+    }
+    return { Source: 'TeamsChannel', TeamID: teamId, ChannelID: channelId };
   }
   return null;
 }
@@ -12765,7 +12783,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           NormalizeThreadProviderTarget(rawThread.ProviderThreadID),
           messages,
           canonicalReply,
-          effectiveInternalDomains,
+          resolvedPolicy.EffectivePolicy,
         )
       : { AudienceHash: null, AudienceRecipients: null };
     const audienceHash = threadAudience.AudienceHash;
@@ -14009,7 +14027,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       [],
       effectiveInternalDomains,
     );
-    const canonicalRecipients =
+    const draftAudienceRes =
       finalKind === 'Reply' || finalKind === 'Reply All'
         ? await this.resolveNonFatalDraftAudience(
             provider,
@@ -14020,9 +14038,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             data.Messages,
             finalKind,
             fallbackRecipients,
-            effectiveInternalDomains,
+            policy.EffectivePolicy,
           )
-        : fallbackRecipients;
+        : { Recipients: fallbackRecipients, MemberRosterUnverified: false };
+    const canonicalRecipients = draftAudienceRes.Recipients;
     const recipientEmails = canonicalRecipients
       .map((r) => (typeof r?.Address === 'string' ? r.Address.trim().toLowerCase() : ''))
       .filter((a) => a.length > 0);
@@ -14030,7 +14049,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       Boolean(data.Thread.IsExternalAudience) ||
       canonicalRecipients.some((r) => Boolean(r?.IsExternal));
 
-    const audienceResolved = recipientEmails.length > 0;
+    const audienceResolved = recipientEmails.length > 0 && !draftAudienceRes.MemberRosterUnverified;
     const grounding = BuildDraftGroundingFromFrontDoorContext(
       data.FrontDoorContext,
       effectiveExternalAudience,
@@ -14321,7 +14340,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }> {
     const isReplyLike = input.MessageKind === 'Reply' || input.MessageKind === 'Reply All';
     const isConversationCompose = Boolean(
-      input.ComposeTarget && (input.ComposeTarget.Source === 'Slack' || input.ComposeTarget.Source === 'Teams'),
+      input.ComposeTarget &&
+        (input.ComposeTarget.Source === 'Slack' ||
+          input.ComposeTarget.Source === 'Teams' ||
+          input.ComposeTarget.Source === 'TeamsChannel'),
     );
     const structuralErr = this.prevalidateCallerRecipientsStructure(
       input.Recipients,
@@ -14534,6 +14556,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       channelType,
       driver,
       orgInternalDomains: resolvedPolicy.EffectivePolicy.InternalDomains,
+      internalDomainsLockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
       threadProviderId: normalizedThreadTarget,
       messageKind: input.MessageKind,
       threadMessages,
@@ -14543,6 +14566,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       useCanonicalReplyFallback: isReplyLike && Boolean(existingThread),
       composeTarget: input.ComposeTarget,
       mode: 'preview',
+      requireStrictMemberVerification: requiresStrictChannelMemberVerification(resolvedPolicy.EffectivePolicy, false),
     });
     if (audienceRes.Ok === false) {
       return {
@@ -14769,7 +14793,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const externalAcknowledged = ackValidation.Value;
     const isReplyLike = input.MessageKind === 'Reply' || input.MessageKind === 'Reply All';
     const isConversationCompose = Boolean(
-      input.ComposeTarget && (input.ComposeTarget.Source === 'Slack' || input.ComposeTarget.Source === 'Teams'),
+      input.ComposeTarget &&
+        (input.ComposeTarget.Source === 'Slack' ||
+          input.ComposeTarget.Source === 'Teams' ||
+          input.ComposeTarget.Source === 'TeamsChannel'),
     );
     const structuralErr = this.prevalidateCallerRecipientsStructure(
       input.Recipients,
@@ -15034,6 +15061,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
     }
 
+    const isAgentInitiated = Boolean(input.TrustedAgentRunID || input.TrustedAgentID || input.ForceAgentGovernance);
     const normalizedExistingThreadTarget = NormalizeThreadProviderTarget(existingThread?.ProviderThreadID);
     const audienceRes = await this.resolveAuthoritativeAudience({
       provider,
@@ -15042,6 +15070,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       channelType,
       driver,
       orgInternalDomains: resolvedPolicy.EffectivePolicy.InternalDomains,
+      internalDomainsLockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
       threadProviderId: normalizedExistingThreadTarget,
       messageKind: input.MessageKind,
       threadMessages,
@@ -15050,6 +15079,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       useCanonicalReplyFallback: isReplyLike && Boolean(existingThread),
       composeTarget: input.ComposeTarget,
       mode: 'queue',
+      requireStrictMemberVerification: requiresStrictChannelMemberVerification(
+        resolvedPolicy.EffectivePolicy,
+        isAgentInitiated,
+      ),
     });
     if (audienceRes.Ok === false) {
       return {
@@ -15094,7 +15127,6 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const normalizedSubject = buildDefaultOutboundSubject(input.Subject, existingThread?.Subject, input.MessageKind);
     const normalizedBody = NormalizeCanonicalText(input.BodyPlainText);
 
-    const isAgentInitiated = Boolean(input.TrustedAgentRunID || input.TrustedAgentID || input.ForceAgentGovernance);
     const reserveOutbound = async (): Promise<{
       EarlyReturn?: InboxSendOutcome;
       ActiveThread?: MJInboxThreadEntity;
@@ -15231,6 +15263,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         audienceRes.LiveConversationAuthoritative &&
         Boolean(existingThread) &&
         !isCalendarReply &&
+        !(audienceRes.MemberRosterUnverified && !hasExternal) &&
         !doesConversationMessageHistoryReflectAudience(
           threadMessages,
           recipients,
@@ -15639,7 +15672,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         const isReplyLike = msg.MessageKind === 'Reply' || msg.MessageKind === 'Reply All';
         const draftComposeTarget = parseComposeTargetFromMetadata(msg.MetadataJSON);
         const isConversationCompose = Boolean(
-          draftComposeTarget && (draftComposeTarget.Source === 'Slack' || draftComposeTarget.Source === 'Teams'),
+          draftComposeTarget &&
+            (draftComposeTarget.Source === 'Slack' ||
+              draftComposeTarget.Source === 'Teams' ||
+              draftComposeTarget.Source === 'TeamsChannel'),
         );
         const structuralErr = this.prevalidateCallerRecipientsStructure(
           patch.Recipients,
@@ -15712,6 +15748,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             channelType,
             driver,
             orgInternalDomains: resolvedPolicy.EffectivePolicy.InternalDomains,
+            internalDomainsLockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
             threadProviderId: draftThreadTarget,
             messageKind: msg.MessageKind,
             threadMessages: draftThreadMessages,
@@ -15719,6 +15756,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             useCanonicalReplyFallback: isReplyLike && Boolean(draftThread) && callerRecipRes.Recipients.length === 0,
             composeTarget: draftComposeTarget,
             mode: 'queue',
+            requireStrictMemberVerification: requiresStrictChannelMemberVerification(
+              resolvedPolicy.EffectivePolicy,
+              false,
+            ),
           });
           if (audienceRes.Ok === false) {
             return { Success: false, ErrorMessage: audienceRes.ErrorMessage };
@@ -16082,7 +16123,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         options?.MessageKind ?? msg.MessageKind;
       const isReplyLike = effectiveMessageKind === 'Reply' || effectiveMessageKind === 'Reply All';
       const isConversationCompose = Boolean(
-        draftComposeTarget && (draftComposeTarget.Source === 'Slack' || draftComposeTarget.Source === 'Teams'),
+        draftComposeTarget &&
+          (draftComposeTarget.Source === 'Slack' ||
+            draftComposeTarget.Source === 'Teams' ||
+            draftComposeTarget.Source === 'TeamsChannel'),
       );
       const resolvedDraftAttachments = resolveDraftOutboundAttachments(
         msg.MetadataJSON,
@@ -16202,6 +16246,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         channelType,
         driver,
         orgInternalDomains: resolvedPolicy.EffectivePolicy.InternalDomains,
+        internalDomainsLockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
         threadProviderId: normalizedDraftThreadTarget,
         messageKind: effectiveMessageKind,
         threadMessages: draftThreadMessages,
@@ -16216,6 +16261,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           persistedStored.State !== 'corrupt',
         composeTarget: draftComposeTarget,
         mode: 'queue',
+        requireStrictMemberVerification: requiresStrictChannelMemberVerification(
+          resolvedPolicy.EffectivePolicy,
+          false,
+        ),
       });
       if (audienceRes.Ok === false) {
         return { Success: false, OutboxState: 'None', ErrorMessage: audienceRes.ErrorMessage };
@@ -22642,7 +22691,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           [],
           effectiveInternalDomains,
         );
-        const canonicalAudience = await this.resolveNonFatalDraftAudience(
+        const canonicalAudienceRes = await this.resolveNonFatalDraftAudience(
           provider,
           user,
           account,
@@ -22651,8 +22700,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           threadMessages,
           'Reply',
           fallbackAudience,
-          effectiveInternalDomains,
+          resolvedPolicy.EffectivePolicy,
         );
+        const canonicalAudience = canonicalAudienceRes.Recipients;
         const extDraftPolicy = ResolveEffectiveInboxCachePolicy({
           ChannelType: channelType,
           ChannelRegistry: this.ChannelRegistry,
@@ -22938,6 +22988,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
     );
 
+    // If a human explicitly authorized sending an agent-created draft (SendAuthorizedByUserID),
+    // treat dispatch as human-authorized while preserving InitiatedByAgentRunID for audit (N-7).
+    const isAgentSend =
+      !msg.SendAuthorizedByUserID &&
+      (msg.AuthoredBy === 'Agent Auto Send' || Boolean(msg.InitiatedByAgentRunID));
+    const requireStrictMemberVerification = requiresStrictChannelMemberVerification(
+      resolvedPolicy.EffectivePolicy,
+      isAgentSend && !approvedByHuman,
+    );
+
     const rawRecipients = parseRecipientsStrict(msg.RecipientsJSON);
     const storedExplicitAdditions = parseExplicitAddedRecipientsFromMetadata(msg.MetadataJSON);
     const audienceRes = await this.resolveAuthoritativeAudience({
@@ -22958,6 +23018,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       useCanonicalReplyFallback: false,
       composeTarget,
       mode: 'dispatch',
+      requireStrictMemberVerification,
     });
     if (audienceRes.Ok === false) {
       return cancelAndFailDispatch(`Dispatch blocked: ${audienceRes.ErrorMessage}`);
@@ -23008,11 +23069,6 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       );
     }
 
-    // If a human explicitly authorized sending an agent-created draft (SendAuthorizedByUserID),
-    // treat dispatch as human-authorized while preserving InitiatedByAgentRunID for audit (N-7).
-    const isAgentSend =
-      !msg.SendAuthorizedByUserID &&
-      (msg.AuthoredBy === 'Agent Auto Send' || Boolean(msg.InitiatedByAgentRunID));
     if (
       !isAgentSend &&
       !approvedByHuman &&
@@ -23133,6 +23189,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ...(extraHeaders ? { ExtraHeaders: extraHeaders } : {}),
         ExpectedAudienceHash: msg.AudienceHash,
         ExplicitAddedRecipients: storedExplicitAdditions,
+        RequireStrictMemberVerification: requireStrictMemberVerification,
       });
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
@@ -25335,7 +25392,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           [...nonDrafts].reverse().find((m) => hasSenderInfo(m)) ??
           primaryCandidate);
 
+      const provenance = provenanceByAccount.Get(thread.AccountID);
+      const isOrgShared = sharedSet.Has(thread.AccountID) || provenance?.AccountScope === 'Org Shared';
+      const selfAddressesLower = new Set<string>();
+      if (!isOrgShared && provenance?.AccountAddress) {
+        selfAddressesLower.add(provenance.AccountAddress.toLowerCase());
+      }
+      if (user.Email?.trim()) selfAddressesLower.add(user.Email.trim().toLowerCase());
+
       const participantsMap = new Map<string, InboxThreadSummaryParticipant>();
+      const participantByExtId = new Map<string, InboxThreadSummaryParticipant>();
+      const participantByAddr = new Map<string, InboxThreadSummaryParticipant>();
       const addParticipant = (
         addr: string | null | undefined,
         name: string | null | undefined,
@@ -25347,32 +25414,61 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         const cleanedAddr = (addr ?? '').trim();
         const cleanedExtId = (externalUserId ?? '').trim() || null;
         const cleanedName = (name ?? '').trim();
-        const key = (cleanedAddr || cleanedExtId || cleanedName).toLowerCase();
+        const addrLower = cleanedAddr.toLowerCase();
+        const extLower = cleanedExtId ? cleanedExtId.toLowerCase() : '';
+        const key = (addrLower || extLower || cleanedName.toLowerCase());
         if (!key) return;
-        const existing = participantsMap.get(key);
+        let existing =
+          participantsMap.get(key) ??
+          (extLower ? participantByExtId.get(extLower) : undefined) ??
+          (addrLower ? participantByAddr.get(addrLower) : undefined);
+        // When an outbound self message carries only an external user ID (no email), enrich an
+        // existing self participant entry rather than creating a duplicate peer entry.
+        if (!existing && isSelf && !cleanedAddr && cleanedExtId) {
+          for (const candidate of participantsMap.values()) {
+            const candidateAddrLower = candidate.Address?.trim().toLowerCase() ?? '';
+            if (candidate.IsSelf || (candidateAddrLower && selfAddressesLower.has(candidateAddrLower))) {
+              existing = candidate;
+              break;
+            }
+          }
+        }
         if (existing) {
-          if (!existing.ExternalUserID && cleanedExtId) existing.ExternalUserID = cleanedExtId;
+          if (!existing.Address && cleanedAddr) {
+            existing.Address = cleanedAddr;
+            participantByAddr.set(addrLower, existing);
+          }
+          if (!existing.ExternalUserID && cleanedExtId) {
+            existing.ExternalUserID = cleanedExtId;
+            participantByExtId.set(extLower, existing);
+          }
           if (!existing.Name && cleanedName) existing.Name = cleanedName;
           if (isSelf) existing.IsSelf = true;
           return;
         }
-        participantsMap.set(key, {
+        const entry: InboxThreadSummaryParticipant = {
           Address: cleanedAddr,
           Name: cleanedName || undefined,
           Role: role,
           IsExternal: isExternal,
           ...(cleanedExtId ? { ExternalUserID: cleanedExtId } : {}),
           ...(isSelf ? { IsSelf: true } : {}),
-        });
+        };
+        participantsMap.set(key, entry);
+        if (addrLower) participantByAddr.set(addrLower, entry);
+        if (extLower) participantByExtId.set(extLower, entry);
       };
 
       let hasSent = false;
       let attachmentCount = 0;
       let recentCount = 0;
-      const provenance = provenanceByAccount.Get(thread.AccountID);
       const threadIsNoCache = !provenance || IsInboxNoCachePolicy(provenance.CachePolicy);
       let mentionsUser = false;
       let channelIconUrl: string | null = null;
+      let containerName: string | null = null;
+      let subContainerName: string | null = null;
+      let containerDeepLinkUrl: string | null = null;
+      let isDirectMessageConversation = false;
       for (const m of nonDrafts) {
         const isCommittedOrQueued =
           m.OutboxState === 'None' ||
@@ -25386,16 +25482,47 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         if (isCommittedOrQueued && m.AttachmentsJSON) {
           attachmentCount += CountNonEmptyAttachments(m.AttachmentsJSON);
         }
-        if (!channelIconUrl && m.MetadataJSON) {
+        if (
+          m.MetadataJSON &&
+          (!channelIconUrl || !containerName || !subContainerName || !containerDeepLinkUrl || !isDirectMessageConversation)
+        ) {
           try {
-            const metaObj = JSON.parse(m.MetadataJSON) as { channelIconUrl?: unknown; chatIconUrl?: unknown };
-            const rawIcon = typeof metaObj.channelIconUrl === 'string'
-              ? metaObj.channelIconUrl
-              : typeof metaObj.chatIconUrl === 'string'
-                ? metaObj.chatIconUrl
-                : null;
-            const safeIcon = ValidateSafeHttpsUrl(rawIcon);
-            if (safeIcon) channelIconUrl = safeIcon;
+            const parsedMeta: unknown = JSON.parse(m.MetadataJSON);
+            if (parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta)) {
+              const metaObj = parsedMeta as Record<string, unknown>;
+              const convKind = typeof metaObj['conversationKind'] === 'string'
+                ? metaObj['conversationKind'].trim().toLowerCase()
+                : '';
+              const legacyDm = convKind === 'im' || convKind === 'mpim';
+              const containerMeta = ExtractChannelContainerMetadataFromObject(metaObj);
+              if (legacyDm || containerMeta.ConversationModelOverride === 'chat-stream') {
+                isDirectMessageConversation = true;
+              } else {
+                if (!containerName) {
+                  const legacyContainer =
+                    (typeof metaObj['teamsTeamName'] === 'string' && metaObj['teamsTeamName'].trim()) ||
+                    (typeof metaObj['slackTeamName'] === 'string' && metaObj['slackTeamName'].trim()) ||
+                    null;
+                  containerName = containerMeta.ContainerName ?? legacyContainer;
+                }
+                if (!subContainerName) {
+                  const legacySub = NormalizeChannelSubContainerName(metaObj['teamsChannelName']);
+                  subContainerName = containerMeta.SubContainerName ?? legacySub;
+                }
+                if (!containerDeepLinkUrl && containerMeta.ContainerDeepLinkUrl) {
+                  containerDeepLinkUrl = containerMeta.ContainerDeepLinkUrl;
+                }
+              }
+              if (!channelIconUrl) {
+                const rawIcon = typeof metaObj['channelIconUrl'] === 'string'
+                  ? metaObj['channelIconUrl']
+                  : typeof metaObj['chatIconUrl'] === 'string'
+                    ? metaObj['chatIconUrl']
+                    : null;
+                const safeIcon = ValidateSafeHttpsUrl(rawIcon);
+                if (safeIcon) channelIconUrl = safeIcon;
+              }
+            }
           } catch {
             // ignore malformed metadata JSON
           }
@@ -25414,8 +25541,24 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               cp.IsSelf,
             );
           }
-          if (m.SenderAddress && !IsUuidIdentifier(m.SenderAddress)) {
-            addParticipant(m.SenderAddress, m.SenderName, 'To', thread.IsExternalAudience);
+          const msgSenderAddr = (m.SenderAddress ?? '').trim();
+          const hasEmailSenderAddr = Boolean(msgSenderAddr && !IsUuidIdentifier(msgSenderAddr));
+          const msgSenderExtId =
+            parseSenderExternalUserIdFromMetadataJson(m.MetadataJSON) ??
+            (msgSenderAddr && IsUuidIdentifier(msgSenderAddr) ? msgSenderAddr : null);
+          const msgSenderIsSelf =
+            !isOrgShared &&
+            (m.Direction === 'Outbound' ||
+              (hasEmailSenderAddr && selfAddressesLower.has(msgSenderAddr.toLowerCase())));
+          if (hasEmailSenderAddr || (msgSenderExtId && (m.Direction === 'Inbound' || msgSenderIsSelf))) {
+            addParticipant(
+              hasEmailSenderAddr ? msgSenderAddr : '',
+              m.SenderName,
+              'To',
+              thread.IsExternalAudience,
+              msgSenderExtId,
+              msgSenderIsSelf ? true : undefined,
+            );
           }
           for (const rec of parseRecipientsStrict(m.RecipientsJSON)) {
             if (rec.Role === 'BCC') continue;
@@ -25454,12 +25597,6 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             }
           : null,
       });
-      const isOrgShared = sharedSet.Has(thread.AccountID) || provenance?.AccountScope === 'Org Shared';
-      const selfAddressesLower = new Set<string>();
-      if (!isOrgShared && provenance?.AccountAddress) {
-        selfAddressesLower.add(provenance.AccountAddress.toLowerCase());
-      }
-      if (user.Email?.trim()) selfAddressesLower.add(user.Email.trim().toLowerCase());
       const latestSenderAddr = (latestCommitted?.SenderAddress ?? '').trim();
       const latestSenderMatchesSelf =
         latestSenderAddr.length > 0 && selfAddressesLower.has(latestSenderAddr.toLowerCase());
@@ -25480,12 +25617,30 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const reactionCapabilities = provenance
         ? this.ResolveReactionCapabilitiesForDriver(provenance.ChannelDriverClass, sourceChannelKind)
         : { ...UNSUPPORTED_REACTION_CAPABILITIES };
+      // Fail-safe DM detection when Slack DM metadata is scrubbed under NoCache or pre-dates conversationModel
+      if (!isDirectMessageConversation && sourceChannelKind === 'Slack') {
+        const providerThreadId = (thread.ProviderThreadID ?? '').trim();
+        const subjectTrimmed = (thread.Subject ?? '').trim();
+        if (
+          /^slack-D[A-Z0-9]/i.test(providerThreadId) ||
+          /^DM:\s/i.test(subjectTrimmed) ||
+          /^Group DM:\s/i.test(subjectTrimmed)
+        ) {
+          isDirectMessageConversation = true;
+        }
+      }
       const rawProviderCapabilities = provenance
         ? this.ResolveProviderCapabilitiesForDriver(provenance.ChannelDriverClass, sourceChannelKind)
         : null;
-      const providerCapabilities = rawProviderCapabilities && provenance
+      const baseProviderCapabilities = rawProviderCapabilities && provenance
         ? { ...rawProviderCapabilities, CachePolicy: provenance.CachePolicy }
         : rawProviderCapabilities;
+      const providerCapabilities =
+        baseProviderCapabilities &&
+        isDirectMessageConversation &&
+        baseProviderCapabilities.ConversationModel === 'channel-threaded'
+          ? { ...baseProviderCapabilities, ConversationModel: 'chat-stream' as const }
+          : baseProviderCapabilities;
       let latestMeetingInvite: InboxMeetingInviteModel | null = null;
       const isPersonalSharedSummaryViewer =
         provenance?.AccountScope !== 'Org Shared' &&
@@ -25504,10 +25659,47 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const lastInboundIso = latestInboundTs ? new Date(latestInboundTs).toISOString() : null;
       const summarySenderAddr = (primary?.SenderAddress ?? '').trim();
       const summarySenderName = (primary?.SenderName ?? '').trim() || summarySenderAddr;
+      let summarySenderExternalUserId =
+        parseSenderExternalUserIdFromMetadataJson(primary?.MetadataJSON) ??
+        (summarySenderAddr && IsUuidIdentifier(summarySenderAddr) ? summarySenderAddr : null);
+      if (!summarySenderExternalUserId) {
+        const addrLower = summarySenderAddr.toLowerCase();
+        if (addrLower) {
+          const byAddr = participantByAddr.get(addrLower);
+          if (byAddr?.ExternalUserID?.trim()) {
+            summarySenderExternalUserId = byAddr.ExternalUserID.trim();
+          }
+        }
+      }
+      if (!summarySenderExternalUserId && summarySenderName) {
+        const nameLower = summarySenderName.toLowerCase();
+        let uniqueNameExtId: string | null = null;
+        let uniqueNameExtLower = '';
+        let nameAmbiguous = false;
+        for (const pt of participantsMap.values()) {
+          if ((pt.Name ?? '').trim().toLowerCase() !== nameLower) continue;
+          const ext = pt.ExternalUserID?.trim() || null;
+          if (!ext) {
+            nameAmbiguous = true;
+            break;
+          }
+          const extLower = ext.toLowerCase();
+          if (uniqueNameExtLower && uniqueNameExtLower !== extLower) {
+            nameAmbiguous = true;
+            break;
+          }
+          uniqueNameExtId = ext;
+          uniqueNameExtLower = extLower;
+        }
+        if (!nameAmbiguous && uniqueNameExtId) {
+          summarySenderExternalUserId = uniqueNameExtId;
+        }
+      }
       return {
         ThreadID: thread.ID,
         SenderName: summarySenderName,
         SenderAddress: summarySenderAddr,
+        ...(summarySenderExternalUserId ? { SenderExternalUserID: summarySenderExternalUserId } : {}),
         ...(lastInboundIso ? { LastInboundAt: lastInboundIso } : {}),
         ...(latestDirection ? { LastMessageDirection: latestDirection } : {}),
         ...(latestSenderName ? { LastMessageSenderName: latestSenderName } : {}),
@@ -25523,6 +25715,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ReactionCapabilities: reactionCapabilities,
         ...(providerCapabilities ? { Capabilities: providerCapabilities } : {}),
         ...(channelIconUrl ? { ChannelIconUrl: channelIconUrl } : {}),
+        ...(providerCapabilities?.ConversationModel === 'channel-threaded' && !isDirectMessageConversation && containerName
+          ? { ContainerName: containerName }
+          : {}),
+        ...(providerCapabilities?.ConversationModel === 'channel-threaded' && !isDirectMessageConversation && subContainerName
+          ? { SubContainerName: subContainerName }
+          : {}),
+        ...(providerCapabilities?.ConversationModel === 'channel-threaded' && !isDirectMessageConversation && containerDeepLinkUrl
+          ? { ContainerDeepLinkUrl: containerDeepLinkUrl }
+          : {}),
         ...(latestMeetingInvite ? { MeetingInvite: latestMeetingInvite } : {}),
         ...(provenance
           ? {
@@ -28006,6 +28207,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     useCanonicalReplyFallback: boolean;
     composeTarget?: InboxComposeTarget | null;
     mode: 'preview' | 'queue' | 'dispatch';
+    /** Whether active governance policy requires strict member-by-member enumeration (defaults fail-closed to true). */
+    requireStrictMemberVerification?: boolean;
   }): Promise<
     | {
         Ok: true;
@@ -28014,6 +28217,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         AudienceHash: string;
         EffectiveInternalDomains: string[];
         LiveConversationAuthoritative: boolean;
+        MemberRosterUnverified?: boolean;
         PreservedExplicitRecipients?: InboxRecipient[];
       }
     | { Ok: false; ErrorMessage: string }
@@ -28050,6 +28254,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               ComposeTarget: params.composeTarget,
               ThreadMessages: params.threadMessages,
               Mode: params.mode,
+              RequireStrictMemberVerification: params.requireStrictMemberVerification,
             })
           : null;
     } catch (err) {
@@ -28112,6 +28317,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       AudienceHash: resolvedAudience.AudienceHash,
       EffectiveInternalDomains: effectiveInternalDomains,
       LiveConversationAuthoritative: liveAuthoritative,
+      ...(liveConversationAudience?.MemberRosterUnverified ? { MemberRosterUnverified: true } : {}),
       ...(liveConversationAudience?.PreservedExplicitRecipients
         ? { PreservedExplicitRecipients: liveConversationAudience.PreservedExplicitRecipients }
         : {}),
@@ -28143,7 +28349,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     threadProviderId: string | null | undefined,
     threadMessages: ReadonlyArray<MJInboxMessageEntity>,
     fallbackRecipients: InboxRecipient[],
-    internalDomains: ReadonlyArray<string>,
+    effectivePolicy: Pick<
+      EffectiveInboxPolicy,
+      'InternalDomains' | 'InternalDomainsLockedByLowerTier' | 'RequireExternalSendConfirm'
+    >,
   ): Promise<{ AudienceHash: string | null; AudienceRecipients: InboxRecipient[] | null }> {
     if (account) {
       const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
@@ -28156,13 +28365,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             account,
             channelType,
             driver,
-            orgInternalDomains: internalDomains,
+            orgInternalDomains: effectivePolicy.InternalDomains,
+            internalDomainsLockedByLowerTier: effectivePolicy.InternalDomainsLockedByLowerTier,
             threadProviderId,
             messageKind: 'Reply',
             threadMessages,
             callerRecipients: [],
             useCanonicalReplyFallback: true,
             mode: 'preview',
+            requireStrictMemberVerification: requiresStrictChannelMemberVerification(effectivePolicy, false),
           });
           if (!resolved.Ok) {
             return { AudienceHash: null, AudienceRecipients: null };
@@ -28178,6 +28389,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           if (
             resolved.LiveConversationAuthoritative &&
             !isCalendarThread &&
+            !(resolved.MemberRosterUnverified && !resolved.HasExternalRecipient) &&
             !doesConversationMessageHistoryReflectAudience(
               threadMessages,
               resolved.Recipients,
@@ -28221,10 +28433,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     threadMessages: ReadonlyArray<MJInboxMessageEntity>,
     messageKind: MJInboxMessageEntity['MessageKind'],
     fallbackRecipients: InboxRecipient[],
-    internalDomains: ReadonlyArray<string>,
-  ): Promise<InboxRecipient[]> {
+    effectivePolicy: Pick<
+      EffectiveInboxPolicy,
+      'InternalDomains' | 'InternalDomainsLockedByLowerTier' | 'RequireExternalSendConfirm'
+    >,
+  ): Promise<{ Recipients: InboxRecipient[]; MemberRosterUnverified: boolean }> {
     if (!account || !channelType) {
-      return fallbackRecipients;
+      return { Recipients: fallbackRecipients, MemberRosterUnverified: false };
     }
     try {
       const driver = this.ChannelRegistry.ResolveDriver(channelType);
@@ -28234,20 +28449,25 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         account,
         channelType,
         driver,
-        orgInternalDomains: internalDomains,
+        orgInternalDomains: effectivePolicy.InternalDomains,
+        internalDomainsLockedByLowerTier: effectivePolicy.InternalDomainsLockedByLowerTier,
         threadProviderId,
         messageKind,
         threadMessages,
         callerRecipients: [],
         useCanonicalReplyFallback: true,
         mode: 'preview',
+        requireStrictMemberVerification: requiresStrictChannelMemberVerification(effectivePolicy, false),
       });
       if (resolved.Ok) {
-        return resolved.Recipients;
+        return {
+          Recipients: resolved.Recipients,
+          MemberRosterUnverified: Boolean(resolved.MemberRosterUnverified),
+        };
       }
-      return [];
+      return { Recipients: [], MemberRosterUnverified: false };
     } catch {
-      return [];
+      return { Recipients: [], MemberRosterUnverified: false };
     }
   }
 
@@ -28518,6 +28738,17 @@ function parsePersistedRecipientsValidated(
   return { State: 'valid', Recipients: out };
 }
 
+function requiresStrictChannelMemberVerification(
+  effectivePolicy: Pick<EffectiveInboxPolicy, 'RequireExternalSendConfirm' | 'InternalDomainsLockedByLowerTier'>,
+  isAutonomousAgentSend: boolean,
+): boolean {
+  return (
+    isAutonomousAgentSend ||
+    effectivePolicy.RequireExternalSendConfirm ||
+    Boolean(effectivePolicy.InternalDomainsLockedByLowerTier)
+  );
+}
+
 function isConversationTargetForDriver(
   driver: BaseInboxChannelProvider,
   threadProviderId: string | null | undefined,
@@ -28526,7 +28757,10 @@ function isConversationTargetForDriver(
   if (driver.Capabilities?.Shape === 'Conversation') {
     return true;
   }
-  if (composeTarget && (composeTarget.Source === 'Slack' || composeTarget.Source === 'Teams')) {
+  if (
+    composeTarget &&
+    (composeTarget.Source === 'Slack' || composeTarget.Source === 'Teams' || composeTarget.Source === 'TeamsChannel')
+  ) {
     return true;
   }
   if (driver.DriverClass === 'LocalJsonMultiSource' && threadProviderId) {
@@ -28597,7 +28831,12 @@ function doesConversationMessageHistoryReflectAudience(
         const key = addr.toLowerCase();
         if (seen.has(key)) continue;
         seen.add(key);
-        const isEmail = addr.includes('@') && !addr.toLowerCase().startsWith('teams-chat:') && !IsUuidIdentifier(addr);
+        const addrLower = addr.toLowerCase();
+        const isEmail =
+          addr.includes('@') &&
+          !addrLower.startsWith('teams-chat:') &&
+          !addrLower.startsWith('teams-channel:') &&
+          !IsUuidIdentifier(addr);
         const isExt = isEmail && domainSet.size > 0
           ? Boolean(p.IsExternal) || !domainSet.has(extractDomain(addr))
           : Boolean(p.IsExternal);
@@ -28698,6 +28937,19 @@ function parseComposeTargetFromMetadata(metadataJson: string | null | undefined)
   }
   if (candidate.Source === 'Teams' && typeof candidate.ChatID === 'string' && candidate.ChatID.trim()) {
     return { Source: 'Teams', ChatID: candidate.ChatID.trim() };
+  }
+  if (
+    candidate.Source === 'TeamsChannel' &&
+    typeof candidate.TeamID === 'string' &&
+    candidate.TeamID.trim() &&
+    typeof candidate.ChannelID === 'string' &&
+    candidate.ChannelID.trim()
+  ) {
+    return {
+      Source: 'TeamsChannel',
+      TeamID: candidate.TeamID.trim(),
+      ChannelID: candidate.ChannelID.trim(),
+    };
   }
   return null;
 }
@@ -29657,6 +29909,22 @@ function parseReactionsFromMetadataJson(raw: string | null | undefined): InboxMe
     return out;
   } catch {
     return [];
+  }
+}
+
+function parseSenderExternalUserIdFromMetadataJson(raw: string | null | undefined): string | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as { teamsSenderUserId?: unknown; senderExternalUserId?: unknown };
+    const candidate =
+      typeof parsed.teamsSenderUserId === 'string' && parsed.teamsSenderUserId.trim()
+        ? parsed.teamsSenderUserId.trim()
+        : typeof parsed.senderExternalUserId === 'string' && parsed.senderExternalUserId.trim()
+          ? parsed.senderExternalUserId.trim()
+          : null;
+    return candidate;
+  } catch {
+    return null;
   }
 }
 

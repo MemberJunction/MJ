@@ -1163,13 +1163,15 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   public async OnArtifactProjectLinkChanged(): Promise<void> {
     await this.loadProjectsForLoadedArtifacts();
-    this.cdr.detectChanges();
+    if (!this.isDestroyed) {
+      this.cdr.detectChanges();
+    }
   }
 
   public async ReloadProjects(): Promise<void> {
     const md = this.ProviderToUse;
     const user = this.EffectiveUser;
-    if (!user) {
+    if (!user || this.isDestroyed) {
       return;
     }
     this.IsLoadingProjects = true;
@@ -1180,6 +1182,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         user,
         md,
       );
+      if (this.isDestroyed) {
+        return;
+      }
       this.AllProjects = projects;
       const childCountByParent = new UUIDMap<number>();
       for (const p of projects) {
@@ -1222,6 +1227,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
           ],
           user,
         );
+        if (this.isDestroyed) {
+          return;
+        }
         for (const res of [linksRes, convsRes, tasksRes]) {
           if (res?.Success) {
             for (const row of (res.Results as Array<{ ProjectID?: string }>)) {
@@ -1289,30 +1297,41 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         this.ProjectSummaries = [];
       }
     } catch {
-      this.AllProjects = [];
-      this.ProjectSummaries = [];
+      if (!this.isDestroyed) {
+        this.AllProjects = [];
+        this.ProjectSummaries = [];
+      }
     } finally {
       this.IsLoadingProjects = false;
-      this.cdr.detectChanges();
+      if (!this.isDestroyed) {
+        this.cdr.detectChanges();
+      }
     }
   }
 
   private async loadProjectsForLoadedArtifacts(): Promise<void> {
     const md = this.ProviderToUse;
     const user = this.EffectiveUser;
-    if (!user || this.AllItems.length === 0) {
-      this.ProjectsByArtifactId = new UUIDMap<ProjectRecordLinkSummary[]>();
+    if (!user || this.isDestroyed || this.AllItems.length === 0) {
+      if (!this.isDestroyed) {
+        this.ProjectsByArtifactId = new UUIDMap<ProjectRecordLinkSummary[]>();
+      }
       return;
     }
     try {
-      this.ProjectsByArtifactId = await ProjectHubEngine.Instance.GetProjectsForRecords(
+      const map = await ProjectHubEngine.Instance.GetProjectsForRecords(
         'MJ: Artifacts',
         this.AllItems.map((i) => i.Id),
         user,
         md,
       );
+      if (!this.isDestroyed) {
+        this.ProjectsByArtifactId = map;
+      }
     } catch {
-      this.ProjectsByArtifactId = new UUIDMap<ProjectRecordLinkSummary[]>();
+      if (!this.isDestroyed) {
+        this.ProjectsByArtifactId = new UUIDMap<ProjectRecordLinkSummary[]>();
+      }
     }
   }
 

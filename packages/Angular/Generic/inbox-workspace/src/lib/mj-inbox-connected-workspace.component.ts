@@ -113,6 +113,9 @@ import {
   MapNotificationFeedItemToInboxThread,
   type InboxNotificationDetailCallbacks,
 } from './inbox-notification-detail-renderer';
+import {
+  CreateMJInboxProviderRendererRegistry,
+} from './inbox-provider-renderer-registry';
 import { INBOX_PREFETCH_PAGE_SIZE, InboxEngine } from './inbox-engine';
 import {
   DEFAULT_INBOX_PAGE_SIZE,
@@ -151,6 +154,7 @@ import {
       [CurrentUserAddress]="CurrentUserEmail"
       [CurrentUserID]="CurrentUserID"
       [OutboxSettlementRetryDelayMs]="OutboxSettlementRetryDelayMs"
+      [ProviderRendererRegistry]="ProviderRendererRegistry"
       [ShowSchedulingTab]="true"
       [SchedulingActive]="SchedulingOpen"
       (RecordOpenRequested)="RecordOpenRequested.emit($event)"
@@ -211,6 +215,11 @@ export class MJInboxConnectedWorkspaceComponent
     this.envInjector,
     this.appRef,
   );
+  private readonly providerRendererRegistryHandle = CreateMJInboxProviderRendererRegistry(
+    this.envInjector,
+    this.appRef,
+  );
+  public readonly ProviderRendererRegistry = this.providerRendererRegistryHandle.Registry;
 
   @ViewChild('workspace') private workspaceComp?: MJInboxWorkspaceComponent;
 
@@ -290,6 +299,11 @@ export class MJInboxConnectedWorkspaceComponent
     Unread: boolean;
     StartSeq: number;
     SettledSeq: number | null;
+  }>();
+  private readonly notificationReadInFlight = new UUIDMap<{
+    Unread: boolean;
+    StartSeq: number;
+    Promise: Promise<boolean>;
   }>();
   private hydratedNotificationID: string | null = null;
   private inFlightNotificationHydrateID: string | null = null;
@@ -817,7 +831,7 @@ export class MJInboxConnectedWorkspaceComponent
       OnNavigateIntent: (intent: NotificationNavigationIntent) =>
         this.NotificationNavigateRequested.emit(intent),
       OnMarkReadChange: (notificationId: string, unread: boolean) =>
-        void this.toggleNotificationReadState(notificationId, unread),
+        void this.toggleNotificationReadState(notificationId, unread, { Manual: true }),
       OnMarkDone: (notificationId: string) => void this.markNotificationDone(notificationId),
       OnActionCompleted: () => void this.reloadNotificationsInPlace(),
       OnClearDeepLink: () => this.clearNotificationDeepLinkState(),
@@ -1079,12 +1093,20 @@ export class MJInboxConnectedWorkspaceComponent
     this.cdr.markForCheck();
   }
 
-  private async toggleNotificationReadState(
+  private toggleNotificationReadState(
     notificationId: string,
     unread: boolean,
+    options?: { Manual?: boolean },
   ): Promise<boolean> {
     const provider = this.resolveProvider();
-    if (!provider) return false;
+    if (!provider) return Promise.resolve(false);
+    if (options?.Manual) {
+      this.workspaceComp?.NotifyManualReadStateChange(notificationId, !unread);
+    }
+    const existingInFlight = this.notificationReadInFlight.Get(notificationId);
+    if (existingInFlight && existingInFlight.Unread === unread) {
+      return existingInFlight.Promise;
+    }
     const prevItem = this.notificationItemsById.Get(notificationId);
     const prevThread = this.notificationThreads.find((t) => UUIDsEqual(t.ID, notificationId));
     const prevUnread = prevItem
@@ -1101,42 +1123,60 @@ export class MJInboxConnectedWorkspaceComponent
     if (prevUnread !== unread) {
       this.applyLocalNotificationReadState(notificationId, unread);
     }
-    try {
-      const adapter = new InboxNotificationAdapter(provider);
-      const saved = await adapter.MarkNotificationRead(notificationId, unread);
-      const activeGuard = this.notificationReadGuard.Get(notificationId);
-      if (saved) {
+    const runPromise = (async (): Promise<boolean> => {
+      try {
+        const adapter = new InboxNotificationAdapter(provider);
+        const saved = await adapter.MarkNotificationRead(notificationId, unread);
+        const activeGuard = this.notificationReadGuard.Get(notificationId);
+        if (saved) {
+          if (activeGuard?.StartSeq === startSeq) {
+            this.notificationReadGuard.Set(notificationId, {
+              Unread: unread,
+              StartSeq: startSeq,
+              SettledSeq: ++this.notificationReadMutationSeq,
+            });
+          }
+          await MJNotificationService.RefreshUserNotifications(true);
+          return true;
+        }
         if (activeGuard?.StartSeq === startSeq) {
-          this.notificationReadGuard.Set(notificationId, {
-            Unread: unread,
-            StartSeq: startSeq,
-            SettledSeq: ++this.notificationReadMutationSeq,
-          });
+          this.notificationReadGuard.Delete(notificationId);
+          if (options?.Manual && unread) {
+            this.workspaceComp?.NotifyManualReadStateChange(notificationId, !prevUnread);
+          }
+          if (prevUnread !== unread) {
+            this.applyLocalNotificationReadState(notificationId, prevUnread);
+          }
         }
-        await MJNotificationService.RefreshUserNotifications(true);
-        return true;
-      }
-      if (activeGuard?.StartSeq === startSeq) {
-        this.notificationReadGuard.Delete(notificationId);
-        if (prevUnread !== unread) {
-          this.applyLocalNotificationReadState(notificationId, prevUnread);
+        return false;
+      } catch (err) {
+        const activeGuard = this.notificationReadGuard.Get(notificationId);
+        if (activeGuard?.StartSeq === startSeq) {
+          this.notificationReadGuard.Delete(notificationId);
+          if (options?.Manual && unread) {
+            this.workspaceComp?.NotifyManualReadStateChange(notificationId, !prevUnread);
+          }
+          if (prevUnread !== unread) {
+            this.applyLocalNotificationReadState(notificationId, prevUnread);
+          }
+        }
+        this.Notification.emit({
+          Message: err instanceof Error ? err.message : 'Unable to update read state.',
+          Style: 'error',
+        });
+        return false;
+      } finally {
+        if (this.notificationReadInFlight.Get(notificationId)?.StartSeq === startSeq) {
+          this.notificationReadInFlight.Delete(notificationId);
         }
       }
-      return false;
-    } catch (err) {
-      const activeGuard = this.notificationReadGuard.Get(notificationId);
-      if (activeGuard?.StartSeq === startSeq) {
-        this.notificationReadGuard.Delete(notificationId);
-        if (prevUnread !== unread) {
-          this.applyLocalNotificationReadState(notificationId, prevUnread);
-        }
-      }
-      this.Notification.emit({
-        Message: err instanceof Error ? err.message : 'Unable to update read state.',
-        Style: 'error',
-      });
-      return false;
-    }
+    })();
+    this.notificationReadInFlight.Set(notificationId, {
+      Unread: unread,
+      StartSeq: startSeq,
+      Promise: runPromise,
+    });
+    return runPromise;
   }
 
   private async markNotificationDone(notificationId: string): Promise<void> {
@@ -1174,11 +1214,11 @@ export class MJInboxConnectedWorkspaceComponent
       return;
     }
     if (action.Key === 'mark-read') {
-      await this.toggleNotificationReadState(current.ID, false);
+      await this.toggleNotificationReadState(current.ID, false, { Manual: true });
       return;
     }
     if (action.Key === 'mark-unread') {
-      await this.toggleNotificationReadState(current.ID, true);
+      await this.toggleNotificationReadState(current.ID, true, { Manual: true });
       return;
     }
     if (action.NavigateIntent) {
@@ -2267,7 +2307,9 @@ export class MJInboxConnectedWorkspaceComponent
     this.detachSettingsFlushListeners();
     this.isDestroyed = true;
     this.notificationDetailRenderer.Destroy();
+    this.providerRendererRegistryHandle.Destroy();
     this.notificationDetailHostEl = null;
+    this.notificationReadInFlight.Clear();
     this.revocationSub?.unsubscribe();
     this.revocationSub = null;
     this.clearBackgroundRefreshTimer();
@@ -3016,16 +3058,27 @@ export class MJInboxConnectedWorkspaceComponent
       }
       this.accessibleInboxProjects = projects;
       this.threadProjectsByThreadId = linksMap;
-      const updatedThreads = this.attachProjectsToThreads(this.WorkspaceData.Threads);
+      const nextProjects = projects.map((p) => ({
+        ID: p.ID,
+        Name: p.Name,
+        Color: p.Color ?? null,
+        Icon: p.Icon ?? null,
+      }));
+      const prevThreads = this.WorkspaceData.Threads;
+      const updatedThreads = this.attachProjectsToThreads(prevThreads);
+      const projectsChanged =
+        JSON.stringify(this.WorkspaceData.Projects ?? []) !== JSON.stringify(nextProjects);
+      const threadProjectsChanged = updatedThreads.some(
+        (t, idx) =>
+          JSON.stringify(t.Projects ?? []) !== JSON.stringify(prevThreads[idx]?.Projects ?? []),
+      );
+      if (!projectsChanged && !threadProjectsChanged) {
+        return;
+      }
       this.WorkspaceData = {
         ...this.WorkspaceData,
         Threads: updatedThreads,
-        Projects: projects.map((p) => ({
-          ID: p.ID,
-          Name: p.Name,
-          Color: p.Color ?? null,
-          Icon: p.Icon ?? null,
-        })),
+        Projects: nextProjects,
       };
       this.cdr.markForCheck();
     } catch {

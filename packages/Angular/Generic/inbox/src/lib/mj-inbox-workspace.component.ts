@@ -51,6 +51,7 @@ import {
 import {
   MJInboxWorkspaceController,
   type InboxAttachmentPreviewItem,
+  type InboxProviderRendererRegistry,
   type InboxWorkspaceControllerCallbacks,
 } from '@memberjunction/inbox-core/dom';
 
@@ -121,10 +122,12 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
   private schedulingActive = false;
   private requestedSchedulingActive = false;
   private hasBoundSchedulingActive = false;
+  private providerRendererRegistry: InboxProviderRendererRegistry | null = null;
   private dirtyCallbacks = false;
   private dirtyUser = false;
   private dirtyLayoutPrefs = false;
   private dirtyScheduling = false;
+  private dirtyProviderRegistry = false;
   private dirtyData = false;
 
   @Input()
@@ -185,6 +188,16 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
   }
   public get LayoutPrefs(): Partial<InboxWorkspaceLayoutPrefs> | null {
     return this.layoutPrefs;
+  }
+
+  @Input()
+  public set ProviderRendererRegistry(value: InboxProviderRendererRegistry | null | undefined) {
+    this.providerRendererRegistry = value ?? null;
+    this.dirtyProviderRegistry = true;
+    this.cdr.markForCheck();
+  }
+  public get ProviderRendererRegistry(): InboxProviderRendererRegistry | null {
+    return this.providerRendererRegistry;
   }
 
   @Input()
@@ -278,6 +291,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
     this.dirtyUser = false;
     this.dirtyLayoutPrefs = false;
     this.dirtyScheduling = false;
+    this.dirtyProviderRegistry = false;
     this.dirtyData = false;
     this.controller = new MJInboxWorkspaceController({
       Data: this.data,
@@ -290,6 +304,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
       ShowSchedulingTab: this.showSchedulingTab,
       SchedulingActive: this.schedulingActive,
       ControlledScheduling: this.hasBoundSchedulingActive,
+      ProviderRendererRegistry: this.providerRendererRegistry,
     });
     this.controller.Mount(host);
   }
@@ -386,6 +401,11 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
 
   public IsDraggingSplitter(): boolean {
     return this.controller?.IsDraggingSplitter() ?? false;
+  }
+
+  /** Synchronize a host-driven manual read-state toggle (e.g. Notification detail header/card) into sticky-unread state. */
+  public NotifyManualReadStateChange(threadID: string, isRead: boolean): void {
+    this.controller?.NotifyManualReadStateChange(threadID, isRead);
   }
 
   private buildMergedCallbacks(): InboxWorkspaceControllerCallbacks {
@@ -571,6 +591,10 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
       if (this.layoutPrefs) {
         ctrl.UpdateLayoutPrefs(this.layoutPrefs);
       }
+    }
+    if (this.dirtyProviderRegistry) {
+      this.dirtyProviderRegistry = false;
+      ctrl.UpdateProviderRendererRegistry(this.providerRendererRegistry);
     }
     if (this.dirtyData) {
       this.dirtyData = false;

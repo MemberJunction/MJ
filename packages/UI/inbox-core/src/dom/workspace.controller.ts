@@ -12,6 +12,7 @@
  */
 
 import {
+  IsChannelThreadedModel,
   IsChatConversationModel,
   IsReplyModeSupported,
   ResolveThreadCapabilities,
@@ -235,6 +236,10 @@ import { MJInboxMyDayRailController } from './calendar-my-day-rail.controller.js
 import { MJInboxRulesController } from './rules.controller.js';
 import { MJInboxUserViewsModalController } from './views-advanced-modal.controller.js';
 import { InboxMediaPlaybackCoordinator } from '../engines/media-attachment-cache.engine.js';
+import {
+  DefaultInboxProviderRendererRegistry,
+  type InboxProviderRendererRegistry,
+} from './provider-renderer-registry.js';
 import { MJInboxThreadDetailController } from './thread-detail.controller.js';
 import { MJInboxThreadListController } from './thread-list.controller.js';
 
@@ -252,6 +257,35 @@ const MAX_BATCH_TRIAGE_UNREAD = 10; // bounds interactive LLM latency and cost p
 
 /** Fallback multiplier converting `AutoMarkReadDelaySeconds` to milliseconds. */
 const MS_PER_SECOND = 1000; // unit conversion from seconds to milliseconds
+
+/** Interactive controls inside the right reading pane whose activation signals active reading. */
+const INTERACTIVE_DETAIL_CLICK_SELECTOR =
+  'button, a[href], a, [role="button"], [role="link"], [role="menuitem"], [role="tab"], input, textarea, select, [contenteditable="true"], [contenteditable=""], summary';
+
+/** Editable form controls inside detail/notification panes whose focus signals active reading. */
+const INTERACTIVE_DETAIL_FOCUS_SELECTOR =
+  'input, textarea, select, [contenteditable="true"], [contenteditable=""]';
+
+/** Custom ARIA interactive elements that may activate via Enter/Space without dispatching a native click. */
+const CUSTOM_ACTIVATABLE_ROLE_SELECTOR = '[role="button"], [role="link"]';
+
+/** Native interactive elements that already handle Enter/Space via click or focusin. */
+const NATIVE_INTERACTIVE_SELECTOR =
+  'button, a, input, textarea, select, [contenteditable="true"], [contenteditable=""]';
+
+/** Explicit read-state toggles and layout/triage actions excluded from automatic mark-read-on-interaction. */
+const SKIP_AUTO_MARK_READ_SELECTOR = [
+  '[data-skip-auto-mark-read="true"]',
+  '[data-skip-auto-mark-read=""]',
+  '.mj-inbox-mark-unread',
+  '[data-action="toggle-read"]',
+  '[data-action="mark-unread"]',
+  '[data-action="mark-read"]',
+  '[data-action-key="mark-unread"]',
+  '[data-action-key="mark-read"]',
+  '[data-testid="inbox-action-read"]',
+  '[data-testid="inbox-notif-action-read"]',
+].join(', ');
 
 /** Maximum concurrent per-thread calls issued during a cross-provider bulk action. */
 const BULK_ACTION_CONCURRENCY = 4; // bounds parallel server/provider mutations to respect API rate limits
@@ -502,6 +536,8 @@ export interface InboxWorkspaceControllerOptions {
   SchedulingActive?: boolean;
   /** When true, Scheduling entry/exit clicks defer state mutations until the host confirms via `UpdateSchedulingActive`. */
   ControlledScheduling?: boolean;
+  /** Optional per-provider row & detail preview renderer override registry (defaults to {@link DefaultInboxProviderRendererRegistry}). */
+  ProviderRendererRegistry?: InboxProviderRendererRegistry | null;
 }
 
 const SLIM_FLYOUT_CLOSE_DELAY_MS = 250; // 250ms hover-close grace so pointer traversal from slim-rail icon to flyout popover does not dismiss it
@@ -534,6 +570,7 @@ export class MJInboxWorkspaceController {
   private isAttachmentPreviewExpandedWidth = false;
   private inspectorWasOpenBeforePreview = false;
   private lastTopbarFingerprint: string | null = null;
+  private lastTopbarRightFingerprint: string | null = null;
   private lastLeftRailFingerprint: string | null = null;
   private lastCollapsedListStripFingerprint: string | null = null;
   private lastConnectBannerFingerprint: string | null = null;
@@ -544,6 +581,7 @@ export class MJInboxWorkspaceController {
   private isLoadingMessageActions = false;
   private executingMessageActionOfferID: string | null = null;
   private messageActionRequestSeq = 0;
+  private providerRendererRegistry: InboxProviderRendererRegistry | null = null;
 
   private readonly topbarListeners = new InboxDomListenerBag();
   private readonly topbarRightListeners = new InboxDomListenerBag();
@@ -574,6 +612,7 @@ export class MJInboxWorkspaceController {
   );
   private readonly slotListeners = new InboxDomListenerBag();
   private readonly stateListeners = new InboxDomListenerBag();
+  private readonly readerInteractionListeners = new InboxDomListenerBag();
   private readonly connectBannerListeners = new InboxDomListenerBag();
   private readonly mediaPlaybackCoordinator = new InboxMediaPlaybackCoordinator();
   private readonly globalListeners = new InboxDomListenerBag();
@@ -587,6 +626,7 @@ export class MJInboxWorkspaceController {
   private autoMarkReadPendingThreadId: string | null = null;
   private readonly manuallyMarkedUnreadThreadIds = new Set<string>();
   private readonly autoMarkReadInFlight = new Map<string, Promise<void>>();
+  private readonly pendingInteractionMarkReadThreadIds = new Set<string>();
   private readonly outboxSettlementTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly pendingOutboxSettlements = new Map<
     string,
@@ -703,6 +743,7 @@ export class MJInboxWorkspaceController {
     this.schedulingActive =
       options.ShowSchedulingTab === false ? false : Boolean(options.SchedulingActive);
     this.controlledScheduling = Boolean(options.ControlledScheduling);
+    this.providerRendererRegistry = options.ProviderRendererRegistry ?? null;
     this.explicitAutoMarkReadDelayMsOverride =
       typeof options.AutoMarkReadDelayMs === 'number' &&
       options.AutoMarkReadDelayMs >= 0
@@ -902,7 +943,25 @@ export class MJInboxWorkspaceController {
       }
     }
     this.reconcilePendingOutboxSettlementsFromData();
+    if (this.autoMarkReadPendingThreadId) {
+      const pendingThread = this.data.Threads.find((t) =>
+        InboxIdsEqual(t.ID, this.autoMarkReadPendingThreadId),
+      );
+      if (!pendingThread || pendingThread.IsRead) {
+        this.clearAutoMarkReadTimer();
+      }
+    }
     this.syncView(prevKey !== nextKey);
+  }
+
+  /** Update the optional per-provider row & detail preview renderer override registry. */
+  public UpdateProviderRendererRegistry(
+    registry: InboxProviderRendererRegistry | null | undefined,
+  ): void {
+    this.providerRendererRegistry = registry ?? null;
+    if (this.container) {
+      this.syncView(false);
+    }
   }
 
   public UpdateCallbacks(nextCallbacks: InboxWorkspaceControllerCallbacks): void {
@@ -1168,6 +1227,7 @@ export class MJInboxWorkspaceController {
     this.syncCalendarControllers();
     if (this.container) {
       this.lastTopbarFingerprint = null;
+      this.lastTopbarRightFingerprint = null;
       this.renderTopbar(this.container.ownerDocument);
     }
   }
@@ -1581,6 +1641,7 @@ export class MJInboxWorkspaceController {
     this.splitters.Destroy();
     this.slotListeners.Clear();
     this.stateListeners.Clear();
+    this.readerInteractionListeners.Clear();
     this.globalListeners.Clear();
     for (const timer of this.toastTimers.values()) {
       clearTimeout(timer);
@@ -1595,6 +1656,7 @@ export class MJInboxWorkspaceController {
     this.clearAutoMarkReadTimer();
     this.manuallyMarkedUnreadThreadIds.clear();
     this.autoMarkReadInFlight.clear();
+    this.pendingInteractionMarkReadThreadIds.clear();
     for (const timer of this.outboxSettlementTimers.values()) {
       clearTimeout(timer);
     }
@@ -1608,13 +1670,17 @@ export class MJInboxWorkspaceController {
     this.restoredUndoneMessageIds.clear();
     this.latestQueuedDraft = null;
     this.lastTopbarFingerprint = null;
+    this.lastTopbarRightFingerprint = null;
     this.lastLeftRailFingerprint = null;
     this.lastCollapsedListStripFingerprint = null;
     this.lastConnectBannerFingerprint = null;
     this.connectBannerListeners.Clear();
     this.connectBannerHostEl = null;
+    this.readerPaneEl = null;
     this.detailHostEl = null;
     this.notificationDetailHostEl = null;
+    this.composerDockEl = null;
+    this.inspectorPaneEl = null;
     this.messageActionOffers = [];
     this.messageActionThreadKey = null;
     this.messageActionLinksSignature = '';
@@ -1896,6 +1962,7 @@ export class MJInboxWorkspaceController {
     if (!this.container) return;
     this.teardownChildren();
     this.lastTopbarFingerprint = null;
+    this.lastTopbarRightFingerprint = null;
     this.lastLeftRailFingerprint = null;
     this.lastCollapsedListStripFingerprint = null;
     this.lastConnectBannerFingerprint = null;
@@ -2058,6 +2125,7 @@ export class MJInboxWorkspaceController {
 
     this.inspectorSplitterEl = this.splitters.Create(doc, 'inspector');
     workspace.append(readerPane, this.previewSplitterEl, previewHost, this.inspectorSplitterEl, inspector);
+    this.bindReaderInteractionListeners(readerPane);
 
     // Agent UI Slot #3: RightRailSlot (STRICTLY 0px / empty when 0 contributions!)
     this.rightRailSlotEl = CreateEl(doc, 'aside', 'mj-inbox-slot-right');
@@ -2543,6 +2611,20 @@ export class MJInboxWorkspaceController {
       IsLoadingOlderHistory: this.isLoadingOlderHistory,
       OlderHistoryHint: this.formatActiveOlderHistoryHint(),
       OnResolveParticipantAvatar: this.callbacks.OnResolveParticipantAvatar,
+      ProviderRendererRegistry: this.providerRendererRegistry ?? DefaultInboxProviderRendererRegistry,
+      OnChannelEyebrowClick: (thread) => {
+        if (!thread.ChannelTypeID) return false;
+        if (InboxIdsEqual(this.streamState.ChannelTypeID, thread.ChannelTypeID)) {
+          return false;
+        }
+        this.explicitDeepLinkThreadID = null;
+        this.pinnedReadThreadIDInUnreadView = null;
+        this.streamState = { ...this.streamState, ChannelTypeID: thread.ChannelTypeID };
+        this.persistStreamPrefs({ ChannelTypeID: thread.ChannelTypeID });
+        this.ensureValidSelection();
+        this.syncView(true);
+        return true;
+      },
     });
 
     const isNotificationDetailMode = Boolean(
@@ -2577,14 +2659,19 @@ export class MJInboxWorkspaceController {
           ? ResolveThreadCapabilities(activeDetailThread, this.data.ChannelTypes)
           : null;
         this.readerPaneEl.dataset['threadMode'] =
-          selectedCaps && IsChatConversationModel(selectedCaps) ? 'chat' : 'email';
+          selectedCaps && IsChannelThreadedModel(selectedCaps)
+            ? 'channel-thread'
+            : selectedCaps && IsChatConversationModel(selectedCaps)
+              ? 'chat'
+              : 'email';
       }
     }
     if (this.detailHostEl) {
       this.detailHostEl.hidden = isNotificationDetailMode;
     }
     if (this.composerDockEl) {
-      this.composerDockEl.hidden = isNotificationDetailMode;
+      this.composerDockEl.hidden =
+        isNotificationDetailMode || (this.threadDetailCtrl?.IsCustomDetailHidingComposer() ?? false);
     }
     if (this.notificationDetailHostEl) {
       this.notificationDetailHostEl.hidden = !isNotificationDetailMode;
@@ -2614,6 +2701,19 @@ export class MJInboxWorkspaceController {
       AccountAddress: selectedAccountAddress,
       AgentAccountName: selectedAccountAgentName,
       ChannelTypes: this.data.ChannelTypes,
+      ProviderRendererRegistry: this.providerRendererRegistry ?? DefaultInboxProviderRendererRegistry,
+      OnCustomDetailLayoutChange: (hideComposer) => {
+        if (this.composerDockEl) {
+          const currentSelected =
+            this.data.Threads.find((t) => InboxIdsEqual(t.ID, this.streamState.SelectedThreadID)) ??
+            null;
+          const isNotif = Boolean(
+            (currentSelected && IsNotificationThread(currentSelected)) ||
+              this.data.NotificationDeepLinkUnavailable,
+          );
+          this.composerDockEl.hidden = isNotif || hideComposer;
+        }
+      },
       AvailableTags: availableTags,
       InternalDomains: this.data.Governance.EffectivePolicy.InternalDomains,
       TrustedImageSenders: this.layoutPrefs.TrustedImageSenders ?? [],
@@ -2636,6 +2736,9 @@ export class MJInboxWorkspaceController {
         : undefined,
       OnExecuteThreadAction: (threadID, action) => {
         void this.executeThreadAction(threadID, action);
+      },
+      OnDetailInteraction: (threadID) => {
+        this.scheduleInteractionMarkRead(threadID);
       },
       OnRetryHydrateThread: this.callbacks.OnRetryHydrateThread,
       OnOpenAttachModal: (thread) => this.attachModalCtrl?.Open(thread),
@@ -3135,65 +3238,24 @@ export class MJInboxWorkspaceController {
     this.callbacks.OnOpenScheduling?.();
   }
 
-  private computeTopbarFingerprint(): string {
+  private computeTopbarRenderState(): {
+    Fingerprint: string;
+    RightFingerprint: string;
+    IsSchedulingActive: boolean;
+    IsCalendarView: boolean;
+    IsInboxActive: boolean;
+    HasCalendarIntegration: boolean;
+    HasSchedulingIntegration: boolean;
+    IsIntegratedScheduling: boolean;
+    InboxUnread: number;
+    ActiveAccountCount: number;
+    CanCreateCalendarEvent: boolean;
+    HasTriageCallback: boolean;
+    TodayCount: number;
+    UnreadUntriagedCount: number;
+  } {
     const activeAccountCount = this.data.Accounts.filter((a) => a.IsActive).length;
     const hasTriageCallback = Boolean(this.callbacks.OnTriageThread);
-    const isSchedulingActive = this.schedulingActive;
-    const isCalendarView = !isSchedulingActive && this.streamState.ActiveView === 'calendar';
-    const hasCalendarIntegration =
-      Boolean(this.callbacks.OnLoadCalendarEvents) ||
-      Boolean(this.callbacks.OnLoadCalendarSources) ||
-      this.calendarSources.length > 0 ||
-      this.calendarEvents.length > 0 ||
-      this.streamState.ActiveView === 'calendar';
-    const hasSchedulingIntegration = this.hasSchedulingIntegration();
-    const isIntegratedScheduling = this.isIntegratedSchedulingMode();
-    const inboxUnread = this.getEffectiveViewCounts().InboxUnread;
-    const now = this.calendarNow ?? new Date();
-    const todayCount = hasCalendarIntegration
-      ? ComputeMyDaySummary(this.myDayEvents, FormatCalendarDateKey(now), now).TotalTodayCount
-      : 0;
-    const hasWritableCalendar = this.calendarSources.some(
-      (s) => s.Capabilities.SupportsCalendarWrite && s.CanEdit && s.HealthStatus === 'Healthy',
-    );
-    const canCreateCalendarEvent = Boolean(this.callbacks.OnCreateCalendarEvent) && hasWritableCalendar;
-    const unreadUntriagedCount =
-      hasTriageCallback && !isCalendarView && !isSchedulingActive
-        ? SelectVisibleThreads(this.getActiveAccountThreads(), this.streamState).filter(
-            (t) => !IsNotificationThread(t) && !t.IsRead && !t.TriageSummary && !t.TriagePriority,
-          ).length
-        : 0;
-    return JSON.stringify([
-      this.layoutPrefs.NavMode === 'hidden',
-      isCalendarView,
-      isSchedulingActive,
-      isIntegratedScheduling,
-      hasCalendarIntegration,
-      hasSchedulingIntegration,
-      inboxUnread,
-      Boolean(this.layoutPrefs.ShowMyDayRail),
-      todayCount,
-      canCreateCalendarEvent,
-      activeAccountCount === 0 || Boolean(this.data.LoadError),
-      hasTriageCallback,
-      unreadUntriagedCount,
-      this.isBatchTriagingUnread,
-      this.batchTriageProgressLabel ?? '',
-      Boolean(this.data.LoadError),
-    ]);
-  }
-
-  private renderTopbar(doc: Document): void {
-    if (!this.topbarHostEl) return;
-    const nextFingerprint = this.computeTopbarFingerprint();
-    if (
-      this.lastTopbarFingerprint === nextFingerprint &&
-      this.topbarHostEl.childElementCount > 0
-    ) {
-      return;
-    }
-    this.lastTopbarFingerprint = nextFingerprint;
-
     const isSchedulingActive = this.schedulingActive;
     const isCalendarView = !isSchedulingActive && this.streamState.ActiveView === 'calendar';
     const isInboxActive = !isSchedulingActive && !isCalendarView;
@@ -3206,6 +3268,78 @@ export class MJInboxWorkspaceController {
     const hasSchedulingIntegration = this.hasSchedulingIntegration();
     const isIntegratedScheduling = this.isIntegratedSchedulingMode();
     const inboxUnread = this.getEffectiveViewCounts().InboxUnread;
+    const now = this.calendarNow ?? new Date();
+    const todayCount =
+      !isSchedulingActive && hasCalendarIntegration && !isCalendarView
+        ? ComputeMyDaySummary(this.myDayEvents, FormatCalendarDateKey(now), now).TotalTodayCount
+        : 0;
+    const hasWritableCalendar = this.calendarSources.some(
+      (s) => s.Capabilities.SupportsCalendarWrite && s.CanEdit && s.HealthStatus === 'Healthy',
+    );
+    const canCreateCalendarEvent = Boolean(this.callbacks.OnCreateCalendarEvent) && hasWritableCalendar;
+    const unreadUntriagedCount =
+      hasTriageCallback && !isCalendarView && !isSchedulingActive
+        ? SelectVisibleThreads(this.getActiveAccountThreads(), this.streamState).filter(
+            (t) => !IsNotificationThread(t) && !t.IsRead && !t.TriageSummary && !t.TriagePriority,
+          ).length
+        : 0;
+    const rightFingerprint = JSON.stringify([
+      isSchedulingActive,
+      isCalendarView,
+      hasCalendarIntegration,
+      Boolean(this.layoutPrefs.ShowMyDayRail),
+      todayCount,
+      canCreateCalendarEvent,
+      activeAccountCount === 0 || Boolean(this.data.LoadError),
+      hasTriageCallback,
+      unreadUntriagedCount,
+      this.isBatchTriagingUnread,
+      this.batchTriageProgressLabel ?? '',
+      Boolean(this.data.LoadError),
+    ]);
+    const fingerprint = JSON.stringify([
+      this.layoutPrefs.NavMode === 'hidden',
+      isIntegratedScheduling,
+      hasSchedulingIntegration,
+      inboxUnread,
+      rightFingerprint,
+    ]);
+    return {
+      Fingerprint: fingerprint,
+      RightFingerprint: rightFingerprint,
+      IsSchedulingActive: isSchedulingActive,
+      IsCalendarView: isCalendarView,
+      IsInboxActive: isInboxActive,
+      HasCalendarIntegration: hasCalendarIntegration,
+      HasSchedulingIntegration: hasSchedulingIntegration,
+      IsIntegratedScheduling: isIntegratedScheduling,
+      InboxUnread: inboxUnread,
+      ActiveAccountCount: activeAccountCount,
+      CanCreateCalendarEvent: canCreateCalendarEvent,
+      HasTriageCallback: hasTriageCallback,
+      TodayCount: todayCount,
+      UnreadUntriagedCount: unreadUntriagedCount,
+    };
+  }
+
+  private renderTopbar(doc: Document): void {
+    if (!this.topbarHostEl) return;
+    const state = this.computeTopbarRenderState();
+    if (
+      this.lastTopbarFingerprint === state.Fingerprint &&
+      this.topbarHostEl.childElementCount > 0
+    ) {
+      return;
+    }
+    this.lastTopbarFingerprint = state.Fingerprint;
+
+    const isSchedulingActive = state.IsSchedulingActive;
+    const isCalendarView = state.IsCalendarView;
+    const isInboxActive = state.IsInboxActive;
+    const hasCalendarIntegration = state.HasCalendarIntegration;
+    const hasSchedulingIntegration = state.HasSchedulingIntegration;
+    const isIntegratedScheduling = state.IsIntegratedScheduling;
+    const inboxUnread = state.InboxUnread;
     const structuralKey = `${hasCalendarIntegration}|${hasSchedulingIntegration}`;
 
     // Preserve topbar & switcher DOM across mode switches so keyboard focus stays intact
@@ -3219,6 +3353,7 @@ export class MJInboxWorkspaceController {
       this.topbarRightListeners.Clear();
       ClearEl(this.topbarHostEl);
       this.topbarStructuralKey = structuralKey;
+      this.lastTopbarRightFingerprint = null;
       this.topbarInboxModeBtn = null;
       this.topbarInboxCountEl = null;
       this.topbarCalendarModeBtn = null;
@@ -3363,21 +3498,22 @@ export class MJInboxWorkspaceController {
     }
 
     // Refresh contextual right-side controls (+ Compose vs + New Event, My Day, AI Triage, Settings, Shortcuts)
+    // only when right-side state actually changes so unread badge updates never tear down live buttons.
     const right = this.topbarRightEl;
     if (!right) return;
+    if (this.lastTopbarRightFingerprint === state.RightFingerprint && right.childElementCount > 0) {
+      return;
+    }
+    this.lastTopbarRightFingerprint = state.RightFingerprint;
     this.topbarRightListeners.Clear();
     ClearEl(right);
 
-    const activeAccountCount = this.data.Accounts.filter((a) => a.IsActive).length;
-    const hasWritableCalendar = this.calendarSources.some(
-      (s) => s.Capabilities.SupportsCalendarWrite && s.CanEdit && s.HealthStatus === 'Healthy',
-    );
-    const canCreateCalendarEvent = Boolean(this.callbacks.OnCreateCalendarEvent) && hasWritableCalendar;
+    const activeAccountCount = state.ActiveAccountCount;
+    const canCreateCalendarEvent = state.CanCreateCalendarEvent;
+    const todayCount = state.TodayCount;
+    const unreadUntriagedCount = state.UnreadUntriagedCount;
 
     if (!isSchedulingActive && hasCalendarIntegration && !isCalendarView) {
-      const now = this.calendarNow ?? new Date();
-      const todayKey = FormatCalendarDateKey(now);
-      const todayCount = ComputeMyDaySummary(this.myDayEvents, todayKey, now).TotalTodayCount;
       const myDayBtn = CreateBtn(doc, 'mj-cal-myday-toggle', '', 'inbox-my-day-toggle-btn');
       myDayBtn.setAttribute('aria-pressed', String(Boolean(this.layoutPrefs.ShowMyDayRail)));
       const myDayIcon = CreateEl(doc, 'i', 'fa-regular fa-calendar-check');
@@ -3390,10 +3526,7 @@ export class MJInboxWorkspaceController {
       right.appendChild(myDayBtn);
     }
 
-    if (!isSchedulingActive && this.callbacks.OnTriageThread && !isCalendarView) {
-      const unreadUntriaged = SelectVisibleThreads(this.getActiveAccountThreads(), this.streamState).filter(
-        (t) => !IsNotificationThread(t) && !t.IsRead && !t.TriageSummary && !t.TriagePriority,
-      );
+    if (!isSchedulingActive && state.HasTriageCallback && !isCalendarView) {
       const triageAllBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', '', 'inbox-triage-unread-btn');
       const sparkIcon = CreateEl(doc, 'i', 'fa-solid fa-wand-magic-sparkles');
       sparkIcon.setAttribute('aria-hidden', 'true');
@@ -3402,10 +3535,10 @@ export class MJInboxWorkspaceController {
         : 'AI Triage Unread';
       triageAllBtn.append(sparkIcon, doc.createTextNode(labelText));
       triageAllBtn.disabled =
-        this.isBatchTriagingUnread || unreadUntriaged.length === 0 || Boolean(this.data.LoadError);
+        this.isBatchTriagingUnread || unreadUntriagedCount === 0 || Boolean(this.data.LoadError);
       triageAllBtn.title =
-        unreadUntriaged.length > 0
-          ? `Run AI triage on ${Math.min(unreadUntriaged.length, MAX_BATCH_TRIAGE_UNREAD)} unread conversation${unreadUntriaged.length === 1 ? '' : 's'}`
+        unreadUntriagedCount > 0
+          ? `Run AI triage on ${Math.min(unreadUntriagedCount, MAX_BATCH_TRIAGE_UNREAD)} unread conversation${unreadUntriagedCount === 1 ? '' : 's'}`
           : 'No untriaged unread threads in the current view';
       this.topbarRightListeners.Add(triageAllBtn, 'click', () => {
         void this.handleBatchTriageUnread();
@@ -5226,6 +5359,7 @@ export class MJInboxWorkspaceController {
       box.append(title, desc);
       if (this.callbacks.OnClearNotificationDeepLink) {
         const backBtn = CreateBtn(doc, 'mj-inbox-btn-primary', 'Back to Inbox', 'notif-deeplink-back-btn');
+        backBtn.dataset['skipAutoMarkRead'] = 'true';
         this.stateListeners.Add(backBtn, 'click', () => this.callbacks.OnClearNotificationDeepLink?.());
         box.appendChild(backBtn);
       }
@@ -5421,6 +5555,202 @@ export class MJInboxWorkspaceController {
     const seconds =
       this.layoutPrefs.AutoMarkReadDelaySeconds ?? DEFAULT_INBOX_AUTO_MARK_READ_DELAY_SECONDS;
     return Math.max(0, seconds) * MS_PER_SECOND;
+  }
+
+  /**
+   * Synchronizes a host-driven manual read-state mutation (such as a Notification detail header
+   * or custom card Mark Read/Unread button) into sticky-unread and auto-mark-read state.
+   */
+  public NotifyManualReadStateChange(threadID: string, isRead: boolean): void {
+    const key = threadID.trim().toLowerCase();
+    if (InboxIdsEqual(this.autoMarkReadPendingThreadId, threadID)) {
+      this.clearAutoMarkReadTimer();
+    }
+    this.pendingInteractionMarkReadThreadIds.delete(key);
+    this.readActionSeqByThread.set(key, (this.readActionSeqByThread.get(key) ?? 0) + 1);
+    if (isRead) {
+      this.manuallyMarkedUnreadThreadIds.delete(key);
+    } else {
+      this.manuallyMarkedUnreadThreadIds.add(key);
+    }
+  }
+
+  private bindReaderInteractionListeners(readerPane: HTMLElement): void {
+    this.readerInteractionListeners.Clear();
+    const captureOpts: AddEventListenerOptions = { capture: true };
+    this.readerInteractionListeners.Add(
+      readerPane,
+      'click',
+      (event) => this.handleDetailPaneInteraction(event, readerPane, 'click'),
+      captureOpts,
+    );
+    this.readerInteractionListeners.Add(
+      readerPane,
+      'focusin',
+      (event) => this.handleDetailPaneInteraction(event, readerPane, 'focusin'),
+      captureOpts,
+    );
+    this.readerInteractionListeners.Add(
+      readerPane,
+      'keydown',
+      (event) => this.handleDetailPaneInteraction(event, readerPane, 'keydown'),
+      captureOpts,
+    );
+    const win = readerPane.ownerDocument.defaultView;
+    if (win) {
+      this.readerInteractionListeners.Add(win, 'blur', () => {
+        this.handleSandboxedFrameFocusInteraction(readerPane);
+      });
+    }
+  }
+
+  private handleSandboxedFrameFocusInteraction(readerPane: HTMLElement): void {
+    if (this.isDestroyed || this.schedulingActive || this.streamState.ActiveView === 'calendar') {
+      return;
+    }
+    if ((this.layoutPrefs.AutoMarkReadMode ?? 'on-open') === 'manual') {
+      return;
+    }
+    const activeEl = readerPane.ownerDocument.activeElement;
+    if (!activeEl || activeEl.tagName !== 'IFRAME' || !readerPane.contains(activeEl)) {
+      return;
+    }
+    const selectedId = this.streamState.SelectedThreadID;
+    if (!selectedId) {
+      return;
+    }
+    const selected = this.data.Threads.find((t) => InboxIdsEqual(t.ID, selectedId));
+    if (!selected || selected.IsRead) {
+      return;
+    }
+    this.scheduleInteractionMarkRead(selected.ID);
+  }
+
+  private handleDetailPaneInteraction(
+    event: Event,
+    scopeEl: HTMLElement,
+    kind: 'click' | 'focusin' | 'keydown',
+  ): void {
+    if (this.isDestroyed || this.schedulingActive || this.streamState.ActiveView === 'calendar') {
+      return;
+    }
+    if ((this.layoutPrefs.AutoMarkReadMode ?? 'on-open') === 'manual') {
+      return;
+    }
+    const selectedId = this.streamState.SelectedThreadID;
+    if (!selectedId) {
+      return;
+    }
+    const selected = this.data.Threads.find((t) => InboxIdsEqual(t.ID, selectedId));
+    if (!selected || selected.IsRead) {
+      return;
+    }
+
+    const rawTarget = event.target;
+    const targetEl =
+      rawTarget instanceof Element
+        ? rawTarget
+        : rawTarget instanceof Node
+          ? rawTarget.parentElement
+          : null;
+    if (!targetEl || !scopeEl.contains(targetEl)) {
+      return;
+    }
+    if (targetEl.closest(SKIP_AUTO_MARK_READ_SELECTOR)) {
+      return;
+    }
+
+    let interactiveEl: Element | null = null;
+    if (kind === 'click') {
+      interactiveEl = targetEl.closest(INTERACTIVE_DETAIL_CLICK_SELECTOR);
+    } else if (kind === 'focusin') {
+      const inComposer = Boolean(this.composerDockEl && this.composerDockEl.contains(targetEl));
+      interactiveEl = targetEl.closest(
+        inComposer ? INTERACTIVE_DETAIL_CLICK_SELECTOR : INTERACTIVE_DETAIL_FOCUS_SELECTOR,
+      );
+    } else {
+      const keyEvent = event as KeyboardEvent;
+      if (
+        (keyEvent.key !== 'Enter' && keyEvent.key !== ' ') ||
+        keyEvent.altKey ||
+        keyEvent.ctrlKey ||
+        keyEvent.metaKey
+      ) {
+        return;
+      }
+      if (targetEl.closest(NATIVE_INTERACTIVE_SELECTOR)) {
+        return;
+      }
+      interactiveEl = targetEl.closest(CUSTOM_ACTIVATABLE_ROLE_SELECTOR);
+    }
+
+    if (!interactiveEl || !scopeEl.contains(interactiveEl)) {
+      return;
+    }
+    if (interactiveEl.closest(SKIP_AUTO_MARK_READ_SELECTOR)) {
+      return;
+    }
+    if (
+      interactiveEl.getAttribute('aria-disabled') === 'true' ||
+      ('disabled' in interactiveEl && Boolean((interactiveEl as HTMLButtonElement).disabled))
+    ) {
+      return;
+    }
+
+    this.scheduleInteractionMarkRead(selected.ID);
+  }
+
+  private scheduleInteractionMarkRead(threadID: string): void {
+    if (this.isDestroyed || this.schedulingActive || this.streamState.ActiveView === 'calendar') {
+      return;
+    }
+    if ((this.layoutPrefs.AutoMarkReadMode ?? 'on-open') === 'manual') {
+      return;
+    }
+    const key = threadID.trim().toLowerCase();
+    if (
+      this.manuallyMarkedUnreadThreadIds.has(key) ||
+      this.autoMarkReadInFlight.has(key) ||
+      this.pendingInteractionMarkReadThreadIds.has(key)
+    ) {
+      return;
+    }
+    const current = this.data.Threads.find((t) => InboxIdsEqual(t.ID, threadID));
+    if (!current || current.IsRead) {
+      return;
+    }
+
+    const capturedReadSeq = this.readActionSeqByThread.get(key) ?? 0;
+    this.pendingInteractionMarkReadThreadIds.add(key);
+
+    // Defer via microtask so the clicked control's own synchronous click/focusin handler executes
+    // before optimistic syncView() re-renders detail chrome or detaches button listeners.
+    queueMicrotask(() => {
+      this.pendingInteractionMarkReadThreadIds.delete(key);
+      if (this.isDestroyed || this.schedulingActive || this.streamState.ActiveView === 'calendar') {
+        return;
+      }
+      if ((this.layoutPrefs.AutoMarkReadMode ?? 'on-open') === 'manual') {
+        return;
+      }
+      if (!InboxIdsEqual(this.streamState.SelectedThreadID, threadID)) {
+        return;
+      }
+      if ((this.readActionSeqByThread.get(key) ?? 0) !== capturedReadSeq) {
+        return;
+      }
+      if (this.manuallyMarkedUnreadThreadIds.has(key)) {
+        return;
+      }
+      const latest = this.data.Threads.find((t) => InboxIdsEqual(t.ID, threadID));
+      if (!latest || latest.IsRead) {
+        return;
+      }
+      if (InboxIdsEqual(this.autoMarkReadPendingThreadId, threadID)) {
+        this.clearAutoMarkReadTimer();
+      }
+      this.maybeAutoMarkThreadRead(threadID, true);
+    });
   }
 
   private clearAutoMarkReadTimer(): void {
@@ -8086,6 +8416,7 @@ export class MJInboxWorkspaceController {
       this.syncCalendarControllers();
       if (this.container) {
         this.lastTopbarFingerprint = null;
+        this.lastTopbarRightFingerprint = null;
         this.renderTopbar(this.container.ownerDocument);
       }
     } else {
@@ -8286,6 +8617,7 @@ export class MJInboxWorkspaceController {
     this.syncCalendarControllers();
     if (this.container) {
       this.lastTopbarFingerprint = null;
+      this.lastTopbarRightFingerprint = null;
       this.renderTopbar(this.container.ownerDocument);
     }
   }
@@ -8360,6 +8692,7 @@ export class MJInboxWorkspaceController {
     this.syncCalendarControllers();
     if (this.container) {
       this.lastTopbarFingerprint = null;
+      this.lastTopbarRightFingerprint = null;
       this.renderTopbar(this.container.ownerDocument);
     }
   }
