@@ -1,12 +1,5 @@
 {
     "$comment": "integration.yml (integration-postgres) checks this PostgreSQL baseline on PRs, nightly with RUN_MUTATION_TESTS=1, on manual dispatch and at release. pg-migrations.yml shares it for the PostgreSQL 17 smoke subset. New failures outside the measured parity gap and passing KnownFailures entries fail the run. Remove each entry in the same PR that fixes it. PR CI skips nightly-only RequiresMutation checks and reports them as not run, so verify those fixes by dispatching integration.yml on the PR branch with run_mutation_tests=true. Flaky entries depend on runner speed and never fail the run. Keep both lists short and document each root cause.",
-    "KnownFailures": {
-        "ciphertext-cache.CT0": "Mutation-tier check requires SQL Server ctx.Pool to inspect raw stored column ciphertext ('the server transport did not supply a SQL pool' on PostgreSQL).",
-        "rls-isolation.RF1": "Mutation-tier check compiles a shared subquery ROLE FilterText containing T-SQL boolean=integer comparison against PostgreSQL views ('operator does not exist: boolean = integer').",
-        "rls-security-pentest.PT1": "Mutation-tier check's SQL reading 'MJ: Conversations' is rejected by the field-permission plain-SQL parser on PostgreSQL.",
-        "rubrics.R8": "Mutation-tier check still requires SQL Server ctx.Pool (`poolOf(ctx)`) and T-SQL queries (R1-R6/R10 were ported to PostgreSQL in 63a0a01cbe, R8/R9/W1 were not).",
-        "rubrics.R9": "Mutation-tier check still requires SQL Server ctx.Pool (`poolOf(ctx)`) and T-SQL queries (R1-R6/R10 were ported to PostgreSQL in 63a0a01cbe, R8/R9/W1 were not).",
-        "rubrics.W1": "Mutation-tier check still requires SQL Server ctx.Pool (`poolOf(ctx)`) and T-SQL queries (R1-R6/R10 were ported to PostgreSQL in 63a0a01cbe, R8/R9/W1 were not)."
-    },
+    "KnownFailures": {},
     "Flaky": {}
 }

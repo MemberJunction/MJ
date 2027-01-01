@@ -696,7 +696,39 @@ jobs:
           PW_BASE_URL: http://localhost:4201
           PW_API_URL: http://localhost:4001
           PW_AUTH_MODE: ${{ steps.prereq.outputs.AUTH_MODE }}
-        run: pnpm exec playwright test --config e2e/playwright.config.ts omnibar.spec.ts chat-drafts.spec.ts flagship-inbox-and-skills.spec.ts
+          PLAYWRIGHT_JSON_OUTPUT_NAME: /tmp/playwright-results.json
+        run: >-
+          pnpm exec playwright test --config e2e/playwright.config.ts
+          --reporter=line,html,json
+          omnibar.spec.ts chat-drafts.spec.ts flagship-inbox-and-skills.spec.ts transaction-group-cache.spec.ts
+
+      # Anti-vacuity gate: fail closed if Playwright passed by skipping everything (0 executed specs).
+      - name: Verify non-vacuous E2E execution
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const reportPath = "/tmp/playwright-results.json";
+            if (!fs.existsSync(reportPath)) {
+              console.error("::error::Playwright JSON report missing at " + reportPath);
+              process.exit(1);
+            }
+            const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+            const stats = report.stats || {};
+            const expected = Number(stats.expected ?? 0);
+            const flaky = Number(stats.flaky ?? 0);
+            const unexpected = Number(stats.unexpected ?? 0);
+            const skipped = Number(stats.skipped ?? 0);
+            const executed = expected + flaky;
+            console.log(`Playwright E2E receipt: expected=${expected}, flaky=${flaky}, unexpected=${unexpected}, skipped=${skipped}`);
+            if (executed <= 0) {
+              console.error("::error::Playwright E2E executed 0 specs (vacuous pass prevented).");
+              process.exit(1);
+            }
+            if (unexpected > 0) {
+              console.error(`::error::Playwright E2E reported ${unexpected} unexpected failure(s).`);
+              process.exit(1);
+            }
+          '
 
       - name: Upload Playwright report
         if: always() && steps.prereq.outcome == 'success'
