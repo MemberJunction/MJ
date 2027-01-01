@@ -411,7 +411,7 @@ Extra pane. Does not replace anything. Generated subscription fields stay.
 
 #### Scenario H — Custom form still uses the container
 
-Orders' full custom form already wraps `<mj-record-form-container>` and emits `before-fields`. A contribution registered for Order Headers still mounts there. You do **not** have to replace the whole form to get a hero — start with B, grow to a custom form only when the line editor / tab strip demand it.
+Orders' full custom form already wraps `<mj-record-form-container>` and emits `before-fields`. A contribution registered for Order Headers still mounts there. You do **not** have to replace the whole form to get a hero — start with B, grow to a custom form only when the line editor / tab strip demand it. Similarly, `MJProjectFormComponentExtended` (`MJ: Projects`) wraps `<mj-record-form-container>` with full-width left-nav layout and exposes `before-fields`, `after-fields`, and `after-related` slots so Open Apps (`bizapps-tasks`, `bizapps-planning`, etc.) can register first-class tabs onto Projects directly — see [Cross-App Projects Guide](PROJECTS_GUIDE.md).
 
 #### Scenario I — A contribution that is a database row (no Angular, no build)
 

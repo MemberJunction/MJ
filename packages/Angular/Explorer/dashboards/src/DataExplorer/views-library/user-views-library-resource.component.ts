@@ -9,12 +9,15 @@ import {
 } from '@angular/core';
 import { CompositeKey, EntityInfo, RunView } from '@memberjunction/core';
 import {
+  MJProjectEntity,
   MJUserViewCategoryEntity,
+  ProjectHubEngine,
+  ProjectRecordLinkSummary,
   ResourceData,
   UserInfoEngine,
   UserViewEngine,
 } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 import { ViewTypeEngine, type ViewQueryPickerSelectionEvent } from '@memberjunction/ng-entity-viewer';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -102,6 +105,7 @@ export class UserViewsLibraryResourceComponent extends BaseResourceComponent imp
   public ActiveScope: SavedViewScope = 'all';
   public SelectedEntityId: string = '';
   public SelectedCategoryId: string = '';
+  public SelectedProjectId: string = '';
   public SelectedViewType: ResolvedViewTypeKind | 'all' = 'all';
   public SearchText = '';
   public SortBy: SavedViewSortMode = 'updated';
@@ -119,7 +123,14 @@ export class UserViewsLibraryResourceComponent extends BaseResourceComponent imp
 
   public EntityFilterOptions: ViewsLibraryDropdownOption[] = [{ Label: 'All Entities', Value: '' }];
   public CategoryFilterOptions: ViewsLibraryDropdownOption[] = [{ Label: 'All Categories', Value: '' }];
+  public ProjectFilterOptions: ViewsLibraryDropdownOption[] = [{ Label: 'All Projects', Value: '' }];
   public NewViewEntityOptions: ViewsLibraryDropdownOption[] = [];
+
+  // Cross-App Projects integration (pills, project filter & link-to-project dialog)
+  public AccessibleProjects: MJProjectEntity[] = [];
+  public ProjectsByViewId = new UUIDMap<ProjectRecordLinkSummary[]>();
+  public ShowLinkToProjectDialog = false;
+  public LinkingView: SavedViewCardModel | null = null;
 
   public readonly ViewTypeOptions: ViewsLibraryDropdownOption[] = [
     { Label: 'All View Types', Value: 'all' },
@@ -148,6 +159,7 @@ export class UserViewsLibraryResourceComponent extends BaseResourceComponent imp
       this.ActiveScope !== 'all' ||
       Boolean(this.SelectedEntityId) ||
       Boolean(this.SelectedCategoryId) ||
+      Boolean(this.SelectedProjectId) ||
       this.SelectedViewType !== 'all' ||
       this.SearchText.trim().length > 0
     );
@@ -258,6 +270,7 @@ export class UserViewsLibraryResourceComponent extends BaseResourceComponent imp
     this.pinnedViewIds = ReadPinnedViewIdsFromUserSettings();
 
     this.rebuildModelsAndOptions();
+    void this.LoadViewProjectLinks();
     this.syncPreviewFromQueryParam(this.GetQueryParams()['viewId'] || null);
     this.publishAgentContext();
   }
@@ -334,7 +347,7 @@ export class UserViewsLibraryResourceComponent extends BaseResourceComponent imp
   }
 
   private recomputeFilteredViews(): void {
-    this.FilteredViews = FilterAndSortSavedViews(this.AllViews, {
+    let list = FilterAndSortSavedViews(this.AllViews, {
       Scope: this.ActiveScope,
       EntityID: this.SelectedEntityId || null,
       CategoryID: this.SelectedCategoryId || null,
@@ -342,11 +355,76 @@ export class UserViewsLibraryResourceComponent extends BaseResourceComponent imp
       SearchText: this.SearchText,
       SortBy: this.SortBy,
     });
+    if (this.SelectedProjectId) {
+      const selectedProjectSet = new UUIDSet([this.SelectedProjectId]);
+      list = list.filter((v) =>
+        (this.ProjectsByViewId.Get(v.ID) ?? []).some((p) => selectedProjectSet.Has(p.ProjectID)),
+      );
+    }
+    this.FilteredViews = list;
 
     if (this.PreviewedView) {
       const updated = this.AllViews.find((v) => UUIDsEqual(v.ID, this.PreviewedView!.ID)) ?? null;
       this.PreviewedView = updated;
     }
+  }
+
+  public async LoadViewProjectLinks(): Promise<void> {
+    const provider = this.ProviderToUse;
+    const user = provider?.CurrentUser;
+    if (!provider || !user) {
+      return;
+    }
+    try {
+      const [projects, linksMap] = await Promise.all([
+        ProjectHubEngine.Instance.LoadAccessibleProjects({ IncludeArchived: false }, user, provider),
+        this.AllViews.length > 0
+          ? ProjectHubEngine.Instance.GetProjectsForRecords(
+              'MJ: User Views',
+              this.AllViews.map((v) => v.ID),
+              user,
+              provider,
+            )
+          : Promise.resolve(new UUIDMap<ProjectRecordLinkSummary[]>()),
+      ]);
+      this.AccessibleProjects = projects;
+      this.ProjectsByViewId = linksMap;
+      this.ProjectFilterOptions = [
+        { Label: 'All Projects', Value: '' },
+        ...projects.map((p) => ({ Label: p.Name, Value: p.ID })),
+      ];
+      if (this.SelectedProjectId) {
+        this.recomputeFilteredViews();
+      }
+      this.cdr.markForCheck();
+    } catch {
+      this.ProjectFilterOptions = [{ Label: 'All Projects', Value: '' }];
+    }
+  }
+
+  public GetProjectsForView(viewId: string): ProjectRecordLinkSummary[] {
+    return this.ProjectsByViewId.Get(viewId) ?? [];
+  }
+
+  public OnProjectFilterChanged(projectId: unknown): void {
+    this.SelectedProjectId = typeof projectId === 'string' ? projectId : '';
+    this.recomputeFilteredViews();
+    this.cdr.markForCheck();
+  }
+
+  public OpenLinkViewToProject(view: SavedViewCardModel, event?: Event): void {
+    event?.stopPropagation();
+    this.LinkingView = view;
+    this.ShowLinkToProjectDialog = true;
+    this.cdr.markForCheck();
+  }
+
+  public OpenProjectRecord(projectId: string): void {
+    this.navigationService?.OpenEntityRecord('MJ: Projects', CompositeKey.FromID(projectId));
+  }
+
+  public async OnViewProjectLinkChanged(): Promise<void> {
+    await this.LoadViewProjectLinks();
   }
 
   // ========================================
@@ -431,6 +509,7 @@ export class UserViewsLibraryResourceComponent extends BaseResourceComponent imp
     this.ActiveScope = 'all';
     this.SelectedEntityId = '';
     this.SelectedCategoryId = '';
+    this.SelectedProjectId = '';
     this.SelectedViewType = 'all';
     this.SearchText = '';
     this.recomputeFilteredViews();

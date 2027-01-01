@@ -446,6 +446,7 @@ export interface ServerInboxRuleActions {
   MarkNeedsReply?: boolean;
   SnoozeMinutes?: number;
   Collapse?: boolean;
+  LinkToProjectID?: string;
 }
 
 /** Server `SharedSnapshotSummary` returned in `InboxListSnapshotsForRecordOutput.SnapshotsJSON`. */
@@ -832,6 +833,9 @@ function extractPrimaryAction(act: ServerInboxRuleActions): {
   if (act.Collapse === true) {
     return { actionType: 'Collapse', actionValue: 'true' };
   }
+  if (typeof act.LinkToProjectID === 'string' && act.LinkToProjectID.length > 0) {
+    return { actionType: 'LinkToProjectID', actionValue: act.LinkToProjectID };
+  }
   return { actionType: 'AddTags', actionValue: '' };
 }
 
@@ -905,6 +909,11 @@ function applyActionField(
               : 'Normal';
       break;
     }
+    case 'LinkToProjectID':
+      if (trimmed) {
+        target.LinkToProjectID = trimmed;
+      }
+      break;
     case 'Collapse':
       target.Collapse = true;
       break;
@@ -4350,6 +4359,7 @@ export class InboxRemoteDataAdapter {
     const escaped = trimmed ? EscapeSQLString(trimmed) : '';
     const rv = RunView.FromMetadataProvider(this.provider);
     const candidateEntityNames = [
+      'MJ: Projects',
       'MJ_BizApps_Common: Organizations',
       'MJ_BizApps_Common: People',
       'Organizations',

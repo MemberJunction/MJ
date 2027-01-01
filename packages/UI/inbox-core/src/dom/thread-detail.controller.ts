@@ -224,6 +224,10 @@ export interface InboxThreadDetailControllerOptions {
   OnDetailInteraction?: (threadID: string) => void;
   OnRetryHydrateThread?: (threadID: string) => Promise<void> | void;
   OnOpenAttachModal?: (thread: InboxThreadModel) => void;
+  /** Opens the Cross-App Link-to-Project modal for the active thread. */
+  OnLinkThreadToProject?: (thread: InboxThreadModel) => void;
+  /** Opens the clicked Cross-App Project record or hub. */
+  OnOpenProject?: (projectID: string) => void;
   /** Optional 1-click user-initiated AI Triage callback (`Inbox.TriageThread`). */
   OnTriageThread?: (threadID: string) => Promise<InboxTriageThreadResult>;
   /** Optional $0 instant triage provenance explanation callback (`Inbox.ExplainThreadTriage`). */
@@ -1940,6 +1944,37 @@ export class MJInboxThreadDetailController {
 
     if (threadAttachments.length > 0) {
       actions.appendChild(this.buildHeaderAttachmentsPopoverControl(doc, threadAttachments));
+    }
+
+    // Cross-App Project pills + 1-click "Link to Project" action in right reading pane header
+    const linkedProjects = thread.Projects ?? [];
+    for (const proj of linkedProjects.slice(0, 3)) {
+      const projBtn = CreateBtn(doc, 'mj-inbox-btn-subtle mj-inbox-project-pill', '', 'inbox-detail-project-pill');
+      projBtn.title = `Open project: ${proj.ProjectName}`;
+      const pIcon = CreateEl(doc, 'i', proj.ProjectIcon || 'fa-solid fa-layer-group');
+      pIcon.setAttribute('aria-hidden', 'true');
+      projBtn.append(pIcon, CreateEl(doc, 'span', undefined, proj.ProjectName));
+      this.listeners.Add(projBtn, 'click', () => {
+        this.options.OnOpenProject?.(proj.ProjectID);
+      });
+      actions.appendChild(projBtn);
+    }
+
+    if (this.options.OnLinkThreadToProject) {
+      const linkProjBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-subtle mj-inbox-link-project-pill',
+        '',
+        'inbox-link-to-project-btn',
+      );
+      linkProjBtn.title = 'Link thread to a Cross-App Project';
+      const lpIcon = CreateEl(doc, 'i', 'fa-solid fa-folder-plus');
+      lpIcon.setAttribute('aria-hidden', 'true');
+      linkProjBtn.append(lpIcon, CreateEl(doc, 'span', undefined, 'Link to Project'));
+      this.listeners.Add(linkProjBtn, 'click', () => {
+        this.options.OnLinkThreadToProject?.(thread);
+      });
+      actions.appendChild(linkProjBtn);
     }
 
     actions.appendChild(this.buildRecordsToggle(doc, count));

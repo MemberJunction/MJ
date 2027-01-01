@@ -502,6 +502,10 @@ export interface InboxWorkspaceControllerCallbacks {
    * Scheduling (active=true) or exits Scheduling directly to Inbox/Calendar (active=false, targetMode).
    */
   OnSchedulingActiveChange?: (active: boolean, targetMode?: 'inbox' | 'calendar') => void;
+  /** Opens the Cross-App Link-to-Project modal for an Inbox thread. */
+  OnLinkThreadToProject?: (thread: InboxThreadModel) => void;
+  /** Opens a Cross-App Project when clicked from a thread pill. */
+  OnOpenProject?: (projectID: string) => void;
 }
 
 /** Configuration passed into {@link MJInboxWorkspaceController}. */
@@ -2738,6 +2742,8 @@ export class MJInboxWorkspaceController {
       },
       OnRetryHydrateThread: this.callbacks.OnRetryHydrateThread,
       OnOpenAttachModal: (thread) => this.attachModalCtrl?.Open(thread),
+      OnLinkThreadToProject: this.callbacks.OnLinkThreadToProject,
+      OnOpenProject: this.callbacks.OnOpenProject,
       OnReplyToMessage: () => this.composerCtrl?.ExpandEmailComposer('reply'),
       OnQuoteMessage: (message, snippet) => {
         this.composerCtrl?.ExpandEmailComposer('reply');
@@ -3753,10 +3759,22 @@ export class MJInboxWorkspaceController {
       v.IsCustom,
       v.SmartFilterEnabled,
     ]);
+    const projects = (this.data.Projects ?? []).map((p) => {
+      const pid = p.ID.trim().toLowerCase();
+      let matchCount = 0;
+      for (const t of this.data.Threads) {
+        if ((t.Projects ?? []).some((tp) => InboxIdsEqual(tp.ProjectID, p.ID))) {
+          matchCount++;
+        }
+      }
+      return [pid, p.Name, p.Color ?? '', p.Icon ?? '', matchCount];
+    });
     return JSON.stringify([
       navMode,
       this.streamState.ActiveView,
       (this.streamState.ActiveUserViewID ?? '').trim().toLowerCase(),
+      (this.streamState.ProjectID ?? '').trim().toLowerCase(),
+      projects,
       Boolean(this.callbacks.OnSaveUserView),
       userViews,
       (this.streamState.ChannelTypeID ?? '').trim().toLowerCase(),
@@ -3870,6 +3888,12 @@ export class MJInboxWorkspaceController {
     const activeAgentAccounts = GetAgentOwnedAccounts(this.data.Accounts).filter((a) => a.IsActive);
     if (activeAgentAccounts.length > 0) {
       scroll.appendChild(this.buildAgentInboxesSection(doc, activeAgentAccounts));
+    }
+
+    // Cross-App Projects filter section in left rail
+    const accessibleProjects = this.data.Projects ?? [];
+    if (accessibleProjects.length > 0) {
+      scroll.appendChild(this.buildProjectsFilterSection(doc, accessibleProjects));
     }
 
     // Connected Channels (First-Party & workspace multi-source channels) — omit empty/inactive groups
@@ -5126,6 +5150,57 @@ export class MJInboxWorkspaceController {
         this.renderTopbar(this.container.ownerDocument);
       }
     }
+  }
+
+  private buildProjectsFilterSection(
+    doc: Document,
+    projects: ReadonlyArray<{ ID: string; Name: string; Color?: string | null; Icon?: string | null }>,
+  ): HTMLElement {
+    const section = CreateEl(doc, 'div', 'mj-inbox-projects-rail-section');
+    section.dataset['testid'] = 'inbox-rail-projects-section';
+    section.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-label', 'Projects'));
+    const list = CreateEl(doc, 'ul', 'mj-inbox-rail-list');
+    for (const proj of projects.slice(0, 12)) {
+      const li = CreateEl(doc, 'li');
+      const btn = CreateBtn(
+        doc,
+        'mj-inbox-rail-item mj-inbox-project-rail-item',
+        '',
+        `inbox-rail-project-${proj.ID}`,
+      );
+      const isSelected = InboxIdsEqual(this.streamState.ProjectID, proj.ID);
+      if (isSelected) {
+        btn.setAttribute('aria-current', 'page');
+      }
+      btn.setAttribute('aria-pressed', String(isSelected));
+      btn.title = isSelected ? `Clear filter: ${proj.Name}` : `Filter threads by project: ${proj.Name}`;
+
+      const left = CreateEl(doc, 'span', 'mj-inbox-rail-item-left');
+      const icon = CreateEl(doc, 'i', proj.Icon || 'fa-solid fa-layer-group');
+      icon.setAttribute('aria-hidden', 'true');
+      left.append(icon, CreateEl(doc, 'span', 'mj-inbox-rail-item-name', proj.Name));
+      btn.appendChild(left);
+
+      const linkedCount = this.data.Threads.filter((t) =>
+        (t.Projects ?? []).some((p) => InboxIdsEqual(p.ProjectID, proj.ID)),
+      ).length;
+      if (linkedCount > 0) {
+        btn.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-count', String(linkedCount)));
+      }
+
+      this.railListeners.Add(btn, 'click', () => {
+        const nextProjectId = isSelected ? null : proj.ID;
+        this.streamState = {
+          ...this.streamState,
+          ProjectID: nextProjectId,
+        };
+        this.syncView(true);
+      });
+      li.appendChild(btn);
+      list.appendChild(li);
+    }
+    section.appendChild(list);
+    return section;
   }
 
   private buildAgentInboxesSection(

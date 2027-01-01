@@ -14,7 +14,14 @@ import {
 } from '@angular/core';
 import type { InboxDocumentUrlProvider } from './inbox-document-preview';
 import { BaseEntity, type BaseEntityEvent, type IMetadataProvider } from '@memberjunction/core';
-import { MJInboxAccountEntity, UserInfoEngine } from '@memberjunction/core-entities';
+import {
+  MJInboxAccountEntity,
+  MJProjectEntity,
+  ProjectHubEngine,
+  ProjectRecordLinkSummary,
+  UserInfoEngine,
+} from '@memberjunction/core-entities';
+import { ProjectsModule } from '@memberjunction/ng-projects';
 import { MJEventType, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
@@ -131,6 +138,7 @@ import {
     MJInboxWorkspaceComponent,
     MJConnectAccountDialogComponent,
     MJInboxSchedulingPanelComponent,
+    ProjectsModule,
   ],
   host: {
     'data-mj-ui-layer': 'L3A',
@@ -179,6 +187,19 @@ import {
       (Closed)="OnConnectAccountDialogClosed()"
       (AccountConnected)="OnConnectedAccountCreatedInInbox($event)"
       (BindingsSaved)="OnConnectAccountBindingsSaved($event)"
+    />
+    <!-- DisplayLabel intentionally omitted for MJ: Inbox Threads so private mailbox subjects
+         are never copied into shared MJ: Project Record Links rows; the hub resolves live titles
+         only for viewers authorized to read the thread. -->
+    <mj-link-to-project-dialog
+      [Visible]="ShowLinkToProjectDialog"
+      EntityName="MJ: Inbox Threads"
+      [RecordID]="LinkingProjectThread?.ID || ''"
+      DefaultLinkType="Reference"
+      [Provider]="ProviderToUse"
+      (VisibleChange)="ShowLinkToProjectDialog = $event"
+      (Linked)="OnThreadProjectLinkChanged()"
+      (Unlinked)="OnThreadProjectLinkChanged()"
     />
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -288,6 +309,12 @@ export class MJInboxConnectedWorkspaceComponent
   private inFlightNotificationHydrateID: string | null = null;
   private connectBannerDismissed = false;
   private notificationDetailHostEl: HTMLElement | null = null;
+
+  // Cross-App Projects state in Unified Inbox
+  public ShowLinkToProjectDialog = false;
+  public LinkingProjectThread: InboxThreadModel | null = null;
+  private accessibleInboxProjects: MJProjectEntity[] = [];
+  private threadProjectsByThreadId = new UUIDMap<ProjectRecordLinkSummary[]>();
 
   public WorkspaceData: InboxWorkspaceData = {
     Threads: [],
@@ -2928,11 +2955,12 @@ export class MJInboxConnectedWorkspaceComponent
     nextTotalCount: number,
     nextViewCounts?: InboxWorkspaceViewCounts | null,
   ): boolean {
+    const enrichedThreads = this.attachProjectsToThreads(nextThreads);
     const prevFp = ComputeInboxThreadListFingerprint(
       this.WorkspaceData.Threads,
       this.WorkspaceData.TotalThreadCount,
     );
-    const nextFp = ComputeInboxThreadListFingerprint(nextThreads, nextTotalCount);
+    const nextFp = ComputeInboxThreadListFingerprint(enrichedThreads, nextTotalCount);
     const resolvedViewCounts = nextViewCounts ?? this.WorkspaceData.ViewCounts;
     const viewCountsChanged =
       nextViewCounts != null &&
@@ -2955,7 +2983,13 @@ export class MJInboxConnectedWorkspaceComponent
     }
     this.WorkspaceData = {
       ...this.WorkspaceData,
-      Threads: nextThreads,
+      Threads: enrichedThreads,
+      Projects: this.accessibleInboxProjects.map((p) => ({
+        ID: p.ID,
+        Name: p.Name,
+        Color: p.Color ?? null,
+        Icon: p.Icon ?? null,
+      })),
       TotalThreadCount: nextTotalCount,
       ...(resolvedViewCounts ? { ViewCounts: resolvedViewCounts } : {}),
       IsLoading: false,
@@ -2963,7 +2997,93 @@ export class MJInboxConnectedWorkspaceComponent
       IsLoadingMoreThreads: false,
     };
     this.cdr.markForCheck();
+    void this.refreshInboxProjectsForThreads(enrichedThreads);
     return true;
+  }
+
+  public OpenLinkThreadToProjectDialog(thread: InboxThreadModel): void {
+    this.LinkingProjectThread = thread;
+    this.ShowLinkToProjectDialog = true;
+    this.cdr.markForCheck();
+  }
+
+  public async OnThreadProjectLinkChanged(): Promise<void> {
+    await this.refreshInboxProjectsForThreads(this.WorkspaceData.Threads, true);
+  }
+
+  private attachProjectsToThreads(threads: InboxThreadModel[]): InboxThreadModel[] {
+    return threads.map((t) => {
+      const links = this.threadProjectsByThreadId.Get(t.ID);
+      if (!links || links.length === 0) {
+        return t.Projects?.length ? { ...t, Projects: [] } : t;
+      }
+      return {
+        ...t,
+        Projects: links.map((l) => ({
+          ProjectID: l.ProjectID,
+          ProjectName: l.ProjectName,
+          ProjectColor: l.ProjectColor ?? null,
+          ProjectIcon: l.ProjectIcon ?? null,
+        })),
+      };
+    });
+  }
+
+  private inboxProjectRefreshSeq = 0;
+
+  private async refreshInboxProjectsForThreads(
+    threads: ReadonlyArray<InboxThreadModel>,
+    forceReloadProjects = false,
+  ): Promise<void> {
+    const provider = this.resolveProvider();
+    const user = provider?.CurrentUser;
+    if (!provider || !user || this.isDestroyed) {
+      return;
+    }
+    const seq = ++this.inboxProjectRefreshSeq;
+    const realThreadIds = threads
+      .filter((t) => t.ItemKind !== 'notification' && Boolean(t.ID))
+      .map((t) => t.ID);
+    try {
+      const [projects, linksMap] = await Promise.all([
+        forceReloadProjects || this.accessibleInboxProjects.length === 0
+          ? ProjectHubEngine.Instance.LoadAccessibleProjects({ IncludeArchived: false }, user, provider)
+          : Promise.resolve(this.accessibleInboxProjects),
+        realThreadIds.length > 0
+          ? ProjectHubEngine.Instance.GetProjectsForRecords('MJ: Inbox Threads', realThreadIds, user, provider)
+          : Promise.resolve(new UUIDMap<ProjectRecordLinkSummary[]>()),
+      ]);
+      if (this.isDestroyed || seq !== this.inboxProjectRefreshSeq) {
+        return;
+      }
+      this.accessibleInboxProjects = projects;
+      this.threadProjectsByThreadId = linksMap;
+      const nextProjects = projects.map((p) => ({
+        ID: p.ID,
+        Name: p.Name,
+        Color: p.Color ?? null,
+        Icon: p.Icon ?? null,
+      }));
+      const prevThreads = this.WorkspaceData.Threads;
+      const updatedThreads = this.attachProjectsToThreads(prevThreads);
+      const projectsChanged =
+        JSON.stringify(this.WorkspaceData.Projects ?? []) !== JSON.stringify(nextProjects);
+      const threadProjectsChanged = updatedThreads.some(
+        (t, idx) =>
+          JSON.stringify(t.Projects ?? []) !== JSON.stringify(prevThreads[idx]?.Projects ?? []),
+      );
+      if (!projectsChanged && !threadProjectsChanged) {
+        return;
+      }
+      this.WorkspaceData = {
+        ...this.WorkspaceData,
+        Threads: updatedThreads,
+        Projects: nextProjects,
+      };
+      this.cdr.markForCheck();
+    } catch {
+      // Non-fatal: Inbox continues normally if Projects lookup fails.
+    }
   }
 
   /**
@@ -3243,7 +3363,13 @@ export class MJInboxConnectedWorkspaceComponent
       this.WorkspaceData = {
         ...loaded,
         ChannelTypes: channelTypesWithNotifications,
-        Threads: mergedInitialThreads,
+        Threads: this.attachProjectsToThreads(mergedInitialThreads),
+        Projects: this.accessibleInboxProjects.map((p) => ({
+          ID: p.ID,
+          Name: p.Name,
+          Color: p.Color ?? null,
+          Icon: p.Icon ?? null,
+        })),
         TotalThreadCount: this.computeEffectiveTotalCount(
           effectiveTotalCount,
           effectiveView,
@@ -3279,6 +3405,7 @@ export class MJInboxConnectedWorkspaceComponent
       this.isLoaded = true;
       this.loadedRowCount = reauthorizedNonNotifThreads.length;
       this.cdr.markForCheck();
+      void this.refreshInboxProjectsForThreads(mergedInitialThreads, this.accessibleInboxProjects.length === 0);
 
       if (!requestedAccountID) {
         InboxEngine.SetCachedView(
@@ -4690,6 +4817,12 @@ export class MJInboxConnectedWorkspaceComponent
   private buildCallbacks(): InboxWorkspaceControllerCallbacks {
     const getAdapter = () => new InboxRemoteDataAdapter(this.ProviderToUse);
     return {
+      OnLinkThreadToProject: (thread) => {
+        this.OpenLinkThreadToProjectDialog(thread);
+      },
+      OnOpenProject: (projectID) => {
+        this.RecordOpenRequested.emit(new RecordOpenRequestedEventArgs('MJ: Projects', projectID));
+      },
       OnThreadAction: async (threadID, action, options) => {
         if (this.isNotificationID(threadID)) {
           if (action === 'MarkRead' || action === 'MarkUnread') {
