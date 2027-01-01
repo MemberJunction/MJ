@@ -5465,7 +5465,7 @@ export class InboxListFeedOperation extends BaseRemotableOperation<InboxListFeed
     public readonly OperationKey = "Inbox.ListFeed";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_5854a1c2e1c76042";
+    public readonly ContractFingerprint = "ro_fp_3ae113d5d5065c8a";
 }
 
 // ============================================================
@@ -5561,7 +5561,7 @@ export class InboxPreviewNotificationEmailOperation extends BaseRemotableOperati
     public readonly OperationKey = "Inbox.PreviewNotificationEmail";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_10210d4d02f93983";
+    public readonly ContractFingerprint = "ro_fp_1a06cd37bd62cc58";
 }
 
 // ============================================================
@@ -5737,7 +5737,7 @@ export class InboxSendTestNotificationEmailOperation extends BaseRemotableOperat
     public readonly OperationKey = "Inbox.SendTestNotificationEmail";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_76e715842f3e19ad";
+    public readonly ContractFingerprint = "ro_fp_e6b2c1c4c9c9d4d0";
 }
 
 // ============================================================
