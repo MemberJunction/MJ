@@ -1,6 +1,7 @@
 import {
     BaseEntity,
     CompositeKey,
+    EncryptedFieldsIncludingInherited,
     EntityInfo,
     IMetadataProvider,
     Metadata,
@@ -9,7 +10,8 @@ import {
     LogError,
     LogStatus,
 } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { IsEncryptedSentinel, UUIDsEqual } from '@memberjunction/global';
+import { EncryptionEngine } from '@memberjunction/encryption';
 import {
     MJVersionLabelEntity,
     MJVersionLabelItemEntityType,
@@ -31,7 +33,7 @@ import {
     ENTITY_VERSION_LABELS,
     SqlEquals,
     SqlNotIn,
-    LoadRecordChangeSnapshot,
+    LoadRecordChangeSnapshotForRestore,
     LoadEntityById,
     BuildPrimaryKeyForLoad,
 } from './constants';
@@ -266,17 +268,29 @@ export class RestoreEngine {
         }
 
         try {
-            const snapshotData = await LoadRecordChangeSnapshot(item.RecordChangeID, contextUser);
-            if (!snapshotData) {
+            const rawSnapshot = await LoadRecordChangeSnapshotForRestore(item.RecordChangeID, entityInfo, contextUser);
+            if (!rawSnapshot) {
                 return this.failedItemResult(entityInfo.Name, item.RecordID,
                     'Could not load snapshot from RecordChange');
             }
+            const snapshot = await this.resolveSnapshotValues(rawSnapshot, entityInfo, contextUser);
 
             if (dryRun) {
-                return { EntityName: entityInfo.Name, RecordID: item.RecordID, Status: 'Restored' };
+                const fieldsNotRestored = snapshot.FieldsNotRestored;
+                return {
+                    EntityName: entityInfo.Name,
+                    RecordID: item.RecordID,
+                    Status: 'Restored',
+                    ...(fieldsNotRestored.length > 0
+                        ? {
+                              FieldsNotRestored: fieldsNotRestored,
+                              Warning: `Encrypted fields cannot be restored from this snapshot and will be left unchanged: ${fieldsNotRestored.join(', ')}`,
+                          }
+                        : {}),
+                };
             }
 
-            return await this.applyRestore(entityInfo, item.RecordID, snapshotData, contextUser);
+            return await this.applyRestore(entityInfo, item.RecordID, snapshot, contextUser);
         } catch (e: unknown) {
             const msg = e instanceof Error ? e.message : String(e);
             LogError(`RestoreEngine: Error restoring ${entityInfo.Name}/${item.RecordID}: ${msg}`);
@@ -298,7 +312,7 @@ export class RestoreEngine {
     private async applyRestore(
         entityInfo: EntityInfo,
         recordId: string,
-        snapshotData: Record<string, unknown>,
+        snapshot: ResolvedSnapshot,
         contextUser: UserInfo
     ): Promise<RestoreItemResult> {
         const entity = await this.loadOrCreateEntity(entityInfo, recordId, contextUser);
@@ -306,17 +320,37 @@ export class RestoreEngine {
             return this.failedItemResult(entityInfo.Name, recordId, 'Could not load entity for restore');
         }
 
-        const changed = this.applySnapshotToEntity(entity, snapshotData, entityInfo);
-        if (!changed) {
-            return { EntityName: entityInfo.Name, RecordID: recordId, Status: 'Skipped' };
+        const wasExisting = entity.IsSaved;
+        const anyChanged = this.applySnapshotToEntity(entity, snapshot.Values, entityInfo);
+        const fieldsNotRestored = snapshot.FieldsNotRestored;
+        const warning = fieldsNotRestored.length > 0
+            ? (wasExisting
+                ? `Encrypted fields could not be restored from this snapshot and were left unchanged: ${fieldsNotRestored.join(', ')}`
+                : `Encrypted fields could not be restored from this snapshot on re-create; please re-enter: ${fieldsNotRestored.join(', ')}`)
+            : undefined;
+        if (!anyChanged) {
+            return {
+                EntityName: entityInfo.Name,
+                RecordID: recordId,
+                Status: 'Skipped',
+                ...(fieldsNotRestored.length > 0 ? { FieldsNotRestored: fieldsNotRestored, Warning: warning } : {}),
+            };
         }
 
         const saved = await entity.Save();
         if (!saved) {
-            return this.failedItemResult(entityInfo.Name, recordId, 'Save failed');
+            return {
+                ...this.failedItemResult(entityInfo.Name, recordId, entity.LatestResult?.CompleteMessage || 'Save failed'),
+                ...(fieldsNotRestored.length > 0 ? { FieldsNotRestored: fieldsNotRestored, Warning: warning } : {}),
+            };
         }
 
-        return { EntityName: entityInfo.Name, RecordID: recordId, Status: 'Restored' };
+        return {
+            EntityName: entityInfo.Name,
+            RecordID: recordId,
+            Status: 'Restored',
+            ...(fieldsNotRestored.length > 0 ? { FieldsNotRestored: fieldsNotRestored, Warning: warning } : {}),
+        };
     }
 
     /**
@@ -351,32 +385,100 @@ export class RestoreEngine {
     }
 
     /**
-     * Apply snapshot data to an entity, setting each field from the snapshot.
-     * Returns true if any field was changed.
+     * Prepare a snapshot for writing: every writable field's value, with values of fields marked
+     * Encrypt (own or IS-A inherited) decrypted from their stored encrypted form. A field that is not
+     * marked Encrypt is never decrypted: its value is written as it is, unless it is in a stored
+     * encrypted form, in which case the field keeps its current value. A field whose value is the
+     * encrypted-field placeholder, cannot be decrypted, or is left unchanged for the reason above is
+     * left out of the values and listed in FieldsNotRestored.
      */
-    private applySnapshotToEntity(
-        entity: BaseEntity,
+    private async resolveSnapshotValues(
         snapshotData: Record<string, unknown>,
-        entityInfo: EntityInfo
-    ): boolean {
-        let anyChanged = false;
+        entityInfo: EntityInfo,
+        contextUser: UserInfo
+    ): Promise<ResolvedSnapshot> {
+        const engine = await this.loadEncryptionEngine(contextUser);
+        const encryptedNames = new Set(
+            EncryptedFieldsIncludingInherited(entityInfo).map(f => f.Name.trim().toLowerCase())
+        );
+        const values: Record<string, unknown> = {};
+        const fieldsNotRestored: string[] = [];
 
         for (const field of entityInfo.Fields) {
-            // Skip read-only, primary key, and system fields
-            if (field.ReadOnly) continue;
-            if (field.IsPrimaryKey) continue;
-            if (field.Name.startsWith('__mj_')) continue;
-
+            if (field.ReadOnly || field.IsPrimaryKey || field.Name.startsWith('__mj_')) continue;
             const snapshotValue = snapshotData[field.Name];
             if (snapshotValue === undefined) continue;
 
-            const currentValue = entity.Get(field.Name);
-            if (!this.valuesDiffer(currentValue, snapshotValue)) continue;
+            const isEncrypted = encryptedNames.has(field.Name.trim().toLowerCase());
+            const decoded = await this.decodeSnapshotValue(snapshotValue, isEncrypted, engine, contextUser);
+            if ('Reason' in decoded) {
+                LogStatus(`RestoreEngine: leaving ${entityInfo.Name}.${field.Name} unchanged: ${decoded.Reason}`);
+                fieldsNotRestored.push(field.Name);
+            } else {
+                values[field.Name] = decoded.Value;
+            }
+        }
+        return { Values: values, FieldsNotRestored: fieldsNotRestored };
+    }
 
+    /**
+     * Load the encryption engine's key metadata so values written with a key's custom marker are
+     * recognized. A failure is logged and not fatal: an encrypted value then fails to decrypt and
+     * its field is reported as not restored.
+     */
+    private async loadEncryptionEngine(contextUser: UserInfo): Promise<EncryptionEngine> {
+        const engine = EncryptionEngine.Instance;
+        try {
+            await engine.Config(false, contextUser, this.ProviderToUse);
+        } catch (e: unknown) {
+            LogError(`RestoreEngine: could not load encryption keys: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        return engine;
+    }
+
+    /**
+     * One snapshot value as it should be written. Only a field marked Encrypt is decrypted (Decrypt
+     * returns a value that is not in a stored encrypted form unchanged). For any other field, a value
+     * in a stored encrypted form is not written, because the field does not hold encrypted values.
+     */
+    private async decodeSnapshotValue(
+        value: unknown,
+        isEncryptedField: boolean,
+        engine: EncryptionEngine,
+        contextUser: UserInfo
+    ): Promise<DecodedSnapshotValue> {
+        if (IsPlaceholderValue(value)) {
+            return { Reason: 'the snapshot holds the encrypted-field placeholder' };
+        }
+        if (typeof value !== 'string' || value === '') return { Value: value };
+        if (!isEncryptedField) {
+            return IsStoredEncryptedForm(value, engine)
+                ? { Reason: 'the value is in a stored encrypted form and the field is not marked Encrypt' }
+                : { Value: value };
+        }
+        try {
+            return { Value: await engine.Decrypt(value, contextUser) };
+        } catch (e: unknown) {
+            return { Reason: `the value could not be decrypted (${e instanceof Error ? e.message : String(e)})` };
+        }
+    }
+
+    /**
+     * Apply prepared snapshot values to an entity. Returns true when at least one field changed.
+     */
+    private applySnapshotToEntity(
+        entity: BaseEntity,
+        values: Record<string, unknown>,
+        entityInfo: EntityInfo
+    ): boolean {
+        let anyChanged = false;
+        for (const field of entityInfo.Fields) {
+            if (!(field.Name in values)) continue;
+            const snapshotValue = values[field.Name];
+            if (!this.valuesDiffer(entity.Get(field.Name), snapshotValue)) continue;
             entity.Set(field.Name, snapshotValue);
             anyChanged = true;
         }
-
         return anyChanged;
     }
 
@@ -502,12 +604,9 @@ export class RestoreEngine {
             restore.Status = status;
             restore.EndedAt = new Date();
 
-            if (failedCount > 0) {
-                const errorItems = details
-                    .filter(d => d.Status === 'Failed')
-                    .map(d => `${d.EntityName}/${d.RecordID}: ${d.ErrorMessage ?? 'Unknown'}`)
-                    .join('\n');
-                restore.ErrorLog = errorItems;
+            const errorLog = BuildRestoreErrorLog(failedCount, details);
+            if (errorLog) {
+                restore.ErrorLog = errorLog;
             }
 
             await restore.Save();
@@ -557,6 +656,47 @@ export class RestoreEngine {
             Details: [],
         };
     }
+}
+
+/** A snapshot prepared for writing: the values to set and the fields left unchanged. */
+interface ResolvedSnapshot {
+    Values: Record<string, unknown>;
+    FieldsNotRestored: string[];
+}
+
+/** One snapshot value as it should be written, or why it cannot be. */
+type DecodedSnapshotValue = { Value: unknown } | { Reason: string };
+
+/**
+ * True when a value starts with the default encryption marker or the marker of any known
+ * encryption key, i.e. it is in the form encrypted fields are stored in.
+ */
+function IsStoredEncryptedForm(value: string, engine: EncryptionEngine): boolean {
+    if (engine.IsEncrypted(value)) return true;
+    return engine.EncryptionKeys.some(key => !!key.Marker && value.startsWith(key.Marker));
+}
+
+/** True when a snapshot value is the encrypted-field placeholder rather than real data. */
+function IsPlaceholderValue(value: unknown): boolean {
+    return typeof value === 'string' && IsEncryptedSentinel(value);
+}
+
+/**
+ * Build the audit record's ErrorLog text: one line per failed item, followed by one line per item
+ * that carries a warning (for example encrypted fields left unchanged). Returns null when there is
+ * nothing to record.
+ */
+function BuildRestoreErrorLog(failedCount: number, details: RestoreItemResult[]): string | null {
+    const failedLines = failedCount > 0
+        ? details
+            .filter(d => d.Status === 'Failed')
+            .map(d => `${d.EntityName}/${d.RecordID}: ${d.ErrorMessage ?? 'Save failed with no message'}`)
+        : [];
+    const warningLines = details
+        .filter(d => d.Warning)
+        .map(d => `Warning: ${d.EntityName}/${d.RecordID}: ${d.Warning}`);
+    const lines = [...failedLines, ...warningLines];
+    return lines.length > 0 ? lines.join('\n') : null;
 }
 
 /**

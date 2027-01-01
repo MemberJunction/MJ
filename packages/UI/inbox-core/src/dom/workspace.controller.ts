@@ -16,6 +16,7 @@ import {
   IsReplyModeSupported,
   ResolveThreadCapabilities,
 } from '../engines/channel-capabilities.engine.js';
+import { GetAgentOwnedAccounts, IsAgentOwnedAccount } from '../engines/agent-inbox-provenance.engine.js';
 import {
   CreateThreadReplyDraft,
   IsChatChannelThread,
@@ -681,6 +682,7 @@ export class MJInboxWorkspaceController {
       ActiveUserViewID: matchedInitialUserView?.ID ?? null,
       ActiveUserViewIsCustom: Boolean(matchedInitialUserView?.IsCustom),
       ChannelTypeID: options.Data.InitialChannelID ?? null,
+      AccountID: options.Data.InitialAccountID ?? null,
       SelectedThreadID: initialThreadId,
       BusyChatCollapseThreshold:
         options.Data.Governance.EffectivePolicy.BusyChatCollapseThreshold,
@@ -765,6 +767,9 @@ export class MJInboxWorkspaceController {
       if (nextData.InitialChannelID !== undefined && !this.hasUserChangedView) {
         nextState = { ...nextState, ChannelTypeID: nextData.InitialChannelID };
       }
+      if (nextData.InitialAccountID !== undefined && !this.hasUserChangedView) {
+        nextState = { ...nextState, AccountID: nextData.InitialAccountID };
+      }
       if (
         nextState.ActiveView !== 'calendar' &&
         nextData.InitialThreadID !== undefined &&
@@ -800,11 +805,21 @@ export class MJInboxWorkspaceController {
         const channelMatches =
           !this.streamState.ChannelTypeID ||
           InboxIdsEqual(pending.ChannelTypeID, this.streamState.ChannelTypeID);
+        const pendingAccount = this.data.Accounts.find((a) => InboxIdsEqual(a.ID, pending.AccountID));
+        const nextPendingAccountId = IsAgentOwnedAccount(pendingAccount)
+          ? pending.AccountID
+          : this.streamState.AccountID && !InboxIdsEqual(this.streamState.AccountID, pending.AccountID)
+            ? null
+            : this.streamState.AccountID;
         this.streamState = this.relaxStreamFiltersForDeepLinkedThread(
           {
             ...this.streamState,
             ActiveView: viewForPending,
-            ChannelTypeID: channelMatches ? this.streamState.ChannelTypeID : null,
+            ChannelTypeID:
+              channelMatches && !IsAgentOwnedAccount(pendingAccount)
+                ? this.streamState.ChannelTypeID
+                : null,
+            AccountID: nextPendingAccountId,
             SelectedThreadID: pending.ID,
           },
           pending,
@@ -1178,15 +1193,18 @@ export class MJInboxWorkspaceController {
     return this.splitters.IsDragging();
   }
 
-  /** Programmatically synchronize view / channel / thread selection (used by L4A query-param round-trip). */
+  /** Programmatically synchronize view / channel / account / thread selection (used by L4A query-param round-trip). */
   public ApplyNavigationState(state: {
     View?: InboxViewKey;
     ChannelTypeID?: string | null;
+    AccountID?: string | null;
     SelectedThreadID?: string | null;
   }): void {
     const nextView = state.View ?? this.streamState.ActiveView;
     const nextChannel =
       state.ChannelTypeID !== undefined ? state.ChannelTypeID : this.streamState.ChannelTypeID;
+    const nextAccount =
+      state.AccountID !== undefined ? state.AccountID : this.streamState.AccountID;
 
     // Clear stale declined controlled exit intent whenever explicit navigation supersedes it (Astra R5-M3).
     if (this.pendingControlledExitTarget !== null && state.View !== undefined) {
@@ -1230,23 +1248,24 @@ export class MJInboxWorkspaceController {
         !this.data.Threads.some((t) => InboxIdsEqual(t.ID, state.SelectedThreadID)),
     );
     const releaseCustomView = viewChanged || channelChanged || requestedThreadOutsideCustomView;
-
     const nextThread =
       state.SelectedThreadID !== undefined
         ? state.SelectedThreadID
         : this.streamState.SelectedThreadID;
 
+    const clearCustomView = state.AccountID !== undefined && state.AccountID !== null;
     this.streamState = {
       ...this.streamState,
       ActiveView: nextView,
-      ...(releaseCustomView
+      ...(releaseCustomView || clearCustomView
         ? {
             ActiveUserViewID: null,
             ActiveUserViewIsCustom: false,
             ...(viewChanged ? { HasAttachmentsOnly: false } : {}),
           }
         : {}),
-      ChannelTypeID: nextChannel,
+      ChannelTypeID: clearCustomView ? null : nextChannel,
+      AccountID: nextAccount,
       SelectedThreadID: nextThread,
     };
     this.clearHiddenChannelFilterIfNeeded();
@@ -1267,13 +1286,24 @@ export class MJInboxWorkspaceController {
         const channelMatches =
           !this.streamState.ChannelTypeID ||
           InboxIdsEqual(requested.ChannelTypeID, this.streamState.ChannelTypeID);
+        const requestedAccount = this.data.Accounts.find((a) => InboxIdsEqual(a.ID, requested.AccountID));
+        const nextAccountId =
+          IsAgentOwnedAccount(requestedAccount)
+            ? requested.AccountID
+            : this.streamState.AccountID && !InboxIdsEqual(this.streamState.AccountID, requested.AccountID)
+              ? null
+              : this.streamState.AccountID;
         this.streamState = this.relaxStreamFiltersForDeepLinkedThread(
           {
             ...this.streamState,
             ActiveView: ThreadMatchesView(requested, this.streamState.ActiveView)
               ? this.streamState.ActiveView
               : this.resolveViewForThread(requested),
-            ChannelTypeID: channelMatches ? this.streamState.ChannelTypeID : null,
+            ChannelTypeID:
+              channelMatches && !IsAgentOwnedAccount(requestedAccount)
+                ? this.streamState.ChannelTypeID
+                : null,
+            AccountID: nextAccountId,
             SelectedThreadID: requested.ID,
           },
           requested,
@@ -1621,13 +1651,23 @@ export class MJInboxWorkspaceController {
   }
 
   private getActiveAccountThreads(): InboxThreadModel[] {
-    const inactiveAccountIds = new Set(
-      this.data.Accounts.filter((a) => !a.IsActive).map((a) => a.ID.toLowerCase()),
+    const selectedAccountLower = (this.streamState.AccountID ?? '').trim().toLowerCase();
+    const excludedAccountIds = new Set(
+      this.data.Accounts
+        .filter((a) => {
+          if (!a.IsActive) return true;
+          // Exclude Agent-owned inboxes from Combined View ("All Inboxes") unless explicitly selected.
+          if (IsAgentOwnedAccount(a) && a.ID.toLowerCase() !== selectedAccountLower) {
+            return true;
+          }
+          return false;
+        })
+        .map((a) => a.ID.toLowerCase()),
     );
-    if (inactiveAccountIds.size === 0) {
+    if (excludedAccountIds.size === 0) {
       return this.data.Threads;
     }
-    return this.data.Threads.filter((t) => !inactiveAccountIds.has(t.AccountID.toLowerCase()));
+    return this.data.Threads.filter((t) => !excludedAccountIds.has(t.AccountID.toLowerCase()));
   }
 
   /**
@@ -1716,7 +1756,8 @@ export class MJInboxWorkspaceController {
       return;
     }
     const hasAtt = Boolean(this.streamState.HasAttachmentsOnly);
-    const key = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}|${hasAtt}`;
+    const accountId = this.streamState.AccountID ?? null;
+    const key = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${accountId ?? ''}|${this.streamState.SelectedThreadID ?? ''}|${hasAtt}`;
     if (!force && key === this.lastEmittedStateKey) {
       return;
     }
@@ -1727,6 +1768,7 @@ export class MJInboxWorkspaceController {
         this.streamState.ChannelTypeID,
         this.streamState.SelectedThreadID,
         hasAtt,
+        accountId,
       ),
     );
   }
@@ -2347,9 +2389,12 @@ export class MJInboxWorkspaceController {
       OnResolveParticipantAvatar: this.callbacks.OnResolveParticipantAvatar,
     });
 
-    const selectedAccountAddress = selectedThread
-      ? (this.data.Accounts.find((a) => InboxIdsEqual(a.ID, selectedThread.AccountID))
-          ?.AddressOrHandle ?? null)
+    const selectedAccount = selectedThread
+      ? (this.data.Accounts.find((a) => InboxIdsEqual(a.ID, selectedThread.AccountID)) ?? null)
+      : null;
+    const selectedAccountAddress = selectedAccount?.AddressOrHandle ?? null;
+    const selectedAccountAgentName = IsAgentOwnedAccount(selectedAccount)
+      ? (selectedAccount?.AgentName ?? selectedAccount?.DisplayLabel ?? null)
       : null;
 
     this.ensureMessageActionsCurrent(selectedThread);
@@ -2383,6 +2428,7 @@ export class MJInboxWorkspaceController {
       LoadingThread: isLoadingSelectedThread,
       CurrentUserAddress: this.currentUserAddress,
       AccountAddress: selectedAccountAddress,
+      AgentAccountName: selectedAccountAgentName,
       ChannelTypes: this.data.ChannelTypes,
       AvailableTags: availableTags,
       InternalDomains: this.data.Governance.EffectivePolicy.InternalDomains,
@@ -3360,7 +3406,22 @@ export class MJInboxWorkspaceController {
       a.DriverClass,
       a.GroupLabel ?? '',
       a.IncludedFolders ?? [],
+      a.AgentID ?? '',
+      a.AgentName ?? '',
     ]);
+    const unreadByAccount = new Map<string, number>();
+    for (const t of this.data.Threads) {
+      if (!t.IsRead && t.Status !== 'Archived') {
+        const key = t.AccountID.trim().toLowerCase();
+        unreadByAccount.set(key, (unreadByAccount.get(key) ?? 0) + 1);
+      }
+    }
+    const agentAccountCounts = GetAgentOwnedAccounts(this.data.Accounts)
+      .filter((a) => a.IsActive)
+      .map((a) => {
+        const key = a.ID.trim().toLowerCase();
+        return [key, unreadByAccount.get(key) ?? 0];
+      });
     const userViews = (this.data.UserViews ?? []).map((v) => [
       v.ID.trim().toLowerCase(),
       v.Name,
@@ -3376,6 +3437,8 @@ export class MJInboxWorkspaceController {
       Boolean(this.callbacks.OnSaveUserView),
       userViews,
       (this.streamState.ChannelTypeID ?? '').trim().toLowerCase(),
+      (this.streamState.AccountID ?? '').trim().toLowerCase(),
+      agentAccountCounts,
       this.streamState.UnreadOnly,
       this.isSyncingAccounts,
       Boolean(this.callbacks.OnSyncAllAccounts || this.callbacks.OnSyncAccount),
@@ -3452,6 +3515,12 @@ export class MJInboxWorkspaceController {
     const scroll = CreateEl(doc, 'div', 'mj-inbox-rail-scroll');
     scroll.appendChild(this.buildViews(doc));
 
+    // Dedicated Agent Inboxes section (excluded from Combined View unless explicitly selected)
+    const activeAgentAccounts = GetAgentOwnedAccounts(this.data.Accounts).filter((a) => a.IsActive);
+    if (activeAgentAccounts.length > 0) {
+      scroll.appendChild(this.buildAgentInboxesSection(doc, activeAgentAccounts));
+    }
+
     // Connected Channels (First-Party & workspace multi-source channels) — omit empty/inactive groups
     const primaryChannels = this.getVisibleLeftRailChannels(
       this.data.ChannelTypes.filter((c) => c.Category !== 'OpenApp' && c.IsActive),
@@ -3526,6 +3595,7 @@ export class MJInboxWorkspaceController {
       );
       const isActiveStandard =
         !this.streamState.ChannelTypeID &&
+        !this.streamState.AccountID &&
         ((activeCustomId && matchingStdView && InboxIdsEqual(activeCustomId, matchingStdView.ID)) ||
           (!activeCustomId && this.streamState.ActiveView === viewKey));
       if (isActiveStandard) {
@@ -3553,6 +3623,7 @@ export class MJInboxWorkspaceController {
           ActiveUserViewID: nextUserViewId,
           ActiveUserViewIsCustom: false,
           ChannelTypeID: null,
+          AccountID: null,
           HasAttachmentsOnly: false,
         };
         this.persistStreamPrefs({
@@ -3614,6 +3685,7 @@ export class MJInboxWorkspaceController {
       ActiveUserViewID: view.ID,
       ActiveUserViewIsCustom: view.IsCustom,
       ChannelTypeID: null,
+      AccountID: null,
     };
     this.persistStreamPrefs({
       ActiveView: nextView,
@@ -3750,6 +3822,7 @@ export class MJInboxWorkspaceController {
         ActiveUserViewID: null,
         ActiveUserViewIsCustom: false,
         ChannelTypeID: null,
+        AccountID: null,
         UnreadOnly: unread,
         HasAttachmentsOnly: false,
       };
@@ -3794,7 +3867,7 @@ export class MJInboxWorkspaceController {
       this.railListeners.Add(chBtn, 'click', () => {
         this.pendingSelectedThreadID = null;
         const nextChannelId = isSelected ? null : ch.ID;
-        this.streamState = { ...this.streamState, ChannelTypeID: nextChannelId };
+        this.streamState = { ...this.streamState, ChannelTypeID: nextChannelId, AccountID: null };
         this.persistStreamPrefs({ ChannelTypeID: nextChannelId });
         this.ensureValidSelection();
         this.syncView(true);
@@ -4234,7 +4307,9 @@ export class MJInboxWorkspaceController {
     allowUnassignedOpenApp: boolean,
   ): InboxChannelTypeModel[] {
     return channels.filter((ch) => {
-      const channelAccounts = this.data.Accounts.filter((a) => InboxIdsEqual(a.ChannelTypeID, ch.ID));
+      const channelAccounts = this.data.Accounts.filter(
+        (a) => InboxIdsEqual(a.ChannelTypeID, ch.ID) && !IsAgentOwnedAccount(a),
+      );
       const activeChannelAccounts = channelAccounts.filter((a) => a.IsActive);
       if (activeChannelAccounts.length > 0) return true;
       return allowUnassignedOpenApp && ch.Category === 'OpenApp' && channelAccounts.length === 0;
@@ -4647,6 +4722,71 @@ export class MJInboxWorkspaceController {
     }
   }
 
+  private buildAgentInboxesSection(
+    doc: Document,
+    agentAccounts: ReadonlyArray<InboxAccountModel>,
+  ): HTMLElement {
+    const section = CreateEl(doc, 'div', 'mj-inbox-agent-rail-section');
+    section.dataset['testid'] = 'inbox-agent-inboxes-section';
+    section.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-label', 'Agent Inboxes'));
+    const list = CreateEl(doc, 'ul', 'mj-inbox-rail-list');
+    for (const account of agentAccounts) {
+      const li = CreateEl(doc, 'li');
+      const btn = CreateBtn(doc, 'mj-inbox-rail-item mj-inbox-agent-rail-item', '', `inbox-agent-account-${account.ID}`);
+      const isSelected = InboxIdsEqual(this.streamState.AccountID, account.ID);
+      if (isSelected) {
+        btn.setAttribute('aria-current', 'page');
+      }
+      btn.setAttribute('aria-pressed', String(isSelected));
+      const agentLabel = (account.AgentName || account.DisplayLabel || 'Agent Inbox').trim();
+      const addressLabel = (account.AddressOrHandle || '').trim();
+      btn.title = addressLabel ? `${agentLabel} (${addressLabel})` : agentLabel;
+
+      const left = CreateEl(doc, 'span', 'mj-inbox-rail-item-left');
+      const badge = CreateEl(doc, 'span', 'mj-inbox-channel-badge mj-inbox-agent-rail-badge');
+      const icon = CreateEl(doc, 'i', 'fa-solid fa-robot');
+      icon.setAttribute('aria-hidden', 'true');
+      badge.appendChild(icon);
+
+      const text = CreateEl(doc, 'span', 'mj-inbox-rail-item-text');
+      text.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-item-name', agentLabel));
+      if (addressLabel) {
+        text.appendChild(CreateEl(doc, 'span', 'mj-inbox-agent-rail-sub', addressLabel));
+      }
+      left.append(badge, text);
+      btn.appendChild(left);
+
+      const unreadCount = this.data.Threads.filter(
+        (t) => InboxIdsEqual(t.AccountID, account.ID) && !t.IsRead && t.Status !== 'Archived',
+      ).length;
+      if (unreadCount > 0) {
+        const countEl = CreateEl(doc, 'span', 'mj-inbox-rail-count', String(unreadCount));
+        countEl.dataset['emphasis'] = 'unread';
+        btn.appendChild(countEl);
+      }
+
+      this.railListeners.Add(btn, 'click', () => {
+        this.pendingSelectedThreadID = null;
+        this.streamState = {
+          ...this.streamState,
+          ActiveView: 'inbox',
+          ActiveUserViewID: null,
+          ActiveUserViewIsCustom: false,
+          ChannelTypeID: null,
+          AccountID: isSelected ? null : account.ID,
+          HasAttachmentsOnly: false,
+        };
+        void this.callbacks.OnSelectUserView?.(null);
+        this.ensureValidSelection();
+        this.syncView(true);
+      });
+      li.appendChild(btn);
+      list.appendChild(li);
+    }
+    section.appendChild(list);
+    return section;
+  }
+
   private buildChannelSection(
     doc: Document,
     title: string,
@@ -4670,7 +4810,7 @@ export class MJInboxWorkspaceController {
       left.append(badge, text);
 
       const activeAccountsForChannel = this.data.Accounts.filter(
-        (a) => a.IsActive && InboxIdsEqual(a.ChannelTypeID, ch.ID),
+        (a) => a.IsActive && !IsAgentOwnedAccount(a) && InboxIdsEqual(a.ChannelTypeID, ch.ID),
       );
       const acct = activeAccountsForChannel[0];
       const pip = CreateEl(doc, 'span', 'mj-inbox-health-pip');
@@ -4684,6 +4824,7 @@ export class MJInboxWorkspaceController {
         this.streamState = {
           ...this.streamState,
           ChannelTypeID: nextChannelId,
+          AccountID: null,
         };
         this.persistStreamPrefs({ ChannelTypeID: nextChannelId });
         this.ensureValidSelection();
@@ -5884,7 +6025,10 @@ export class MJInboxWorkspaceController {
           return t;
       }
     });
-    if (this.data.ViewCounts && prevThread && nextThread) {
+    const mutatedAccount = prevThread
+      ? this.data.Accounts.find((a) => InboxIdsEqual(a.ID, (prevThread as InboxThreadModel).AccountID))
+      : null;
+    if (this.data.ViewCounts && prevThread && nextThread && !IsAgentOwnedAccount(mutatedAccount)) {
       this.data.ViewCounts = {
         ...this.data.ViewCounts,
         ...ApplyThreadMutationToViewCounts(this.data.ViewCounts, prevThread, nextThread),
@@ -6751,7 +6895,7 @@ export class MJInboxWorkspaceController {
     for (const acct of this.data.Accounts) {
       // Never treat an OrgShared mailbox address as the individual signed-in user's personal address,
       // so teammate replies sent from a shared inbox aren't misattributed as "You: ".
-      if (acct.AccountScope === 'OrgShared') continue;
+      if (acct.AccountScope === 'OrgShared' || IsAgentOwnedAccount(acct)) continue;
       push(acct.AddressOrHandle);
     }
     return out;

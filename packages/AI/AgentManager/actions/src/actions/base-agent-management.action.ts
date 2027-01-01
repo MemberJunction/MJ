@@ -1,9 +1,10 @@
+import { EscapeSQLString, UUIDsEqual } from "@memberjunction/global";
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { BaseAction } from "@memberjunction/actions";
-import { BaseEntity, IMetadataProvider, Metadata, LogError, RunView, UserInfo } from "@memberjunction/core";
+import { AgentExecutionContext, BaseEntity, IMetadataProvider, Metadata, LogError, RunView, UserInfo } from "@memberjunction/core";
 import { DatabaseProviderBase } from "@memberjunction/core";
 import { MJAIAgentTypeEntity, MJAIAgentPromptEntity } from "@memberjunction/core-entities";
-import { MJAIPromptEntityExtended, MJAIAgentEntityExtended } from "@memberjunction/ai-core-plus";
+import { AGENT_MANAGER_AGENT_ID, IsActionAllowedByCapabilityEnvelope, MJAIPromptEntityExtended, MJAIAgentEntityExtended, type AgentCapabilityEnvelope } from "@memberjunction/ai-core-plus";
 import { 
     AgentLoadResult,
     ParameterResult,
@@ -23,17 +24,68 @@ export abstract class BaseAgentManagementAction extends BaseAction {
      * Validates that the action is being called by the Agent Manager agent
      */
     protected async validateAgentManagerPermission(params: RunActionParams): Promise<ActionResultSimple | null> {
-        // In a production system, this would check the calling agent's identity
-        // For now, we'll add a comment about the security check
-        // TODO: Implement proper agent identity verification
-        
-        // Check if the action is being called with proper context
-        if (!params.ContextUser) {
+        if (!params.ContextUser?.ID) {
             return {
                 Success: false,
                 ResultCode: 'PERMISSION_DENIED',
                 Message: 'User context is required for agent management actions'
             };
+        }
+
+        // Enforce active CapabilityEnvelope if attached to execution context (e.g. My Agents Setup lock)
+        const ctxRec = params.Context as Record<string, unknown> | null | undefined;
+        const activeEnvelope = (ctxRec?.['CapabilityEnvelope'] as AgentCapabilityEnvelope | null | undefined) ?? null;
+        if (activeEnvelope && params.Action?.ID && !IsActionAllowedByCapabilityEnvelope(activeEnvelope, params.Action.ID)) {
+            return {
+                Success: false,
+                ResultCode: 'PERMISSION_DENIED',
+                Message: `Action '${params.Action.Name}' is outside the active capability envelope.`
+            };
+        }
+
+        // Require a verified active execution identity belonging to Agent Manager or a direct sub-agent.
+        const activeAgentId = AgentExecutionContext.Instance.GetCurrent()?.AgentID?.trim() ?? null;
+        if (!activeAgentId) {
+            return {
+                Success: false,
+                ResultCode: 'PERMISSION_DENIED',
+                Message: 'Agent management builder actions require an active Agent Manager execution context.'
+            };
+        }
+        if (!UUIDsEqual(activeAgentId, AGENT_MANAGER_AGENT_ID)) {
+            const provider: IMetadataProvider = params.Provider ?? Metadata.Provider;
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<{ ID: string; Name?: string | null; ParentID?: string | null }>(
+                {
+                    EntityName: 'MJ: AI Agents',
+                    Fields: ['ID', 'Name', 'ParentID'],
+                    ExtraFilter: `ID = '${EscapeSQLString(activeAgentId)}'`,
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                params.ContextUser,
+            );
+            // Strict UUID-based caller verification only (never trust mutable display names; fail closed on DB error)
+            if (!res.Success) {
+                return {
+                    Success: false,
+                    ResultCode: 'PERMISSION_DENIED',
+                    Message: 'Unable to verify calling agent identity for agent management builder action.'
+                };
+            }
+            const caller = res.Results?.[0] ?? null;
+            const isAuthorizedCaller = Boolean(
+                caller &&
+                (UUIDsEqual(caller.ID, AGENT_MANAGER_AGENT_ID) ||
+                    (caller.ParentID && UUIDsEqual(caller.ParentID, AGENT_MANAGER_AGENT_ID)))
+            );
+            if (!isAuthorizedCaller) {
+                return {
+                    Success: false,
+                    ResultCode: 'PERMISSION_DENIED',
+                    Message: 'Only Agent Manager or its authorized sub-agents may execute agent management builder actions.'
+                };
+            }
         }
 
         return null; // Permission granted

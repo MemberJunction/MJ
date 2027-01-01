@@ -12,6 +12,8 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
 
 let mockAuthorizations: Array<{ Name: string; UserCanExecute: (u: unknown) => boolean }> = [];
 let mockEntities: EntityInfo[] = [];
+/** Encryption key ID → configured key marker, as the encryption key cache would report it. */
+const mockKeyMarkers = new Map<string, string>();
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
@@ -39,8 +41,22 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 });
 
 vi.mock('@memberjunction/core-entities', () => {
+    class StubEncryptionEngineBase {
+        private static instance = new StubEncryptionEngineBase();
+        public static get Instance(): StubEncryptionEngineBase {
+            return StubEncryptionEngineBase.instance;
+        }
+        public Loaded = true;
+        public async Config(): Promise<void> {}
+        public GetKeyMarker(keyId: string): string {
+            return mockKeyMarkers.get(keyId) ?? '$ENC$';
+        }
+    }
+
     class StubRecordChangeEntity {
         public ContextCurrentUser: unknown = null;
+        public IsSaved = true;
+        public SavedWith: Record<string, unknown> | null = null;
         public EntityID: string = '';
         public Fields: Array<{ Name: string; Dirty: boolean; Value?: unknown; OldValue?: unknown }> = [];
         public EntityInfo = {
@@ -56,6 +72,19 @@ vi.mock('@memberjunction/core-entities', () => {
             throw new Error(`Permission denied for ${type}`);
         }
 
+        public RegisterResultHistoryEntry(): void {}
+
+        /** Records the payload columns as they would reach the database. */
+        public async Save(): Promise<boolean> {
+            const self = this as unknown as Record<string, unknown>;
+            this.SavedWith = {
+                FullRecordJSON: self['FullRecordJSON'],
+                ChangesJSON: self['ChangesJSON'],
+                ChangesDescription: self['ChangesDescription'],
+            };
+            return true;
+        }
+
         /** The role-based Update check the subclass must still pass. */
         public static RoleAllowsUpdate = true;
         public CheckPermissions(type: unknown, throwError: boolean): boolean {
@@ -66,6 +95,7 @@ vi.mock('@memberjunction/core-entities', () => {
 
     return {
         MJRecordChangeEntity: StubRecordChangeEntity,
+        EncryptionEngineBase: StubEncryptionEngineBase,
     };
 });
 
@@ -553,5 +583,138 @@ describe('MJRecordChangeEntityServer — system-user encrypted field scrubbing',
         expect(nullDescription.CheckPermissions(EntityPermissionType.Update, false)).toBe(false);
         expect(arbitraryDescription.CheckPermissions(EntityPermissionType.Update, false)).toBe(false);
         expect(unscrubbedDescription.CheckPermissions(EntityPermissionType.Update, false)).toBe(false);
+    });
+});
+
+describe('MJRecordChangeEntityServer — encrypted fields with custom key markers and caller descriptions', () => {
+    const TARGET_ENTITY_ID = 'E3000000-0000-0000-0000-000000000011';
+    const SYSTEM_USER = { ID: '00000000-0000-0000-0000-000000000001', Name: 'System', Type: 'User' };
+    const CUSTOM_MARKER = '$CUSTOM$';
+    const CUSTOM_CIPHERTEXT = `${CUSTOM_MARKER}key-custom$AES-256-GCM$iv$ct$tag`;
+
+    beforeEach(() => {
+        mockEntities = [
+            new EntityInfo({
+                ID: TARGET_ENTITY_ID,
+                Name: 'Vault Items',
+                SchemaName: 'dbo',
+                BaseTable: 'VaultItem',
+                BaseView: 'vwVaultItems',
+                Fields: [
+                    { ID: 'v-id', EntityID: TARGET_ENTITY_ID, Sequence: 1, Name: 'ID', Entity: 'Vault Items', Type: 'uniqueidentifier', IsPrimaryKey: true },
+                    { ID: 'v-label', EntityID: TARGET_ENTITY_ID, Sequence: 2, Name: 'Label', Entity: 'Vault Items', Type: 'nvarchar' },
+                    { ID: 'v-secret', EntityID: TARGET_ENTITY_ID, Sequence: 3, Name: 'SecretValue', Entity: 'Vault Items', Type: 'nvarchar', Encrypt: true, EncryptionKeyID: 'key-custom' },
+                ],
+            }),
+        ];
+        mockKeyMarkers.clear();
+        mockKeyMarkers.set('key-custom', CUSTOM_MARKER);
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation((u) => Boolean(u && u.ID === SYSTEM_USER.ID));
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        mockEntities = [];
+        mockKeyMarkers.clear();
+    });
+
+    function newCreate(values: Record<string, unknown>): MJRecordChangeEntityServer {
+        const change = new MJRecordChangeEntityServer();
+        Object.assign(change, { ContextCurrentUser: null, IsSaved: false, EntityID: TARGET_ENTITY_ID, Source: 'Internal', Type: 'Update' }, values);
+        return change;
+    }
+
+    function savedWith(change: MJRecordChangeEntityServer): Record<string, unknown> {
+        return (change as unknown as { SavedWith: Record<string, unknown> }).SavedWith;
+    }
+
+    it('keeps a stored encrypted form under a custom key marker in FullRecordJSON on create', async () => {
+        const change = newCreate({
+            FullRecordJSON: JSON.stringify({ ID: 'v-1', Label: 'A', SecretValue: CUSTOM_CIPHERTEXT }),
+            ChangesJSON: '',
+            ChangesDescription: 'Record Created',
+            Type: 'Create',
+        });
+
+        expect(await change.Save()).toBe(true);
+        expect(JSON.parse(String(savedWith(change).FullRecordJSON)).SecretValue).toBe(CUSTOM_CIPHERTEXT);
+    });
+
+    it('still replaces a value that is not in a stored encrypted form on create', async () => {
+        const change = newCreate({
+            FullRecordJSON: JSON.stringify({ ID: 'v-1', Label: 'A', SecretValue: 'clear-value' }),
+            Type: 'Create',
+            ChangesDescription: 'Record Created',
+        });
+
+        expect(await change.Save()).toBe(true);
+        expect(JSON.parse(String(savedWith(change).FullRecordJSON)).SecretValue).toBe(ENCRYPTED_SENTINEL);
+        expect(savedWith(change).ChangesDescription).toBe('Record Created');
+    });
+
+    it("keeps the caller's description when no value was masked", async () => {
+        const description = 'History snapshot for Predictive Studio as-of coverage';
+        const change = newCreate({
+            Type: 'Snapshot',
+            ChangesJSON: '{}',
+            ChangesDescription: description,
+            FullRecordJSON: JSON.stringify({ ID: 'v-1', Label: 'A', SecretValue: ENCRYPTED_SENTINEL }),
+        });
+
+        expect(await change.Save()).toBe(true);
+        expect(savedWith(change).ChangesDescription).toBe(description);
+        expect(savedWith(change).ChangesJSON).toBe('{}');
+    });
+
+    it('rebuilds the description, keeping an impersonation suffix, when a change entry was masked', async () => {
+        const suffix = ' [Impersonated by ActorUserID=a-1, APIKeyID=k-1, Mode=Agent]';
+        const change = newCreate({
+            ChangesJSON: JSON.stringify({ SecretValue: { field: 'SecretValue', oldValue: '', newValue: 'clear-value' } }),
+            ChangesDescription: `SecretValue set to clear-value${suffix}`,
+        });
+
+        expect(await change.Save()).toBe(true);
+        expect(JSON.parse(String(savedWith(change).ChangesJSON)).SecretValue).toEqual({
+            field: 'SecretValue', oldValue: '', newValue: ENCRYPTED_SENTINEL,
+        });
+        expect(savedWith(change).ChangesDescription).toBe(`SecretValue set to ${ENCRYPTED_SENTINEL}${suffix}`);
+    });
+
+    it('refuses a system-user update replacing a custom-marker stored encrypted form, and allows replacing a clear value', () => {
+        const overwriteCiphertext = new MJRecordChangeEntityServer();
+        Object.assign(overwriteCiphertext, {
+            ContextCurrentUser: SYSTEM_USER,
+            EntityID: TARGET_ENTITY_ID,
+            Fields: [{
+                Name: 'FullRecordJSON', Dirty: true,
+                OldValue: JSON.stringify({ ID: 'v-1', SecretValue: CUSTOM_CIPHERTEXT }),
+                Value: JSON.stringify({ ID: 'v-1', SecretValue: ENCRYPTED_SENTINEL }),
+            }],
+        });
+        const replaceClear = new MJRecordChangeEntityServer();
+        Object.assign(replaceClear, {
+            ContextCurrentUser: SYSTEM_USER,
+            EntityID: TARGET_ENTITY_ID,
+            Fields: [{
+                Name: 'FullRecordJSON', Dirty: true,
+                OldValue: JSON.stringify({ ID: 'v-1', SecretValue: 'clear-value' }),
+                Value: JSON.stringify({ ID: 'v-1', SecretValue: ENCRYPTED_SENTINEL }),
+            }],
+        });
+
+        expect(overwriteCiphertext.CheckPermissions(EntityPermissionType.Update, false)).toBe(false);
+        expect(replaceClear.CheckPermissions(EntityPermissionType.Update, false)).toBe(true);
+    });
+
+    it('refuses a description-only rewrite on a row whose changes have no encrypted-field entry', () => {
+        const change = new MJRecordChangeEntityServer();
+        Object.assign(change, {
+            ContextCurrentUser: SYSTEM_USER,
+            EntityID: TARGET_ENTITY_ID,
+            ChangesJSON: JSON.stringify({ Label: { field: 'Label', oldValue: 'A', newValue: 'B' } }),
+            Fields: [{ Name: 'ChangesDescription', Dirty: true, OldValue: 'anything', Value: 'Label changed from A to B' }],
+        });
+
+        expect(change.CheckPermissions(EntityPermissionType.Update, false)).toBe(false);
     });
 });

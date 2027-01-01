@@ -44,6 +44,7 @@
     "@memberjunction/actions-peopledatalabs": "6.3.0-edge.8",
     "@memberjunction/ai-agent-harness": "6.3.0-edge.8",
     "@memberjunction/ai-agent-manager": "6.3.0-edge.8",
+    "@memberjunction/ai-agent-manager-actions": "6.3.0-edge.8",
     "@memberjunction/ai-agents": "6.3.0-edge.8",
     "@memberjunction/ai-anthropic": "6.3.0-edge.8",
     "@memberjunction/ai-assemblyai": "6.3.0-edge.8",

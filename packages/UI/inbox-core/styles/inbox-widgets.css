@@ -10043,3 +10043,113 @@
     animation: none;
   }
 }
+
+/* ── Agent Inboxes left-rail section & message provenance banners (100% semantic tokens) ── */
+.mj-inbox-agent-rail-section {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--mj-border-subtle);
+}
+
+.mj-inbox-agent-rail-badge {
+  background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+  color: var(--mj-brand-primary);
+}
+
+.mj-inbox-agent-rail-sub {
+  display: block;
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--mj-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mj-inbox-quarantine-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 10px 0 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--mj-status-error-bg);
+  border: 1px solid var(--mj-status-error-border);
+  color: var(--mj-status-error-text);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.mj-inbox-quarantine-banner__icon {
+  margin-top: 2px;
+  font-size: 14px;
+  color: var(--mj-status-error);
+  flex-shrink: 0;
+}
+
+.mj-inbox-quarantine-banner__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mj-inbox-quarantine-banner__title {
+  font-weight: 600;
+  color: var(--mj-status-error-text);
+}
+
+.mj-inbox-quarantine-banner__detail {
+  color: var(--mj-text-secondary);
+}
+
+.mj-inbox-provenance-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 6px;
+}
+
+.mj-inbox-provenance-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-card);
+  color: var(--mj-text-secondary);
+}
+
+.mj-inbox-provenance-chip--agent {
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+  border-color: color-mix(in srgb, var(--mj-brand-primary) 28%, var(--mj-border-default));
+  color: var(--mj-brand-primary);
+}
+
+.mj-inbox-provenance-chip--rule {
+  background: var(--mj-status-info-bg);
+  border-color: var(--mj-status-info-border);
+  color: var(--mj-status-info-text);
+}
+
+.mj-inbox-provenance-chip--ok {
+  background: var(--mj-status-success-bg);
+  border-color: var(--mj-status-success-border);
+  color: var(--mj-status-success-text);
+}
+
+.mj-inbox-provenance-chip--warn {
+  background: var(--mj-status-warning-bg);
+  border-color: var(--mj-status-warning-border);
+  color: var(--mj-status-warning-text);
+}
+
+.mj-inbox-provenance-chip--danger {
+  background: var(--mj-status-error-bg);
+  border-color: var(--mj-status-error-border);
+  color: var(--mj-status-error-text);
+}

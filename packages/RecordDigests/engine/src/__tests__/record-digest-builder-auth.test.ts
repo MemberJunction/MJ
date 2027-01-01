@@ -18,6 +18,7 @@ import {
 } from '@memberjunction/record-digests-base';
 import {
     BuildRecordDigestAction,
+    RecordDigestAdvanceEpochServerOperation,
     RecordDigestEngine,
     RecordDigestGetOrBuildServerOperation,
     RecordDigestGetStatusServerOperation,
@@ -787,5 +788,307 @@ describe('RecordDigest M4: BuilderRoleID & BaseRecordDigestBuildDelegate', () =>
         await expect(execResolve({ RecordDigestID: 'DG-1', CandidateID: 'C-1', Decision: 'Exclude' }, mockProvider, active)).rejects.toMatchObject({
             ResultCode: 'FORBIDDEN',
         });
+    });
+
+    it('GetOrBuild interactive System call passes TriggerSource Interactive and is refused by a denying Layer 2 delegate', async () => {
+        const sysUser = makeUser(SYSTEM_USER_ID, [], 'Owner');
+        const digestType = makeDigestType({ BuilderRoleID: BUILDER_ROLE_ID });
+        const entityInfo = { ID: ENTITY_ID, Name: 'Test: Delegated Accounts' } as unknown as EntityInfo;
+        const provider = {
+            Entities: [entityInfo],
+            EntityByName: (n: string) => (n === 'Test: Delegated Accounts' ? entityInfo : undefined),
+            EntityByID: (id: string) => (id === ENTITY_ID ? entityInfo : undefined),
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        vi.spyOn(RecordDigestSecurityService, 'CanReadRootRecord').mockResolvedValue(true);
+        const canBuildSpy = vi.spyOn(RecordDigestSecurityService, 'CanBuildRecordDigest');
+        const engine = RecordDigestEngine.Instance;
+        vi.spyOn(engine as never, 'loadDigestType' as never).mockResolvedValue(digestType as never);
+        vi.spyOn(engine as never, 'resolveBuildUser' as never).mockResolvedValue(sysUser as never);
+        vi.spyOn(engine as never, 'findDocument' as never).mockResolvedValue(null as never);
+        const executePipelineSpy = vi.spyOn(engine as never, 'executeBuildPipeline' as never);
+
+        const delegateSpy = vi.fn(async () => 'Deny' as const);
+        delegateHandler = delegateSpy;
+
+        await expect(
+            engine.GetOrBuild(
+                { EntityName: 'Test: Delegated Accounts', RecordID: 'REC-SYS-INTERACTIVE', DigestTypeKey: digestType.TypeKey },
+                sysUser,
+                provider,
+            ),
+        ).rejects.toBeInstanceOf(PermissionDeniedError);
+        expect(canBuildSpy).toHaveBeenLastCalledWith(expect.objectContaining({ TriggerSource: 'Interactive' }));
+        expect(delegateSpy).toHaveBeenCalledTimes(1);
+        expect(executePipelineSpy).not.toHaveBeenCalled();
+    });
+
+    it('GetOrBuild stale-cache fallback refuses revoked document, revoked epoch, and non-Ready/Limited digest status', async () => {
+        const readerOnly = makeUser('U1000000-0000-4000-8000-000000000001', [READER_ROLE_ID]);
+        const sysUser = makeUser(SYSTEM_USER_ID, [], 'Owner');
+        const digestType = makeDigestType({ BuilderRoleID: BUILDER_ROLE_ID });
+
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        vi.spyOn(RecordDigestSecurityService, 'CanReadRootRecord').mockResolvedValue(true);
+        const epochSpy = vi.spyOn(RecordDigestSecurityService, 'VerifyEpochVectorCurrent').mockResolvedValue({ Authorized: true });
+
+        let currentDoc: Record<string, unknown> = {
+            ID: DOC_ID,
+            ArtifactID: 'ART-1',
+            LatestDigestID: LATEST_DIGEST_ID,
+            Status: 'Revoked',
+        };
+        const currentLatestDigest: Record<string, unknown> = {
+            ID: LATEST_DIGEST_ID,
+            DocumentID: DOC_ID,
+            ArtifactVersionID: 'AV-1',
+            VersionNumber: 2,
+            Status: 'Ready',
+            LimitReason: 'None',
+            SourceHash: 'hash-1',
+            ActualCostUSD: 0.12,
+            EpochVectorJSON: '{}',
+            CompletedAt: new Date(Date.now() - 3_600_000),
+            AsOfAt: new Date(Date.now() - 3_600_000),
+            PendingDisambiguationsJSON: '[]',
+            ErrorMessage: null,
+            Load: async () => true,
+        };
+
+        const engine = RecordDigestEngine.Instance;
+        vi.spyOn(engine as never, 'loadDigestType' as never).mockResolvedValue(digestType as never);
+        vi.spyOn(engine as never, 'resolveBuildUser' as never).mockResolvedValue(readerOnly as never);
+        vi.spyOn(engine as never, 'findDocument' as never).mockImplementation(async () => currentDoc as never);
+        vi.spyOn(engine as never, 'loadCitations' as never).mockResolvedValue([] as never);
+        const executePipelineSpy = vi.spyOn(engine as never, 'executeBuildPipeline' as never);
+
+        const entityInfo = { ID: ENTITY_ID, Name: 'Plain Accounts' } as unknown as EntityInfo;
+        const provider = {
+            Entities: [entityInfo],
+            EntityByName: (n: string) => (n === 'Plain Accounts' ? entityInfo : undefined),
+            EntityByID: (id: string) => (id === ENTITY_ID ? entityInfo : undefined),
+            GetEntityObject: vi.fn(async () => currentLatestDigest),
+        } as unknown as IMetadataProvider;
+
+        // 1. Revoked document must NOT be returned as stale fallback
+        await expect(
+            engine.GetOrBuild(
+                { EntityName: 'Plain Accounts', RecordID: 'REC-REVOKED-DOC', DigestTypeKey: digestType.TypeKey },
+                readerOnly,
+                provider,
+            ),
+        ).rejects.toBeInstanceOf(PermissionDeniedError);
+
+        // 2. Active document + revoked epoch must NOT be returned as stale fallback
+        currentDoc = { ID: DOC_ID, ArtifactID: 'ART-1', LatestDigestID: LATEST_DIGEST_ID, Status: 'Active' };
+        epochSpy.mockResolvedValueOnce({ Authorized: false, DenialReason: 'EpochRevoked' });
+        await expect(
+            engine.GetOrBuild(
+                { EntityName: 'Plain Accounts', RecordID: 'REC-REVOKED-EPOCH', DigestTypeKey: digestType.TypeKey },
+                readerOnly,
+                provider,
+            ),
+        ).rejects.toBeInstanceOf(PermissionDeniedError);
+
+        // 3. Active document + current epoch + non-Ready/Limited digest status (Failed, Queued) must NOT be returned
+        currentLatestDigest.Status = 'Failed';
+        await expect(
+            engine.GetOrBuild(
+                { EntityName: 'Plain Accounts', RecordID: 'REC-FAILED-DIGEST', DigestTypeKey: digestType.TypeKey },
+                readerOnly,
+                provider,
+            ),
+        ).rejects.toBeInstanceOf(PermissionDeniedError);
+
+        currentLatestDigest.Status = 'Queued';
+        await expect(
+            engine.GetOrBuild(
+                { EntityName: 'Plain Accounts', RecordID: 'REC-QUEUED-DIGEST', DigestTypeKey: digestType.TypeKey },
+                readerOnly,
+                provider,
+            ),
+        ).rejects.toBeInstanceOf(PermissionDeniedError);
+
+        expect(executePipelineSpy).not.toHaveBeenCalled();
+    });
+
+    it('Cancel and RecordDigestAdvanceEpochServerOperation recognize space-padded Owner Type via UserInfo.IsOwner', async () => {
+        const paddedOwner = makeUser('U9000000-0000-4000-8000-000000000009', [], 'Owner          ');
+        const otherUserId = 'U1000000-0000-4000-8000-000000000001';
+        const plainUser = makeUser(otherUserId, [READER_ROLE_ID], 'User');
+        const sysUser = makeUser(SYSTEM_USER_ID, [], 'Owner');
+        expect(paddedOwner.IsOwner).toBe(true);
+        expect(paddedOwner.Type).toBe('Owner          ');
+
+        // 1. AdvanceEpoch Authorize allows padded Owner with empty UserRoles, denies plain User
+        const advanceOp = new RecordDigestAdvanceEpochServerOperation();
+        const authAdvance = (advanceOp as unknown as { Authorize: (i: unknown, u: UserInfo | null) => Promise<boolean> }).Authorize.bind(advanceOp);
+        expect(await authAdvance({}, paddedOwner)).toBe(true);
+        expect(await authAdvance({}, plainUser)).toBe(false);
+
+        // 2. Cancel by RequestID allows padded Owner to cancel another user's pending request
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        const engine = RecordDigestEngine.Instance;
+        vi.spyOn(engine as never, 'cancelLinkedRequestsForDigest' as never).mockResolvedValue(undefined as never);
+
+        const reqRow = {
+            ID: 'REQ-1',
+            DocumentID: DOC_ID,
+            RecordDigestID: null,
+            RequestedByUserID: otherUserId,
+            Status: 'Pending',
+            CompletedAt: null as Date | null,
+            Load: async () => true,
+            Save: vi.fn(async () => true),
+        };
+        const digestRow = {
+            ID: LATEST_DIGEST_ID,
+            DocumentID: DOC_ID,
+            RequestedByUserID: otherUserId,
+            Status: 'Queued',
+            CompletedAt: null as Date | null,
+            Load: async () => true,
+            Save: vi.fn(async () => true),
+        };
+        const provider = {
+            ProviderType: 'Network',
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Record Digest Requests') return reqRow;
+                if (entityName === 'MJ: Record Digests') return digestRow;
+                return { Load: async () => false };
+            }),
+        } as unknown as IMetadataProvider;
+
+        const reqCancel = await engine.Cancel({ RequestID: 'REQ-1' }, paddedOwner, provider);
+        expect(reqCancel).toEqual({ Cancelled: true, Status: 'Cancelled' });
+        expect(reqRow.Save).toHaveBeenCalledTimes(1);
+
+        // 3. Cancel by RecordDigestID allows padded Owner to cancel another user's queued digest
+        const digestCancel = await engine.Cancel({ RecordDigestID: LATEST_DIGEST_ID }, paddedOwner, provider);
+        expect(digestCancel).toEqual({ Cancelled: true, Status: 'Cancelled' });
+        expect(digestRow.Save).toHaveBeenCalledTimes(1);
+    });
+
+    it('GetStatus and ResolveDisambiguation enforce AssertDigestReadAccess with identical anti-enumeration PermissionDeniedError and FORBIDDEN mapping', async () => {
+        const reader = makeUser('U1000000-0000-4000-8000-000000000001', [READER_ROLE_ID]);
+        const sysUser = makeUser(SYSTEM_USER_ID, [], 'Owner');
+        const digestId = 'DG999999-0000-4000-8000-000000000099';
+        const digestType = makeDigestType({ BuilderRoleID: BUILDER_ROLE_ID });
+
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        const engine = RecordDigestEngine.Instance;
+        const resolveSpy = vi.spyOn(engine as never, 'resolveDigestForRead' as never);
+        const assertReadSpy = vi.spyOn(RecordDigestSecurityService, 'AssertDigestReadAccess');
+
+        const mockDigest = {
+            ID: digestId,
+            DocumentID: DOC_ID,
+            RecordDigestTypeID: DIGEST_TYPE_ID,
+            Status: 'Ready',
+            LimitReason: 'None',
+            RecordsExamined: 5,
+            SourceCount: 2,
+            ActualCostUSD: 0.04,
+            ErrorMessage: null,
+            ArtifactVersionID: 'AV-9',
+            PendingDisambiguationsJSON: JSON.stringify([
+                { CandidateID: 'cand-1', DisplayName: 'Namesake', Status: 'Pending', MatchScore: 0.5 },
+            ]),
+        };
+        const mockDocument = { ID: DOC_ID, Status: 'Active' };
+        const provider = {
+            EntityByID: () => undefined,
+        } as unknown as IMetadataProvider;
+
+        const captureError = async (fn: () => Promise<unknown>): Promise<PermissionDeniedError> => {
+            try {
+                await fn();
+                throw new Error('Expected PermissionDeniedError');
+            } catch (err) {
+                expect(err).toBeInstanceOf(PermissionDeniedError);
+                return err as PermissionDeniedError;
+            }
+        };
+
+        // 1. GetStatus: missing digest vs AssertDigestReadAccess denied throw identical anti-enumeration PermissionDeniedError
+        resolveSpy.mockResolvedValueOnce(null as never);
+        const statusNotFound = await captureError(() => engine.GetStatus({ RecordDigestID: digestId }, reader, provider));
+
+        resolveSpy.mockResolvedValueOnce({ digest: mockDigest, digestType, document: mockDocument } as never);
+        assertReadSpy.mockResolvedValueOnce({ Authorized: false, DenialReason: 'RootRecordDenied' });
+        const statusDenied = await captureError(() => engine.GetStatus({ RecordDigestID: digestId }, reader, provider));
+
+        expect(statusNotFound.Reason).toBe('Record digest does not exist or you do not have access to it');
+        expect(statusNotFound.ResourceID).toBeNull();
+        expect(statusNotFound.message).toBe(statusDenied.message);
+        expect(statusNotFound.ResourceType).toBe(statusDenied.ResourceType);
+        expect(statusNotFound.ResourceID).toBe(statusDenied.ResourceID);
+        expect(statusNotFound.Reason).toBe(statusDenied.Reason);
+        expect(statusDenied.message).not.toContain(digestId);
+        expect(statusDenied.message).not.toContain('RootRecordDenied');
+
+        // 2. GetStatus succeeds when AssertDigestReadAccess returns Authorized: true
+        resolveSpy.mockResolvedValueOnce({ digest: mockDigest, digestType, document: mockDocument } as never);
+        assertReadSpy.mockResolvedValueOnce({ Authorized: true });
+        const statusOk = await engine.GetStatus({ RecordDigestID: digestId }, reader, provider);
+        expect(statusOk.RecordDigestID).toBe(digestId);
+        expect(statusOk.Status).toBe('Ready');
+
+        // 3. GetStatus remote operation maps both not-found and denied to identical FORBIDDEN message
+        const getStatusOp = new RecordDigestGetStatusServerOperation();
+        const execGetStatus = (getStatusOp as unknown as { InternalExecute: (...a: unknown[]) => Promise<unknown> }).InternalExecute.bind(getStatusOp);
+        resolveSpy.mockResolvedValueOnce(null as never);
+        const opStatusNotFound = await execGetStatus({ RecordDigestID: digestId }, provider, reader).catch((e: unknown) => e) as RemoteOperationError;
+        resolveSpy.mockResolvedValueOnce({ digest: mockDigest, digestType, document: mockDocument } as never);
+        assertReadSpy.mockResolvedValueOnce({ Authorized: false, DenialReason: 'EpochRevoked' });
+        const opStatusDenied = await execGetStatus({ RecordDigestID: digestId }, provider, reader).catch((e: unknown) => e) as RemoteOperationError;
+        expect(opStatusNotFound).toBeInstanceOf(RemoteOperationError);
+        expect(opStatusNotFound.ResultCode).toBe('FORBIDDEN');
+        expect(opStatusDenied).toBeInstanceOf(RemoteOperationError);
+        expect(opStatusDenied.ResultCode).toBe('FORBIDDEN');
+        expect(opStatusNotFound.message).toBe(opStatusDenied.message);
+
+        // 4. ResolveDisambiguation: missing vs read-denied throw identical anti-enumeration PermissionDeniedError
+        resolveSpy.mockResolvedValueOnce(null as never);
+        const disambigNotFound = await captureError(() =>
+            engine.ResolveDisambiguation({ RecordDigestID: digestId, CandidateID: 'cand-1', Decision: 'ConfirmDifferent' }, reader, provider),
+        );
+
+        resolveSpy.mockResolvedValueOnce({ digest: mockDigest, digestType, document: mockDocument } as never);
+        assertReadSpy.mockResolvedValueOnce({ Authorized: false, DenialReason: 'AudienceRoleDenied' });
+        const disambigReadDenied = await captureError(() =>
+            engine.ResolveDisambiguation({ RecordDigestID: digestId, CandidateID: 'cand-1', Decision: 'ConfirmDifferent' }, reader, provider),
+        );
+
+        expect(disambigNotFound.Reason).toBe('Record digest does not exist or you do not have access to it');
+        expect(disambigNotFound.ResourceID).toBeNull();
+        expect(disambigNotFound.message).toBe(disambigReadDenied.message);
+        expect(disambigNotFound.ResourceType).toBe(disambigReadDenied.ResourceType);
+        expect(disambigNotFound.Reason).toBe(disambigReadDenied.Reason);
+        expect(disambigReadDenied.message).not.toContain(digestId);
+        expect(disambigReadDenied.message).not.toContain('AudienceRoleDenied');
+
+        // 5. ResolveDisambiguation: read-authorized caller lacking Owner/Builder/Update throws PermissionDeniedError
+        resolveSpy.mockResolvedValueOnce({ digest: mockDigest, digestType, document: mockDocument } as never);
+        assertReadSpy.mockResolvedValueOnce({ Authorized: true });
+        const disambigBuilderDenied = await captureError(() =>
+            engine.ResolveDisambiguation({ RecordDigestID: digestId, CandidateID: 'cand-1', Decision: 'ConfirmDifferent' }, reader, provider),
+        );
+        expect(disambigBuilderDenied.message).toMatch(/requires Builder role or Update permission/);
+
+        // 6. ResolveDisambiguation remote operation maps not-found, read-denied, and builder-denied to identical FORBIDDEN message
+        const resolveOp = new RecordDigestResolveDisambiguationServerOperation();
+        const execResolve = (resolveOp as unknown as { InternalExecute: (...a: unknown[]) => Promise<unknown> }).InternalExecute.bind(resolveOp);
+        resolveSpy.mockResolvedValueOnce(null as never);
+        const opDisambigNotFound = await execResolve({ RecordDigestID: digestId, CandidateID: 'cand-1', Decision: 'ConfirmDifferent' }, provider, reader).catch((e: unknown) => e) as RemoteOperationError;
+        resolveSpy.mockResolvedValueOnce({ digest: mockDigest, digestType, document: mockDocument } as never);
+        assertReadSpy.mockResolvedValueOnce({ Authorized: false, DenialReason: 'AudienceRoleDenied' });
+        const opDisambigReadDenied = await execResolve({ RecordDigestID: digestId, CandidateID: 'cand-1', Decision: 'ConfirmDifferent' }, provider, reader).catch((e: unknown) => e) as RemoteOperationError;
+        expect(opDisambigNotFound).toBeInstanceOf(RemoteOperationError);
+        expect(opDisambigNotFound.ResultCode).toBe('FORBIDDEN');
+        expect(opDisambigReadDenied).toBeInstanceOf(RemoteOperationError);
+        expect(opDisambigReadDenied.ResultCode).toBe('FORBIDDEN');
+        expect(opDisambigNotFound.message).toBe(opDisambigReadDenied.message);
     });
 });

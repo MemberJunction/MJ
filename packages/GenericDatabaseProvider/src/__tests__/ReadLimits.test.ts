@@ -22,6 +22,19 @@ describe('ReadLimits', () => {
         }, policy)));
     });
 
+    it('treats a configured 0 as no limit and never names 0 as the limit in a message', () => {
+        expect(ReadLimits.EffectiveLimit(0)).toBe(Infinity);
+        expect(ReadLimits.EffectiveLimit(25)).toBe(25);
+        const unlimited = new ReadLimits({ ...policy, MaxViewRows: 0, MaxQueryRows: 0 });
+        expect(unlimited.ViewRows({})).toBe(Infinity);
+        expect(unlimited.QueryRows(undefined)).toBe(Infinity);
+        // A malformed request is still refused; the message names the setting, not a 0 limit.
+        expect(() => unlimited.ViewRows({ MaxRows: 1.5 })).toThrow(
+            'Read limit exceeded: view result exceeded the configured-row limit (MaxViewRows). Request a smaller page.',
+        );
+        expect(new ReadLimitError('query_rows', 0).message).not.toMatch(/\b0-row\b/);
+    });
+
     it('uses entityMax as default, enforces deployment MaxViewRows ceiling, and only allows a system caller to lift it', () => {
         const limits = new ReadLimits(policy);
         const params = { IgnoreMaxRows: true };
@@ -45,7 +58,7 @@ describe('ReadLimits', () => {
         const max = limits.ViewRows({ IgnoreMaxRows: true }, new UserInfo(), 2);
         expect(max).toBe(limits.Policy.MaxViewRows);
         const probe = ReadLimits.FetchRows(max);
-        expect(probe).toBe(10_001);
+        expect(probe).toBe(100_001);
         expect(() => limits.AssertRows(max, max)).not.toThrow();
         expect(() => limits.AssertRows(probe, max)).toThrow(ReadLimitError);
     });
@@ -102,5 +115,32 @@ describe('ReadLimits', () => {
             expect(clientLimits.ViewRows({ IgnoreMaxRows: true }, endUser, 2)).toBe(policy.MaxViewRows);
             expect(() => clientLimits.ChargeBatchItems(policy.MaxBatchItems + 1)).toThrow(ReadLimitError);
         }, policy);
+    });
+
+    it('names the specific limit kind in ReadLimitError messages and distinguishes saved vs ad-hoc query ceilings', () => {
+        const limits = new ReadLimits(policy);
+        expect(() => limits.ViewRows({ MaxRows: 5 })).toThrow(/MaxViewRows/);
+        expect(() => limits.QueryRows(4, undefined, false)).toThrow(/MaxQueryRows/);
+        expect(limits.QueryRows(4, undefined, true)).toBe(4);
+        expect(() => limits.QueryRows(5, undefined, true)).toThrow(/MaxViewRows/);
+        expect(() => limits.AssertBatchSize(3)).toThrow(/MaxBatchItems/);
+        expect(() => limits.Charge(['€'], 1)).toThrow(/MaxResultBytes/);
+        limits.Charge(['é'], 1);
+        expect(() => limits.Charge(['é'], 1)).toThrow(/MaxBatchBytes/);
+    });
+
+    it('treats MaxViewRows: 0 as unbounded rows while Charge still enforces MaxResultBytes and MaxBatchBytes', () => {
+        const zeroRowCap: ReadLimitPolicy = {
+            ...policy,
+            MaxViewRows: 0,
+            MaxResultBytes: 6,
+            MaxBatchBytes: 11,
+        };
+        const limits = new ReadLimits(zeroRowCap);
+        const max = limits.ViewRows({ IgnoreMaxRows: true }, new UserInfo(), 2);
+        expect(max).toBe(Infinity);
+        expect(() => limits.Charge(['€'], max)).toThrow(/MaxResultBytes/);
+        limits.Charge(['é'], max);
+        expect(() => limits.Charge(['é'], max)).toThrow(/MaxBatchBytes/);
     });
 });

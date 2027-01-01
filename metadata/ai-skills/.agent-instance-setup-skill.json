@@ -1,0 +1,49 @@
+[
+  {
+    "fields": {
+      "Name": "Agent Instance Setup",
+      "Description": "Guides users through setting up their own personal AI agent instances: addresses, channel rules, ready-made presets, approval behavior, and sample-message simulation in plain English.",
+      "Instructions": "@file:templates/agent-instance-setup.skill.md",
+      "Status": "Active",
+      "ActivationMode": "Auto",
+      "Category": "Platform Management",
+      "IconClass": "fa-solid fa-sliders",
+      "Color": "#2563EB",
+      "CreatedByUserID": "@lookup:MJ: Users.Name=System"
+    },
+    "relatedEntities": {
+      "MJ: AI Skill Actions": [
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get My Agent Setup Summary"
+          },
+          "primaryKey": {
+            "ID": "C8E08AC2-4D75-4050-B182-64902D95A599"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Draft Agent Setup Change"
+          },
+          "primaryKey": {
+            "ID": "EDA82167-01AD-46BF-B35C-5EF87CE939CF"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Simulate Agent Channel Message"
+          },
+          "primaryKey": {
+            "ID": "7F2B90C0-4AEB-4804-A964-2BA3212513FB"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "D00EC0FC-B863-45E1-A191-12AD4A34EBD0"
+    }
+  }
+]

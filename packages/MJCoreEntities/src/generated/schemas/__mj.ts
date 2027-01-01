@@ -12337,6 +12337,10 @@ export const MJAgentChannelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: LinkedRecordUUID
         * * Display Name: Linked Record UUID
         * * SQL Data Type: uniqueidentifier`),
+    CapabilityEnvelopeJSON: z.string().nullable().describe(`
+        * * Field Name: CapabilityEnvelopeJSON
+        * * Display Name: Capability Envelope JSON
+        * * SQL Data Type: nvarchar(MAX)`),
   });
 });
 
@@ -15909,6 +15913,10 @@ export const MJCommentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: LinkedRecordUUID
         * * Display Name: Linked Record UUID
         * * SQL Data Type: uniqueidentifier`),
+    CapabilityEnvelopeJSON: z.string().nullable().describe(`
+        * * Field Name: CapabilityEnvelopeJSON
+        * * Display Name: Capability Envelope JSON
+        * * SQL Data Type: nvarchar(MAX)`),
     CommentType: z.string().nullable().describe(`
         * * Field Name: CommentType
         * * Display Name: Comment Type Name
@@ -23280,6 +23288,11 @@ export const MJConversationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Linked Record UUID
         * * SQL Data Type: uniqueidentifier
         * * Description: Persisted canonical UUID parsed from LinkedRecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins.`),
+    CapabilityEnvelopeJSON: z.string().nullable().describe(`
+        * * Field Name: CapabilityEnvelopeJSON
+        * * Display Name: Capability Envelope JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Server-persisted capability envelope JSON restricting allowed actions, sub-agents, skills, bound parameters, and realtime direct actions for all runs executed inside this conversation.`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User
@@ -31240,6 +31253,10 @@ export const MJFieldSuggestionSchema = /* @__PURE__ */ deferredEntitySchema(() =
         * * Field Name: LinkedRecordUUID
         * * Display Name: Linked Record UUID
         * * SQL Data Type: uniqueidentifier`),
+    CapabilityEnvelopeJSON: z.string().nullable().describe(`
+        * * Field Name: CapabilityEnvelopeJSON
+        * * Display Name: Capability Envelope JSON
+        * * SQL Data Type: nvarchar(MAX)`),
     AIPromptRun: z.string().nullable().describe(`
         * * Field Name: AIPromptRun
         * * Display Name: AI Prompt Run Details

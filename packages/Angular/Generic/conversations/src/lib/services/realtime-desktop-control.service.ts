@@ -1,7 +1,9 @@
 import { Injectable, OnDestroy } from '@angular/core';
 import { BehaviorSubject, combineLatest, type Observable, Subscription } from 'rxjs';
 import type { JSONObject } from '@memberjunction/ai';
+import type { IMetadataProvider } from '@memberjunction/core';
 import {
+  type DesktopGoalPromptProvider,
   IsDesktopGoalPromptProvider,
   RunDesktopControlGoal,
 } from './desktop-control-goal-runner';
@@ -25,6 +27,21 @@ export const FALLBACK_DESKTOP_CONTROL_NOTE =
   'NEVER narrate actions you have not visibly seen happen on screen and never repeat filler phrases. ' +
   'NEVER say you stopped sharing your screen without FIRST calling ControlDesktop { operation: "stop_screen_share" } (or ContextTool { action: "StopScreenShare" }) — speech alone does NOT stop sharing! ' +
   'NEVER say goodbye or claim the call has ended without FIRST invoking ContextTool with { action: "EndVoiceCall" } (no target field) — speech alone does NOT hang up! Never tell the user you cannot hang up.';
+
+/**
+ * Adapts the session's metadata provider to the desktop goal runner's contract, answering whether the
+ * current user may choose the planner model per call from their `MJ: AI Prompts` Update permission.
+ */
+function createDesktopGoalPromptProvider(provider: IMetadataProvider & DesktopGoalPromptProvider): DesktopGoalPromptProvider {
+  return {
+    ExecuteGQL: <T>(query: string, variables?: Record<string, unknown>): Promise<T> => provider.ExecuteGQL<T>(query, variables),
+    CanOverridePromptModel: (): boolean => {
+      const promptEntity = provider.EntityByName('MJ: AI Prompts');
+      const user = provider.CurrentUser;
+      return Boolean(promptEntity && user && promptEntity.GetUserPermisions(user).CanUpdate);
+    },
+  };
+}
 
 const DESKTOP_CONTROL_OWNER = 'realtime.desktop-control';
 const DESKTOP_CONTROL_TOOL = 'ControlDesktop';
@@ -748,6 +765,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
     if (!IsDesktopGoalPromptProvider(rawProvider)) {
       return { Success: false, ErrorMessage: 'GraphQL AI provider is unavailable for desktop control planning.' };
     }
+    const goalProvider = createDesktopGoalPromptProvider(rawProvider);
 
     const visualGuidance = typeof params['visualGuidance'] === 'string' ? params['visualGuidance'].trim() : undefined;
     const normalizedGoal = normalizeGoalKey(goal);
@@ -842,7 +860,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
         Goal: goal,
         VisualGuidance: visualGuidance,
         Bridge: guardedBridge,
-        Provider: rawProvider,
+        Provider: goalProvider,
         MaxSteps: rawMaxSteps,
         EffortLevel: rawEffort,
         PreferredModels: rawModels,
@@ -857,7 +875,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
       Goal: goal,
       VisualGuidance: visualGuidance,
       Bridge: guardedBridge,
-      Provider: rawProvider,
+      Provider: goalProvider,
       MaxSteps: rawMaxSteps,
       EffortLevel: rawEffort,
       PreferredModels: rawModels,

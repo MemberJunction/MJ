@@ -12,6 +12,24 @@
             </mj-refresh-button>
             <button
                 mjButton
+                variant="outline"
+                size="sm"
+                type="button"
+                data-testid="open-guided-setup-btn"
+                (click)="OpenGuidedSetupWizard()">
+                <i class="fa-solid fa-wand-magic-sparkles"></i> Guided Setup
+            </button>
+            <button
+                mjButton
+                variant="outline"
+                size="sm"
+                type="button"
+                data-testid="toggle-setup-helper-btn"
+                (click)="ToggleSetupHelperPanel()">
+                <i class="fa-solid fa-sliders"></i> Setup Helper
+            </button>
+            <button
+                mjButton
                 variant="primary"
                 size="sm"
                 type="button"
@@ -323,6 +341,11 @@
                                             <i class="fa-solid fa-check"></i> Default Chat Agent
                                         </span>
                                     }
+                                    @if (IsSelectedAgentPaused) {
+                                        <span class="cos-pill cos-pill--warn" data-testid="agent-paused-pill">
+                                            <i class="fa-solid fa-pause"></i> Paused
+                                        </span>
+                                    }
                                 </div>
                                 @if (SelectedAgentEntity?.Description) {
                                     <p class="cos-agent-hero__desc">{{ SelectedAgentEntity?.Description }}</p>
@@ -331,6 +354,31 @@
                         </div>
 
                         <div class="cos-agent-hero__actions">
+                            <button
+                                mjButton
+                                [variant]="IsSelectedAgentPaused ? 'primary' : 'outline'"
+                                size="sm"
+                                type="button"
+                                [disabled]="IsTogglingPause || IsSelectedAgentDisabled"
+                                [title]="IsSelectedAgentDisabled ? 'Agent policy is disabled — re-enable in Advanced Settings' : ''"
+                                data-testid="agent-pause-toggle"
+                                (click)="ToggleSelectedAgentPause()">
+                                <i class="fa-solid" [class.fa-play]="IsSelectedAgentPaused" [class.fa-pause]="!IsSelectedAgentPaused"></i>
+                                {{ IsSelectedAgentPaused ? 'Resume Agent' : 'Pause Agent' }}
+                            </button>
+
+                            @if (SelectedAgentInboxAccount) {
+                                <button
+                                    mjButton
+                                    variant="outline"
+                                    size="sm"
+                                    type="button"
+                                    data-testid="agent-open-inbox-btn"
+                                    (click)="OpenSelectedAgentInbox()">
+                                    <i class="fa-solid fa-inbox"></i> Open Inbox
+                                </button>
+                            }
+
                             @if (CanSetSelectedAsDefaultChatAgent) {
                                 <button
                                     mjButton
@@ -387,6 +435,52 @@
                         </div>
                     </div>
 
+                    <!-- Simple / Advanced Mode Toggle -->
+                    <div class="cos-view-mode-bar" data-testid="agent-view-mode-toggle">
+                        <div class="cos-view-mode-segmented" role="group" aria-label="Agent view mode">
+                            <button
+                                type="button"
+                                class="cos-view-mode-btn"
+                                [class.cos-view-mode-btn--active]="ViewMode === 'simple'"
+                                [attr.aria-pressed]="ViewMode === 'simple'"
+                                data-testid="agent-mode-simple-btn"
+                                (click)="SetViewMode('simple')">
+                                <i class="fa-solid fa-sparkles" aria-hidden="true"></i> Simple Overview
+                            </button>
+                            <button
+                                type="button"
+                                class="cos-view-mode-btn"
+                                [class.cos-view-mode-btn--active]="ViewMode === 'advanced'"
+                                [attr.aria-pressed]="ViewMode === 'advanced'"
+                                data-testid="agent-mode-advanced-btn"
+                                (click)="SetViewMode('advanced')">
+                                <i class="fa-solid fa-sliders" aria-hidden="true"></i> Advanced Settings
+                            </button>
+                        </div>
+                    </div>
+
+                    @if (ViewMode === 'simple') {
+                        <mj-chief-of-staff-simple-agent-view
+                            [Provider]="ProviderToUse"
+                            [AgentID]="SelectedAgentID"
+                            [AgentName]="SelectedAgentName"
+                            [AgentEmail]="SelectedAgentEntity?.EmailAddress ?? null"
+                            [IsOwnedDerived]="IsSelectedAgentOwnedDerived"
+                            [PolicyEntity]="PolicyEntity"
+                            [PolicyChannelRows]="PolicyChannelRows"
+                            [PendingApprovalCount]="Metrics.PendingApprovalCount"
+                            [IsPaused]="IsSelectedAgentPaused"
+                            [IsTogglingPause]="IsTogglingPause"
+                            [RequireApprovalForExternalComms]="DraftPolicy.RequireApprovalForExternalComms"
+                            (OpenInboxRequested)="OpenSelectedAgentInbox($event)"
+                            (OpenAdvancedTabRequested)="OnOpenAdvancedFromSimple($event)"
+                            (TogglePauseRequested)="ToggleSelectedAgentPause()"
+                            (AgentInboxAccountResolved)="OnAgentInboxAccountResolved($event)"
+                            (EmailSaved)="OnSimpleEmailSaved($event)"
+                            (RulesUpdated)="OnSimpleRulesUpdated()"
+                            (BannerMessage)="OnSimpleBannerMessage($event)">
+                        </mj-chief-of-staff-simple-agent-view>
+                    } @else {
                     <!-- Accessible 4 Sub-Tabs -->
                     <div class="cos-subtabs" role="tablist" aria-label="Agent configuration sections">
                         <button
@@ -427,6 +521,18 @@
                             @if (PolicyDirty) {
                                 <span class="cos-pill cos-pill--warn">Unsaved</span>
                             }
+                        </button>
+                        <button
+                            type="button"
+                            class="cos-subtab-btn"
+                            role="tab"
+                            id="agent-tab-rules-simulator"
+                            [attr.aria-selected]="ActiveSubTab === 'rules-simulator'"
+                            aria-controls="agent-panel-rules-simulator"
+                            data-testid="agent-tab-rules-simulator"
+                            (click)="SetActiveSubTab('rules-simulator')">
+                            <i class="fa-solid fa-flask-vial"></i>
+                            Rules &amp; Simulator
                         </button>
                         <button
                             type="button"
@@ -1379,6 +1485,25 @@
                         }
 
                         <!-- SUB-TAB 4: SHARING -->
+                        <!-- SUB-TAB 3B: ADVANCED RULES & SIMULATOR -->
+                        @if (ActiveSubTab === 'rules-simulator') {
+                            <div
+                                role="tabpanel"
+                                id="agent-panel-rules-simulator"
+                                aria-labelledby="agent-tab-rules-simulator">
+                                <mj-chief-of-staff-rule-builder-simulator
+                                    [Provider]="ProviderToUse"
+                                    [AgentID]="SelectedAgentID"
+                                    [AgentName]="SelectedAgentName"
+                                    [IsOwnedDerived]="IsSelectedAgentOwnedDerived"
+                                    [PolicyEntity]="PolicyEntity"
+                                    [PolicyChannelRows]="PolicyChannelRows"
+                                    (RulesChanged)="OnSimpleRulesUpdated()"
+                                    (BannerMessage)="OnSimpleBannerMessage($event)">
+                                </mj-chief-of-staff-rule-builder-simulator>
+                            </div>
+                        }
+
                         <!-- SUB-TAB 4: CONNECTED ACCOUNTS -->
                         @if (ActiveSubTab === 'connected-accounts') {
                             <div class="cos-subtab-panel" role="tabpanel" id="agent-panel-connected-accounts" aria-labelledby="agent-tab-connected-accounts">
@@ -1511,6 +1636,7 @@
                             </div>
                         }
                     }
+                    }
                 }
             </section>
         </div>
@@ -1572,3 +1698,22 @@
     (Archived)="OnInstanceArchived()"
     (ChatToOnboard)="OnInstanceChatToOnboard($event)">
 </mj-agent-instance-editor-modal>
+
+<mj-cos-guided-setup-wizard
+    [Visible]="ShowGuidedSetupWizard"
+    [Provider]="Provider"
+    [OwnAgents]="GuidedSetupAgentOptions"
+    [InitialAgentID]="SelectedAgentID"
+    (Closed)="CloseGuidedSetupWizard()"
+    (Completed)="OnGuidedSetupCompleted($event)">
+</mj-cos-guided-setup-wizard>
+
+<mj-cos-setup-helper-panel
+    [Visible]="ShowSetupHelperPanel"
+    [Provider]="Provider"
+    [SelectedAgentID]="SelectedAgentID"
+    [SelectedAgentName]="SelectedAgentName"
+    ActivePage="My Agents"
+    (Closed)="CloseSetupHelperPanel()"
+    (ApplyDraftRequested)="OnSetupHelperApplyDraft($event)">
+</mj-cos-setup-helper-panel>

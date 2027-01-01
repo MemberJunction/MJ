@@ -1,17 +1,22 @@
 import { AgentRunner } from '@memberjunction/ai-agents';
 import { UserInfo, Metadata, RunView } from '@memberjunction/core';
 import { MJAIAgentRunStepEntity } from '@memberjunction/core-entities';
-import { ExecuteAgentResult, AgentExecutionProgressCallback, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import { ExecuteAgentParams, ExecuteAgentResult, AgentExecutionProgressCallback, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { AuditAnalyzer } from '../lib/audit-analyzer';
 import { ExecutionLogger } from '../lib/execution-logger';
 import { InitializeMJProvider } from '../lib/mj-provider';
 import { AgentInfo, ExecutionResult } from '../lib/output-formatter';
 import { ConsoleManager } from '../lib/console-manager';
+import { AwaitWithDeadline, CANCELLATION_GRACE_MS, DeadlineOutcome } from '../lib/run-deadline';
 import chalk from 'chalk';
 
 export interface AgentExecutionOptions {
   verbose?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /**
+   * Stop waiting after this many milliseconds. The run is cancelled, and the result is a failure
+   * that says so. Unset (or 0) waits for as long as the run takes.
+   */
   timeout?: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   conversationMessages?: Array<{ role: 'user' | 'assistant'; content: string }>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** Suppresses stdout progress updates (e.g. when `--format json` requires pure JSON stdout). */
@@ -161,8 +166,6 @@ Next steps:
         prompt: prompt.substring(0, 100) + (prompt.length > 100 ? '...' : '')
       });
 
-      const agentRunner = new AgentRunner();
-      
       const conversationMessages = this.buildConversationMessages(prompt, options);
       
       // Prepare progress callbacks
@@ -228,30 +231,23 @@ Next steps:
         }) as AgentExecutionProgressCallback
       };
 
+      let agentRunID: string | undefined;
+      const startRun = () => this.runAgentWithinTimeout(options.timeout, {
+        agent,
+        conversationMessages,
+        contextUser: this.contextUser!,
+        onProgress: callbacks.onProgress,
+        onAgentRunCreated: (id) => { agentRunID = id; },
+        // CLI executions always run Flow agents in-process ('inRun') so the caller receives the final result synchronously
+        agentTypeParams: { executionMode: 'inRun' },
+        payload: options.Payload
+      });
+
       // Suppress console output during agent execution unless verbose (and not suppressing stdout noise)
-      // CLI executions always run Flow agents in-process ('inRun') so the caller receives the final result synchronously
-      let executionResult: ExecuteAgentResult;
-      if (options.verbose && !options.SuppressProgress) {
-        executionResult = await agentRunner.RunAgent({
-          agent: agent,
-          conversationMessages,
-          contextUser: this.contextUser!,
-          onProgress: callbacks.onProgress,
-          agentTypeParams: { executionMode: 'inRun' },
-          payload: options.Payload
-        });
-      } else {
-        executionResult = await ConsoleManager.withSuppressedOutput(async () => {
-          return await agentRunner.RunAgent({
-            agent: agent,
-            conversationMessages,
-            contextUser: this.contextUser!,
-            onProgress: callbacks.onProgress,
-            agentTypeParams: { executionMode: 'inRun' },
-            payload: options.Payload
-          });
-        });
-      }
+      const outcome = options.verbose && !options.SuppressProgress
+        ? await startRun()
+        : await ConsoleManager.withSuppressedOutput(startRun);
+      const executionResult = outcome.Kind === 'StillRunning' ? undefined : outcome.Value;
 
       const duration = Date.now() - startTime;
 
@@ -312,7 +308,9 @@ Next steps:
         return result;
 
       } else {
-        const errorMessage = executionResult?.agentRun?.ErrorMessage || 'Unknown execution error';
+        const errorMessage = outcome.Kind === 'Finished'
+          ? executionResult?.agentRun?.ErrorMessage || 'Unknown execution error'
+          : this.describeTimeout(options.timeout ?? 0, outcome.Kind === 'StillRunning', agentRunID);
         logger.logError(errorMessage, 'AGENT');
 
         const result: ExecutionResult = {
@@ -393,6 +391,50 @@ Log file: ${logger.getLogFilePath()}${stackInfo}`);
     options: AgentExecutionOptions = {}
   ): Promise<ExecutionResult> {
     return this.ExecuteAgent(agentName, prompt, options);
+  }
+
+  /**
+   * Starts the run and waits for it, for no longer than `timeoutMs` when one is set. At the deadline
+   * the run is cancelled through its cancellation token and given {@link CANCELLATION_GRACE_MS} to
+   * stop and record that it was cancelled.
+   */
+  private async runAgentWithinTimeout(
+    timeoutMs: number | undefined,
+    params: ExecuteAgentParams
+  ): Promise<DeadlineOutcome<ExecuteAgentResult>> {
+    if (!timeoutMs || timeoutMs <= 0) {
+      return { Kind: 'Finished', Value: await new AgentRunner().RunAgent(params) };
+    }
+
+    const cancellation = new AbortController();
+    const run = new AgentRunner().RunAgent({
+      ...params,
+      cancellationToken: cancellation.signal,
+      // The framework has its own wall-clock limit (two hours by default), which would cut a longer
+      // --timeout short. Set just past ours, it leaves this deadline to fire first.
+      maxExecutionTimeMs: timeoutMs + CANCELLATION_GRACE_MS
+    });
+
+    const outcome = await AwaitWithDeadline(run, timeoutMs, () =>
+      cancellation.abort(`--timeout of ${timeoutMs}ms elapsed`)
+    );
+    if (outcome.Kind === 'StillRunning') {
+      // Nothing awaits the run any more, so report a failure that arrives before the process exits.
+      run.catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        process.stderr.write(`The agent run failed after the command stopped waiting for it: ${message}\n`);
+      });
+    }
+    return outcome;
+  }
+
+  /** The error for a run that hit `--timeout`, naming the run so it can be audited. */
+  private describeTimeout(timeoutMs: number, stillRunning: boolean, agentRunID: string | undefined): string {
+    const run = agentRunID ? `Agent run ${agentRunID}` : 'The agent run';
+    const state = stillRunning
+      ? `${run} had not stopped ${CANCELLATION_GRACE_MS}ms after it was cancelled, so its record may not be final.`
+      : `${run} was cancelled.`;
+    return `Timed out after ${timeoutMs}ms (--timeout). ${state} Pass a larger --timeout to let it run longer.`;
   }
 
   private async getSimilarAgentNames(searchName: string): Promise<string[]> {

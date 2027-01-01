@@ -33,6 +33,7 @@ import {
     MJWorkLogger, SharedProviderSource, WorkQueueEngine, WorkQueueHost, WorkQueueSweeper, type DeadLetteredEvent,
 } from '@memberjunction/work-queue-engine';
 import { RunConformanceChecks } from '@memberjunction/work-queue-core/testing';
+import { CreateThrowawayUser, RunCleanups, type CleanupFn } from './canon-wave1b-extraction.fixtures';
 import {
     APIKeyScopeAuthorizer, CreateWorkQueuePublishRouter, HandleWorkQueuePublish,
     type WorkQueuePublishDependencies, type WorkQueueRequestPayload,
@@ -484,9 +485,18 @@ async function createFixtures(provider: DatabaseProviderBase, user: UserInfo): P
 
 interface CreatedKey { ID: string; Hash: string }
 
-async function createApiKey(provider: DatabaseProviderBase, user: UserInfo, grantPublish: boolean, cleanup: Array<() => Promise<void>>): Promise<CreatedKey> {
+/**
+ * Creates a user API key owned by a new throwaway user (user API keys cannot belong to the system
+ * account) and registers the deletion of the key and then its owner. `ctx.User` does the writes and
+ * stays the publishing session user; the publish gate under test reads only the key's scopes.
+ */
+async function createApiKey(ctx: IntegrationCheckContext, provider: DatabaseProviderBase, grantPublish: boolean, cleanup: Array<() => Promise<void>>): Promise<CreatedKey> {
+    const user = ctx.User;
     const engine = GetAPIKeyEngine();
-    const created = await engine.CreateAPIKey({ UserId: user.ID, Label: `${PREFIX}rest-${grantPublish ? 'scoped' : 'unscoped'}` }, user);
+    const userCleanups: CleanupFn[] = [];
+    const owner = await CreateThrowawayUser(ctx, `wq-${grantPublish ? 'scoped' : 'unscoped'}-${Date.now()}`, userCleanups);
+    cleanup.push(() => RunCleanups(userCleanups, true));
+    const created = await engine.CreateAPIKey({ UserId: owner.ID, Label: `${PREFIX}rest-${grantPublish ? 'scoped' : 'unscoped'}` }, user);
     if (!created.Success || !created.RawKey || !created.APIKeyId) {
         throw new Error(`CreateAPIKey failed: ${created.Error}`);
     }
@@ -768,8 +778,8 @@ export const WorkQueueRuntimeChecks: NamedCheck[] = [
             const { Provider } = fx();
             const cleanup: Array<() => Promise<void>> = [];
             try {
-                const scoped = await createApiKey(Provider, ctx.User, true, cleanup);
-                const unscoped = await createApiKey(Provider, ctx.User, false, cleanup);
+                const scoped = await createApiKey(ctx, Provider, true, cleanup);
+                const unscoped = await createApiKey(ctx, Provider, false, cleanup);
                 await GetAPIKeyEngine().Config(true, ctx.User);
 
                 const accepted = await restPublish(ctx.User, NAMES.EventsTopic, scoped.Hash);
@@ -795,7 +805,7 @@ export const WorkQueueRuntimeChecks: NamedCheck[] = [
         Fn: async (ctx: IntegrationCheckContext) => {
             const cleanup: Array<() => Promise<void>> = [];
             try {
-                const scoped = await createApiKey(fx().Provider, ctx.User, true, cleanup);
+                const scoped = await createApiKey(ctx, fx().Provider, true, cleanup);
                 await GetAPIKeyEngine().Config(true, ctx.User);
                 const post = (baseUrl: string): Promise<globalThis.Response> => fetch(`${baseUrl}/topics/${NAMES.EventsTopic}/messages`, {
                     method: 'POST', headers: { 'content-type': 'application/json' },

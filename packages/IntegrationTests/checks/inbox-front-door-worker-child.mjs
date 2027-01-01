@@ -41,6 +41,7 @@ class IntegrationFileBackedVectorDB extends VectorDBBase {
     constructor(apiKey) {
         super(apiKey || 'it-file-vector-db');
     }
+    get RequiresAPIKey() { return false; }
     readStore() {
         try {
             const raw = fs.readFileSync(vecStoreFile, 'utf8');

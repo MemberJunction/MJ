@@ -355,8 +355,12 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: unit-shard-receipt-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard.index }}
+          # No run_attempt here: "Re-run failed jobs" runs only the failed shards, so the gate below
+          # must still find the receipts that the passing shards uploaded in an earlier attempt.
+          name: unit-shard-receipt-${{ github.run_id }}-${{ matrix.shard.index }}
           path: /tmp/unit-shard-receipt.json
+          # A re-run shard replaces its own earlier receipt.
+          overwrite: true
           retention-days: 3
 
   unit-tests:
@@ -398,7 +402,7 @@ jobs:
       - name: Download unit-test shard receipts
         uses: actions/download-artifact@v8
         with:
-          pattern: unit-shard-receipt-${{ github.run_id }}-${{ github.run_attempt }}-*
+          pattern: unit-shard-receipt-${{ github.run_id }}-*
           path: /tmp/unit-shard-receipts
 
       - name: Aggregate structured unit-test shard receipts

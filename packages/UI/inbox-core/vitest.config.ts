@@ -10,7 +10,7 @@ export default defineConfig({
     testTimeout: 30000,
     hookTimeout: 30000,
     restoreMocks: true,
-    include: ['src/**/__tests__/**/*.test.ts'],
+    include: ['src/**/__tests__/**/*.test.ts', 'src/**/*.dom.test.ts'],
     exclude: ['**/node_modules/**', '**/dist/**'],
   },
 });

@@ -40673,6 +40673,19 @@ export class MJAgentChannelEntity extends BaseEntity<MJAgentChannelEntityType> {
     get LinkedRecordUUID(): string | null {
         return this.Get('LinkedRecordUUID');
     }
+
+    /**
+    * * Field Name: CapabilityEnvelopeJSON
+    * * Display Name: Capability Envelope JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * IS-A Source: Inherited from MJ: Conversations
+    */
+    get CapabilityEnvelopeJSON(): string | null {
+        return this.Get('CapabilityEnvelopeJSON');
+    }
+    set CapabilityEnvelopeJSON(value: string | null) {
+        this.Set('CapabilityEnvelopeJSON', value);
+    }
 }
 
 
@@ -51135,6 +51148,19 @@ export class MJCommentEntity extends BaseEntity<MJCommentEntityType> {
     */
     get LinkedRecordUUID(): string | null {
         return this.Get('LinkedRecordUUID');
+    }
+
+    /**
+    * * Field Name: CapabilityEnvelopeJSON
+    * * Display Name: Capability Envelope JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * IS-A Source: Inherited from MJ: Conversations
+    */
+    get CapabilityEnvelopeJSON(): string | null {
+        return this.Get('CapabilityEnvelopeJSON');
+    }
+    set CapabilityEnvelopeJSON(value: string | null) {
+        this.Set('CapabilityEnvelopeJSON', value);
     }
 
     /**
@@ -70429,6 +70455,19 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
     */
     get LinkedRecordUUID(): string | null {
         return this.Get('LinkedRecordUUID');
+    }
+
+    /**
+    * * Field Name: CapabilityEnvelopeJSON
+    * * Display Name: Capability Envelope JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Server-persisted capability envelope JSON restricting allowed actions, sub-agents, skills, bound parameters, and realtime direct actions for all runs executed inside this conversation.
+    */
+    get CapabilityEnvelopeJSON(): string | null {
+        return this.Get('CapabilityEnvelopeJSON');
+    }
+    set CapabilityEnvelopeJSON(value: string | null) {
+        this.Set('CapabilityEnvelopeJSON', value);
     }
 
     /**
@@ -91768,6 +91807,19 @@ export class MJFieldSuggestionEntity extends BaseEntity<MJFieldSuggestionEntityT
     */
     get LinkedRecordUUID(): string | null {
         return this.Get('LinkedRecordUUID');
+    }
+
+    /**
+    * * Field Name: CapabilityEnvelopeJSON
+    * * Display Name: Capability Envelope JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * IS-A Source: Inherited from MJ: Conversations
+    */
+    get CapabilityEnvelopeJSON(): string | null {
+        return this.Get('CapabilityEnvelopeJSON');
+    }
+    set CapabilityEnvelopeJSON(value: string | null) {
+        this.Set('CapabilityEnvelopeJSON', value);
     }
 
     /**

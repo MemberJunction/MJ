@@ -417,7 +417,7 @@ if [ -f "turbo.json" ]; then
       const turbo = JSON.parse(fs.readFileSync('turbo.json', 'utf8'));
       const passThrough = new Set(turbo.globalPassThroughEnv || []);
       let changed = false;
-      for (const entry of ['AI_VENDOR_API_KEY__*', 'MJ_*', 'DB_*', 'CODEGEN_DB_*', 'GRAPHQL_*', 'OPEN_APP_*', 'GITHUB_TOKEN']) {
+      for (const entry of ['AI_VENDOR_API_KEY__*', 'ANTHROPIC_WORKSPACE_ID', 'MJ_*', 'DB_*', 'CODEGEN_DB_*', 'GRAPHQL_*', 'OPEN_APP_*', 'GITHUB_TOKEN']) {
         if (!passThrough.has(entry)) {
           passThrough.add(entry);
           changed = true;
@@ -457,7 +457,8 @@ node -e "
     'MJ_FROZEN_BLOCK_HMAC_SECRET', 'MJ_FROZEN_SNAPSHOT_SECRET',
     'MJ_DEV_AUTH_ENABLED', 'MJ_DEV_AUTH_ALLOW_DOCKER_BRIDGE',
     'AI_VENDOR_API_KEY__OpenAILLM', 'AI_VENDOR_API_KEY__AnthropicLLM',
-    'AI_VENDOR_API_KEY__GeminiLLM', 'AI_VENDOR_API_KEY__GroqLLM', 'AI_VENDOR_API_KEY__MistralLLM'
+    'AI_VENDOR_API_KEY__GeminiLLM', 'AI_VENDOR_API_KEY__GroqLLM', 'AI_VENDOR_API_KEY__MistralLLM',
+    'ANTHROPIC_WORKSPACE_ID'
   ];
   const generatedCollabSecret = crypto.randomBytes(32).toString('hex');
   const generatedFrozenSecret = crypto.randomBytes(32).toString('hex');

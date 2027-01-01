@@ -231,15 +231,18 @@ export class OpenConnectedAccountsRequestedEventArgs {
   constructor(public readonly Reason: 'EmptyOnboarding' | 'ChannelRegistry' | 'AccountReconnect') {}
 }
 
-/** Informational event emitted when navigation state changes (so L4A syncs `?view=&channel=&thread=`). */
+/** Informational event emitted when navigation state changes (so L4A syncs `?view=&channel=&account=&thread=`). */
 export class InboxViewStateChangedEventArgs {
   public readonly HasAttachmentsOnly?: boolean;
+  public readonly AccountID?: string | null;
   constructor(
     public readonly View: InboxViewKey,
     public readonly ChannelID: string | null,
     public readonly SelectedThreadID: string | null,
     hasAttachmentsOnly = false,
+    accountID: string | null = null,
   ) {
     this.HasAttachmentsOnly = hasAttachmentsOnly;
+    this.AccountID = accountID;
   }
 }

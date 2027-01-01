@@ -5,13 +5,15 @@
  * @module @memberjunction/record-set-processor
  */
 
-import { RegisterClass, SafeJSONParse, type FieldRuleSet } from '@memberjunction/global';
+import { RegisterClass, SafeJSONParse, UUIDsEqual, type FieldRuleSet } from '@memberjunction/global';
 import {
     BaseRemotableOperation,
     CheckBulkEditRuleSetAuthorization,
     DatabaseProviderBase,
     HasBulkEditAuthorization,
     IMetadataProvider,
+    IsAnonymousUserIdentity,
+    IsOwnerOrSystemUser,
     IsScopeLimitedBulkEditPrincipal,
     IsValidFieldRuleShape,
     RemoteOpServerContext,
@@ -260,9 +262,34 @@ async function saveControlAction(
     return { status: run.Status };
 }
 
+async function authorizeProcessRunControl(
+    processRunID: string | undefined,
+    user: UserInfo,
+    provider?: IMetadataProvider,
+): Promise<boolean> {
+    if (!user || !user.ID || user.IsActive === false || IsAnonymousUserIdentity(user)) {
+        return false;
+    }
+    if (!provider || !processRunID) {
+        return false;
+    }
+    if (IsOwnerOrSystemUser(user) || HasBulkEditAuthorization(user, RUN_RECORD_PROCESSES_AUTH_NAME, provider)) {
+        return true;
+    }
+    const run = await provider.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', user);
+    if (!(await run.Load(processRunID))) {
+        return false;
+    }
+    return Boolean(run.StartedByUserID && UUIDsEqual(run.StartedByUserID, user.ID));
+}
+
 /** Requests a graceful, resumable pause of a running process (honored at the next checkpoint). */
 @RegisterClass(BaseRemotableOperation, 'RecordProcess.PauseRun')
 export class RecordProcessPauseRunServerOperation extends RecordProcessPauseRunOperation {
+    protected override async Authorize(input: ProcessRunControlInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
+        return authorizeProcessRunControl(input?.processRunID, user, context?.provider);
+    }
+
     protected async InternalExecute(input: ProcessRunControlInput, provider: IMetadataProvider, user: UserInfo): Promise<ProcessRunControlOutput> {
         return applyControlAction(input.processRunID, 'Pause', provider, user);
     }
@@ -271,6 +298,10 @@ export class RecordProcessPauseRunServerOperation extends RecordProcessPauseRunO
 /** Requests terminal cancellation of a running or paused process (wins races against pause). */
 @RegisterClass(BaseRemotableOperation, 'RecordProcess.CancelRun')
 export class RecordProcessCancelRunServerOperation extends RecordProcessCancelRunOperation {
+    protected override async Authorize(input: ProcessRunControlInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
+        return authorizeProcessRunControl(input?.processRunID, user, context?.provider);
+    }
+
     protected async InternalExecute(input: ProcessRunControlInput, provider: IMetadataProvider, user: UserInfo): Promise<ProcessRunControlOutput> {
         return applyControlAction(input.processRunID, 'Cancel', provider, user);
     }
@@ -279,6 +310,10 @@ export class RecordProcessCancelRunServerOperation extends RecordProcessCancelRu
 /** Clears a paused run's pause intent so unfinished work can resume on the same ProcessRun. */
 @RegisterClass(BaseRemotableOperation, 'RecordProcess.ResumeRun')
 export class RecordProcessResumeRunServerOperation extends RecordProcessResumeRunOperation {
+    protected override async Authorize(input: ProcessRunControlInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
+        return authorizeProcessRunControl(input?.processRunID, user, context?.provider);
+    }
+
     protected async InternalExecute(input: ProcessRunControlInput, provider: IMetadataProvider, user: UserInfo): Promise<ProcessRunControlOutput> {
         return applyControlAction(input.processRunID, 'Resume', provider, user);
     }

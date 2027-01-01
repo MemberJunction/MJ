@@ -10,6 +10,7 @@ import type { ValueConstraint, ResolvedConstraint } from './value-constraint.js'
 import { OutputTargets, type OutputTarget } from './output-target.js';
 import { ConfidenceFloor, type LowConfidencePolicy } from './confidence-floor.js';
 
+/** Full specification for a Feature Pipeline, defining context, prompt, outputs, caching, and governance. */
 export interface DataFeatureSpec {
   Name: string;
   Description: string;
@@ -118,8 +119,6 @@ export interface DataFeatureActivation {
 
 /** Every Activation.Metric value; typed by the entity union, so a CHECK change that drops one is a compile error. */
 const ACTIVATION_METRICS: ReadonlyArray<DataFeatureActivation['Metric']> = ['accuracy'];
-
-/** Allowed PII policy profiles (mirrors `@memberjunction/pii-protection`'s `PIIPolicyProfile` union with zero runtime import). */
 const VALID_PII_PROFILES: ReadonlyArray<PIIPolicyProfile> = [
   'StructuredPII',
   'CredentialsOnly',
@@ -127,67 +126,35 @@ const VALID_PII_PROFILES: ReadonlyArray<PIIPolicyProfile> = [
   'HIPAA_SafeHarbor',
   'PCIDSS',
 ];
-
-/** Profiles that require Stage-2 semantic/fail-closed detection and therefore cannot set `EnableStage2: false`. */
 const STAGE2_REQUIRED_PII_PROFILES: ReadonlySet<PIIPolicyProfile> = new Set([
   'HIPAA_SafeHarbor',
   'EnterpriseNER',
   'PCIDSS',
 ]);
-
-/** Stage-1 deterministic structured PII and credential entity types (mirrors `@memberjunction/pii-protection`). */
 const STAGE1_PII_ENTITY_TYPES: ReadonlySet<string> = new Set([
-  'US_SSN',
-  'US_ITIN',
-  'US_EIN',
-  'CREDIT_CARD',
-  'IBAN_CODE',
-  'US_NPI',
-  'US_ABA_ROUTING',
-  'EMAIL_ADDRESS',
-  'PHONE_NUMBER',
-  'IP_ADDRESS',
-  'US_PASSPORT',
-  'US_DRIVER_LICENSE',
-  'API_KEY',
-  'JWT',
-  'BEARER_TOKEN',
-  'PEM_PRIVATE_KEY',
+  'US_SSN', 'US_ITIN', 'US_EIN', 'CREDIT_CARD', 'IBAN_CODE', 'US_NPI', 'US_ABA_ROUTING',
+  'EMAIL_ADDRESS', 'PHONE_NUMBER', 'IP_ADDRESS', 'US_PASSPORT', 'US_DRIVER_LICENSE',
+  'API_KEY', 'JWT', 'BEARER_TOKEN', 'PEM_PRIVATE_KEY',
 ]);
-
-/** Stage-2 semantic/unstructured entity types that cannot be detected when `EnableStage2: false`. */
 const STAGE2_SEMANTIC_PII_ENTITY_TYPES: ReadonlySet<string> = new Set([
-  'PERSON',
-  'LOCATION',
-  'ORGANIZATION',
-  'DATE_TIME',
-  'FINANCIAL_ACCOUNT',
-  'MEDICAL_CONDITION',
-  'MEDICAL_MEDICATION',
-  'US_MBI',
-  'HEALTH_PLAN_ID',
-  'MRN',
+  'PERSON', 'LOCATION', 'ORGANIZATION', 'DATE_TIME', 'FINANCIAL_ACCOUNT',
+  'MEDICAL_CONDITION', 'MEDICAL_MEDICATION', 'US_MBI', 'HEALTH_PLAN_ID', 'MRN',
 ]);
-
-/** All built-in Stage-1 and Stage-2 PIIEntityType values accepted by `PIIProtection.EntityTypes`. */
 const VALID_BUILT_IN_PII_ENTITY_TYPES: ReadonlyArray<string> = [
   ...STAGE1_PII_ENTITY_TYPES,
   ...STAGE2_SEMANTIC_PII_ENTITY_TYPES,
 ];
 
 function isValidPIIEntityTypeSpecValue(value: unknown): boolean {
-  if (typeof value !== 'string') {
-    return false;
-  }
+  if (typeof value !== 'string') return false;
   const upper = value.trim().toUpperCase();
-  if (upper.length === 0) {
-    return false;
-  }
-  if (STAGE1_PII_ENTITY_TYPES.has(upper) || STAGE2_SEMANTIC_PII_ENTITY_TYPES.has(upper)) {
-    return true;
-  }
+  if (upper.length === 0) return false;
+  if (STAGE1_PII_ENTITY_TYPES.has(upper) || STAGE2_SEMANTIC_PII_ENTITY_TYPES.has(upper)) return true;
   return upper.startsWith('CUSTOM:') && upper.slice('CUSTOM:'.length).trim().length > 0;
 }
+const VALID_TARGET_MODES: ReadonlyArray<string> = ['field', 'child', 'tags'];
+const VALID_FEATURE_KINDS: ReadonlyArray<string> = ['numeric', 'categorical', 'embedding', 'llm-derived', 'decision-derived'];
+const FORBIDDEN_REF_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /** The pipeline type a spec without `PipelineType` runs as. */
 export const LLM_PIPELINE_TYPE = 'LLM';
@@ -205,8 +172,10 @@ export function IsDecisionPipelineType(pipelineType: string | null | undefined):
   return typeof pipelineType === 'string' && pipelineType.trim().toLowerCase() === DECISION_PIPELINE_TYPE.toLowerCase();
 }
 
+/** Predictive Studio semantic classification for a derived feature output. */
 export type FeatureKind = 'numeric' | 'categorical' | 'embedding' | 'llm-derived' | 'decision-derived';
 
+/** Specification for a single output produced per record by a Feature Pipeline. */
 export interface DataFeatureOutput {
   /** Result path, e.g. "$.seniority". */
   Ref: string;
@@ -214,7 +183,6 @@ export interface DataFeatureOutput {
   Name: string;
   /** Narrowing/policy ON TOP of what field metadata already implies (D23). */
   Constraint?: ValueConstraint;
-  /** Where this output lands (D19). */
   /** Where the value is written. Absent = feature value only: the value lives only in MJ: Feature Values. */
   Target?: OutputTarget;
   /** How Predictive Studio should treat it when consumed as a model feature. */
@@ -229,7 +197,7 @@ export interface DataFeatureOutput {
   OnLowConfidence?: LowConfidencePolicy;
 }
 
-/** Structured validation issue surfaced by validateSpec. */
+/** Structured validation issue surfaced by {@link ValidateSpec}. */
 export interface SpecValidationIssue {
   Field?: string;
   Path: string;
@@ -255,7 +223,47 @@ export interface EntityMetadataStub {
   Fields: FieldMetadataStub[];
 }
 
+/** Lookup callback resolving a field name to its metadata stub. */
 export type FieldResolver = (fieldName: string) => FieldMetadataStub | undefined;
+
+interface SpecValidationContext {
+  entityName: string;
+  hasFieldMetadata: boolean;
+  resolveField: FieldResolver;
+  isLLMPipeline: boolean;
+  outputCount: number;
+  seenNames: Set<string>;
+  issues: SpecValidationIssue[];
+}
+
+function specErr(Path: string, Message: string, FixRecommendation: string, Field?: string): SpecValidationIssue {
+  return Field !== undefined
+    ? { Field, Path, Message, FixRecommendation, Severity: 'error' }
+    : { Path, Message, FixRecommendation, Severity: 'error' };
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isLLMSpec(spec: DataFeatureSpec): boolean {
+  // A PipelineType that is not a string is reported by validatePipelineType; here it is simply not the LLM type
+  const pipelineType: unknown = spec.PipelineType;
+  return (pipelineType === undefined || pipelineType === null || typeof pipelineType === 'string') && IsLLMPipelineType(spec.PipelineType);
+}
+
+function createFieldResolver(entityInfo?: EntityMetadataStub, fieldResolver?: FieldResolver): FieldResolver {
+  if (fieldResolver) return fieldResolver;
+  if (!entityInfo) return () => undefined;
+  return (fieldName: string) => {
+    const lower = fieldName.toLowerCase();
+    return entityInfo.Fields.find(f => f.Name.toLowerCase() === lower);
+  };
+}
 
 /**
  * Pure validator for a DataFeatureSpec against optional entity metadata.
@@ -266,372 +274,279 @@ export function ValidateSpec(
   entityInfo?: EntityMetadataStub,
   fieldResolver?: FieldResolver
 ): SpecValidationIssue[] {
-  const issues: SpecValidationIssue[] = [];
-
-  if (!spec.Name || spec.Name.trim().length === 0) {
-    issues.push({
-      Path: 'Name',
-      Message: 'DataFeatureSpec Name is required.',
-      FixRecommendation: 'Provide a descriptive name for the feature pipeline.',
-      Severity: 'error',
-    });
-  }
-
-  if (!spec.PromptID || spec.PromptID.trim().length === 0) {
-    issues.push({
-      Path: 'PromptID',
-      Message: 'DataFeatureSpec PromptID is required.',
-      FixRecommendation: 'Select or configure an AI Prompt to execute for this pipeline.',
-      Severity: 'error',
-    });
-  }
-
-  const pipelineTypeIssue = validatePipelineType(spec);
-  if (pipelineTypeIssue) {
-    issues.push(pipelineTypeIssue);
-  }
-
-  issues.push(...validateRecordAsUserMessage(spec));
-  issues.push(...validateEscalation(spec));
-  issues.push(...validateActivation(spec));
-  issues.push(...validateUnattended(spec));
-  issues.push(...validatePIIProtection(spec));
-
-  if (!spec.Outputs || spec.Outputs.length === 0) {
-    issues.push({
-      Path: 'Outputs',
-      Message: 'DataFeatureSpec Outputs must contain at least one output definition.',
-      FixRecommendation: 'Add at least one output target to specify where computed values land.',
-      Severity: 'error',
-    });
-  }
-
-  const resolveField = (fieldName: string): FieldMetadataStub | undefined => {
-    if (fieldResolver) {
-      return fieldResolver(fieldName);
-    }
-    if (entityInfo) {
-      const lower = fieldName.toLowerCase();
-      return entityInfo.Fields.find(f => f.Name.toLowerCase() === lower);
-    }
-    return undefined;
+  const ctx: SpecValidationContext = {
+    entityName: entityInfo?.Name ?? 'unknown',
+    hasFieldMetadata: Boolean(entityInfo || fieldResolver),
+    resolveField: createFieldResolver(entityInfo, fieldResolver),
+    isLLMPipeline: isLLMSpec(spec),
+    outputCount: spec.Outputs?.length ?? 0,
+    seenNames: new Set<string>(),
+    issues: [],
   };
 
-  // Validate Caching KeyFields
-  if (spec.Caching?.KeyFields && spec.Caching.KeyFields.length > 0 && (entityInfo || fieldResolver)) {
-    for (const keyField of spec.Caching.KeyFields) {
-      const field = resolveField(keyField);
-      if (!field) {
-        issues.push({
-          Field: keyField,
-          Path: `Caching.KeyFields[${keyField}]`,
-          Message: `Caching KeyField '${keyField}' does not exist on entity '${entityInfo?.Name ?? 'unknown'}'.`,
-          FixRecommendation: `Ensure KeyFields only names existing columns on the entity.`,
-          Severity: 'error',
-        });
-      }
-    }
-  }
+  validateTopLevelSpec(spec, ctx.issues);
+  validateCachingKeyFields(spec.Caching?.KeyFields, ctx);
 
-  // Validate Outputs
   if (spec.Outputs && spec.Outputs.length > 0) {
-    const seenNames = new Set<string>();
-    // A PipelineType that is not a string is reported by validatePipelineType; here it is simply not the LLM type
-    const pipelineType: unknown = spec.PipelineType;
-    const isLLMPipeline = (pipelineType === undefined || pipelineType === null || typeof pipelineType === 'string') && IsLLMPipelineType(spec.PipelineType);
-
     for (let i = 0; i < spec.Outputs.length; i++) {
-      const out = spec.Outputs[i];
-      const basePath = `Outputs[${i}]`;
-
-      if (!out.Name || out.Name.trim().length === 0) {
-        issues.push({
-          Path: `${basePath}.Name`,
-          Message: `Output at index ${i} has an empty Name.`,
-          FixRecommendation: 'Assign a stable, non-empty Name to the output.',
-          Severity: 'error',
-        });
-      } else if (seenNames.has(out.Name.toLowerCase())) {
-        issues.push({
-          Field: out.Name,
-          Path: `${basePath}.Name`,
-          Message: `Duplicate output Name '${out.Name}'. Output names must be unique within a pipeline.`,
-          FixRecommendation: 'Provide a distinct Name for each output definition.',
-          Severity: 'error',
-        });
-      } else {
-        seenNames.add(out.Name.toLowerCase());
-      }
-
-      if (!out.Ref || out.Ref.trim().length === 0) {
-        issues.push({
-          Path: `${basePath}.Ref`,
-          Message: `Output '${out.Name || i}' has an empty result path Ref.`,
-          FixRecommendation: 'Specify a result path like "$.value" or "$.summary".',
-          Severity: 'error',
-        });
-      } else {
-        const segments = out.Ref.split(/[.\[\]]+/).filter(Boolean);
-        if (segments.some(seg => seg === '__proto__' || seg === 'constructor' || seg === 'prototype')) {
-          issues.push({
-            Path: `${basePath}.Ref`,
-            Message: `Output '${out.Name || i}' has an invalid result path Ref '${out.Ref}': prototype pollution property names ('__proto__', 'constructor', 'prototype') are forbidden.`,
-            FixRecommendation: 'Remove forbidden property names from the result path Ref.',
-            Severity: 'error',
-          });
-        }
-      }
-
-      // Target mode validation
-      if (!OutputTargets.HasWriteTarget(out)) {
-        const name = out.Name || String(i);
-        const c = out.Constraint;
-        if (c?.Type === 'enum' && c.FromFieldMetadata) {
-          issues.push({
-            Path: `${basePath}.Constraint`,
-            Message: `Output '${name}' has no write target, so its enum constraint cannot read a field's value list: list Constraint.Values, or give the output a field target.`,
-            FixRecommendation: 'List Constraint.Values, or give the output a field target.',
-            Severity: 'error',
-          });
-        }
-        if (c?.Type === 'lookup' && !c.Entity) {
-          issues.push({
-            Path: `${basePath}.Constraint`,
-            Message: `Output '${name}' has no write target, so its lookup constraint has no entity: set Constraint.Entity, or give the output a field target.`,
-            FixRecommendation: 'Set Constraint.Entity, or give the output a field target.',
-            Severity: 'error',
-          });
-        }
-      }
-
-      if (OutputTargets.HasWriteTarget(out)) {
-        interface TargetWithMode {
-          Mode?: string;
-        }
-        const targetWithMode: TargetWithMode = out.Target;
-        const validModes: ReadonlyArray<string> = ['field', 'child', 'tags'];
-        if (!targetWithMode.Mode || !validModes.includes(targetWithMode.Mode)) {
-          issues.push({
-            Path: `${basePath}.Target.Mode`,
-            Message: `Output '${out.Name || i}' has an invalid or missing target Mode '${targetWithMode.Mode ?? ''}'. Expected one of: ${validModes.join(', ')}.`,
-            FixRecommendation: 'Configure Target.Mode as "field", "child", or "tags".',
-            Severity: 'error',
-          });
-        }
-
-        if (out.Target.Mode === 'field') {
-          const targetField = out.Target.EntityFieldName;
-          if (!targetField || targetField.trim().length === 0) {
-            issues.push({
-              Path: `${basePath}.Target.EntityFieldName`,
-              Message: `Field target for output '${out.Name}' must specify EntityFieldName.`,
-              FixRecommendation: 'Specify the name of the column on the entity to write to.',
-              Severity: 'error',
-            });
-          } else if (entityInfo || fieldResolver) {
-            const field = resolveField(targetField);
-            if (!field) {
-              issues.push({
-                Field: targetField,
-                Path: `${basePath}.Target.EntityFieldName`,
-                Message: `Target field '${targetField}' does not exist on entity '${entityInfo?.Name ?? 'unknown'}'.`,
-                FixRecommendation: `Target an existing column on the entity or create a migration to add it.`,
-                Severity: 'error',
-              });
-            } else {
-              // Check virtual column
-              if (field.IsVirtual) {
-                issues.push({
-                  Field: targetField,
-                  Path: `${basePath}.Target.EntityFieldName`,
-                  Message: `Target field '${targetField}' is a virtual/view column and cannot be written to.`,
-                  FixRecommendation: `Target a base-table column on this entity or write to a child entity instead.`,
-                  Severity: 'error',
-                });
-              }
-
-              // Lookup settings on a field that is not a foreign key (#5831)
-              const lookupIssue = ValidateLookupSettingsOnNonFK(out.Target, field, targetField, basePath);
-              if (lookupIssue) {
-                issues.push(lookupIssue);
-              }
-
-              // Check FK resolution
-              const isFK = Boolean(field.RelatedEntity || field.RelatedEntityID);
-              if (isFK && out.Target.LookupMatchField === '') {
-                issues.push({
-                  Field: targetField,
-                  Path: `${basePath}.Target.LookupMatchField`,
-                  Message: `Foreign key field '${targetField}' has an empty LookupMatchField.`,
-                  FixRecommendation: `Specify the column on the related entity to match against (default is 'Name').`,
-                  Severity: 'error',
-                });
-              }
-
-              // Check type compatibility
-              if (out.Constraint && field.TSType) {
-                const typeIssue = checkTypeCompatibility(out.Constraint, field.TSType, targetField);
-                if (typeIssue) {
-                  issues.push({
-                    Field: targetField,
-                    Path: `${basePath}.Constraint`,
-                    Message: typeIssue.message,
-                    FixRecommendation: typeIssue.fix,
-                    Severity: 'error',
-                  });
-                }
-              }
-            }
-          }
-        } else if (out.Target.Mode === 'child') {
-          if (!out.Target.EntityName || out.Target.EntityName.trim().length === 0) {
-            issues.push({
-              Path: `${basePath}.Target.EntityName`,
-              Message: `Child target for output '${out.Name}' must specify EntityName.`,
-              FixRecommendation: 'Specify the child entity to insert rows into.',
-              Severity: 'error',
-            });
-          }
-          if (!out.Target.ParentField || out.Target.ParentField.trim().length === 0) {
-            issues.push({
-              Path: `${basePath}.Target.ParentField`,
-              Message: `Child target for output '${out.Name}' must specify ParentField.`,
-              FixRecommendation: 'Specify the foreign key field on the child entity linking back to the parent record.',
-              Severity: 'error',
-            });
-          }
-          if (!out.Target.Map || Object.keys(out.Target.Map).length === 0) {
-            issues.push({
-              Path: `${basePath}.Target.Map`,
-              Message: `Child target for output '${out.Name}' must specify at least one field mapping in Map.`,
-              FixRecommendation: 'Map at least one field from the result to the child record.',
-              Severity: 'error',
-            });
-          }
-        } else if (out.Target.Mode === 'tags') {
-          if (!out.Target.RootTagID || out.Target.RootTagID.trim().length === 0) {
-            issues.push({
-              Path: `${basePath}.Target.RootTagID`,
-              Message: `Tag target for output '${out.Name}' requires a RootTagID.`,
-              FixRecommendation: 'Specify the root tag UUID to constrain tag creation/matching to a valid taxonomy subtree.',
-              Severity: 'error',
-            });
-          }
-        }
-      }
-
-      if (out.FeatureKind !== undefined) {
-        const validFeatureKinds: ReadonlyArray<string> = ['numeric', 'categorical', 'embedding', 'llm-derived', 'decision-derived'];
-        if (!validFeatureKinds.includes(out.FeatureKind)) {
-          issues.push({
-            Path: `${basePath}.FeatureKind`,
-            Message: `Output '${out.Name}' has invalid FeatureKind '${out.FeatureKind}'.`,
-            FixRecommendation: `Specify one of: ${validFeatureKinds.join(', ')}.`,
-            Severity: 'error',
-          });
-        }
-      }
-
-      // A result path names a property of the result: "$." or "$[" after the root, never "$" alone or "$name"
-      if (out.ConfidenceRef !== undefined && (typeof out.ConfidenceRef !== 'string' || !/^\$(\.|\[)./.test(out.ConfidenceRef))) {
-        issues.push({
-          Path: `${basePath}.ConfidenceRef`,
-          Message: `Output '${out.Name}' has an invalid ConfidenceRef '${String(out.ConfidenceRef)}'.`,
-          FixRecommendation: 'Use a result path such as "$.confidence" or "$.items[0].confidence".',
-          Severity: 'error',
-        });
-      }
-
-      issues.push(...ConfidenceFloor.Validate(out, basePath, isLLMPipeline, spec.Outputs.length));
-
-      // The validator writes each item's canonical value back at ItemRef, so it must be one property of the item
-      const itemRef = out.Constraint && (out.Constraint.Type === 'enum' || out.Constraint.Type === 'lookup') ? out.Constraint.ItemRef : undefined;
-      if (itemRef !== undefined && !/^\$\.[A-Za-z0-9_]+$/.test(itemRef)) {
-        issues.push({
-          Path: `${basePath}.Constraint.ItemRef`,
-          Message: `Output '${out.Name}' has an ItemRef '${itemRef}' that is not one property of the item.`,
-          FixRecommendation: 'Use one property of each item, such as "$.JobFunctionID".',
-          Severity: 'error',
-        });
-      }
-
-
-
-      // Constraint bounds validation
-      if (out.Constraint) {
-        if (out.Constraint.Type === 'enum') {
-          if (!out.Constraint.FromFieldMetadata && (!out.Constraint.Values || out.Constraint.Values.length === 0)) {
-            issues.push({
-              Path: `${basePath}.Constraint.Values`,
-              Message: `Enum constraint on output '${out.Name}' has no values and FromFieldMetadata is false.`,
-              FixRecommendation: 'Provide a list of allowed enum values or set FromFieldMetadata: true.',
-              Severity: 'error',
-            });
-          }
-          if (out.Constraint.ValueDescriptions !== undefined) {
-            if (
-              typeof out.Constraint.ValueDescriptions !== 'object' ||
-              out.Constraint.ValueDescriptions === null ||
-              Array.isArray(out.Constraint.ValueDescriptions)
-            ) {
-              issues.push({
-                Path: `${basePath}.Constraint.ValueDescriptions`,
-                Message: `Enum constraint ValueDescriptions on output '${out.Name}' must be an object mapping enum values to string descriptions.`,
-                FixRecommendation: 'Provide an object mapping each allowed value to its description.',
-                Severity: 'error',
-              });
-            }
-          }
-        } else if (out.Constraint.Type === 'numeric' || out.Constraint.Type === 'money') {
-          if (out.Constraint.Min !== undefined && out.Constraint.Max !== undefined && out.Constraint.Min > out.Constraint.Max) {
-            issues.push({
-              Path: `${basePath}.Constraint.Min`,
-              Message: `Numeric/money constraint Min (${out.Constraint.Min}) is greater than Max (${out.Constraint.Max}) on output '${out.Name}'.`,
-              FixRecommendation: 'Ensure Min is less than or equal to Max.',
-              Severity: 'error',
-            });
-          }
-          if (out.Constraint.Type === 'numeric' && out.Constraint.Levels !== undefined) {
-            if (
-              !Array.isArray(out.Constraint.Levels) ||
-              out.Constraint.Levels.length < 2 ||
-              out.Constraint.Levels.length > 10 ||
-              out.Constraint.Levels.some(l => typeof l !== 'string' || l.trim().length === 0)
-            ) {
-              issues.push({
-                Path: `${basePath}.Constraint.Levels`,
-                Message: `Numeric constraint Levels on output '${out.Name}' must be an array of 2 to 10 non-empty strings.`,
-                FixRecommendation: 'Provide between 2 and 10 level descriptions, e.g. ["Low", "Medium", "High"].',
-                Severity: 'error',
-              });
-            }
-          }
-        } else if (out.Constraint.Type === 'boolean') {
-          if (out.Constraint.Threshold !== undefined) {
-            if (typeof out.Constraint.Threshold !== 'number' || isNaN(out.Constraint.Threshold) || out.Constraint.Threshold < 0 || out.Constraint.Threshold > 1) {
-              issues.push({
-                Path: `${basePath}.Constraint.Threshold`,
-                Message: `Boolean constraint Threshold on output '${out.Name}' must be a number between 0 and 1.`,
-                FixRecommendation: 'Provide a number between 0 and 1, or omit to default to 0.5.',
-                Severity: 'error',
-              });
-            }
-          }
-        }
-
-        if (out.Constraint.OnViolation === 'coerce-to-other' && out.Constraint.Type !== 'enum') {
-          issues.push({
-            Path: `${basePath}.Constraint.OnViolation`,
-            Message: `Violation policy 'coerce-to-other' is only valid for 'enum' constraints, but output '${out.Name}' has constraint type '${out.Constraint.Type}'.`,
-            FixRecommendation: "Use 'fail' or 'null' for non-enum constraints, or change constraint type to 'enum'.",
-            Severity: 'error',
-          });
-        }
-      }
+      validateSingleOutput(spec.Outputs[i], i, ctx);
     }
   }
 
-  return issues;
+  return ctx.issues;
+}
+
+function validateTopLevelSpec(spec: DataFeatureSpec, issues: SpecValidationIssue[]): void {
+  if (!spec.Name || spec.Name.trim().length === 0) {
+    issues.push(specErr('Name', 'DataFeatureSpec Name is required.', 'Provide a descriptive name for the feature pipeline.'));
+  }
+  if (!spec.PromptID || spec.PromptID.trim().length === 0) {
+    issues.push(specErr('PromptID', 'DataFeatureSpec PromptID is required.', 'Select or configure an AI Prompt to execute for this pipeline.'));
+  }
+  validatePipelineType(spec, issues);
+  validateRecordAsUserMessage(spec, issues);
+  validateEscalation(spec, issues);
+  validateActivation(spec, issues);
+  validateUnattended(spec, issues);
+  validatePIIProtection(spec, issues);
+
+  if (!spec.Outputs || spec.Outputs.length === 0) {
+    issues.push(specErr('Outputs', 'DataFeatureSpec Outputs must contain at least one output definition.', 'Add at least one output target to specify where computed values land.'));
+  }
+}
+
+function validateCachingKeyFields(keyFields: string[] | undefined, ctx: SpecValidationContext): void {
+  if (!ctx.hasFieldMetadata || !keyFields || keyFields.length === 0) return;
+  for (const keyField of keyFields) {
+    if (!ctx.resolveField(keyField)) {
+      ctx.issues.push(specErr(
+        `Caching.KeyFields[${keyField}]`,
+        `Caching KeyField '${keyField}' does not exist on entity '${ctx.entityName}'.`,
+        'Ensure KeyFields only names existing columns on the entity.',
+        keyField
+      ));
+    }
+  }
+}
+
+function validateSingleOutput(out: DataFeatureOutput, index: number, ctx: SpecValidationContext): void {
+  const basePath = `Outputs[${index}]`;
+  validateOutputName(out, index, basePath, ctx);
+  validateOutputRef(out, index, basePath, ctx.issues);
+  validateOutputTarget(out, index, basePath, ctx);
+  validateOutputDetails(out, basePath, ctx);
+  validateOutputConstraint(out, basePath, ctx.issues);
+}
+
+function validateOutputName(out: DataFeatureOutput, index: number, basePath: string, ctx: SpecValidationContext): void {
+  if (!out.Name || out.Name.trim().length === 0) {
+    ctx.issues.push(specErr(`${basePath}.Name`, `Output at index ${index} has an empty Name.`, 'Assign a stable, non-empty Name to the output.'));
+    return;
+  }
+  const lowerName = out.Name.toLowerCase();
+  if (ctx.seenNames.has(lowerName)) {
+    ctx.issues.push(specErr(
+      `${basePath}.Name`,
+      `Duplicate output Name '${out.Name}'. Output names must be unique within a pipeline.`,
+      'Provide a distinct Name for each output definition.',
+      out.Name
+    ));
+    return;
+  }
+  ctx.seenNames.add(lowerName);
+}
+
+function validateOutputRef(out: DataFeatureOutput, index: number, basePath: string, issues: SpecValidationIssue[]): void {
+  const outputLabel = out.Name || index;
+  if (!out.Ref || out.Ref.trim().length === 0) {
+    issues.push(specErr(
+      `${basePath}.Ref`,
+      `Output '${outputLabel}' has an empty result path Ref.`,
+      'Specify a result path like "$.value" or "$.summary".'
+    ));
+    return;
+  }
+  const segments = out.Ref.split(/[.\[\]]+/).filter(Boolean);
+  if (segments.some(seg => FORBIDDEN_REF_SEGMENTS.has(seg))) {
+    issues.push(specErr(
+      `${basePath}.Ref`,
+      `Output '${outputLabel}' has an invalid result path Ref '${out.Ref}': prototype pollution property names ('__proto__', 'constructor', 'prototype') are forbidden.`,
+      'Remove forbidden property names from the result path Ref.'
+    ));
+  }
+}
+
+function validateTargetlessOutput(out: DataFeatureOutput, index: number, basePath: string, issues: SpecValidationIssue[]): void {
+  const name = out.Name || String(index);
+  const c = out.Constraint;
+  if (c?.Type === 'enum' && c.FromFieldMetadata) {
+    issues.push(specErr(
+      `${basePath}.Constraint`,
+      `Output '${name}' has no write target, so its enum constraint cannot read a field's value list: list Constraint.Values, or give the output a field target.`,
+      'List Constraint.Values, or give the output a field target.'
+    ));
+  }
+  if (c?.Type === 'lookup' && !c.Entity) {
+    issues.push(specErr(
+      `${basePath}.Constraint`,
+      `Output '${name}' has no write target, so its lookup constraint has no entity: set Constraint.Entity, or give the output a field target.`,
+      'Set Constraint.Entity, or give the output a field target.'
+    ));
+  }
+}
+
+function validateOutputTarget(out: DataFeatureOutput, index: number, basePath: string, ctx: SpecValidationContext): void {
+  if (!OutputTargets.HasWriteTarget(out)) {
+    validateTargetlessOutput(out, index, basePath, ctx.issues);
+    return;
+  }
+
+  const targetMode: string | undefined = out.Target.Mode;
+  if (!targetMode || !VALID_TARGET_MODES.includes(targetMode)) {
+    ctx.issues.push(specErr(
+      `${basePath}.Target.Mode`,
+      `Output '${out.Name || index}' has an invalid or missing target Mode '${targetMode ?? ''}'. Expected one of: ${VALID_TARGET_MODES.join(', ')}.`,
+      'Configure Target.Mode as "field", "child", or "tags".'
+    ));
+  }
+
+  if (out.Target.Mode === 'field') {
+    validateFieldTarget(out, out.Target, basePath, ctx);
+  } else if (out.Target.Mode === 'child') {
+    validateChildTarget(out.Name, out.Target, basePath, ctx.issues);
+  } else if (out.Target.Mode === 'tags' && !isNonEmptyString(out.Target.RootTagID)) {
+    ctx.issues.push(specErr(
+      `${basePath}.Target.RootTagID`,
+      `Tag target for output '${out.Name}' requires a RootTagID.`,
+      'Specify the root tag UUID to constrain tag creation/matching to a valid taxonomy subtree.'
+    ));
+  }
+}
+
+function validateFieldTarget(
+  out: DataFeatureOutput,
+  target: Extract<OutputTarget, { Mode: 'field' }>,
+  basePath: string,
+  ctx: SpecValidationContext
+): void {
+  const targetField = target.EntityFieldName;
+  if (!targetField || targetField.trim().length === 0) {
+    ctx.issues.push(specErr(`${basePath}.Target.EntityFieldName`, `Field target for output '${out.Name}' must specify EntityFieldName.`, 'Specify the name of the column on the entity to write to.'));
+    return;
+  }
+  if (!ctx.hasFieldMetadata) return;
+  const field = ctx.resolveField(targetField);
+  if (!field) {
+    ctx.issues.push(specErr(
+      `${basePath}.Target.EntityFieldName`,
+      `Target field '${targetField}' does not exist on entity '${ctx.entityName}'.`,
+      'Target an existing column on the entity or create a migration to add it.',
+      targetField
+    ));
+    return;
+  }
+
+  if (field.IsVirtual) {
+    ctx.issues.push(specErr(`${basePath}.Target.EntityFieldName`, `Target field '${targetField}' is a virtual/view column and cannot be written to.`, 'Target a base-table column on this entity or write to a child entity instead.', targetField));
+  }
+  const lookupIssue = ValidateLookupSettingsOnNonFK(target, field, targetField, basePath);
+  if (lookupIssue) ctx.issues.push(lookupIssue);
+
+  const isFK = Boolean(field.RelatedEntity || field.RelatedEntityID);
+  if (isFK && target.LookupMatchField === '') {
+    ctx.issues.push(specErr(`${basePath}.Target.LookupMatchField`, `Foreign key field '${targetField}' has an empty LookupMatchField.`, "Specify the column on the related entity to match against (default is 'Name').", targetField));
+  }
+  if (out.Constraint && field.TSType) {
+    const typeIssue = checkTypeCompatibility(out.Constraint, field.TSType, targetField);
+    if (typeIssue) ctx.issues.push(specErr(`${basePath}.Constraint`, typeIssue.message, typeIssue.fix, targetField));
+  }
+}
+
+function validateChildTarget(
+  outputName: string,
+  target: Extract<OutputTarget, { Mode: 'child' }>,
+  basePath: string,
+  issues: SpecValidationIssue[]
+): void {
+  if (!target.EntityName || target.EntityName.trim().length === 0) {
+    issues.push(specErr(`${basePath}.Target.EntityName`, `Child target for output '${outputName}' must specify EntityName.`, 'Specify the child entity to insert rows into.'));
+  }
+  if (!target.ParentField || target.ParentField.trim().length === 0) {
+    issues.push(specErr(`${basePath}.Target.ParentField`, `Child target for output '${outputName}' must specify ParentField.`, 'Specify the foreign key field on the child entity linking back to the parent record.'));
+  }
+  if (!target.Map || Object.keys(target.Map).length === 0) {
+    issues.push(specErr(`${basePath}.Target.Map`, `Child target for output '${outputName}' must specify at least one field mapping in Map.`, 'Map at least one field from the result to the child record.'));
+  }
+}
+
+function validateOutputDetails(out: DataFeatureOutput, basePath: string, ctx: SpecValidationContext): void {
+  if (out.FeatureKind !== undefined && !VALID_FEATURE_KINDS.includes(out.FeatureKind)) {
+    ctx.issues.push(specErr(`${basePath}.FeatureKind`, `Output '${out.Name}' has invalid FeatureKind '${out.FeatureKind}'.`, `Specify one of: ${VALID_FEATURE_KINDS.join(', ')}.`));
+  }
+
+  // A result path names a property of the result: "$." or "$[" after the root, never "$" alone or "$name"
+  if (out.ConfidenceRef !== undefined && (typeof out.ConfidenceRef !== 'string' || !/^\$(\.|\[)./.test(out.ConfidenceRef))) {
+    ctx.issues.push(specErr(`${basePath}.ConfidenceRef`, `Output '${out.Name}' has an invalid ConfidenceRef '${String(out.ConfidenceRef)}'.`, 'Use a result path such as "$.confidence" or "$.items[0].confidence".'));
+  }
+
+  ctx.issues.push(...ConfidenceFloor.Validate(out, basePath, ctx.isLLMPipeline, ctx.outputCount));
+
+  // The validator writes each item's canonical value back at ItemRef, so it must be one property of the item
+  const itemRef = out.Constraint && (out.Constraint.Type === 'enum' || out.Constraint.Type === 'lookup') ? out.Constraint.ItemRef : undefined;
+  if (itemRef !== undefined && !/^\$\.[A-Za-z0-9_]+$/.test(itemRef)) {
+    ctx.issues.push(specErr(`${basePath}.Constraint.ItemRef`, `Output '${out.Name}' has an ItemRef '${itemRef}' that is not one property of the item.`, 'Use one property of each item, such as "$.JobFunctionID".'));
+  }
+}
+
+function validateOutputConstraint(out: DataFeatureOutput, basePath: string, issues: SpecValidationIssue[]): void {
+  const c = out.Constraint;
+  if (!c) return;
+
+  if (c.Type === 'enum') {
+    validateEnumConstraint(out.Name, c, basePath, issues);
+  } else if (c.Type === 'numeric' || c.Type === 'money') {
+    validateNumericOrMoneyConstraint(out.Name, c, basePath, issues);
+  } else if (c.Type === 'boolean' && c.Threshold !== undefined) {
+    if (typeof c.Threshold !== 'number' || isNaN(c.Threshold) || c.Threshold < 0 || c.Threshold > 1) {
+      issues.push(specErr(`${basePath}.Constraint.Threshold`, `Boolean constraint Threshold on output '${out.Name}' must be a number between 0 and 1.`, 'Provide a number between 0 and 1, or omit to default to 0.5.'));
+    }
+  }
+
+  if (c.OnViolation === 'coerce-to-other' && c.Type !== 'enum') {
+    issues.push(specErr(
+      `${basePath}.Constraint.OnViolation`,
+      `Violation policy 'coerce-to-other' is only valid for 'enum' constraints, but output '${out.Name}' has constraint type '${c.Type}'.`,
+      "Use 'fail' or 'null' for non-enum constraints, or change constraint type to 'enum'."
+    ));
+  }
+}
+
+function validateEnumConstraint(
+  outputName: string,
+  c: Extract<ValueConstraint, { Type: 'enum' }>,
+  basePath: string,
+  issues: SpecValidationIssue[]
+): void {
+  if (!c.FromFieldMetadata && (!c.Values || c.Values.length === 0)) {
+    issues.push(specErr(`${basePath}.Constraint.Values`, `Enum constraint on output '${outputName}' has no values and FromFieldMetadata is false.`, 'Provide a list of allowed enum values or set FromFieldMetadata: true.'));
+  }
+  if (c.ValueDescriptions !== undefined && !isPlainObject(c.ValueDescriptions)) {
+    issues.push(specErr(`${basePath}.Constraint.ValueDescriptions`, `Enum constraint ValueDescriptions on output '${outputName}' must be an object mapping enum values to string descriptions.`, 'Provide an object mapping each allowed value to its description.'));
+  }
+}
+
+function validateNumericOrMoneyConstraint(
+  outputName: string,
+  c: Extract<ValueConstraint, { Type: 'numeric' | 'money' }>,
+  basePath: string,
+  issues: SpecValidationIssue[]
+): void {
+  if (c.Min !== undefined && c.Max !== undefined && c.Min > c.Max) {
+    issues.push(specErr(`${basePath}.Constraint.Min`, `Numeric/money constraint Min (${c.Min}) is greater than Max (${c.Max}) on output '${outputName}'.`, 'Ensure Min is less than or equal to Max.'));
+  }
+  if (c.Type === 'numeric' && c.Levels !== undefined && (!Array.isArray(c.Levels) || c.Levels.length < 2 || c.Levels.length > 10 || c.Levels.some(l => !isNonEmptyString(l)))) {
+    issues.push(specErr(`${basePath}.Constraint.Levels`, `Numeric constraint Levels on output '${outputName}' must be an array of 2 to 10 non-empty strings.`, 'Provide between 2 and 10 level descriptions, e.g. ["Low", "Medium", "High"].'));
+  }
 }
 
 /**
@@ -639,20 +554,10 @@ export function ValidateSpec(
  * parsed from JSON, so the value is read as `unknown` and narrowed. A JSON `null` counts as absent,
  * as it does where the processor resolves the type.
  */
-function validatePipelineType(spec: DataFeatureSpec): SpecValidationIssue | null {
+function validatePipelineType(spec: DataFeatureSpec, issues: SpecValidationIssue[]): void {
   const pipelineType: unknown = spec.PipelineType;
-  if (pipelineType === undefined || pipelineType === null) {
-    return null;
-  }
-  if (typeof pipelineType === 'string' && pipelineType.trim().length > 0) {
-    return null;
-  }
-  return {
-    Path: 'PipelineType',
-    Message: 'DataFeatureSpec PipelineType, when present, must be a non-empty string.',
-    FixRecommendation: 'Name an MJ: Feature Pipeline Types row (for example "LLM"), or remove PipelineType to use LLM.',
-    Severity: 'error',
-  };
+  if (pipelineType === undefined || pipelineType === null || isNonEmptyString(pipelineType)) return;
+  issues.push(specErr('PipelineType', 'DataFeatureSpec PipelineType, when present, must be a non-empty string.', 'Name an MJ: Feature Pipeline Types row (for example "LLM"), or remove PipelineType to use LLM.'));
 }
 
 /**
@@ -661,233 +566,166 @@ function validatePipelineType(spec: DataFeatureSpec): SpecValidationIssue | null
  * JSON, so each value is read as `unknown` and narrowed; a JSON `null` counts as absent. This stays
  * pure: it does not load the target pipeline, which the processor checks when a record first escalates.
  */
-function validateEscalation(spec: DataFeatureSpec): SpecValidationIssue[] {
+function validateEscalation(spec: DataFeatureSpec, issues: SpecValidationIssue[]): void {
   const escalation = spec.Escalation;
-  if (escalation === undefined || escalation === null) {
-    return [];
+  if (escalation === undefined || escalation === null) return;
+  if (!isPlainObject(escalation)) {
+    issues.push(specErr('Escalation', 'DataFeatureSpec Escalation, when present, must be an object with PipelineID and BelowConfidence.', 'Set Escalation to { "PipelineID": "<LLM pipeline ID>", "BelowConfidence": 0.7 }, or remove it.'));
+    return;
   }
-  if (typeof escalation !== 'object' || Array.isArray(escalation)) {
-    return [{
-      Path: 'Escalation',
-      Message: 'DataFeatureSpec Escalation, when present, must be an object with PipelineID and BelowConfidence.',
-      FixRecommendation: 'Set Escalation to { "PipelineID": "<LLM pipeline ID>", "BelowConfidence": 0.7 }, or remove it.',
-      Severity: 'error',
-    }];
-  }
-  const issues: SpecValidationIssue[] = [];
   if (!IsDecisionPipelineType(spec.PipelineType)) {
     issues.push(escalationOnNonDecisionIssue(spec.PipelineType));
   }
-  const pipelineID: unknown = escalation.PipelineID;
-  if (typeof pipelineID !== 'string' || pipelineID.trim().length === 0) {
-    issues.push({
-      Path: 'Escalation.PipelineID',
-      Message: 'DataFeatureSpec Escalation.PipelineID is required: it names the LLM Feature Pipeline that borderline records escalate to.',
-      FixRecommendation: 'Set Escalation.PipelineID to the MJ: Record Processes ID of an LLM Feature Pipeline on the same entity, or remove Escalation.',
-      Severity: 'error',
-    });
+  if (!isNonEmptyString(escalation.PipelineID)) {
+    issues.push(specErr('Escalation.PipelineID', 'DataFeatureSpec Escalation.PipelineID is required: it names the LLM Feature Pipeline that borderline records escalate to.', 'Set Escalation.PipelineID to the MJ: Record Processes ID of an LLM Feature Pipeline on the same entity, or remove Escalation.'));
   }
   // The spec is parsed JSON: a floor of the wrong type is reported here, not trusted to be a number
   const floor: unknown = escalation.BelowConfidence;
   if (typeof floor !== 'number' || !Number.isFinite(floor) || floor <= 0 || floor >= 1) {
-    issues.push({
-      Path: 'Escalation.BelowConfidence',
-      Message: `DataFeatureSpec Escalation.BelowConfidence must be a number greater than 0 and less than 1, but is ${describeFloor(floor)}.`,
-      FixRecommendation: 'Set the confidence floor between 0 and 1 (for example 0.7). A record escalates when any output\'s confidence is below it.',
-      Severity: 'error',
-    });
+    issues.push(specErr('Escalation.BelowConfidence', `DataFeatureSpec Escalation.BelowConfidence must be a number greater than 0 and less than 1, but is ${describeFloor(floor)}.`, "Set the confidence floor between 0 and 1 (for example 0.7). A record escalates when any output's confidence is below it."));
   }
-  return issues;
 }
 
 /** `Context.RecordAsUserMessage`, when present, is a boolean; `true` needs an LLM pipeline and `Context.Fields`. */
-function validateRecordAsUserMessage(spec: DataFeatureSpec): SpecValidationIssue[] {
+function validateRecordAsUserMessage(spec: DataFeatureSpec, issues: SpecValidationIssue[]): void {
   // The spec is parsed JSON: a flag of the wrong type is reported here, not trusted to be a boolean
   const flag: unknown = spec.Context?.RecordAsUserMessage;
-  if (flag === undefined) {
-    return [];
-  }
+  if (flag === undefined) return;
   const path = 'Context.RecordAsUserMessage';
   if (typeof flag !== 'boolean') {
-    return [{ Path: path, Message: 'Context.RecordAsUserMessage must be true or false.', FixRecommendation: 'Use true to send the record\'s context fields as the user message, or remove it.', Severity: 'error' }];
+    issues.push(specErr(path, 'Context.RecordAsUserMessage must be true or false.', "Use true to send the record's context fields as the user message, or remove it."));
+    return;
   }
-  if (!flag) {
-    return [];
-  }
-  const issues: SpecValidationIssue[] = [];
-  // A PipelineType that is not a string is reported by validatePipelineType; here it is simply not the LLM type
-  const pipelineType: unknown = spec.PipelineType;
-  if (!((pipelineType === undefined || pipelineType === null || typeof pipelineType === 'string') && IsLLMPipelineType(spec.PipelineType))) {
-    issues.push({ Path: path, Message: 'Context.RecordAsUserMessage is only honoured by an LLM pipeline, which builds the prompt\'s messages.', FixRecommendation: 'Remove Context.RecordAsUserMessage, or make the pipeline an LLM pipeline.', Severity: 'error' });
+  if (!flag) return;
+  if (!isLLMSpec(spec)) {
+    issues.push(specErr(path, "Context.RecordAsUserMessage is only honoured by an LLM pipeline, which builds the prompt's messages.", 'Remove Context.RecordAsUserMessage, or make the pipeline an LLM pipeline.'));
   }
   if (!spec.Context?.Fields || spec.Context.Fields.length === 0) {
-    issues.push({ Path: path, Message: 'Context.RecordAsUserMessage needs Context.Fields: they are the values the user message carries.', FixRecommendation: 'List the record fields to send in Context.Fields.', Severity: 'error' });
+    issues.push(specErr(path, 'Context.RecordAsUserMessage needs Context.Fields: they are the values the user message carries.', 'List the record fields to send in Context.Fields.'));
   }
-  return issues;
 }
 
 /** An Activation names its golden-set test, a known metric and a threshold in (0, 1] (a JSON `null` is reported). */
-function validateActivation(spec: DataFeatureSpec): SpecValidationIssue[] {
+function validateActivation(spec: DataFeatureSpec, issues: SpecValidationIssue[]): void {
   const a = spec.Activation;
-  if (a === undefined) {
-    return [];
-  }
-  const issues: SpecValidationIssue[] = [];
-  if (!a || typeof a.GoldenSetTestID !== 'string' || a.GoldenSetTestID.trim() === '') {
-    issues.push({ Path: 'Activation.GoldenSetTestID', Message: 'Activation needs the ID of its golden-set MJ: Tests row.', FixRecommendation: 'Set Activation.GoldenSetTestID, or remove Activation.', Severity: 'error' });
+  if (a === undefined) return;
+  if (!a || !isNonEmptyString(a.GoldenSetTestID)) {
+    issues.push(specErr('Activation.GoldenSetTestID', 'Activation needs the ID of its golden-set MJ: Tests row.', 'Set Activation.GoldenSetTestID, or remove Activation.'));
   }
   if (!a || !ACTIVATION_METRICS.includes(a.Metric)) {
-    issues.push({ Path: 'Activation.Metric', Message: `Activation.Metric must be one of ${ACTIVATION_METRICS.join(', ')}.`, FixRecommendation: "Use 'accuracy'.", Severity: 'error' });
+    issues.push(specErr('Activation.Metric', `Activation.Metric must be one of ${ACTIVATION_METRICS.join(', ')}.`, "Use 'accuracy'."));
   }
   if (!a || typeof a.Threshold !== 'number' || !(a.Threshold > 0 && a.Threshold <= 1)) {
-    issues.push({ Path: 'Activation.Threshold', Message: 'Activation.Threshold must be greater than 0 and at most 1.', FixRecommendation: 'For example 0.9.', Severity: 'error' });
+    issues.push(specErr('Activation.Threshold', 'Activation.Threshold must be greater than 0 and at most 1.', 'For example 0.9.'));
   }
-  return issues;
 }
 
 /** Unattended, when present, is an object whose fields are booleans. */
-function validateUnattended(spec: DataFeatureSpec): SpecValidationIssue[] {
+function validateUnattended(spec: DataFeatureSpec, issues: SpecValidationIssue[]): void {
   const u = spec.Unattended;
-  if (u === undefined) {
-    return [];
-  }
+  if (u === undefined) return;
   if (!u || typeof u !== 'object') {
-    return [{ Path: 'Unattended', Message: 'Unattended must be an object.', FixRecommendation: 'Set { "AutoEvaluate": false } or { "AutoBackfill": false } to opt out, or remove Unattended.', Severity: 'error' }];
+    issues.push(specErr('Unattended', 'Unattended must be an object.', 'Set { "AutoEvaluate": false } or { "AutoBackfill": false } to opt out, or remove Unattended.'));
+    return;
   }
-  const issues: SpecValidationIssue[] = [];
   if (u.AutoEvaluate !== undefined && typeof u.AutoEvaluate !== 'boolean') {
-    issues.push({ Path: 'Unattended.AutoEvaluate', Message: 'Unattended.AutoEvaluate must be true or false.', FixRecommendation: 'Use false to opt out of the steward\'s golden-set evaluation, or remove the field.', Severity: 'error' });
+    issues.push(specErr('Unattended.AutoEvaluate', 'Unattended.AutoEvaluate must be true or false.', "Use false to opt out of the steward's golden-set evaluation, or remove the field."));
   }
   if (u.AutoBackfill !== undefined && typeof u.AutoBackfill !== 'boolean') {
-    issues.push({ Path: 'Unattended.AutoBackfill', Message: 'Unattended.AutoBackfill must be true or false.', FixRecommendation: 'Use false to opt out of the steward\'s backfill, or remove the field.', Severity: 'error' });
+    issues.push(specErr('Unattended.AutoBackfill', 'Unattended.AutoBackfill must be true or false.', "Use false to opt out of the steward's backfill, or remove the field."));
   }
-  return issues;
+}
+
+function validatePIIEntityTypes(pii: DataFeaturePIIProtection, issues: SpecValidationIssue[]): void {
+  if (pii.EntityTypes === undefined) return;
+  if (!Array.isArray(pii.EntityTypes)) {
+    issues.push(specErr(
+      'PIIProtection.EntityTypes',
+      'PIIProtection.EntityTypes must be an array of valid PIIEntityType names.',
+      `Provide an array of valid PIIEntityType strings (${VALID_BUILT_IN_PII_ENTITY_TYPES.join(', ')}) or 'CUSTOM:<NAME>'.`
+    ));
+    return;
+  }
+  const invalidTypes = pii.EntityTypes.filter((e) => !isValidPIIEntityTypeSpecValue(e));
+  if (invalidTypes.length > 0) {
+    issues.push(specErr(
+      'PIIProtection.EntityTypes',
+      `PIIProtection.EntityTypes contains unrecognized entity type(s): ${invalidTypes.map((e) => `'${String(e)}'`).join(', ')}.`,
+      `Use valid PIIEntityType values (${VALID_BUILT_IN_PII_ENTITY_TYPES.join(', ')}) or 'CUSTOM:<NAME>'.`
+    ));
+  }
+}
+
+function hasSemanticStage2EntityType(entityTypes: unknown): boolean {
+  if (!Array.isArray(entityTypes)) return false;
+  return entityTypes.some((e) => {
+    if (typeof e !== 'string') return false;
+    const upper = e.trim().toUpperCase();
+    return STAGE2_SEMANTIC_PII_ENTITY_TYPES.has(upper) || upper.startsWith('CUSTOM:');
+  });
+}
+
+function validatePIIStage2(pii: DataFeaturePIIProtection, issues: SpecValidationIssue[]): void {
+  if (pii.EnableStage2 !== undefined && typeof pii.EnableStage2 !== 'boolean') {
+    issues.push(specErr('PIIProtection.EnableStage2', 'PIIProtection.EnableStage2 must be true or false.', 'Set EnableStage2 to true or false, or omit it.'));
+    return;
+  }
+  if (pii.EnableStage2 !== false) return;
+  if (pii.Profile !== undefined && STAGE2_REQUIRED_PII_PROFILES.has(pii.Profile)) {
+    issues.push(specErr(
+      'PIIProtection.EnableStage2',
+      `PIIProtection.EnableStage2 cannot be false when Profile is '${pii.Profile}', which requires Stage-2 semantic/fail-closed detection.`,
+      "Remove EnableStage2: false so the profile default applies, or select 'StructuredPII' or 'CredentialsOnly'."
+    ));
+  }
+  if (hasSemanticStage2EntityType(pii.EntityTypes)) {
+    issues.push(specErr(
+      'PIIProtection.EnableStage2',
+      'PIIProtection.EnableStage2 cannot be false when EntityTypes includes semantic Stage-2 categories.',
+      'Remove EnableStage2: false or remove semantic entity types from PIIProtection.EntityTypes.'
+    ));
+  }
 }
 
 /** PIIProtection, when present, must be a plain object with valid profile, threshold, and flag types. */
-function validatePIIProtection(spec: DataFeatureSpec): SpecValidationIssue[] {
+function validatePIIProtection(spec: DataFeatureSpec, issues: SpecValidationIssue[]): void {
   const pii = spec.PIIProtection;
-  if (pii === undefined || pii === null) {
-    return [];
-  }
+  if (pii === undefined || pii === null) return;
   if (typeof pii !== 'object' || Array.isArray(pii)) {
-    return [{
-      Path: 'PIIProtection',
-      Message: 'DataFeatureSpec PIIProtection, when present, must be an object.',
-      FixRecommendation: 'Configure PIIProtection as an object (e.g., { "Profile": "StructuredPII" }) or remove it.',
-      Severity: 'error',
-    }];
+    issues.push(specErr('PIIProtection', 'DataFeatureSpec PIIProtection, when present, must be an object.', 'Configure PIIProtection as an object (e.g., { "Profile": "StructuredPII" }) or remove it.'));
+    return;
   }
-  const issues: SpecValidationIssue[] = [];
   if (pii.Profile !== undefined && !VALID_PII_PROFILES.includes(pii.Profile)) {
-    issues.push({
-      Path: 'PIIProtection.Profile',
-      Message: `PIIProtection.Profile must be one of ${VALID_PII_PROFILES.join(', ')}.`,
-      FixRecommendation: "Use 'StructuredPII', 'CredentialsOnly', 'EnterpriseNER', 'HIPAA_SafeHarbor', or 'PCIDSS'.",
-      Severity: 'error',
-    });
+    issues.push(specErr('PIIProtection.Profile', `PIIProtection.Profile must be one of ${VALID_PII_PROFILES.join(', ')}.`, "Use 'StructuredPII', 'CredentialsOnly', 'EnterpriseNER', 'HIPAA_SafeHarbor', or 'PCIDSS'."));
   }
-  if (pii.EntityTypes !== undefined) {
-    if (!Array.isArray(pii.EntityTypes)) {
-      issues.push({
-        Path: 'PIIProtection.EntityTypes',
-        Message: 'PIIProtection.EntityTypes must be an array of valid PIIEntityType names.',
-        FixRecommendation: `Provide an array of valid PIIEntityType strings (${VALID_BUILT_IN_PII_ENTITY_TYPES.join(', ')}) or 'CUSTOM:<NAME>'.`,
-        Severity: 'error',
-      });
-    } else {
-      const invalidTypes = pii.EntityTypes.filter((e) => !isValidPIIEntityTypeSpecValue(e));
-      if (invalidTypes.length > 0) {
-        issues.push({
-          Path: 'PIIProtection.EntityTypes',
-          Message: `PIIProtection.EntityTypes contains unrecognized entity type(s): ${invalidTypes.map((e) => `'${String(e)}'`).join(', ')}.`,
-          FixRecommendation: `Use valid PIIEntityType values (${VALID_BUILT_IN_PII_ENTITY_TYPES.join(', ')}) or 'CUSTOM:<NAME>'.`,
-          Severity: 'error',
-        });
-      }
-    }
+  validatePIIEntityTypes(pii, issues);
+  const threshold: unknown = pii.ScoreThreshold;
+  if (threshold !== undefined && (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 0 || threshold > 1)) {
+    issues.push(specErr('PIIProtection.ScoreThreshold', 'PIIProtection.ScoreThreshold must be a finite number between 0 and 1.', 'Set ScoreThreshold to a value in [0, 1] (for example 0.70) or omit it.'));
   }
-  if (pii.ScoreThreshold !== undefined) {
-    const threshold: unknown = pii.ScoreThreshold;
-    if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
-      issues.push({
-        Path: 'PIIProtection.ScoreThreshold',
-        Message: 'PIIProtection.ScoreThreshold must be a finite number between 0 and 1.',
-        FixRecommendation: 'Set ScoreThreshold to a value in [0, 1] (for example 0.70) or omit it.',
-        Severity: 'error',
-      });
-    }
-  }
-  if (pii.EnableStage2 !== undefined && typeof pii.EnableStage2 !== 'boolean') {
-    issues.push({
-      Path: 'PIIProtection.EnableStage2',
-      Message: 'PIIProtection.EnableStage2 must be true or false.',
-      FixRecommendation: 'Set EnableStage2 to true or false, or omit it.',
-      Severity: 'error',
-    });
-  } else if (pii.EnableStage2 === false) {
-    if (pii.Profile !== undefined && STAGE2_REQUIRED_PII_PROFILES.has(pii.Profile)) {
-      issues.push({
-        Path: 'PIIProtection.EnableStage2',
-        Message: `PIIProtection.EnableStage2 cannot be false when Profile is '${pii.Profile}', which requires Stage-2 semantic/fail-closed detection.`,
-        FixRecommendation: "Remove EnableStage2: false so the profile default applies, or select 'StructuredPII' or 'CredentialsOnly'.",
-        Severity: 'error',
-      });
-    }
-    if (
-      Array.isArray(pii.EntityTypes) &&
-      pii.EntityTypes.some((e) => {
-        if (typeof e !== 'string') return false;
-        const upper = e.trim().toUpperCase();
-        return STAGE2_SEMANTIC_PII_ENTITY_TYPES.has(upper) || upper.startsWith('CUSTOM:');
-      })
-    ) {
-      issues.push({
-        Path: 'PIIProtection.EnableStage2',
-        Message: 'PIIProtection.EnableStage2 cannot be false when EntityTypes includes semantic Stage-2 categories.',
-        FixRecommendation: 'Remove EnableStage2: false or remove semantic entity types from PIIProtection.EntityTypes.',
-        Severity: 'error',
-      });
-    }
-  }
-  if (pii.AllowList !== undefined) {
-    if (!Array.isArray(pii.AllowList) || pii.AllowList.some((item) => typeof item !== 'string')) {
-      issues.push({
-        Path: 'PIIProtection.AllowList',
-        Message: 'PIIProtection.AllowList must be an array of strings.',
-        FixRecommendation: 'Provide literal safe terms as an array of strings, or omit AllowList.',
-        Severity: 'error',
-      });
-    }
+  validatePIIStage2(pii, issues);
+  if (pii.AllowList !== undefined && (!Array.isArray(pii.AllowList) || pii.AllowList.some((item) => typeof item !== 'string'))) {
+    issues.push(specErr('PIIProtection.AllowList', 'PIIProtection.AllowList must be an array of strings.', 'Provide literal safe terms as an array of strings, or omit AllowList.'));
   }
   if (pii.RehydrateOutputs !== undefined && typeof pii.RehydrateOutputs !== 'boolean') {
-    issues.push({
-      Path: 'PIIProtection.RehydrateOutputs',
-      Message: 'PIIProtection.RehydrateOutputs must be true or false.',
-      FixRecommendation: 'Set RehydrateOutputs to true or false, or omit it.',
-      Severity: 'error',
-    });
+    issues.push(specErr('PIIProtection.RehydrateOutputs', 'PIIProtection.RehydrateOutputs must be true or false.', 'Set RehydrateOutputs to true or false, or omit it.'));
   }
-  return issues;
 }
 
 /** Renders an invalid floor for a message: numbers as written (NaN too), anything else as JSON, and absence as "missing". */
 function describeFloor(floor: unknown): string {
-  if (floor === undefined) {
-    return 'missing';
-  }
+  if (floor === undefined) return 'missing';
   return typeof floor === 'number' ? String(floor) : JSON.stringify(floor);
 }
 
 /** The issue for an Escalation on a pipeline whose type is not Decision. */
 function escalationOnNonDecisionIssue(pipelineType: unknown): SpecValidationIssue {
-  const typeName = typeof pipelineType === 'string' && pipelineType.trim().length > 0 ? pipelineType.trim() : LLM_PIPELINE_TYPE;
-  return {
-    Path: 'Escalation',
-    Message: `DataFeatureSpec Escalation is only valid on a Decision pipeline, but this pipeline's type is '${typeName}'.`,
-    FixRecommendation: `Remove Escalation, or set PipelineType to '${DECISION_PIPELINE_TYPE}'.`,
-    Severity: 'error',
-  };
+  const typeName = isNonEmptyString(pipelineType) ? pipelineType.trim() : LLM_PIPELINE_TYPE;
+  return specErr(
+    'Escalation',
+    `DataFeatureSpec Escalation is only valid on a Decision pipeline, but this pipeline's type is '${typeName}'.`,
+    `Remove Escalation, or set PipelineType to '${DECISION_PIPELINE_TYPE}'.`
+  );
 }
 
 /** @deprecated Use {@link ValidateSpec}. */
@@ -912,7 +750,7 @@ function checkTypeCompatibility(
       if (normType !== 'number') {
         return {
           message: `Numeric constraint applied to non-numeric column '${fieldName}' (TSType is '${fieldTSType}').`,
-          fix: `Change the target column to a numeric type (decimal/int/float) or adjust the output constraint.`,
+          fix: 'Change the target column to a numeric type (decimal/int/float) or adjust the output constraint.',
         };
       }
       break;
@@ -920,7 +758,7 @@ function checkTypeCompatibility(
       if (normType !== 'boolean') {
         return {
           message: `Boolean constraint applied to non-boolean column '${fieldName}' (TSType is '${fieldTSType}').`,
-          fix: `Change the target column to a bit/boolean type or adjust the output constraint.`,
+          fix: 'Change the target column to a bit/boolean type or adjust the output constraint.',
         };
       }
       break;
@@ -928,12 +766,77 @@ function checkTypeCompatibility(
       if (normType !== 'date' && !normType.includes('date')) {
         return {
           message: `Date constraint applied to non-date column '${fieldName}' (TSType is '${fieldTSType}').`,
-          fix: `Change the target column to a datetimeoffset/date type or adjust the output constraint.`,
+          fix: 'Change the target column to a datetimeoffset/date type or adjust the output constraint.',
         };
       }
       break;
   }
   return null;
+}
+
+function collectFieldValueDescriptions(
+  entityFieldValues: FieldMetadataStub['EntityFieldValues'],
+  initial?: Record<string, string>,
+  overwrite = false
+): Record<string, string> | undefined {
+  const valueDescriptions: Record<string, string> = { ...(initial ?? {}) };
+  if (entityFieldValues) {
+    for (const efv of entityFieldValues) {
+      if (efv.Description && (overwrite || !valueDescriptions[efv.Value])) {
+        valueDescriptions[efv.Value] = efv.Description;
+      }
+    }
+  }
+  return Object.keys(valueDescriptions).length > 0 ? valueDescriptions : undefined;
+}
+
+function resolveEnumConstraint(
+  c: Extract<ValueConstraint, { Type: 'enum' }>,
+  field?: FieldMetadataStub
+): ResolvedConstraint {
+  const fieldValues = field?.EntityFieldValues;
+  const useFieldValues = Boolean(c.FromFieldMetadata && fieldValues && fieldValues.length > 0);
+  const allowedValues = useFieldValues ? fieldValues!.map(v => v.Value) : (c.Values ?? []);
+  return {
+    Type: 'enum',
+    OnViolation: c.OnViolation,
+    AllowedValues: allowedValues,
+    ValueDescriptions: collectFieldValueDescriptions(useFieldValues ? fieldValues : undefined, c.ValueDescriptions),
+    ItemRef: c.ItemRef,
+  };
+}
+
+function resolveExplicitConstraint(
+  output: DataFeatureOutput,
+  c: ValueConstraint,
+  field?: FieldMetadataStub
+): ResolvedConstraint | null {
+  switch (c.Type) {
+    case 'enum':
+      return resolveEnumConstraint(c, field);
+    case 'numeric':
+      return { Type: 'numeric', OnViolation: c.OnViolation, Min: c.Min, Max: c.Max, Integer: c.Integer, Levels: c.Levels };
+    case 'money':
+      return { Type: 'money', OnViolation: c.OnViolation, Min: c.Min, Max: c.Max, CurrencyCode: c.CurrencyCode };
+    case 'date':
+      return { Type: 'date', OnViolation: c.OnViolation, MinDate: c.Min, MaxDate: c.Max };
+    case 'boolean':
+      return { Type: 'boolean', OnViolation: c.OnViolation, Threshold: c.Threshold };
+    case 'lookup':
+      return {
+        Type: 'lookup',
+        OnViolation: c.OnViolation,
+        RelatedEntityName: c.Entity ?? field?.RelatedEntity,
+        LookupMatchField: c.MatchField ?? (output.Target?.Mode === 'field' ? output.Target.LookupMatchField : undefined) ?? 'Name',
+        DisplayFields: c.DisplayFields,
+        Filter: c.Filter,
+        ItemRef: c.ItemRef,
+      };
+    case 'freetext':
+      return { Type: 'freetext', OnViolation: c.OnViolation ?? 'null', MaxLength: c.MaxLength };
+    default:
+      return null;
+  }
 }
 
 /**
@@ -944,107 +847,23 @@ export function ResolveConstraint(
   output: DataFeatureOutput,
   field?: FieldMetadataStub
 ): ResolvedConstraint | null {
-  const c = output.Constraint;
-
-  // 1. Explicit constraint
-  if (c) {
-    if (c.Type === 'enum') {
-      let allowedValues = c.Values ?? [];
-      const valueDescriptions: Record<string, string> = { ...(c.ValueDescriptions ?? {}) };
-      if (c.FromFieldMetadata && field?.EntityFieldValues && field.EntityFieldValues.length > 0) {
-        allowedValues = field.EntityFieldValues.map(v => v.Value);
-        for (const efv of field.EntityFieldValues) {
-          if (efv.Description && !valueDescriptions[efv.Value]) {
-            valueDescriptions[efv.Value] = efv.Description;
-          }
-        }
-      }
-      return {
-        Type: 'enum',
-        OnViolation: c.OnViolation,
-        AllowedValues: allowedValues,
-        ValueDescriptions: Object.keys(valueDescriptions).length > 0 ? valueDescriptions : undefined,
-        ItemRef: c.ItemRef,
-      };
-    }
-    if (c.Type === 'numeric') {
-      return {
-        Type: 'numeric',
-        OnViolation: c.OnViolation,
-        Min: c.Min,
-        Max: c.Max,
-        Integer: c.Integer,
-        Levels: c.Levels,
-      };
-    }
-    if (c.Type === 'money') {
-      return {
-        Type: 'money',
-        OnViolation: c.OnViolation,
-        Min: c.Min,
-        Max: c.Max,
-        CurrencyCode: c.CurrencyCode,
-      };
-    }
-    if (c.Type === 'date') {
-      return {
-        Type: 'date',
-        OnViolation: c.OnViolation,
-        MinDate: c.Min,
-        MaxDate: c.Max,
-      };
-    }
-    if (c.Type === 'boolean') {
-      return {
-        Type: 'boolean',
-        OnViolation: c.OnViolation,
-        Threshold: c.Threshold,
-      };
-    }
-    if (c.Type === 'lookup') {
-      return {
-        Type: 'lookup',
-        OnViolation: c.OnViolation,
-        RelatedEntityName: c.Entity ?? field?.RelatedEntity,
-        LookupMatchField: c.MatchField ?? (output.Target?.Mode === 'field' ? output.Target.LookupMatchField : undefined) ?? 'Name',
-        DisplayFields: c.DisplayFields,
-        Filter: c.Filter,
-        ItemRef: c.ItemRef,
-      };
-    }
-    if (c.Type === 'freetext') {
-      return {
-        Type: 'freetext',
-        OnViolation: c.OnViolation ?? 'null',
-        MaxLength: c.MaxLength,
-      };
-    }
+  if (output.Constraint) {
+    const explicit = resolveExplicitConstraint(output, output.Constraint, field);
+    if (explicit) return explicit;
   }
-
-  // 2. Implicit constraint derived from field metadata if target is Mode: 'field'
   if (output.Target?.Mode === 'field' && field) {
     if (field.EntityFieldValues && field.EntityFieldValues.length > 0) {
-      const valueDescriptions: Record<string, string> = {};
-      for (const efv of field.EntityFieldValues) {
-        if (efv.Description) {
-          valueDescriptions[efv.Value] = efv.Description;
-        }
-      }
       return {
         Type: 'enum',
         OnViolation: 'fail',
         AllowedValues: field.EntityFieldValues.map(v => v.Value),
-        ValueDescriptions: Object.keys(valueDescriptions).length > 0 ? valueDescriptions : undefined,
+        ValueDescriptions: collectFieldValueDescriptions(field.EntityFieldValues, undefined, true),
       };
     }
     if (field.TSType === 'boolean') {
-      return {
-        Type: 'boolean',
-        OnViolation: 'fail',
-      };
+      return { Type: 'boolean', OnViolation: 'fail' };
     }
   }
-
   return null;
 }
 
@@ -1054,6 +873,68 @@ export function resolveConstraint(
   field?: FieldMetadataStub
 ): ResolvedConstraint | null {
   return ResolveConstraint(output, field);
+}
+
+function renderEnumLines(resolved: ResolvedConstraint): string[] {
+  if (!resolved.AllowedValues || resolved.AllowedValues.length === 0) {
+    return ['  Must be a valid categorical value.'];
+  }
+  // Without ItemRef the line is unchanged, so an existing enum pipeline keeps its prompt version hash
+  const header = resolved.ItemRef
+    ? `  For each item, ${resolved.ItemRef} MUST be exactly one of the following values:`
+    : '  Allowed values (MUST be exactly one of the following):';
+  return [header, ...resolved.AllowedValues.map(val => `  * "${val}"`)];
+}
+
+function formatRangeBounds(min: number | undefined, max: number | undefined, isMoney: boolean): string | null {
+  if (min !== undefined && max !== undefined) return `between ${min} and ${max}`;
+  if (min !== undefined) return `${isMoney ? '>=' : 'greater than or equal to'} ${min}`;
+  if (max !== undefined) return `${isMoney ? '<=' : 'less than or equal to'} ${max}`;
+  return null;
+}
+
+function renderNumericOrMoneyLine(resolved: ResolvedConstraint): string {
+  const isMoney = resolved.Type === 'money';
+  const parts: string[] = [];
+  if (!isMoney && resolved.Integer) parts.push('integer');
+  if (isMoney && resolved.CurrencyCode) parts.push(`currency: ${resolved.CurrencyCode}`);
+  const range = formatRangeBounds(resolved.Min, resolved.Max, isMoney);
+  if (range) parts.push(range);
+  const label = isMoney ? 'Monetary amount' : 'Numeric value';
+  return `  ${label}${parts.length > 0 ? ` (${parts.join(', ')})` : ''}.`;
+}
+
+function renderLookupLines(resolved: ResolvedConstraint): string[] {
+  // The loaded rows are the taxonomy: the model sees every allowed value, with its display text when it has one
+  if (!resolved.AllowedValues || resolved.AllowedValues.length === 0) {
+    return [`  Must match an existing ${resolved.RelatedEntityName || 'record'} by ${resolved.LookupMatchField || 'Name'}.`];
+  }
+  const lines = [`  ${resolved.ItemRef ? `For each item, ${resolved.ItemRef} MUST` : 'MUST'} be exactly one of the following values:`];
+  for (const val of resolved.AllowedValues) {
+    const display = resolved.ValueDisplays?.[val];
+    lines.push(display ? `  * "${val}" — ${display}` : `  * "${val}"`);
+  }
+  return lines;
+}
+
+function renderConstraintLines(resolved: ResolvedConstraint): string[] {
+  switch (resolved.Type) {
+    case 'enum':
+      return renderEnumLines(resolved);
+    case 'numeric':
+    case 'money':
+      return [renderNumericOrMoneyLine(resolved)];
+    case 'boolean':
+      return ['  Boolean value: true or false.'];
+    case 'date':
+      return ['  Date value in ISO-8601 format (YYYY-MM-DD or YYYY-MM-DDTHH:mm:ssZ).'];
+    case 'lookup':
+      return renderLookupLines(resolved);
+    case 'freetext':
+      return [resolved.MaxLength
+        ? `  Free-form text with maximum length of ${resolved.MaxLength} characters.`
+        : '  Free-form text.'];
+  }
 }
 
 /**
@@ -1068,87 +949,19 @@ export function RenderConstraintBlock(
     return '';
   }
 
-  const lines: string[] = [];
-  lines.push('### OUTPUT CONSTRAINTS & FORMATTING INSTRUCTIONS');
-  lines.push('You MUST adhere to the following output value constraints:');
+  const lines: string[] = [
+    '### OUTPUT CONSTRAINTS & FORMATTING INSTRUCTIONS',
+    'You MUST adhere to the following output value constraints:',
+  ];
 
   for (const out of outputs) {
     const resolved = resolvedConstraints?.get(out.Name) ?? ResolveConstraint(out);
     lines.push(`- **${out.Name}** (${out.Ref}):`);
-
     if (!resolved) {
       lines.push(`  Provide the computed value for '${out.Name}'.`);
       continue;
     }
-
-    switch (resolved.Type) {
-      case 'enum':
-        if (resolved.AllowedValues && resolved.AllowedValues.length > 0) {
-          // Without ItemRef the line is unchanged, so an existing enum pipeline keeps its prompt version hash
-          lines.push(resolved.ItemRef
-            ? `  For each item, ${resolved.ItemRef} MUST be exactly one of the following values:`
-            : `  Allowed values (MUST be exactly one of the following):`);
-          for (const val of resolved.AllowedValues) {
-            lines.push(`  * "${val}"`);
-          }
-        } else {
-          lines.push(`  Must be a valid categorical value.`);
-        }
-        break;
-      case 'numeric':
-        {
-          const parts: string[] = [];
-          if (resolved.Integer) parts.push('integer');
-          if (resolved.Min !== undefined && resolved.Max !== undefined) {
-            parts.push(`between ${resolved.Min} and ${resolved.Max}`);
-          } else if (resolved.Min !== undefined) {
-            parts.push(`greater than or equal to ${resolved.Min}`);
-          } else if (resolved.Max !== undefined) {
-            parts.push(`less than or equal to ${resolved.Max}`);
-          }
-          lines.push(`  Numeric value${parts.length > 0 ? ` (${parts.join(', ')})` : ''}.`);
-        }
-        break;
-      case 'money':
-        {
-          const parts: string[] = [];
-          if (resolved.CurrencyCode) parts.push(`currency: ${resolved.CurrencyCode}`);
-          if (resolved.Min !== undefined && resolved.Max !== undefined) {
-            parts.push(`between ${resolved.Min} and ${resolved.Max}`);
-          } else if (resolved.Min !== undefined) {
-            parts.push(`>= ${resolved.Min}`);
-          } else if (resolved.Max !== undefined) {
-            parts.push(`<= ${resolved.Max}`);
-          }
-          lines.push(`  Monetary amount${parts.length > 0 ? ` (${parts.join(', ')})` : ''}.`);
-        }
-        break;
-      case 'boolean':
-        lines.push(`  Boolean value: true or false.`);
-        break;
-      case 'date':
-        lines.push(`  Date value in ISO-8601 format (YYYY-MM-DD or YYYY-MM-DDTHH:mm:ssZ).`);
-        break;
-      case 'lookup':
-        // The loaded rows are the taxonomy: the model sees every allowed value, with its display text when it has one
-        if (resolved.AllowedValues && resolved.AllowedValues.length > 0) {
-          lines.push(`  ${resolved.ItemRef ? `For each item, ${resolved.ItemRef} MUST` : 'MUST'} be exactly one of the following values:`);
-          for (const val of resolved.AllowedValues) {
-            const display = resolved.ValueDisplays?.[val];
-            lines.push(display ? `  * "${val}" — ${display}` : `  * "${val}"`);
-          }
-        } else {
-          lines.push(`  Must match an existing ${resolved.RelatedEntityName || 'record'} by ${resolved.LookupMatchField || 'Name'}.`);
-        }
-        break;
-      case 'freetext':
-        if (resolved.MaxLength) {
-          lines.push(`  Free-form text with maximum length of ${resolved.MaxLength} characters.`);
-        } else {
-          lines.push(`  Free-form text.`);
-        }
-        break;
-    }
+    lines.push(...renderConstraintLines(resolved));
   }
 
   return lines.join('\n');

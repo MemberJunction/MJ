@@ -414,6 +414,15 @@ export class ConfigurePhase {
         config.AuthProviderValues.ClientID = config.AuthProviderValues.ClientID ?? await this.promptInput(
           emitter, 'entra-client-id', 'Entra Web Client ID:', '', yes
         );
+        emitter.Emit('warn', {
+          Type: 'warn',
+          Phase: 'configure',
+          Message:
+            'Microsoft Entra ID: new installs enable userHandling.requireVerifiedEmail: true. ' +
+            'In Entra App Registration -> Token configuration, add BOTH the "email" and "xms_edov" optional claims. ' +
+            'If you cannot enable them before first admin sign-in, exempt only your exact tenant issuer URL ' +
+            '(verifiedEmailOptionalProviders: ["https://login.microsoftonline.com/<tenant-id>/v2.0"]) — never the broad provider name "azure".',
+        });
       } else {
         config.AuthProviderValues.Domain = config.AuthProviderValues.Domain ?? await this.promptInput(
           emitter, 'auth0-domain', 'Auth0 Domain:', '', yes
@@ -523,7 +532,9 @@ export class ConfigurePhase {
    * @param config - Fully resolved config.
    */
   private async writeEnvFile(envPath: string, config: InstallConfig): Promise<void> {
-    const trustCert = config.DatabaseTrustCert ? 'DB_TRUST_SERVER_CERTIFICATE=1' : '';
+    const trustCert = config.DatabasePlatform === 'postgresql'
+      ? ''
+      : (config.DatabaseTrustCert ? 'DB_TRUST_SERVER_CERTIFICATE=1' : 'DB_TRUST_SERVER_CERTIFICATE=false');
     // PostgreSQL installs need DB_PLATFORM: MJAPI picks its provider from this
     // env var only (it does not read `dbPlatform` from mj.config.cjs), and
     // CodeGen and `mj migrate` default to it. SQL Server is everyone's default,
@@ -621,6 +632,12 @@ ASK_SKIP_ORGANIZATION_ID=1
     // read `dbPlatform` ahead of DB_PLATFORM); SQL Server is their default.
     const dbPlatformField = config.DatabasePlatform === 'postgresql' ? `  dbPlatform: 'postgresql',\n` : '';
 
+    const entraComment = config.AuthProvider === 'entra'
+      ? `  // Microsoft Entra ID: configure BOTH 'email' and 'xms_edov' optional claims on your app registration.\n` +
+        `  // If you must temporarily allow tokens without xms_edov, list ONLY your exact tenant issuer URL in\n` +
+        `  // verifiedEmailOptionalProviders (e.g. ['https://login.microsoftonline.com/<tenant-id>/v2.0']), never 'azure'.\n`
+      : '';
+
     const content = `module.exports = {
 ${dbPlatformField}  settings: {
     host: '${config.DatabaseHost}',
@@ -633,6 +650,9 @@ ${dbPlatformField}  settings: {
   },
   rlsEnforcement: {
     mode: 'sensitive',
+  },
+${entraComment}  userHandling: {
+    requireVerifiedEmail: true,
   },
 ${versionSection}${newUserSection}  output: [],
   commands: [],

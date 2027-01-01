@@ -296,7 +296,7 @@ mj ai agents run -a "Account Report Flow" --payload-file ./payload.json --format
 mj ai agents run -a "Customer Insight Agent" --chat
 ```
 
-Key flags on `mj ai agents run`: `-a, --agent <name>` (required), `-p, --prompt <text>`, `-f, --prompt-file <path>`, `-c, --chat` (mutually exclusive), `--payload <json>` or `--payload-file <path>` (a JSON object the run starts with; a prompt is then optional, and neither works with `--chat`), `--format`, `-o, --output`, `-v, --verbose`, `--timeout <ms>` (default `300000`).
+Key flags on `mj ai agents run`: `-a, --agent <name>` (required), `-p, --prompt <text>`, `-f, --prompt-file <path>`, `-c, --chat` (mutually exclusive), `--payload <json>` or `--payload-file <path>` (a JSON object the run starts with; a prompt is then optional, and neither works with `--chat`), `--format`, `-o, --output`, `-v, --verbose`, `--timeout <ms>` (default `300000`, five minutes: the run is cancelled when it elapses and the command exits with an error, so raise it for a long agent; with `--chat` it applies to each message).
 
 #### mj ai prompts list / mj ai prompts run
 
@@ -1602,6 +1602,36 @@ mj update claude --refresh-commands --refresh-skills --allow-major --json
 ```
 
 Key flags: `--dir <path>`, `--major <n>`, `--ref <git-ref>`, `--from <path>`, `--offline`, `--check`, `--dry-run`, `-y, --yes`, `--force`, `--skip-commands`, `--skip-skills`, `--skip-settings`, `--refresh-commands`, `--refresh-skills`, `--allow-major`, `--json`, `-v, --verbose`.
+
+---
+
+### mj encrypt
+
+Field-level encryption maintenance commands.
+
+#### mj encrypt scrub-record-changes
+
+Replace the values of encrypted entity fields (`EntityField.Encrypt = true`, including fields inherited through IS-A) stored in `MJ: Record Changes` history (`FullRecordJSON`, `ChangesJSON`, and `ChangesDescription`) with the `[!ENCRYPTED$]` placeholder. Stored encrypted forms in `FullRecordJSON` (including custom key markers) are kept so restores still work. Empty values are left as they are, and a row is written only when a value in it was actually replaced or its description no longer matches its changes.
+
+Dry-run by default; pass `--commit` to write the updated rows. **`--commit` cannot be undone — take a database backup first.** Rows whose JSON cannot be read, or whose update is refused, are reported as failed with their IDs, and the command exits with an error.
+
+```bash
+# Dry-run across all entities with encrypted fields
+mj encrypt scrub-record-changes
+
+# Dry-run for a single entity with JSON output
+mj encrypt scrub-record-changes --entity "MJ: Credentials" --json
+
+# Commit updated rows in pages of 500
+mj encrypt scrub-record-changes --commit --batch-size 500
+```
+
+| Flag | Description |
+|------|-------------|
+| `--entity <name>` | Limit to one entity name (its IS-A child entities are included) |
+| `--batch-size <n>` | Number of `MJ: Record Changes` rows per page, 1–10000 (default `200`) |
+| `--commit` | Write updated rows to the database (default is dry-run). Cannot be undone |
+| `--json` | Emit structured JSON summary, including failed row IDs |
 
 ---
 

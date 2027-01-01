@@ -43,6 +43,13 @@ import {
 } from '../security/inbox-tier0-sanitizer.js';
 import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
 import { ResolveInboxHmacSecret } from '../engine/inbox-service.js';
+import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
+import type { InboxDecisionExecutor } from '../ai/inbox-decision-service.js';
+import {
+    MergeTrustRatingIntoRuleEvaluationJSON,
+    RateUntrustedInboxMessageFactsOnly,
+    type UntrustedTrustRatingFact,
+} from '../ai/inbox-untrusted-trust-rater.js';
 
 /** Trust classification for an inbound agent-inbox message. */
 export type InboxMessageTrustState = 'Trusted' | 'Untrusted' | 'Quarantined';
@@ -59,6 +66,12 @@ export interface SendGridInboundIngestOptions {
     TrustStateOverride?: InboxMessageTrustState;
     /** Optional rule evaluation provenance JSON to persist alongside the message. */
     RuleEvaluationJSON?: string | null;
+    /** Optional decision prompt used to rate Untrusted/Quarantined messages with tool-less AIDecisionRunner. */
+    TrustRatingDecisionPrompt?: MJAIPromptEntityExtended | null;
+    /** Optional spend-cap gate callback that skips trust rating at $0 cost when limits are reached. */
+    ShouldSkipTrustRating?: () => Promise<boolean> | boolean;
+    /** Optional injectable decision executor for deterministic testing. */
+    TrustRatingDecisionExecutor?: InboxDecisionExecutor;
 }
 
 /** Result returned by `SendGridInboxChannelProvider.IngestInboundEmail`. */
@@ -67,6 +80,7 @@ export interface SendGridInboundIngestResult {
     MessageID: string | null;
     TrustState: InboxMessageTrustState;
     SanitizerResult: InboxTier0SanitizeResult;
+    TrustRatingFact?: UntrustedTrustRatingFact;
 }
 
 function generateRfc5322MessageId(fromAddress: string): string {
@@ -255,6 +269,33 @@ export class SendGridInboxChannelProvider extends AudienceAwareChannelProviderBa
             'SendGridInboxChannelProvider.IngestInboundEmail'
         );
 
+        let trustRatingFact: UntrustedTrustRatingFact | undefined;
+        let effectiveRuleEvaluationJson = options.RuleEvaluationJSON ?? null;
+        if (trustState === 'Untrusted' || trustState === 'Quarantined') {
+            try {
+                trustRatingFact = await RateUntrustedInboxMessageFactsOnly({
+                    SenderAddress: message.From,
+                    Subject: message.Subject,
+                    BodyPlainText: message.Body,
+                    SenderAuthVerified: options.SenderAuthVerified,
+                    SanitizerStatus: sanitizerResult.SanitizerStatus,
+                    DecisionPrompt: options.TrustRatingDecisionPrompt,
+                    ContextUser: ctx.Principal.ContextUser,
+                    Provider: ctx.Provider,
+                    ShouldSkipRating: options.ShouldSkipTrustRating,
+                    DecisionExecutor: options.TrustRatingDecisionExecutor,
+                });
+                effectiveRuleEvaluationJson = MergeTrustRatingIntoRuleEvaluationJSON(
+                    effectiveRuleEvaluationJson,
+                    trustRatingFact,
+                );
+            } catch (err) {
+                LogError(
+                    `[SendGridInboxChannelProvider] Untrusted trust rating failed; continuing metadata stamp safely: ${err instanceof Error ? err.message : String(err)}`
+                );
+            }
+        }
+
         const messageId = syncResult.NewMessageIDs[0] ?? null;
         if (messageId) {
             await this.stampMessageTrustAndSanitizerMetadata(
@@ -262,7 +303,7 @@ export class SendGridInboxChannelProvider extends AudienceAwareChannelProviderBa
                 messageId,
                 trustState,
                 sanitizerResult,
-                options.RuleEvaluationJSON ?? null
+                effectiveRuleEvaluationJson
             );
         }
 
@@ -271,6 +312,7 @@ export class SendGridInboxChannelProvider extends AudienceAwareChannelProviderBa
             MessageID: messageId,
             TrustState: trustState,
             SanitizerResult: sanitizerResult,
+            TrustRatingFact: trustRatingFact,
         };
     }
 

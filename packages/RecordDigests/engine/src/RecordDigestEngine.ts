@@ -7,6 +7,7 @@
 import {
     CompositeKey,
     IMetadataProvider,
+    IsOwnerOrSystemUser,
     LogError,
     Metadata,
     PermissionDeniedError,
@@ -87,6 +88,8 @@ const DIGEST_DOCUMENTS_ENTITY = 'MJ: Record Digest Documents';
 const DIGESTS_ENTITY = 'MJ: Record Digests';
 const DIGEST_CITATIONS_ENTITY = 'MJ: Record Digest Citations';
 const DIGEST_REQUESTS_ENTITY = 'MJ: Record Digest Requests';
+const RECORD_DIGEST_PERMISSIONS_DOMAIN = 'Record Digest Permissions';
+const DIGEST_NOT_FOUND_OR_DENIED_REASON = 'Record digest does not exist or you do not have access to it';
 const DEFAULT_SYNTHESIS_ESTIMATE_USD = 0.01; // Conservative reservation for deterministic/LLM finalization step
 const DEFAULT_MAX_HISTORY_VERSIONS = 25; // Default version history page cap when MaxVersions is omitted
 const ACTIVE_DIGEST_POLL_INTERVAL_MS = 25; // Fast poll interval when awaiting a cross-process active digest build (H8)
@@ -301,7 +304,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         if (!canReadRoot) {
             throw new PermissionDeniedError({
                 Allowed: false,
-                DomainName: 'Record Digest Permissions',
+                DomainName: RECORD_DIGEST_PERMISSIONS_DOMAIN,
                 ResourceType: entityInfo.Name,
                 ResourceID: input.RecordID,
                 Action: 'Read',
@@ -316,7 +319,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         if (!RecordDigestSecurityService.UserHoldsRole(caller, digestType.ReaderRoleID)) {
             throw new PermissionDeniedError({
                 Allowed: false,
-                DomainName: 'Record Digest Permissions',
+                DomainName: RECORD_DIGEST_PERMISSIONS_DOMAIN,
                 ResourceType: digestType.TypeKey,
                 ResourceID: input.RecordID,
                 Action: 'Read',
@@ -392,9 +395,9 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             SystemUser: systemUser,
         });
         if (!buildAuth.Authorized) {
-            // Non-forced GetOrBuild with an authorized stale cached digest returns the cached digest
+            // Non-forced GetOrBuild with an authorized non-revoked stale cached digest returns the cached digest
             // at $0 with BuildSkippedReason set (leaving LimitReason 1-to-1 with CK_RecordDigest_LimitReason).
-            if (existingDocument && !input.ForceRefresh && existingDocument.LatestDigestID) {
+            if (existingDocument && existingDocument.Status !== 'Revoked' && !input.ForceRefresh && existingDocument.LatestDigestID) {
                 const latest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
                 if (await latest.Load(existingDocument.LatestDigestID)) {
                     const epochOk = (await RecordDigestSecurityService.VerifyEpochVectorCurrent(latest.EpochVectorJSON, md, systemUser)).Authorized;
@@ -411,7 +414,7 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             }
             throw new PermissionDeniedError({
                 Allowed: false,
-                DomainName: 'Record Digest Permissions',
+                DomainName: RECORD_DIGEST_PERMISSIONS_DOMAIN,
                 ResourceType: digestType.TypeKey,
                 ResourceID: input.RecordID,
                 Action: 'Create',
@@ -559,21 +562,36 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
     ): Promise<RecordDigestGetStatusOutput> {
         const md = provider ?? Metadata.Provider;
         const systemUser = await this.requireSystemUser(md);
-        const digest = await md.GetEntityObject<MJRecordDigestEntity>(DIGESTS_ENTITY, systemUser);
-        if (!(await digest.Load(input.RecordDigestID))) {
-            throw new Error(`Record Digest '${input.RecordDigestID}' not found`);
-        }
-        const digestType = await md.GetEntityObject<MJRecordDigestTypeEntity>(DIGEST_TYPES_ENTITY, systemUser);
-        if (!(await digestType.Load(digest.RecordDigestTypeID)) || !RecordDigestSecurityService.UserHoldsRole(caller, digestType.ReaderRoleID)) {
+        const resolved = await this.resolveDigestForRead({ RecordDigestID: input.RecordDigestID }, md, systemUser);
+        if (!resolved) {
             throw new PermissionDeniedError({
                 Allowed: false,
-                DomainName: 'Record Digest Permissions',
-                ResourceType: digestType.TypeKey || digest.RecordDigestTypeID,
-                ResourceID: digest.ID,
+                DomainName: RECORD_DIGEST_PERMISSIONS_DOMAIN,
+                ResourceType: DIGESTS_ENTITY,
+                ResourceID: null,
                 Action: 'Read',
-                Reason: `Caller is not a member of ReaderRole for digest '${digest.ID}'`,
+                Reason: DIGEST_NOT_FOUND_OR_DENIED_REASON,
             });
         }
+        const verdict = await RecordDigestSecurityService.AssertDigestReadAccess(
+            resolved.digest,
+            resolved.digestType,
+            resolved.document,
+            caller,
+            md,
+            systemUser,
+        );
+        if (!verdict.Authorized) {
+            throw new PermissionDeniedError({
+                Allowed: false,
+                DomainName: RECORD_DIGEST_PERMISSIONS_DOMAIN,
+                ResourceType: DIGESTS_ENTITY,
+                ResourceID: null,
+                Action: 'Read',
+                Reason: DIGEST_NOT_FOUND_OR_DENIED_REASON,
+            });
+        }
+        const digest = resolved.digest;
         return {
             RecordDigestID: digest.ID,
             Status: digest.Status,
@@ -986,7 +1004,14 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             const systemUser = await this.requireSystemUser(md);
             const resolved = await this.resolveDigestForRead({ RecordDigestID: input.RecordDigestID }, md, systemUser);
             if (!resolved) {
-                throw new Error(`Record Digest '${input.RecordDigestID}' not found`);
+                throw new PermissionDeniedError({
+                    Allowed: false,
+                    DomainName: RECORD_DIGEST_PERMISSIONS_DOMAIN,
+                    ResourceType: DIGESTS_ENTITY,
+                    ResourceID: null,
+                    Action: 'Update',
+                    Reason: DIGEST_NOT_FOUND_OR_DENIED_REASON,
+                });
             }
             const verdict = await RecordDigestSecurityService.AssertDigestReadAccess(
                 resolved.digest,
@@ -999,11 +1024,27 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
             if (!verdict.Authorized) {
                 throw new PermissionDeniedError({
                     Allowed: false,
-                    DomainName: 'Record Digest Permissions',
-                    ResourceType: resolved.digestType.TypeKey,
+                    DomainName: RECORD_DIGEST_PERMISSIONS_DOMAIN,
+                    ResourceType: DIGESTS_ENTITY,
+                    ResourceID: null,
+                    Action: 'Update',
+                    Reason: DIGEST_NOT_FOUND_OR_DENIED_REASON,
+                });
+            }
+            const rootEntity = resolved.digestType.EntityID ? md.EntityByID(resolved.digestType.EntityID) : undefined;
+            const canUpdateRoot = Boolean(rootEntity?.GetUserPermisions(caller).CanUpdate);
+            const hasBuilderRole = Boolean(
+                resolved.digestType.BuilderRoleID &&
+                RecordDigestSecurityService.UserHoldsRole(caller, resolved.digestType.BuilderRoleID)
+            );
+            if (!IsOwnerOrSystemUser(caller) && !hasBuilderRole && !canUpdateRoot) {
+                throw new PermissionDeniedError({
+                    Allowed: false,
+                    DomainName: RECORD_DIGEST_PERMISSIONS_DOMAIN,
+                    ResourceType: resolved.digestType.TypeKey || DIGESTS_ENTITY,
                     ResourceID: resolved.digest.ID,
                     Action: 'Update',
-                    Reason: `Access denied: ${verdict.DenialReason ?? 'AccessDenied'}`,
+                    Reason: 'Resolving digest disambiguations requires Builder role or Update permission on the root entity',
                 });
             }
             const originalJson = resolved.digest.PendingDisambiguationsJSON ?? '';

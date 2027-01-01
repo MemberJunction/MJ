@@ -79,25 +79,24 @@ export type RunQueryParams = {
     AuditLogDescription?: string
 
     /**
-     * When set to true, the RunQuery will first check the LocalCacheManager for cached results.
-     * If cached results exist and are still valid (based on smart cache fingerprinting), they will
-     * be returned immediately without hitting the server. This is useful for frequently-accessed,
-     * relatively-static query results.
+     * Controls whether `RunQuery` reads and writes `LocalCacheManager` (`RunQueryCache`).
+     * - `true`: explicitly opt into caching (client smart validation or server TTL mode).
+     * - `false`: explicitly bypass `LocalCacheManager`, even when the saved query has `CacheEnabled = true`.
+     * - `undefined` (omitted): on server-side runs, automatically engages when the saved query has
+     *   `CacheEnabled = true` and no `CacheValidationSQL`; on client/network providers, caching stays off.
      *
-     * Note: The LocalCacheManager must be initialized before this can work.
-     * For queries with CacheValidationSQL configured, the server will validate cache freshness
-     * using fingerprint comparison (maxUpdatedAt + rowCount) before returning fresh data.
-     *
-     * @default false
+     * Note: `LocalCacheManager` must be initialized before caching takes effect.
      */
     CacheLocal?: boolean
 
     /**
-     * Optional TTL (time-to-live) in milliseconds for cached results when CacheLocal is true.
-     * After this time, cached results will be considered stale and fresh data will be fetched.
+     * Optional TTL (time-to-live) in milliseconds for cached results when `CacheLocal` is active.
+     * After this time, cached results are considered stale and fresh data is fetched.
      * If not specified:
-     * 1. The Query's CacheTTLMinutes property will be used if configured
-     * 2. Otherwise the LocalCacheManager's default TTL will be used (typically 5 minutes)
+     * 1. The saved query's `CacheTTLMinutes` (converted to milliseconds) is used if configured (> 0)
+     * 2. Otherwise a 5-minute default TTL applies for shared RLS slots and `CacheEnabled = true`
+     *    server runs (explicit `CacheLocal: true` runs on per-user slots without a TTL remain
+     *    governed by cache eviction and query definition invalidation)
      */
     CacheLocalTTL?: number
 

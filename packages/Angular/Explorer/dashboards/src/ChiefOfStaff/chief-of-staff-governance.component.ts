@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component } from '@angular/core';
 import { CompositeKey, RunView } from '@memberjunction/core';
 import {
+    MJAIAgentChannelPolicyRuleEntity,
     MJAIAgentEntity,
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
@@ -57,6 +58,11 @@ import {
     type UntrustedSendersPolicyDraft,
 } from './chief-of-staff-channel-policy';
 import { BaseChiefOfStaffPage } from './chief-of-staff-page-base';
+import { AGENT_CHANNEL_RULE_PRESETS, type AgentChannelPresetKey, type AgentSetupDraftProposal } from '@memberjunction/ai-core-plus';
+import type { SimpleAgentInboxSummary } from './chief-of-staff-simple-agent-view.component';
+import type { GuidedSetupAgentOption, GuidedSetupWizardSaveResult } from './chief-of-staff-guided-setup-wizard.component';
+
+const INBOX_APPLICATION_ID = '78B0C46C-2E66-4956-9FBF-71B204FEFB68';
 
 export type AgentDetailSubTab = AgentWorkspaceSubTab;
 
@@ -100,7 +106,11 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
 
     // ── Master-Detail Roster & Sub-Tab State ─────────────────────────────────────────────
     public RosterSearchText = '';
+    /** Default to Simple 1-Page 4-Question view; deep links with `?tab=` automatically open Advanced mode. */
+    public ViewMode: 'simple' | 'advanced' = 'simple';
     public ActiveSubTab: AgentDetailSubTab = 'activity';
+    public IsTogglingPause = false;
+    public SelectedAgentInboxAccount: SimpleAgentInboxSummary | null = null;
     public ShowFiredRoutines = false;
     /** On mobile/tablet (<= 900px), toggles between the full-width Roster list and the Agent Detail pane. */
     public MobileShowingDetail = false;
@@ -385,6 +395,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         if (tab) {
             this.explicitTabFromQueryParam = tab;
             this.ActiveSubTab = tab;
+            this.ViewMode = 'advanced';
         }
     }
 
@@ -396,6 +407,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         if (tab) {
             this.explicitTabFromQueryParam = tab;
             this.ActiveSubTab = tab;
+            this.ViewMode = 'advanced';
             // Sync in-memory preferences BEFORE super.OnQueryParamsChanged triggers an agent switch
             // so persisting selectedAgentId does not write a stale activeAgentSubTab and reset the tab.
             this.DashboardPrefs = {
@@ -403,7 +415,11 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                 activeAgentSubTab: tab,
             };
         }
+        const previousAgentId = this.SelectedAgentID;
         super.OnQueryParamsChanged(params, source);
+        if (!UUIDsEqual(this.SelectedAgentID, previousAgentId)) {
+            this.SelectedAgentInboxAccount = null;
+        }
         if (params['agent'] || params['agentId']) {
             this.MobileShowingDetail = true;
         }
@@ -414,8 +430,12 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     }
 
     public SelectRosterAgent(agent: SelectableGovernanceAgent): void {
+        const previousAgentId = this.SelectedAgentID;
         this.MobileShowingDetail = true;
         this.OnSelectedAgentChange(agent.ID);
+        if (!UUIDsEqual(this.SelectedAgentID, previousAgentId)) {
+            this.SelectedAgentInboxAccount = null;
+        }
         this.cdr.markForCheck();
     }
 
@@ -434,6 +454,121 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     public override async OnInstanceArchived(): Promise<void> {
         this.MobileShowingDetail = false;
         await super.OnInstanceArchived();
+    }
+
+    public get IsSelectedAgentPaused(): boolean {
+        const status = this.PolicyEntity?.Status ?? this.DraftPolicy.Status;
+        return status === 'Paused';
+    }
+
+    public get IsSelectedAgentDisabled(): boolean {
+        const status = this.PolicyEntity?.Status ?? this.DraftPolicy.Status;
+        return status === 'Disabled';
+    }
+
+    public SetViewMode(mode: 'simple' | 'advanced'): void {
+        if (this.ViewMode === mode) return;
+        this.ViewMode = mode;
+        if (mode === 'simple') {
+            this.explicitTabFromQueryParam = null;
+            this.UpdateQueryParams({ tab: null });
+        }
+        this.cdr.markForCheck();
+    }
+
+    public OnOpenAdvancedFromSimple(tab: AgentDetailSubTab): void {
+        this.ViewMode = 'advanced';
+        this.SetActiveSubTab(tab);
+    }
+
+    public OnAgentInboxAccountResolved(summary: SimpleAgentInboxSummary | null): void {
+        this.SelectedAgentInboxAccount = summary;
+        this.cdr.markForCheck();
+    }
+
+    public async OpenSelectedAgentInbox(explicitAccountId?: string): Promise<void> {
+        const accountId = explicitAccountId ?? this.SelectedAgentInboxAccount?.AccountID;
+        if (!accountId || !this.navigationService) return;
+        await this.navigationService.SwitchToApp(INBOX_APPLICATION_ID, 'Inbox', {
+            account: accountId,
+        });
+    }
+
+    public async ToggleSelectedAgentPause(): Promise<void> {
+        if (this.IsTogglingPause || this.IsSelectedAgentDisabled) return;
+        const targetAgentId = this.SelectedAgentID ?? this.chiefOfStaffAgentId;
+        const targetAgentName = this.SelectedAgentName;
+        if (!targetAgentId) return;
+        const previousStatus: PolicyStatusValue = this.PolicyEntity?.Status ?? this.DraftPolicy.Status;
+        if (previousStatus === 'Disabled') return;
+        const nextStatus: PolicyStatusValue = previousStatus === 'Paused' ? 'Active' : 'Paused';
+        this.IsTogglingPause = true;
+        this.cdr.markForCheck();
+        let entity: MJAIAgentUserPolicyEntity | null = null;
+        let mutatedExistingEntity = false;
+        try {
+            if (this.PolicyEntity && UUIDsEqual(this.PolicyEntity.AgentID, targetAgentId)) {
+                entity = this.PolicyEntity;
+                mutatedExistingEntity = true;
+            } else {
+                entity = await this.ProviderToUse.GetEntityObject<MJAIAgentUserPolicyEntity>(
+                    'MJ: AI Agent User Policies',
+                    this.ProviderToUse.CurrentUser,
+                );
+                entity.NewRecord();
+                entity.AgentID = targetAgentId;
+                const currentUserId = this.ProviderToUse.CurrentUser?.ID;
+                if (currentUserId) {
+                    entity.UserID = currentUserId;
+                }
+            }
+            entity.Status = nextStatus;
+            const saved = await entity.Save();
+            if (!saved) {
+                if (mutatedExistingEntity) {
+                    entity.Status = previousStatus;
+                }
+                throw new Error(entity.LatestResult?.CompleteMessage ?? 'Failed to update agent pause status.');
+            }
+            // Guard against cross-agent race if user switched agents while Save() was in flight.
+            if (!UUIDsEqual(this.SelectedAgentID ?? this.chiefOfStaffAgentId, targetAgentId)) {
+                return;
+            }
+            this.PolicyEntity = entity;
+            this.DraftPolicy = { ...this.DraftPolicy, Status: nextStatus };
+            this.showBanner(
+                'success',
+                nextStatus === 'Paused'
+                    ? `${targetAgentName} is now paused and will not process incoming messages.`
+                    : `${targetAgentName} is active again.`,
+            );
+            this.publishAgentContext();
+        } catch (err) {
+            if (mutatedExistingEntity && entity) {
+                entity.Status = previousStatus;
+            }
+            const msg = err instanceof Error ? err.message : String(err);
+            this.showBanner('error', msg);
+        } finally {
+            this.IsTogglingPause = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public OnSimpleBannerMessage(event: { Style: 'success' | 'error' | 'info'; Text: string }): void {
+        this.showBanner(event.Style === 'error' ? 'error' : 'success', event.Text);
+    }
+
+    public OnSimpleEmailSaved(nextEmail: string): void {
+        const entity = this.SelectedAgentEntity;
+        if (entity) {
+            entity.EmailAddress = nextEmail;
+        }
+        this.cdr.markForCheck();
+    }
+
+    public OnSimpleRulesUpdated(): void {
+        void this.LoadPolicyChannelRows();
     }
 
     public SetActiveSubTab(tab: AgentDetailSubTab): void {
@@ -927,6 +1062,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     protected override OnDataLoaded(): void {
         this.PolicyDirty = false;
         this.PersonaDirty = false;
+        this.SelectedAgentInboxAccount = null;
         this.PolicySettingValidationErrors = {};
         this.ConfirmArchiveOpen = false;
         this.syncPersonaDraftFromCache();
@@ -1383,6 +1519,285 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
             this.IsSavingPolicy = false;
             this.cdr.markForCheck();
         }
+    }
+
+    public ShowGuidedSetupWizard = false;
+    public ShowSetupHelperPanel = false;
+
+    protected override get SuppressChatOverlayForSurface(): boolean {
+        return this.ShowSetupHelperPanel;
+    }
+
+    private cachedGuidedSetupSource: ReadonlyArray<SelectableGovernanceAgent> | null = null;
+    private cachedGuidedSetupOptions: GuidedSetupAgentOption[] = [];
+
+    public get GuidedSetupAgentOptions(): GuidedSetupAgentOption[] {
+        if (this.cachedGuidedSetupSource === this.MyOwnedAgents) {
+            return this.cachedGuidedSetupOptions;
+        }
+        this.cachedGuidedSetupSource = this.MyOwnedAgents;
+        this.cachedGuidedSetupOptions = this.MyOwnedAgents.map((a) => {
+            const full = this.GetAgentById(a.ID);
+            return {
+                ID: a.ID,
+                Name: a.Name,
+                EmailAddress: full?.EmailAddress ?? null,
+                PhoneNumber: full?.PhoneNumber ?? null,
+            };
+        });
+        return this.cachedGuidedSetupOptions;
+    }
+
+    public OpenGuidedSetupWizard(): void {
+        this.ShowGuidedSetupWizard = true;
+        this.cdr.markForCheck();
+    }
+
+    public CloseGuidedSetupWizard(): void {
+        this.ShowGuidedSetupWizard = false;
+        this.cdr.markForCheck();
+    }
+
+    public async OnGuidedSetupCompleted(result: GuidedSetupWizardSaveResult): Promise<void> {
+        this.ShowGuidedSetupWizard = false;
+        const currentUserId = this.ProviderToUse.CurrentUser?.ID ?? '';
+        try {
+            const agent = await this.ProviderToUse.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents');
+            if (!(await agent.Load(result.AgentID))) {
+                this.showBanner('error', 'Selected personal agent could not be loaded.');
+                return;
+            }
+            if (!agent.OwnerUserID || !UUIDsEqual(agent.OwnerUserID, currentUserId)) {
+                this.showBanner('error', 'You can only configure your own personal agent instances.');
+                return;
+            }
+            let dirty = false;
+            if (result.AgentName && result.AgentName !== agent.Name) {
+                agent.Name = result.AgentName;
+                dirty = true;
+            }
+            if (result.EmailAddress !== null && result.EmailAddress !== agent.EmailAddress) {
+                agent.EmailAddress = result.EmailAddress;
+                dirty = true;
+            }
+            if (dirty) {
+                const saved = await agent.Save();
+                if (!saved) {
+                    this.showBanner('error', agent.LatestResult?.CompleteMessage ?? 'Failed to save agent setup changes.');
+                    return;
+                }
+            }
+            if (result.SelectedPresetKey) {
+                const presetErr = await this.persistChannelPolicyRuleFromPreset(
+                    agent.ID,
+                    currentUserId,
+                    result.SelectedPresetKey,
+                );
+                if (presetErr) {
+                    this.showBanner('error', presetErr);
+                    return;
+                }
+            }
+            this.showBanner(
+                'success',
+                `Guided setup saved for ${result.AgentName}${result.EmailAddress ? ` (${result.EmailAddress})` : ''}.`,
+            );
+            await this.LoadChiefOfStaffData();
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.showBanner('error', `Failed to save guided setup: ${msg}`);
+        } finally {
+            this.cdr.markForCheck();
+        }
+    }
+
+    public ToggleSetupHelperPanel(): void {
+        this.ShowSetupHelperPanel = !this.ShowSetupHelperPanel;
+        this.publishAgentContext();
+        this.cdr.markForCheck();
+    }
+
+    public CloseSetupHelperPanel(): void {
+        this.ShowSetupHelperPanel = false;
+        this.publishAgentContext();
+        this.cdr.markForCheck();
+    }
+
+    public async OnSetupHelperApplyDraft(proposal: AgentSetupDraftProposal): Promise<void> {
+        const currentUserId = this.ProviderToUse.CurrentUser?.ID ?? '';
+        try {
+            const agent = await this.ProviderToUse.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents');
+            if (!(await agent.Load(proposal.TargetAgentID))) {
+                this.showBanner('error', 'Target personal agent could not be loaded.');
+                return;
+            }
+            if (!agent.OwnerUserID || !UUIDsEqual(agent.OwnerUserID, currentUserId)) {
+                this.showBanner('error', 'Draft proposals can only be applied to your own personal agents.');
+                return;
+            }
+
+            if (proposal.ProposalKind === 'email_address') {
+                if (!proposal.ProposedEmailAddress) {
+                    this.showBanner('error', 'Draft email proposal is missing an email address.');
+                    return;
+                }
+                agent.EmailAddress = proposal.ProposedEmailAddress;
+                const saved = await agent.Save();
+                if (!saved) {
+                    this.showBanner('error', agent.LatestResult?.CompleteMessage ?? 'Failed to save drafted email address.');
+                    return;
+                }
+            } else if (proposal.ProposalKind === 'rule_preset') {
+                const presetKey = proposal.ProposedPresetKey as AgentChannelPresetKey | null;
+                if (!presetKey) {
+                    this.showBanner('error', 'Draft rule preset proposal is missing PresetKey.');
+                    return;
+                }
+                const err = await this.persistChannelPolicyRuleFromPreset(agent.ID, currentUserId, presetKey);
+                if (err) {
+                    this.showBanner('error', err);
+                    return;
+                }
+            } else if (proposal.ProposalKind === 'custom_rule') {
+                const err = await this.persistCustomChannelPolicyRule(agent.ID, currentUserId, proposal);
+                if (err) {
+                    this.showBanner('error', err);
+                    return;
+                }
+            } else {
+                this.showBanner('error', 'Unsupported draft proposal kind.');
+                return;
+            }
+
+            await this.LoadChiefOfStaffData();
+            this.showBanner('success', `Saved draft proposal for ${agent.Name}: ${proposal.PlainEnglishSummary}`);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.showBanner('error', `Failed to apply draft proposal: ${msg}`);
+        } finally {
+            this.cdr.markForCheck();
+        }
+    }
+
+    private async ensureEmailPolicyChannelId(agentId: string, userId: string): Promise<{ ChannelID?: string; Error?: string }> {
+        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+        const emailBaseTypeRes = await rv.RunView<{ ID: string }>({
+            EntityName: 'MJ: Communication Base Message Types',
+            Fields: ['ID'],
+            ExtraFilter: "Type = 'Email'",
+            MaxRows: 1,
+            ResultType: 'simple',
+        });
+        const emailBaseTypeId = emailBaseTypeRes.Success ? emailBaseTypeRes.Results?.[0]?.ID : null;
+        if (!emailBaseTypeId) {
+            return { Error: 'Email communication base message type not found.' };
+        }
+
+        const policyRes = await rv.RunView<{ ID: string }>({
+            EntityName: 'MJ: AI Agent User Policies',
+            Fields: ['ID'],
+            ExtraFilter: `AgentID = '${EscapeSQLString(agentId)}' AND UserID = '${EscapeSQLString(userId)}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+        });
+        let policyId = policyRes.Success ? policyRes.Results?.[0]?.ID : null;
+        if (!policyId) {
+            const newPolicy = await this.ProviderToUse.GetEntityObject<MJAIAgentUserPolicyEntity>('MJ: AI Agent User Policies');
+            newPolicy.NewRecord();
+            newPolicy.AgentID = agentId;
+            newPolicy.UserID = userId;
+            newPolicy.Status = 'Active';
+            newPolicy.RequireApprovalForExternalComms = true;
+            if (!(await newPolicy.Save())) {
+                return { Error: newPolicy.LatestResult?.CompleteMessage ?? 'Failed to create agent user policy.' };
+            }
+            policyId = newPolicy.ID;
+        }
+
+        const chRes = await rv.RunView<{ ID: string }>({
+            EntityName: 'MJ: AI Agent User Policy Communication Channels',
+            Fields: ['ID'],
+            ExtraFilter: `AgentUserPolicyID = '${EscapeSQLString(policyId)}' AND CommunicationBaseMessageTypeID = '${EscapeSQLString(emailBaseTypeId)}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+        });
+        let channelId = chRes.Success ? chRes.Results?.[0]?.ID : null;
+        if (!channelId) {
+            const newCh = await this.ProviderToUse.GetEntityObject<MJAIAgentUserPolicyCommunicationChannelEntity>(
+                'MJ: AI Agent User Policy Communication Channels',
+            );
+            newCh.NewRecord();
+            newCh.AgentUserPolicyID = policyId;
+            newCh.CommunicationBaseMessageTypeID = emailBaseTypeId;
+            newCh.Mode = 'Draft Only';
+            if (!(await newCh.Save())) {
+                return { Error: newCh.LatestResult?.CompleteMessage ?? 'Failed to create email channel policy.' };
+            }
+            channelId = newCh.ID;
+        }
+        return { ChannelID: channelId };
+    }
+
+    private async persistChannelPolicyRuleFromPreset(
+        agentId: string,
+        userId: string,
+        presetKey: AgentChannelPresetKey,
+    ): Promise<string | null> {
+        const preset = AGENT_CHANNEL_RULE_PRESETS.find((p) => p.PresetKey === presetKey);
+        if (!preset) {
+            return `Unknown starter preset '${presetKey}'.`;
+        }
+        const ch = await this.ensureEmailPolicyChannelId(agentId, userId);
+        if (!ch.ChannelID) return ch.Error ?? 'Failed to resolve email policy channel.';
+
+        const rule = await this.ProviderToUse.GetEntityObject<MJAIAgentChannelPolicyRuleEntity>(
+            'MJ: AI Agent Channel Policy Rules',
+        );
+        rule.NewRecord();
+        rule.AgentUserPolicyCommunicationChannelID = ch.ChannelID;
+        rule.Name = preset.Title;
+        rule.Description = preset.Subtitle;
+        rule.RuleOrder = 100;
+        rule.IsActive = true;
+        rule.FilterJSON = preset.FilterJSON;
+        rule.AllowedActionIDsJSON = preset.AllowedActionIDsJSON;
+        rule.BoundActionParamsJSON = preset.BoundActionParamsJSON ?? null;
+        rule.RequiresApproval = preset.RequiresApproval;
+        rule.AllowExternalSend = preset.AllowExternalSend;
+        rule.MaxAgentTurnsPerThread = preset.MaxAgentTurnsPerThread;
+        rule.MaxRepliesPerThreadPerHour = preset.MaxRepliesPerThreadPerHour;
+        rule.DailySpendCapUSD = preset.DefaultDailySpendCapUSD;
+        rule.IsolationMode = preset.IsolationMode;
+        rule.PresetKey = preset.PresetKey;
+        return (await rule.Save()) ? null : (rule.LatestResult?.CompleteMessage ?? 'Failed to save starter channel rule.');
+    }
+
+    private async persistCustomChannelPolicyRule(
+        agentId: string,
+        userId: string,
+        proposal: AgentSetupDraftProposal,
+    ): Promise<string | null> {
+        if (!proposal.ProposedFilterJSON) {
+            return 'Custom rule draft is missing FilterJSON.';
+        }
+        const ch = await this.ensureEmailPolicyChannelId(agentId, userId);
+        if (!ch.ChannelID) return ch.Error ?? 'Failed to resolve email policy channel.';
+
+        const rule = await this.ProviderToUse.GetEntityObject<MJAIAgentChannelPolicyRuleEntity>(
+            'MJ: AI Agent Channel Policy Rules',
+        );
+        rule.NewRecord();
+        rule.AgentUserPolicyCommunicationChannelID = ch.ChannelID;
+        rule.Name = proposal.ProposedRuleName || 'Custom Channel Rule';
+        rule.Description = proposal.PlainEnglishSummary;
+        rule.RuleOrder = 100;
+        rule.IsActive = true;
+        rule.FilterJSON = proposal.ProposedFilterJSON;
+        rule.AllowedActionIDsJSON = proposal.ProposedAllowedActionIDsJSON ?? '[]';
+        rule.RequiresApproval = proposal.ProposedRequiresApproval ?? true;
+        rule.AllowExternalSend = proposal.ProposedAllowExternalSend ?? false;
+        rule.IsolationMode = 'CleanContext';
+        return (await rule.Save()) ? null : (rule.LatestResult?.CompleteMessage ?? 'Failed to save custom channel rule.');
     }
 
     public OpenMyConnectedAccountsApp(): void {

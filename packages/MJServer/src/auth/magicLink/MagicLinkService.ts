@@ -8,6 +8,8 @@
  */
 
 import {
+  IsAnonymousUserIdentity,
+  IsSystemUserIdentity,
   IsUniqueViolation,
   Metadata,
   RunView,
@@ -22,6 +24,7 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, GetGlobalObjectStore, UUIDsEqual } from '@memberjunction/global';
 import {
+  MarkServerMintedCredential,
   type MJMagicLinkInviteEntity,
   type MJMagicLinkRedemptionEntity,
   type MJMagicLinkInviteApplicationEntity,
@@ -33,6 +36,7 @@ import {
   type MJUserEntityType,
   type MJApplicationRoleEntity,
 } from '@memberjunction/core-entities';
+import { MarkServiceManagedInviteUpdate } from '@memberjunction/core-entities-server';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { ResolveConfiguredPrincipal } from '../principals.js';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
@@ -520,6 +524,13 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
         return { success: false, errorCode: checked.ErrorCode, error: checked.Error };
       }
       const shape: InviteShape = checked;
+      if (shape.Email && (IsSystemUserIdentity(shape.Email) || IsAnonymousUserIdentity(shape.Email))) {
+        return {
+          success: false,
+          errorCode: 'forbidden',
+          error: 'Magic-link invites cannot target built-in System or Anonymous accounts.',
+        };
+      }
 
       const rawToken = GenerateRawToken();
       const tokenHash = HashToken(rawToken);
@@ -546,6 +557,7 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
       invite.Status = 'Active';
       invite.RedirectPathTemplate = shape.RedirectPathTemplate ?? null;
 
+      MarkServerMintedCredential(invite);
       if (!(await invite.Save())) {
         return { success: false, error: `Failed to create invite: ${invite.LatestResult?.CompleteMessage ?? 'unknown error'}` };
       }
@@ -668,6 +680,9 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
       }
 
       invite.Status = 'Revoked';
+      // Issuer authority was checked above (or the caller is the trusted resource-share path), so
+      // any issuer may revoke, not only the invite's creator.
+      MarkServiceManagedInviteUpdate(invite);
       if (!(await invite.Save())) {
         return {
           success: false,
@@ -733,6 +748,8 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
         invite.Status = 'Expired';
       }
 
+      // Issuer authority was checked above; extending or reactivating an invite is this method's job.
+      MarkServiceManagedInviteUpdate(invite);
       if (!(await invite.Save())) {
         return {
           success: false,

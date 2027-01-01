@@ -19,11 +19,13 @@
  */
 
 import nunjucks from 'nunjucks';
+import { HardenNunjucksRuntime } from '@memberjunction/nunjucks-sandbox';
 import { EscapeScopeValueDeep, RenderedPathHasRefusedValue, type ScopeLaneKind } from './ScopeValueEscaper';
 import { LogError } from '@memberjunction/core';
 import { SearchContext } from './search.types';
 
 /** Environment used for all ad-hoc scope template rendering. */
+HardenNunjucksRuntime();
 const env = new nunjucks.Environment(null as unknown as nunjucks.ILoader, {
     autoescape: false, // values go into filters / metadata, not HTML
     throwOnUndefined: false,
@@ -106,6 +108,7 @@ export function RenderScopeTemplate(
 
     let rendered: string;
     try {
+        HardenNunjucksRuntime();
         rendered = env.renderString(template, data);
     } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);

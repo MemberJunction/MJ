@@ -3947,14 +3947,19 @@ async function checkDslc8WebSocketMetaAndLockRejection(ctx: IntegrationCheckCont
 
 // ─── DSLC9: API-key scope enforcement (artifact:read / artifact:edit / artifact:share) ──
 
+/**
+ * Mints a user API key for `ownerUserId` carrying only `scopePaths`. The key owner must be an
+ * ordinary user: user API keys cannot belong to the built-in system account.
+ */
 async function mintScopedOwnerKey(
     ctx: IntegrationCheckContext,
     tracker: MintedUserKeyIds,
+    ownerUserId: string,
     scopePaths: string[],
     label: string,
 ): Promise<string> {
     const engine = GetAPIKeyEngine();
-    const created = await engine.CreateAPIKey({ UserId: ctx.User.ID, Label: label }, ctx.User);
+    const created = await engine.CreateAPIKey({ UserId: ownerUserId, Label: label }, ctx.User);
     Assert(created.Success && Boolean(created.RawKey) && Boolean(created.APIKeyId), `CreateAPIKey(${label}) failed: ${created.Error ?? ''}`);
     tracker.CreatedKeyIds.push(created.APIKeyId!);
 
@@ -3975,76 +3980,135 @@ async function mintScopedOwnerKey(
     return created.RawKey!;
 }
 
+/** An artifact and its first version owned by the DSL client fixture's grantee, for DSLC9. */
+interface GranteeOwnedArtifact {
+    Doc: MJArtifactEntity;
+    Version: MJArtifactVersionEntity;
+}
+
+/**
+ * Creates an artifact owned by the fixture's grantee (an ordinary user), so DSLC9 can mint keys for
+ * the artifact's owner. Ownership is what makes the scope refusals meaningful: the owner could read,
+ * edit and share the artifact if the key's scopes allowed it.
+ */
+async function createGranteeOwnedArtifact(ctx: IntegrationCheckContext, fx: DslClientFixture): Promise<GranteeOwnedArtifact> {
+    const provider = fx.OwnerProvider!;
+    const typesRes = await RunView.FromMetadataProvider(provider).RunView<{ ID: string }>(
+        { EntityName: 'MJ: Artifact Types', ExtraFilter: "Name = 'Markdown Document'", Fields: ['ID'], ResultType: 'simple' },
+        ctx.User,
+    );
+    Assert(typesRes.Success && typesRes.Results.length > 0, 'Markdown Document artifact type not found over GraphQL wire');
+    const name = `__IT171_ScopeDoc_${Date.now()}_${Math.random().toString(36).slice(2, 7)} (mj-integration-test — safe to delete)`;
+
+    const doc = await provider.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', ctx.User);
+    doc.NewRecord();
+    doc.Name = name;
+    doc.TypeID = typesRes.Results[0].ID;
+    doc.UserID = fx.GranteeUserID!;
+    doc.Visibility = 'Always';
+    Assert(await doc.Save(), `Failed to create grantee-owned artifact: ${doc.LatestResult?.CompleteMessage ?? ''}`);
+
+    const version = await provider.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', ctx.User);
+    version.NewRecord();
+    version.ArtifactID = doc.ID;
+    version.VersionNumber = 1;
+    version.Name = name;
+    version.UserID = fx.GranteeUserID!;
+    version.ContentMode = 'Text';
+    version.Content = '# IT171 Scope Document\n\nOwner baseline content.';
+    if (!(await version.Save())) {
+        await doc.Delete();
+        Assert(false, `Failed to create grantee-owned artifact version: ${version.LatestResult?.CompleteMessage ?? ''}`);
+    }
+    return { Doc: doc, Version: version };
+}
+
+/** Removes the artifact created by {@link createGranteeOwnedArtifact}, version first. */
+async function deleteGranteeOwnedArtifact(artifact: GranteeOwnedArtifact | undefined): Promise<void> {
+    if (!artifact) return;
+    for (const ent of [artifact.Version, artifact.Doc]) {
+        if (ent.IsSaved) {
+            await ent.Delete();
+        }
+    }
+}
+
+/** DSLC9 key A: the owner's key without `artifact:read` is refused the permissions query. */
+async function assertDslc9KeyWithoutArtifactScopes(provider: GraphQLDataProvider, artifactId: string): Promise<void> {
+    const deniedReadPermsErr = await executeGqlExpectingError(
+        provider,
+        `query Perms($artifactId: String!) { ResolveArtifactUserPermissions(artifactId: $artifactId) { CanRead } }`,
+        { artifactId },
+    );
+    Assert(
+        deniedReadPermsErr.length > 0,
+        'Owner API key missing artifact:read scope must be refused ResolveArtifactUserPermissions',
+    );
+}
+
+/** DSLC9 key B: the owner's key with only `artifact:read` can read, but is refused edit and share. */
+async function assertDslc9ReadOnlyArtifactKey(
+    ctx: IntegrationCheckContext,
+    provider: GraphQLDataProvider,
+    artifact: GranteeOwnedArtifact,
+): Promise<void> {
+    const allowedPermsRes = (await provider.ExecuteGQL(
+        `query Perms($artifactId: String!) { ResolveArtifactUserPermissions(artifactId: $artifactId) { CanRead CanEdit CanShare } }`,
+        { artifactId: artifact.Doc.ID },
+    )) as { ResolveArtifactUserPermissions?: { CanRead: boolean; CanEdit: boolean } } | null;
+    AssertEqual(
+        allowedPermsRes?.ResolveArtifactUserPermissions?.CanRead,
+        true,
+        'Owner API key WITH artifact:read must resolve ResolveArtifactUserPermissions',
+    );
+
+    const deniedEditErr = await executeGqlExpectingError(
+        provider,
+        `mutation CommitEdit($artifactId: String!, $content: String!) {
+            CommitArtifactInlineEdit(artifactId: $artifactId, content: $content) { Success }
+        }`,
+        { artifactId: artifact.Doc.ID, content: '# Scope Denied Edit' },
+    );
+    Assert(deniedEditErr.length > 0, 'Owner API key missing artifact:edit scope must be refused CommitArtifactInlineEdit');
+
+    const deniedShareOp = await new ArtifactCreateGuestShareLinkOperation().Execute(
+        { ArtifactID: artifact.Doc.ID, VersionID: artifact.Version.ID, ExpiresInHours: 1, Label: 'Scope Denied Share' },
+        { provider, user: ctx.User },
+    );
+    AssertEqual(deniedShareOp.Success, false, 'Owner API key missing artifact:share scope must be refused Artifact.CreateGuestShareLink');
+}
+
 async function checkDslc9ArtifactApiKeyScopeEnforcement(ctx: IntegrationCheckContext): Promise<void> {
     const fx = requireDslClientFixture();
     const tempTracker: MintedUserKeyIds = { CreatedKeyIds: [], CreatedScopeRuleIds: [] };
+    let artifact: GranteeOwnedArtifact | undefined;
     let noArtifactReadProvider: GraphQLDataProvider | undefined;
     let readOnlyScopeProvider: GraphQLDataProvider | undefined;
+    const baseScopes = ['user:read', 'dataset:read', 'entity:read', 'view:run'];
 
     try {
-        // Key A: standard entity/view/dataset/user read only (NO artifact:read, NO artifact:edit, NO artifact:share)
-        const keyNoArtifact = await mintScopedOwnerKey(
-            ctx,
-            tempTracker,
-            ['user:read', 'dataset:read', 'entity:read', 'view:run'],
-            'IT171 Owner Key Without Artifact Scopes',
-        );
-        noArtifactReadProvider = (await BuildUserKeyProviderWithRetry(keyNoArtifact)) as GraphQLDataProvider;
+        artifact = await createGranteeOwnedArtifact(ctx, fx);
 
-        const deniedReadPermsErr = await executeGqlExpectingError(
-            noArtifactReadProvider,
-            `query Perms($artifactId: String!) { ResolveArtifactUserPermissions(artifactId: $artifactId) { CanRead } }`,
-            { artifactId: fx.ParentDocID! },
-        );
-        Assert(
-            deniedReadPermsErr.length > 0,
-            'Owner API key missing artifact:read scope must be refused ResolveArtifactUserPermissions',
-        );
+        // Key A: standard entity/view/dataset/user read only (NO artifact:read, NO artifact:edit, NO artifact:share)
+        const keyNoArtifact = await mintScopedOwnerKey(ctx, tempTracker, fx.GranteeUserID!, baseScopes, 'IT171 Owner Key Without Artifact Scopes');
+        noArtifactReadProvider = (await BuildUserKeyProviderWithRetry(keyNoArtifact)) as GraphQLDataProvider;
+        await assertDslc9KeyWithoutArtifactScopes(noArtifactReadProvider, artifact.Doc.ID);
 
         // Key B: adds artifact:read, but omits artifact:edit and artifact:share
         const keyReadOnly = await mintScopedOwnerKey(
             ctx,
             tempTracker,
-            ['user:read', 'dataset:read', 'entity:read', 'view:run', 'artifact:read'],
+            fx.GranteeUserID!,
+            [...baseScopes, 'artifact:read'],
             'IT171 Owner Key Read-Only Artifact Scope',
         );
         readOnlyScopeProvider = (await BuildUserKeyProviderWithRetry(keyReadOnly)) as GraphQLDataProvider;
-
-        const allowedPermsRes = (await readOnlyScopeProvider.ExecuteGQL(
-            `query Perms($artifactId: String!) { ResolveArtifactUserPermissions(artifactId: $artifactId) { CanRead CanEdit CanShare } }`,
-            { artifactId: fx.ParentDocID! },
-        )) as { ResolveArtifactUserPermissions?: { CanRead: boolean; CanEdit: boolean } } | null;
-        AssertEqual(
-            allowedPermsRes?.ResolveArtifactUserPermissions?.CanRead,
-            true,
-            'Owner API key WITH artifact:read must resolve ResolveArtifactUserPermissions',
-        );
-
-        const deniedEditErr = await executeGqlExpectingError(
-            readOnlyScopeProvider,
-            `mutation CommitEdit($artifactId: String!, $content: String!) {
-                CommitArtifactInlineEdit(artifactId: $artifactId, content: $content) { Success }
-            }`,
-            { artifactId: fx.ParentDocID!, content: '# Scope Denied Edit' },
-        );
-        Assert(
-            deniedEditErr.length > 0,
-            'Owner API key missing artifact:edit scope must be refused CommitArtifactInlineEdit',
-        );
-
-        const deniedShareOp = await new ArtifactCreateGuestShareLinkOperation().Execute(
-            { ArtifactID: fx.ParentDocID!, VersionID: fx.ParentVerID!, ExpiresInHours: 1, Label: 'Scope Denied Share' },
-            { provider: readOnlyScopeProvider, user: ctx.User },
-        );
-        AssertEqual(
-            deniedShareOp.Success,
-            false,
-            'Owner API key missing artifact:share scope must be refused Artifact.CreateGuestShareLink',
-        );
+        await assertDslc9ReadOnlyArtifactKey(ctx, readOnlyScopeProvider, artifact);
     } finally {
         if (noArtifactReadProvider) CloseWireSession(noArtifactReadProvider);
         if (readOnlyScopeProvider) CloseWireSession(readOnlyScopeProvider);
         await DeleteMintedUserKeys(ctx, tempTracker);
+        await deleteGranteeOwnedArtifact(artifact);
     }
 }
 

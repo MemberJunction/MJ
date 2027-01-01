@@ -1,7 +1,7 @@
 import { UUIDMap } from '@memberjunction/global';
 import { StripSenderCandidatesFromMetadataJSON } from '../front-door/front-door-context.js';
 import { ResolveEffectiveInboxCachePolicy } from '../registries/base-channel-provider.js';
-import { RegisterClass } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
 import {
   BaseRemotableOperation,
   ProjectEntityValueRowsForUser,
@@ -252,6 +252,7 @@ export class InboxSyncAccountServerOperation extends InboxSyncAccountOperation {
 export interface InboxListThreadsInputWithCounts extends InboxListThreadsInput {
   HasAttachmentsOnly?: boolean;
   IncludeViewCounts?: boolean;
+  IncludeAgentAccounts?: boolean;
 }
 
 /** Extended output for `Inbox.ListThreads` carrying authoritative independent per-view counts. */
@@ -284,6 +285,7 @@ export interface InboxGetViewCountsInput {
   AccountID?: string;
   ChannelTypeID?: string;
   IncludeInactiveAccounts?: boolean;
+  IncludeAgentAccounts?: boolean;
 }
 
 export interface InboxGetViewCountsOutput {
@@ -308,6 +310,7 @@ export class InboxGetViewCountsServerOperation extends BaseRemotableOperation<
       AccountID: input.AccountID,
       ChannelTypeID: input.ChannelTypeID,
       IncludeInactiveAccounts: input.IncludeInactiveAccounts,
+      IncludeAgentAccounts: input.IncludeAgentAccounts,
     });
     return {
       Success: true,
@@ -2138,6 +2141,13 @@ export class InboxNotifySpaceGrantRevokedServerOperation extends BaseRemotableOp
 > {
   public readonly OperationKey = 'Inbox.NotifySpaceGrantRevoked';
 
+  protected override async Authorize(
+    _input: InboxNotifySpaceGrantRevokedInput,
+    user: UserInfo,
+  ): Promise<boolean> {
+    return Boolean(user && user.ID && user.IsActive !== false && user.Type !== 'Guest');
+  }
+
   protected override async InternalExecute(
     input: InboxNotifySpaceGrantRevokedInput,
     provider: IMetadataProvider,
@@ -2146,6 +2156,22 @@ export class InboxNotifySpaceGrantRevokedServerOperation extends BaseRemotableOp
     // Client-triggered revocation ONLY invalidates the authenticated caller's own caches and
     // Personal Graph inferred evidence — never allowing an unverified client RPC to delete
     // shared vectors needed by other authorized readers (R1-H18).
+    if (input?.AccountID && user.Type !== 'Owner') {
+      const rv = RunView.FromMetadataProvider(provider);
+      const acctRes = await rv.RunView<{ ID: string; UserID?: string }>(
+        {
+          EntityName: 'MJ: User Connected Accounts',
+          ExtraFilter: `ID = '${EscapeSQLString(input.AccountID)}'`,
+          Fields: ['ID', 'UserID'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      if (!acctRes.Success || !acctRes.Results || acctRes.Results.length === 0) {
+        throw new Error('Connected account does not exist or you do not have access to it');
+      }
+    }
     return getSharedInboxService().HandleSpaceGrantRevoked(provider, user, {
       ...input,
       AllowGlobalVectorDelete: false,
@@ -2187,5 +2213,39 @@ export class InboxSearchRecipientsServerOperation extends BaseRemotableOperation
       CandidatesJSON: JSON.stringify(res.Candidates),
       ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
     };
+  }
+}
+
+export interface InboxCheckAgentEmailAvailabilityInput {
+  LocalPart: string;
+  Domain: string;
+  ExcludeAgentID?: string | null;
+}
+
+export interface InboxCheckAgentEmailAvailabilityOutput {
+  Available: boolean;
+  NormalizedAddress: string | null;
+  Reason?: 'invalid' | 'reserved' | 'taken';
+  Message: string;
+  Suggestions: string[];
+}
+
+/**
+ * Non-enumerating remote operation checking whether an agent email address is valid,
+ * unreserved, and available across the organization.
+ */
+@RegisterClass(BaseRemotableOperation, 'Inbox.CheckAgentEmailAvailability')
+export class InboxCheckAgentEmailAvailabilityServerOperation extends BaseRemotableOperation<
+  InboxCheckAgentEmailAvailabilityInput,
+  InboxCheckAgentEmailAvailabilityOutput
+> {
+  public readonly OperationKey = 'Inbox.CheckAgentEmailAvailability';
+
+  protected override async InternalExecute(
+    input: InboxCheckAgentEmailAvailabilityInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxCheckAgentEmailAvailabilityOutput> {
+    return getSharedInboxService().CheckAgentEmailAvailability(provider, user, input);
   }
 }
