@@ -1,27 +1,45 @@
-import { Component, Input, Output, EventEmitter, OnInit, ViewChild, ChangeDetectorRef } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnInit, ChangeDetectorRef, ViewChild, ElementRef } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJDialogRef } from '@memberjunction/ng-ui-components';
 import {
   ConversationEngine,
+  ExplainProjectDeleteFailure,
   MJProjectEntity,
   MJResourcePermissionEntity,
+  MJRoleEntity,
   MJUserEntity,
   PROJECTS_RESOURCE_TYPE_ID,
   ProjectVisibilityTier,
   ResourcePermissionEngine
 } from '@memberjunction/core-entities';
-import { UserInfo, Metadata, RunView, EntityPermissionType } from '@memberjunction/core';
+import { UserInfo, RunView, EntityPermissionType } from '@memberjunction/core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
+import {
+  DEFAULT_PROJECT_COLOR_KEY,
+  DEFAULT_PROJECT_ICON,
+  GetMemberInitials,
+  GetProjectColorClass,
+  GetProjectColorHex,
+  IsValidShareEmail,
+  NormalizeProjectIcon,
+  PROJECT_CURATED_ICONS,
+  PROJECT_PERMISSION_LEVELS,
+  PROJECT_SEMANTIC_COLORS,
+  ResolveProjectColorKey,
+  type ProjectColorKey,
+  type ProjectPermissionLevel,
+  type ProjectPrincipalType
+} from '../../utils/project-ux-core';
 
 export interface FolderSharePermission {
   permissionId: string | null;
-  type: 'User' | 'Role';
+  type: ProjectPrincipalType;
   userId?: string | null;
   userEmail?: string;
   userName?: string;
   roleId?: string | null;
   roleName?: string;
-  permissionLevel: 'View' | 'Edit' | 'Owner';
+  permissionLevel: ProjectPermissionLevel;
 }
 
 export interface ProjectFormData {
@@ -29,209 +47,338 @@ export interface ProjectFormData {
   description: string;
   color: string;
   icon: string;
-  /** true = owned folder (Private or Shared ACL); false = Public (everyone in the environment). */
+  /** true = owned project (Private or Shared ACL); false = Public (everyone in the environment). */
   isPersonal: boolean;
-  /** Three-tier Google Drive-style folder visibility ('Private' | 'Shared' | 'Public'). */
+  /** Three-tier project visibility ('Private' | 'Shared' | 'Public'). */
   visibility?: ProjectVisibilityTier;
 }
 
-const DEFAULT_PROJECT_COLORS = [
-  '#0076B6', // MJ Blue
-  '#F44336', // Red
-  '#E91E63', // Pink
-  '#9C27B0', // Purple
-  '#673AB7', // Deep Purple
-  '#3F51B5', // Indigo
-  '#2196F3', // Blue
-  '#03A9F4', // Light Blue
-  '#00BCD4', // Cyan
-  '#009688', // Teal
-  '#4CAF50', // Green
-  '#8BC34A', // Light Green
-  '#CDDC39', // Lime
-  '#FFEB3B', // Yellow
-  '#FFC107', // Amber
-  '#FF9800', // Orange
-  '#FF5722', // Deep Orange
-  '#795548', // Brown
-  '#607D8B', // Blue Grey
-  '#9E9E9E'  // Grey
-];
+export interface ProjectRoleOption {
+  ID: string;
+  Name: string;
+}
 
-const DEFAULT_PROJECT_ICONS = [
-  'fa-folder',
-  'fa-folder-open',
-  'fa-briefcase',
-  'fa-project-diagram',
-  'fa-chart-line',
-  'fa-tasks',
-  'fa-clipboard-list',
-  'fa-bullseye',
-  'fa-rocket',
-  'fa-lightbulb',
-  'fa-brain',
-  'fa-cogs',
-  'fa-code',
-  'fa-database',
-  'fa-server',
-  'fa-cloud',
-  'fa-mobile-alt',
-  'fa-desktop',
-  'fa-globe',
-  'fa-users'
-];
+const DEFAULT_PROJECT_COLORS = PROJECT_SEMANTIC_COLORS.map((c) => c.CanonicalHex);
+const DEFAULT_PROJECT_ICONS = [...PROJECT_CURATED_ICONS];
 
 @Component({
   standalone: false,
   selector: 'mj-project-form-modal',
   template: `
     <mj-dialog
-      [Title]="isEditMode ? 'Edit Folder' : 'New Folder'"
-      [Width]="560"
+      [Title]="isEditMode ? 'Edit Project' : 'Create Project'"
+      [Width]="580"
       [MinWidth]="400"
       [Visible]="true"
       (Close)="onCancel()">
 
-      <div class="project-form">
-        <!-- Live preview chip -->
-        <div class="folder-preview">
-          <span class="folder-preview-chip" [style.backgroundColor]="chipBackground" [style.color]="formData.color">
-            <i class="fa-solid {{ formData.icon }}"></i>
-          </span>
-          <span class="folder-preview-name">{{ formData.name.trim() || 'Untitled folder' }}</span>
+      <div class="project-form" (keydown)="OnModalKeydown($event)">
+        <!-- Sticky Live Preview Chip Header -->
+        <div class="pm-preview-bar">
+          <span class="pm-preview-label">Preview</span>
+          <div
+            class="live-preview-chip"
+            [ngClass]="SelectedColorClass"
+            data-testid="project-live-preview-chip"
+            title="Live preview of how this Project appears across MJ">
+            <i class="fa-solid {{ NormalizedIcon }}" aria-hidden="true"></i>
+            <span class="preview-name">{{ formData.name.trim() || 'Untitled Project' }}</span>
+            <i class="fa-solid {{ PreviewVisibilityIcon }} preview-vis" aria-hidden="true"></i>
+          </div>
         </div>
 
-        <!-- Name Input -->
+        <!-- Project Name Input -->
         <div class="form-field">
-          <label for="projectName" class="required">
-            Folder Name
-          </label>
+          <div class="form-label-row">
+            <label for="projectName" class="required">Project Name</label>
+            <span class="form-sublabel">Shown across Chat, Docs &amp; Artifacts</span>
+          </div>
           <input
             id="projectName"
             type="text"
             [(ngModel)]="formData.name"
-            placeholder="e.g. Client work, Research, Ideas"
-            class="mj-input full-width"
-            (keydown.enter)="onSave()"
-            autofocus />
+            placeholder="e.g. Q2 Product Launch, Enterprise Migration..."
+            class="mj-input full-width pm-input"
+            maxlength="100"
+            data-autofocus
+            (keydown.enter)="onSave()" />
           @if (showNameError) {
-            <div class="error-message">Folder name is required</div>
+            <div class="error-message" role="alert">Project name is required</div>
           }
         </div>
 
-        <!-- Description Textarea -->
+        <!-- Curated Semantic Color & FA 6 Free Icon Picker Card -->
         <div class="form-field">
-          <label for="projectDescription">
-            Description
-          </label>
+          <label>Icon &amp; Accent Color</label>
+          <div class="appearance-card">
+            <div class="picker-row">
+              <span class="picker-caption">Accent Color</span>
+              <div class="color-swatches" role="radiogroup" aria-label="Project Accent Color">
+                @for (swatch of SemanticColors; track swatch.Key) {
+                  <button
+                    type="button"
+                    class="color-swatch"
+                    [ngClass]="swatch.CssClass"
+                    [class.selected]="SelectedColorKey === swatch.Key"
+                    role="radio"
+                    [attr.aria-checked]="SelectedColorKey === swatch.Key"
+                    [title]="swatch.Label"
+                    [attr.aria-label]="swatch.Label"
+                    (click)="SelectColorKey(swatch.Key)">
+                    <i class="fa-solid fa-check" aria-hidden="true"></i>
+                  </button>
+                }
+              </div>
+            </div>
+
+            <div class="picker-row picker-row--icons">
+              <span class="picker-caption picker-caption--icons">Project Icon</span>
+              <div class="icon-grid" role="radiogroup" aria-label="Project Icon">
+                @for (icon of availableIcons; track icon) {
+                  <button
+                    type="button"
+                    class="icon-choice"
+                    [ngClass]="NormalizedIcon === icon ? SelectedColorClass : ''"
+                    [class.selected]="NormalizedIcon === icon"
+                    role="radio"
+                    [attr.aria-checked]="NormalizedIcon === icon"
+                    (click)="selectIcon(icon)"
+                    [title]="icon.replace('fa-', '')"
+                    [attr.aria-label]="'Icon ' + icon.replace('fa-', '')">
+                    <i class="fa-solid {{ icon }}" aria-hidden="true"></i>
+                  </button>
+                }
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Description Input -->
+        <div class="form-field">
+          <div class="form-label-row">
+            <label for="projectDescription">Description</label>
+            <span class="form-sublabel">Shown in project picker &amp; tooltips</span>
+          </div>
           <textarea
             id="projectDescription"
             [(ngModel)]="formData.description"
-            placeholder="What goes in this folder? (optional)"
-            class="mj-textarea full-width"
+            placeholder="Short summary of this project's goal or domain (optional)..."
+            class="mj-textarea full-width pm-textarea"
             rows="2"></textarea>
         </div>
 
-        <!-- Visibility. TWO NAMED OPTIONS, not a checkbox: with a checkbox the unchecked
-             meaning lives only in the helper text, so the shared state is never actually
-             named. A fieldset/legend also gives the group a real accessible name, which a
-             bare <label>Visibility</label> did not, and the hint is a sibling of the
-             options rather than inside one — inside, a screen reader read the whole hint
-             as part of the option's name.
-
-             A SHARED folder shows a statement instead of the control. Visibility is a
-             create-time choice in one direction only: personal -> shared stays available,
-             because it only ever adds. See VisibilityIsLocked for why the reverse is not
-             offered. -->
+        <!-- Visibility & Sharing (Real MJ: Resource Permissions — User + Role with View / Edit / Owner) -->
         <div class="form-field">
           @if (VisibilityIsLocked) {
             <fieldset class="visibility-set" aria-describedby="projectVisibilityHint">
-              <legend>Visibility</legend>
-              <p class="visibility-locked">
-                <i class="fa-solid fa-users" aria-hidden="true"></i>
-                Shared with everyone
-              </p>
-              <p class="visibility-hint" id="projectVisibilityHint">
-                A shared folder stays shared. To keep something to yourself, create a new
-                private folder and move it there.
-              </p>
+              <legend>Visibility &amp; Sharing</legend>
+              <div class="visibility-locked-card">
+                <span class="ws-share-ico">
+                  <i class="fa-solid fa-globe" aria-hidden="true"></i>
+                </span>
+                <div>
+                  <div class="ws-share-title">Public — Everyone in workspace</div>
+                  <p class="visibility-hint" id="projectVisibilityHint">
+                    A public project stays shared with the workspace. To keep something private, create a new private project and move it there.
+                  </p>
+                </div>
+              </div>
             </fieldset>
           } @else {
             <fieldset class="visibility-set" aria-describedby="projectVisibilityHint">
-              <legend>Visibility</legend>
-              <label class="visibility-choice">
-                <input type="radio" name="projectVisibility" value="Private"
-                       [checked]="VisibilityTier === 'Private'"
-                       (change)="SelectVisibility('Private')" />
-                <span>Only me (Private)</span>
-              </label>
-              <label class="visibility-choice">
-                <input type="radio" name="projectVisibility" value="Shared"
-                       [checked]="VisibilityTier === 'Shared'"
-                       (change)="SelectVisibility('Shared')" />
-                <span>Specific people &amp; roles (Shared)</span>
-              </label>
-              @if (CanMakePublic) {
-                <label class="visibility-choice">
-                  <input type="radio" name="projectVisibility" value="Public"
-                         [checked]="VisibilityTier === 'Public'"
-                         (change)="SelectVisibility('Public')" />
-                  <span>Everyone (Public)</span>
-                </label>
-              }
+              <legend>Visibility &amp; Sharing</legend>
+
+              <!-- Segmented Private vs Shared Control -->
+              <div class="segmented-control" role="radiogroup" aria-label="Project Visibility">
+                <button
+                  type="button"
+                  class="seg-option"
+                  [class.active]="VisibilityTier === 'Private'"
+                  role="radio"
+                  [attr.aria-checked]="VisibilityTier === 'Private'"
+                  data-testid="project-vis-private"
+                  (click)="SelectVisibility('Private')">
+                  <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                  <span>Private to me</span>
+                </button>
+                <button
+                  type="button"
+                  class="seg-option"
+                  [class.active]="VisibilityTier === 'Shared' || VisibilityTier === 'Public'"
+                  role="radio"
+                  [attr.aria-checked]="VisibilityTier === 'Shared' || VisibilityTier === 'Public'"
+                  data-testid="project-vis-shared"
+                  (click)="SelectSharedMode()">
+                  <i class="fa-solid fa-users" aria-hidden="true"></i>
+                  <span>Shared with team</span>
+                </button>
+              </div>
+
               <p class="visibility-hint" id="projectVisibilityHint">
                 {{ VisibilityHint }}
               </p>
             </fieldset>
 
-            @if (VisibilityTier === 'Shared') {
-              <div class="folder-acl-panel">
-                <div class="folder-acl-add">
-                  <input
-                    type="email"
-                    [(ngModel)]="NewShareEmail"
-                    placeholder="Add person by email..."
-                    class="mj-input folder-acl-email"
-                    (keydown.enter)="$event.preventDefault(); OnAddFolderUser()" />
-                  <select [(ngModel)]="NewShareLevel" class="mj-select folder-acl-level">
-                    <option value="View">Can View</option>
-                    <option value="Edit">Can Edit</option>
-                    <option value="Owner">Owner</option>
-                  </select>
-                  <button type="button" mjButton variant="flat" (click)="OnAddFolderUser()">
-                    Add
-                  </button>
-                </div>
-                @if (ShareError) {
-                  <div class="error-message">{{ ShareError }}</div>
+            @if (VisibilityTier === 'Shared' || VisibilityTier === 'Public') {
+              <div class="folder-acl-panel" data-testid="project-sharing-panel">
+                <!-- Optional Everyone in Workspace (Public) toggle when user has unfiltered write permission -->
+                @if (CanMakePublic) {
+                  <div class="workspace-share-row">
+                    <div class="ws-share-info">
+                      <span class="ws-share-ico">
+                        <i class="fa-solid fa-building" aria-hidden="true"></i>
+                      </span>
+                      <div>
+                        <div class="ws-share-title">Everyone in workspace (Public)</div>
+                        <div class="ws-share-sub">All workspace members can view &amp; organize conversations in this project</div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      class="mj-switch"
+                      [class.on]="VisibilityTier === 'Public'"
+                      role="switch"
+                      [attr.aria-checked]="VisibilityTier === 'Public'"
+                      aria-label="Share with everyone in workspace"
+                      data-testid="project-public-switch"
+                      (click)="TogglePublicWorkspaceAccess()">
+                    </button>
+                  </div>
                 }
-                @if (FolderPermissions.length > 0) {
-                  <div class="folder-acl-list">
-                    @for (perm of FolderPermissions; track perm) {
-                      <div class="folder-acl-row">
-                        <div class="folder-acl-identity">
-                          <span class="folder-acl-name">{{ perm.userName || perm.roleName || perm.userEmail }}</span>
-                          @if (perm.userEmail && perm.userName) {
-                            <span class="folder-acl-sub">{{ perm.userEmail }}</span>
+
+                <!-- Specific People & Roles ACLs (MJ: Resource Permissions) -->
+                @if (VisibilityTier === 'Shared') {
+                  <div class="acl-grant-controls">
+                    <div class="acl-principal-tabs" role="tablist" aria-label="Grant type">
+                      <button
+                        type="button"
+                        role="tab"
+                        class="acl-tab"
+                        [class.active]="SharePrincipalType === 'User'"
+                        [attr.aria-selected]="SharePrincipalType === 'User'"
+                        data-testid="project-share-tab-user"
+                        (click)="SetSharePrincipalType('User')">
+                        <i class="fa-solid fa-user" aria-hidden="true"></i>
+                        <span>User</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        class="acl-tab"
+                        [class.active]="SharePrincipalType === 'Role'"
+                        [attr.aria-selected]="SharePrincipalType === 'Role'"
+                        data-testid="project-share-tab-role"
+                        (click)="SetSharePrincipalType('Role')">
+                        <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+                        <span>Role</span>
+                      </button>
+                    </div>
+
+                    @if (SharePrincipalType === 'User') {
+                      <div class="folder-acl-add">
+                        <input
+                          type="email"
+                          [(ngModel)]="NewShareEmail"
+                          placeholder="Add teammate by email..."
+                          class="mj-input folder-acl-email"
+                          data-testid="project-share-email-input"
+                          (keydown.enter)="$event.preventDefault(); OnAddFolderUser()" />
+                        <select [(ngModel)]="NewShareLevel" class="mj-select folder-acl-level" aria-label="Permission level">
+                          @for (level of PermissionLevels; track level.Value) {
+                            <option [value]="level.Value">{{ level.Label }}</option>
                           }
-                        </div>
-                        <div class="folder-acl-actions">
-                          <select
-                            [ngModel]="perm.permissionLevel"
-                            (ngModelChange)="OnFolderPermissionLevelChange(perm, $event)"
-                            class="mj-select folder-acl-level">
-                            <option value="View">Can View</option>
-                            <option value="Edit">Can Edit</option>
-                            <option value="Owner">Owner</option>
-                          </select>
-                          <button
-                            type="button"
-                            class="folder-acl-remove"
-                            (click)="OnRemoveFolderPermission(perm)"
-                            title="Remove access">
-                            <i class="fa-solid fa-times"></i>
-                          </button>
-                        </div>
+                        </select>
+                        <button
+                          type="button"
+                          mjButton
+                          variant="flat"
+                          size="sm"
+                          data-testid="project-share-add-user-btn"
+                          (click)="OnAddFolderUser()">
+                          <i class="fa-solid fa-user-plus" aria-hidden="true"></i>
+                          <span>Add</span>
+                        </button>
+                      </div>
+                    } @else {
+                      <div class="folder-acl-add">
+                        <select
+                          [(ngModel)]="SelectedRoleId"
+                          class="mj-select folder-acl-email"
+                          data-testid="project-share-role-select"
+                          aria-label="Select a role to grant access">
+                          <option value="">{{ IsLoadingRoles ? 'Loading roles...' : 'Select a role...' }}</option>
+                          @for (role of AvailableRoles; track role.ID) {
+                            <option [value]="role.ID">{{ role.Name }}</option>
+                          }
+                        </select>
+                        <select [(ngModel)]="NewShareLevel" class="mj-select folder-acl-level" aria-label="Permission level">
+                          @for (level of PermissionLevels; track level.Value) {
+                            <option [value]="level.Value">{{ level.Label }}</option>
+                          }
+                        </select>
+                        <button
+                          type="button"
+                          mjButton
+                          variant="flat"
+                          size="sm"
+                          data-testid="project-share-add-role-btn"
+                          [disabled]="!SelectedRoleId"
+                          (click)="OnAddFolderRole()">
+                          <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                          <span>Add</span>
+                        </button>
+                      </div>
+                    }
+
+                    @if (ShareError) {
+                      <div class="error-message" role="alert">{{ ShareError }}</div>
+                    }
+
+                    @if (FolderPermissions.length > 0) {
+                      <div class="folder-acl-list" data-testid="project-acl-list">
+                        @for (perm of FolderPermissions; track perm) {
+                          <div class="folder-acl-row" data-testid="project-acl-row">
+                            <span class="acl-avatar" [class.acl-avatar--role]="perm.type === 'Role'">
+                              @if (perm.type === 'Role') {
+                                <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+                              } @else {
+                                {{ GetInitials(perm.userName || perm.userEmail) }}
+                              }
+                            </span>
+                            <div class="folder-acl-identity">
+                              <div class="folder-acl-name-row">
+                                <span class="folder-acl-name">{{ perm.userName || perm.roleName || perm.userEmail }}</span>
+                                <span class="acl-type-badge">{{ perm.type }}</span>
+                              </div>
+                              @if (perm.userEmail && perm.userName && perm.userName !== perm.userEmail) {
+                                <span class="folder-acl-sub">{{ perm.userEmail }}</span>
+                              }
+                            </div>
+                            <div class="folder-acl-actions">
+                              <select
+                                [ngModel]="perm.permissionLevel"
+                                (ngModelChange)="OnFolderPermissionLevelChange(perm, $event)"
+                                class="mj-select folder-acl-level-inline"
+                                [attr.aria-label]="'Permission level for ' + (perm.userName || perm.roleName || perm.userEmail)">
+                                @for (level of PermissionLevels; track level.Value) {
+                                  <option [value]="level.Value">{{ level.ShortLabel }}</option>
+                                }
+                              </select>
+                              <button
+                                type="button"
+                                class="folder-acl-remove"
+                                (click)="OnRemoveFolderPermission(perm)"
+                                title="Remove access"
+                                aria-label="Remove access">
+                                <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                              </button>
+                            </div>
+                          </div>
+                        }
+                      </div>
+                    } @else {
+                      <div class="acl-empty-hint">
+                        No people or roles added yet. Add a user or role above with View, Edit, or Owner access.
                       </div>
                     }
                   </div>
@@ -240,295 +387,302 @@ const DEFAULT_PROJECT_ICONS = [
             }
           }
         </div>
-
-        <!-- Color Picker -->
-        <div class="form-field">
-          <label>Color</label>
-          <div class="color-picker-section">
-            <div class="color-palette">
-              @for (color of availableColors; track color) {
-                <button
-                  type="button"
-                  class="color-swatch"
-                  [class.selected]="formData.color === color"
-                  [style.backgroundColor]="color"
-                  (click)="selectColor(color)"
-                  [title]="color">
-                </button>
-              }
-            </div>
-            <div class="custom-color-input">
-              <label for="customColor">Custom:</label>
-              <input
-                id="customColor"
-                type="color"
-                [(ngModel)]="formData.color"
-                class="custom-color-picker" />
-              <span class="color-value">{{ formData.color }}</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Icon Selector -->
-        <div class="form-field">
-          <label>Icon</label>
-          <div class="icon-grid">
-            @for (icon of availableIcons; track icon) {
-              <button
-                type="button"
-                class="icon-option"
-                [class.selected]="formData.icon === icon"
-                [style.color]="formData.icon === icon ? formData.color : null"
-                (click)="selectIcon(icon)"
-                [title]="icon">
-                <i class="fa-solid {{ icon }}"></i>
-              </button>
-            }
-          </div>
-        </div>
       </div>
 
+      <!-- Sticky Footer with Safe Inline Delete Confirmation in Edit Mode -->
       <mj-dialog-actions>
-        <button mjButton variant="primary" (click)="onSave()">
-          {{ isEditMode ? 'Save Changes' : 'Create Folder' }}
-        </button>
-        <button mjButton (click)="onCancel()">Cancel</button>
+        <div class="pm-footer" [class.confirming-delete]="IsConfirmingDelete">
+          <div class="pm-footer-left">
+            @if (IsEditMode && CanDeleteProject && !IsConfirmingDelete) {
+              <button
+                #deleteTriggerBtn
+                type="button"
+                class="pm-delete-trigger"
+                data-testid="project-delete-btn"
+                [disabled]="IsSaving || IsDeleting"
+                (click)="OnStartDeleteConfirm()">
+                <i class="fa-regular fa-trash-can" aria-hidden="true"></i>
+                <span>Delete Project</span>
+              </button>
+            }
+
+            @if (IsConfirmingDelete) {
+              <div class="inline-delete-confirm" role="alertdialog" aria-label="Confirm project deletion" data-testid="project-inline-delete-confirm">
+                <span class="inline-delete-msg">
+                  Delete <strong>&ldquo;{{ Project?.Name }}&rdquo;</strong>? Conversations remain safely in Recent.
+                </span>
+                <div class="inline-delete-actions">
+                  <button
+                    #keepProjectBtn
+                    type="button"
+                    class="inline-delete-cancel"
+                    [disabled]="IsDeleting"
+                    (click)="OnCancelDeleteConfirm()">
+                    Keep Project
+                  </button>
+                  <button
+                    type="button"
+                    mjButton
+                    variant="danger"
+                    size="sm"
+                    data-testid="project-confirm-delete-btn"
+                    [disabled]="IsDeleting"
+                    (click)="OnConfirmDeleteProject()">
+                    {{ IsDeleting ? 'Deleting...' : 'Delete Project' }}
+                  </button>
+                </div>
+              </div>
+            }
+          </div>
+
+          @if (!IsConfirmingDelete) {
+            <div class="pm-footer-right">
+              <button type="button" mjButton [disabled]="IsSaving" (click)="onCancel()">Cancel</button>
+              <button
+                type="button"
+                mjButton
+                variant="primary"
+                data-testid="project-save-btn"
+                [disabled]="IsSaving || !formData.name.trim()"
+                (click)="onSave()">
+                {{ SaveButtonLabel }}
+              </button>
+            </div>
+          }
+        </div>
       </mj-dialog-actions>
     </mj-dialog>
   `,
   styles: [`
-    .project-form {
-      padding: 20px 24px 8px;
-      display: flex;
-      flex-direction: column;
-      gap: 22px;
+    :host {
+      --mj-chat-font-sans: var(--mj-inbox-font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, 'Helvetica Neue', Arial, sans-serif);
+      font-family: var(--mj-chat-font-sans);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
     }
 
-    /* Live preview chip */
-    .folder-preview {
+    .project-form {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      font-family: var(--mj-chat-font-sans);
+    }
+
+    .project-form button,
+    .project-form input,
+    .project-form textarea,
+    .project-form select {
+      font-family: inherit;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    /* Live Preview Chip Header (sits directly under mj-dialog's sticky titlebar) */
+    .pm-preview-bar {
       display: flex;
       align-items: center;
+      justify-content: space-between;
       gap: 12px;
-      padding: 14px 16px;
-      border-radius: 12px;
-      background: var(--mj-bg-surface-sunken);
+      padding: 8px 12px;
+      border-radius: var(--mj-radius-md);
+      background: var(--mj-bg-surface-card);
       border: 1px solid var(--mj-border-subtle);
     }
-    .folder-preview-chip {
-      width: 40px;
-      height: 40px;
-      border-radius: 10px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 18px;
-      flex-shrink: 0;
-      transition: background-color 150ms ease, color 150ms ease;
+
+    .pm-preview-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--mj-text-muted);
     }
-    .folder-preview-name {
-      font-size: 15px;
+
+    .live-preview-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 12px 4px 9px;
+      border-radius: var(--mj-radius-full);
+      border: 1px solid var(--proj-bd, var(--mj-border-default));
+      background: var(--proj-bg, var(--mj-bg-surface-sunken));
+      color: var(--proj-fg, var(--mj-brand-primary));
+      font-size: 12.5px;
       font-weight: 600;
-      color: var(--mj-text-primary);
+      max-width: 320px;
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .live-preview-chip .preview-name {
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+
+    .live-preview-chip .preview-vis {
+      font-size: 10px;
+      opacity: 0.78;
+      flex-shrink: 0;
+    }
+
+    /* Semantic Project Color Tokens (100% MJ semantic tokens — zero hardcoded hex/rgb) */
+    .mj-proj-color-blue {
+      --proj-fg: var(--mj-status-info-text);
+      --proj-bg: color-mix(in srgb, var(--mj-status-info) 15%, var(--mj-bg-surface));
+      --proj-bd: color-mix(in srgb, var(--mj-status-info) 36%, var(--mj-border-default));
+      --proj-solid: var(--mj-status-info);
+    }
+    .mj-proj-color-indigo {
+      --proj-fg: var(--mj-agent-accent-indigo);
+      --proj-bg: color-mix(in srgb, var(--mj-agent-accent-indigo) 15%, var(--mj-bg-surface));
+      --proj-bd: color-mix(in srgb, var(--mj-agent-accent-indigo) 36%, var(--mj-border-default));
+      --proj-solid: var(--mj-agent-accent-indigo);
+    }
+    .mj-proj-color-violet {
+      --proj-fg: var(--mj-agent-accent-violet);
+      --proj-bg: color-mix(in srgb, var(--mj-agent-accent-violet) 15%, var(--mj-bg-surface));
+      --proj-bd: color-mix(in srgb, var(--mj-agent-accent-violet) 36%, var(--mj-border-default));
+      --proj-solid: var(--mj-agent-accent-violet);
+    }
+    .mj-proj-color-emerald {
+      --proj-fg: var(--mj-status-success-text);
+      --proj-bg: color-mix(in srgb, var(--mj-status-success) 15%, var(--mj-bg-surface));
+      --proj-bd: color-mix(in srgb, var(--mj-status-success) 36%, var(--mj-border-default));
+      --proj-solid: var(--mj-status-success);
+    }
+    .mj-proj-color-teal {
+      --proj-fg: var(--mj-brand-tertiary);
+      --proj-bg: color-mix(in srgb, var(--mj-brand-tertiary) 15%, var(--mj-bg-surface));
+      --proj-bd: color-mix(in srgb, var(--mj-brand-tertiary) 36%, var(--mj-border-default));
+      --proj-solid: var(--mj-brand-tertiary);
+    }
+    .mj-proj-color-amber {
+      --proj-fg: var(--mj-status-warning-text);
+      --proj-bg: color-mix(in srgb, var(--mj-status-warning) 16%, var(--mj-bg-surface));
+      --proj-bd: color-mix(in srgb, var(--mj-status-warning) 36%, var(--mj-border-default));
+      --proj-solid: var(--mj-status-warning);
+    }
+    .mj-proj-color-rose {
+      --proj-fg: var(--mj-status-error-text);
+      --proj-bg: color-mix(in srgb, var(--mj-status-error) 15%, var(--mj-bg-surface));
+      --proj-bd: color-mix(in srgb, var(--mj-status-error) 36%, var(--mj-border-default));
+      --proj-solid: var(--mj-status-error);
+    }
+    .mj-proj-color-slate {
+      --proj-fg: var(--mj-text-secondary);
+      --proj-bg: color-mix(in srgb, var(--mj-text-muted) 15%, var(--mj-bg-surface));
+      --proj-bd: color-mix(in srgb, var(--mj-text-muted) 34%, var(--mj-border-default));
+      --proj-solid: var(--mj-text-muted);
     }
 
     .form-field {
       display: flex;
       flex-direction: column;
+      gap: 7px;
+    }
+
+    .form-label-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
       gap: 8px;
     }
 
     .form-field label {
       font-weight: 600;
-      font-size: 13px;
-      letter-spacing: 0.01em;
-      color: var(--mj-text-secondary);
+      font-size: 12.5px;
+      color: var(--mj-text-primary);
     }
 
     .form-field label.required::after {
       content: '*';
       color: var(--mj-status-error);
-      margin-left: 4px;
+      margin-left: 3px;
+    }
+
+    .form-sublabel {
+      font-size: 11.5px;
+      color: var(--mj-text-muted);
     }
 
     .full-width { width: 100%; }
 
     .error-message {
-      color: var(--mj-status-error);
+      color: var(--mj-status-error-text);
       font-size: 12px;
+      font-weight: 500;
     }
 
-    /* Color Picker */
-    .visibility-set {
-      border: none;
-      margin: 0;
-      padding: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 0.35rem;
+    .pm-textarea {
+      min-height: 48px;
+      resize: vertical;
     }
 
-    /* A <legend> is not matched by the .form-field label rule, so it inherited 16px/400
-       and read larger and lighter than every other field label. Restated here rather than
-       widening that selector, which would also catch the option labels below.
-       (No backticks in this block: it is a template literal.) */
-    .visibility-set legend {
-      padding: 0;
-      margin-bottom: 0.15rem;
-      font-weight: 600;
-      font-size: 13px;
-      letter-spacing: 0.01em;
-      color: var(--mj-text-secondary);
-    }
-
-    /* Scoped as .form-field .visibility-choice (0,2,1) so it deliberately outranks the
-       .form-field label rule (0,1,1) this sits inside — at equal specificity that rule
-       won on source order and rendered the option text bold.
-       (No backticks in here: this block is a template literal.) */
-    .form-field .visibility-choice {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      cursor: pointer;
-      font-weight: 400;
-      font-size: 13px;
-      margin: 0;
-      /* The rows were the height of the radio alone (~16px). The checkbox this replaced
-         sat in a 31px row, so the tap target got smaller when the control got clearer. */
-      padding: 0.25rem 0;
-    }
-
-    .visibility-choice input {
-      flex: 0 0 auto;
-      margin: 0;
-    }
-
-    /* The shared-folder statement that stands in for the radios. Matches the option rows
-       it replaces — same size, same weight, same 0.25rem row padding — so the dialog does
-       not visibly reflow between a folder that offers the choice and one that does not.
-       (No backticks in here: this block is a template literal.) */
-    .form-field .visibility-locked {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      margin: 0;
-      padding: 0.25rem 0;
-      font-weight: 400;
-      font-size: 13px;
-      color: var(--mj-text-primary);
-    }
-
-    .visibility-locked i {
-      font-size: 12px;
-      color: var(--mj-text-muted);
-    }
-
-    .visibility-hint {
-      margin: 0.15rem 0 0;
-      /* Unsized it inherited 16px and read LARGER than the options it describes. */
-      font-size: 12px;
-      line-height: 1.4;
-      color: var(--mj-text-muted);
-    }
-
-    .folder-acl-panel {
+    .appearance-card {
+      padding: 10px 12px;
+      border-radius: var(--mj-radius-md);
+      background: var(--mj-bg-surface-card);
+      border: 1px solid var(--mj-border-subtle);
       display: flex;
       flex-direction: column;
       gap: 10px;
-      margin-top: 6px;
-      padding: 12px;
-      border: 1px solid var(--mj-border-default);
-      border-radius: 10px;
-      background: var(--mj-bg-surface);
     }
-    .folder-acl-add {
+
+    .picker-row {
       display: flex;
-      gap: 8px;
       align-items: center;
-    }
-    .folder-acl-email {
-      flex: 1;
-      min-width: 0;
-    }
-    .folder-acl-level {
-      width: 112px;
-    }
-    .folder-acl-list {
-      display: flex;
-      flex-direction: column;
-      border-top: 1px solid var(--mj-border-subtle);
-      padding-top: 8px;
-      gap: 6px;
-      max-height: 160px;
-      overflow-y: auto;
-    }
-    .folder-acl-row {
-      display: flex;
       justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      padding: 4px 0;
+      gap: 12px;
+      flex-wrap: wrap;
     }
-    .folder-acl-identity {
+
+    .picker-row--icons {
+      align-items: flex-start;
+    }
+
+    .picker-caption {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--mj-text-muted);
+      min-width: 82px;
+    }
+
+    .picker-caption--icons {
+      padding-top: 7px;
+    }
+
+    .color-swatches {
       display: flex;
-      flex-direction: column;
-      min-width: 0;
+      align-items: center;
+      gap: 9px;
+      flex-wrap: wrap;
       flex: 1;
-    }
-    .folder-acl-name {
-      font-size: 13px;
-      font-weight: 500;
-      color: var(--mj-text-primary);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .folder-acl-sub {
-      font-size: 11px;
-      color: var(--mj-text-muted);
-    }
-    .folder-acl-actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .folder-acl-remove {
-      padding: 4px 6px;
-      border: none;
-      background: transparent;
-      cursor: pointer;
-      color: var(--mj-text-muted);
-      border-radius: 4px;
-    }
-    .folder-acl-remove:hover {
-      color: var(--mj-status-error);
-    }
-
-    .color-picker-section {
-      border: 1px solid var(--mj-border-default);
-      border-radius: 12px;
-      padding: 14px;
-      background: var(--mj-bg-surface);
-    }
-
-    .color-palette {
-      display: grid;
-      grid-template-columns: repeat(10, 1fr);
-      gap: 8px;
-      margin-bottom: 12px;
     }
 
     .color-swatch {
-      width: 100%;
-      aspect-ratio: 1;
-      border: none;
-      border-radius: 8px;
+      width: 26px;
+      height: 26px;
+      border-radius: var(--mj-radius-full);
+      border: 2px solid transparent;
+      background: var(--proj-solid, var(--mj-brand-primary));
+      color: var(--mj-status-on-info);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10.5px;
       cursor: pointer;
       padding: 0;
-      transition: transform 120ms ease, box-shadow 120ms ease;
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mj-text-primary) 8%, transparent);
+      transition: transform 130ms ease, box-shadow 130ms ease;
     }
 
     .color-swatch:hover {
@@ -536,98 +690,507 @@ const DEFAULT_PROJECT_ICONS = [
     }
 
     .color-swatch.selected {
-      box-shadow: 0 0 0 2px var(--mj-bg-surface), 0 0 0 4px var(--mj-brand-primary);
+      box-shadow: 0 0 0 2px var(--mj-bg-surface-card), 0 0 0 4px var(--mj-brand-primary);
     }
 
-    .custom-color-input {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding-top: 14px;
-      border-top: 1px solid var(--mj-border-subtle);
+    .color-swatch i {
+      opacity: 0;
+      transition: opacity 130ms ease;
     }
 
-    .custom-color-input label {
-      margin: 0;
-      font-size: 13px;
-      font-weight: 500;
-      color: var(--mj-text-secondary);
+    .color-swatch.selected i {
+      opacity: 1;
     }
 
-    .custom-color-picker {
-      width: 44px;
-      height: 30px;
-      padding: 2px;
-      border: 1px solid var(--mj-border-default);
-      border-radius: 8px;
-      cursor: pointer;
-      background: var(--mj-bg-surface);
-    }
-
-    .color-value {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 13px;
-      color: var(--mj-text-muted);
-      text-transform: uppercase;
-    }
-
-    /* Icon Selector */
     .icon-grid {
       display: grid;
-      grid-template-columns: repeat(10, 1fr);
-      gap: 8px;
-      max-height: 184px;
-      overflow-y: auto;
-      padding: 14px;
-      border: 1px solid var(--mj-border-default);
-      border-radius: 12px;
-      background: var(--mj-bg-surface);
+      grid-template-columns: repeat(8, 1fr);
+      gap: 6px;
+      flex: 1;
     }
 
-    .icon-option {
-      aspect-ratio: 1;
-      display: flex;
+    .icon-choice {
+      height: 32px;
+      border-radius: var(--mj-radius-sm);
+      border: 1px solid var(--mj-border-subtle);
+      background: var(--mj-bg-surface);
+      color: var(--mj-text-muted);
+      font-size: 13px;
+      display: inline-flex;
       align-items: center;
       justify-content: center;
-      border: 1px solid var(--mj-border-subtle);
-      background: var(--mj-bg-surface-card);
-      border-radius: 8px;
       cursor: pointer;
-      color: var(--mj-text-secondary);
-      transition: transform 120ms ease, border-color 120ms ease, background 120ms ease;
+      transition: border-color 140ms ease, background 140ms ease, color 140ms ease, box-shadow 140ms ease;
     }
 
-    .icon-option:hover {
-      background: var(--mj-bg-surface-hover);
+    .icon-choice:hover {
       border-color: var(--mj-border-strong);
-      transform: translateY(-1px);
+      color: var(--mj-text-primary);
+      background: var(--mj-bg-surface-hover);
     }
 
-    .icon-option.selected {
-      background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
-      border-color: var(--mj-brand-primary);
-      box-shadow: 0 0 0 1px var(--mj-brand-primary);
+    .icon-choice.selected {
+      color: var(--proj-fg, var(--mj-brand-primary));
+      background: var(--proj-bg, color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface)));
+      border-color: var(--proj-bd, var(--mj-brand-primary));
+      box-shadow: 0 0 0 1px var(--proj-fg, var(--mj-brand-primary));
     }
 
-    .icon-option i { font-size: 17px; }
+    /* Visibility & Sharing */
+    .visibility-set {
+      border: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
 
-    /* Scrollbar */
-    .icon-grid::-webkit-scrollbar { width: 8px; }
-    .icon-grid::-webkit-scrollbar-track {
+    .visibility-set legend {
+      padding: 0;
+      margin-bottom: 2px;
+      font-weight: 600;
+      font-size: 12.5px;
+      color: var(--mj-text-primary);
+    }
+
+    .segmented-control {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 4px;
+      border-radius: var(--mj-radius-md);
+      background: var(--mj-bg-surface-card);
+      border: 1px solid var(--mj-border-subtle);
+    }
+
+    .seg-option {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: var(--mj-radius-sm);
+      border: 1px solid transparent;
       background: transparent;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--mj-text-muted);
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
     }
-    .icon-grid::-webkit-scrollbar-thumb {
+
+    .seg-option:hover {
+      color: var(--mj-text-primary);
+    }
+
+    .seg-option.active {
+      background: var(--mj-bg-surface-elevated);
+      color: var(--mj-text-primary);
+      border-color: var(--mj-border-default);
+      box-shadow: var(--mj-shadow-sm);
+    }
+
+    .seg-option.active i {
+      color: var(--mj-brand-primary);
+    }
+
+    .visibility-hint {
+      margin: 0;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--mj-text-muted);
+    }
+
+    .visibility-locked-card {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 11px 13px;
+      border-radius: var(--mj-radius-md);
+      background: var(--mj-bg-surface-card);
+      border: 1px solid var(--mj-border-subtle);
+    }
+
+    .folder-acl-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      margin-top: 4px;
+      padding: 12px 13px;
+      border: 1px solid var(--mj-border-subtle);
+      border-radius: var(--mj-radius-md);
+      background: var(--mj-bg-surface-card);
+    }
+
+    .workspace-share-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--mj-border-subtle);
+    }
+
+    .ws-share-info {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .ws-share-ico {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+      color: var(--mj-brand-primary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12.5px;
+      flex-shrink: 0;
+    }
+
+    .ws-share-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--mj-text-primary);
+    }
+
+    .ws-share-sub {
+      font-size: 11.5px;
+      color: var(--mj-text-muted);
+    }
+
+    .mj-switch {
+      position: relative;
+      display: inline-block;
+      width: 38px;
+      min-width: 38px;
+      max-width: 38px;
+      height: 22px;
+      min-height: 22px;
+      max-height: 22px;
+      line-height: 22px;
+      box-sizing: border-box;
+      border-radius: var(--mj-radius-full);
+      border: none;
       background: var(--mj-border-strong);
-      border-radius: 4px;
+      cursor: pointer;
+      transition: background 140ms ease;
+      flex-shrink: 0;
+      padding: 0;
     }
-    .icon-grid::-webkit-scrollbar-thumb:hover {
-      background: var(--mj-text-disabled);
+
+    .mj-switch::after {
+      content: '';
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 16px;
+      height: 16px;
+      border-radius: var(--mj-radius-full);
+      background: var(--mj-bg-surface);
+      box-shadow: var(--mj-shadow-sm);
+      transition: transform 140ms ease;
+    }
+
+    .mj-switch.on {
+      background: var(--mj-brand-primary);
+    }
+
+    .mj-switch.on::after {
+      transform: translateX(16px);
+    }
+
+    .acl-grant-controls {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .acl-principal-tabs {
+      display: inline-flex;
+      align-self: flex-start;
+      gap: 4px;
+      padding: 3px;
+      border-radius: var(--mj-radius-sm);
+      background: var(--mj-bg-surface-sunken);
+      border: 1px solid var(--mj-border-subtle);
+    }
+
+    .acl-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: var(--mj-radius-sm);
+      border: none;
+      background: transparent;
+      color: var(--mj-text-muted);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 130ms ease, color 130ms ease;
+    }
+
+    .acl-tab:hover {
+      color: var(--mj-text-primary);
+    }
+
+    .acl-tab.active {
+      background: var(--mj-bg-surface);
+      color: var(--mj-brand-primary);
+      box-shadow: var(--mj-shadow-sm);
+    }
+
+    .folder-acl-add {
+      display: flex;
+      gap: 7px;
+      align-items: center;
+    }
+
+    .folder-acl-email {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .folder-acl-level {
+      width: 174px;
+      flex-shrink: 0;
+    }
+
+    .folder-acl-list {
+      display: flex;
+      flex-direction: column;
+      border-top: 1px solid var(--mj-border-subtle);
+      padding-top: 8px;
+      gap: 6px;
+      max-height: 170px;
+      overflow-y: auto;
+    }
+
+    .folder-acl-row {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 6px 8px;
+      border-radius: var(--mj-radius-sm);
+      background: var(--mj-bg-surface);
+      border: 1px solid var(--mj-border-subtle);
+    }
+
+    .acl-avatar {
+      width: 26px;
+      height: 26px;
+      border-radius: var(--mj-radius-full);
+      background: color-mix(in srgb, var(--mj-brand-primary) 16%, var(--mj-bg-surface));
+      color: var(--mj-brand-primary);
+      font-size: 10.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .acl-avatar--role {
+      background: color-mix(in srgb, var(--mj-agent-accent-violet) 16%, var(--mj-bg-surface));
+      color: var(--mj-agent-accent-violet);
+    }
+
+    .folder-acl-identity {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .folder-acl-name-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .folder-acl-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--mj-text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .acl-type-badge {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: var(--mj-radius-full);
+      background: var(--mj-bg-surface-sunken);
+      color: var(--mj-text-muted);
+      flex-shrink: 0;
+    }
+
+    .folder-acl-sub {
+      font-size: 11px;
+      color: var(--mj-text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .folder-acl-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .folder-acl-level-inline {
+      width: 92px;
+      font-size: 12px;
+    }
+
+    .folder-acl-remove {
+      width: 24px;
+      height: 24px;
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      color: var(--mj-text-muted);
+      border-radius: var(--mj-radius-sm);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .folder-acl-remove:hover {
+      background: var(--mj-status-error-bg);
+      color: var(--mj-status-error-text);
+    }
+
+    .acl-empty-hint {
+      font-size: 11.5px;
+      color: var(--mj-text-muted);
+      padding: 4px 2px 0;
+    }
+
+    /* Sticky Footer with Inline Delete Confirmation */
+    .pm-footer {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .pm-footer-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .pm-footer.confirming-delete .pm-footer-left {
+      flex: 1;
+    }
+
+    .pm-footer-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-left: auto;
+      flex-shrink: 0;
+    }
+
+    .pm-delete-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 10px;
+      border: none;
+      border-radius: var(--mj-radius-sm);
+      background: transparent;
+      color: var(--mj-status-error-text);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 140ms ease;
+    }
+
+    .pm-delete-trigger:hover:not(:disabled) {
+      background: var(--mj-status-error-bg);
+    }
+
+    .pm-delete-trigger:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .inline-delete-confirm {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 8px 6px 12px;
+      border-radius: var(--mj-radius-md);
+      background: var(--mj-status-error-bg);
+      border: 1px solid color-mix(in srgb, var(--mj-status-error) 36%, var(--mj-border-default));
+      font-size: 12px;
+      color: var(--mj-status-error-text);
+    }
+
+    .inline-delete-msg {
+      min-width: 0;
+      line-height: 1.35;
+    }
+
+    .inline-delete-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .inline-delete-cancel {
+      border: none;
+      background: transparent;
+      color: var(--mj-text-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 8px;
+      border-radius: var(--mj-radius-sm);
+      cursor: pointer;
+    }
+
+    .inline-delete-cancel:hover {
+      background: var(--mj-bg-surface-hover);
+      color: var(--mj-text-primary);
+    }
+
+    @media (max-width: 600px) {
+      .icon-grid {
+        grid-template-columns: repeat(6, 1fr);
+      }
+      .folder-acl-add {
+        flex-wrap: wrap;
+      }
+      .folder-acl-level {
+        width: 100%;
+      }
+      .inline-delete-confirm {
+        flex-direction: column;
+        align-items: flex-start;
+      }
     }
   `]
 })
-export class ProjectFormModalComponent extends BaseAngularComponent implements OnInit  {
+export class ProjectFormModalComponent extends BaseAngularComponent implements OnInit {
   @Input() DialogRef!: MJDialogRef;
-
   /** @deprecated Use {@link DialogRef}. */
   @Input() set dialogRef(value: MJDialogRef) {
     this.DialogRef = value;
@@ -636,8 +1199,8 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
   get dialogRef(): MJDialogRef {
     return this.DialogRef;
   }
-  @Input() Project: MJProjectEntity | null = null;
 
+  @Input() Project: MJProjectEntity | null = null;
   /** @deprecated Use {@link Project}. */
   @Input() set project(value: MJProjectEntity | null) {
     this.Project = value;
@@ -646,8 +1209,8 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
   get project(): MJProjectEntity | null {
     return this.Project;
   }
-  @Input() EnvironmentId!: string;
 
+  @Input() EnvironmentId!: string;
   /** @deprecated Use {@link EnvironmentId}. */
   @Input() set environmentId(value: string) {
     this.EnvironmentId = value;
@@ -656,8 +1219,8 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
   get environmentId(): string {
     return this.EnvironmentId;
   }
-  @Input() CurrentUser!: UserInfo;
 
+  @Input() CurrentUser!: UserInfo;
   /** @deprecated Use {@link CurrentUser}. */
   @Input() set currentUser(value: UserInfo) {
     this.CurrentUser = value;
@@ -666,9 +1229,9 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
   get currentUser(): UserInfo {
     return this.CurrentUser;
   }
-  /** When creating a new folder, the parent folder ID for nesting (null = top level). */
-  @Input() ParentId: string | null = null;
 
+  /** When creating a new project, the parent project ID for nesting (null = top level). */
+  @Input() ParentId: string | null = null;
   /** @deprecated Use {@link ParentId}. */
   @Input() set parentId(value: string | null) {
     this.ParentId = value;
@@ -678,28 +1241,30 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
     return this.ParentId;
   }
 
-  @Output() ProjectSaved = new EventEmitter<MJProjectEntity>();
+  @ViewChild('deleteTriggerBtn') private deleteTriggerBtn?: ElementRef<HTMLButtonElement>;
+  @ViewChild('keepProjectBtn') private keepProjectBtn?: ElementRef<HTMLButtonElement>;
 
-  /**
-   * @deprecated Use {@link ProjectSaved}.
-   *
-   * The same emitter under the old binding name, so a template still binding
-   * (projectSaved) keeps working. Must stay AFTER ProjectSaved: class fields
-   * initialise in order, and the other way round this captures undefined.
-   */
+  /** Optional pre-filled project name (e.g., from Assign to Project's "+ Create '<query>'" CTA). */
+  @Input() InitialName: string = '';
+
+  /** When true in Create mode, primary CTA displays "Create & Assign". */
+  @Input() AssignOnSave: boolean = false;
+
+  @Output() ProjectSaved = new EventEmitter<MJProjectEntity>();
+  /** @deprecated Use {@link ProjectSaved}. */
   @Output() projectSaved = this.ProjectSaved;
+
+  /** Emitted when a project is deleted via the safe inline confirmation in Edit mode. */
+  @Output() ProjectDeleted = new EventEmitter<string>();
+
+  public readonly SemanticColors = PROJECT_SEMANTIC_COLORS;
+  public readonly PermissionLevels = PROJECT_PERMISSION_LEVELS;
 
   public FormData: ProjectFormData = {
     name: '',
     description: '',
-    color: '#0076B6',
-    icon: 'fa-folder',
-    // A NEW folder is personal by default. The conversation sidebar is a personal
-    // surface — the conversations in it are already bound to their owner — so a
-    // folder everyone can see is the surprising option, not the private one. Folder
-    // NAMES are user-authored free text, and before OwnerUserID existed every one of
-    // them was readable by every user of the environment, which is what prompted
-    // this. Existing folders are untouched: they carry NULL, which still means shared.
+    color: GetProjectColorHex(DEFAULT_PROJECT_COLOR_KEY),
+    icon: DEFAULT_PROJECT_ICON,
     isPersonal: true,
     visibility: 'Private'
   };
@@ -715,12 +1280,16 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
 
   public FolderPermissions: FolderSharePermission[] = [];
   public RemovedFolderPermissionIds: string[] = [];
+  public SharePrincipalType: ProjectPrincipalType = 'User';
   public NewShareEmail = '';
-  public NewShareLevel: 'View' | 'Edit' | 'Owner' = 'View';
+  public SelectedRoleId = '';
+  public NewShareLevel: ProjectPermissionLevel = 'View';
   public ShareError = '';
+  public AvailableRoles: ProjectRoleOption[] = [];
+  public IsLoadingRoles = false;
+  private rolesLoaded = false;
 
   public ShowNameError = false;
-
   /** @deprecated Use {@link ShowNameError}. */
   public get showNameError() {
     return this.ShowNameError;
@@ -729,8 +1298,8 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
   public set showNameError(value) {
     this.ShowNameError = value;
   }
-  public IsEditMode = false;
 
+  public IsEditMode = false;
   /** @deprecated Use {@link IsEditMode}. */
   public get isEditMode() {
     return this.IsEditMode;
@@ -739,8 +1308,12 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
   public set isEditMode(value) {
     this.IsEditMode = value;
   }
-  public AvailableColors = DEFAULT_PROJECT_COLORS;
 
+  public IsSaving = false;
+  public IsConfirmingDelete = false;
+  public IsDeleting = false;
+
+  public AvailableColors = DEFAULT_PROJECT_COLORS;
   /** @deprecated Use {@link AvailableColors}. */
   public get availableColors() {
     return this.AvailableColors;
@@ -749,8 +1322,8 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
   public set availableColors(value) {
     this.AvailableColors = value;
   }
-  public AvailableIcons = DEFAULT_PROJECT_ICONS;
 
+  public AvailableIcons = DEFAULT_PROJECT_ICONS;
   /** @deprecated Use {@link AvailableIcons}. */
   public get availableIcons() {
     return this.AvailableIcons;
@@ -758,6 +1331,35 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
   /** @deprecated Use {@link AvailableIcons}. */
   public set availableIcons(value) {
     this.AvailableIcons = value;
+  }
+
+  public get SelectedColorKey(): ProjectColorKey {
+    return ResolveProjectColorKey(this.FormData.color);
+  }
+
+  public get SelectedColorClass(): string {
+    return GetProjectColorClass(this.FormData.color);
+  }
+
+  public get NormalizedIcon(): string {
+    return NormalizeProjectIcon(this.FormData.icon, DEFAULT_PROJECT_ICON);
+  }
+
+  public get PreviewVisibilityIcon(): string {
+    if (this.VisibilityIsLocked || this.VisibilityTier === 'Public') return 'fa-globe';
+    if (this.VisibilityTier === 'Shared') return 'fa-users';
+    return 'fa-lock';
+  }
+
+  public get SaveButtonLabel(): string {
+    if (this.IsSaving) return 'Saving...';
+    if (this.IsEditMode) return 'Save Changes';
+    return this.AssignOnSave ? 'Create & Assign' : 'Create Project';
+  }
+
+  public get CanDeleteProject(): boolean {
+    if (!this.IsEditMode || !this.Project) return false;
+    return ConversationEngine.Instance?.CanManageProject?.(this.Project, this.CurrentUser, this.ProviderToUse) ?? true;
   }
 
   /**
@@ -779,42 +1381,61 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
   public SelectVisibility(tier: ProjectVisibilityTier): void {
     this.VisibilityTier = tier;
     this.ShareError = '';
+    if (tier === 'Shared' && !this.rolesLoaded) {
+      void this.loadAvailableRoles();
+    }
+    this.cdr.detectChanges();
+  }
+
+  public SelectSharedMode(): void {
+    if (this.VisibilityTier === 'Public') return;
+    this.SelectVisibility('Shared');
+  }
+
+  public TogglePublicWorkspaceAccess(): void {
+    if (!this.CanMakePublic) return;
+    this.SelectVisibility(this.VisibilityTier === 'Public' ? 'Shared' : 'Public');
+  }
+
+  public SetSharePrincipalType(type: ProjectPrincipalType): void {
+    this.SharePrincipalType = type;
+    this.ShareError = '';
+    if (type === 'Role' && !this.rolesLoaded) {
+      void this.loadAvailableRoles();
+    }
     this.cdr.detectChanges();
   }
 
   public get VisibilityHint(): string {
     const tier = this.VisibilityTier;
     if (tier === 'Public') {
-      return "Everyone sees this folder in their lists, and any conversation in it whose owner turns on folder access. Once shared, a folder can't be made private again.";
+      return "Everyone in the workspace sees this project and any conversation in it whose owner turns on project access. Once public, a project can't be made private again.";
     }
     if (tier === 'Shared') {
-      return 'People and roles you add below see this folder in their lists, and any conversation in it whose owner turns on folder access.';
+      return 'People and roles you grant access below see this project and any conversation in it whose owner turns on project access.';
     }
-    return 'This folder appears only in your list.';
+    return 'This project appears only in your list.';
   }
 
   /**
-   * True when this dialog is editing a folder that is currently PUBLIC (`OwnerUserID IS NULL`) —
-   * in which case visibility is shown as a statement rather than a control.
+   * True when editing a project that is currently PUBLIC (`OwnerUserID IS NULL`) —
+   * visibility cannot be downgraded to private once public.
    */
   public get VisibilityIsLocked(): boolean {
     return this.IsEditMode && !this.Project?.OwnerUserID;
   }
 
   /**
-   * True when this user may make a folder Public. A Public folder has no owner, so a user whose folder writes are
-   * row-filtered to their own folders (the UI role) cannot create one or turn one Public; the server refuses it, so
-   * the option is not offered.
+   * True when this user may make a project Public (unfiltered write access on MJ: Projects).
    */
   public get CanMakePublic(): boolean {
     const type = this.IsEditMode ? EntityPermissionType.Update : EntityPermissionType.Create;
     return ConversationEngine.Instance.CanWriteAnyProject(this.CurrentUser, type, this.ProviderToUse);
   }
 
-  /** Translucent tint of the selected color, used behind the preview/icon glyph. */
+  /** Translucent tint of the selected color (kept for backward compatibility). */
   public get ChipBackground(): string {
-    const hex = this.FormData.color || '#0076B6';
-    // 8-digit hex (#RRGGBBAA) — ~14% alpha tint of the chosen color
+    const hex = this.FormData.color || GetProjectColorHex(DEFAULT_PROJECT_COLOR_KEY);
     return /^#[0-9a-fA-F]{6}$/.test(hex) ? `${hex}24` : hex;
   }
 
@@ -824,7 +1445,8 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
   }
 
   constructor(private cdr: ChangeDetectorRef) {
-  super();}
+    super();
+  }
 
   ngOnInit(): void {
     this.IsEditMode = this.Project != null;
@@ -834,7 +1456,20 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
       if (this.Project.ID && this.Project.OwnerUserID) {
         void this.loadFolderPermissions();
       }
+    } else if (this.InitialName.trim()) {
+      this.FormData.name = this.InitialName.trim();
     }
+  }
+
+  public OnModalKeydown(event: KeyboardEvent): void {
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && this.FormData.name.trim() && !this.IsSaving) {
+      event.preventDefault();
+      void this.OnSave();
+    }
+  }
+
+  public GetInitials(nameOrEmail: string | undefined): string {
+    return GetMemberInitials(nameOrEmail);
   }
 
   private loadProjectData(): void {
@@ -847,13 +1482,37 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
     this.FormData = {
       name: this.Project.Name || '',
       description: this.Project.Description || '',
-      color: this.Project.Color || '#0076B6',
-      icon: this.Project.Icon || 'fa-folder',
-      // Reflect what the folder IS, not the create-time default — otherwise opening
-      // a shared folder's settings and pressing Save would silently make it private.
+      color: this.Project.Color || GetProjectColorHex(DEFAULT_PROJECT_COLOR_KEY),
+      icon: NormalizeProjectIcon(this.Project.Icon, DEFAULT_PROJECT_ICON),
       isPersonal: !!this.Project.OwnerUserID,
       visibility: initialTier
     };
+
+    if (initialTier === 'Shared') {
+      void this.loadAvailableRoles();
+    }
+  }
+
+  private async loadAvailableRoles(): Promise<void> {
+    if (this.rolesLoaded || this.IsLoadingRoles) return;
+    this.IsLoadingRoles = true;
+    try {
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const roleResult = await rv.RunView<MJRoleEntity>({
+        EntityName: 'MJ: Roles',
+        OrderBy: 'Name ASC',
+        ResultType: 'entity_object'
+      }, this.CurrentUser);
+      if (roleResult?.Success && roleResult.Results) {
+        this.AvailableRoles = roleResult.Results.map((r) => ({ ID: r.ID, Name: r.Name }));
+        this.rolesLoaded = true;
+      }
+    } catch (err) {
+      console.warn('Failed to load MJ: Roles for project sharing:', err);
+    } finally {
+      this.IsLoadingRoles = false;
+      this.cdr.detectChanges();
+    }
   }
 
   private async loadFolderPermissions(): Promise<void> {
@@ -864,8 +1523,34 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
         EntityName: 'MJ: Resource Permissions',
         ExtraFilter: `ResourceTypeID='${PROJECTS_RESOURCE_TYPE_ID}' AND ResourceRecordID='${this.Project.ID}' AND Status='Approved'`,
         ResultType: 'entity_object'
-      });
+      }, this.CurrentUser);
       if (!result?.Success || !result.Results) return;
+
+      // Batch-resolve all granted UserIDs in a single simple query instead of N+1 queries.
+      const userIds = Array.from(
+        new Set(
+          result.Results
+            .filter((perm) => perm.Type !== 'Role' && perm.UserID)
+            .map((perm) => perm.UserID!)
+        )
+      );
+      const usersById = new Map<string, { Name?: string; Email?: string }>();
+      if (userIds.length > 0) {
+        const quotedIds = userIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+        const usersResult = await rv.RunView<{ ID: string; Name?: string; Email?: string }>({
+          EntityName: 'MJ: Users',
+          ExtraFilter: `ID IN (${quotedIds})`,
+          Fields: ['ID', 'Name', 'Email'],
+          ResultType: 'simple'
+        }, this.CurrentUser);
+        if (usersResult?.Success && usersResult.Results) {
+          for (const u of usersResult.Results) {
+            if (u.ID) {
+              usersById.set(u.ID.toLowerCase(), u);
+            }
+          }
+        }
+      }
 
       const loaded: FolderSharePermission[] = [];
       for (const perm of result.Results) {
@@ -875,37 +1560,30 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
             type: 'Role',
             roleId: perm.RoleID,
             roleName: perm.Role || perm.RoleID,
-            permissionLevel: (perm.PermissionLevel as 'View' | 'Edit' | 'Owner') || 'View'
+            permissionLevel: (perm.PermissionLevel as ProjectPermissionLevel) || 'View'
           });
         } else if (perm.UserID) {
-          let userEmail = '';
-          let userName = perm.User || '';
-          const userResult = await rv.RunView<MJUserEntity>({
-            EntityName: 'MJ: Users',
-            ExtraFilter: `ID='${perm.UserID}'`,
-            ResultType: 'entity_object'
-          });
-          if (userResult?.Success && userResult.Results?.length) {
-            userEmail = userResult.Results[0].Email || '';
-            userName = userResult.Results[0].Name || userName;
-          }
+          const userInfo = usersById.get(perm.UserID.toLowerCase());
+          const userEmail = userInfo?.Email || '';
+          const userName = userInfo?.Name || perm.User || '';
           loaded.push({
             permissionId: perm.ID,
             type: 'User',
             userId: perm.UserID,
             userEmail,
             userName: userName || userEmail || perm.UserID,
-            permissionLevel: (perm.PermissionLevel as 'View' | 'Edit' | 'Owner') || 'View'
+            permissionLevel: (perm.PermissionLevel as ProjectPermissionLevel) || 'View'
           });
         }
       }
       this.FolderPermissions = loaded;
       if (loaded.length > 0 && this.Project.OwnerUserID) {
         this.VisibilityTier = 'Shared';
+        void this.loadAvailableRoles();
       }
       this.cdr.detectChanges();
     } catch (err) {
-      console.warn('Failed to load folder permissions:', err);
+      console.warn('Failed to load project permissions:', err);
     }
   }
 
@@ -914,13 +1592,13 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
     this.ShareError = '';
     if (!email) return;
 
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (!IsValidShareEmail(email)) {
       this.ShareError = 'Please enter a valid email address.';
       this.cdr.detectChanges();
       return;
     }
 
-    if (this.FolderPermissions.some((p) => p.userEmail?.toLowerCase() === email.toLowerCase())) {
+    if (this.FolderPermissions.some((p) => p.type === 'User' && p.userEmail?.toLowerCase() === email.toLowerCase())) {
       this.ShareError = 'This user already has access.';
       this.cdr.detectChanges();
       return;
@@ -932,7 +1610,7 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
         EntityName: 'MJ: Users',
         ExtraFilter: `Email='${email.replace(/'/g, "''")}'`,
         ResultType: 'entity_object'
-      });
+      }, this.CurrentUser);
 
       if (!userResult?.Success || !userResult.Results?.length) {
         this.ShareError = 'No user found with that email address.';
@@ -958,7 +1636,30 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
     }
   }
 
-  OnFolderPermissionLevelChange(perm: FolderSharePermission, level: 'View' | 'Edit' | 'Owner'): void {
+  public OnAddFolderRole(): void {
+    const roleId = this.SelectedRoleId.trim();
+    this.ShareError = '';
+    if (!roleId) return;
+
+    if (this.FolderPermissions.some((p) => p.type === 'Role' && p.roleId?.toLowerCase() === roleId.toLowerCase())) {
+      this.ShareError = 'This role already has access.';
+      this.cdr.detectChanges();
+      return;
+    }
+
+    const role = this.AvailableRoles.find((r) => r.ID.toLowerCase() === roleId.toLowerCase());
+    this.FolderPermissions.push({
+      permissionId: null,
+      type: 'Role',
+      roleId,
+      roleName: role?.Name || roleId,
+      permissionLevel: this.NewShareLevel
+    });
+    this.SelectedRoleId = '';
+    this.cdr.detectChanges();
+  }
+
+  OnFolderPermissionLevelChange(perm: FolderSharePermission, level: ProjectPermissionLevel): void {
     perm.permissionLevel = level;
     this.cdr.detectChanges();
   }
@@ -968,6 +1669,11 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
       this.RemovedFolderPermissionIds.push(perm.permissionId);
     }
     this.FolderPermissions = this.FolderPermissions.filter((p) => p !== perm);
+    this.cdr.detectChanges();
+  }
+
+  public SelectColorKey(key: ProjectColorKey): void {
+    this.FormData.color = GetProjectColorHex(key);
     this.cdr.detectChanges();
   }
 
@@ -991,8 +1697,63 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
     return this.SelectIcon(icon);
   }
 
+  public OnStartDeleteConfirm(): void {
+    this.IsConfirmingDelete = true;
+    this.cdr.detectChanges();
+    this.keepProjectBtn?.nativeElement?.focus();
+  }
+
+  public OnCancelDeleteConfirm(): void {
+    this.IsConfirmingDelete = false;
+    this.cdr.detectChanges();
+    this.deleteTriggerBtn?.nativeElement?.focus();
+  }
+
+  public async OnConfirmDeleteProject(): Promise<void> {
+    if (!this.Project?.ID || this.IsDeleting) return;
+    const projectId = this.Project.ID;
+    this.IsDeleting = true;
+    this.cdr.detectChanges();
+
+    try {
+      const engine = ConversationEngine.Instance;
+      if (engine?.DeleteProject) {
+        await engine.DeleteProject(projectId, this.CurrentUser);
+      } else {
+        const md = this.ProviderToUse;
+        const entity = await md.GetEntityObject<MJProjectEntity>('MJ: Projects', this.CurrentUser);
+        if (!(await entity.Load(projectId))) {
+          throw new Error('Project not found.');
+        }
+        const deleted = await entity.Delete();
+        if (!deleted) {
+          throw new Error(ExplainProjectDeleteFailure(entity.LatestResult?.CompleteMessage));
+        }
+      }
+
+      this.ProjectDeleted.emit(projectId);
+      this.DialogRef.Close();
+    } catch (error) {
+      console.error('Error deleting project:', error);
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      const friendly = ExplainProjectDeleteFailure(rawMessage);
+      MJNotificationService.Instance.CreateSimpleNotification(
+        `Failed to delete project: ${friendly}`,
+        'error',
+        5000
+      );
+      this.IsConfirmingDelete = false;
+    } finally {
+      this.IsDeleting = false;
+      this.cdr.detectChanges();
+    }
+  }
+
   async OnSave(): Promise<void> {
-    // Validate
+    if (this.IsSaving || this.IsDeleting) {
+      return;
+    }
+
     if (!this.FormData.name.trim()) {
       this.ShowNameError = true;
       this.cdr.detectChanges();
@@ -1000,26 +1761,38 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
     }
 
     this.ShowNameError = false;
+    this.IsSaving = true;
+    this.cdr.detectChanges();
+
+    const existingProject = this.Project;
+    const previousSnapshot = existingProject
+      ? {
+          Name: existingProject.Name,
+          Description: existingProject.Description,
+          Color: existingProject.Color,
+          Icon: existingProject.Icon,
+          OwnerUserID: existingProject.OwnerUserID
+        }
+      : null;
+
+    let projectSavedToDb = false;
 
     try {
       const md = this.ProviderToUse;
 
-      // A Public folder cannot be taken private — the control is not rendered for one
-      // (see VisibilityIsLocked). This is the same rule expressed where the write happens,
-      // so a future template change, a stale `formData` from a reopened dialog, or anything
-      // else that sets the flag cannot quietly appropriate a folder the whole team uses.
+      // A Public project cannot be taken private — enforce here as well as in the template.
       const isPersonal = this.VisibilityIsLocked ? false : this.FormData.isPersonal;
 
-      const project = this.Project || await md.GetEntityObject<MJProjectEntity>('MJ: Projects', this.CurrentUser);
+      const project = existingProject || await md.GetEntityObject<MJProjectEntity>('MJ: Projects', this.CurrentUser);
 
       project.Name = this.FormData.name.trim();
       project.Description = this.FormData.description.trim() || null;
       project.Color = this.FormData.color;
-      project.Icon = this.FormData.icon;
+      project.Icon = this.NormalizedIcon;
 
-      // Both Private and Shared folders stay owned by their creator (OwnerUserID set).
-      // Public folders set OwnerUserID = null so everyone in the environment can view them.
-      project.OwnerUserID = isPersonal ? (this.Project?.OwnerUserID || this.CurrentUser.ID) : null;
+      // Private and Shared projects stay owned by their creator (OwnerUserID set).
+      // Public projects set OwnerUserID = null so everyone in the environment can view them.
+      project.OwnerUserID = isPersonal ? (existingProject?.OwnerUserID || this.CurrentUser.ID) : null;
 
       if (!this.IsEditMode) {
         project.EnvironmentID = this.EnvironmentId;
@@ -1031,19 +1804,34 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
 
       const saved = await project.Save();
       if (saved) {
+        projectSavedToDb = true;
+        // Promote created project into edit state before syncing permissions so retrying
+        // after a permission-sync failure updates this record instead of creating a duplicate.
+        if (!this.IsEditMode) {
+          this.Project = project;
+          this.IsEditMode = true;
+        }
         await this.syncFolderPermissions(project.ID);
         this.ProjectSaved.emit(project);
         this.DialogRef.Close();
       } else {
-        // Save() records WHY it refused on LatestResult and returns false — a
-        // server refusal, a constraint violation, a failed validation. Reporting
-        // a generic message here would throw the only copy of that reason away.
         throw new Error(project.LatestResult?.CompleteMessage || 'The save was refused with no reason given.');
       }
     } catch (error) {
+      // Restore cached entity fields if the project save itself failed so shared engine state stays clean.
+      if (!projectSavedToDb && existingProject && previousSnapshot) {
+        existingProject.Name = previousSnapshot.Name;
+        existingProject.Description = previousSnapshot.Description;
+        existingProject.Color = previousSnapshot.Color;
+        existingProject.Icon = previousSnapshot.Icon;
+        existingProject.OwnerUserID = previousSnapshot.OwnerUserID;
+      }
       console.error('Error saving project:', error);
       const reason = error instanceof Error ? error.message : String(error);
-      MJNotificationService.Instance.CreateSimpleNotification(`Failed to save folder: ${reason}`, 'error', 5000);
+      MJNotificationService.Instance.CreateSimpleNotification(`Failed to save project: ${reason}`, 'error', 5000);
+    } finally {
+      this.IsSaving = false;
+      this.cdr.detectChanges();
     }
   }
 
@@ -1061,11 +1849,8 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
       }
     }
 
-    // Save() and Delete() report a refusal on LatestResult and return false. Throwing here sends
-    // it to OnSave's catch, which shows the reason and keeps the dialog open instead of closing on
-    // a folder whose sharing did not take.
     const refused = (entity: MJResourcePermissionEntity, action: string): never => {
-      throw new Error(`Could not ${action} a folder permission: ${entity.LatestResult?.CompleteMessage || 'no reason given'}`);
+      throw new Error(`Could not ${action} a project permission: ${entity.LatestResult?.CompleteMessage || 'no reason given'}`);
     };
 
     let changed = false;
@@ -1104,7 +1889,6 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
         }
       }
     } finally {
-      // Grants that did land before a refusal are real, so the engine still has to see them.
       if (changed) {
         try {
           await ResourcePermissionEngine.Instance?.Config?.(true, this.CurrentUser);
@@ -1124,4 +1908,3 @@ export class ProjectFormModalComponent extends BaseAngularComponent implements O
     this.DialogRef.Close();
   }
 }
-

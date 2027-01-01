@@ -32,7 +32,7 @@ import {
   ViewChild
 } from '@angular/core';
 import { UUIDsEqual } from '@memberjunction/global';
-import { MJConversationEntity, MJArtifactEntity, MJTaskEntity, ArtifactMetadataEngine, MJUserSettingEntity, UserInfoEngine, ConversationEngine, type ConversationScope } from '@memberjunction/core-entities';
+import { MJConversationEntity, MJProjectEntity, MJArtifactEntity, MJTaskEntity, ArtifactMetadataEngine, MJUserSettingEntity, UserInfoEngine, ConversationEngine, type ConversationScope } from '@memberjunction/core-entities';
 import { UserInfo, CompositeKey, KeyValuePair, Metadata } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { ArtifactStateService } from '../../services/artifact-state.service';
@@ -546,6 +546,9 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
   private saveSettingsTimeout: ReturnType<typeof setTimeout> | null = null;
   private isLoadingSettings: boolean = false;
 
+  /** Optional project ID queued for the next unsaved new conversation. */
+  public PendingProjectId: string | null = null;
+
   /** The user's own top-level tasks; the Tasks tab's fallback filter (see {@link TasksFilterResolver}). */
   public TasksFilter: string = '1=1';
 
@@ -737,6 +740,7 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
     console.log('✨ Starting new unsaved conversation');
     this.SelectedConversationId = null;
     this.SelectedConversation = null;
+    this.PendingProjectId = null;
     this.IsNewUnsavedConversation = true;
     this.PendingMessageToSend = null;
     this.PendingAttachmentsToSend = null;
@@ -746,6 +750,12 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
     if (this.IsMobileView || !this.IsSidebarPinned) {
       this.CollapseSidebar();
     }
+  }
+
+  /** Initiates a new unsaved conversation scoped to a specific project until the first message is sent. */
+  StartNewConversationInProject(project: MJProjectEntity): void {
+    this.StartNewConversation();
+    this.PendingProjectId = project.ID;
   }
 
   /** @deprecated Use {@link StartNewConversation}. */
@@ -759,6 +769,7 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
    */
   ClearNewConversationState(): void {
     this.IsNewUnsavedConversation = false;
+    this.PendingProjectId = null;
   }
 
   /** @deprecated Use {@link ClearNewConversationState}. */
@@ -770,6 +781,7 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
    * Handler for conversation selection from sidebar/list
    */
   OnConversationSelected(conversationId: string): void {
+    this.PendingProjectId = null;
     this.SetActiveConversation(conversationId);
 
     // Auto-collapse if mobile OR if sidebar is not pinned
@@ -834,6 +846,7 @@ export class ConversationWorkspaceComponent extends BaseAngularComponent impleme
       this.SelectedConversationId = event.conversation.ID;
       this.SelectedConversation = event.conversation;
       this.IsNewUnsavedConversation = false;
+      this.PendingProjectId = null;
       InvalidateAgentActivityScopeCache(this.CurrentUser?.ID);
       // The conversation is already added to ConversationEngine by the chat area
     } catch (error) {

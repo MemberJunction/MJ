@@ -25,6 +25,7 @@ export * from './lib/utils/conversation-forks';
 export * from './lib/utils/thread-replies';
 export * from './lib/utils/home-thread-filters';
 export * from './lib/utils/agent-failure-display';
+export * from './lib/utils/project-ux-core';
 
 // Services - State
 export * from './lib/services/data-cache.service';
