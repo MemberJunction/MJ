@@ -29,19 +29,27 @@ import {
   AutomaticCommand,
   OpenResourceCommand,
   ConversationUtility,
-  FindMarkdownCodeRanges,
-  IsIndexInCodeRange,
   IsApprovalResponseForm,
   MJAIAgentRunEntityExtended,
   GetCachedMessageCitations,
-  NormalizeAppNavPayload,
-  SanitizeAppNavParams,
-  ScanWikiAppNavTokens,
-  type AppNavChipPayload,
   type FormResponseContent,
   type MessageCitation,
   type MentionContent
 } from '@memberjunction/ai-core-plus';
+// In-app link token scanning (app chips, code ranges) — the shared, UI-agnostic single source of
+// truth also used by form fields, comments, tasks and MobileApp.
+import {
+  FindMarkdownCodeRanges,
+  IsIndexInCodeRange,
+  NormalizeAppNavPayload,
+  SanitizeAppNavParams,
+  ScanWikiAppNavTokens,
+  ExcludeByUUIDs,
+  IsValidUUID,
+  UUIDsEqual,
+  UUIDSet,
+  type AppNavChipPayload
+} from '@memberjunction/global';
 import type { OpenAppNavigationEvent } from '../../models/app-navigation-event';
 import type { AgentApprovalCardResult } from './agent-approval-card.component';
 import type { IMJChatCitedSourcesContext, MJChatCitationTransform } from '../slots/slot-interfaces';
@@ -60,7 +68,6 @@ import {
   AfterResponseFormSubmittedEventArgs,
   BeforeStopClickedEventArgs,
 } from '../../events/chat-events';
-import { ExcludeByUUIDs, IsValidUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { Subscription } from 'rxjs';
 import { ConversationsRuntime } from '@memberjunction/conversations-runtime';
 import { ResolveSkillChipColors } from '@memberjunction/ng-composer';
@@ -2263,8 +2270,10 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     const replacements: Array<{ startIndex: number; endIndex: number; html: string }> = [];
 
     for (const token of tokens) {
-      // Never transform app-navigation tokens that sit inside markdown code blocks or inline code spans
-      if (token.mode === 'mention' && (token.content as MentionContent).type === 'app' && IsIndexInCodeRange(token.startIndex, codeRanges)) {
+      // Never transform tokens that start inside markdown code blocks or inline code spans. The brace
+      // scanner already skips code while no `@{` is open; this also covers spans let through after
+      // an earlier unclosed `@{` (matches ParseMessageCitations and the shared in-app link parser).
+      if (IsIndexInCodeRange(token.startIndex, codeRanges)) {
         continue;
       }
 

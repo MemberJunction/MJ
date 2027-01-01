@@ -7,7 +7,7 @@
  * @module @memberjunction/web-search-engine
  */
 import { RegisterClass } from '@memberjunction/global';
-import { BaseRemotableOperation, IMetadataProvider, RemoteOpServerContext, UserInfo } from '@memberjunction/core';
+import { BaseRemotableOperation, IMetadataProvider, IsAnonymousUserIdentity, IsOwnerOrSystemUser, UserInfo, type RemoteOpServerContext } from '@memberjunction/core';
 import {
     WebSearchQueryOperation,
     type WebSearchQueryInput,
@@ -23,19 +23,16 @@ export class WebSearchQueryServerOperation extends WebSearchQueryOperation {
         user: UserInfo,
         context?: RemoteOpServerContext,
     ): Promise<boolean> {
-        if (!user || !user.ID || user.IsActive === false || user.IsMagicLinkAnonymous) {
+        if (!user || !user.ID || user.IsActive === false || user.IsMagicLinkAnonymous || IsAnonymousUserIdentity(user)) {
             return false;
         }
-        if (user.Type?.trim().toLowerCase() === 'owner') {
+        if (IsOwnerOrSystemUser(user)) {
             return true;
         }
-        const provider = context?.provider;
-        const entity = provider?.EntityByName?.('MJ: Web Search Providers');
-        if (entity) {
-            return Boolean(entity.GetUserPermisions(user).CanRead);
-        }
-        return true;
+        const providerEntity = context?.provider?.EntityByName?.('MJ: Web Search Providers');
+        return Boolean(providerEntity?.GetUserPermisions(user).CanRead);
     }
+
     protected async InternalExecute(
         input: WebSearchQueryInput,
         provider: IMetadataProvider,

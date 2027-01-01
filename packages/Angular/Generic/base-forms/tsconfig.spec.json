@@ -75,7 +75,8 @@
     "src/lib/links/record-link.directive.ts",
     "src/lib/comments/*.ts",
     "src/lib/metadata-overrides/*.ts",
-    "src/lib/record-inspector-drawer/**/*.ts"
+    "src/lib/record-inspector-drawer/**/*.ts",
+    "src/lib/inline-links/**/*.ts"
   ],
   "exclude": [
     "node_modules",

@@ -18,6 +18,7 @@ import { ClientClauseScreen, RunWithReadLimitsBudget, UserCache } from "@memberj
 import { PIIPolicyConfigurationError, PIIStage2FailedClosedError, PIIScrubPolicy } from '@memberjunction/pii-protection';
 import { a2aServerSettings } from './config.js';
 import { RunViewForClient } from './viewQueryFailure.js';
+import { IsAllowedA2APrincipal } from './A2APrincipal.js';
 
 export interface OperationResult {
     success: boolean;  // case-violation-ok-legacy-back-compat: the A2A protocol wire shape — these field names ARE the protocol, serialized to every A2A client
@@ -78,6 +79,11 @@ export class EntityOperations {
         const user = UserCache.Instance.Users.find((u: UserInfo) => u.Email?.toLowerCase() === email.toLowerCase());
         if (!user) {
             this.identityError = `A2A entity operations are disabled: the configured user ${email} was not found.`;
+            LogError('EntityOperations', 'Constructor', this.identityError);
+            return null;
+        }
+        if (!IsAllowedA2APrincipal(user)) {
+            this.identityError = `A2A entity operations are disabled: the configured user ${email} is inactive or a built-in System/Anonymous principal.`;
             LogError('EntityOperations', 'Constructor', this.identityError);
             return null;
         }

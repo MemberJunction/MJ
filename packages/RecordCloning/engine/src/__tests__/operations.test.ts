@@ -358,6 +358,27 @@ describe('RecordCloneOperationsHandler', () => {
     });
 
     describe('GetLineage', () => {
+        /**
+         * A caller who is not an Owner must be able to read the record whose lineage they ask for,
+         * so these tests give the handler a provider whose `GetEntityObject` loads it (or not).
+         */
+        const lineageProvider = (sourceReadable: boolean, extraEntities: EntityInfo[] = []): IMetadataProvider => {
+            const all = [...entities, ...extraEntities];
+            return {
+                ...providerWith(true),
+                EntityByID: (id: string) => all.find((e) => e.ID === id),
+                GetEntityObject: async () => ({
+                    EntityInfo: cloneable,
+                    InnerLoad: async () => sourceReadable,
+                    GetDataObject: async () => ({}),
+                }),
+            } as unknown as IMetadataProvider;
+        };
+
+        beforeEach(() => {
+            handler = new RecordCloneOperationsHandler(lineageProvider(true));
+        });
+
         const links = (params: unknown) => {
             const filter = (params as { ExtraFilter?: string }).ExtraFilter || '';
             if (filter.startsWith("SourceEntityID")) {
@@ -394,6 +415,29 @@ describe('RecordCloneOperationsHandler', () => {
             await handler.GetLineage({ EntityName: 'ParentEntity', Key: key, Direction: 'down' }, mockUser);
             expect(spy).toHaveBeenCalledTimes(1);
             expect((spy.mock.calls[0][0] as { ExtraFilter: string }).ExtraFilter.startsWith('TargetEntityID')).toBe(true);
+        });
+
+        it('refuses a caller who cannot read the record', async () => {
+            const spy = vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (p) => links(p) as never);
+            const unreadable = new RecordCloneOperationsHandler(lineageProvider(false));
+            await expect(unreadable.GetLineage({ EntityName: 'ParentEntity', Key: key, Direction: 'both' }, mockUser))
+                .rejects.toThrow('does not exist or you do not have access');
+            expect(spy).not.toHaveBeenCalled();
+        });
+
+        it('leaves out linked records on entities the caller cannot read', async () => {
+            const hidden = baseEntity({ ID: 'ent-hidden', Name: 'HiddenEntity', GetUserPermisions: () => ({ CanCreate: false, CanRead: false, CanUpdate: false, CanDelete: false }) } as unknown as Partial<EntityInfo>);
+            vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (p) => {
+                const filter = (p as { ExtraFilter?: string }).ExtraFilter || '';
+                return (filter.startsWith('SourceEntityID')
+                    ? { Success: true, Results: [{ TargetRecordID: 'hidden-1', TargetEntityID: 'ent-hidden' }, { TargetRecordID: 'visible-1', TargetEntityID: 'ent-ops-1' }] }
+                    : { Success: true, Results: [{ SourceRecordID: 'hidden-2', SourceEntityID: 'ent-hidden' }] }) as never;
+            });
+            const lineage = await new RecordCloneOperationsHandler(lineageProvider(true, [hidden]))
+                .GetLineage({ EntityName: 'ParentEntity', Key: key, Direction: 'both' }, mockUser);
+            expect(lineage.Ancestors.map((a) => a.RecordID)).toEqual(['visible-1']);
+            expect(lineage.Clones).toEqual([]);
+            expect(lineage.TotalClones).toBe(0);
         });
     });
 });

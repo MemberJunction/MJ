@@ -65,6 +65,12 @@ export interface ArchiveDocument {
     archivedFields: Record<string, unknown>;
     /** Full record snapshot, or null if ArchiveFullRecord was false */
     fullRecord: Record<string, unknown> | null;
+    /**
+     * Names of the entity's fields (own and IS-A inherited) that were encrypted when the document
+     * was written; their values are stored in encrypted form and are the only values decrypted on
+     * restore. Absent from documents written before this was recorded.
+     */
+    encryptedFields?: string[];
 }
 
 /**
@@ -151,6 +157,13 @@ export interface RestoreRecordResult {
     ErrorMessage?: string;
     /** List of field names that were restored */
     RestoredFields: string[];
+    /**
+     * Encrypted fields left unchanged because the archived value was the encrypted-field
+     * placeholder or could not be decrypted. Omitted when every field was restored.
+     */
+    FieldsNotRestored?: string[];
+    /** Human-readable summary of FieldsNotRestored. */
+    Warning?: string;
 }
 
 /**

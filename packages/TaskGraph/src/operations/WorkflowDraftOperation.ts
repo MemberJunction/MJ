@@ -18,7 +18,7 @@
  * @module @memberjunction/task-graph
  */
 import { RegisterClass } from '@memberjunction/global';
-import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, BaseRemotableOperation, IMetadataProvider, LogError, RemoteOpServerContext, RunView, UserInfo } from '@memberjunction/core';
+import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, BaseRemotableOperation, IMetadataProvider, IsAnonymousUserIdentity, IsOwnerOrSystemUser, LogError, RunView, UserInfo, type RemoteOpServerContext } from '@memberjunction/core';
 import {
     WorkflowDraftOperation,
     type WorkflowDraftInput,
@@ -58,20 +58,20 @@ export class WorkflowDraftServerOperation extends WorkflowDraftOperation {
         user: UserInfo,
         context?: RemoteOpServerContext,
     ): Promise<boolean> {
-        if (!user || !user.ID || user.IsActive === false || user.IsMagicLinkAnonymous || user.MagicLinkScope) {
+        if (!user || !user.ID || user.IsActive === false || user.IsMagicLinkAnonymous || IsAnonymousUserIdentity(user) || user.MagicLinkScope) {
             return false;
         }
-        if (user.Type?.trim().toLowerCase() === 'owner') {
+        if (IsOwnerOrSystemUser(user)) {
             return true;
         }
-        const provider = context?.provider;
-        const agentEntity = provider?.EntityByName?.('MJ: AI Agents');
-        if (agentEntity) {
-            const perms = agentEntity.GetUserPermisions(user);
-            return Boolean(perms.CanCreate || perms.CanUpdate);
+        const agentEntity = context?.provider?.EntityByName?.('MJ: AI Agents');
+        if (!agentEntity) {
+            return false;
         }
-        return true;
+        const perms = agentEntity.GetUserPermisions(user);
+        return Boolean(perms.CanCreate || perms.CanUpdate);
     }
+
     protected async InternalExecute(
         input: WorkflowDraftInput,
         provider: IMetadataProvider,

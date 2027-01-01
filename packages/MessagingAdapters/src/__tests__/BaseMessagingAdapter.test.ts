@@ -430,6 +430,23 @@ function createMessage(overrides: Partial<IncomingMessage> = {}): IncomingMessag
     };
 }
 
+/**
+ * An `MJ: AI Agent Permissions` row that lets every signed-in user view and run the agent.
+ * An agent with no permission rows is open only to its owner, so any agent a test expects
+ * ordinary users to reach needs a row like this.
+ */
+function everyoneGrant(agentId: string): Record<string, unknown> {
+    return { AgentID: agentId, Type: 'Everyone', UserID: null, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false };
+}
+
+/** {@link everyoneGrant} rows for every agent in `agents` except the IDs in `exceptIds`. */
+function everyoneGrants(agents: ReadonlyArray<Record<string, unknown>>, exceptIds: readonly string[] = []): Array<Record<string, unknown>> {
+    return agents
+        .map(a => String(a['ID']))
+        .filter(id => !exceptIds.includes(id))
+        .map(id => everyoneGrant(id));
+}
+
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 describe('BaseMessagingAdapter', () => {
@@ -453,7 +470,7 @@ describe('BaseMessagingAdapter', () => {
             { ID: 'fallback', Email: 'bot@company.com', Name: 'Service Account', IsActive: true, UserRoles: [{ RoleID: 'role-admin' }] },
         ];
         aiEngineState.agents = defaultTestAgents.map(a => ({ ...a }));
-        aiEngineState.permissions = [];
+        aiEngineState.permissions = everyoneGrants(defaultTestAgents);
         aiEngineState.configCalls = [];
         vi.mocked(AIEngineBase.Instance.Config).mockClear();
         // No agent user policy applies; MessagingChannelPolicy.test.ts covers the policy check.
@@ -2338,7 +2355,8 @@ describe('BaseMessagingAdapter', () => {
             const { AgentRunner } = await import('@memberjunction/ai-agents');
             vi.mocked(AgentRunner).mockClear();
             aiEngineState.permissions = [
-                { AgentID: 'codesmith-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                ...everyoneGrants(defaultTestAgents, ['codesmith-id']),
+                { AgentID: 'codesmith-id', Type: 'Role', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
             ];
 
             await adapter.HandleMessage(createMessage({ Text: '<@BOT123> /agents', IsDirectMessage: true }));
@@ -2378,7 +2396,7 @@ describe('BaseMessagingAdapter', () => {
 
         function seedCatalog(
             agents: Array<Record<string, unknown>>,
-            permissions: Array<Record<string, unknown>> = [],
+            permissions: Array<Record<string, unknown>> = everyoneGrants(agents),
             defaultAgentRow?: Record<string, unknown>
         ): void {
             aiEngineState.agents = agents;
@@ -2442,12 +2460,12 @@ describe('BaseMessagingAdapter', () => {
 
         it('throws at Initialize when DefaultAgentName is a Sub-Agent or outside AllowedAgentIDs', async () => {
             const subDefault = { ID: 'sub-id', Name: 'Sub Default', Status: 'Active', InvocationMode: 'Sub-Agent', ParentID: null };
-            seedCatalog([subDefault], [], subDefault);
+            seedCatalog([subDefault], everyoneGrants([subDefault]), subDefault);
             const badSubAdapter = new TestAdapter({ ...defaultSettings, DefaultAgentName: 'Sub Default' });
             await expect(badSubAdapter.Initialize()).rejects.toThrow(/not directly discoverable/i);
 
             const topDefault = { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null };
-            seedCatalog([topDefault], [], topDefault);
+            seedCatalog([topDefault], everyoneGrants([topDefault]), topDefault);
             const badAllowAdapter = new TestAdapter({ ...defaultSettings, AllowedAgentIDs: ['other-id'] });
             await expect(badAllowAdapter.Initialize()).rejects.toThrow(/not in AllowedAgentIDs/i);
         });
@@ -2521,8 +2539,9 @@ describe('BaseMessagingAdapter', () => {
                 { ID: 'payroll-id', Name: 'Payroll Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
             ];
             const perms = [
-                { AgentID: 'payroll-id', RoleID: 'role-member', CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
-                { AgentID: 'payroll-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                ...everyoneGrants(catalog, ['payroll-id']),
+                { AgentID: 'payroll-id', Type: 'Role', RoleID: 'role-member', CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
+                { AgentID: 'payroll-id', Type: 'Role', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
             ];
             seedCatalog(catalog, perms);
 
@@ -2557,8 +2576,9 @@ describe('BaseMessagingAdapter', () => {
                 { ID: 'secret-id', Name: 'Secret Audit', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
             ];
             const perms = [
+                ...everyoneGrants(catalog, ['secret-id']),
                 // Only admin can view/run Secret Audit
-                { AgentID: 'secret-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                { AgentID: 'secret-id', Type: 'Role', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
             ];
             seedCatalog(catalog, perms);
 
@@ -2605,8 +2625,9 @@ describe('BaseMessagingAdapter', () => {
                 { ID: 'onyx-hid-id', Name: 'Onyx Secret Vault', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
             ];
             const perms = [
-                { AgentID: 'zebra-hid-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
-                { AgentID: 'onyx-hid-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                ...everyoneGrants(catalog, ['zebra-hid-id', 'onyx-hid-id']),
+                { AgentID: 'zebra-hid-id', Type: 'Role', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                { AgentID: 'onyx-hid-id', Type: 'Role', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
             ];
             seedCatalog(catalog, perms);
 
@@ -2689,7 +2710,8 @@ describe('BaseMessagingAdapter', () => {
                 { ID: 'onyx-hid-id', Name: 'Onyx Secret Vault', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
             ];
             const perms = [
-                { AgentID: 'onyx-hid-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                ...everyoneGrants(catalog, ['onyx-hid-id']),
+                { AgentID: 'onyx-hid-id', Type: 'Role', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
             ];
             seedCatalog(catalog, perms);
 
@@ -2743,7 +2765,7 @@ describe('BaseMessagingAdapter', () => {
                 { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
                 { ID: 'target-id', Name: 'Target Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
             ];
-            seedCatalog(catalog, []);
+            seedCatalog(catalog);
 
             const { AgentRunner, ResolveHandoffTarget } = await import('@memberjunction/ai-agents');
             const origResolve = vi.mocked(ResolveHandoffTarget).getMockImplementation();
@@ -2805,7 +2827,7 @@ describe('BaseMessagingAdapter', () => {
                 { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
                 { ID: 'live-id', Name: 'Live Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
             ];
-            seedCatalog(catalog, []);
+            seedCatalog(catalog);
 
             const secAdapter = new TestAdapter(defaultSettings);
             await secAdapter.Initialize();
@@ -2852,7 +2874,8 @@ describe('BaseMessagingAdapter', () => {
                 { ID: 'secret-id', Name: 'Secret Agent', Description: 'Admin-only secret description', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
             ];
             const perms = [
-                { AgentID: 'secret-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                ...everyoneGrants(catalog, ['secret-id']),
+                { AgentID: 'secret-id', Type: 'Role', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
             ];
             seedCatalog(catalog, perms);
 
@@ -2897,7 +2920,8 @@ describe('BaseMessagingAdapter', () => {
                 { ID: 'secret-id', Name: 'Secret Audit', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
             ];
             const perms = [
-                { AgentID: 'secret-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                ...everyoneGrants(catalog, ['secret-id']),
+                { AgentID: 'secret-id', Type: 'Role', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
             ];
             seedCatalog(catalog, perms);
             const secAdapter = new TestAdapter(defaultSettings);
@@ -2977,7 +3001,8 @@ describe('BaseMessagingAdapter', () => {
                 { ID: 'secret-id', Name: 'Secret Audit', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
             ];
             const perms = [
-                { AgentID: 'secret-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                ...everyoneGrants(catalog, ['secret-id']),
+                { AgentID: 'secret-id', Type: 'Role', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
             ];
             seedCatalog(catalog, perms);
             const runInConversation = vi.fn().mockResolvedValue(wrapInConversationResult({
@@ -3002,7 +3027,8 @@ describe('BaseMessagingAdapter', () => {
                 { ID: 'finance-id', Name: 'Finance Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
             ];
             const perms = [
-                { AgentID: 'finance-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                ...everyoneGrants(catalog, ['finance-id']),
+                { AgentID: 'finance-id', Type: 'Role', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
             ];
             seedCatalog(catalog, perms);
 
@@ -3052,7 +3078,8 @@ describe('BaseMessagingAdapter', () => {
                 { ID: 'finance-id', Name: 'Finance Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
             ];
             const perms = [
-                { AgentID: 'finance-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                ...everyoneGrants(catalog, ['finance-id']),
+                { AgentID: 'finance-id', Type: 'Role', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
             ];
             seedCatalog(catalog, perms);
 
@@ -3189,7 +3216,7 @@ describe('BaseMessagingAdapter', () => {
                 { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
             ];
             const perms = [
-                { AgentID: 'default-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                { AgentID: 'default-id', Type: 'Role', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
             ];
             seedCatalog(catalog, perms);
 
@@ -3210,7 +3237,8 @@ describe('BaseMessagingAdapter', () => {
                 { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null, BaseAgentID: null },
                 { ID: 'derived-id', Name: 'Bob Personal Bot', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null, BaseAgentID: 'default-id', OwnerUserID: 'u2' },
             ];
-            seedCatalog(catalog, []);
+            // The default agent is open to everyone; the derived agent has no permission rows.
+            seedCatalog(catalog, [everyoneGrant('default-id')]);
 
             const secAdapter = new TestAdapter(defaultSettings);
             await secAdapter.Initialize();
@@ -3411,7 +3439,8 @@ describe('BaseMessagingAdapter', () => {
 
             // Restrict Research Bot to Bob's admin role only
             aiEngineState.permissions = [
-                { AgentID: 'research-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                ...everyoneGrants(defaultTestAgents, ['research-id']),
+                { AgentID: 'research-id', Type: 'Role', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
             ];
 
             let initCall = 0;

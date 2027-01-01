@@ -19,20 +19,21 @@ export interface EffectiveSkillPermissions {
 }
 
 /**
- * Helper for AI Skill permissions — the runtime, cached, **open-by-default** access path.
+ * Helper for AI Skill permissions — the runtime, cached access path.
  *
  * This is the skill sibling of {@link AIAgentPermissionHelper} and behaves identically:
  * it reads the `AIEngineBase` in-memory caches (`Skills` + `SkillPermissions`) so checks are
  * synchronous cache hits, and applies the same defaults —
- * - **no permission rows for a skill → anyone can View and Run** (open by default), only the
- *   owner (`AISkill.CreatedByUserID`) can Edit/Delete;
- * - **rows exist → only matching User/Role grants apply**, OR-aggregated, with the hierarchy
- *   Delete → Edit → Run → View.
+ * - the owner (`AISkill.CreatedByUserID`), Owner-type users and the system user always have
+ *   every permission;
+ * - **no permission rows for a skill → nobody else has any access**;
+ * - **rows exist → matching Everyone (signed-in users only), User and Role grants apply**,
+ *   OR-aggregated, with the hierarchy Delete → Edit → Run → View.
  *
- * Contrast with `AISkillPermissionProvider` (the unified-engine wrapper in `core-entities`),
- * which is closed-by-default and reports only explicit grants — that path powers the Sharing
- * Center and audit; this path is the hot runtime gate (the `/skill` picker and the
- * server-side RequestedSkills intersection). See guides/UNIFIED_PERMISSIONS_GUIDE.md.
+ * `AISkillPermissionProvider` (the unified-engine wrapper in `core-entities`) applies the same
+ * rule — that path powers the Sharing Center and audit; this path is the hot runtime gate (the
+ * `/skill` picker and the server-side RequestedSkills intersection). See
+ * guides/UNIFIED_PERMISSIONS_GUIDE.md.
  */
 export class AISkillPermissionHelper {
     /**

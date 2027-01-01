@@ -292,4 +292,49 @@ describe('BookingEdgeRouter — Functional, Performance & Cyber Security', () =>
             },
         );
     });
+
+    it('enforces fail-closed non-credentialed CORS for allowlisted Explorer origins and local dev loopback origins', async () => {
+        const mockEvent = createMockEventType();
+        const mockProvider = {
+            RunView: vi.fn().mockResolvedValue({ Success: true, Results: [mockEvent] }),
+        } as unknown as IMetadataProvider;
+
+        await withBookingServer(
+            {
+                CreateRequestContext: async () => ({ Provider: mockProvider, ContextUser: createStubUser() }),
+                AllowedOrigins: ['https://explorer.example.com'],
+                AllowAnyLoopbackOrigin: true,
+            },
+            async (baseUrl) => {
+                // Explicit allowlisted Explorer origin succeeds without credentials
+                const allowedRes = await fetch(`${baseUrl}/booking/v1/event/claire/30min`, {
+                    headers: { Origin: 'https://explorer.example.com' },
+                });
+                expect(allowedRes.status).toBe(200);
+                expect(allowedRes.headers.get('access-control-allow-origin')).toBe('https://explorer.example.com');
+                expect(allowedRes.headers.get('access-control-allow-credentials')).toBeNull();
+
+                // Local dev loopback Explorer origin (e.g. localhost:4285) succeeds in loopback dev mode
+                const loopbackRes = await fetch(`${baseUrl}/booking/v1/event/claire/30min`, {
+                    headers: { Origin: 'http://localhost:4285' },
+                });
+                expect(loopbackRes.status).toBe(200);
+                expect(loopbackRes.headers.get('access-control-allow-origin')).toBe('http://localhost:4285');
+                expect(loopbackRes.headers.get('access-control-allow-credentials')).toBeNull();
+
+                // Unlisted third-party origin fails closed (403 on OPTIONS, no ACAO on GET)
+                const evilPreflight = await fetch(`${baseUrl}/booking/v1/event/claire/30min`, {
+                    method: 'OPTIONS',
+                    headers: { Origin: 'https://evil.example.com' },
+                });
+                expect(evilPreflight.status).toBe(403);
+                expect(evilPreflight.headers.get('access-control-allow-origin')).toBeNull();
+
+                const evilGet = await fetch(`${baseUrl}/booking/v1/event/claire/30min`, {
+                    headers: { Origin: 'https://evil.example.com' },
+                });
+                expect(evilGet.headers.get('access-control-allow-origin')).toBeNull();
+            },
+        );
+    });
 });

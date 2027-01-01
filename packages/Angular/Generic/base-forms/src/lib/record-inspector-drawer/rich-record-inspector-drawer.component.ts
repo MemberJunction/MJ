@@ -145,6 +145,7 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
     showEmptyFields: true,
     showValidation: false,
     enableRecordLinks: true,
+    enableAppLinks: false, // OnFormFieldNavigate only routes record events
   };
 
   public get EffectiveProvider(): IMetadataProvider {

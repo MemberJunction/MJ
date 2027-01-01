@@ -6,7 +6,8 @@
  * the shared `StorageAccessEvaluator` first. The evaluator here is the REAL one from `@memberjunction/storage`, and so is
  * `FileStorageEngine.ResolveFileObject` (the gate for routes that go from a file ID to an object); only the data layer
  * behind them (the provider's RunView/RunViews), the system-user lookup, the engine's cache and drivers and the driver
- * utilities are faked — so "denied", "zero rows → open" and "tracked object" are decided by production code.
+ * utilities are faked — so "denied", "zero rows → owner only", "Everyone → every signed-in user" and "tracked object"
+ * are decided by production code.
  */
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -88,10 +89,11 @@ import type { AppContext } from '../types.js';
 
 const PROVIDER_S3 = 'AAAAAAAA-0000-4000-8000-000000000001';
 const PROVIDER_FINANCE = 'AAAAAAAA-0000-4000-8000-0000000000F1';  // the provider whose only account is ACCOUNT_FINANCE
-const ACCOUNT_OPEN = 'BBBBBBBB-0000-4000-8000-000000000002';      // no permission rows → open (current rule)
+const ACCOUNT_EVERYONE = 'BBBBBBBB-0000-4000-8000-000000000002';  // Read+Write for Everyone (every signed-in user)
 const ACCOUNT_FINANCE = 'CCCCCCCC-0000-4000-8000-000000000003';   // Read+Write for the Finance role only
 const ACCOUNT_READONLY = 'DDDDDDDD-0000-4000-8000-000000000004';  // Read (no Write) for Everyone
 const ACCOUNT_MISSING = 'EEEEEEEE-0000-4000-8000-000000000005';   // does not exist
+const ACCOUNT_NOROWS = 'ABABABAB-0000-4000-8000-00000000000C';    // no permission rows → Owners and the system user only
 const ROLE_FINANCE = 'FFFFFFFF-0000-4000-8000-000000000006';
 const FILE_SECRET = '99999999-0000-4000-8000-000000000007';
 const FILE_MINE = '88888888-0000-4000-8000-000000000008';
@@ -105,9 +107,11 @@ function makeUser(id: string, roleIDs: string[]): UserInfo {
 const plainUser = makeUser('11111111-0000-4000-8000-000000000001', []);
 const financeUser = makeUser('22222222-0000-4000-8000-000000000002', [ROLE_FINANCE]);
 const systemUser = makeUser('33333333-0000-4000-8000-000000000003', []);
+const ownerUser = { ...makeUser('44444444-0000-4000-8000-000000000004', []), Type: 'Owner' } as unknown as UserInfo;
 
-const ACCOUNTS = [ACCOUNT_OPEN, ACCOUNT_FINANCE, ACCOUNT_READONLY];
+const ACCOUNTS = [ACCOUNT_EVERYONE, ACCOUNT_FINANCE, ACCOUNT_READONLY, ACCOUNT_NOROWS];
 const PERMISSIONS: StorageAccountPermissionRow[] = [
+    { FileStorageAccountID: ACCOUNT_EVERYONE, Type: 'Everyone', RoleID: null, UserID: null, CanRead: true, CanWrite: true },
     { FileStorageAccountID: ACCOUNT_FINANCE, Type: 'Role', RoleID: ROLE_FINANCE, UserID: null, CanRead: true, CanWrite: true },
     { FileStorageAccountID: ACCOUNT_READONLY, Type: 'Everyone', RoleID: null, UserID: null, CanRead: true, CanWrite: false },
 ];
@@ -124,7 +128,7 @@ const READABLE_FILES: Record<string, string[]> = {
     [financeUser.ID]: [FILE_SECRET, FILE_MINE, FILE_ALIAS, FILE_Q3],
 };
 /** The accounts on each provider, first one first — what ResolveFileObject resolves a row's provider to. */
-const ACCOUNTS_BY_PROVIDER: Record<string, string[]> = { [PROVIDER_S3]: [ACCOUNT_OPEN], [PROVIDER_FINANCE]: [ACCOUNT_FINANCE] };
+const ACCOUNTS_BY_PROVIDER: Record<string, string[]> = { [PROVIDER_S3]: [ACCOUNT_EVERYONE], [PROVIDER_FINANCE]: [ACCOUNT_FINANCE] };
 
 function namedIn(params: RunViewParams, value: string): boolean {
     return (params.ExtraFilter ?? '').toLowerCase().includes(value.toLowerCase());
@@ -244,27 +248,38 @@ describe('FileResolver — storage routes honour account permissions', () => {
             expect(mocks.engine.GetDriver).not.toHaveBeenCalled();
         });
 
-        it('allows an account with zero permission rows (current rule) for an untracked object', async () => {
-            const url = await resolver.CreatePreAuthDownloadUrl({ AccountID: ACCOUNT_OPEN, ObjectName: 'public/brochure.pdf' }, contextFor(plainUser));
+        it('allows an account with an Everyone grant for an untracked object', async () => {
+            const url = await resolver.CreatePreAuthDownloadUrl({ AccountID: ACCOUNT_EVERYONE, ObjectName: 'public/brochure.pdf' }, contextFor(plainUser));
+            expect(url).toBe('https://signed.example/public/brochure.pdf');
+        });
+
+        it('refuses an account with zero permission rows to a signed-in user — before any driver call', async () => {
+            await expect(resolver.CreatePreAuthDownloadUrl({ AccountID: ACCOUNT_NOROWS, ObjectName: 'public/brochure.pdf' }, contextFor(plainUser)))
+                .rejects.toThrow(STORAGE_ACCOUNT_ACCESS_DENIED_MESSAGE);
+            expect(mocks.engine.GetDriver).not.toHaveBeenCalled();
+        });
+
+        it('allows an Owner on an account with zero permission rows', async () => {
+            const url = await resolver.CreatePreAuthDownloadUrl({ AccountID: ACCOUNT_NOROWS, ObjectName: 'public/brochure.pdf' }, contextFor(ownerUser));
             expect(url).toBe('https://signed.example/public/brochure.pdf');
         });
 
         it('refuses a tracked object whose MJ: Files row the caller cannot read, with GetFileContents\' message', async () => {
-            await expect(resolver.CreatePreAuthDownloadUrl({ AccountID: ACCOUNT_OPEN, ObjectName: 'hr/secret.pdf' }, contextFor(plainUser)))
+            await expect(resolver.CreatePreAuthDownloadUrl({ AccountID: ACCOUNT_EVERYONE, ObjectName: 'hr/secret.pdf' }, contextFor(plainUser)))
                 .rejects.toThrow(TRACKED_FILE_ACCESS_DENIED_MESSAGE);
             expect(fakeDriver.CreatePreAuthDownloadUrl).not.toHaveBeenCalled();
         });
 
         it('refuses the tracked object however the key is spelled (leading/trailing slash, case) — and refuses traversal', async () => {
             for (const spelling of ['/hr/secret.pdf', 'hr/secret.pdf/', 'HR/SECRET.PDF', 'me/../hr/secret.pdf', 'hr%2Fsecret.pdf']) {
-                await expect(resolver.CreatePreAuthDownloadUrl({ AccountID: ACCOUNT_OPEN, ObjectName: spelling }, contextFor(plainUser)))
+                await expect(resolver.CreatePreAuthDownloadUrl({ AccountID: ACCOUNT_EVERYONE, ObjectName: spelling }, contextFor(plainUser)))
                     .rejects.toThrow(TRACKED_FILE_ACCESS_DENIED_MESSAGE);
             }
             expect(fakeDriver.CreatePreAuthDownloadUrl).not.toHaveBeenCalled();
         });
 
         it('allows a tracked object whose MJ: Files row the caller can read', async () => {
-            const url = await resolver.CreatePreAuthDownloadUrl({ AccountID: ACCOUNT_OPEN, ObjectName: 'me/mine.pdf' }, contextFor(plainUser));
+            const url = await resolver.CreatePreAuthDownloadUrl({ AccountID: ACCOUNT_EVERYONE, ObjectName: 'me/mine.pdf' }, contextFor(plainUser));
             expect(url).toBe('https://signed.example/me/mine.pdf');
         });
 
@@ -297,9 +312,15 @@ describe('FileResolver — storage routes honour account permissions', () => {
             });
         }
 
-        it('DeleteStorageObject proceeds on a zero-row account', async () => {
-            await expect(resolver.DeleteStorageObject({ AccountID: ACCOUNT_OPEN, ObjectName: 'x' }, ctx())).resolves.toBe(true);
+        it('DeleteStorageObject proceeds on an account whose Everyone grant allows writing', async () => {
+            await expect(resolver.DeleteStorageObject({ AccountID: ACCOUNT_EVERYONE, ObjectName: 'x' }, ctx())).resolves.toBe(true);
             expect(mocks.deleteObject).toHaveBeenCalledTimes(1);
+        });
+
+        it('DeleteStorageObject refuses a zero-row account', async () => {
+            await expect(resolver.DeleteStorageObject({ AccountID: ACCOUNT_NOROWS, ObjectName: 'x' }, ctx()))
+                .rejects.toThrow(STORAGE_ACCOUNT_ACCESS_DENIED_MESSAGE);
+            expect(mocks.deleteObject).not.toHaveBeenCalled();
         });
     });
 
@@ -322,10 +343,10 @@ describe('FileResolver — storage routes honour account permissions', () => {
             const call = (src: string, dst: string) => resolver.CopyObjectBetweenAccounts(
                 { SourceAccountID: src, DestinationAccountID: dst, SourcePath: 'a', DestinationPath: 'b' }, contextFor(plainUser));
             await expect(call(ACCOUNT_READONLY, ACCOUNT_READONLY)).rejects.toThrow(STORAGE_ACCOUNT_ACCESS_DENIED_MESSAGE);
-            await expect(call(ACCOUNT_FINANCE, ACCOUNT_OPEN)).rejects.toThrow(STORAGE_ACCOUNT_ACCESS_DENIED_MESSAGE);
+            await expect(call(ACCOUNT_FINANCE, ACCOUNT_EVERYONE)).rejects.toThrow(STORAGE_ACCOUNT_ACCESS_DENIED_MESSAGE);
             expect(mocks.copyObjectBetweenProviders).not.toHaveBeenCalled();
 
-            await call(ACCOUNT_READONLY, ACCOUNT_OPEN);
+            await call(ACCOUNT_READONLY, ACCOUNT_EVERYONE);
             expect(mocks.copyObjectBetweenProviders).toHaveBeenCalledTimes(1);
         });
     });
@@ -340,11 +361,11 @@ describe('FileResolver — storage routes honour account permissions', () => {
         });
 
         it('gates the engine\'s default account when none is requested, and uploads to exactly that account', async () => {
-            mocks.engine.ResolveStorageAccount.mockReturnValue({ account: accountEntity(ACCOUNT_OPEN), provider: {} });
+            mocks.engine.ResolveStorageAccount.mockReturnValue({ account: accountEntity(ACCOUNT_EVERYONE), provider: {} });
             mocks.engine.UploadFile.mockResolvedValue({ FileID: FILE_MINE });
             const result = await resolver.UploadStorageFile({ Base64Data: 'aGk=', FileName: 'hi.txt' }, contextFor(plainUser));
             expect(result.Success).toBe(true);
-            expect(mocks.engine.UploadFile.mock.calls[0][0].storageAccountId).toBe(ACCOUNT_OPEN);
+            expect(mocks.engine.UploadFile.mock.calls[0][0].storageAccountId).toBe(ACCOUNT_EVERYONE);
         });
     });
 
@@ -364,10 +385,10 @@ describe('FileResolver — storage routes honour account permissions', () => {
 
         it('drops denied (and unknown) accounts before any driver call, reporting them as failed with "access denied"', async () => {
             const payload = await resolver.SearchAcrossAccounts(
-                { AccountIDs: [ACCOUNT_OPEN, ACCOUNT_FINANCE, ACCOUNT_MISSING], Query: 'q' }, contextFor(plainUser));
+                { AccountIDs: [ACCOUNT_EVERYONE, ACCOUNT_FINANCE, ACCOUNT_MISSING], Query: 'q' }, contextFor(plainUser));
 
             const searched = mocks.searchAcrossAccounts.mock.calls[0][0] as Array<{ accountEntity: { ID: string } }>;
-            expect(searched.map(a => a.accountEntity.ID)).toEqual([ACCOUNT_OPEN]);
+            expect(searched.map(a => a.accountEntity.ID)).toEqual([ACCOUNT_EVERYONE]);
 
             const refused = payload.accountResults.filter(r => !r.success);
             expect(refused.map(r => r.accountID).sort()).toEqual([ACCOUNT_FINANCE, ACCOUNT_MISSING].sort());
@@ -377,7 +398,7 @@ describe('FileResolver — storage routes honour account permissions', () => {
         });
 
         it('drops hits that map to an MJ: Files row the caller cannot read, and recomputes the total', async () => {
-            const payload = await resolver.SearchAcrossAccounts({ AccountIDs: [ACCOUNT_OPEN], Query: 'q' }, contextFor(plainUser));
+            const payload = await resolver.SearchAcrossAccounts({ AccountIDs: [ACCOUNT_EVERYONE], Query: 'q' }, contextFor(plainUser));
             const paths = payload.accountResults[0].results.map(r => r.path);
             expect(paths).toEqual(['me/mine.pdf', 'open/notes.md']);
             expect(payload.totalResultsReturned).toBe(2);
@@ -392,8 +413,8 @@ describe('FileResolver — storage routes honour account permissions', () => {
 
         it('reports accounts in the order requested — a refused account sits where the caller put it', async () => {
             const payload = await resolver.SearchAcrossAccounts(
-                { AccountIDs: [ACCOUNT_FINANCE, ACCOUNT_OPEN, ACCOUNT_MISSING], Query: 'q' }, contextFor(plainUser));
-            expect(payload.accountResults.map(r => r.accountID)).toEqual([ACCOUNT_FINANCE, ACCOUNT_OPEN, ACCOUNT_MISSING]);
+                { AccountIDs: [ACCOUNT_FINANCE, ACCOUNT_EVERYONE, ACCOUNT_MISSING], Query: 'q' }, contextFor(plainUser));
+            expect(payload.accountResults.map(r => r.accountID)).toEqual([ACCOUNT_FINANCE, ACCOUNT_EVERYONE, ACCOUNT_MISSING]);
         });
 
         it('withholds the provider total and page token once a hit was dropped (they counted it)', async () => {
@@ -407,7 +428,7 @@ describe('FileResolver — storage routes honour account permissions', () => {
                 })),
                 totalResultsReturned: 2, successfulAccounts: 1, failedAccounts: 0,
             }));
-            const payload = await resolver.SearchAcrossAccounts({ AccountIDs: [ACCOUNT_OPEN], Query: 'q' }, contextFor(plainUser));
+            const payload = await resolver.SearchAcrossAccounts({ AccountIDs: [ACCOUNT_EVERYONE], Query: 'q' }, contextFor(plainUser));
             const account = payload.accountResults[0];
             expect(account.results.map(r => r.path)).toEqual(['open/notes.md']);
             expect(account.totalMatches).toBeUndefined();
@@ -493,21 +514,21 @@ describe('FileResolver — storage routes honour account permissions', () => {
     describe('account-keyed writes apply the tracked-file rule to what they read, replace or remove', () => {
         const ctx = () => contextFor(plainUser);
         const cases: Array<[string, () => Promise<unknown>, () => void]> = [
-            ['DeleteStorageObject', () => resolver.DeleteStorageObject({ AccountID: ACCOUNT_OPEN, ObjectName: '/hr/secret.pdf' }, ctx()),
+            ['DeleteStorageObject', () => resolver.DeleteStorageObject({ AccountID: ACCOUNT_EVERYONE, ObjectName: '/hr/secret.pdf' }, ctx()),
                 () => expect(mocks.deleteObject).not.toHaveBeenCalled()],
             ['MoveStorageObject (tracked source)',
-                () => resolver.MoveStorageObject({ AccountID: ACCOUNT_OPEN, OldName: 'hr/secret.pdf', NewName: 'mine/x.pdf' }, ctx()),
+                () => resolver.MoveStorageObject({ AccountID: ACCOUNT_EVERYONE, OldName: 'hr/secret.pdf', NewName: 'mine/x.pdf' }, ctx()),
                 () => expect(mocks.moveObject).not.toHaveBeenCalled()],
             ['MoveStorageObject (tracked destination)',
-                () => resolver.MoveStorageObject({ AccountID: ACCOUNT_OPEN, OldName: 'scratch/x.pdf', NewName: 'HR/secret.pdf' }, ctx()),
+                () => resolver.MoveStorageObject({ AccountID: ACCOUNT_EVERYONE, OldName: 'scratch/x.pdf', NewName: 'HR/secret.pdf' }, ctx()),
                 () => expect(mocks.moveObject).not.toHaveBeenCalled()],
             ['CopyStorageObject (tracked source)',
-                () => resolver.CopyStorageObject({ AccountID: ACCOUNT_OPEN, SourceName: 'hr/secret.pdf/', DestinationName: 'mine/copy.pdf' }, ctx()),
+                () => resolver.CopyStorageObject({ AccountID: ACCOUNT_EVERYONE, SourceName: 'hr/secret.pdf/', DestinationName: 'mine/copy.pdf' }, ctx()),
                 () => expect(mocks.copyObject).not.toHaveBeenCalled()],
             ['CopyObjectBetweenAccounts (tracked source)', () => resolver.CopyObjectBetweenAccounts(
-                { SourceAccountID: ACCOUNT_OPEN, DestinationAccountID: ACCOUNT_OPEN, SourcePath: 'hr/secret.pdf', DestinationPath: 'mine/copy.pdf' }, ctx()),
+                { SourceAccountID: ACCOUNT_EVERYONE, DestinationAccountID: ACCOUNT_EVERYONE, SourcePath: 'hr/secret.pdf', DestinationPath: 'mine/copy.pdf' }, ctx()),
                 () => expect(mocks.copyObjectBetweenProviders).not.toHaveBeenCalled()],
-            ['CreatePreAuthUploadUrl (overwrite)', () => resolver.CreatePreAuthUploadUrl({ AccountID: ACCOUNT_OPEN, ObjectName: 'hr/secret.pdf' }, ctx()),
+            ['CreatePreAuthUploadUrl (overwrite)', () => resolver.CreatePreAuthUploadUrl({ AccountID: ACCOUNT_EVERYONE, ObjectName: 'hr/secret.pdf' }, ctx()),
                 () => expect(fakeDriver.CreatePreAuthUploadUrl).not.toHaveBeenCalled()],
         ];
         for (const [name, call, assertNoSideEffect] of cases) {
@@ -527,7 +548,7 @@ describe('FileResolver — storage routes honour account permissions', () => {
                 ],
                 prefixes: [],
             });
-            const result = await resolver.ListStorageObjects({ AccountID: ACCOUNT_OPEN, Prefix: 'hr/' }, contextFor(plainUser));
+            const result = await resolver.ListStorageObjects({ AccountID: ACCOUNT_EVERYONE, Prefix: 'hr/' }, contextFor(plainUser));
             expect(result.objects.map(o => o.fullPath)).toEqual(['hr/notes.md']);
         });
     });
@@ -550,7 +571,7 @@ describe('FileResolver — storage routes honour account permissions', () => {
                     lastModified: new Date(0), isDirectory: false }],
                 prefixes: [],
             });
-            await resolver.ListStorageObjects({ AccountID: ACCOUNT_OPEN, Prefix: 'hr/' }, contextFor(plainUser)).catch(() => undefined);
+            await resolver.ListStorageObjects({ AccountID: ACCOUNT_EVERYONE, Prefix: 'hr/' }, contextFor(plainUser)).catch(() => undefined);
             expect(forcedConfigUsers().length).toBeGreaterThan(0);
             expect(forcedConfigUsers().every(u => u === systemUser)).toBe(true);
         });
@@ -558,7 +579,7 @@ describe('FileResolver — storage routes honour account permissions', () => {
         it('SearchAcrossAccounts: a readable account missing from the cache is reloaded as the system user', async () => {
             missUntilRefreshed();
             mocks.searchAcrossAccounts.mockResolvedValue({ accountResults: [], totalResultsReturned: 0, successfulAccounts: 0, failedAccounts: 0 });
-            await resolver.SearchAcrossAccounts({ AccountIDs: [ACCOUNT_OPEN], Query: 'q' }, contextFor(plainUser));
+            await resolver.SearchAcrossAccounts({ AccountIDs: [ACCOUNT_EVERYONE], Query: 'q' }, contextFor(plainUser));
             expect(forcedConfigUsers()).toEqual([systemUser]);
         });
     });

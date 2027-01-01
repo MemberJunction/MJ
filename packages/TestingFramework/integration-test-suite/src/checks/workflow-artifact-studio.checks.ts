@@ -181,7 +181,11 @@ function publicationProvider(draft: WorkflowDraftDocument, user: UserInfo, event
             ID: FLOW_WORKFLOW_BASE_TEMPLATE_ID, TypeID: FLOW_AGENT_TYPE_ID,
             Name: 'Flow Workflow Base Template', Status: 'Active', InstantiationMode: 'Required',
         }],
-        'MJ: AI Agent Permissions': [],
+        // The shipped template carries an Everyone grant that lets signed-in users instantiate it.
+        'MJ: AI Agent Permissions': [{
+            ID: 'D16E8551-4CF2-4681-ACD3-826D23E769C7', AgentID: FLOW_WORKFLOW_BASE_TEMPLATE_ID, Type: 'Everyone', UserID: null, RoleID: null,
+            CanView: true, CanRun: true, CanInstantiate: true, CanEdit: false, CanDelete: false,
+        }],
         'MJ: AI Prompts': [],
         'MJ: Actions': [{ ID: actionID, Name: write }],
         'MJ: Action Authorizations': [],

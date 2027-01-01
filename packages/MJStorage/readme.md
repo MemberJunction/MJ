@@ -288,8 +288,9 @@ const bytes = resolved ? await resolved.Driver.GetObject({ fullPath: resolved.Ob
   (`WellKnownUserSource`), so a caller who cannot read the permission table is not mistaken for an account with no rows.
 - **Never truncated** — every read sets `IgnoreMaxRows`, so the entity's row cap cannot drop an account's rows (which
   would make it look like an account with none) or a tracked file's row.
-- **An account with no permission rows is open** to every authenticated user (the current product rule, kept in one
-  place in the evaluator; flipping it needs a data migration that writes explicit `Everyone` rows).
+- **An account with no permission rows is closed** to everyone except Owners and the MJ system user, who always have
+  access. To share an account, add rows: an `Everyone` row covers every signed-in user (anonymous and guest sessions
+  never match it), a `Role` row covers that role's members, and a `User` row covers one user.
 - **`Read` vs `Write`** — listing, downloading, signing a download URL and searching need `CanRead`; uploading, signing an
   upload URL, copying into, moving, deleting and creating directories need `CanWrite`. A copy between accounts needs
   `Read` on the source and `Write` on the destination.

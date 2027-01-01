@@ -1,7 +1,10 @@
 import {
     CompositeKey,
+    EncryptedFieldsIncludingInherited,
+    EntityFieldInfo,
     EntityInfo,
     IMetadataProvider,
+    MaskEncryptedFieldsInRecordSnapshot,
     Metadata,
     RunView,
     UserInfo,
@@ -9,6 +12,8 @@ import {
     LogStatus,
 } from '@memberjunction/core';
 import { MJRecordChangeEntity, MJVersionLabelItemEntity } from '@memberjunction/core-entities';
+import { IsEncryptedSentinel } from '@memberjunction/global';
+import { EncryptionEngine } from '@memberjunction/encryption';
 import { CaptureError, CaptureResult, CreateLabelProgressCallback, DependencyNode, WalkOptions } from './types';
 import { DependencyGraphWalker } from './DependencyGraphWalker';
 import {
@@ -599,7 +604,8 @@ export class SnapshotBuilder {
             change.Source = 'Internal';
             change.ChangesJSON = '{}';
             change.ChangesDescription = 'Snapshot captured for version label';
-            change.FullRecordJSON = JSON.stringify(recordData);
+            const storedFormData = await this.encryptSnapshotFields(recordData, entityInfo, contextUser);
+            change.FullRecordJSON = JSON.stringify(storedFormData);
             change.Status = 'Complete';
 
             const saved = await change.Save();
@@ -612,6 +618,59 @@ export class SnapshotBuilder {
             const msg = e instanceof Error ? e.message : String(e);
             LogError(`SnapshotBuilder: Error creating synthetic snapshot: ${msg}`);
             return null;
+        }
+    }
+
+    /**
+     * A copy of `recordData` in which each own or IS-A inherited encrypted field holds its stored
+     * encrypted form, as a save writes it, so a restore from the snapshot gives the value back.
+     * Values already in their stored encrypted form, empty values and the placeholder are kept.
+     * Throws when a value cannot be encrypted, so the snapshot is never written with a decrypted value.
+     */
+    private async encryptSnapshotFields(
+        recordData: Record<string, unknown>,
+        entityInfo: EntityInfo,
+        contextUser: UserInfo
+    ): Promise<Record<string, unknown>> {
+        const fieldsByLowerName = encryptedFieldLookup(EncryptedFieldsIncludingInherited(entityInfo));
+        if (fieldsByLowerName.size === 0) return recordData;
+
+        const engine = EncryptionEngine.Instance;
+        await engine.Config(false, contextUser);
+        const encrypted: Record<string, unknown> = { ...recordData };
+        const markersByLowerName = new Map<string, string>();
+        for (const key of Object.keys(encrypted)) {
+            const lower = key.trim().toLowerCase();
+            const field = fieldsByLowerName.get(lower);
+            if (!field) continue;
+            if (field.EncryptionKeyID) markersByLowerName.set(lower, engine.GetKeyMarker(field.EncryptionKeyID));
+            encrypted[key] = await this.encryptSnapshotValue(encrypted[key], field, entityInfo, engine, contextUser);
+        }
+        // Safety net: anything that is still not in a stored encrypted form becomes the placeholder.
+        return MaskEncryptedFieldsInRecordSnapshot(encrypted, entityInfo, markersByLowerName) ?? encrypted;
+    }
+
+    /** One encrypted field's value in its stored encrypted form; throws when it cannot be encrypted. */
+    private async encryptSnapshotValue(
+        value: unknown,
+        field: EntityFieldInfo,
+        entityInfo: EntityInfo,
+        engine: EncryptionEngine,
+        contextUser: UserInfo
+    ): Promise<unknown> {
+        if (value === null || value === undefined || value === '') return value;
+        if (typeof value === 'string' && IsEncryptedSentinel(value)) return value;
+        if (!field.EncryptionKeyID) {
+            throw new Error(`Cannot snapshot encrypted field '${field.Name}' on '${entityInfo.Name}': no EncryptionKeyID is configured.`);
+        }
+        const marker = engine.GetKeyMarker(field.EncryptionKeyID);
+        if (engine.IsEncrypted(value, marker)) return value;
+        try {
+            const plain = typeof value === 'string' ? value : JSON.stringify(value);
+            return await engine.Encrypt(plain, field.EncryptionKeyID, contextUser);
+        } catch (e: unknown) {
+            const detail = e instanceof Error ? e.message : String(e);
+            throw new Error(`Cannot snapshot encrypted field '${field.Name}' on '${entityInfo.Name}': encryption failed (${detail}).`);
         }
     }
 
@@ -671,4 +730,14 @@ export class SnapshotBuilder {
             Errors: [{ EntityName: '', RecordID: '', ErrorMessage: errorMessage }],
         };
     }
+}
+
+/** Encrypted fields keyed by lower-cased Name and CodeName, for case-insensitive lookup by record key. */
+function encryptedFieldLookup(fields: ReadonlyArray<EntityFieldInfo>): Map<string, EntityFieldInfo> {
+    const byLower = new Map<string, EntityFieldInfo>();
+    for (const field of fields) {
+        byLower.set(field.Name.trim().toLowerCase(), field);
+        if (field.CodeName) byLower.set(field.CodeName.trim().toLowerCase(), field);
+    }
+    return byLower;
 }

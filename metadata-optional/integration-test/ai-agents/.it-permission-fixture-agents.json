@@ -34,5 +34,24 @@
     "primaryKey": {
       "ID": "8EA840B7-04F3-4C6E-8421-4D6E28FCD251"
     }
+  },
+  {
+    "fields": {
+      "Name": "IT: No Permission Rows Fixture",
+      "CategoryID": "@lookup:MJ: AI Agent Categories.Name=IT: Integration Test",
+      "Description": "Inert fixture with no AI agent permission rows, owned by a seeded user who is not the system user, so the catalog backfill leaves it without rows. permission-engine PE6 proves a non-owner can neither see nor run it. Disabled: never run. (mj-integration-test — safe to delete)",
+      "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
+      "Status": "Disabled",
+      "ExposeAsAction": false,
+      "ModelSelectionMode": "Agent",
+      "ArtifactCreationMode": "Never",
+      "IconClass": "fa-solid fa-vial",
+      "InjectNotes": false,
+      "InjectExamples": false,
+      "OwnerUserID": "@lookup:MJ: Users.Email=it-permission-fixture-owner@integration.test"
+    },
+    "primaryKey": {
+      "ID": "7F57F31A-BDC4-4B57-9CC0-79BC50228E3B"
+    }
   }
 ]

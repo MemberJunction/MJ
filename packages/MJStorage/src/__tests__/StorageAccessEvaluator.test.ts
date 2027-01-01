@@ -141,15 +141,18 @@ describe('StorageAccessEvaluator', () => {
         systemUserSpy.mockRestore();
     });
 
-    describe('the zero-rows rule (current product rule — pinned)', () => {
-        it('an account with no permission rows is open to every user, for Read and Write', async () => {
-            expect(await evaluator.UserCanAccessAccount(ACCOUNT_A, bob, 'Read', provider)).toBe(true);
-            expect(await evaluator.UserCanAccessAccount(ACCOUNT_A, bob, 'Write', provider)).toBe(true);
+    describe('the zero-rows rule (default-deny)', () => {
+        it('an account with no permission rows is closed to standard users for Read and Write', async () => {
+            expect(await evaluator.UserCanAccessAccount(ACCOUNT_A, bob, 'Read', provider)).toBe(false);
+            expect(await evaluator.UserCanAccessAccount(ACCOUNT_A, bob, 'Write', provider)).toBe(false);
         });
 
-        it('GrantsAccess on an empty row list is open', () => {
-            expect(evaluator.GrantsAccess([], bob, 'Read')).toBe(true);
-            expect(evaluator.GrantsAccess([], bob, 'Write')).toBe(true);
+        it('GrantsAccess on an empty row list is closed for standard users and open for Owners', () => {
+            expect(evaluator.GrantsAccess([], bob, 'Read')).toBe(false);
+            expect(evaluator.GrantsAccess([], bob, 'Write')).toBe(false);
+            const owner = { ...bob, Type: 'Owner' } as UserInfo;
+            expect(evaluator.GrantsAccess([], owner, 'Read')).toBe(true);
+            expect(evaluator.GrantsAccess([], owner, 'Write')).toBe(true);
         });
     });
 
@@ -230,6 +233,7 @@ describe('StorageAccessEvaluator', () => {
         });
 
         it('IDs that are not UUIDs are never put into SQL and are simply not granted', async () => {
+            db.Permissions = [perm(ACCOUNT_A, { Type: 'Everyone', CanRead: true, CanWrite: false })];
             const hostile = `x' OR 1=1 --`;
             const allowed = await evaluator.AccessibleAccountIDs([hostile, ACCOUNT_A], alice, 'Read', provider);
             expect([...allowed]).toEqual([ACCOUNT_A.toLowerCase()]);
@@ -264,7 +268,8 @@ describe('StorageAccessEvaluator', () => {
             expect(await evaluator.UserCanAccessAccount(ACCOUNT_A, bob, 'Read', provider)).toBe(false);
         });
 
-        it('restricting a previously open account takes effect on the next call', async () => {
+        it('restricting a previously Everyone-granted account takes effect on the next call', async () => {
+            db.Permissions = [perm(ACCOUNT_B, { Type: 'Everyone', CanRead: true, CanWrite: false })];
             expect(await evaluator.UserCanAccessAccount(ACCOUNT_B, bob, 'Read', provider)).toBe(true);
             db.Permissions = [perm(ACCOUNT_B, { Type: 'Role', RoleID: ROLE_FINANCE })];
             expect(await evaluator.UserCanAccessAccount(ACCOUNT_B, bob, 'Read', provider)).toBe(false);

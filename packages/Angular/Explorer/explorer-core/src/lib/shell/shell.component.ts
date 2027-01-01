@@ -4124,10 +4124,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       clearInterval(this.presenceHeartbeatTimer);
       this.presenceHeartbeatTimer = null;
     }
-    for (const cleanup of this.presenceCleanupFns) {
-      cleanup();
+    if (this.presenceCleanupFns) {
+      for (const cleanup of this.presenceCleanupFns) {
+        cleanup();
+      }
+      this.presenceCleanupFns.length = 0;
     }
-    this.presenceCleanupFns.length = 0;
     if (this.recentlyClosedDesktopTabs) {
       this.recentlyClosedDesktopTabs.length = 0;
     }

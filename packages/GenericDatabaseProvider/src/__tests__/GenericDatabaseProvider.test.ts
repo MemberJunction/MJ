@@ -1650,7 +1650,7 @@ describe('GenericDatabaseProvider', () => {
                         provider.RunView({ EntityName: commentEntityInfo.Name, IgnoreMaxRows: true }, mockUser)
                     );
                     expect(probe).toHaveReturnedWith(ceiling + 1);
-                    expect(result).toMatchObject({ Success: false, Results: [], ErrorMessage: 'Resource limit exceeded.' });
+                    expect(result).toMatchObject({ Success: false, Results: [], ErrorMessage: 'Read limit exceeded: view result exceeded the 100,000-row limit (MaxViewRows). Request a smaller page.' });
 
                     // Outside a client read budget (internal server reads), IgnoreMaxRows is not capped at MaxViewRows.
                     provider.resetExecuteSQLState();
@@ -1661,6 +1661,34 @@ describe('GenericDatabaseProvider', () => {
                 } finally {
                     probe.mockRestore();
                 }
+            });
+
+            it('marks a result cut short by the entity cap with RowLimitApplied', async () => {
+                const { commentEntityInfo } = makeSelfAnchoredFixtures();
+                Object.assign(commentEntityInfo, {
+                    GetUserPermisions: () => ({ CanRead: true }),
+                    PrimaryKeys: [{ Name: 'ID', NeedsQuotes: true }],
+                    RelatedEntities: [], FieldLevelSecurityApplies: false, UserViewMaxRows: 2,
+                    RowLevelSecurityFilters: [], Permissions: [], EncryptedFields: [],
+                    BinaryFields: [], DatetimeFields: [],
+                });
+                vi.spyOn(provider, 'EntityByName').mockReturnValue(commentEntityInfo);
+                const run = async (params: RunViewParams, rows: number, total: number) => {
+                    provider.resetExecuteSQLState();
+                    provider.executeSQLResults = [Array.from({ length: rows }, (_, ID) => ({ ID })), [{ TotalRowCount: total }]];
+                    return RunWithReadLimitsBudget(() => provider.RunView({ EntityName: commentEntityInfo.Name, ...params }, mockUser));
+                };
+
+                const capped = await run({}, 2, 5);
+                expect(capped).toMatchObject({ Success: true, RowCount: 2, TotalRowCount: 5, RowLimitApplied: true });
+
+                const complete = await run({}, 2, 2);
+                expect(complete.Success).toBe(true);
+                expect(complete.RowLimitApplied).toBeUndefined();
+
+                const requestedPage = await run({ MaxRows: 2 }, 2, 5);
+                expect(requestedPage.Success).toBe(true);
+                expect(requestedPage.RowLimitApplied).toBeUndefined();
             });
 
             it('rewrites parent [Conversation].* to vwComments in InternalRunView and BuildRelatedRowsLoadSQL', async () => {
@@ -2644,7 +2672,11 @@ describe('RenderedSQL in ExecuteQueryFromSpec', () => {
             const execute = vi.spyOn(provider, 'ExecuteSQL');
             const result = await provider.ExecuteQueryFromSpec({ SQL: 'SELECT 1 AS ID' }, mockUser);
             expect(execute.mock.calls[0][0]).toMatch(/\bTOP\s+2\b/i);
-            expect(result).toMatchObject({ Success: false, Results: [], ErrorMessage: 'Resource limit exceeded.' });
+            expect(result).toMatchObject({
+                Success: false,
+                Results: [],
+                ErrorMessage: 'Read limit exceeded: query result exceeded the 1-row limit (MaxQueryRows). Request a smaller page.',
+            });
             expect(IsClientSafeRefusal(result)).toBe(true);
         } finally {
             limit.mockRestore();
@@ -2656,7 +2688,7 @@ describe('RenderedSQL in ExecuteQueryFromSpec', () => {
         await RunWithReadLimitsBudget(async () => {
             const limits = GetOrCreateReadLimits();
             limits.ChargeBatchItems(limits.Policy.MaxBatchItems);
-            const failure = { Success: false, Results: [], ErrorMessage: 'Resource limit exceeded.' };
+            const failure = { Success: false, Results: [], ErrorMessage: 'Read limit exceeded: batch exceeded the 100-item limit (MaxBatchItems). Split the request into smaller batches.' };
             expect(await provider.RunQuery({ QueryName: 'Example' }, mockUser)).toMatchObject({ ...failure, QueryName: 'Example' });
             expect(await provider.RunView({ EntityName: 'MJ: Users' }, mockUser)).toMatchObject(failure);
         });
@@ -2675,7 +2707,7 @@ describe('RenderedSQL in ExecuteQueryFromSpec', () => {
         for (const results of [queries, views]) {
             expect(results).toHaveLength(size);
             for (const result of results) {
-                expect(result).toMatchObject({ Success: false, ErrorMessage: 'Resource limit exceeded.' });
+                expect(result).toMatchObject({ Success: false, ErrorMessage: 'Read limit exceeded: batch exceeded the 100-item limit (MaxBatchItems). Split the request into smaller batches.' });
             }
         }
         expect(execute).not.toHaveBeenCalled();

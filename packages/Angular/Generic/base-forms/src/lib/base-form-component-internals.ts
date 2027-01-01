@@ -11,6 +11,7 @@ export function FormContextsEqual(a: FormContext, b: FormContext): boolean {
     && a.validationErrors === b.validationErrors
     && a.collapsibleSections === b.collapsibleSections
     && a.enableRecordLinks === b.enableRecordLinks
+    && a.enableAppLinks === b.enableAppLinks
     && a.showRelatedEntities === b.showRelatedEntities
     && a.allowSectionReorder === b.allowSectionReorder
     && SameKeys(a.hiddenSectionKeys, b.hiddenSectionKeys)

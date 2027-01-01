@@ -114,7 +114,7 @@ export class NotificationEmailPreviewComponent implements OnInit {
             const darkHint =
               '<style>:root{color-scheme:dark;}html,body{background:Canvas !important;color:CanvasText !important;}</style>';
             return html.includes('</head>')
-              ? html.replace('</head>', `${darkHint}</head>`)
+              ? html.replace('</head>', () => `${darkHint}</head>`)
               : `${darkHint}${html}`;
           })();
     // Safe: the preview <iframe> carries sandbox="" (no scripts, no same-origin access),

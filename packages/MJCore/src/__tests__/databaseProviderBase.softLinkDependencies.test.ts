@@ -38,6 +38,7 @@ class TestProvider extends DatabaseProviderBase {
     public hardSQLCalls = 0;
     public lastHardOptions?: GetRecordDependenciesOptions;
     public rowsToReturn: Record<string, unknown>[] = [];
+    public sourceRecordVisible = true;
     public entityDependencies: { EntityName: string; RelatedEntityName: string; FieldName: string }[] = [];
     public entities: EntityInfo[] = [
         mockEntity('Persons', ['ID']),
@@ -72,6 +73,9 @@ class TestProvider extends DatabaseProviderBase {
     }
     public override async GetEntityDependencies(_entityName: string) {
         return this.entityDependencies as never;
+    }
+    public override async GetEntityObject<T>(_entityName: string, _contextUser?: UserInfo): Promise<T> {
+        return { InnerLoad: async () => this.sourceRecordVisible } as unknown as T;
     }
 
     protected BuildHardLinkDependencySQL(
@@ -294,6 +298,28 @@ describe('GetRecordDependencies - GetRecordDependenciesOptions & FieldDisplayNam
         const deps = await provider.GetRecordDependencies('Persons', CompositeKey.FromID(RECORD_GUID), user, { LinkType: 'both' });
 
         expect(deps.map(d => d.RelatedEntityName)).toEqual(['Task Links']);
+    });
+
+    it('returns empty array when source record is hidden from contextUser (RLS / visibility)', async () => {
+        const provider = new TestProvider();
+        provider.sourceRecordVisible = false;
+        provider.rowsToReturn = [softLinkRow()];
+        const user = new UserInfo();
+        user.ID = 'u-1';
+
+        const deps = await provider.GetRecordDependencies('Persons', CompositeKey.FromID(RECORD_GUID), user, { LinkType: 'both' });
+        expect(deps).toEqual([]);
+    });
+
+    it('throws when contextUser lacks Read permission on the source entity', async () => {
+        const provider = new TestProvider();
+        provider.entities.push(mockEntity('Restricted', ['ID'], [], false));
+        const user = new UserInfo();
+        user.ID = 'u-1';
+
+        await expect(
+            provider.GetRecordDependencies('Restricted', CompositeKey.FromID(RECORD_GUID), user)
+        ).rejects.toThrow(/Read permission/);
     });
 
     it('forwards options through Metadata.GetRecordDependencies', async () => {

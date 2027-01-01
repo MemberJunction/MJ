@@ -1310,7 +1310,7 @@ import {
     PDLEnrichPeopleAction,
 } from '@memberjunction/actions-peopledatalabs';
 
-// @memberjunction/encryption (6 classes)
+// @memberjunction/encryption (7 classes)
 import {
     AWSKMSKeySource,
     AzureKeyVaultKeySource,
@@ -1318,6 +1318,7 @@ import {
     EnableFieldEncryptionAction,
     EnvVarKeySource,
     RotateEncryptionKeyAction,
+    ScrubEncryptedRecordChangesAction,
 } from '@memberjunction/encryption';
 
 // @memberjunction/entity-communications-base (1 classes)
@@ -1966,7 +1967,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (193 classes)
+// @memberjunction/core-entities-server (199 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1985,6 +1986,7 @@ import {
     MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
+    MJAIAgentPermissionEntityServer,
     MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
@@ -2067,6 +2069,8 @@ import {
     MJFieldSuggestionEntityServer,
     MJFileEntityRecordLinkEntityServer,
     MJFileEntityServer,
+    MJFileStorageAccountEntityServer,
+    MJFileStorageAccountPermissionEntityServer,
     MJGraphConceptEntityServer,
     MJGraphContradictionSweepVerdictEntityServer,
     MJGraphDecisionClassEntityServer,
@@ -2086,6 +2090,8 @@ import {
     MJJurisdictionMemberEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
+    MJMCPServerConnectionEntityServer,
+    MJMCPServerConnectionPermissionEntityServer,
     MJMCPServerEntityServer,
     MJMLEvaluationProtocolEntityServer,
     MJMLModelPublishRecordEntityServer,
@@ -2095,6 +2101,7 @@ import {
     MJMLSearchStrategyComparisonEntityServer,
     MJMLTrainingPipelineEntityServer,
     MJMLTrainingSnapshotEntityServer,
+    MJMagicLinkInviteEntityServer,
     MJMaterializedResultEntityServer,
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
@@ -2596,7 +2603,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (119 classes)
+// @memberjunction/inbox-server (122 classes)
 import {
     AgentInboxGetUntrustedMessageSummaryServerOperation,
     ApplyInboxTriagePlanAction,
@@ -2660,6 +2667,7 @@ import {
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
+    InboxListDiscoverableChannelsServerOperation,
     InboxListFeedServerOperation,
     InboxListMessageActionsServerOperation,
     InboxListRulesServerOperation,
@@ -2696,6 +2704,7 @@ import {
     InboxToggleMessageReactionServerOperation,
     InboxTriageThreadServerOperation,
     InboxUpdateAccountSyncPolicyServerOperation,
+    InboxUpdateChannelSubscriptionServerOperation,
     InboxUpdateDraftServerOperation,
     LocalJsonMultiSourceInboxProvider,
     MJCollaborationInboxProvider,
@@ -2716,6 +2725,7 @@ import {
     SimulateInboxTriagePlanAction,
     SlackInboxProvider,
     SnoozeOrArchiveInboxThreadAction,
+    TeamsDelegatedChannelsInboxProvider,
     TeamsDelegatedChatInboxProvider,
 } from '@memberjunction/inbox-server';
 
@@ -3864,6 +3874,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     EnableFieldEncryptionAction,
     EnvVarKeySource,
     RotateEncryptionKeyAction,
+    ScrubEncryptedRecordChangesAction,
     MJEntityCommunicationMessageTypeEntityExtended,
     ExcelAddinBuildWorkbookServerOperation,
     ExcelAddinCreateConnectionServerOperation,
@@ -4058,11 +4069,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     VoyageReRanker,
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
-    ActionsStepHandler,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    ActionsStepHandler,
     AgentActionPolicyHelper,
     AgentActionsHelper,
     AgentCompactionHelper,
@@ -4262,11 +4273,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PlainTextArtifactPreviewer,
     SlackMessagingExtension,
     SlideDeckArtifactFileExporter,
-    SlideDeckArtifactPreviewer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    SlideDeckArtifactPreviewer,
     SpreadsheetArtifactFileExporter,
     SpreadsheetArtifactPreviewer,
     StoredFileArtifactFileExporter,
@@ -4315,6 +4326,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
+    MJAIAgentPermissionEntityServer,
     MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
@@ -4397,6 +4409,8 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJFieldSuggestionEntityServer,
     MJFileEntityRecordLinkEntityServer,
     MJFileEntityServer,
+    MJFileStorageAccountEntityServer,
+    MJFileStorageAccountPermissionEntityServer,
     MJGraphConceptEntityServer,
     MJGraphContradictionSweepVerdictEntityServer,
     MJGraphDecisionClassEntityServer,
@@ -4416,6 +4430,8 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJJurisdictionMemberEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
+    MJMCPServerConnectionEntityServer,
+    MJMCPServerConnectionPermissionEntityServer,
     MJMCPServerEntityServer,
     MJMLEvaluationProtocolEntityServer,
     MJMLModelPublishRecordEntityServer,
@@ -4425,6 +4441,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJMLSearchStrategyComparisonEntityServer,
     MJMLTrainingPipelineEntityServer,
     MJMLTrainingSnapshotEntityServer,
+    MJMagicLinkInviteEntityServer,
     MJMaterializedResultEntityServer,
     MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
@@ -4460,6 +4477,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJSplitTestVariantEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     MJTaskDependencyEntityServer,
     MJTaskEntityServer,
     MJTelemetryAuditLogEntityServer,
@@ -4467,10 +4488,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJTelemetryOutboundQueueEntityServer,
     MJTelemetryWatermarkEntityServer,
     MJTemplateContentEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     MJTranscriptEntityServer,
     MJUserConnectedAccountBindingEntityServer,
     MJUserConnectedAccountEntityServer,
@@ -4664,6 +4681,10 @@ const CLASS_REGISTRATIONS_8: any[] = [
     DeleteRecordAction,
     DetectPIIAction,
     DirectoryExistsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     DownloadSignedDocumentAction,
     EnableAgentRhythmAction,
     EvaluateCanonMetricTriggersAction,
@@ -4671,10 +4692,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ExecuteAIPromptAction,
     ExecuteAgentAction,
     ExecuteCodeAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     ExecuteMCPToolAction,
     ExploreDatabaseSchemaAction,
     ExportCanonBundleAction,
@@ -4868,6 +4885,10 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     VerifyMyCommunicationCapabilitiesAction,
     VoidSignatureRequestAction,
     WebPageContentAction,
@@ -4875,10 +4896,6 @@ const CLASS_REGISTRATIONS_9: any[] = [
     WriteEntityFieldsAction,
     XMLParserAction,
     AutotagAndVectorizeContentAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     BuildCanonConceptProfilesAction,
     KnowledgeHubFinalizeCycleAction,
     KnowledgeHubIngestSourcesAction,
@@ -4950,6 +4967,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
+    InboxListDiscoverableChannelsServerOperation,
     InboxListFeedServerOperation,
     InboxListMessageActionsServerOperation,
     InboxListRulesServerOperation,
@@ -4986,6 +5004,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     InboxToggleMessageReactionServerOperation,
     InboxTriageThreadServerOperation,
     InboxUpdateAccountSyncPolicyServerOperation,
+    InboxUpdateChannelSubscriptionServerOperation,
     InboxUpdateDraftServerOperation,
     LocalJsonMultiSourceInboxProvider,
     MJCollaborationInboxProvider,
@@ -5006,6 +5025,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     SimulateInboxTriagePlanAction,
     SlackInboxProvider,
     SnoozeOrArchiveInboxThreadAction,
+    TeamsDelegatedChannelsInboxProvider,
     TeamsDelegatedChatInboxProvider,
     DatabaseTransportDriverFactory,
     MJWorkQueueDeduplicationEntityServer,
@@ -5069,6 +5089,10 @@ const CLASS_REGISTRATIONS_10: any[] = [
     MessagingAppsGetStatusOperationServer,
     MessagingAppsSaveOperationServer,
     MessagingAppsVerifyCredentialsOperationServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_11: any[] = [
     PublishArtifactToPageServerOperation,
     PublishPageAction,
     RateLimitMiddleware,
@@ -5079,10 +5103,6 @@ const CLASS_REGISTRATIONS_10: any[] = [
     SynthesizeArtifactFromSourcesServerOperation,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_11: any[] = [
     TestingGetBenchmarkLeaderboardOperation,
     TestingGetCanaryReportOperation,
     WorkflowEnrollmentWorkHandler,
@@ -5124,7 +5144,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2219;
+export const CLASS_REGISTRATIONS_COUNT = 2229;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -93,6 +93,18 @@ export type { NormalizedAppSource } from './source/local-app-source.js';
 export { CheckWorkspacePackages, DiscoverWorkspacePackages, DetectDevWorkspaceParent } from './install/workspace-packages.js';
 export type { WorkspacePackageCheck, WorkspacePackageDiscovery } from './install/workspace-packages.js';
 
+export {
+    SnapshotExistingCatalogAgentsAndSkills,
+    BackfillNewlyAddedCatalogAgentAndSkillPermissions,
+    TrySnapshotExistingCatalogAgentsAndSkills,
+    TryBackfillNewlyAddedCatalogAgentAndSkillPermissions,
+} from './install/catalog-permission-backfill.js';
+export type {
+    CatalogAgentAndSkillSnapshot,
+    CatalogPermissionBackfillFailure,
+    CatalogPermissionBackfillResult,
+} from './install/catalog-permission-backfill.js';
+
 // Install handlers
 export {
     AcquirePostgreSQLRlsBypassSchemaCreate,

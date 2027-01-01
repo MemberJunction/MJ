@@ -1,8 +1,8 @@
-import { BaseEntity, IMetadataProvider, IEntityDataProvider, EntityDeleteOptions, EntitySaveOptions, ValidationResult } from '@memberjunction/core';
+import { BaseEntity, IMetadataProvider, IEntityDataProvider, EntityDeleteOptions, EntitySaveOptions, ValidationResult, WellKnownUserSource } from '@memberjunction/core';
 import { KEY_REFUSAL, ValidateKey } from './ApiKeyWritePolicy.js';
 import { RecordOwnerOnlyRefusal } from './ownerOnlyWrites.js';
 import { RegisterClass } from '@memberjunction/global';
-import { MJAPIKeyEntity } from '@memberjunction/core-entities';
+import { ConsumeServerMintedCredential, HasServerMintedCredential, MJAPIKeyEntity } from '@memberjunction/core-entities';
 
 @RegisterClass(BaseEntity, 'MJ: API Keys')
 export class MJAPIKeyEntityServer extends MJAPIKeyEntity {
@@ -15,12 +15,23 @@ export class MJAPIKeyEntityServer extends MJAPIKeyEntity {
     }
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
-        // Replay bypasses the normal validation phase. Run the same checks
-        // explicitly there and keep async validation mandatory otherwise.
-        if (!this.ContextCurrentUser?.ID?.trim() || (options?.ReplayOnly && !(await this.ValidateAsync()).Success)) {
+        const caller = this.ContextCurrentUser;
+        const isSystem = WellKnownUserSource.Instance.IsSystemUser(caller);
+        if (!caller?.ID?.trim()) {
             return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', KEY_REFUSAL);
         }
-        return super.Save({ ...options, SkipAsyncValidation: false });
+        if (options?.ReplayOnly && !isSystem) {
+            return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', KEY_REFUSAL);
+        }
+        if (!this.IsSaved && !isSystem && !HasServerMintedCredential(this)) {
+            return RecordOwnerOnlyRefusal(this, 'create', KEY_REFUSAL);
+        }
+        try {
+            return await super.Save({ ...options, SkipAsyncValidation: false });
+        } finally {
+            // The minted-credential marker is single-use whether the save succeeded or not.
+            ConsumeServerMintedCredential(this);
+        }
     }
 
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {

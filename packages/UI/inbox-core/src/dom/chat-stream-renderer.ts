@@ -74,6 +74,13 @@ export interface ChatStreamRenderContext {
   ) => void;
   OnToggleMoreReactionsPicker: (messageID: string) => void;
   OnDismissReactionError: (messageID: string) => void;
+  OnBindReactionPillHover?: (
+    anchorEl: HTMLElement,
+    hoverTargetEl: HTMLElement,
+    message: InboxMessageModel,
+    reaction: InboxMessageReactionModel,
+    allReactions: ReadonlyArray<InboxMessageReactionModel>,
+  ) => void;
   BindEntityTrigger: (btn: HTMLButtonElement, link: InboxEntityLinkModel) => void;
   ResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
   BuildAttachmentsRow: (message: InboxMessageModel) => HTMLElement;
@@ -625,5 +632,6 @@ function buildCompactReactionPills(
     OnToggleReaction: ctx.OnToggleReaction,
     OnToggleMorePicker: ctx.OnToggleMoreReactionsPicker,
     OnDismissError: ctx.OnDismissReactionError,
+    OnBindReactionPillHover: ctx.OnBindReactionPillHover,
   });
 }

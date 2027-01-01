@@ -137,6 +137,50 @@
   },
   {
     "fields": {
+      "Name": "TeamsDelegatedChannels",
+      "DisplayName": "Teams Channels",
+      "Description": "First-party Microsoft Teams channels via delegated Microsoft Graph OAuth (reuses existing Microsoft 365 connection; supports joined team/channel discovery, subscription filtering, delta sync, and 2-level thread replies).",
+      "DriverClass": "TeamsDelegatedChannels",
+      "Category": "First Party",
+      "AuthMode": "OAuth Delegated",
+      "UserConnectedAccountTypeID": "@lookup:MJ: User Connected Account Types.Code=microsoft365",
+      "CapabilitiesJSON": {
+        "Shape": "Conversation",
+        "ConversationModel": "channel-threaded",
+        "SupportsRichHtml": true,
+        "SupportsThreads": true,
+        "ReadState": {
+          "Granularity": "Message",
+          "Bidirectional": false
+        },
+        "SupportsDraftSync": false,
+        "SupportsAttachments": true,
+        "SupportsOutboundAttachments": false,
+        "SupportsNewConversation": true,
+        "SupportsCalendar": false,
+        "SupportsSharedMailbox": false,
+        "EditableMessages": true,
+        "PushTransport": "PollOnly",
+        "CachePolicy": "EncryptedBodyCache",
+        "MaxCacheDays": 90,
+        "DeletionSemantics": "NativeSoftDelete",
+        "ExternalAudienceAware": true,
+        "SupportsProviderSearch": true,
+        "SupportsReactions": true,
+        "SupportsSnoozeFolderMirror": false
+      },
+      "Icon": "fa-solid fa-hashtag",
+      "BrandToken": "--mj-inbox-channel-teams",
+      "DefaultRetentionDays": 90,
+      "MaxCacheDays": 90,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "89522004-0FD8-4189-AF52-1467BB84DC69"
+    }
+  },
+  {
+    "fields": {
       "Name": "MJCollaboration",
       "DisplayName": "MJ Collaboration",
       "Description": "Native MemberJunction collaboration spaces and direct conversations (zero OAuth, zero body cache).",
@@ -310,6 +354,72 @@
     },
     "primaryKey": {
       "ID": "58FA89AF-1601-4648-B1DF-2F49D4C6A3BE"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Slack",
+      "DisplayName": "Slack",
+      "Description": "First-party Slack workspace channel via delegated Slack OAuth with incremental channel/DM/thread sync, reactions, and outbound posting.",
+      "DriverClass": "Slack",
+      "Category": "First Party",
+      "AuthMode": "OAuth Delegated",
+      "UserConnectedAccountTypeID": "@lookup:MJ: User Connected Account Types.Code=slack",
+      "CapabilitiesJSON": {
+        "Shape": "Conversation",
+        "ConversationModel": "channel-threaded",
+        "SupportedReplyModes": [
+          "reply"
+        ],
+        "ReactionPalette": [
+          "👍",
+          "❤️",
+          "😂",
+          "🎉",
+          "👀",
+          "🙏"
+        ],
+        "SupportsRecipientEditing": false,
+        "SupportsSubjectEditing": false,
+        "SupportsQuoteReply": true,
+        "SupportsRichHtml": false,
+        "SupportsThreads": true,
+        "ReadState": {
+          "Granularity": "Cursor",
+          "Bidirectional": true,
+          "CanRewind": true
+        },
+        "SupportsDraftSync": false,
+        "SupportsAttachments": true,
+        "SupportsOutboundAttachments": false,
+        "SupportsNewConversation": false,
+        "SupportsCalendar": false,
+        "SupportsSharedMailbox": false,
+        "EditableMessages": false,
+        "PushTransport": "PollOnly",
+        "CachePolicy": "EncryptedBodyCache",
+        "MaxCacheDays": 90,
+        "DeletionSemantics": "NativeSoftDelete",
+        "ExternalAudienceAware": true,
+        "SupportsProviderSearch": false,
+        "SupportsReactions": true,
+        "ReactionCapabilities": {
+          "Supported": true,
+          "AllowedEmojis": null,
+          "SupportsRemove": true
+        },
+        "SupportsSourceTags": false,
+        "SupportsSourceCorrelationMetadata": false,
+        "SupportsSnoozeFolderMirror": false
+      },
+      "Icon": "fa-brands fa-slack",
+      "BrandToken": "--mj-inbox-channel-slack",
+      "DefaultRetentionDays": 90,
+      "MaxCacheDays": 90,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "F08096DE-3867-47A1-A9B4-9BE36850D729"
     }
   }
 ]

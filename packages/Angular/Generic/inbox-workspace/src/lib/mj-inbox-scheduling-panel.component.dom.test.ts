@@ -841,4 +841,192 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
     expect(failEl.textContent).toContain('Duplicate profile/event slug');
     failFixture.destroy();
   });
+
+  it('Copy Link uses Clipboard API when available, displays "Copied!" with check icon and aria-live status, and reverts after 2 seconds', async () => {
+    vi.useFakeTimers();
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      const existingLink = createMockEventType({
+        ID: 'et-copy-1',
+        Name: 'Discovery Call',
+        ProfileSlug: 'claire-dubois',
+        EventSlug: 'test',
+        Status: 'Published',
+      });
+      const mock = createMockSchedulingProvider({ EventTypes: [existingLink] });
+
+      const fixture = RenderComponentFixture(MJInboxSchedulingPanelComponent, {
+        inputs: {
+          Provider: mock.Provider,
+          ActiveSubView: 'booking',
+          PublicBookingHostUrl: 'http://localhost:4285',
+        },
+      });
+      const notifySpy = vi.fn();
+      fixture.componentInstance.Notification.subscribe(notifySpy);
+
+      await Promise.resolve();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      const copyBtn = el.querySelector('[data-testid="sched-copy-link-btn"]') as HTMLButtonElement;
+      expect(copyBtn.textContent).toContain('Copy Link');
+
+      copyBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      expect(writeText).toHaveBeenCalledWith('http://localhost:4285/book/claire-dubois/test');
+      expect(copyBtn.textContent).toContain('Copied!');
+      expect(copyBtn.classList.contains('mj-sched-btn--copied')).toBe(true);
+      expect(copyBtn.querySelector('.fa-check')).toBeTruthy();
+      expect(el.querySelector('[data-testid="sched-copy-status"]')?.textContent).toContain(
+        'http://localhost:4285/book/claire-dubois/test',
+      );
+      expect(notifySpy).toHaveBeenCalledWith({
+        Message: 'Copied http://localhost:4285/book/claire-dubois/test',
+        Style: 'success',
+      });
+
+      await vi.advanceTimersByTimeAsync(2000);
+      fixture.detectChanges();
+      expect(copyBtn.textContent).toContain('Copy Link');
+      expect(copyBtn.classList.contains('mj-sched-btn--copied')).toBe(false);
+
+      fixture.destroy();
+    } finally {
+      vi.useRealTimers();
+      if (originalClipboard) {
+        Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      } else {
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+      }
+    }
+  });
+
+  it('Copy Link falls back to textarea + document.execCommand("copy") when Clipboard API rejects or is unavailable', async () => {
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const originalExecCommand = Object.getOwnPropertyDescriptor(document, 'execCommand');
+    const writeText = vi.fn().mockRejectedValue(new Error('NotAllowedError'));
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const execCommand = vi.fn().mockReturnValue(true);
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      writable: true,
+      value: execCommand,
+    });
+
+    try {
+      const existingLink = createMockEventType({
+        ID: 'et-copy-fallback',
+        ProfileSlug: 'claire-dubois',
+        EventSlug: 'test',
+      });
+      const mock = createMockSchedulingProvider({ EventTypes: [existingLink] });
+      const fixture = RenderComponentFixture(MJInboxSchedulingPanelComponent, {
+        inputs: {
+          Provider: mock.Provider,
+          ActiveSubView: 'booking',
+          PublicBookingHostUrl: 'http://localhost:4285',
+        },
+      });
+      const notifySpy = vi.fn();
+      fixture.componentInstance.Notification.subscribe(notifySpy);
+
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      const copyBtn = el.querySelector('[data-testid="sched-copy-link-btn"]') as HTMLButtonElement;
+
+      // Case 1: Clipboard API throws -> execCommand('copy') succeeds
+      copyBtn.click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(execCommand).toHaveBeenCalledWith('copy');
+      expect(document.querySelector('textarea[aria-hidden="true"]')).toBeNull();
+      expect(copyBtn.textContent).toContain('Copied!');
+      expect(notifySpy).toHaveBeenCalledWith({
+        Message: 'Copied http://localhost:4285/book/claire-dubois/test',
+        Style: 'success',
+      });
+
+      // Case 2: navigator.clipboard unavailable -> execCommand('copy') succeeds
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+      execCommand.mockClear();
+      copyBtn.click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(execCommand).toHaveBeenCalledWith('copy');
+      expect(copyBtn.textContent).toContain('Copied!');
+
+      // Case 3: both Clipboard API and execCommand fail -> does NOT claim "Copied!"
+      execCommand.mockReturnValue(false);
+      notifySpy.mockClear();
+      copyBtn.click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(copyBtn.textContent).toContain('Copy Link');
+      expect(copyBtn.classList.contains('mj-sched-btn--copied')).toBe(false);
+      expect(notifySpy).toHaveBeenCalledWith({
+        Message: 'Booking link: http://localhost:4285/book/claire-dubois/test',
+        Style: 'info',
+      });
+
+      fixture.destroy();
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      } else {
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+      }
+      if (originalExecCommand) {
+        Object.defineProperty(document, 'execCommand', originalExecCommand);
+      } else {
+        delete (document as unknown as Record<string, unknown>)['execCommand'];
+      }
+    }
+  });
+
+  it('M2: Copy Link preserves Explorer <base href> sub-path when PublicBookingHostUrl is omitted', async () => {
+    const existingLink = createMockEventType({
+      ID: 'et-subpath',
+      ProfileSlug: 'claire-dubois',
+      EventSlug: 'test',
+    });
+    const mock = createMockSchedulingProvider({ EventTypes: [existingLink] });
+    const baseEl = document.createElement('base');
+    baseEl.setAttribute('href', '/explorer/');
+    document.head.appendChild(baseEl);
+
+    try {
+      const fixture = RenderComponentFixture(MJInboxSchedulingPanelComponent, {
+        inputs: { Provider: mock.Provider, ActiveSubView: 'booking' },
+      });
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const builtUrl = fixture.componentInstance.BuildBookingLinkUrl('claire-dubois', 'test');
+      expect(builtUrl).toMatch(/\/explorer\/book\/claire-dubois\/test$/);
+      fixture.destroy();
+    } finally {
+      baseEl.remove();
+    }
+  });
 });
