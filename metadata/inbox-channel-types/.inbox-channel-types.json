@@ -310,6 +310,10 @@
     },
     "primaryKey": {
       "ID": "58FA89AF-1601-4648-B1DF-2F49D4C6A3BE"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:57.371Z",
+      "checksum": "af100a6730c8376ce28216d24a5f7fdb5671bad5d778e94027a7d489f1775e42"
     }
   }
 ]

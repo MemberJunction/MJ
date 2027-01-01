@@ -28,9 +28,17 @@
           },
           "primaryKey": {
             "ID": "A079C221-0037-413F-927F-2DFFB968E303"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:50.570Z",
+            "checksum": "4dc0ecf0ed4e9a009475691132e21aa84b89ba0b0c2bb083a36431777da1f44b"
           }
         }
       ]
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:50.525Z",
+      "checksum": "540d3be9b3e18cb7a3b90a8dcabec9f41a5c22f1d4fa860d13ce1e770a7e61bc"
     }
   }
 ]
