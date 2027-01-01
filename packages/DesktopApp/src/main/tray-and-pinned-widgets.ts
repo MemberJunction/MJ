@@ -467,6 +467,7 @@ export class DesktopTrayController {
                 Y: targetBounds.Y,
                 Frame: false,
                 Transparent: true,
+                HasShadow: true,
                 AlwaysOnTop: true,
                 AlwaysOnTopLevel: 'floating',
                 SkipTaskbar: true,

@@ -331,6 +331,22 @@ export class MJInboxConnectedWorkspaceComponent
 
   @Input()
   public set InitialView(value: InboxViewKey) {
+    if (value === 'notifications') {
+      this.initialView = 'inbox';
+      this.setActiveView('inbox');
+      this.initialChannelID = INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID;
+      this.activeChannelID = INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID;
+      this.initialAccountID = null;
+      this.activeAccountID = null;
+      if (this.isLoaded) {
+        this.ApplyNavigationState({
+          View: 'inbox',
+          ChannelTypeID: INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID,
+          AccountID: null,
+        });
+      }
+      return;
+    }
     if (value === this.initialView) return;
     this.initialView = value;
     this.setActiveView(value);
@@ -344,11 +360,21 @@ export class MJInboxConnectedWorkspaceComponent
 
   @Input()
   public set InitialChannelID(value: string | null) {
-    if (this.sameSelectedThread(value, this.initialChannelID)) return;
-    this.initialChannelID = value;
-    this.activeChannelID = value;
+    const normalized = IsNotificationsChannelID(value)
+      ? INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID
+      : value;
+    if (this.sameSelectedThread(normalized, this.initialChannelID)) return;
+    this.initialChannelID = normalized;
+    this.activeChannelID = normalized;
+    if (IsNotificationsChannelID(normalized)) {
+      this.initialAccountID = null;
+      this.activeAccountID = null;
+    }
     if (this.isLoaded) {
-      this.ApplyNavigationState({ ChannelTypeID: value });
+      this.ApplyNavigationState({
+        ChannelTypeID: normalized,
+        ...(IsNotificationsChannelID(normalized) ? { AccountID: null } : {}),
+      });
     }
   }
   public get InitialChannelID(): string | null {
@@ -2006,8 +2032,12 @@ export class MJInboxConnectedWorkspaceComponent
       this.initialView === 'inbox';
     const hasExplicitView =
       (!isLocalSchedulingEcho && Boolean(explicit?.View)) ||
+      IsNotificationsChannelID(this.initialChannelID) ||
       (explicit == null && this.initialView !== 'inbox');
-    const hasExplicitChannel = Boolean(explicit?.Channel) || (explicit == null && this.initialChannelID !== null);
+    const hasExplicitChannel =
+      Boolean(explicit?.Channel) ||
+      IsNotificationsChannelID(this.initialChannelID) ||
+      (explicit == null && this.initialChannelID !== null);
     const hasExplicitThread = Boolean(explicit?.Thread) || (explicit == null && this.initialThreadID !== null);
     const hasExplicitScheduling =
       pending?.SchedulingOpen === undefined &&
@@ -3311,16 +3341,37 @@ export class MJInboxConnectedWorkspaceComponent
     AccountID?: string | null;
     SelectedThreadID?: string | null;
   }): void {
-    const nextView = state.View ?? this.activeView;
+    const rawNextView = state.View ?? this.activeView;
     const explicitAccountSelected = state.AccountID !== undefined && state.AccountID !== null;
     const rawNextChannel =
       state.ChannelTypeID !== undefined ? state.ChannelTypeID : this.activeChannelID;
-    const isExplicitNotifSwitch =
+    const isNotificationsViewRequest = rawNextView === 'notifications';
+    const isExplicitNotifChannelParam =
+      state.ChannelTypeID !== undefined && IsNotificationsChannelID(state.ChannelTypeID);
+    const callerTargetedNotifications = isNotificationsViewRequest || isExplicitNotifChannelParam;
+    const isNotifCompatibleView =
+      rawNextView === 'inbox' || rawNextView === 'needsYou' || rawNextView === 'unread';
+    const isLeavingNotificationsForOtherView =
+      !callerTargetedNotifications &&
+      state.View !== undefined &&
       IsNotificationsChannelID(rawNextChannel) &&
-      (state.ChannelTypeID !== undefined || !explicitAccountSelected);
-    const nextChannel =
-      explicitAccountSelected && !isExplicitNotifSwitch ? null : rawNextChannel;
-    const nextAccount = isExplicitNotifSwitch
+      !isNotifCompatibleView;
+    const isNotifChannelActive =
+      callerTargetedNotifications ||
+      (IsNotificationsChannelID(rawNextChannel) &&
+        !explicitAccountSelected &&
+        !isLeavingNotificationsForOtherView);
+    const nextChannel = callerTargetedNotifications
+      ? INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID
+      : isLeavingNotificationsForOtherView || explicitAccountSelected
+        ? null
+        : rawNextChannel;
+    const nextView: InboxViewKey = isNotificationsViewRequest
+      ? 'inbox'
+      : callerTargetedNotifications && !isNotifCompatibleView
+        ? 'inbox'
+        : rawNextView;
+    const nextAccount = isNotifChannelActive
       ? null
       : state.AccountID !== undefined
         ? state.AccountID
@@ -3332,7 +3383,7 @@ export class MJInboxConnectedWorkspaceComponent
 
     if (viewOrChannelChanged) {
       this.setActiveUserView(null, false);
-      if (viewChanged) {
+      if (viewChanged || callerTargetedNotifications) {
         this.activeHasAttachmentsOnly = false;
       }
     }
@@ -3365,11 +3416,29 @@ export class MJInboxConnectedWorkspaceComponent
       return;
     }
 
-    this.workspaceComp?.ApplyNavigationState(
+    const normalizedWorkspaceNav: {
+      View?: InboxViewKey;
+      ChannelTypeID?: string | null;
+      AccountID?: string | null;
+      SelectedThreadID?: string | null;
+    } =
       nextView === 'calendar'
         ? { View: 'calendar', ChannelTypeID: nextChannel, SelectedThreadID: null }
-        : state,
-    );
+        : callerTargetedNotifications
+          ? {
+              ...state,
+              View: nextView,
+              ChannelTypeID: INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID,
+              AccountID: null,
+            }
+          : isLeavingNotificationsForOtherView
+            ? {
+                ...state,
+                View: nextView,
+                ChannelTypeID: null,
+              }
+            : state;
+    this.workspaceComp?.ApplyNavigationState(normalizedWorkspaceNav);
 
     if (viewOrChannelChanged && this.activeView !== 'calendar') {
       void this.loadThreadsForActiveView(false);
