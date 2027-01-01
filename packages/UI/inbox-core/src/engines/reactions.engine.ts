@@ -5,9 +5,13 @@
 
 import type {
   InboxMessageReactionModel,
+  InboxMessageReactionUserModel,
   InboxReactionCapabilities,
   InboxThreadModel,
 } from '../types/inbox-models.js';
+
+/** Default maximum visible individual reactors in a reaction hover card before "+N more" truncation. */
+export const DEFAULT_REACTION_HOVERCARD_MAX_VISIBLE_USERS = 8; // keeps hover card compact on large group threads while revealing overflow count
 
 /** Default fail-closed reaction capabilities for providers/channels that do not support reactions. */
 export const UNSUPPORTED_REACTION_CAPABILITIES: Readonly<InboxReactionCapabilities> = Object.freeze({
@@ -407,6 +411,346 @@ export function ValidateReactionAgainstCapabilities(
   return { Valid: true, CanonicalEmoji: canonical };
 }
 
+/** Viewer identity context used to highlight "You" accurately in reaction hover cards. */
+export interface ReactionHovercardViewerContext {
+  CurrentUserID?: string | null;
+  CurrentUserAddress?: string | null;
+  CurrentUserName?: string | null;
+}
+
+/** Normalized single reactor row rendered inside a reaction hover card. */
+export interface ReactionHovercardReactorViewModel {
+  Key: string;
+  DisplayName: string;
+  SecondaryText: string | null;
+  Initials: string;
+  AvatarToneSeed: string;
+  AvatarLookupId: string | null;
+  IsSelf: boolean;
+  ReactedAt: string | null;
+}
+
+/** Normalized single-emoji reaction bucket rendered inside a reaction hover card. */
+export interface ReactionHovercardBucketViewModel {
+  Emoji: string;
+  ReactionType: string;
+  Label: string;
+  Count: number;
+  ReactedByMe: boolean;
+  VisibleReactors: ReactionHovercardReactorViewModel[];
+  OverflowCount: number;
+  HasAnonymousCount: boolean;
+  FallbackSummary: string | null;
+}
+
+/** Multi-emoji reaction hover card view model (supports single-emoji header or tabbed breakdown). */
+export interface ReactionHovercardSummaryModel {
+  TotalCount: number;
+  Buckets: ReactionHovercardBucketViewModel[];
+  ActiveReactionType: string | null;
+  ShowTabs: boolean;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const OPAQUE_SLACK_USER_ID_RE = /^[UW][A-Z0-9]{6,}$/;
+
+function normalizeReactionUser(rawUser: unknown): InboxMessageReactionUserModel | null {
+  if (typeof rawUser === 'string') {
+    const trimmed = rawUser.trim();
+    return trimmed ? { Name: trimmed } : null;
+  }
+  if (!rawUser || typeof rawUser !== 'object' || Array.isArray(rawUser)) {
+    return null;
+  }
+  const rec = rawUser as Record<string, unknown>;
+  const id = typeof rec['ID'] === 'string' && rec['ID'].trim() ? rec['ID'].trim() : undefined;
+  const email = typeof rec['Email'] === 'string' && rec['Email'].trim() ? rec['Email'].trim() : undefined;
+  const rawName = typeof rec['Name'] === 'string' && rec['Name'].trim() ? rec['Name'].trim() : '';
+  const name = rawName || email || id || '';
+  if (!name && !id && !email) return null;
+  const reactedAt =
+    typeof rec['ReactedAt'] === 'string' && rec['ReactedAt'].trim()
+      ? rec['ReactedAt'].trim()
+      : undefined;
+  return {
+    ...(id ? { ID: id } : {}),
+    Name: name || 'Someone',
+    ...(email ? { Email: email } : {}),
+    ...(rec['IsSelf'] === true ? { IsSelf: true } : {}),
+    ...(reactedAt ? { ReactedAt: reactedAt } : {}),
+  };
+}
+
+/**
+ * Safely normalize an untrusted reaction array (from `MetadataJSON` or API payloads) into
+ * canonical {@link InboxMessageReactionModel} buckets. Preserves rich reactor metadata
+ * (`ID`, `Name`, `Email`, `IsSelf`, `ReactedAt`) while remaining fully compatible with legacy
+ * count-only or ID-only payloads.
+ */
+export function NormalizeMessageReactions(raw: unknown): InboxMessageReactionModel[] {
+  if (!Array.isArray(raw)) return [];
+  const out: InboxMessageReactionModel[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const rawType = typeof rec['ReactionType'] === 'string' ? rec['ReactionType'].trim() : '';
+    const rawEmoji = typeof rec['Emoji'] === 'string' ? rec['Emoji'].trim() : '';
+    const emoji = rawEmoji ? NormalizeReactionEmoji(rawEmoji) : rawType ? NormalizeReactionEmoji(rawType) : '';
+    if (!emoji) continue;
+    const users = Array.isArray(rec['Users'])
+      ? rec['Users'].map(normalizeReactionUser).filter((u): u is InboxMessageReactionUserModel => u !== null)
+      : [];
+    const rawCount = typeof rec['Count'] === 'number' && Number.isFinite(rec['Count']) ? Math.floor(rec['Count']) : 0;
+    const count = rawCount > 0 ? rawCount : users.length;
+    if (count <= 0) continue;
+    const reactionType = rawType || DeriveCanonicalReactionType(emoji) || emoji;
+    const reactedByMe = rec['ReactedByMe'] === true || users.some((u) => u.IsSelf === true);
+    out.push({
+      Emoji: emoji,
+      ReactionType: reactionType,
+      Count: count,
+      Users: users,
+      ReactedByMe: reactedByMe,
+    });
+  }
+  return out;
+}
+
+function isReactionUserSelf(
+  user: InboxMessageReactionUserModel,
+  viewer: ReactionHovercardViewerContext | undefined,
+): boolean {
+  if (user.IsSelf === true) return true;
+  const uidLower = (user.ID ?? '').trim().toLowerCase();
+  const emailLower = (user.Email ?? '').trim().toLowerCase();
+  const nameLower = (user.Name ?? '').trim().toLowerCase();
+
+  // Only treat a literal "You" name as self for anonymous/optimistic entries without ID or email (N1).
+  if (!uidLower && !emailLower && nameLower === 'you') return true;
+  if (!viewer) return false;
+
+  const viewerIdLower = (viewer.CurrentUserID ?? '').trim().toLowerCase();
+  if (uidLower && viewerIdLower && uidLower === viewerIdLower) return true;
+
+  const currentAddr = (viewer.CurrentUserAddress ?? '').trim().toLowerCase();
+  if (emailLower && currentAddr && emailLower === currentAddr) {
+    return true;
+  }
+
+  // Only fall back to name/address-as-name comparison when the reactor has no concrete ID or email
+  // so two distinct people with the same display name (e.g. "Chris Lee") are never conflated (M6).
+  if (uidLower || emailLower) {
+    return false;
+  }
+  if (nameLower && currentAddr && nameLower === currentAddr) {
+    return true;
+  }
+  const viewerNameLower = (viewer.CurrentUserName ?? '').trim().toLowerCase();
+  return Boolean(viewerNameLower && nameLower && nameLower === viewerNameLower);
+}
+
+function extractReactorInitials(displayName: string, fallbackSeed: string): string {
+  const cleaned = displayName.trim();
+  if (!cleaned || UUID_RE.test(cleaned)) {
+    const seed = fallbackSeed.trim();
+    return seed && !UUID_RE.test(seed) ? seed.slice(0, 2).toUpperCase() : '?';
+  }
+  if (OPAQUE_SLACK_USER_ID_RE.test(cleaned)) {
+    return cleaned.slice(0, 2).toUpperCase();
+  }
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
+  return `${parts[0]![0] ?? ''}${parts[parts.length - 1]![0] ?? ''}`.toUpperCase();
+}
+
+function formatReactorViewModel(
+  user: InboxMessageReactionUserModel,
+  isSelf: boolean,
+  index: number,
+): ReactionHovercardReactorViewModel {
+  const rawName = (user.Name ?? '').trim();
+  const email = (user.Email ?? '').trim() || null;
+  const id = (user.ID ?? '').trim() || null;
+  const isUuidName = Boolean(rawName && UUID_RE.test(rawName));
+  const isOpaqueId = Boolean(rawName && OPAQUE_SLACK_USER_ID_RE.test(rawName));
+
+  let displayName: string;
+  let secondaryText: string | null = null;
+  if (isSelf) {
+    displayName = 'You';
+    if (rawName && rawName.toLowerCase() !== 'you' && !isUuidName && !isOpaqueId) {
+      secondaryText = email && email.toLowerCase() !== rawName.toLowerCase() ? `${rawName} · ${email}` : rawName;
+    } else if (email) {
+      secondaryText = email;
+    }
+  } else if (isUuidName) {
+    displayName = email ?? 'Team member';
+    secondaryText = email ? null : `ID ${rawName.slice(0, 8)}`;
+  } else if (rawName) {
+    displayName = rawName;
+    if (email && email.toLowerCase() !== rawName.toLowerCase()) {
+      secondaryText = email;
+    }
+  } else if (email) {
+    displayName = email;
+  } else if (id) {
+    displayName = UUID_RE.test(id) ? 'Team member' : id;
+    secondaryText = UUID_RE.test(id) ? `ID ${id.slice(0, 8)}` : null;
+  } else {
+    displayName = 'Someone';
+  }
+
+  const avatarSeed = email || rawName || id || `reactor-${index}`;
+  const initialsSource =
+    isSelf && rawName && rawName.toLowerCase() !== 'you' && !isUuidName
+      ? rawName
+      : displayName;
+  const avatarLookupId = email || id;
+  const isGenericAnonymous = !id && !email && (!rawName || rawName.toLowerCase() === 'someone');
+  const key = (
+    isSelf
+      ? '__self__'
+      : isGenericAnonymous
+        ? `anon-${index}`
+        : id || email || rawName || `anon-${index}`
+  ).toLowerCase();
+
+  return {
+    Key: key,
+    DisplayName: displayName,
+    SecondaryText: secondaryText,
+    Initials: extractReactorInitials(initialsSource, email ?? rawName),
+    AvatarToneSeed: avatarSeed,
+    AvatarLookupId: avatarLookupId,
+    IsSelf: isSelf,
+    ReactedAt: user.ReactedAt?.trim() || null,
+  };
+}
+
+function buildFallbackSummary(
+  totalCount: number,
+  visibleCount: number,
+  knownCount: number,
+  hasSelf: boolean,
+): string | null {
+  if (visibleCount === 0 && totalCount > 0) {
+    return totalCount === 1 ? '1 person reacted' : `${totalCount} people reacted`;
+  }
+  const overflow = Math.max(0, totalCount - visibleCount);
+  if (overflow <= 0) return null;
+  if (knownCount < totalCount && visibleCount === knownCount) {
+    const noun = hasSelf || visibleCount > 0 ? (overflow === 1 ? 'other' : 'others') : (overflow === 1 ? 'person' : 'people');
+    return `+${overflow} ${noun}`;
+  }
+  return `+${overflow} more`;
+}
+
+/**
+ * Build a polished, null-safe view model for hovering/focusing a single reaction pill.
+ * Orders "You" first when present, deduplicates reactors, handles legacy count-only or ID-only
+ * payloads gracefully, and caps visible rows with an accurate "+N more" / "+N others" summary.
+ */
+export function BuildReactionHovercardModel(
+  reaction: InboxMessageReactionModel,
+  viewer?: ReactionHovercardViewerContext,
+  maxVisibleUsers = DEFAULT_REACTION_HOVERCARD_MAX_VISIBLE_USERS,
+): ReactionHovercardBucketViewModel {
+  const emoji = NormalizeReactionEmoji(reaction.Emoji || reaction.ReactionType) || reaction.Emoji;
+  const safeMax = Math.max(1, Math.floor(maxVisibleUsers));
+  const rawUsers = Array.isArray(reaction.Users) ? reaction.Users : [];
+  const seenKeys = new Set<string>();
+  const selfEntries: ReactionHovercardReactorViewModel[] = [];
+  const otherEntries: ReactionHovercardReactorViewModel[] = [];
+
+  for (let i = 0; i < rawUsers.length; i++) {
+    const u = rawUsers[i]!;
+    // Match at most one self entry per reaction bucket so namesakes are never merged/duplicated (M6).
+    const isSelf = selfEntries.length === 0 && isReactionUserSelf(u, viewer);
+    const vm = formatReactorViewModel(u, isSelf, i);
+    if (seenKeys.has(vm.Key)) continue;
+    seenKeys.add(vm.Key);
+    if (isSelf) {
+      selfEntries.push(vm);
+    } else {
+      otherEntries.push(vm);
+    }
+  }
+
+  const realOrderedCount = selfEntries.length + otherEntries.length;
+
+  // Synthesize "You" ONLY when ReactedByMe is true AND fewer real users are present than Count
+  // (e.g. legacy count-only reactions); never add a duplicate row or inflate Count when all users are listed (M2).
+  if (reaction.ReactedByMe && selfEntries.length === 0 && realOrderedCount < reaction.Count) {
+    selfEntries.push(
+      formatReactorViewModel(
+        {
+          Name: viewer?.CurrentUserName?.trim() || 'You',
+          ...(viewer?.CurrentUserAddress?.trim() ? { Email: viewer.CurrentUserAddress.trim() } : {}),
+          IsSelf: true,
+        },
+        true,
+        rawUsers.length,
+      ),
+    );
+  }
+
+  const ordered = [...selfEntries, ...otherEntries];
+  const effectiveCount = Math.max(reaction.Count, realOrderedCount);
+  const visible = ordered.slice(0, safeMax);
+  const overflowCount = Math.max(0, effectiveCount - visible.length);
+  const hasAnonymousCount = effectiveCount > ordered.length;
+  const fallbackSummary = buildFallbackSummary(
+    effectiveCount,
+    visible.length,
+    ordered.length,
+    selfEntries.length > 0,
+  );
+
+  return {
+    Emoji: emoji,
+    ReactionType: reaction.ReactionType || DeriveCanonicalReactionType(emoji) || emoji,
+    Label: GetReactionEmojiLabel(emoji),
+    Count: effectiveCount,
+    ReactedByMe: Boolean(reaction.ReactedByMe) || selfEntries.length > 0,
+    VisibleReactors: visible,
+    OverflowCount: overflowCount,
+    HasAnonymousCount: hasAnonymousCount,
+    FallbackSummary: fallbackSummary,
+  };
+}
+
+/**
+ * Build a full reaction hover card summary covering all active reactions on a message, enabling
+ * both single-emoji inspection and multi-emoji tab / "All" grouped breakdown.
+ */
+export function BuildReactionHovercardSummary(
+  reactions: ReadonlyArray<InboxMessageReactionModel>,
+  activeReactionType: string | null,
+  viewer?: ReactionHovercardViewerContext,
+  maxVisibleUsers = DEFAULT_REACTION_HOVERCARD_MAX_VISIBLE_USERS,
+): ReactionHovercardSummaryModel {
+  const buckets = reactions
+    .filter((r) => r.Count > 0)
+    .map((r) => BuildReactionHovercardModel(r, viewer, maxVisibleUsers));
+  const totalCount = buckets.reduce((sum, b) => sum + b.Count, 0);
+  let resolvedActive: string | null = null;
+  if (activeReactionType !== null) {
+    const match = buckets.find(
+      (b) =>
+        b.ReactionType.toLowerCase() === activeReactionType.trim().toLowerCase() ||
+        ReactionEmojisEqual(b.Emoji, activeReactionType),
+    );
+    resolvedActive = match ? match.ReactionType : (buckets[0]?.ReactionType ?? null);
+  }
+  return {
+    TotalCount: totalCount,
+    Buckets: buckets,
+    ActiveReactionType: resolvedActive,
+    ShowTabs: buckets.length > 1,
+  };
+}
+
 /**
  * Compute an immutable optimistic reaction array for UI feedback, respecting
  * `MaxPerMessagePerUser === 1` single-reaction replacement when declared by the provider.
@@ -416,11 +760,40 @@ export function ApplyOptimisticReactionToggle(
   reactionType: string,
   emoji: string,
   action: 'add' | 'remove',
-  options?: { MaxPerMessagePerUser?: number },
+  options?: { MaxPerMessagePerUser?: number; SelfName?: string | null; SelfEmail?: string | null },
 ): InboxMessageReactionModel[] {
   const canonicalEmoji = NormalizeReactionEmoji(emoji || reactionType);
   const typeLower = reactionType.trim().toLowerCase();
   const singlePerUser = options?.MaxPerMessagePerUser === 1;
+  const selfNameTrimmed = options?.SelfName?.trim() || '';
+  const selfEmailTrimmed = options?.SelfEmail?.trim() || '';
+  const viewerCtx: ReactionHovercardViewerContext | undefined =
+    selfNameTrimmed || selfEmailTrimmed
+      ? { CurrentUserName: selfNameTrimmed || null, CurrentUserAddress: selfEmailTrimmed || null }
+      : undefined;
+  const buildSelfEntry = (): InboxMessageReactionUserModel =>
+    selfNameTrimmed || selfEmailTrimmed
+      ? {
+          Name: selfNameTrimmed || 'You',
+          ...(selfEmailTrimmed ? { Email: selfEmailTrimmed } : {}),
+          IsSelf: true,
+          ReactedAt: new Date().toISOString(),
+        }
+      : { Name: 'You' };
+  const isSelfUser = (u: InboxMessageReactionUserModel): boolean => isReactionUserSelf(u, viewerCtx);
+  const removeAtMostOneSelf = (users: ReadonlyArray<InboxMessageReactionUserModel>): InboxMessageReactionUserModel[] => {
+    let removed = false;
+    const kept: InboxMessageReactionUserModel[] = [];
+    for (const u of users) {
+      if (!removed && isSelfUser(u)) {
+        removed = true;
+        continue;
+      }
+      kept.push({ ...u });
+    }
+    return kept;
+  };
+
   const out: InboxMessageReactionModel[] = [];
   let matched = false;
 
@@ -436,7 +809,7 @@ export function ApplyOptimisticReactionToggle(
           out.push({
             ...item,
             Count: reducedCount,
-            Users: item.Users.filter((u) => u.Name !== 'You').map((u) => ({ ...u })),
+            Users: removeAtMostOneSelf(item.Users),
             ReactedByMe: false,
           });
         }
@@ -451,7 +824,7 @@ export function ApplyOptimisticReactionToggle(
       const alreadyMe = item.ReactedByMe;
       const users = alreadyMe
         ? item.Users.map((u) => ({ ...u }))
-        : [...item.Users.map((u) => ({ ...u })), { Name: 'You' }];
+        : [...item.Users.map((u) => ({ ...u })), buildSelfEntry()];
       out.push({
         ...item,
         Count: alreadyMe ? item.Count : item.Count + 1,
@@ -464,7 +837,7 @@ export function ApplyOptimisticReactionToggle(
         out.push({
           ...item,
           Count: nextCount,
-          Users: item.Users.filter((u) => u.Name !== 'You').map((u) => ({ ...u })),
+          Users: removeAtMostOneSelf(item.Users),
           ReactedByMe: false,
         });
       }
@@ -476,7 +849,7 @@ export function ApplyOptimisticReactionToggle(
       Emoji: canonicalEmoji || emoji,
       ReactionType: reactionType,
       Count: 1,
-      Users: [{ Name: 'You' }],
+      Users: [buildSelfEntry()],
       ReactedByMe: true,
     });
   }

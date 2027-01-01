@@ -1214,6 +1214,8 @@ export interface InboxMessageReactionUser {
   Name: string;
   /** Stable self-identity flag set during personal-mailbox sync so identity mismatches still allow removal. */
   IsSelf?: boolean;
+  /** Optional ISO-8601 timestamp when this user added the reaction. */
+  ReactedAt?: string;
 }
 
 /** Canonical message emoji reaction aggregate persisted in `MJ: Inbox Messages.MetadataJSON`. */
@@ -4791,7 +4793,7 @@ export function ParseOutlookGraphReactions(
 
   const addReaction = (
     rawTypeOrEmoji: string,
-    reactor: { ID?: string; Name?: string; Email?: string },
+    reactor: { ID?: string; Name?: string; Email?: string; ReactedAt?: string },
     forceIsMe = false,
   ): void => {
     const reactionType = MapOutlookEmojiToReactionType(rawTypeOrEmoji);
@@ -4805,6 +4807,7 @@ export function ParseOutlookGraphReactions(
     const emailLower = (reactor.Email ?? '').trim().toLowerCase();
     const displayName = (reactor.Name ?? reactor.Email ?? 'Someone').trim() || 'Someone';
     const uid = (reactor.ID ?? '').trim();
+    const reactedAt = (reactor.ReactedAt ?? '').trim();
     const isMe =
       !isOrgShared &&
       (forceIsMe ||
@@ -4817,6 +4820,7 @@ export function ParseOutlookGraphReactions(
         ...(reactor.Email?.trim() ? { Email: reactor.Email.trim() } : {}),
         Name: displayName,
         ...(isMe ? { IsSelf: true } : {}),
+        ...(reactedAt ? { ReactedAt: reactedAt } : {}),
       });
     }
     if (isMe) {
@@ -4830,6 +4834,7 @@ export function ParseOutlookGraphReactions(
       const entry = raw as {
         reactionType?: unknown;
         type?: unknown;
+        createdDateTime?: unknown;
         user?: {
           id?: unknown;
           displayName?: unknown;
@@ -4859,7 +4864,11 @@ export function ParseOutlookGraphReactions(
         (typeof entry.user?.id === 'string' && entry.user.id.trim()) ||
         (typeof entry.user?.user?.id === 'string' && entry.user.user.id.trim()) ||
         undefined;
-      addReaction(rawType, { ID: reactorId, Name: reactorName, Email: reactorEmail });
+      const reactedAt =
+        typeof entry.createdDateTime === 'string' && entry.createdDateTime.trim()
+          ? entry.createdDateTime.trim()
+          : undefined;
+      addReaction(rawType, { ID: reactorId, Name: reactorName, Email: reactorEmail, ReactedAt: reactedAt });
     }
   }
 
@@ -4898,7 +4907,7 @@ export function ParseOutlookGraphReactions(
             const parsed = JSON.parse(jsonText) as {
               ReactionsSummary?: Array<{
                 ReactionType?: unknown;
-                Reactors?: Array<{ Name?: unknown; Email?: unknown }>;
+                Reactors?: Array<{ Name?: unknown; Email?: unknown; CreatedDateTime?: unknown; ReactedAt?: unknown }>;
               }>;
             };
             if (Array.isArray(parsed.ReactionsSummary)) {
@@ -4906,9 +4915,16 @@ export function ParseOutlookGraphReactions(
                 const rType = typeof summaryItem?.ReactionType === 'string' ? summaryItem.ReactionType : '';
                 if (!rType.trim() || !Array.isArray(summaryItem.Reactors)) continue;
                 for (const reactor of summaryItem.Reactors) {
+                  const reactedAt =
+                    typeof reactor?.ReactedAt === 'string' && reactor.ReactedAt.trim()
+                      ? reactor.ReactedAt.trim()
+                      : typeof reactor?.CreatedDateTime === 'string' && reactor.CreatedDateTime.trim()
+                        ? reactor.CreatedDateTime.trim()
+                        : undefined;
                   addReaction(rType, {
                     Name: typeof reactor?.Name === 'string' ? reactor.Name : undefined,
                     Email: typeof reactor?.Email === 'string' ? reactor.Email : undefined,
+                    ReactedAt: reactedAt,
                   });
                 }
               }
@@ -8418,12 +8434,14 @@ export function ParseTeamsGraphReactions(
       (selfIdLower.length > 0 && uid.toLowerCase() === selfIdLower) ||
       (selfEmailLower.length > 0 && (member?.Address ?? '').toLowerCase() === selfEmailLower) ||
       (selfNameLower.length > 0 && displayName.toLowerCase() === selfNameLower);
+    const reactedAt = (r.createdDateTime ?? '').trim();
     if (!bucket.Users.has(userKey)) {
       bucket.Users.set(userKey, {
         ...(uid ? { ID: uid } : {}),
         ...(member?.Address?.trim() ? { Email: member.Address.trim() } : {}),
         Name: displayName,
         ...(isMe ? { IsSelf: true } : {}),
+        ...(reactedAt ? { ReactedAt: reactedAt } : {}),
       });
     }
     if (isMe) {
