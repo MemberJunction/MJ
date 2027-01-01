@@ -9,6 +9,12 @@ import {
     IsDerivedAgent,
     SummarizeAncestorRunGate,
 } from '../components/agent-access-summary.model';
+import {
+    ApplyPermissionGrantee,
+    EVERYONE_GRANTEE_NAME,
+    GrantTypeOfPermission,
+    PermissionGrantType,
+} from './permission-grantee';
 
 /**
  * Enriched permission row for display in the permissions panel.
@@ -20,7 +26,7 @@ export interface PermissionRow {
     UserID: string | null;
     RoleID: string | null;
     GrantedToName: string;
-    GrantType: 'user' | 'role';
+    GrantType: PermissionGrantType;
     CanView: boolean;
     CanRun: boolean;
     CanEdit: boolean;
@@ -89,12 +95,14 @@ export class AgentPermissionsService {
     }
 
     /**
-     * Save a new or existing permission record.
+     * Save a new or existing permission record. `Type` is always written explicitly from
+     * `grantType`, and the ID the grant type does not use is cleared.
+     * @param granteeId - The user or role ID; ignored (and stored as null) for `everyone`.
      */
     public async SavePermission(
         agent: MJAIAgentEntityExtended,
-        grantType: 'user' | 'role',
-        granteeId: string,
+        grantType: PermissionGrantType,
+        granteeId: string | null,
         canView: boolean,
         canRun: boolean,
         canEdit: boolean,
@@ -108,8 +116,7 @@ export class AgentPermissionsService {
             await md.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', md.CurrentUser);
 
         entity.AgentID = agent.ID;
-        entity.UserID = grantType === 'user' ? granteeId : null;
-        entity.RoleID = grantType === 'role' ? granteeId : null;
+        ApplyPermissionGrantee(entity, grantType, granteeId);
         entity.CanView = canView;
         entity.CanRun = canRun;
         entity.CanEdit = canEdit;
@@ -118,14 +125,6 @@ export class AgentPermissionsService {
         entity.Comments = comments;
 
         return entity.Save();
-    }
-
-    /**
-     * Finds the built-in `'UI'` role in metadata (case-insensitive) for the public-root
-     * lockdown baseline safeguard.
-     */
-    public FindUIRole(): RoleInfo | null {
-        return this.roles.find(r => (r.Name ?? '').trim().toLowerCase() === 'ui') ?? null;
     }
 
     /**
@@ -161,12 +160,12 @@ export class AgentPermissionsService {
             const rv = RunView.FromMetadataProvider(this.Provider);
             const [ancestors, permissions] = await Promise.all([
                 rv.RunView<AgentAccessNode>({ EntityName: 'MJ: AI Agents', ExtraFilter: `ID IN (${idList})`, Fields: ['ID', 'Name', 'BaseAgentID'], ResultType: 'simple' }),
-                rv.RunView<Pick<MJAIAgentPermissionEntity, 'AgentID'>>({ EntityName: 'MJ: AI Agent Permissions', ExtraFilter: `AgentID IN (${idList})`, Fields: ['AgentID'], ResultType: 'simple' }),
+                rv.RunView<AncestorPermissionRow>({ EntityName: 'MJ: AI Agent Permissions', ExtraFilter: `AgentID IN (${idList})`, Fields: [...ANCESTOR_PERMISSION_FIELDS], ResultType: 'simple' }),
             ]);
             if (!ancestors.Success || !permissions.Success) {
                 return { Kind: 'unknown' };
             }
-            return SummarizeAncestorRunGate(agent, ancestors.Results, permissions.Results.map((p) => p.AgentID));
+            return SummarizeAncestorRunGate(agent, ancestors.Results, everyoneRunAgentIdsOf(permissions.Results));
         } catch {
             return { Kind: 'unknown' };
         }
@@ -208,10 +207,12 @@ export class AgentPermissionsService {
         const usersByID = IndexByUUID(this.users);
         const rolesByID = IndexByUUID(this.roles);
         return this.permissions.map(p => {
-            const grantType: 'user' | 'role' = p.UserID ? 'user' : 'role';
-            const grantedToName = p.UserID
-                ? usersByID.Get(p.UserID)?.Name || 'Unknown User'
-                : rolesByID.Get(p.RoleID)?.Name || 'Unknown Role';
+            const grantType = GrantTypeOfPermission(p);
+            const grantedToName = grantType === 'everyone'
+                ? EVERYONE_GRANTEE_NAME
+                : grantType === 'user'
+                    ? usersByID.Get(p.UserID)?.Name || 'Unknown User'
+                    : rolesByID.Get(p.RoleID)?.Name || 'Unknown Role';
 
             const effectiveCanDelete = p.CanDelete || false;
             const effectiveCanEdit = effectiveCanDelete || (p.CanEdit || false);
@@ -241,6 +242,20 @@ export class AgentPermissionsService {
             };
         });
     }
+}
+
+/** The permission columns needed to tell whether an ancestor lets every signed-in user run it. */
+const ANCESTOR_PERMISSION_FIELDS = ['AgentID', 'Type', 'CanRun', 'CanEdit', 'CanDelete'] as const;
+type AncestorPermissionRow = Pick<MJAIAgentPermissionEntity, (typeof ANCESTOR_PERMISSION_FIELDS)[number]>;
+
+/**
+ * The agents among `rows` that an `Everyone` row lets every signed-in user run (Run, or Edit or
+ * Delete, which imply it).
+ */
+function everyoneRunAgentIdsOf(rows: readonly AncestorPermissionRow[]): string[] {
+    return rows
+        .filter((row) => row.Type === 'Everyone' && (row.CanRun || row.CanEdit || row.CanDelete))
+        .map((row) => row.AgentID);
 }
 
 /**

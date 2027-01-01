@@ -158,14 +158,22 @@ Note the two storage *styles* that both flow into the same unified model: **dedi
 
 ## 3. The two access paths (don't confuse them)
 
-Some domains — notably **AI Agents** and **AI Skills** — have **two** ways to ask about access, with **different defaults and different purposes**. This trips people up, so it's called out explicitly (AI Skills mirror Agents exactly: `AISkillPermissionHelper` + `AISkillPermissionProvider` over `MJ: AI Skill Permissions`):
+Some domains — notably **AI Agents** and **AI Skills** — have **two** ways to ask about access, with **the same rule but different purposes**. This trips people up, so it's called out explicitly (AI Skills mirror Agents exactly: `AISkillPermissionHelper` + `AISkillPermissionProvider` over `MJ: AI Skill Permissions`):
 
-| Path | Class | Default when no grant rows exist | Cached? | Use it for |
+| Path | Class | When no grant rows exist | Cached? | Use it for |
 |---|---|---|---|---|
-| **Runtime helper** | `AIAgentPermissionHelper` (`@memberjunction/ai-engine-base`) | **Open** — anyone can View+Run; only owner can Edit/Delete | Yes (in `AIEngineBase`) | The hot path: gating `BaseAgent` execution, filtering the `@`-mention picker |
-| **Unified provider** | `AIAgentPermissionProvider` (`@memberjunction/core-entities`) | **Closed** — reports only *explicit* grants | No (per-query) | The Sharing Center, audit, cross-domain "what has been shared" |
+| **Runtime helper** | `AIAgentPermissionHelper` (`@memberjunction/ai-engine-base`) | **Closed** — only the owner (plus Owners and the system user) | Yes (in `AIEngineBase`) | The hot path: gating `BaseAgent` execution, filtering the `@`-mention picker |
+| **Unified provider** | `AIAgentPermissionProvider` (`@memberjunction/core-entities`) | **Closed** — reports only the grants that exist | No (per-query) | The Sharing Center, audit, cross-domain "what has been shared" |
 
-Both read the **same `MJ: AI Agent Permissions` table**. The helper answers *"can this user actually use it right now"* (with a friendly open-by-default policy baked in); the provider answers *"what has been explicitly granted"* (for display/audit). When you add a new permissioned resource that needs a runtime gate, you'll typically build **both**: a cached helper for the hot path, and a provider so it shows up in the unified surfaces.
+Both read the **same `MJ: AI Agent Permissions` table** and must agree. Each row has a `Type`:
+
+- **`Everyone`** — every signed-in user; `UserID` and `RoleID` are both null. Anonymous and guest sessions (the anonymous user, anonymous magic-link sessions, widget guests) never match it. An agent or skill has at most one `Everyone` row.
+- **`Role`** — members of `RoleID`.
+- **`User`** — the single user `UserID`.
+
+To make a catalog agent or skill available to everyone, give it an `Everyone` row — never rely on it having no rows. Set `Type` explicitly when you create a row; it defaults to `Role`, so a row that sets only `UserID` is a mismatch. The same `Type` column and rule apply to `MJ: MCP Server Connection Permissions` and `MJ: File Storage Account Permissions` (`StorageAccessEvaluator`): no rows means only Owners and the system user.
+
+The helper answers *"can this user actually use it right now"* (adding the ancestor Run check for derived agents); the provider answers *"what has been granted"* (for display/audit). When you add a new permissioned resource that needs a runtime gate, you'll typically build **both**: a cached helper for the hot path, and a provider so it shows up in the unified surfaces.
 
 ---
 
@@ -175,7 +183,7 @@ This is the exact path a new domain follows (the [Agent Skills work](AGENT_SKILL
 
 ```mermaid
 flowchart LR
-    T["1 · Backing table<br/>MJ: &lt;Thing&gt; Permissions<br/>(ThingID, UserID?|RoleID?, Can* flags)"]
+    T["1 · Backing table<br/>MJ: &lt;Thing&gt; Permissions<br/>(ThingID, Type, UserID?|RoleID?, Can* flags)"]
     --> P["2 · Provider class<br/>extends PermissionProviderBase<br/>@RegisterClass(PermissionProviderBase, 'MJ&lt;Thing&gt;PermissionProvider')"]
     --> L["3 · LoadPermissionProviders()<br/>(tree-shaking guard)"]
     --> D["4 · Seed MJ: Permission Domains row<br/>(Name, ProviderClassName, IsActive=1)"]
@@ -185,11 +193,11 @@ flowchart LR
     style D fill:#7c5295,stroke:#563a6b,color:#fff
 ```
 
-1. **Backing table** — migration for `MJ: <Thing> Permissions`, mirroring `AIAgentPermission`: `<Thing>ID`, nullable `UserID` **xor** `RoleID` (table validator enforces exactly-one), `CanView`/`CanRun`/`CanEdit`/`CanDelete` bits (or a level enum), `Comments`. Run CodeGen.
+1. **Backing table** — migration for `MJ: <Thing> Permissions`, mirroring `AIAgentPermission`: `<Thing>ID`, a `Type` of `Everyone` / `Role` / `User`, nullable `UserID` and `RoleID` that must match `Type` (a check constraint enforces it), `CanView`/`CanRun`/`CanEdit`/`CanDelete` bits (or a level enum), `Comments`. Run CodeGen.
 2. **Provider** — subclass `PermissionProviderBase`, `@RegisterClass(PermissionProviderBase, 'MJ<Thing>PermissionProvider')`, set the readonly metadata, and implement the four methods using `fetchRows` / `boolsToActions` / `buildNormalizedPermission`. Copy `AIAgentPermissionProvider.ts` — it's the canonical template.
 3. **Register for load** — add it to `LoadPermissionProviders()` (`packages/MJCoreEntities/src/custom/PermissionProviders/index.ts`) so the decorator runs under bundler tree-shaking.
 4. **Seed the domain** — add a `MJ: Permission Domains` metadata row (`Name`, `ProviderClassName`, `IsActive: 1`) in `metadata/permission-domains/.permission-domains.json` and `mj sync push`. `PermissionEngine.Config()` now discovers it automatically — **no engine code changes**.
-5. **(Optional) runtime helper** — if the resource is checked on a hot path (every run, every keystroke of an autocomplete), add a cached helper in the relevant engine (mirror `AIAgentPermissionHelper`) so you're not doing a `RunView` per check, and choose the default policy (open vs. closed) deliberately.
+5. **(Optional) runtime helper** — if the resource is checked on a hot path (every run, every keystroke of an autocomplete), add a cached helper in the relevant engine (mirror `AIAgentPermissionHelper`) so you're not doing a `RunView` per check. Keep its rule identical to the provider's: no rows means owner-only, and broad access comes from an explicit `Everyone` row.
 
 That's the whole contract. The Sharing Center, `GetAllUserPermissions`, and the audit timeline pick up the new domain for free the moment the `Permission Domains` row is active.
 

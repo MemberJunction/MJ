@@ -22,7 +22,7 @@ export interface EffectiveAgentPermissions {
 }
 
 /**
- * Minimal structural subset of `MJAIAgentEntity` needed to evaluate 2x2 RBAC and
+ * Minimal structural subset of `MJAIAgentEntity` needed to evaluate its permission rows and
  * ancestor `CanRun` invariants synchronously.
  */
 export type AgentPermissionSubject = Pick<MJAIAgentEntity, 'ID' | 'OwnerUserID'> &
@@ -31,11 +31,12 @@ export type AgentPermissionSubject = Pick<MJAIAgentEntity, 'ID' | 'OwnerUserID'>
 /**
  * Helper class for managing AI Agent permissions.
  *
- * Implements the 2x2 RBAC matrix over `MJ: AI Agent Permissions`:
- * - **Root catalog agent (`BaseAgentID == null`) + 0 ACL rows**: Public (`canView + canRun`; `OwnerUserID` has `canEdit + canDelete`).
- * - **Root catalog agent (`BaseAgentID == null`) + >=1 ACL rows**: RBAC-scoped (`OwnerUserID` + matching `UserID`/`RoleID` rows).
- * - **Derived agent (`BaseAgentID != null`) + 0 ACL rows**: Private personal instance (`OwnerUserID` only).
- * - **Derived agent (`BaseAgentID != null`) + >=1 ACL rows**: Shared department/team derived agent (`OwnerUserID` + matching `UserID`/`RoleID` rows).
+ * Evaluates `MJ: AI Agent Permissions` the same way for root catalog agents and derived agents:
+ * - The agent's `OwnerUserID`, Owner-type users and the system user always have every permission.
+ * - **0 permission rows**: nobody else has any access — the agent is private to its owner.
+ * - **>=1 permission rows**: access is the OR of every matching row — an `Everyone` row (any
+ *   signed-in user; anonymous and guest sessions never match), a `User` row naming the user, or a
+ *   `Role` row for one of the user's roles — with `Delete -> Edit -> Run -> View` implied.
  *
  * **Ancestor `CanRun` Invariant**: Effective `canRun` on any derived agent requires `canRun`
  * on EVERY ancestor in its `BaseAgentID` chain (up to `MAX_AGENT_INHERITANCE_DEPTH = 5`).
@@ -57,7 +58,7 @@ export class AIAgentPermissionHelper {
     }
 
     /**
-     * Pure synchronous computation of effective permissions including the 2x2 RBAC matrix
+     * Pure synchronous computation of effective permissions including the permission rows
      * AND the Ancestor `CanRun` Invariant across the `BaseAgentID` inheritance chain.
      *
      * Used by both async {@link GetEffectivePermissions} and sync `AIEngineBase` directory/picker
@@ -148,7 +149,7 @@ export class AIAgentPermissionHelper {
 
     /**
      * Gets the aggregate permissions for a user on a specific agent.
-     * Enforces the 2x2 RBAC matrix and the Ancestor `CanRun` Invariant across `BaseAgentID`.
+     * Enforces the permission rows and the Ancestor `CanRun` Invariant across `BaseAgentID`.
      * @param agentId - The ID of the agent
      * @param user - The user to check permissions for
      * @returns Object containing all effective permissions and ownership status

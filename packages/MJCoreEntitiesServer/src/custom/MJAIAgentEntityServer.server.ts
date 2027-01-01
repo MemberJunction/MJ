@@ -3424,7 +3424,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
             'CompactionTargetPercent', 'ConversationSummaryPromptID',
         ] as const;
         const PERMISSION_GUARD_FIELDS = [
-            'ID', 'AgentID', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate',
+            'ID', 'AgentID', 'Type', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate',
         ] as const;
         const CATEGORY_GUARD_FIELDS = ['ID', 'ParentID', 'DefaultConfiguration'] as const;
         const TYPE_GUARD_FIELDS = [

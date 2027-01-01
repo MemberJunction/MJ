@@ -1640,7 +1640,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (192 classes)
+// @memberjunction/core-entities-server (197 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1659,6 +1659,7 @@ import {
     MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
+    MJAIAgentPermissionEntityServer,
     MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
@@ -1740,6 +1741,8 @@ import {
     MJFieldSuggestionEntityServer,
     MJFileEntityRecordLinkEntityServer,
     MJFileEntityServer,
+    MJFileStorageAccountEntityServer,
+    MJFileStorageAccountPermissionEntityServer,
     MJGraphConceptEntityServer,
     MJGraphContradictionSweepVerdictEntityServer,
     MJGraphDecisionClassEntityServer,
@@ -1759,6 +1762,8 @@ import {
     MJJurisdictionMemberEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
+    MJMCPServerConnectionEntityServer,
+    MJMCPServerConnectionPermissionEntityServer,
     MJMCPServerEntityServer,
     MJMLEvaluationProtocolEntityServer,
     MJMLModelPublishRecordEntityServer,
@@ -3706,6 +3711,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
+    MJAIAgentPermissionEntityServer,
     MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
@@ -3787,6 +3793,8 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJFieldSuggestionEntityServer,
     MJFileEntityRecordLinkEntityServer,
     MJFileEntityServer,
+    MJFileStorageAccountEntityServer,
+    MJFileStorageAccountPermissionEntityServer,
     MJGraphConceptEntityServer,
     MJGraphContradictionSweepVerdictEntityServer,
     MJGraphDecisionClassEntityServer,
@@ -3797,19 +3805,21 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphExtractionEvaluationItemEntityServer,
     MJGraphExtractionEvaluationRunEntityServer,
     MJGraphLinkEntityServer,
-    MJGraphMetricTriggerEntityServer,
-    MJGraphMetricTriggerEventEntityServer,
-    MJGraphPermissionEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJGraphMetricTriggerEntityServer,
+    MJGraphMetricTriggerEventEntityServer,
+    MJGraphPermissionEntityServer,
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
     MJJurisdictionMemberEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
+    MJMCPServerConnectionEntityServer,
+    MJMCPServerConnectionPermissionEntityServer,
     MJMCPServerEntityServer,
     MJMLEvaluationProtocolEntityServer,
     MJMLModelPublishRecordEntityServer,
@@ -3999,15 +4009,15 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetFileContentAction,
     GetFormCompositionForEntityAction,
     GetFormContributionsForEntityAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     GetGraphContextAction,
     GetListRecordsAction,
     GetMeetingTranscriptAction,
     GetMetadataAction,
     GetMyAgentContextAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
     GetQueryDisplaySchemaAction,
@@ -4203,15 +4213,15 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxApplyTriagePlanServerOperation,
     InboxApprovePendingBookingServerOperation,
     InboxArchiveOrSnoozeServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
     InboxCheckAgentEmailAvailabilityServerOperation,
     InboxCheckInviteConflictsServerOperation,
     InboxConfirmSenderCandidateServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     InboxDeleteUserViewServerOperation,
     InboxDiscardDraftServerOperation,
     InboxDispatchTeamBookingServerOperation,
@@ -4404,7 +4414,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1972;
+export const CLASS_REGISTRATIONS_COUNT = 1977;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

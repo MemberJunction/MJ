@@ -245,6 +245,7 @@ export class SyncPushPlugin extends BaseCLIPlugin {
     }
 
     // ── Push ────────────────────────────────────────────────────────────────��─
+    await this.OnBeforePush();
     const pushService = new PushService(await getSyncEngine(getSystemUser()), getSystemUser());
     if (flags.incremental) {
       const stateDir = flags.dir ? FindSyncRootDir(path.resolve(baseDir, flags.dir)) : baseDir;
@@ -343,6 +344,16 @@ export class SyncPushPlugin extends BaseCLIPlugin {
       const data = failureData(error, flags['dry-run'] === true);
       return { success: false, command: 'sync:push', durationSeconds: (Date.now() - startTime) / 1000, data, errors, warnings };
     }
+  }
+
+  /**
+   * Extension point that runs once the database provider and sync engine are ready and validation
+   * has passed, immediately before the push writes anything — the place to capture database state
+   * the push may change. Runs for dry runs too (check the `dry-run` flag). An error thrown here
+   * fails the push before any write. The base implementation does nothing.
+   */
+  protected async OnBeforePush(): Promise<void> {
+    // Intentionally empty: subclasses override.
   }
 
   /** Reproduces the original rich text summary (recap, change-detail file, box, status). */

@@ -21,29 +21,25 @@ export function CountStorageAccountGrants(grants: readonly StorageAccountGrant[]
 
 /**
  * Short label for who may use an account, e.g. `Everyone · 2 roles · 1 user`. An account with no
- * grants at all is open to every user, so it reads `All Users`.
+ * grants at all is restricted to Owners (default-deny), so it reads `Owner Only (No Grants)`.
  */
 export function DescribeStorageAccountAccess(counts: StorageAccountGrantCounts): string {
   const parts = [
     ...(counts.Everyone ? ['Everyone'] : []),
     ...describeNonEveryone(counts),
   ];
-  return parts.length > 0 ? parts.join(' · ') : 'All Users';
+  return parts.length > 0 ? parts.join(' · ') : 'Owner Only (No Grants)';
 }
 
 /**
- * Note for the account editor, which edits Role grants only: names the Everyone and User grants it
- * leaves in place, or `null` when there are none.
+ * Note for the account editor, which edits the Everyone grant and Role grants only: names the User
+ * grants it leaves in place, or `null` when there are none.
  */
-export function DescribeUneditedStorageGrants(counts: StorageAccountGrantCounts): string | null {
-  const parts = [
-    ...(counts.Everyone ? ['Everyone'] : []),
-    ...(counts.Users > 0 ? [plural(counts.Users, 'user')] : []),
-  ];
-  if (parts.length === 0) {
+export function DescribeUneditedStorageGrants(counts: Pick<StorageAccountGrantCounts, 'Users'>): string | null {
+  if (counts.Users === 0) {
     return null;
   }
-  return `This account also grants access to ${parts.join(' and ')}. Saving keeps those grants; this form changes role access only.`;
+  return `This account also grants access to ${plural(counts.Users, 'user')}. Saving keeps those grants; this form changes Everyone and role access only.`;
 }
 
 function describeNonEveryone(counts: StorageAccountGrantCounts): string[] {

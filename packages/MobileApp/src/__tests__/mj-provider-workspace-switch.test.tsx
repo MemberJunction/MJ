@@ -448,12 +448,39 @@ function makeAgentRecord(fixture: WorkspaceFixture): Record<string, unknown> {
     };
 }
 
+function makeEveryoneGrant(fixture: WorkspaceFixture): Record<string, string | boolean | null> {
+    return {
+        ID: `${fixture.AgentId}-everyone`,
+        AgentID: fixture.AgentId,
+        Type: 'Everyone',
+        RoleID: null,
+        UserID: null,
+        CanView: true,
+        CanRun: true,
+        CanInstantiate: false,
+        CanEdit: false,
+        CanDelete: false,
+    };
+}
+
 function runViewForFixture(fixture: WorkspaceFixture, params: RunViewParams): RunViewResult {
     const entityName = params.EntityName ?? '';
     if (entityName === 'MJ: Queries') {
         return {
             Success: true,
             Results: [makeQueryRecord(fixture)],
+            RowCount: 1,
+            TotalRowCount: 1,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+            UserViewRunID: '',
+        };
+    }
+    if (entityName === 'MJ: AI Agent Permissions') {
+        // Agents need an explicit grant to be visible; the fixture agent is open to every signed-in user.
+        return {
+            Success: true,
+            Results: [makeEveryoneGrant(fixture)],
             RowCount: 1,
             TotalRowCount: 1,
             ExecutionTime: 1,

@@ -76,8 +76,9 @@ export class YourModule { }
 ### Skill Permissions Components
 
 Skill permissions mirror the agent permissions components exactly, backed by `MJ: AI Skill Permissions`
-(the skill sibling of `MJ: AI Agent Permissions`) via `SkillPermissionsService`. Same grantee (User/Role) +
-View/Run/Edit/Delete model, same open-by-default semantics. The owner is the skill's `CreatedByUserID`.
+(the skill sibling of `MJ: AI Agent Permissions`) via `SkillPermissionsService`. Same grantee (Everyone/User/Role) +
+View/Run/Edit/Delete model, and the same rule: a skill with no rows is private to its owner, the skill's
+`CreatedByUserID`. An Everyone grant on a skill may allow View and Run only.
 
 ```html
 <!-- Embeddable panel -->

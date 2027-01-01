@@ -17,6 +17,7 @@ export class MJMCPServerConnectionPermissionFormComponent extends BaseFormCompon
         this.initSections([
             { sectionKey: 'connectionPermissions', sectionName: 'Connection Permissions', isExpanded: true },
             { sectionKey: 'accessAssignment', sectionName: 'Access Assignment', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

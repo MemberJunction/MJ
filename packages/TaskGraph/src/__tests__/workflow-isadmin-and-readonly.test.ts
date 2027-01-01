@@ -60,6 +60,12 @@ function makeProvider(): DatabaseProviderBase {
     });
 }
 
+/** An Everyone grant on the template that lets every signed-in user instantiate (clone) it. */
+const TEMPLATE_EVERYONE_GRANT: Partial<MJAIAgentPermissionEntity> = {
+    AgentID: FLOW_WORKFLOW_BASE_TEMPLATE_ID, Type: 'Everyone', UserID: null, RoleID: null,
+    CanView: true, CanRun: true, CanInstantiate: true, CanEdit: false, CanDelete: false,
+};
+
 function setupCatalogHarness(actor: UserInfo, permissions: Partial<MJAIAgentPermissionEntity>[] = [], templateMode = 'Optional') {
     const provider = makeProvider();
     const template = {
@@ -203,7 +209,8 @@ describe('Workflow.OpenDraft & Workflow.Preview with padded Owner and read-only 
     it('opens a read-only live snapshot without writing or locking for a canView+canRun viewer without canEdit', async () => {
         const viewer = makeUser({ id: VIEWER_USER_ID, type: 'User           ' });
         const { provider, locked, create, pin } = setupCatalogHarness(viewer, [
-            { AgentID: AGENT_ID, UserID: VIEWER_USER_ID, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            { AgentID: AGENT_ID, Type: 'User', UserID: VIEWER_USER_ID, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            TEMPLATE_EVERYONE_GRANT,
         ]);
         const result = await new OpenOp().Invoke({ AgentID: AGENT_ID }, provider, viewer);
         expect(result.ReadOnly).toBe(true);
@@ -218,10 +225,20 @@ describe('Workflow.OpenDraft & Workflow.Preview with padded Owner and read-only 
         expect(pin).not.toHaveBeenCalled();
     });
 
+    it('offers no clone to a viewer when the template carries no grant (no rows means owner only)', async () => {
+        const viewer = makeUser({ id: VIEWER_USER_ID, type: 'User           ' });
+        const { provider } = setupCatalogHarness(viewer, [
+            { AgentID: AGENT_ID, Type: 'User', UserID: VIEWER_USER_ID, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+        ]);
+        const result = await new OpenOp().Invoke({ AgentID: AGENT_ID }, provider, viewer);
+        expect(result.ReadOnly).toBe(true);
+        expect(result.CanClone).toBe(false);
+    });
+
     it('sets CanPreview=false when a viewer only has canView without canRun', async () => {
         const viewer = makeUser({ id: VIEWER_USER_ID, type: 'User           ' });
         const { provider, create } = setupCatalogHarness(viewer, [
-            { AgentID: AGENT_ID, UserID: VIEWER_USER_ID, CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
+            { AgentID: AGENT_ID, Type: 'User', UserID: VIEWER_USER_ID, CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
         ]);
         const result = await new OpenOp().Invoke({ AgentID: AGENT_ID }, provider, viewer);
         expect(result.ReadOnly).toBe(true);
@@ -233,7 +250,7 @@ describe('Workflow.OpenDraft & Workflow.Preview with padded Owner and read-only 
     it('rejects a user with no view permission with FORBIDDEN', async () => {
         const stranger = makeUser({ id: VIEWER_USER_ID, type: 'User           ' });
         const { provider, create, locked } = setupCatalogHarness(stranger, [
-            { AgentID: AGENT_ID, UserID: OWNER_USER_ID, CanView: true, CanRun: true, CanEdit: true, CanDelete: true },
+            { AgentID: AGENT_ID, Type: 'User', UserID: OWNER_USER_ID, CanView: true, CanRun: true, CanEdit: true, CanDelete: true },
         ]);
         await expect(new OpenOp().Invoke({ AgentID: AGENT_ID }, provider, stranger)).rejects.toThrow(RemoteOperationError);
         expect(locked).not.toHaveBeenCalled();
@@ -243,7 +260,7 @@ describe('Workflow.OpenDraft & Workflow.Preview with padded Owner and read-only 
     it('allows Safe Preview by AgentID for a read-only canView+canRun viewer but refuses paid AI execution', async () => {
         const viewer = makeUser({ id: VIEWER_USER_ID, type: 'User           ' });
         const { provider } = setupCatalogHarness(viewer, [
-            { AgentID: AGENT_ID, UserID: VIEWER_USER_ID, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            { AgentID: AGENT_ID, Type: 'User', UserID: VIEWER_USER_ID, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
         ]);
         const safe = await new PreviewOp().Invoke({ AgentID: AGENT_ID, AllowAIExecution: false }, provider, viewer);
         expect(safe.Status).toBe('NeedsInput');
@@ -258,7 +275,7 @@ describe('Workflow.OpenDraft & Workflow.Preview with padded Owner and read-only 
     it('rejects Safe Preview by AgentID when viewer lacks canRun', async () => {
         const viewer = makeUser({ id: VIEWER_USER_ID, type: 'User           ' });
         const { provider } = setupCatalogHarness(viewer, [
-            { AgentID: AGENT_ID, UserID: VIEWER_USER_ID, CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
+            { AgentID: AGENT_ID, Type: 'User', UserID: VIEWER_USER_ID, CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
         ]);
         await expect(
             new PreviewOp().Invoke({ AgentID: AGENT_ID, AllowAIExecution: false }, provider, viewer),

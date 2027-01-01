@@ -149,8 +149,8 @@ function executionSeed(row: Seed, entity: string): object {
 }
 
 it.each([
-    ['workflow-demo-agents', 'bd5cfd4b81bae9a4f70c6483e390e3f92c401f20a9a400a72f0b9cc2a24b2b45'],
-    ['user-onboarding-agent', '57083cf0df42aa440db4e7b1a1dee5657345c7755060ad080c7e3a94cac36666'],
+    ['workflow-demo-agents', '0385d4c3edb14249410562da3bcadbc8777ce05f4866e39b73a616eaf03deb7e'],
+    ['user-onboarding-agent', 'adb223a33c37ad059aea1277f45ea52f138e3fdf3fb116fdb8c8d0989427c6d0'],
 ])('preserves all nonvisual seed data in .%s.json', (file, digest) => {
     const agents = readAgents<Seed>(file);
     const baseline = agents.map(agent => executionSeed(agent, 'MJ: AI Agents'));

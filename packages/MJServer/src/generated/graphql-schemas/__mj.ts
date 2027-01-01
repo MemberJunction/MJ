@@ -5051,6 +5051,10 @@ export class MJAIAgentPermission_ {
     @Field(() => Boolean, {nullable: true, description: "Whether the granted user or role is permitted to instantiate a derived child agent (BaseAgentID = AgentID) from this agent when InstantiationMode allows instantiation (Required or Optional). Implied by CanEdit and CanDelete; requires CanRun across the inheritance chain."}) 
     CanInstantiate?: boolean;
         
+    @Field({nullable: true, description: "Grantee type: Everyone (all authenticated non-anonymous users), Role, or User"}) 
+    @MaxLength(20)
+    Type?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Agent?: string;
@@ -5103,6 +5107,9 @@ export class CreateMJAIAgentPermissionInput {
     @Field(() => Boolean, { nullable: true })
     CanInstantiate?: boolean;
 
+    @Field({ nullable: true })
+    Type?: string;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -5142,6 +5149,9 @@ export class UpdateMJAIAgentPermissionInput {
 
     @Field(() => Boolean, { nullable: true })
     CanInstantiate?: boolean;
+
+    @Field({ nullable: true })
+    Type?: string;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -18206,6 +18216,10 @@ export class MJAISkillPermission_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true, description: "Grantee type: Everyone (all authenticated non-anonymous users), Role, or User"}) 
+    @MaxLength(20)
+    Type?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Skill?: string;
@@ -18255,6 +18269,9 @@ export class CreateMJAISkillPermissionInput {
     @Field({ nullable: true })
     Comments: string | null;
 
+    @Field({ nullable: true })
+    Type?: string;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -18291,6 +18308,9 @@ export class UpdateMJAISkillPermissionInput {
 
     @Field({ nullable: true })
     Comments?: string | null;
+
+    @Field({ nullable: true })
+    Type?: string;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -70252,6 +70272,10 @@ export class MJMCPServerConnectionPermission_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true, description: "Grantee type: Everyone (all authenticated non-anonymous users), Role, or User"}) 
+    @MaxLength(20)
+    Type?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     MCPServerConnection?: string;
@@ -70295,6 +70319,9 @@ export class CreateMJMCPServerConnectionPermissionInput {
     @Field(() => Boolean, { nullable: true })
     CanViewCredentials?: boolean;
 
+    @Field({ nullable: true })
+    Type?: string;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -70325,6 +70352,9 @@ export class UpdateMJMCPServerConnectionPermissionInput {
 
     @Field(() => Boolean, { nullable: true })
     CanViewCredentials?: boolean;
+
+    @Field({ nullable: true })
+    Type?: string;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

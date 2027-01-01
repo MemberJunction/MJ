@@ -366,6 +366,20 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                 activeSkill.Status = 'Active';
                 Assert(await activeSkill.Save(), `Failed saving active skill: ${activeSkill.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => { await activeSkill.Delete(); });
+                // A skill with no permission rows is closed to everyone but its owner; the restricted
+                // user below must see this one.
+                const activeSkillEveryone = await ctx.Provider.GetEntityObject<MJAISkillPermissionEntity>('MJ: AI Skill Permissions', ctx.User);
+                activeSkillEveryone.NewRecord();
+                activeSkillEveryone.SkillID = activeSkill.ID;
+                activeSkillEveryone.Type = 'Everyone';
+                activeSkillEveryone.UserID = null;
+                activeSkillEveryone.RoleID = null;
+                activeSkillEveryone.CanView = true;
+                activeSkillEveryone.CanRun = false;
+                activeSkillEveryone.CanEdit = false;
+                activeSkillEveryone.CanDelete = false;
+                Assert(await activeSkillEveryone.Save(), `Failed saving Everyone grant on active skill: ${activeSkillEveryone.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => { await activeSkillEveryone.Delete(); });
 
                 const deprecatedSkill = await ctx.Provider.GetEntityObject<MJAISkillEntity>('MJ: AI Skills', ctx.User);
                 deprecatedSkill.NewRecord();
@@ -394,6 +408,20 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                 flowAgent.Status = 'Active';
                 Assert(await flowAgent.Save(), `Failed saving flow agent: ${flowAgent.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => { await flowAgent.Delete(); });
+                // An agent with no permission rows is closed to everyone but its owner; the restricted
+                // user below must see this one.
+                const flowAgentEveryone = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
+                flowAgentEveryone.NewRecord();
+                flowAgentEveryone.AgentID = flowAgent.ID;
+                flowAgentEveryone.Type = 'Everyone';
+                flowAgentEveryone.UserID = null;
+                flowAgentEveryone.RoleID = null;
+                flowAgentEveryone.CanView = true;
+                flowAgentEveryone.CanRun = false;
+                flowAgentEveryone.CanEdit = false;
+                flowAgentEveryone.CanDelete = false;
+                Assert(await flowAgentEveryone.Save(), `Failed saving Everyone grant on flow agent: ${flowAgentEveryone.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => { await flowAgentEveryone.Delete(); });
 
                 const loopAgent = await ctx.Provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ctx.User);
                 loopAgent.NewRecord();
@@ -517,6 +545,7 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                 const aclSkillGrant = await ctx.Provider.GetEntityObject<MJAISkillPermissionEntity>('MJ: AI Skill Permissions', ctx.User);
                 aclSkillGrant.NewRecord();
                 aclSkillGrant.SkillID = aclDeniedSkill.ID;
+                aclSkillGrant.Type = 'User';
                 aclSkillGrant.UserID = ctx.User.ID;
                 aclSkillGrant.RoleID = null;
                 aclSkillGrant.CanView = true;
@@ -548,6 +577,7 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                 const aclAgentGrant = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
                 aclAgentGrant.NewRecord();
                 aclAgentGrant.AgentID = aclDeniedAgent.ID;
+                aclAgentGrant.Type = 'User';
                 aclAgentGrant.UserID = ctx.User.ID;
                 aclAgentGrant.RoleID = null;
                 aclAgentGrant.CanView = true;
@@ -650,6 +680,9 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                         'MJ: Graph Concepts': `Name NOT LIKE 'W2U2_RLS_HIDDEN_%'`,
                     },
                     GraphGrantIDs: [canon!.ID],
+                    // `MJ: Actions` ships with field security, so a role without field rules reads
+                    // none of its fields and the search from the action finds nothing.
+                    FieldReadEntities: ['MJ: Actions'],
                 });
 
                 // (a) Entity user cannot read (MJ: Roles): assert seed concept IS visible first (Finding 307),

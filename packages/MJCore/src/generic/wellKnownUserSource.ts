@@ -82,14 +82,27 @@ export function IsAnonymousUserIdentity(userOrIdOrEmail: UserInfo | string | nul
 }
 
 /**
- * Returns true when the supplied user is an Owner (`Type === 'Owner'` / `IsOwner`) or the
- * built-in System principal.
+ * True when `user` is absent or represents an anonymous/guest principal
+ * (`ANONYMOUS_USER_ID`, anonymous Magic Link session, or Widget Guest session).
+ * Anonymous principals are excluded from `Type = 'Everyone'` resource grants.
+ */
+export function IsAnonymousPrincipal(user: UserInfo | null | undefined): boolean {
+    if (!user) return true;
+    if (IsAnonymousUserIdentity(user)) return true;
+    if (user.IsMagicLinkAnonymous === true) return true;
+    if (Boolean(user.WidgetGuestContext)) return true;
+    return false;
+}
+
+/**
+ * Returns true when the supplied user is a non-anonymous Owner (`Type === 'Owner'` / `IsOwner`)
+ * or the built-in System principal.
  */
 export function IsOwnerOrSystemUser(user: UserInfo | null | undefined): boolean {
-    if (!user) {
+    if (!user || IsAnonymousPrincipal(user)) {
         return false;
     }
-    return user.IsOwner === true || IsSystemUserIdentity(user);
+    return user.IsOwner === true || user.Type?.trim().toLowerCase() === 'owner' || IsSystemUserIdentity(user);
 }
 
 /**
