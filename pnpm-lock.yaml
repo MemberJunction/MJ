@@ -15988,6 +15988,9 @@ importers:
       '@memberjunction/ng-workspace-initializer':
         specifier: 6.3.0-edge.8
         version: link:../Angular/Explorer/workspace-initializer
+      '@memberjunction/notifications-core':
+        specifier: 6.3.0-edge.8
+        version: link:../UI/notifications-core
       '@memberjunction/record-digests-core':
         specifier: 6.3.0-edge.8
         version: link:../UI/record-digests-core

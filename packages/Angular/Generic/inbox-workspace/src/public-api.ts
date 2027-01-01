@@ -49,13 +49,15 @@ export {
 } from './lib/mj-inbox-scheduling-panel.component';
 export {
   INBOX_HIDE_CONNECT_BANNER_SETTING_KEY,
-  MJInboxNotificationPanelComponent,
-  type InboxNotificationPanelToastEvent,
-} from './lib/mj-inbox-notification-panel.component';
-export {
   InboxNotificationAdapter,
   type AgentRequestSubmitResult,
   type MarkAllReadResult,
   type OwnedNotificationResult,
   type ParsedInboxFeedResult,
 } from './lib/inbox-notification-adapter';
+export {
+  InboxNotificationDetailRenderer,
+  MapNotificationFeedItemToInboxThread,
+  type InboxNotificationDetailCallbacks,
+  type InboxNotificationDetailRenderInput,
+} from './lib/inbox-notification-detail-renderer';

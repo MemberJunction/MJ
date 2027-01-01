@@ -1732,6 +1732,75 @@ export interface InboxAttachmentModel {
   SourceLabel?: string | null;
 }
 
+/** Well-known built-in channel type ID for native MemberJunction Notifications. */
+export const INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID = 'mj-native-notifications';
+
+/** Well-known driver class for the built-in native Notifications channel plugin. */
+export const INBOX_NOTIFICATIONS_DRIVER_CLASS = 'MJNotifications';
+
+/** Well-known synthetic account ID attached to native notification items inside Unified Inbox. */
+export const INBOX_NOTIFICATIONS_ACCOUNT_ID = 'mj-native-notifications-account';
+
+/** Return true when `thread` represents a native MemberJunction Notification inside the unified stream. */
+export function IsNotificationThread(
+  thread: Pick<InboxThreadModel, 'ItemKind' | 'ChannelDriverClass'> | null | undefined,
+): boolean {
+  if (!thread) return false;
+  return (
+    thread.ItemKind === 'notification' ||
+    thread.ChannelDriverClass === INBOX_NOTIFICATIONS_DRIVER_CLASS
+  );
+}
+
+/** Return true when `channel` represents the built-in native Notifications channel plugin. */
+export function IsNotificationsChannel(
+  channel: Pick<InboxChannelTypeModel, 'ID' | 'DriverClass'> | null | undefined,
+): boolean {
+  if (!channel) return false;
+  return (
+    channel.DriverClass === INBOX_NOTIFICATIONS_DRIVER_CLASS ||
+    channel.ID.trim().toLowerCase() === INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID
+  );
+}
+
+/** Return true when a channel identifier string refers to the built-in Notifications channel (`'notifications'` or `INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID`). */
+export function IsNotificationsChannelID(channelId: string | null | undefined): boolean {
+  const norm = (channelId ?? '').trim().toLowerCase();
+  return norm === INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID || norm === 'notifications';
+}
+
+/** Build the always-active built-in native Notifications channel plugin descriptor. */
+export function BuildNativeNotificationsChannelType(): InboxChannelTypeModel {
+  return {
+    ID: INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID,
+    Name: 'Notifications',
+    DisplayName: 'Notifications',
+    DriverClass: INBOX_NOTIFICATIONS_DRIVER_CLASS,
+    Category: 'FirstParty',
+    AuthMode: 'Native',
+    Icon: 'fa-solid fa-bell',
+    IsActive: true,
+    Capabilities: {
+      Shape: 'Ticket',
+      SupportsRichHtml: false,
+      SupportsRichFormatting: false,
+      SupportsArchive: false,
+      SupportsSnooze: false,
+      SupportsStar: false,
+      SupportsTags: false,
+      SupportsThreads: false,
+      SupportsAttachments: false,
+      SupportsOutboundAttachments: false,
+      SupportsNewConversation: false,
+      SupportsCalendar: false,
+      SupportsQuoteReply: false,
+      ReadStateMode: 'LocalOnly',
+      CachePolicy: 'NoCache',
+      ExternalAudienceAware: false,
+    },
+  };
+}
+
 /** Individual channel source kind for multi-source threads and messages. */
 export type InboxSourceChannelKind =
   | 'Email'
@@ -1745,6 +1814,7 @@ export type InboxSourceChannelKind =
   | 'Community'
   | 'Portal'
   | 'Ticket'
+  | 'Notifications'
   | 'Other';
 
 /** Canonical Inbox channel type used by provider capability contracts. */
@@ -1807,9 +1877,25 @@ export interface InboxMessageModel extends InboxRecordSources {
   RuleEvaluationJSON?: string | null;
 }
 
-/** Thread item rendered in the stream and hydrated in the detail pane (`MJ: Inbox Threads`). */
+/** Thread or native Notification item rendered in the unified stream and detail pane. */
 export interface InboxThreadModel extends InboxRecordSources {
   ID: string;
+  /** Item discriminator (`'thread'` default; `'notification'` for native MemberJunction Notifications). */
+  ItemKind?: 'thread' | 'notification';
+  /** True when the item requires action from the user and belongs in the pinned `Needs you` section. */
+  NeedsAction?: boolean;
+  /** ISO timestamp when a notification's action was completed (moves item out of `Needs you`). */
+  ActionCompletedAt?: string | null;
+  /** Underlying `MJ: User Notifications.ID` when `ItemKind === 'notification'`. */
+  NotificationID?: string | null;
+  /** Font Awesome icon class for the notification row avatar (e.g. `fa-solid fa-comment-dots`). */
+  NotificationIconClass?: string | null;
+  /** Source application label shown on notification rows (e.g. `AI`, `Data Explorer`, `Admin`). */
+  NotificationSourceAppName?: string | null;
+  /** Notification type label (e.g. `Agent Feedback Request`, `Resource Shared`). */
+  NotificationTypeName?: string | null;
+  /** Normalized notification priority (`'Low' | 'Normal' | 'High'`). */
+  NotificationPriority?: 'Low' | 'Normal' | 'High' | null;
   AccountID: string;
   ChannelTypeID: string;
   ChannelDisplayName: string;
@@ -2485,6 +2571,12 @@ export interface InboxWorkspaceData {
   InitialChannelID?: string | null;
   InitialAccountID?: string | null;
   InitialThreadID?: string | null;
+  /** When true, native MemberJunction Notifications are enabled so the 3-pane workspace always renders even with 0 external accounts connected. */
+  NotificationsEnabled?: boolean;
+  /** When true, renders the calm, dismissible "Connect Email & Teams" invitation banner inside the standard 3-pane shell. */
+  ShowConnectAccountsBanner?: boolean;
+  /** When true, a deep-linked `?notification=<id>` could not be found or is forbidden and the reading pane shows the fail-closed unavailable card. */
+  NotificationDeepLinkUnavailable?: boolean;
   IsLoading?: boolean;
   /** Thread ID currently fetching full messages over the network (never set for cached hits). */
   LoadingThreadID?: string | null;

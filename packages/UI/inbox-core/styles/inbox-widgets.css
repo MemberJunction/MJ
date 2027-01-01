@@ -10153,3 +10153,158 @@
   border-color: var(--mj-status-error-border);
   color: var(--mj-status-error-text);
 }
+
+/* =========================================================================
+   Native Notifications Channel, Pinned Needs You Section, Connect Banner & Reading Pane Card
+   ========================================================================= */
+.mj-inbox-vendor-icon--notifications {
+  color: var(--mj-brand-primary);
+}
+
+.mj-inbox-notification-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+  color: var(--mj-brand-primary);
+  font-size: 11px;
+}
+
+.mj-inbox-notification-avatar[data-priority='high'] {
+  background: var(--mj-status-error-bg);
+  color: var(--mj-status-error-text);
+}
+
+.mj-inbox-connect-banner-host {
+  flex-shrink: 0;
+}
+
+.mj-inbox-connect-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  background: color-mix(in srgb, var(--mj-brand-primary) 6%, var(--mj-bg-surface-card));
+  border-bottom: 1px solid var(--mj-border-default);
+  font-size: 12.5px;
+  color: var(--mj-text-secondary);
+}
+
+.mj-inbox-connect-banner-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mj-inbox-connect-banner-copy i {
+  color: var(--mj-brand-primary);
+  flex-shrink: 0;
+}
+
+.mj-inbox-connect-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.mj-inbox-needs-you-section {
+  border-bottom: 1px solid var(--mj-border-default);
+}
+
+.mj-inbox-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  background: var(--mj-bg-surface-card);
+  border-bottom: 1px solid var(--mj-border-subtle);
+}
+
+.mj-inbox-section-divider {
+  border-top: 1px solid var(--mj-border-subtle);
+}
+
+.mj-inbox-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--mj-text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.mj-inbox-section-toggle:hover {
+  color: var(--mj-text-primary);
+}
+
+.mj-inbox-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--mj-text-muted);
+}
+
+.mj-inbox-section-toggle .mj-inbox-section-title {
+  color: inherit;
+}
+
+.mj-inbox-notification-detail-host {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+}
+
+.mj-inbox-notification-detail-body {
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 20px 24px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.mj-inbox-notification-reader-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--mj-text-muted);
+}
+
+.mj-inbox-notification-detail-host[hidden],
+.mj-inbox-thread-detail-host[hidden],
+.mj-inbox-reply-dock[hidden] {
+  display: none;
+}
+
+.mj-inbox-notification-fallback-card {
+  padding: 20px;
+  border-radius: 10px;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+}
+
+.mj-inbox-notification-fallback-title {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.mj-inbox-notification-fallback-body {
+  margin: 0;
+  font-size: 14px;
+  color: var(--mj-text-secondary);
+}
