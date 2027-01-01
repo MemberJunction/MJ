@@ -63,6 +63,8 @@ import { CompareSlackTs } from '@memberjunction/communication-engine';
 import {
   ApplyOptimisticMeetingRsvp,
   ChannelSubscriptionConfigsEqual,
+  ExtractChannelContainerMetadataFromObject,
+  NormalizeChannelSubContainerName,
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
   InferAttachmentMimeType,
   MergeChannelSubscriptionIntoSyncPolicy,
@@ -1261,6 +1263,12 @@ export interface InboxThreadSummary {
   Capabilities?: InboxChannelCapabilities;
   /** Optional channel/chat icon URL provided by Graph/provider metadata. */
   ChannelIconUrl?: string | null;
+  /** Structured parent Team / Workspace / Space name for channel-threaded conversations. */
+  ContainerName?: string | null;
+  /** Structured sub-container / channel / room name (without leading `#`). */
+  SubContainerName?: string | null;
+  /** Strictly validated `https://` deep-link URL to open this post/channel in the source provider. */
+  ContainerDeepLinkUrl?: string | null;
   /** Latest normalized meeting invite metadata on the thread for compact list previews. */
   MeetingInvite?: InboxMeetingInviteModel | null;
 }
@@ -25206,6 +25214,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const threadIsNoCache = !provenance || IsInboxNoCachePolicy(provenance.CachePolicy);
       let mentionsUser = false;
       let channelIconUrl: string | null = null;
+      let containerName: string | null = null;
+      let subContainerName: string | null = null;
+      let containerDeepLinkUrl: string | null = null;
+      let isDirectMessageConversation = false;
       for (const m of nonDrafts) {
         const isCommittedOrQueued =
           m.OutboxState === 'None' ||
@@ -25219,16 +25231,47 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         if (isCommittedOrQueued && m.AttachmentsJSON) {
           attachmentCount += CountNonEmptyAttachments(m.AttachmentsJSON);
         }
-        if (!channelIconUrl && m.MetadataJSON) {
+        if (
+          m.MetadataJSON &&
+          (!channelIconUrl || !containerName || !subContainerName || !containerDeepLinkUrl || !isDirectMessageConversation)
+        ) {
           try {
-            const metaObj = JSON.parse(m.MetadataJSON) as { channelIconUrl?: unknown; chatIconUrl?: unknown };
-            const rawIcon = typeof metaObj.channelIconUrl === 'string'
-              ? metaObj.channelIconUrl
-              : typeof metaObj.chatIconUrl === 'string'
-                ? metaObj.chatIconUrl
-                : null;
-            const safeIcon = ValidateSafeHttpsUrl(rawIcon);
-            if (safeIcon) channelIconUrl = safeIcon;
+            const parsedMeta: unknown = JSON.parse(m.MetadataJSON);
+            if (parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta)) {
+              const metaObj = parsedMeta as Record<string, unknown>;
+              const convKind = typeof metaObj['conversationKind'] === 'string'
+                ? metaObj['conversationKind'].trim().toLowerCase()
+                : '';
+              const legacyDm = convKind === 'im' || convKind === 'mpim';
+              const containerMeta = ExtractChannelContainerMetadataFromObject(metaObj);
+              if (legacyDm || containerMeta.ConversationModelOverride === 'chat-stream') {
+                isDirectMessageConversation = true;
+              } else {
+                if (!containerName) {
+                  const legacyContainer =
+                    (typeof metaObj['teamsTeamName'] === 'string' && metaObj['teamsTeamName'].trim()) ||
+                    (typeof metaObj['slackTeamName'] === 'string' && metaObj['slackTeamName'].trim()) ||
+                    null;
+                  containerName = containerMeta.ContainerName ?? legacyContainer;
+                }
+                if (!subContainerName) {
+                  const legacySub = NormalizeChannelSubContainerName(metaObj['teamsChannelName']);
+                  subContainerName = containerMeta.SubContainerName ?? legacySub;
+                }
+                if (!containerDeepLinkUrl && containerMeta.ContainerDeepLinkUrl) {
+                  containerDeepLinkUrl = containerMeta.ContainerDeepLinkUrl;
+                }
+              }
+              if (!channelIconUrl) {
+                const rawIcon = typeof metaObj['channelIconUrl'] === 'string'
+                  ? metaObj['channelIconUrl']
+                  : typeof metaObj['chatIconUrl'] === 'string'
+                    ? metaObj['chatIconUrl']
+                    : null;
+                const safeIcon = ValidateSafeHttpsUrl(rawIcon);
+                if (safeIcon) channelIconUrl = safeIcon;
+              }
+            }
           } catch {
             // ignore malformed metadata JSON
           }
@@ -25313,12 +25356,30 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const reactionCapabilities = provenance
         ? this.ResolveReactionCapabilitiesForDriver(provenance.ChannelDriverClass, sourceChannelKind)
         : { ...UNSUPPORTED_REACTION_CAPABILITIES };
+      // Fail-safe DM detection when Slack DM metadata is scrubbed under NoCache or pre-dates conversationModel
+      if (!isDirectMessageConversation && sourceChannelKind === 'Slack') {
+        const providerThreadId = (thread.ProviderThreadID ?? '').trim();
+        const subjectTrimmed = (thread.Subject ?? '').trim();
+        if (
+          /^slack-D[A-Z0-9]/i.test(providerThreadId) ||
+          /^DM:\s/i.test(subjectTrimmed) ||
+          /^Group DM:\s/i.test(subjectTrimmed)
+        ) {
+          isDirectMessageConversation = true;
+        }
+      }
       const rawProviderCapabilities = provenance
         ? this.ResolveProviderCapabilitiesForDriver(provenance.ChannelDriverClass, sourceChannelKind)
         : null;
-      const providerCapabilities = rawProviderCapabilities && provenance
+      const baseProviderCapabilities = rawProviderCapabilities && provenance
         ? { ...rawProviderCapabilities, CachePolicy: provenance.CachePolicy }
         : rawProviderCapabilities;
+      const providerCapabilities =
+        baseProviderCapabilities &&
+        isDirectMessageConversation &&
+        baseProviderCapabilities.ConversationModel === 'channel-threaded'
+          ? { ...baseProviderCapabilities, ConversationModel: 'chat-stream' as const }
+          : baseProviderCapabilities;
       let latestMeetingInvite: InboxMeetingInviteModel | null = null;
       const isPersonalSharedSummaryViewer =
         provenance?.AccountScope !== 'Org Shared' &&
@@ -25356,6 +25417,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ReactionCapabilities: reactionCapabilities,
         ...(providerCapabilities ? { Capabilities: providerCapabilities } : {}),
         ...(channelIconUrl ? { ChannelIconUrl: channelIconUrl } : {}),
+        ...(providerCapabilities?.ConversationModel === 'channel-threaded' && !isDirectMessageConversation && containerName
+          ? { ContainerName: containerName }
+          : {}),
+        ...(providerCapabilities?.ConversationModel === 'channel-threaded' && !isDirectMessageConversation && subContainerName
+          ? { SubContainerName: subContainerName }
+          : {}),
+        ...(providerCapabilities?.ConversationModel === 'channel-threaded' && !isDirectMessageConversation && containerDeepLinkUrl
+          ? { ContainerDeepLinkUrl: containerDeepLinkUrl }
+          : {}),
         ...(latestMeetingInvite ? { MeetingInvite: latestMeetingInvite } : {}),
         ...(provenance
           ? {

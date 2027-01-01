@@ -106,6 +106,9 @@ import {
   MapNotificationFeedItemToInboxThread,
   type InboxNotificationDetailCallbacks,
 } from './inbox-notification-detail-renderer';
+import {
+  CreateMJInboxProviderRendererRegistry,
+} from './inbox-provider-renderer-registry';
 import { INBOX_PREFETCH_PAGE_SIZE, InboxEngine } from './inbox-engine';
 import {
   DEFAULT_INBOX_PAGE_SIZE,
@@ -143,6 +146,7 @@ import {
       [CurrentUserAddress]="CurrentUserEmail"
       [CurrentUserID]="CurrentUserID"
       [OutboxSettlementRetryDelayMs]="OutboxSettlementRetryDelayMs"
+      [ProviderRendererRegistry]="ProviderRendererRegistry"
       [ShowSchedulingTab]="true"
       [SchedulingActive]="SchedulingOpen"
       (RecordOpenRequested)="RecordOpenRequested.emit($event)"
@@ -190,6 +194,11 @@ export class MJInboxConnectedWorkspaceComponent
     this.envInjector,
     this.appRef,
   );
+  private readonly providerRendererRegistryHandle = CreateMJInboxProviderRendererRegistry(
+    this.envInjector,
+    this.appRef,
+  );
+  public readonly ProviderRendererRegistry = this.providerRendererRegistryHandle.Registry;
 
   @ViewChild('workspace') private workspaceComp?: MJInboxWorkspaceComponent;
 
@@ -2240,6 +2249,7 @@ export class MJInboxConnectedWorkspaceComponent
     this.detachSettingsFlushListeners();
     this.isDestroyed = true;
     this.notificationDetailRenderer.Destroy();
+    this.providerRendererRegistryHandle.Destroy();
     this.notificationDetailHostEl = null;
     this.revocationSub?.unsubscribe();
     this.revocationSub = null;

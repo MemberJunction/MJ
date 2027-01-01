@@ -393,6 +393,11 @@ describe('TeamsDelegatedChannelsInboxProvider', () => {
       expect(fetchedUrls.some((u) => u.includes('suppressed'))).toBe(false);
       expect(threads).toHaveLength(1);
       expect(threads[0]!['ProviderThreadID']).toBe('teams-channel-team-1::19:allowed@thread.tacv2::root-100');
+      // Newly synced channel posts keep Subject clean (no trailing `(Team / #Channel)`) and store structured container metadata
+      expect(threads[0]!['Subject']).toBe('Launch Checklist');
+      const rootMeta = JSON.parse(String(messages[0]!['MetadataJSON'] ?? '{}')) as Record<string, unknown>;
+      expect(rootMeta['containerName']).toBe('Product');
+      expect(rootMeta['subContainerName']).toBe('General');
       expect(messages.map((m) => m['ProviderMessageID'])).toEqual([
         'teams-channel-team-1::19:allowed@thread.tacv2::root-100::root-100',
         'teams-channel-team-1::19:allowed@thread.tacv2::root-100::reply-101',

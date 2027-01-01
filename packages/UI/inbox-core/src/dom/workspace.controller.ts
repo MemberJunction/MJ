@@ -12,6 +12,7 @@
  */
 
 import {
+  IsChannelThreadedModel,
   IsChatConversationModel,
   IsReplyModeSupported,
   ResolveThreadCapabilities,
@@ -235,6 +236,10 @@ import { MJInboxMyDayRailController } from './calendar-my-day-rail.controller.js
 import { MJInboxRulesController } from './rules.controller.js';
 import { MJInboxUserViewsModalController } from './views-advanced-modal.controller.js';
 import { InboxMediaPlaybackCoordinator } from '../engines/media-attachment-cache.engine.js';
+import {
+  DefaultInboxProviderRendererRegistry,
+  type InboxProviderRendererRegistry,
+} from './provider-renderer-registry.js';
 import { MJInboxThreadDetailController } from './thread-detail.controller.js';
 import { MJInboxThreadListController } from './thread-list.controller.js';
 
@@ -498,6 +503,8 @@ export interface InboxWorkspaceControllerOptions {
   SchedulingActive?: boolean;
   /** When true, Scheduling entry/exit clicks defer state mutations until the host confirms via `UpdateSchedulingActive`. */
   ControlledScheduling?: boolean;
+  /** Optional per-provider row & detail preview renderer override registry (defaults to {@link DefaultInboxProviderRendererRegistry}). */
+  ProviderRendererRegistry?: InboxProviderRendererRegistry | null;
 }
 
 const SLIM_FLYOUT_CLOSE_DELAY_MS = 250; // 250ms hover-close grace so pointer traversal from slim-rail icon to flyout popover does not dismiss it
@@ -540,6 +547,7 @@ export class MJInboxWorkspaceController {
   private isLoadingMessageActions = false;
   private executingMessageActionOfferID: string | null = null;
   private messageActionRequestSeq = 0;
+  private providerRendererRegistry: InboxProviderRendererRegistry | null = null;
 
   private readonly topbarListeners = new InboxDomListenerBag();
   private readonly topbarRightListeners = new InboxDomListenerBag();
@@ -699,6 +707,7 @@ export class MJInboxWorkspaceController {
     this.schedulingActive =
       options.ShowSchedulingTab === false ? false : Boolean(options.SchedulingActive);
     this.controlledScheduling = Boolean(options.ControlledScheduling);
+    this.providerRendererRegistry = options.ProviderRendererRegistry ?? null;
     this.explicitAutoMarkReadDelayMsOverride =
       typeof options.AutoMarkReadDelayMs === 'number' &&
       options.AutoMarkReadDelayMs >= 0
@@ -899,6 +908,16 @@ export class MJInboxWorkspaceController {
     }
     this.reconcilePendingOutboxSettlementsFromData();
     this.syncView(prevKey !== nextKey);
+  }
+
+  /** Update the optional per-provider row & detail preview renderer override registry. */
+  public UpdateProviderRendererRegistry(
+    registry: InboxProviderRendererRegistry | null | undefined,
+  ): void {
+    this.providerRendererRegistry = registry ?? null;
+    if (this.container) {
+      this.syncView(false);
+    }
   }
 
   public UpdateCallbacks(nextCallbacks: InboxWorkspaceControllerCallbacks): void {
@@ -2539,6 +2558,20 @@ export class MJInboxWorkspaceController {
       IsLoadingOlderHistory: this.isLoadingOlderHistory,
       OlderHistoryHint: this.formatActiveOlderHistoryHint(),
       OnResolveParticipantAvatar: this.callbacks.OnResolveParticipantAvatar,
+      ProviderRendererRegistry: this.providerRendererRegistry ?? DefaultInboxProviderRendererRegistry,
+      OnChannelEyebrowClick: (thread) => {
+        if (!thread.ChannelTypeID) return false;
+        if (InboxIdsEqual(this.streamState.ChannelTypeID, thread.ChannelTypeID)) {
+          return false;
+        }
+        this.explicitDeepLinkThreadID = null;
+        this.pinnedReadThreadIDInUnreadView = null;
+        this.streamState = { ...this.streamState, ChannelTypeID: thread.ChannelTypeID };
+        this.persistStreamPrefs({ ChannelTypeID: thread.ChannelTypeID });
+        this.ensureValidSelection();
+        this.syncView(true);
+        return true;
+      },
     });
 
     const isNotificationDetailMode = Boolean(
@@ -2573,14 +2606,19 @@ export class MJInboxWorkspaceController {
           ? ResolveThreadCapabilities(activeDetailThread, this.data.ChannelTypes)
           : null;
         this.readerPaneEl.dataset['threadMode'] =
-          selectedCaps && IsChatConversationModel(selectedCaps) ? 'chat' : 'email';
+          selectedCaps && IsChannelThreadedModel(selectedCaps)
+            ? 'channel-thread'
+            : selectedCaps && IsChatConversationModel(selectedCaps)
+              ? 'chat'
+              : 'email';
       }
     }
     if (this.detailHostEl) {
       this.detailHostEl.hidden = isNotificationDetailMode;
     }
     if (this.composerDockEl) {
-      this.composerDockEl.hidden = isNotificationDetailMode;
+      this.composerDockEl.hidden =
+        isNotificationDetailMode || (this.threadDetailCtrl?.IsCustomDetailHidingComposer() ?? false);
     }
     if (this.notificationDetailHostEl) {
       this.notificationDetailHostEl.hidden = !isNotificationDetailMode;
@@ -2610,6 +2648,19 @@ export class MJInboxWorkspaceController {
       AccountAddress: selectedAccountAddress,
       AgentAccountName: selectedAccountAgentName,
       ChannelTypes: this.data.ChannelTypes,
+      ProviderRendererRegistry: this.providerRendererRegistry ?? DefaultInboxProviderRendererRegistry,
+      OnCustomDetailLayoutChange: (hideComposer) => {
+        if (this.composerDockEl) {
+          const currentSelected =
+            this.data.Threads.find((t) => InboxIdsEqual(t.ID, this.streamState.SelectedThreadID)) ??
+            null;
+          const isNotif = Boolean(
+            (currentSelected && IsNotificationThread(currentSelected)) ||
+              this.data.NotificationDeepLinkUnavailable,
+          );
+          this.composerDockEl.hidden = isNotif || hideComposer;
+        }
+      },
       AvailableTags: availableTags,
       InternalDomains: this.data.Governance.EffectivePolicy.InternalDomains,
       TrustedImageSenders: this.layoutPrefs.TrustedImageSenders ?? [],

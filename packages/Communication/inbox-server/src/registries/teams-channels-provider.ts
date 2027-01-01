@@ -2079,12 +2079,28 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
       .filter((p) => p.IsExternal)
       .map((p) => ({ Name: p.Name, Address: p.Address || p.Name, Role: 'To', IsExternal: true }));
 
-    const rootMessage = params.messages.find((m) => m.id?.trim() === params.rootMsgId) ?? params.messages[0];
-    const teamPrefix = params.channelModel.GroupName
-      ? `${params.channelModel.GroupName} / #${params.channelModel.Name}`
-      : `#${params.channelModel.Name}`;
-    const explicitRootSubject = rootMessage?.subject?.trim() || '';
-    const threadSubject = explicitRootSubject ? `${explicitRootSubject} (${teamPrefix})` : teamPrefix;
+    // Only derive subject and root deep link from the actual root message (never from a reply in an incremental batch).
+    const exactRootMessage = params.messages.find((m) => m.id?.trim() === params.rootMsgId) ?? null;
+    const explicitRootSubject = exactRootMessage?.subject?.trim() || '';
+    const rootBodyPreview = exactRootMessage
+      ? (this.extractCleanMessageBody(exactRootMessage)?.PlainText ?? '').trim()
+      : '';
+    const rootBodyCodePoints = rootBodyPreview ? [...rootBodyPreview] : [];
+    const maxFallbackSubjectChars = 100; // concise single-line title ceiling for titleless channel posts
+    const truncateFallbackChars = 97; // reserves room for trailing ellipsis without splitting UTF-16 surrogate pairs
+    const fallbackChannelSubject =
+      rootBodyCodePoints.length > 0
+        ? rootBodyCodePoints.length > maxFallbackSubjectChars
+          ? `${rootBodyCodePoints.slice(0, truncateFallbackChars).join('').trimEnd()}…`
+          : rootBodyPreview
+        : `#${params.channelModel.Name}`;
+    // Store clean post title without appending `(Team / #Channel)` — structured container
+    // metadata (`containerName`, `subContainerName`, `containerDeepLinkUrl`) lives in MetadataJSON.
+    const threadSubject = explicitRootSubject || fallbackChannelSubject;
+    const channelDeepLinkUrl =
+      ValidateSafeHttpsUrl(exactRootMessage?.webUrl) ??
+      ValidateSafeHttpsUrl(params.channelModel.WebUrl) ??
+      null;
 
     let syncedThreads = 0;
     let syncedMessages = 0;
@@ -2174,6 +2190,9 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
             AuthoritativeIsExternal: authoritativeIsExternal,
             ThreadExternalParticipants: externalParticipants,
             ExtraMetadata: {
+              containerName: params.channelModel.GroupName ?? null,
+              subContainerName: params.channelModel.Name,
+              ...(channelDeepLinkUrl ? { containerDeepLinkUrl: channelDeepLinkUrl } : {}),
               teamsTeamId: params.teamId,
               teamsTeamName: params.channelModel.GroupName ?? null,
               teamsChannelId: params.channelId,

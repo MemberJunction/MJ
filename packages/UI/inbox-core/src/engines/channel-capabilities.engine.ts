@@ -87,7 +87,10 @@ function normalizeConversationModel(
   raw: unknown,
   shape: 'Mail' | 'Conversation' | 'Ticket',
 ): InboxConversationModel {
-  if (raw === 'email-threaded' || raw === 'chat-stream' || raw === 'channel-threaded') {
+  if (raw === 'channel-thread' || raw === 'channel-threaded') {
+    return 'channel-threaded';
+  }
+  if (raw === 'email-threaded' || raw === 'chat-stream') {
     return raw;
   }
   return shape === 'Conversation' ? 'chat-stream' : 'email-threaded';
@@ -318,6 +321,14 @@ export function IsChatConversationModel(
 ): boolean {
   if (!caps) return false;
   return caps.ConversationModel === 'chat-stream' || caps.ConversationModel === 'channel-threaded';
+}
+
+/** Return `true` when provider capabilities declare a structured channel-post + threaded-replies conversation model. */
+export function IsChannelThreadedModel(
+  caps: Pick<ResolvedInboxChannelCapabilities, 'ConversationModel'> | null | undefined,
+): boolean {
+  if (!caps) return false;
+  return caps.ConversationModel === 'channel-threaded';
 }
 
 /** Map a composer UI mode (`'reply' | 'replyAll' | 'forward'`) to its capability key (`'reply' | 'reply-all' | 'forward'`). */
