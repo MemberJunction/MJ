@@ -2083,7 +2083,7 @@ describe('ApolloPersonSyncEngine with JunctionRelationshipStoreAdapter', () => {
         expect(resA.TitleChangeEvent).toBeNull();
         expect(eventsA).toHaveLength(0);
 
-        // F-1(b): OverwriteNonEmpty + null incoming title with stale Person ('Director') and newer Rel ('VP') -> no TitleChangeEvent
+        // F-1(b): OverwriteNonEmpty + null incoming title with stale Person ('Director') and newer Rel ('VP') -> no TitleChangeEvent and Rel stays 'VP'
         setTitles('Director', 'VP');
         const eventsB: unknown[] = [];
         const resB = await engine.SyncPerson(
@@ -2096,8 +2096,9 @@ describe('ApolloPersonSyncEngine with JunctionRelationshipStoreAdapter', () => {
         );
         expect(resB.TitleChangeEvent).toBeNull();
         expect(eventsB).toHaveLength(0);
+        expect(world.Rows('Relationships').find((r) => r.ID === 'rel-jane-orga')?.Title).toBe('VP');
 
-        // F-1(c): OverwriteNonEmpty + whitespace-only incoming title -> no TitleChangeEvent and relationship title is NOT blanked
+        // F-1(c): OverwriteNonEmpty + whitespace-only incoming title -> no TitleChangeEvent and relationship title stays 'VP' (not overwritten or blanked)
         setTitles('Director', 'VP');
         const eventsC: unknown[] = [];
         const resC = await engine.SyncPerson(
@@ -2110,7 +2111,7 @@ describe('ApolloPersonSyncEngine with JunctionRelationshipStoreAdapter', () => {
         );
         expect(resC.TitleChangeEvent).toBeNull();
         expect(eventsC).toHaveLength(0);
-        expect(world.Rows('Relationships').find((r) => r.ID === 'rel-jane-orga')?.Title).toBe('Director');
+        expect(world.Rows('Relationships').find((r) => r.ID === 'rel-jane-orga')?.Title).toBe('VP');
 
         // F-2: Matching title belongs only to a different employer (Globex) -> EffectiveDate falls back to ObservedAt
         setTitles('Director', 'Director');
@@ -2138,6 +2139,59 @@ describe('ApolloPersonSyncEngine with JunctionRelationshipStoreAdapter', () => {
             OrganizationID: ORG_A_ID,
             EffectiveDate: observedAt,
         });
+    });
+
+    it('Cycle 5 F-1 regression: stored org name variants ("Org Alpha, Inc." vs "Org Alpha") still resolve EffectiveDate via ApolloOrganizationID and matching domain', async () => {
+        const orgA = world.Rows('Organizations').find((o) => o.ID === ORG_A_ID);
+        if (orgA) orgA.Name = 'Org Alpha, Inc.';
+
+        const setTitles = (t: string): void => {
+            const p = world.Rows('People').find((row) => row.ID === 'person-jane');
+            const r = world.Rows('Relationships').find((row) => row.ID === 'rel-jane-orga');
+            if (p) p.Title = t;
+            if (r) r.Title = t;
+        };
+
+        // (a) Target organization resolved from Match.Organization with NO caller hints -> ApolloOrganizationID matches even when stored name is 'Org Alpha, Inc.' and entry OrganizationDomain is null.
+        setTitles('Director of IT');
+        const resFromMatch = await engine.SyncPerson({
+            Match: makeMatch({
+                ApolloPersonID: 'ap-jane-1',
+                FirstName: 'Jane',
+                LastName: 'Doe',
+                Title: 'CEO',
+                Email: 'jane@orga.example.org',
+                LinkedInURL: 'https://www.linkedin.com/in/jane-doe',
+                Organization: { ApolloOrganizationID: 'ap-org-alpha', Name: 'Org Alpha', Domain: 'orga.example.org' },
+                Employment: [
+                    { ApolloOrganizationID: 'ap-org-alpha', OrganizationDomain: null, OrganizationName: 'Org Alpha', Title: 'CEO', StartDate: '2026-03-01T00:00:00Z', EndDate: null, IsCurrent: true },
+                ],
+            }),
+            ObservedAt: new Date('2026-09-01T00:00:00Z'),
+        });
+        expect(resFromMatch.TitleChangeEvent?.EffectiveDate).toEqual(new Date('2026-03-01T00:00:00Z'));
+
+        // (b) Explicit TargetOrganizationDomain matches response domain despite name variant -> ApolloOrganizationID matches.
+        setTitles('VP of Operations');
+        const resWithDomain = await engine.SyncPerson({
+            Match: makeMatch({
+                ApolloPersonID: 'ap-jane-1',
+                FirstName: 'Jane',
+                LastName: 'Doe',
+                Title: 'President & CEO',
+                Email: 'jane@orga.example.org',
+                LinkedInURL: 'https://www.linkedin.com/in/jane-doe',
+                Organization: { ApolloOrganizationID: 'ap-org-alpha', Name: 'Org Alpha', Domain: 'orga.example.org' },
+                Employment: [
+                    { ApolloOrganizationID: 'ap-org-alpha', OrganizationDomain: null, OrganizationName: 'Org Alpha', Title: 'President & CEO', StartDate: '2026-06-15T00:00:00Z', EndDate: null, IsCurrent: true },
+                ],
+            }),
+            TargetOrganizationID: ORG_A_ID,
+            TargetOrganizationName: 'Org Alpha, Inc.',
+            TargetOrganizationDomain: 'orga.example.org',
+            ObservedAt: new Date('2026-09-01T00:00:00Z'),
+        });
+        expect(resWithDomain.TitleChangeEvent?.EffectiveDate).toEqual(new Date('2026-06-15T00:00:00Z'));
     });
 });
 

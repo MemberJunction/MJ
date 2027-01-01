@@ -254,6 +254,11 @@ export class ApolloPersonSyncEngine {
         const targetOrgName = input.TargetOrganizationName ?? match.Organization?.Name ?? null;
         const explicitTargetOrgName = input.TargetOrganizationName ?? null;
         const explicitTargetOrgDomain = input.TargetOrganizationDomain ?? null;
+        const targetResolvedFromMatch =
+            input.TargetOrganizationID == null &&
+            !explicitTargetOrgName?.trim() &&
+            !explicitTargetOrgDomain?.trim() &&
+            targetOrgID != null;
         const cascade = await this.resolveIdentityCascade(match);
 
         if (cascade.Kind === 'NeedsReview') {
@@ -263,6 +268,7 @@ export class ApolloPersonSyncEngine {
                 targetOrgName,
                 explicitTargetOrgName,
                 explicitTargetOrgDomain,
+                targetResolvedFromMatch,
                 observedAt,
                 cascade,
                 options,
@@ -275,6 +281,7 @@ export class ApolloPersonSyncEngine {
                 targetOrgName,
                 explicitTargetOrgName,
                 explicitTargetOrgDomain,
+                targetResolvedFromMatch,
                 observedAt,
                 options,
             );
@@ -292,6 +299,7 @@ export class ApolloPersonSyncEngine {
                 targetOrgName,
                 explicitTargetOrgName,
                 explicitTargetOrgDomain,
+                targetResolvedFromMatch,
                 observedAt,
                 options,
             ),
@@ -328,6 +336,12 @@ export class ApolloPersonSyncEngine {
             return buildNeedsReviewResult([existing.PersonID], resolvedOrg.Reason);
         }
 
+        const targetResolvedFromMatch =
+            input.TargetOrganizationID == null &&
+            !input.TargetOrganizationName?.trim() &&
+            !input.TargetOrganizationDomain?.trim() &&
+            resolvedOrg.OrganizationID != null;
+
         return this.syncExistingPerson(
             existing,
             ownershipOrConflict.MatchedBy,
@@ -336,6 +350,7 @@ export class ApolloPersonSyncEngine {
             input.TargetOrganizationName ?? match.Organization?.Name ?? null,
             input.TargetOrganizationName ?? null,
             input.TargetOrganizationDomain ?? null,
+            targetResolvedFromMatch,
             observedAt,
             options,
             { VerifiedByQueryChannel: input.VerifiedByQueryChannel, VerifiedByQueryValue: expectedQueryValue },
@@ -631,6 +646,7 @@ export class ApolloPersonSyncEngine {
         targetOrgName: string | null,
         explicitTargetOrgName: string | null,
         explicitTargetOrgDomain: string | null,
+        targetResolvedFromMatch: boolean,
         observedAt: Date,
         cascade: Extract<CascadeOutcome, { Kind: 'NeedsReview' }>,
         options?: PersonSyncOptions,
@@ -646,6 +662,7 @@ export class ApolloPersonSyncEngine {
             targetOrgName,
             explicitTargetOrgName,
             explicitTargetOrgDomain,
+            targetResolvedFromMatch,
             observedAt,
             options,
         );
@@ -666,6 +683,7 @@ export class ApolloPersonSyncEngine {
         targetOrgName: string | null,
         explicitTargetOrgName: string | null,
         explicitTargetOrgDomain: string | null,
+        targetResolvedFromMatch: boolean,
         observedAt: Date,
         options?: PersonSyncOptions,
     ): Promise<PersonSyncResult> {
@@ -717,6 +735,7 @@ export class ApolloPersonSyncEngine {
                         targetOrgName,
                         explicitTargetOrgName,
                         explicitTargetOrgDomain,
+                        targetResolvedFromMatch,
                         observedAt,
                         options,
                     ),
@@ -749,6 +768,7 @@ export class ApolloPersonSyncEngine {
         targetOrgName: string | null,
         explicitTargetOrgName: string | null,
         explicitTargetOrgDomain: string | null,
+        targetResolvedFromMatch: boolean,
         observedAt: Date,
         options?: PersonSyncOptions,
         knownPersonVerification?: { VerifiedByQueryChannel?: Exclude<PersonMatchChannel, 'None'>; VerifiedByQueryValue?: string | null },
@@ -928,6 +948,7 @@ export class ApolloPersonSyncEngine {
                   TargetOrgName: targetOrgName,
                   ExplicitTargetOrgName: explicitTargetOrgName,
                   ExplicitTargetOrgDomain: explicitTargetOrgDomain,
+                  TargetResolvedFromMatch: targetResolvedFromMatch,
                   Policy: policy,
                   CanUpdateRelationshipTitle: canUpdateRelationshipTitle,
                   ObservedAt: observedAt,
@@ -1364,9 +1385,11 @@ function buildPersonUpdatePlan(
         changedFields.push('PrimaryEmail');
     }
 
-    const nextTitle = nonBlankTitle(scalarPatch.Title) ?? nonBlankTitle(match.Title) ?? nonBlankTitle(existing.Title);
+    const incomingNonBlankTitle = nonBlankTitle(match.Title);
+    const nextTitle = nonBlankTitle(scalarPatch.Title) ?? incomingNonBlankTitle ?? nonBlankTitle(existing.Title);
     const shouldUpdateRelationshipTitle =
         canUpdateRelationshipTitle &&
+        incomingNonBlankTitle !== null &&
         !isMove &&
         !shouldCreateRelationship &&
         activeAtTargetOrg !== null &&
@@ -1513,43 +1536,71 @@ interface TitleChangeEventContext {
     TargetOrgName: string | null;
     ExplicitTargetOrgName: string | null;
     ExplicitTargetOrgDomain: string | null;
+    TargetResolvedFromMatch: boolean;
     Policy: FieldMergePolicy;
     CanUpdateRelationshipTitle: boolean;
     ObservedAt: Date;
 }
 
+interface TitleDateMatchContext {
+    Match: ApolloPersonMatch;
+    NewTitle: string;
+    ObservedAt: Date;
+    ExplicitTargetOrgName: string | null;
+    ExplicitTargetOrgDomain: string | null;
+    StoredOrgName: string | null;
+    StoredOrgDomain: string | null;
+    TargetResolvedFromMatch: boolean;
+}
+
 /**
  * Resolves the effective date for a same-organization title change / promotion.
- * Uses the `StartDate` of a current Apollo employment entry at the target organization ONLY when that
- * entry's normalized title matches `newTitle` and the entry belongs to the target employer (never
- * falling back to `match.Organization` when explicit target hints differ). Falls back to `observedAt`.
+ * Uses the `StartDate` of a current Apollo employment entry matching `NewTitle` and the target employer:
+ * - Domain comparison (explicit or stored vs response) takes precedence over name punctuation differences.
+ * - When the target org was resolved directly from `Match.Organization` (no caller org hints), trusts the
+ *   response organization's `ApolloOrganizationID` even when the stored local org name varies (e.g. "Acme, Inc." vs "Acme").
+ * - Falls back to `ObservedAt` when employer alignment cannot be confirmed.
  */
-function resolveEffectiveTitleChangeDate(
-    match: ApolloPersonMatch,
-    newTitle: string,
-    observedAt: Date,
-    explicitTargetOrgName: string | null,
-    explicitTargetOrgDomain: string | null,
-    fallbackOrgName: string | null,
-): Date {
-    const normalizedNewTitle = NormalizeTitle(newTitle);
-    if (!normalizedNewTitle) return observedAt;
+function resolveEffectiveTitleChangeDate(ctx: TitleDateMatchContext): Date {
+    const normalizedNewTitle = NormalizeTitle(ctx.NewTitle);
+    if (!normalizedNewTitle) return ctx.ObservedAt;
 
-    const explicitName = explicitTargetOrgName?.trim().toLowerCase() || null;
-    const explicitDomain = explicitTargetOrgDomain?.trim().toLowerCase() || null;
-    const responseName = match.Organization?.Name?.trim().toLowerCase() || null;
-    const responseDomain = match.Organization?.Domain?.trim().toLowerCase() || null;
-    const responseApolloOrgID = match.Organization?.ApolloOrganizationID?.trim() || null;
-    const explicitDiffersFromResponse =
-        (explicitDomain !== null && responseDomain !== null && explicitDomain !== responseDomain) ||
-        (explicitName !== null && responseName !== null && explicitName !== responseName);
+    const explicitName = ctx.ExplicitTargetOrgName?.trim().toLowerCase() || null;
+    const explicitDomain = ctx.ExplicitTargetOrgDomain?.trim().toLowerCase() || null;
+    const storedName = ctx.StoredOrgName?.trim().toLowerCase() || null;
+    const storedDomain = ctx.StoredOrgDomain?.trim().toLowerCase() || null;
+    const responseName = ctx.Match.Organization?.Name?.trim().toLowerCase() || null;
+    const responseDomain = ctx.Match.Organization?.Domain?.trim().toLowerCase() || null;
+    const responseApolloOrgID = ctx.Match.Organization?.ApolloOrganizationID?.trim() || null;
 
-    const expectedOrgName = explicitName ?? fallbackOrgName?.trim().toLowerCase() ?? (explicitDiffersFromResponse ? null : responseName);
-    const expectedOrgDomain = explicitDomain ?? (explicitDiffersFromResponse ? null : responseDomain);
-    const allowResponseOrgIdMatch = !explicitDiffersFromResponse && responseApolloOrgID !== null;
+    const targetDomain = explicitDomain ?? storedDomain;
+    const targetName = explicitName ?? storedName;
+
+    let responseMatchesTarget: boolean;
+    if (ctx.TargetResolvedFromMatch) {
+        responseMatchesTarget = true;
+    } else if (targetDomain !== null && responseDomain !== null) {
+        responseMatchesTarget = targetDomain === responseDomain;
+    } else if (explicitName !== null && responseName !== null) {
+        responseMatchesTarget = explicitName === responseName;
+    } else if (storedName !== null && responseName !== null) {
+        responseMatchesTarget = storedName === responseName;
+    } else {
+        responseMatchesTarget = false;
+    }
+
+    const acceptedNames = new Set<string>();
+    if (targetName) acceptedNames.add(targetName);
+    if (responseMatchesTarget && responseName) acceptedNames.add(responseName);
+
+    const acceptedDomains = new Set<string>();
+    if (targetDomain) acceptedDomains.add(targetDomain);
+    if (responseMatchesTarget && responseDomain) acceptedDomains.add(responseDomain);
+
+    const allowResponseOrgIdMatch = responseMatchesTarget && responseApolloOrgID !== null;
 
     let latestMatchingStart: Date | null = null;
-    for (const entry of match.Employment) {
+    for (const entry of ctx.Match.Employment) {
         if (!entry.IsCurrent || !entry.StartDate) continue;
         if (NormalizeTitle(entry.Title) !== normalizedNewTitle) continue;
 
@@ -1557,10 +1608,9 @@ function resolveEffectiveTitleChangeDate(
         const entryOrgDomain = entry.OrganizationDomain?.trim().toLowerCase() || null;
         const entryApolloOrgID = entry.ApolloOrganizationID?.trim() || null;
         const orgMatches =
-            (expectedOrgDomain !== null && entryOrgDomain !== null && entryOrgDomain === expectedOrgDomain) ||
-            (expectedOrgName !== null && entryOrgName !== null && entryOrgName === expectedOrgName) ||
-            (allowResponseOrgIdMatch && entryApolloOrgID !== null && entryApolloOrgID === responseApolloOrgID) ||
-            (expectedOrgName === null && expectedOrgDomain === null && !allowResponseOrgIdMatch);
+            (entryOrgDomain !== null && acceptedDomains.has(entryOrgDomain)) ||
+            (entryOrgName !== null && acceptedNames.has(entryOrgName)) ||
+            (allowResponseOrgIdMatch && entryApolloOrgID !== null && entryApolloOrgID === responseApolloOrgID);
         if (!orgMatches) continue;
 
         const parsedStart = new Date(entry.StartDate);
@@ -1570,7 +1620,7 @@ function resolveEffectiveTitleChangeDate(
         }
     }
 
-    return latestMatchingStart ?? observedAt;
+    return latestMatchingStart ?? ctx.ObservedAt;
 }
 
 /** Computes the effective committed before/after title transition, or null when no genuine promotion/change occurred. */
@@ -1629,14 +1679,16 @@ function buildTitleChangeEvent(ctx: TitleChangeEventContext): PersonTitleChangeE
     }
 
     const effectiveOrgName = activeRel.OrganizationName ?? TargetOrgName;
-    const effectiveDate = resolveEffectiveTitleChangeDate(
-        Match,
-        transition.NewTitle,
-        ObservedAt,
-        ExplicitTargetOrgName ?? effectiveOrgName,
-        ExplicitTargetOrgDomain ?? activeRel.OrganizationDomain ?? null,
-        effectiveOrgName,
-    );
+    const effectiveDate = resolveEffectiveTitleChangeDate({
+        Match: Match,
+        NewTitle: transition.NewTitle,
+        ObservedAt: ObservedAt,
+        ExplicitTargetOrgName: ExplicitTargetOrgName,
+        ExplicitTargetOrgDomain: ExplicitTargetOrgDomain,
+        StoredOrgName: activeRel.OrganizationName,
+        StoredOrgDomain: activeRel.OrganizationDomain ?? null,
+        TargetResolvedFromMatch: ctx.TargetResolvedFromMatch,
+    });
 
     return {
         PersonID: Existing.PersonID,
