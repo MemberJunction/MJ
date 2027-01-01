@@ -1,5 +1,36 @@
 # @memberjunction/artifacts-core
 
+## 6.3.0-edge.9
+
+### Minor Changes
+
+- 2109c11: Implement leaf `RoomKind` (`'text' | 'deck' | 'workbook' | 'workflow' | 'diagram'`) across `ArtifactCollaborationServer` and browser collaboration sessions, add the keyed `Y.Map` Diagram CRDT codec and selective undo/repair lifecycle in `@memberjunction/artifacts-core`, add Diagram server persistence validation and extract rules, and expose `ReviewArtifactSuggestion` and visual review authorization in `DocumentCollaborationResolver`.
+- ca5e5af: Introduce the MJ Diagrams 4th office pillar and unify Workflow Studio visual overlays across MemberJunction with zero database schema migrations:
+  - **L0/L1 Diagram Engine & Isolated Multi-Format Codecs (`@memberjunction/diagram-core`, `./formats`, `./dom`)**: Schema version 2 multi-page/multi-layer `DiagramDocument`, shared immutable `BuildDiagramScene` and concrete palette resolver (`ResolveDiagramExportTheme`), deterministic vector SVG and multi-page vector PDF writers, browser `@2x` Canvas 2D PNG export (`PNG_BROWSER_ONLY` server guard), cancellable module Web Worker layout runner, and XXE/ZIP-bomb-hardened `.vsdx`, `.drawio`, `.lucid`, 5-dialect Mermaid, and SVG import/export.
+  - **CRDT Collaboration, Frozen FLS Projection & Opt-In Tool Inheritance (`@memberjunction/artifacts-core`, `@memberjunction/core-entities`, `@memberjunction/core-entities-server`, `@memberjunction/server`, `@memberjunction/ai-agents`, `@memberjunction/ai-core-plus`)**: Leaf `RoomKind: 'diagram' | 'workflow'` rooms with keyed `Y.Map` roots, deterministic `MaterializeDiagram` repair, selective undo, `ProjectDiagramForFreeze` card masking (`"Restricted card"`) and Workflow secret stripping, typed `Mutates`/`Permission` tool definitions, `DiagramToolLibrary`, opt-in immediate-parent inheritance (`JSON -> Diagram -> Workflow`), and `Diagram Builder` AI skill + Realtime `ArtifactWorkspace` presence.
+  - **Standalone Studio, 4-Pillar Library & Unified Workflow Studio (`@memberjunction/ng-diagram-studio`, `@memberjunction/ng-artifacts`, `@memberjunction/ng-workflow-studio`, `@memberjunction/ng-flow-editor`, `@memberjunction/ng-conversations`, `@memberjunction/ng-explorer-core`, `@memberjunction/ng-core-entity-forms`, `@memberjunction/workflow-studio-core`)**: New L2A `<mj-diagram-studio>`, registered `DiagramArtifactViewerPlugin`, 4-pillar Library Create (`Docs · Sheets · Slides · Diagrams`) and connected-drive transfer, Workflow lifted visual overlays (`AIAgent.TypeConfiguration.diagram`), decorative annotation palette, concise 2–5 word connector pills (`EdgesByPathID[*].Label`), and refreshed class-registration manifests.
+  - **All 15 Shipped MJ Core Flow Agents & Documentation (`metadata/agents/`, `metadata/CLAUDE.md`, `guides/`)**: Upgraded all 8 C1–C8 Core Workflows and all existing shipped Flow agents with TB vertical layouts, shaded phase zones, decision diamonds, callout annotations, crisp connector pills, and 100% compiler equivalence (preserving User Onboarding's unreachable `Permission Denied - Employees` baseline), plus permanent Shipped Workflow Visual Quality SOP and updated guides.
+
+### Patch Changes
+
+- a753621: Add the `@memberjunction/diagram-core/formats` import/export codecs (`.vsdx`, `.drawio`, `.lucid` Standard Import, all five Mermaid dialects, and reconstructed SVG) with strict XXE/ZIP-bomb hardening, and add the `CreateDiagramArchiveAdapter` implementation and opt-in strict ZIP validation options (`RejectDuplicateNames`, `StrictHeaderValidation`, `OpcCanonicalDuplicateCheck`) in `@memberjunction/artifacts-core` while preserving default Office archive extraction behavior.
+- b744825: Add MJ Whiteboard native Diagram & Workflow embedded widgets (with slot-bound signed frozen fallbacks, shared orthogonal obstacle-avoiding card connectors, and alignment snap guides) and Knowledge Hub 1-click "Send Subgraph to MJ Diagram" (accessible keyboard/pointer multiselect, scope preview, allowlisted DTO conversion, creation-time reauthorization, single-flight double-click protection, and Library deep-link retry).
+- 2fb1a39: Add distinct 16x16 SVG geometric shape icons for every diagram stencil and annotation across L0/L1/Angular/React palettes, deduplicate built-in Sticky Note and Callout entries so they appear exclusively under Annotations, refine canvas dot-grid contrast with semantic design tokens, and add a per-document `ShowGrid` canvas toggle persisted inside the Diagram JSON document, CRDT metadata, and frozen scene projections.
+- 5aa05e8: Lift Media Studio and Media Player to framework-free L0 models/state and L1 Vanilla DOM controllers (`MJMediaPlayerController`, `MJMediaStudioController`) in `@memberjunction/artifacts-core`, add React 19 `L1R`/`L2R` wrappers (`MJMediaPlayer`, `MJMediaStudio`, `MJConnectedMediaPlayer`, `MJConnectedMediaStudio`) in `@memberjunction/artifacts-react`, thin Angular `<mj-media-player>` and `<mj-media-studio>` wrappers to delegate to the shared L1 controllers, wire interactive Media Studio & Media Player tabs into `@memberjunction/react-display-showcase`, and expand unit, deterministic integration (`IT260` `MAS6`), and browser regression (`T196`–`T200`) test coverage.
+- 0fc1764: Add per-production configurable TTS model, vendor, voice, Brand Kit inheritance, and provider-capability-aware audio settings to Media Studio driven live by active TTS models in `MJ: AI Models`, with full L0/L1 Vanilla DOM, React 19 L1R/L2R (`@memberjunction/artifacts-react`), Angular L3A (`<mj-media-tts-settings>`), `GeminiAudioGenerator`, OpenAI TTS voice/instruction improvements, and `MediaStudio.GetTTSCatalog` / `MediaStudio.PreviewTTSVoice` Remote Operations.
+- 08f9c75: Add MJ Diagrams Studio (`<mj-diagram-studio>`), scoped Diagram CRDT presence, pure leaf capability and preview/messaging adapters, opt-in agent authorization policies, Explorer layout worker bootstrap, review/import/card/diff panels, and registered `DiagramArtifactViewerPlugin` with Workflow fallback precedence.
+- Updated dependencies [2109c11]
+- Updated dependencies [a043941]
+- Updated dependencies [a753621]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [2fb1a39]
+- Updated dependencies [9dac291]
+- Updated dependencies [8cb6ecf]
+  - @memberjunction/diagram-core@6.3.0-edge.9
+  - @memberjunction/workflow-studio-core@6.3.0-edge.9
+  - @memberjunction/financial-math@6.3.0-edge.9
+  - @memberjunction/markdown-core@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Minor Changes

@@ -1,5 +1,77 @@
 # @memberjunction/ng-data-viewer
 
+## 6.3.0-edge.9
+
+### Minor Changes
+
+- b09fde2: Declared (virtual) columns: an entity's `Configuration.AdditionalSchemaInfo` (or `additionalSchemaInfo.json`) can declare columns CodeGen calculates in the base view or adds to the table, and settings for existing fields.
+  - Eleven junction and action entities gain a `RecordName` name field, and four entities gain an `EntityAction` name column.
+  - A name field someone pinned by hand stays the name, also when an upgrade adds a declared one; CodeGen warns about it.
+  - A declared column is hidden from users who may not read what it is built from, and from everyone when it reads a server-only field, or an encrypted field the API may not decrypt.
+  - CodeGen applies and retracts value lists, and materializes base views, only for entities in the schemas it manages.
+  - A comment that quotes a hidden declared column or is anchored to one is hidden from the same users, and a comment is refused when the server cannot read the record to check it.
+  - `spDeleteUnneededEntityFields` keeps the field of every declared column until CodeGen has finished removing the column.
+  - Only a metadata push may set `Entity.Configuration.AdditionalSchemaInfo`, and only CodeGen may set `EntityField.Configuration.DeclaredColumn`.
+  - `GetEntityRecordNames` makes one query per entity batch and reports a failed lookup separately from "no name".
+  - `baseViewExcludedFields` no longer leaves out other computed columns.
+  - On PostgreSQL, user search covers a declared text column that is marked searchable, although its field has no recorded length.
+  - On PostgreSQL, rewriting a base view keeps the grants and the comment a database administrator gave it.
+  - Sort, date and total pickers in views no longer offer fields hidden from the user.
+
+### Patch Changes
+
+- a043941: Delegate Hierarchy Canvas TB/LR placement, explicit Department/Division group sizing (`AutoSizeDiagramGroups`), orthogonal link routing (`ComputeDiagramRoutes`), viewport pan/zoom/fit math, and concrete SVG / browser Canvas 2D PNG exports in `@memberjunction/display-core` and `@memberjunction/ng-hierarchy-canvas` to `@memberjunction/diagram-core` while preserving radial/focus semantics, public Angular `@Input`/`@Output` compatibility, cancelable drag/keyboard reparenting, and Explorer ERD & hierarchy consumer contracts (`@memberjunction/ng-hierarchy-tree`, `@memberjunction/ng-data-viewer`, `@memberjunction/ng-core-entity-forms`, `@memberjunction/ng-dashboards`).
+- b744825: Add MJ Whiteboard native Diagram & Workflow embedded widgets (with slot-bound signed frozen fallbacks, shared orthogonal obstacle-avoiding card connectors, and alignment snap guides) and Knowledge Hub 1-click "Send Subgraph to MJ Diagram" (accessible keyboard/pointer multiselect, scope preview, allowlisted DTO conversion, creation-time reauthorization, single-flight double-click protection, and Library deep-link retry).
+- Updated dependencies [7b03e2c]
+- Updated dependencies [91c8f10]
+- Updated dependencies [dfb7548]
+- Updated dependencies [2c38356]
+- Updated dependencies [45830d2]
+- Updated dependencies [b09fde2]
+- Updated dependencies [5bed7dd]
+- Updated dependencies [2109c11]
+- Updated dependencies [a043941]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [b744825]
+- Updated dependencies [e4faf5f]
+- Updated dependencies [5db905b]
+- Updated dependencies [49c0e2c]
+- Updated dependencies [bb702c3]
+- Updated dependencies [5c4b582]
+- Updated dependencies [f60591d]
+- Updated dependencies [9dac291]
+- Updated dependencies [489bca4]
+- Updated dependencies [89077b6]
+- Updated dependencies [d2c28ec]
+- Updated dependencies [8cb6ecf]
+- Updated dependencies [ff885d9]
+- Updated dependencies [ff750f8]
+- Updated dependencies [b1ad22f]
+- Updated dependencies [fdd066b]
+- Updated dependencies [bf182b1]
+- Updated dependencies [14c53f6]
+- Updated dependencies [a5054b0]
+  - @memberjunction/core@6.3.0-edge.9
+  - @memberjunction/viewing-core@6.3.0-edge.9
+  - @memberjunction/display-core@6.3.0-edge.9
+  - @memberjunction/ng-hierarchy-canvas@6.3.0-edge.9
+  - @memberjunction/ng-graph-view@6.3.0-edge.9
+  - @memberjunction/ng-ui-components@6.3.0-edge.9
+  - @memberjunction/global@6.3.0-edge.9
+  - @memberjunction/ng-calendar@6.3.0-edge.9
+  - @memberjunction/ng-base-types@6.3.0-edge.9
+  - @memberjunction/ng-card-gallery@6.3.0-edge.9
+  - @memberjunction/ng-charts@6.3.0-edge.9
+  - @memberjunction/ng-cluster-scatter@6.3.0-edge.9
+  - @memberjunction/ng-data-grid@6.3.0-edge.9
+  - @memberjunction/ng-gantt@6.3.0-edge.9
+  - @memberjunction/ng-kanban@6.3.0-edge.9
+  - @memberjunction/ng-map@6.3.0-edge.9
+  - @memberjunction/ng-pivot@6.3.0-edge.9
+  - @memberjunction/ng-timeline@6.3.0-edge.9
+  - @memberjunction/ng-word-cloud@6.3.0-edge.9
+  - @memberjunction/ui-primitives-core@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Minor Changes

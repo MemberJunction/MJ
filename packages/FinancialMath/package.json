@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/financial-math",
   "type": "module",
-  "version": "6.3.0-edge.8",
+  "version": "6.3.0-edge.9",
   "description": "Pure TypeScript fixed-precision decimal accounting primitives, Excel-compatible TVM & statistical functions, and seeded correlated Monte Carlo simulation for MemberJunction (browser, server, and Yjs safe).",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

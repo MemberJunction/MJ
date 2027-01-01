@@ -1,5 +1,164 @@
 # @memberjunction/ng-conversations
 
+## 6.3.0-edge.9
+
+### Minor Changes
+
+- 5bed7dd: Explicit access grants for AI agents, AI skills, MCP server connections and file storage accounts:
+  - Agent, skill, MCP server connection and file storage account permissions get a grant type: `Everyone`, `Role` or `User`. Access comes from explicit grants, plus the record owner, Owner-type users and the system user. `Everyone` grants apply to signed-in users, not anonymous ones.
+  - The migration writes explicit rows for existing records so current access carries over, and shipped agents and skills carry `Everyone` grants in metadata. Related row-level security filters use the same rule.
+  - When a new permission row sets only `UserID` or `RoleID`, the server sets `Type` to match. A saved grant can't be moved to another record.
+  - Creators of new MCP connections and storage accounts get a grant row, saved together with the record.
+  - Deleting a storage account or an AI skill also deletes its permission rows in the same transaction.
+  - Open App installs, upgrades and `mj sync push` give catalog agents and skills that arrive with no permission rows an `Everyone` grant and a deprecation warning. When the records can't be read reliably, the step is skipped with a warning.
+  - Default permissions for the `UI` role are updated in metadata.
+  - The agent, skill and storage permission panels show and offer `Everyone` grants.
+
+  Upgrade notes:
+  - A record with no permission rows is available only to its owner, Owner-type users and the system user.
+  - Grants on shipped agents and skills can be changed by Owner-type users and the system user. Grants on MCP connections and storage accounts can also be changed by users who hold modify (MCP) or write (storage) access through a grant; they can only grant access they hold themselves, and only Owner-type users and the system user can change `Everyone` grants. Entity-level permission on the permission tables alone is not enough.
+  - MCP connection access comes only from explicit grants, ownership, Owner-type users and the system user.
+  - Voice sessions always run through a co-agent (the shipped Realtime Co-Agent unless another is configured). An agent pinned to a web widget after the upgrade therefore needs grants for the widget's guest role (`Widget Guest`) on the agent, its co-agent and its parent agents. Colleague agents listed in a co-agent's configuration that were open to everyone before the upgrade also need a grant for the guest role. Widget guests are anonymous, so `Everyone` grants do not reach them.
+
+- ca5e5af: Introduce the MJ Diagrams 4th office pillar and unify Workflow Studio visual overlays across MemberJunction with zero database schema migrations:
+  - **L0/L1 Diagram Engine & Isolated Multi-Format Codecs (`@memberjunction/diagram-core`, `./formats`, `./dom`)**: Schema version 2 multi-page/multi-layer `DiagramDocument`, shared immutable `BuildDiagramScene` and concrete palette resolver (`ResolveDiagramExportTheme`), deterministic vector SVG and multi-page vector PDF writers, browser `@2x` Canvas 2D PNG export (`PNG_BROWSER_ONLY` server guard), cancellable module Web Worker layout runner, and XXE/ZIP-bomb-hardened `.vsdx`, `.drawio`, `.lucid`, 5-dialect Mermaid, and SVG import/export.
+  - **CRDT Collaboration, Frozen FLS Projection & Opt-In Tool Inheritance (`@memberjunction/artifacts-core`, `@memberjunction/core-entities`, `@memberjunction/core-entities-server`, `@memberjunction/server`, `@memberjunction/ai-agents`, `@memberjunction/ai-core-plus`)**: Leaf `RoomKind: 'diagram' | 'workflow'` rooms with keyed `Y.Map` roots, deterministic `MaterializeDiagram` repair, selective undo, `ProjectDiagramForFreeze` card masking (`"Restricted card"`) and Workflow secret stripping, typed `Mutates`/`Permission` tool definitions, `DiagramToolLibrary`, opt-in immediate-parent inheritance (`JSON -> Diagram -> Workflow`), and `Diagram Builder` AI skill + Realtime `ArtifactWorkspace` presence.
+  - **Standalone Studio, 4-Pillar Library & Unified Workflow Studio (`@memberjunction/ng-diagram-studio`, `@memberjunction/ng-artifacts`, `@memberjunction/ng-workflow-studio`, `@memberjunction/ng-flow-editor`, `@memberjunction/ng-conversations`, `@memberjunction/ng-explorer-core`, `@memberjunction/ng-core-entity-forms`, `@memberjunction/workflow-studio-core`)**: New L2A `<mj-diagram-studio>`, registered `DiagramArtifactViewerPlugin`, 4-pillar Library Create (`Docs · Sheets · Slides · Diagrams`) and connected-drive transfer, Workflow lifted visual overlays (`AIAgent.TypeConfiguration.diagram`), decorative annotation palette, concise 2–5 word connector pills (`EdgesByPathID[*].Label`), and refreshed class-registration manifests.
+  - **All 15 Shipped MJ Core Flow Agents & Documentation (`metadata/agents/`, `metadata/CLAUDE.md`, `guides/`)**: Upgraded all 8 C1–C8 Core Workflows and all existing shipped Flow agents with TB vertical layouts, shaded phase zones, decision diamonds, callout annotations, crisp connector pills, and 100% compiler equivalence (preserving User Onboarding's unreachable `Permission Denied - Employees` baseline), plus permanent Shipped Workflow Visual Quality SOP and updated guides.
+
+- d2c28ec: Add two complementary Explorer and Chat navigation primitives:
+  1. **Pluggable Entity → App Record Opener Registry (`BaseEntityRecordOpener`)**: `NavigationService.OpenEntityRecord` now resolves priority-ordered `BaseEntityRecordOpener` subclasses (registered via `@RegisterClassEx`, with lazy chunk discovery and `{ ForceEntityForm: true }` opt-out for raw-table surfaces like Data Explorer) before falling back to the generic Entity Form. Ships built-in `InboxThreadRecordOpener` (`MJ: Inbox Threads`) and `InboxMessageRecordOpener` (`MJ: Inbox Messages`, minimal `ResultType: 'simple'`, `Fields: ['ThreadID']` lookup) so clicking Inbox citations opens Unified Inbox zoomed directly to `?thread=<id>`.
+  2. **Direct `OpenApp` Navigation Chips in Chat**: Extends `@memberjunction/ai-core-plus` and `@memberjunction/ng-conversations` to parse, sanitize (rejecting prototype-pollution keys, unsafe schemes, control characters, and XSS), and render both `@{type:"app",...}` and `[[app:...]]` inline app-navigation chips, bubbling a Router-free `(OpenApp)` event up to Explorer Chat hosts wired to `NavigationService.SwitchToAppByNameOrID`, with matching guidance in the Loop agent system prompt and Inbox Management skill.
+
+- b70c735: Add typed `Mutates` and `Permission` classification across all artifact tool libraries, implement `DiagramToolLibrary` (read/CRUD/groups/annotations/layout/Brand Kit/import-export/atomic batch/NW-3 comments & suggestions) and guarded Workflow visual tools, switch `GovernedArtifactService` and `ArtifactToolManager` to opt-in immediate-parent tool inheritance atomically with `Diagram` (`ParentID=JSON`) and `Workflow` (`ParentID=Diagram`) artifact type metadata, add `DiagramTransferEngine` and Library connected-drive transfer/conversion (including multi-page export, bulk folder/collection dispatch, strict target-type checks, and conversion warning/loss reporting), and complete the four-pillar Library UI with Diagrams category filtering, internal-only share enforcement, 680px drawer support, and `pageId`/`elementId` deep-link `NavigationAnchor` round-trip. (Note: `PR1-S41` Diagram Builder AI Skill and `PR1-S42` Realtime channel & presence cursor wiring are owned by slice `PR1-M06` per `epic-manifest.json`.)
+- 024dae9: Retire the standalone `Record Digests` application and relocate its three surfaces to their native MJExplorer homes:
+  - **Entity Record Forms**: Add unpinned-by-default `RecordDigestsToolbarAction` (`Key: 'digests'`, `Order: 68`), right-side slide-in drawer rendering the digest inside MJ's real MJ Doc Viewer (`<mj-markdown-artifact-viewer>`) with an **Open in MJ Docs** button, Citations & Source Provenance rail, immutable `vN-1 <-> vN` diff toggle, and live build cancellation, plus a strictly self-hiding wildcard `RecordDigestFormPanel` (`slot: 'after-fields'`).
+  - **Knowledge Hub -> `Digests`**: Mount `RecordDigestStudioResource` immediately after `Feature Pipelines` with immutable-ID multi-type switching, Draft creation with required Reader Role selection, atomic `TransactionGroup` Revision CAS policy persistence, and a **View Batch Runs** cross-link.
+  - **Admin -> `System & Dev` -> `Record Processes`**: Generalize `RecordProcessesQueueResource` across all 8 `RecordProcess.WorkType` workloads with per-process scoped run/schedule queries, `ProcessScheduleState` slot hydration, authoritative control transitions, and `?workType=` / `?processId=` deep links.
+  - **Security & Library Isolation**: Enforce `BuildUser ∩ ReaderRole` entity and field-level security intersection in `RecordDigestEngine`, authorize form discovery via `RecordDigest.GetHistory`, ensure `System Only` Record Digest artifacts stay excluded from Library browse/shared feeds, and ship dual-engine SQL Server & PostgreSQL retirement migrations covering all incoming `Application` foreign keys plus `guides/RECORD_DIGESTS_GUIDE.md`.
+
+### Patch Changes
+
+- b744825: Add MJ Whiteboard native Diagram & Workflow embedded widgets (with slot-bound signed frozen fallbacks, shared orthogonal obstacle-avoiding card connectors, and alignment snap guides) and Knowledge Hub 1-click "Send Subgraph to MJ Diagram" (accessible keyboard/pointer multiselect, scope preview, allowlisted DTO conversion, creation-time reauthorization, single-flight double-click protection, and Library deep-link retry).
+- 7966021: Remove the post-dismiss guided tour hint toast when closing a tour or offer, and declutter the Library "Start Creating" strip by removing the Data Query tile and grouping Image, Video, and Audio Production under a single Media Production tile with a dedicated Media format picker tab in the Library create dialog.
+- 0fc1764: Add per-production configurable TTS model, vendor, voice, Brand Kit inheritance, and provider-capability-aware audio settings to Media Studio driven live by active TTS models in `MJ: AI Models`, with full L0/L1 Vanilla DOM, React 19 L1R/L2R (`@memberjunction/artifacts-react`), Angular L3A (`<mj-media-tts-settings>`), `GeminiAudioGenerator`, OpenAI TTS voice/instruction improvements, and `MediaStudio.GetTTSCatalog` / `MediaStudio.PreviewTTSVoice` Remote Operations.
+- 6d352bd: Optimize Library workspace initial load and reload performance across server and client:
+  - Batch collection ancestry permission checks (`ResolveCollectionAncestryPermissionsBatch`) across bounded per-depth `RunViews` chunks with user-scoped request memoization, in-flight coalescing, defensive return copies, and synchronous cache invalidation (`InvalidatePermissionMemos`) on collection and share mutations.
+  - Preserve case sensitivity for non-UUID host primary keys in `ArtifactPermissionEngine` batch fallback resolution.
+  - Replace per-row N+1 permission loops in all six artifact and collection `PostRunView` server hooks (`MJ: Artifacts`, `MJ: Artifact Versions`, `MJ: Artifact Permissions`, `MJ: Collections`, `MJ: Collection Permissions`, `MJ: Collection Artifacts`) with batched permission resolution.
+  - Reduce Library initial load round-trips by parallelizing `ArtifactMetadataEngine.Config`, folding depth-1 child collection lookup into Batch 2, consolidating shared/collection version queries, and passing `SkipTotalRowCount: true` on non-paged auxiliary queries.
+  - Exclude `Configuration` blobs from initial Library version metadata queries and lazily hydrate card previews and poster URLs via `IntersectionObserver` as cards enter the viewport, with principal/environment scope isolation on change detection.
+  - Memoize `FilteredItems`/`FilteredCollections`, eliminate O(N^2) card selection checks, and apply `content-visibility: auto` to Library cards.
+
+- fdd066b: Sign-in, authorization and server default updates:
+  - One shared rule for how the built-in system and anonymous users are handled on every sign-in path: MJServer, the MCP server, the A2A server and API keys.
+  - API key and magic-link invite records are created and changed through the server's own services.
+  - New `userHandling.requireVerifiedEmail` setting. It is on in the config a new install starts from, the server logs a warning at startup when it is off, and `guides/AUTH_PROVIDER_VERIFIED_EMAIL_SETUP.md` covers provider setup.
+  - Consistent authorization checks across a set of GraphQL resolvers and remote operations.
+  - Read limits: `MaxViewRows` defaults to 100,000, `MaxQueryRows` (10,000) applies to ad-hoc SQL, `0` turns a row limit off (the byte limit still applies), and errors name the limit that applied.
+  - Rate limiting is on by default, with a per-IP limit and a per-user GraphQL limit applied after sign-in. `rateLimiting.trustProxy` sets Express's `trust proxy` for deployments behind a load balancer.
+  - `StrictBoolean()` in `@memberjunction/config` replaces `z.coerce.boolean()` in config schemas.
+  - New package `@memberjunction/nunjucks-sandbox`, used by every package that renders Nunjucks templates. `@memberjunction/templates` keeps its existing exports.
+
+  Upgrade notes:
+  - The user named in `scheduledJobs.systemUserEmail` is the system user. It can't sign in with a token or use an API key. If an install set a real person's address there, change it to a dedicated address.
+  - Config booleans accept `true`/`false`, `1`/`0`, `yes`/`no`, `y`/`n` and `on`/`off`, in any case. Any other value stops the server at startup with a message naming the setting. `ENABLE_INTROSPECTION=1` or `ENABLE_INTROSPECTION=TRUE` now turns introspection on; before, only the exact value `true` did.
+  - Rate limiting is on by default. Behind a load balancer or proxy, set `rateLimiting.trustProxy` so each client gets its own allowance.
+  - Prompt run options that change how a prompt runs (system prompt, model or configuration overrides, response format, validation and logging options) need Update permission on `MJ: AI Prompts`.
+
+- Updated dependencies [de4e013]
+- Updated dependencies [7b03e2c]
+- Updated dependencies [91c8f10]
+- Updated dependencies [b50cb91]
+- Updated dependencies [dfb7548]
+- Updated dependencies [2c38356]
+- Updated dependencies [0f4c647]
+- Updated dependencies [d131c0f]
+- Updated dependencies [45830d2]
+- Updated dependencies [2f3929d]
+- Updated dependencies [b09fde2]
+- Updated dependencies [5bed7dd]
+- Updated dependencies [2109c11]
+- Updated dependencies [a043941]
+- Updated dependencies [a753621]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [b744825]
+- Updated dependencies [2fb1a39]
+- Updated dependencies [e4faf5f]
+- Updated dependencies [5db905b]
+- Updated dependencies [68dde59]
+- Updated dependencies [49c0e2c]
+- Updated dependencies [4213d60]
+- Updated dependencies [79e78ad]
+- Updated dependencies [bb702c3]
+- Updated dependencies [5c4b582]
+- Updated dependencies [f60591d]
+- Updated dependencies [e2e3f20]
+- Updated dependencies [5aa05e8]
+- Updated dependencies [0fc1764]
+- Updated dependencies [9dac291]
+- Updated dependencies [489bca4]
+- Updated dependencies [89077b6]
+- Updated dependencies [d2c28ec]
+- Updated dependencies [6d352bd]
+- Updated dependencies [08f9c75]
+- Updated dependencies [b70c735]
+- Updated dependencies [8cb6ecf]
+- Updated dependencies [d9f9681]
+- Updated dependencies [024dae9]
+- Updated dependencies [ff885d9]
+- Updated dependencies [ff750f8]
+- Updated dependencies [b1ad22f]
+- Updated dependencies [fdd066b]
+- Updated dependencies [bf182b1]
+- Updated dependencies [14c53f6]
+- Updated dependencies [84c62db]
+- Updated dependencies [c9e096d]
+  - @memberjunction/core-entities@6.3.0-edge.9
+  - @memberjunction/ai-core-plus@6.3.0-edge.9
+  - @memberjunction/core@6.3.0-edge.9
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.9
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.9
+  - @memberjunction/ng-artifacts@6.3.0-edge.9
+  - @memberjunction/ng-base-forms@6.3.0-edge.9
+  - @memberjunction/ng-react@6.3.0-edge.9
+  - @memberjunction/ai-engine-base@6.3.0-edge.9
+  - @memberjunction/conversations-runtime@6.3.0-edge.9
+  - @memberjunction/diagram-core@6.3.0-edge.9
+  - @memberjunction/artifacts-core@6.3.0-edge.9
+  - @memberjunction/ng-diagram-studio@6.3.0-edge.9
+  - @memberjunction/ng-whiteboard@6.3.0-edge.9
+  - @memberjunction/whiteboard-core@6.3.0-edge.9
+  - @memberjunction/workflow-studio-core@6.3.0-edge.9
+  - @memberjunction/ng-media-player@6.3.0-edge.9
+  - @memberjunction/ng-ui-components@6.3.0-edge.9
+  - @memberjunction/global@6.3.0-edge.9
+  - @memberjunction/ng-shared-generic@6.3.0-edge.9
+  - @memberjunction/ai@6.3.0-edge.9
+  - @memberjunction/ng-testing@6.3.0-edge.9
+  - @memberjunction/ng-base-types@6.3.0-edge.9
+  - @memberjunction/ng-code-editor@6.3.0-edge.9
+  - @memberjunction/ng-connected-accounts@6.3.0-edge.9
+  - @memberjunction/ng-notifications@6.3.0-edge.9
+  - @memberjunction/ng-resource-permissions@6.3.0-edge.9
+  - @memberjunction/ng-task-graph-editor@6.3.0-edge.9
+  - @memberjunction/ng-tasks@6.3.0-edge.9
+  - @memberjunction/ng-user-routines@6.3.0-edge.9
+  - @memberjunction/realtime-runtime@6.3.0-edge.9
+  - @memberjunction/ai-agent-client@6.3.0-edge.9
+  - @memberjunction/ng-avatar-studio@6.3.0-edge.9
+  - @memberjunction/ng-forms@6.3.0-edge.9
+  - @memberjunction/ng-realtime-channels@6.3.0-edge.9
+  - @memberjunction/ng-composer@6.3.0-edge.9
+  - @memberjunction/ng-container-directives@6.3.0-edge.9
+  - @memberjunction/interactive-component-types@6.3.0-edge.9
+  - @memberjunction/ng-markdown@6.3.0-edge.9
+  - @memberjunction/ng-realtime-media@6.3.0-edge.9
+  - @memberjunction/ai-realtime-client@6.3.0-edge.9
+  - @memberjunction/ng-agent-client@6.3.0-edge.9
+  - @memberjunction/connected-accounts-core@6.3.0-edge.9
+  - @memberjunction/record-preview-core@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Minor Changes

@@ -1,5 +1,54 @@
 # @memberjunction/ng-realtime-widget
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- Updated dependencies [7b03e2c]
+- Updated dependencies [91c8f10]
+- Updated dependencies [b50cb91]
+- Updated dependencies [dfb7548]
+- Updated dependencies [2c38356]
+- Updated dependencies [0f4c647]
+- Updated dependencies [45830d2]
+- Updated dependencies [b09fde2]
+- Updated dependencies [5bed7dd]
+- Updated dependencies [2109c11]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [b744825]
+- Updated dependencies [e4faf5f]
+- Updated dependencies [5db905b]
+- Updated dependencies [7966021]
+- Updated dependencies [49c0e2c]
+- Updated dependencies [bb702c3]
+- Updated dependencies [5c4b582]
+- Updated dependencies [f60591d]
+- Updated dependencies [0fc1764]
+- Updated dependencies [489bca4]
+- Updated dependencies [89077b6]
+- Updated dependencies [d2c28ec]
+- Updated dependencies [6d352bd]
+- Updated dependencies [b70c735]
+- Updated dependencies [8cb6ecf]
+- Updated dependencies [024dae9]
+- Updated dependencies [ff885d9]
+- Updated dependencies [ff750f8]
+- Updated dependencies [b1ad22f]
+- Updated dependencies [fdd066b]
+- Updated dependencies [bf182b1]
+- Updated dependencies [14c53f6]
+- Updated dependencies [84c62db]
+  - @memberjunction/ai-core-plus@6.3.0-edge.9
+  - @memberjunction/core@6.3.0-edge.9
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.9
+  - @memberjunction/ng-conversations@6.3.0-edge.9
+  - @memberjunction/ng-ui-components@6.3.0-edge.9
+  - @memberjunction/global@6.3.0-edge.9
+  - @memberjunction/ng-shared-generic@6.3.0-edge.9
+  - @memberjunction/ai@6.3.0-edge.9
+  - @memberjunction/realtime-runtime@6.3.0-edge.9
+  - @memberjunction/ng-realtime-channels@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Minor Changes

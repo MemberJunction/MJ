@@ -1,5 +1,120 @@
 # @memberjunction/ng-inbox-workspace
 
+## 6.3.0-edge.9
+
+### Minor Changes
+
+- b50cb91: Add dedicated Agent Inboxes section in the Unified Inbox (excluded from Combined View by default, with `?account=` URL round-trip and quarantine/provenance banners), lift the Simple My Agents Overview into L0/L1 `@memberjunction/agent-ux-core`, L1R `@memberjunction/agent-ux-react`, and L3A `@memberjunction/ng-agents` with an ultra-thin L4A Explorer host, and back overview loading, handle updates, and safety preset application with server-enforced Remotable Operations (`AgentInbox.GetAgentOverview`, `AgentInbox.UpdateAgentHandle`, `AgentInbox.ApplyPolicyPreset`).
+- b09fde2: Declared (virtual) columns: an entity's `Configuration.AdditionalSchemaInfo` (or `additionalSchemaInfo.json`) can declare columns CodeGen calculates in the base view or adds to the table, and settings for existing fields.
+  - Eleven junction and action entities gain a `RecordName` name field, and four entities gain an `EntityAction` name column.
+  - A name field someone pinned by hand stays the name, also when an upgrade adds a declared one; CodeGen warns about it.
+  - A declared column is hidden from users who may not read what it is built from, and from everyone when it reads a server-only field, or an encrypted field the API may not decrypt.
+  - CodeGen applies and retracts value lists, and materializes base views, only for entities in the schemas it manages.
+  - A comment that quotes a hidden declared column or is anchored to one is hidden from the same users, and a comment is refused when the server cannot read the record to check it.
+  - `spDeleteUnneededEntityFields` keeps the field of every declared column until CodeGen has finished removing the column.
+  - Only a metadata push may set `Entity.Configuration.AdditionalSchemaInfo`, and only CodeGen may set `EntityField.Configuration.DeclaredColumn`.
+  - `GetEntityRecordNames` makes one query per entity batch and reports a failed lookup separately from "no name".
+  - `baseViewExcludedFields` no longer leaves out other computed columns.
+  - On PostgreSQL, user search covers a declared text column that is marked searchable, although its field has no recorded length.
+  - On PostgreSQL, rewriting a base view keeps the grants and the comment a database administrator gave it.
+  - Sort, date and total pickers in views no longer offer fields hidden from the user.
+
+- 8722e04: Fix type errors in the inbox user-preference tests, and write the Pages action metadata IDs in uppercase so the CodeGen drift gate passes.
+- f60591d: Add opt-in mailbox snooze folder/label mirroring (`MJ Snoozed`) across Microsoft Graph (Outlook), Gmail, and LocalJson providers with metadata-driven `SupportsSnoozeFolderMirror` capability, user preference `Inbox.MirrorSnoozeToFolder` (default `false`), durable per-message reconciliation, and deterministic integration test coverage (`IT262`).
+- e2e3f20: Add scheduled background sync for inbound-capable Unified Inbox accounts (Outlook, shared mailboxes, Microsoft Teams, Gmail, MJ Collaboration, and Agent Inboxes) with ten guarded SQL Server & PostgreSQL atomic lease, transactional write-fencing, bookkeeping, claim-fenced ACID reauth notification delivery, reconnect reset, and live-anchor config stored procedures plus `TR_InboxAccount_GuardOperationalUpdate`; strict per-owner and scoped background principal isolation; resumable Gmail and Teams pagination with anchored watermarks; bounded concurrency with jitter/backoff/Retry-After cooldown preservation; explicit stage-tracked ingestion crash recovery; open-browser quiet coexistence with generated `InboxSyncAccountInput.Automatic` foreground fallback; Chief of Staff overnight briefing action (`Get Inbox Briefing Summary`); and fail-closed batched `Work Surface Poll` overlap deduplication.
+- c9e096d: Add Unified Multi-Account Availability, Governed AI Agent Scheduling Actions, and MJ Pages Public & Team Booking Links (`/book/{profile}/{event}`).
+  - **Dual-DB Schema & Stored Busy Projection (`migrations/v6/` + `migrations-pg/v6/*.pg.sql`)**: Introduces 7 scheduling & booking tables (`CalendarAvailabilityAccount`, `CalendarAvailabilityProjection`, `AvailabilitySchedule`, `SchedulingHostPool`, `SchedulingHostPoolMember`, `SchedulingEventType`, `SchedulingBooking`) and extends `PublicEndpoint.ResourceType` with `'Booking'`. Maintains privacy-stripped `{ StartAt, EndAt, BusyStatus }` windows across opted-in accounts (`Both` | `PublicOnly` | `OwnerOnly`) without storing or exposing event titles or attendees.
+  - **L0/L1/L1R/L3A Scheduling & Booking UI (`@memberjunction/scheduling-core`, `@memberjunction/scheduling-react`, `@memberjunction/ng-inbox-workspace`, `@memberjunction/ng-dashboards`, `@memberjunction/react-display-showcase`)**: Adds DST-safe IANA timezone & interval availability math, Owner vs Colleague privacy-projected Team Scheduling Assistant inside Unified Inbox (`?view=scheduling`), and One-on-One / Collective / Round-Robin booking widget in Angular, React 19, and React Display Showcase.
+  - **Governed AI Agent Scheduling Actions & Concurrency-Safe Booking Engine (`@memberjunction/inbox-server`)**: Adds `Find Unified Availability`, `Find Mutual Meeting Times`, `Schedule Calendar Invite`, and `Reschedule or Cancel Booking` actions plus 6 Inbox scheduling Remote Operations. Enforces per-host `ConsentStatus` + `PolicyRevision`, sorted transaction-scoped DB locks (`sp_getapplock` / `pg_advisory_xact_lock`), Hold-First + Risk-Based 6-digit OTP verification, two-phase host-only calendar dispatch, async conferencing fallback, and single-use HMAC-SHA256 revision-bound manage links.
+  - **Public & Team Booking Edge (`@memberjunction/server`)**: Mounts pre-auth `/book/:profile/:event` SSR booking pages and `/booking/v1/*` + `/booking/page-island.js` endpoints (strictly separate from `/meet/*`), serving anonymous slot queries exclusively from Stored Busy Projection with per-request nonce CSP, rate limiting, honeypot protection, and zero-leak slot payloads.
+  - **3-Layer Testing (`IT266` + `T203`)**: Adds deterministic SQL Server & PostgreSQL integration checks (Functional, Concurrency Lock Race, Cyber/AuthZ/Consent/Zero-Leak) and MJ Explorer regression test `T203`.
+
+### Patch Changes
+
+- ad93126: Add an instance-scoped L0 `CalendarWindowCache` and smart adjacent prefetch planner to `@memberjunction/calendar-core` and wire it into the Unified Inbox Calendar workspace (`@memberjunction/inbox-core`, `@memberjunction/inbox-react`, `@memberjunction/ng-inbox`, `@memberjunction/ng-inbox-workspace`) with merged window coverage, stable event deduplication, TTL + bounded LRU eviction, per-user/account scope isolation, in-flight request deduplication, mutation invalidation, and manual toolbar refresh.
+- 68dde59: Persist all Unified Inbox and Calendar per-user UI preferences inside the strongly-typed `InboxUserSettings` JSON document stored in `MJ: User Settings` (`Inbox/UserSettings`) via `UserInfoEngine`:
+  - Add `Stream` (`UnreadOnly`, `HasAttachmentsOnly`, `ActiveView`, `ActiveUserViewID`, `ChannelTypeID`), `Calendar` (`ViewMode`, `ShowMyDayRail`, `HiddenCalendarSourceIDs`, `SchedulingOpen`, `SchedulingSubView`), and `Layout.ListCollapsed` to `InboxUserSettings` and `InboxWorkspaceLayoutPrefs`, and fix `ParseInboxUserSettings` / `SerializeInboxUserSettings` so `ShowMyDayRail` and `CalendarViewMode` are no longer dropped on serialize/parse.
+  - Wire every Inbox & Calendar UI toggle in `MJInboxWorkspaceController` and `MJInboxConnectedWorkspaceComponent` to persist via `UserInfoEngine` with JSON deduplication, synchronous-when-loaded hydration before initial fetch, `pagehide`/`visibilitychange`/`ngOnDestroy` flush via `FlushPendingSettings()`, explicit URL deep-link precedence, and graceful handling of stale saved IDs.
+  - Delegate server-side `InboxUserSettings` parsing/serialization in `@memberjunction/inbox-server` to `@memberjunction/inbox-core` so server-side triage steering updates never strip client UI preferences.
+
+- c416f75: Fix remaining #8601 test-type and Source guards CI failures for the edge.9 release:
+  - Update `InboxAccountRow` and `InboxMessageRow` mock fixtures in `@memberjunction/ng-inbox-workspace` (`mj-inbox-workspace.dom.test.ts`) and typed mock internals in `@memberjunction/ng-dashboards` (`agent-inbox-1e-simple-my-agents.test.ts`) so `test:types` passes cleanly with zero errors.
+  - Move the three `*.dom.test.ts` suites out of `__tests__/` into `src/dom/` in `@memberjunction/agent-ux-core`, `@memberjunction/filter-core`, and `@memberjunction/inbox-core` (and include `src/**/*.dom.test.ts` in `packages/UI/inbox-core/vitest.config.ts`) so `check-dom-spec-placement.mjs` passes and all DOM suites execute.
+  - Add solid `.component.dom.test.ts` suites for all five new `#8601` Angular Generic components in `@memberjunction/ng-agents` (`MJAgentGuidedSetupWizardComponent`, `MJAgentRuleBuilderSimulatorComponent`, `MJAgentSetupHelperComponent`, `MJAgentSimpleOverviewComponent`, and `MJCommsTurnkeySetupComponent`), bringing the Generic DOM coverage ratchet down from 137 to 132 (within the `--max-none=134` gate).
+
+- 222197a: Fix top-left Calendar workspace switcher pill requiring two clicks on initial transition from Inbox. Clear the active Inbox thread selection when entering Calendar mode (and restore it on return to Inbox), prevent `ApplyNavigationState` and async initial data settlement from snapping Calendar back to a thread view via `ThreadMatchesView`, keep `MJInboxConnectedWorkspaceComponent` input trackers aligned with emitted view state while skipping thread queries in Calendar mode, and clear `?thread=` query parameters for Calendar view in `InboxDashboardResourceComponent`.
+- db29064: Fix Scheduling tab connected calendar availability, default profile slug derivation, and Create Booking Link form layout and bindings:
+  - Automatically include active connected M365/Google calendars from `MJ: User Connected Accounts` (and active calendar `MJ: Inbox Accounts`) in Unified Availability with live privacy-stripped free/busy fallback and best-effort busy-only projection when no projection rows exist yet.
+  - Prefer the user's display name (`SanitizeBookingSlug(name)`) over email local-part in `DeriveDefaultProfileSlug`.
+  - Fix Duration `<select>` default selection binding (`30 minutes`), make the Create Booking Link form grid wrap cleanly without right-edge clipping, and harden Host Pool lookup/reuse and save error reporting.
+- 953f32c: Remove hardcoded ICF demo fixtures from `<mj-inbox-scheduling-panel>` and wire both Unified Availability & Team Scheduler and Public & Team Booking Links (`/book`) to 100% real live MJ data via `this.ProviderToUse`, including loading skeletons, real empty states with `OpenConnectedAccountsRequested` CTA, real connected calendar discovery/enablement, colleague search with consent handling, and real `MJ: Scheduling Event Types` booking link management and live preview.
+- 3ffd2a8: Upgrade Unified Inbox attachment preview tiles to render real lazily hydrated raster image thumbnails (via `IntersectionObserver` and a bounded LRU object-URL cache with deterministic `URL.revokeObjectURL` teardown), inline `<video>` and `<audio>` players with single-active playback coordination and Preview Pane expansion across L0/L1 DOM, React 19 (`L1R`), and Angular (`L1A`/`L3A`), plus magic-byte raster thumbnail verification and expanded provider support across Teams `hostedContents`, Outlook, Gmail, OneDrive/SharePoint, and LocalJson.
+- f076491: Add thread list multi-select (hover/active checkboxes, Cmd/Ctrl+Click, Shift+Click range, Select All visible, Esc clear), unobtrusive Bulk Action Bar, and capability-aware cross-provider Bulk Right-Click Context Menu; reconcile stale locally-unread Microsoft Teams threads ranked past the top-25 page and treat verified outbound-newest chats as read when Graph omits or lags viewpoint; and modernize and collapse Compose/Reply formatting toolbars by default behind a sleek metadata-driven `Aa` toggle while keeping rich-text keyboard shortcuts active.
+- d914fb5: Switch Unified Inbox left-rail view badges to the standard unread-focused convention: show unread thread count (`InboxUnread`) on Inbox (hidden when `0`, subtly emphasized when `> 0`, with a `"<unread> unread · <total> total"` tooltip), show active counts on Needs Reply, Snoozed, and Starred only when `> 0`, and omit noisy left-rail badges on Archive, Sent, and Attachments while preserving counts in the center list header.
+- 7559c6b: Unify Unified Inbox, Calendar, and Scheduling into a single-row 3-tab Option C morphing workspace switcher (`Inbox | Calendar | Scheduling`), removing the redundant outer `.mj-inbox-mode-strip` header while preserving single-click transitions, URL query-param round-trips, and `UserInfoEngine` preference persistence. Also add adaptive density formatting in `@memberjunction/calendar-core` so short (`<= 40 min`) timed calendar cards render as a crisp single horizontal row with comfortable `64px/hour` slot heights and automatic narrow-width title priority.
+- f343fae: Add Core User Calendars in Unified Inbox across Microsoft Graph, Google Calendar, and LocalJson providers with capability-gated Week/Day/Agenda views, collapsible My Day split rail, live cross-calendar meeting invite conflict detection, read-only Meeting Prep Dossier, and React/Angular L0–L4A wrappers.
+- a5054b0: Consolidate Data Viewing and Unified Inbox calendars onto a single canonical L0/L1 calendar stack (`@memberjunction/calendar-core`) with thin Angular (`@memberjunction/ng-calendar`, L1A) and React 19 (`@memberjunction/calendar-react`, L1R) adapters. Multi-account Inbox features (calendar sources sidebar, mini-month, conflict indicators, RSVP actions, live current-time line, loading skeleton, and Meeting Prep Dossier drawer) are strictly prop/event-gated and disabled by default so Data Viewing surfaces remain clean and 100% backwards-compatible. Eliminates duplicated calendar engines, DOM controllers, and CSS across `@memberjunction/inbox-core`, `@memberjunction/display-core`, `@memberjunction/inbox-react`, and `@memberjunction/mobile-app`, and documents the standing Lift-and-Gate anti-reinvention rule in `guides/UI_LAYERING_GUIDE.md`.
+- Updated dependencies [de4e013]
+- Updated dependencies [7b03e2c]
+- Updated dependencies [91c8f10]
+- Updated dependencies [b50cb91]
+- Updated dependencies [dfb7548]
+- Updated dependencies [2c38356]
+- Updated dependencies [d131c0f]
+- Updated dependencies [45830d2]
+- Updated dependencies [ad93126]
+- Updated dependencies [2f3929d]
+- Updated dependencies [b09fde2]
+- Updated dependencies [5bed7dd]
+- Updated dependencies [2109c11]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [e4faf5f]
+- Updated dependencies [5db905b]
+- Updated dependencies [68dde59]
+- Updated dependencies [c416f75]
+- Updated dependencies [222197a]
+- Updated dependencies [49c0e2c]
+- Updated dependencies [4213d60]
+- Updated dependencies [953f32c]
+- Updated dependencies [79e78ad]
+- Updated dependencies [bb702c3]
+- Updated dependencies [5c4b582]
+- Updated dependencies [3ffd2a8]
+- Updated dependencies [f60591d]
+- Updated dependencies [f076491]
+- Updated dependencies [d914fb5]
+- Updated dependencies [e2e3f20]
+- Updated dependencies [7559c6b]
+- Updated dependencies [f343fae]
+- Updated dependencies [0fc1764]
+- Updated dependencies [489bca4]
+- Updated dependencies [345e3d8]
+- Updated dependencies [89077b6]
+- Updated dependencies [d2c28ec]
+- Updated dependencies [6d352bd]
+- Updated dependencies [08f9c75]
+- Updated dependencies [8cb6ecf]
+- Updated dependencies [d9f9681]
+- Updated dependencies [024dae9]
+- Updated dependencies [ff750f8]
+- Updated dependencies [b1ad22f]
+- Updated dependencies [fdd066b]
+- Updated dependencies [bf182b1]
+- Updated dependencies [14c53f6]
+- Updated dependencies [84c62db]
+- Updated dependencies [a5054b0]
+- Updated dependencies [c9e096d]
+  - @memberjunction/core-entities@6.3.0-edge.9
+  - @memberjunction/core@6.3.0-edge.9
+  - @memberjunction/inbox-core@6.3.0-edge.9
+  - @memberjunction/ng-inbox@6.3.0-edge.9
+  - @memberjunction/calendar-core@6.3.0-edge.9
+  - @memberjunction/scheduling-core@6.3.0-edge.9
+  - @memberjunction/global@6.3.0-edge.9
+  - @memberjunction/ng-base-types@6.3.0-edge.9
+  - @memberjunction/ng-connected-accounts@6.3.0-edge.9
+  - @memberjunction/record-preview-core@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Minor Changes

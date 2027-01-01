@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/pii-presidio",
-  "version": "6.3.0-edge.8",
+  "version": "6.3.0-edge.9",
   "type": "module",
   "description": "Stage-2 PII detection using a private Microsoft Presidio Analyzer endpoint.",
   "main": "dist/index.js",
@@ -33,6 +33,6 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/pii-protection": "6.3.0-edge.8"
+    "@memberjunction/pii-protection": "6.3.0-edge.9"
   }
 }

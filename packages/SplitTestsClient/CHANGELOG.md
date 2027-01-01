@@ -1,5 +1,11 @@
 # @memberjunction/split-tests-client
 
+## 6.3.0-edge.9
+
+### Minor Changes
+
+- 5c4b582: Add MJ Core Rubric Criterion Graded Examples (`MJ: Rubric Criterion Examples` with draft immutability trigger, Patch versioning, historical ContentHash preservation, anti-verbosity prompt anchor rendering, and Rubric Builder UI), automated `SupersedesEvaluationID` forwarding in `RubricEngine`, and `Form` target support in Split Tests (`CK_SplitTest_TargetKind` + `SplitTestSurfaceKind` + `CreateAndPartitionSplitTestAction`) with paired PostgreSQL migration.
+
 ## 6.3.0-edge.8
 
 ## 6.3.0-edge.7

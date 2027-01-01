@@ -1,5 +1,16 @@
 # @memberjunction/ai-vertex
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- Updated dependencies [0fc1764]
+- Updated dependencies [ff750f8]
+- Updated dependencies [84c62db]
+  - @memberjunction/ai-gemini@6.3.0-edge.9
+  - @memberjunction/global@6.3.0-edge.9
+  - @memberjunction/ai@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Patch Changes

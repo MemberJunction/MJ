@@ -1,5 +1,34 @@
 # @memberjunction/testing-harbor
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- Updated dependencies [de4e013]
+- Updated dependencies [7b03e2c]
+- Updated dependencies [2c38356]
+- Updated dependencies [d131c0f]
+- Updated dependencies [2f3929d]
+- Updated dependencies [b09fde2]
+- Updated dependencies [5bed7dd]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [68dde59]
+- Updated dependencies [4213d60]
+- Updated dependencies [79e78ad]
+- Updated dependencies [5c4b582]
+- Updated dependencies [e2e3f20]
+- Updated dependencies [0fc1764]
+- Updated dependencies [489bca4]
+- Updated dependencies [6d352bd]
+- Updated dependencies [08f9c75]
+- Updated dependencies [d9f9681]
+- Updated dependencies [024dae9]
+- Updated dependencies [ff750f8]
+- Updated dependencies [b1ad22f]
+- Updated dependencies [fdd066b]
+- Updated dependencies [c9e096d]
+  - @memberjunction/core-entities@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Minor Changes

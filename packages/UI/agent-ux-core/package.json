@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/agent-ux-core",
-  "version": "6.3.0-edge.8",
+  "version": "6.3.0-edge.9",
   "description": "Headless L0 view-models and L1 vanilla DOM controllers for MemberJunction Agent Inboxes and My Agents UX.",
   "type": "module",
   "mjUILayer": "L0",
@@ -48,6 +48,6 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/filter-core": "6.3.0-edge.8"
+    "@memberjunction/filter-core": "6.3.0-edge.9"
   }
 }

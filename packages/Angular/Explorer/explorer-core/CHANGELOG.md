@@ -1,5 +1,163 @@
 # Change Log - @memberjunction/ng-explorer-core
 
+## 6.3.0-edge.9
+
+### Minor Changes
+
+- 2c38356: Add 4-step Guided Agent Setup wizard, 5-step Turnkey Communications Setup screen, conversation-pinned CapabilityEnvelopeJSON enforcement across chat/resume/realtime sessions, scoped Agent Instance Setup actions, and caller-identity verification in BaseAgentManagementAction.
+- b09fde2: Declared (virtual) columns: an entity's `Configuration.AdditionalSchemaInfo` (or `additionalSchemaInfo.json`) can declare columns CodeGen calculates in the base view or adds to the table, and settings for existing fields.
+  - Eleven junction and action entities gain a `RecordName` name field, and four entities gain an `EntityAction` name column.
+  - A name field someone pinned by hand stays the name, also when an upgrade adds a declared one; CodeGen warns about it.
+  - A declared column is hidden from users who may not read what it is built from, and from everyone when it reads a server-only field, or an encrypted field the API may not decrypt.
+  - CodeGen applies and retracts value lists, and materializes base views, only for entities in the schemas it manages.
+  - A comment that quotes a hidden declared column or is anchored to one is hidden from the same users, and a comment is refused when the server cannot read the record to check it.
+  - `spDeleteUnneededEntityFields` keeps the field of every declared column until CodeGen has finished removing the column.
+  - Only a metadata push may set `Entity.Configuration.AdditionalSchemaInfo`, and only CodeGen may set `EntityField.Configuration.DeclaredColumn`.
+  - `GetEntityRecordNames` makes one query per entity batch and reports a failed lookup separately from "no name".
+  - `baseViewExcludedFields` no longer leaves out other computed columns.
+  - On PostgreSQL, user search covers a declared text column that is marked searchable, although its field has no recorded length.
+  - On PostgreSQL, rewriting a base view keeps the grants and the comment a database administrator gave it.
+  - Sort, date and total pickers in views no longer offer fields hidden from the user.
+
+- ca5e5af: Introduce the MJ Diagrams 4th office pillar and unify Workflow Studio visual overlays across MemberJunction with zero database schema migrations:
+  - **L0/L1 Diagram Engine & Isolated Multi-Format Codecs (`@memberjunction/diagram-core`, `./formats`, `./dom`)**: Schema version 2 multi-page/multi-layer `DiagramDocument`, shared immutable `BuildDiagramScene` and concrete palette resolver (`ResolveDiagramExportTheme`), deterministic vector SVG and multi-page vector PDF writers, browser `@2x` Canvas 2D PNG export (`PNG_BROWSER_ONLY` server guard), cancellable module Web Worker layout runner, and XXE/ZIP-bomb-hardened `.vsdx`, `.drawio`, `.lucid`, 5-dialect Mermaid, and SVG import/export.
+  - **CRDT Collaboration, Frozen FLS Projection & Opt-In Tool Inheritance (`@memberjunction/artifacts-core`, `@memberjunction/core-entities`, `@memberjunction/core-entities-server`, `@memberjunction/server`, `@memberjunction/ai-agents`, `@memberjunction/ai-core-plus`)**: Leaf `RoomKind: 'diagram' | 'workflow'` rooms with keyed `Y.Map` roots, deterministic `MaterializeDiagram` repair, selective undo, `ProjectDiagramForFreeze` card masking (`"Restricted card"`) and Workflow secret stripping, typed `Mutates`/`Permission` tool definitions, `DiagramToolLibrary`, opt-in immediate-parent inheritance (`JSON -> Diagram -> Workflow`), and `Diagram Builder` AI skill + Realtime `ArtifactWorkspace` presence.
+  - **Standalone Studio, 4-Pillar Library & Unified Workflow Studio (`@memberjunction/ng-diagram-studio`, `@memberjunction/ng-artifacts`, `@memberjunction/ng-workflow-studio`, `@memberjunction/ng-flow-editor`, `@memberjunction/ng-conversations`, `@memberjunction/ng-explorer-core`, `@memberjunction/ng-core-entity-forms`, `@memberjunction/workflow-studio-core`)**: New L2A `<mj-diagram-studio>`, registered `DiagramArtifactViewerPlugin`, 4-pillar Library Create (`Docs · Sheets · Slides · Diagrams`) and connected-drive transfer, Workflow lifted visual overlays (`AIAgent.TypeConfiguration.diagram`), decorative annotation palette, concise 2–5 word connector pills (`EdgesByPathID[*].Label`), and refreshed class-registration manifests.
+  - **All 15 Shipped MJ Core Flow Agents & Documentation (`metadata/agents/`, `metadata/CLAUDE.md`, `guides/`)**: Upgraded all 8 C1–C8 Core Workflows and all existing shipped Flow agents with TB vertical layouts, shaded phase zones, decision diamonds, callout annotations, crisp connector pills, and 100% compiler equivalence (preserving User Onboarding's unreachable `Permission Denied - Employees` baseline), plus permanent Shipped Workflow Visual Quality SOP and updated guides.
+
+- d2c28ec: Add two complementary Explorer and Chat navigation primitives:
+  1. **Pluggable Entity → App Record Opener Registry (`BaseEntityRecordOpener`)**: `NavigationService.OpenEntityRecord` now resolves priority-ordered `BaseEntityRecordOpener` subclasses (registered via `@RegisterClassEx`, with lazy chunk discovery and `{ ForceEntityForm: true }` opt-out for raw-table surfaces like Data Explorer) before falling back to the generic Entity Form. Ships built-in `InboxThreadRecordOpener` (`MJ: Inbox Threads`) and `InboxMessageRecordOpener` (`MJ: Inbox Messages`, minimal `ResultType: 'simple'`, `Fields: ['ThreadID']` lookup) so clicking Inbox citations opens Unified Inbox zoomed directly to `?thread=<id>`.
+  2. **Direct `OpenApp` Navigation Chips in Chat**: Extends `@memberjunction/ai-core-plus` and `@memberjunction/ng-conversations` to parse, sanitize (rejecting prototype-pollution keys, unsafe schemes, control characters, and XSS), and render both `@{type:"app",...}` and `[[app:...]]` inline app-navigation chips, bubbling a Router-free `(OpenApp)` event up to Explorer Chat hosts wired to `NavigationService.SwitchToAppByNameOrID`, with matching guidance in the Loop agent system prompt and Inbox Management skill.
+
+- b70c735: Add typed `Mutates` and `Permission` classification across all artifact tool libraries, implement `DiagramToolLibrary` (read/CRUD/groups/annotations/layout/Brand Kit/import-export/atomic batch/NW-3 comments & suggestions) and guarded Workflow visual tools, switch `GovernedArtifactService` and `ArtifactToolManager` to opt-in immediate-parent tool inheritance atomically with `Diagram` (`ParentID=JSON`) and `Workflow` (`ParentID=Diagram`) artifact type metadata, add `DiagramTransferEngine` and Library connected-drive transfer/conversion (including multi-page export, bulk folder/collection dispatch, strict target-type checks, and conversion warning/loss reporting), and complete the four-pillar Library UI with Diagrams category filtering, internal-only share enforcement, 680px drawer support, and `pageId`/`elementId` deep-link `NavigationAnchor` round-trip. (Note: `PR1-S41` Diagram Builder AI Skill and `PR1-S42` Realtime channel & presence cursor wiring are owned by slice `PR1-M06` per `epic-manifest.json`.)
+- d9f9681: Add MemberJunction core Record Digests primitive (`MJ: Record Digest Types`, `MJ: Record Digest Type Sources`, `MJ: Record Digest Epoches`, `MJ: Record Digest Documents`, `MJ: Record Digests`, `MJ: Record Digest Citations`, `MJ: Record Digest Requests`), distributed work-queue Record Processes (`MJ: Process Run Items`, `MJ: Process Schedule States`, RSP-1..RSP-4 fixes, hard run-level cost caps, deterministic evenly-spread & `LastDay` scheduling), dual-engine SQL Server & PostgreSQL migrations (`pg-migrate-v2`), `ArtifactGraphIndexer` managed-artifact no-index exclusion, `RecordDigest.*` Remote Operations, `Build Record Digest` Action, and L0/L1/L1R/L1A/L3A Record Digests UI surfaces across React Display Showcase and MJ Explorer.
+- 024dae9: Retire the standalone `Record Digests` application and relocate its three surfaces to their native MJExplorer homes:
+  - **Entity Record Forms**: Add unpinned-by-default `RecordDigestsToolbarAction` (`Key: 'digests'`, `Order: 68`), right-side slide-in drawer rendering the digest inside MJ's real MJ Doc Viewer (`<mj-markdown-artifact-viewer>`) with an **Open in MJ Docs** button, Citations & Source Provenance rail, immutable `vN-1 <-> vN` diff toggle, and live build cancellation, plus a strictly self-hiding wildcard `RecordDigestFormPanel` (`slot: 'after-fields'`).
+  - **Knowledge Hub -> `Digests`**: Mount `RecordDigestStudioResource` immediately after `Feature Pipelines` with immutable-ID multi-type switching, Draft creation with required Reader Role selection, atomic `TransactionGroup` Revision CAS policy persistence, and a **View Batch Runs** cross-link.
+  - **Admin -> `System & Dev` -> `Record Processes`**: Generalize `RecordProcessesQueueResource` across all 8 `RecordProcess.WorkType` workloads with per-process scoped run/schedule queries, `ProcessScheduleState` slot hydration, authoritative control transitions, and `?workType=` / `?processId=` deep links.
+  - **Security & Library Isolation**: Enforce `BuildUser ∩ ReaderRole` entity and field-level security intersection in `RecordDigestEngine`, authorize form discovery via `RecordDigest.GetHistory`, ensure `System Only` Record Digest artifacts stay excluded from Library browse/shared feeds, and ship dual-engine SQL Server & PostgreSQL retirement migrations covering all incoming `Application` foreign keys plus `guides/RECORD_DIGESTS_GUIDE.md`.
+
+### Patch Changes
+
+- 9479376: Bridge MJ Core scheduling (`/book`), MJ Meet rooms, calendar event links, AI Memory follow-up task writers, and Explorer's Meet Home BizApps merge shim:
+  - Fix schema drift in `meet-home-bizapps-merge.ts` (`Name`, `StartsAt`, `EndsAt`, `TimeZone`, `OrganizerPersonID`, `'InProgress'`, metadata-gated `CoreMeetingID`, avoiding direct writes to server-managed `VideoMeetingID`).
+  - Bridge `/book` scheduling bookings to `MJ: Calendar Event Links` (canonical `ICalUID`), provision real `MJ: Meetings` LiveKit rooms via `MJMeetProvider` when `LocationMode === 'MJMeet'`, and dispatch strongly-typed post-booking lifecycle hooks (`BaseSchedulingBookingCreatedHandler` + `MJGlobal` events) with zero Core → BizApps compile coupling.
+  - Extract pluggable `@RegisterClassEx` `BaseMeetingFollowUpTaskWriter` / `IBaseMeetingFollowUpTaskWriter` strategy in `meet-ai-memory-operations.ts` (defaulting to Core `MJ: Tasks` at effective priority `0` so downstream apps can target `MJ_BizApps_Tasks: Tasks`).
+  - Add `guides/MEETINGS_ARCHITECTURE_GUIDE.md` documenting the 4-Tier Meetings Architecture, correlation keys, extension seams, IS-A subtype authoring, and testing patterns, indexed in `guides/README.md`.
+
+- 7966021: Remove the post-dismiss guided tour hint toast when closing a tour or offer, and declutter the Library "Start Creating" strip by removing the Data Query tile and grouping Image, Video, and Audio Production under a single Media Production tile with a dedicated Media format picker tab in the Library create dialog.
+- Updated dependencies [86b37a2]
+- Updated dependencies [de4e013]
+- Updated dependencies [7b03e2c]
+- Updated dependencies [91c8f10]
+- Updated dependencies [b50cb91]
+- Updated dependencies [dfb7548]
+- Updated dependencies [2c38356]
+- Updated dependencies [0f4c647]
+- Updated dependencies [d131c0f]
+- Updated dependencies [45830d2]
+- Updated dependencies [2f3929d]
+- Updated dependencies [b09fde2]
+- Updated dependencies [5bed7dd]
+- Updated dependencies [2109c11]
+- Updated dependencies [a043941]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [b744825]
+- Updated dependencies [2fb1a39]
+- Updated dependencies [e4faf5f]
+- Updated dependencies [5db905b]
+- Updated dependencies [7966021]
+- Updated dependencies [68dde59]
+- Updated dependencies [c416f75]
+- Updated dependencies [222197a]
+- Updated dependencies [49c0e2c]
+- Updated dependencies [4213d60]
+- Updated dependencies [79e78ad]
+- Updated dependencies [bb702c3]
+- Updated dependencies [5c4b582]
+- Updated dependencies [f60591d]
+- Updated dependencies [e2e3f20]
+- Updated dependencies [7559c6b]
+- Updated dependencies [f343fae]
+- Updated dependencies [5aa05e8]
+- Updated dependencies [0fc1764]
+- Updated dependencies [489bca4]
+- Updated dependencies [89077b6]
+- Updated dependencies [d2c28ec]
+- Updated dependencies [6d352bd]
+- Updated dependencies [08f9c75]
+- Updated dependencies [b70c735]
+- Updated dependencies [8cb6ecf]
+- Updated dependencies [d9f9681]
+- Updated dependencies [024dae9]
+- Updated dependencies [ff885d9]
+- Updated dependencies [ff750f8]
+- Updated dependencies [b1ad22f]
+- Updated dependencies [fdd066b]
+- Updated dependencies [bf182b1]
+- Updated dependencies [14c53f6]
+- Updated dependencies [84c62db]
+- Updated dependencies [c9e096d]
+  - @memberjunction/communication-types@6.3.0-edge.9
+  - @memberjunction/core-entities@6.3.0-edge.9
+  - @memberjunction/ai-core-plus@6.3.0-edge.9
+  - @memberjunction/core@6.3.0-edge.9
+  - @memberjunction/ng-dashboards@6.3.0-edge.9
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.9
+  - @memberjunction/export-engine@6.3.0-edge.9
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.9
+  - @memberjunction/ng-artifacts@6.3.0-edge.9
+  - @memberjunction/ng-base-forms@6.3.0-edge.9
+  - @memberjunction/ng-dashboard-viewer@6.3.0-edge.9
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.9
+  - @memberjunction/ng-react@6.3.0-edge.9
+  - @memberjunction/viewing-core@6.3.0-edge.9
+  - @memberjunction/ai-engine-base@6.3.0-edge.9
+  - @memberjunction/conversations-runtime@6.3.0-edge.9
+  - @memberjunction/ng-conversations@6.3.0-edge.9
+  - @memberjunction/ng-file-storage@6.3.0-edge.9
+  - @memberjunction/ng-record-changes@6.3.0-edge.9
+  - @memberjunction/ng-ai-test-harness@6.3.0-edge.9
+  - @memberjunction/ng-base-application@6.3.0-edge.9
+  - @memberjunction/ng-shared@6.3.0-edge.9
+  - @memberjunction/ng-ui-components@6.3.0-edge.9
+  - @memberjunction/excel-addin@6.3.0-edge.9
+  - @memberjunction/global@6.3.0-edge.9
+  - @memberjunction/ng-auth-services@6.3.0-edge.9
+  - @memberjunction/ng-shared-generic@6.3.0-edge.9
+  - @memberjunction/templates-base-types@6.3.0-edge.9
+  - @memberjunction/entity-communications-client@6.3.0-edge.9
+  - @memberjunction/ng-entity-form-dialog@6.3.0-edge.9
+  - @memberjunction/ng-entity-permissions@6.3.0-edge.9
+  - @memberjunction/ng-explorer-settings@6.3.0-edge.9
+  - @memberjunction/ng-list-detail-grid@6.3.0-edge.9
+  - @memberjunction/ng-base-types@6.3.0-edge.9
+  - @memberjunction/ng-diagnostics@6.3.0-edge.9
+  - @memberjunction/ng-list-management@6.3.0-edge.9
+  - @memberjunction/ng-mj-livekit-room@6.3.0-edge.9
+  - @memberjunction/ng-notifications@6.3.0-edge.9
+  - @memberjunction/ng-query-viewer@6.3.0-edge.9
+  - @memberjunction/ng-record-selector@6.3.0-edge.9
+  - @memberjunction/ng-record-tags@6.3.0-edge.9
+  - @memberjunction/ng-resource-permissions@6.3.0-edge.9
+  - @memberjunction/ng-search@6.3.0-edge.9
+  - @memberjunction/ng-tours@6.3.0-edge.9
+  - @memberjunction/ng-user-avatar@6.3.0-edge.9
+  - @memberjunction/ng-composer@6.3.0-edge.9
+  - @memberjunction/ng-container-directives@6.3.0-edge.9
+  - @memberjunction/ng-conversation-offers@6.3.0-edge.9
+  - @memberjunction/ng-export-service@6.3.0-edge.9
+  - @memberjunction/ng-feedback@6.3.0-edge.9
+  - @memberjunction/interactive-component-types@6.3.0-edge.9
+  - @memberjunction/tours-runtime@6.3.0-edge.9
+  - @memberjunction/ng-pagination@6.3.0-edge.9
+  - @memberjunction/ng-word-cloud@6.3.0-edge.9
+  - @memberjunction/ng-markdown@6.3.0-edge.9
+  - @memberjunction/ng-generic-dialog@6.3.0-edge.9
+  - @memberjunction/ng-realtime-media@6.3.0-edge.9
+  - @memberjunction/lists-base@6.3.0-edge.9
+  - @memberjunction/theme-engine@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Minor Changes

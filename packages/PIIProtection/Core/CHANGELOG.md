@@ -1,5 +1,7 @@
 # @memberjunction/pii-protection
 
+## 6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Minor Changes

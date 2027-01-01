@@ -1,5 +1,44 @@
 # @memberjunction/forms-react
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- Updated dependencies [7b03e2c]
+- Updated dependencies [91c8f10]
+- Updated dependencies [dfb7548]
+- Updated dependencies [2c38356]
+- Updated dependencies [45830d2]
+- Updated dependencies [b09fde2]
+- Updated dependencies [5bed7dd]
+- Updated dependencies [2109c11]
+- Updated dependencies [a043941]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [b744825]
+- Updated dependencies [e4faf5f]
+- Updated dependencies [5db905b]
+- Updated dependencies [49c0e2c]
+- Updated dependencies [bb702c3]
+- Updated dependencies [5c4b582]
+- Updated dependencies [f60591d]
+- Updated dependencies [9dac291]
+- Updated dependencies [489bca4]
+- Updated dependencies [89077b6]
+- Updated dependencies [d2c28ec]
+- Updated dependencies [8cb6ecf]
+- Updated dependencies [ff750f8]
+- Updated dependencies [b1ad22f]
+- Updated dependencies [fdd066b]
+- Updated dependencies [bf182b1]
+- Updated dependencies [14c53f6]
+- Updated dependencies [a5054b0]
+  - @memberjunction/core@6.3.0-edge.9
+  - @memberjunction/entity-forms-core@6.3.0-edge.9
+  - @memberjunction/display-core@6.3.0-edge.9
+  - @memberjunction/global@6.3.0-edge.9
+  - @memberjunction/display-react@6.3.0-edge.9
+  - @memberjunction/forms-core@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Minor Changes

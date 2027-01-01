@@ -1,5 +1,45 @@
 # @memberjunction/ai-provider-bundle
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- Updated dependencies [6eaf076]
+- Updated dependencies [0fc1764]
+  - @memberjunction/ai-anthropic@6.3.0-edge.9
+  - @memberjunction/ai-gemini@6.3.0-edge.9
+  - @memberjunction/ai-openai@6.3.0-edge.9
+  - @memberjunction/ai-recommendations-rex@6.3.0-edge.9
+  - @memberjunction/ai-vectors-pinecone@6.3.0-edge.9
+  - @memberjunction/ai-vertex@6.3.0-edge.9
+  - @memberjunction/ai-assemblyai@6.3.0-edge.9
+  - @memberjunction/ai-deepinfra@6.3.0-edge.9
+  - @memberjunction/ai-elevenlabs@6.3.0-edge.9
+  - @memberjunction/ai-fireworks@6.3.0-edge.9
+  - @memberjunction/ai-inception@6.3.0-edge.9
+  - @memberjunction/ai-llamacpp@6.3.0-edge.9
+  - @memberjunction/ai-minimax@6.3.0-edge.9
+  - @memberjunction/ai-openrouter@6.3.0-edge.9
+  - @memberjunction/ai-siliconflow@6.3.0-edge.9
+  - @memberjunction/ai-zhipu@6.3.0-edge.9
+  - @memberjunction/ai-xai@6.3.0-edge.9
+  - @memberjunction/ai-azure@6.3.0-edge.9
+  - @memberjunction/ai-bedrock@6.3.0-edge.9
+  - @memberjunction/ai-betty-bot@6.3.0-edge.9
+  - @memberjunction/ai-blackforestlabs@6.3.0-edge.9
+  - @memberjunction/ai-cli-harnesses@6.3.0-edge.9
+  - @memberjunction/ai-cerebras@6.3.0-edge.9
+  - @memberjunction/ai-cloudflare@6.3.0-edge.9
+  - @memberjunction/ai-cohere@6.3.0-edge.9
+  - @memberjunction/ai-groq@6.3.0-edge.9
+  - @memberjunction/ai-heygen@6.3.0-edge.9
+  - @memberjunction/ai-inworld@6.3.0-edge.9
+  - @memberjunction/ai-lmstudio@6.3.0-edge.9
+  - @memberjunction/ai-local-embeddings@6.3.0-edge.9
+  - @memberjunction/ai-mistral@6.3.0-edge.9
+  - @memberjunction/ai-ollama@6.3.0-edge.9
+  - @memberjunction/ai-systemone@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Patch Changes

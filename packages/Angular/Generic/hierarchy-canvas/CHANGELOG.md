@@ -1,5 +1,18 @@
 # @memberjunction/ng-hierarchy-canvas
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- a043941: Delegate Hierarchy Canvas TB/LR placement, explicit Department/Division group sizing (`AutoSizeDiagramGroups`), orthogonal link routing (`ComputeDiagramRoutes`), viewport pan/zoom/fit math, and concrete SVG / browser Canvas 2D PNG exports in `@memberjunction/display-core` and `@memberjunction/ng-hierarchy-canvas` to `@memberjunction/diagram-core` while preserving radial/focus semantics, public Angular `@Input`/`@Output` compatibility, cancelable drag/keyboard reparenting, and Explorer ERD & hierarchy consumer contracts (`@memberjunction/ng-hierarchy-tree`, `@memberjunction/ng-data-viewer`, `@memberjunction/ng-core-entity-forms`, `@memberjunction/ng-dashboards`).
+- 9dac291: Add corridor-indexed spatial obstacle A\* orthogonal routing with card/header exclusions, row coordinate pins, terminal cardinality preservation, and bounded degraded rates at 1,000-table scale in `@memberjunction/diagram-core`, adopt `@memberjunction/diagram-core` underneath `@memberjunction/ng-entity-relationship-diagram` (shaded SQL schema group boxes, minimap, alignment/distribution, magnetic snap guides, incremental rerouting, crow's-foot cardinality markers, and `.vsdx`/`.drawio`/Mermaid `erDiagram`/SVG/PNG/JSON exports with forbidden field omission), and pin ERD and hierarchy caller contracts.
+- Updated dependencies [a043941]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [b744825]
+- Updated dependencies [9dac291]
+- Updated dependencies [a5054b0]
+  - @memberjunction/display-core@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Minor Changes

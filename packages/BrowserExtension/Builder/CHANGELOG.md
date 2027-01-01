@@ -1,5 +1,14 @@
 # @memberjunction/browser-extension-builder
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- @memberjunction/browser-extension-core@6.3.0-edge.9
+- @memberjunction/browser-extension-host@6.3.0-edge.9
+- @memberjunction/native-brand-builder@6.3.0-edge.9
+- @memberjunction/theme-engine@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Patch Changes

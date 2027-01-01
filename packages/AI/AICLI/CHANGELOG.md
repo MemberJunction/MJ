@@ -1,5 +1,90 @@
 # @memberjunction/ai-cli
 
+## 6.3.0-edge.9
+
+### Minor Changes
+
+- bb702c3: Flow agents are treated as graphs that run with data, not as agents people chat with.
+  - New Flow agents default to `InvocationMode: 'Sub-Agent'`, and the Flow agents MJ ships are set to it, so they are no longer offered in the chat agent picker, @mentions or agent discovery. The Workflows page, schedules, record triggers, parent agents and the CLI still run them, and an author's explicit `Any` is kept.
+  - A Flow that runs on the task-graph dispatcher now receives the payload it was started with. It used to be dropped, so a scheduled Flow's starting payload reached none of its steps. The Workflows page's Run dialog now sends its starting payload as the run's payload (and still as its data).
+  - A dispatched prompt step can read the run's data by name (`{{ email }}`), as an in-run one could, so the first prompt of a record-triggered Flow can see the record.
+  - A Flow's prompts read the same data whether the Flow runs inside an agent run or on the task-graph dispatcher: `payload` and `_CURRENT_PAYLOAD` can both be read by field and print as JSON, and a prompt-bodied `ForEach` or `While` receives its item as a value rather than as text.
+  - `mj ai agents run` takes `--payload '<json>'` or `--payload-file <path>`, so a Flow can be run with its inputs and no prompt.
+  - Agent Manager and the citizen-builder template now put a Loop agent in front of a Flow when people should start it from chat.
+
+### Patch Changes
+
+- df02284: `mj ai agents run --timeout` is now enforced; it was accepted and ignored. When it elapses the run is cancelled, and the command exits with an error that names the run. The documented default is five minutes, so pass a larger `--timeout` for an agent that takes longer.
+- Updated dependencies [86b37a2]
+- Updated dependencies [de4e013]
+- Updated dependencies [7b03e2c]
+- Updated dependencies [91c8f10]
+- Updated dependencies [b50cb91]
+- Updated dependencies [dfb7548]
+- Updated dependencies [2c38356]
+- Updated dependencies [0f4c647]
+- Updated dependencies [d131c0f]
+- Updated dependencies [6eaf076]
+- Updated dependencies [45830d2]
+- Updated dependencies [2f3929d]
+- Updated dependencies [b09fde2]
+- Updated dependencies [5bed7dd]
+- Updated dependencies [2109c11]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [b744825]
+- Updated dependencies [2fb1a39]
+- Updated dependencies [e4faf5f]
+- Updated dependencies [6a6b684]
+- Updated dependencies [5db905b]
+- Updated dependencies [68dde59]
+- Updated dependencies [9031c11]
+- Updated dependencies [49c0e2c]
+- Updated dependencies [4213d60]
+- Updated dependencies [79e78ad]
+- Updated dependencies [bb702c3]
+- Updated dependencies [5c4b582]
+- Updated dependencies [f60591d]
+- Updated dependencies [e2e3f20]
+- Updated dependencies [0fc1764]
+- Updated dependencies [489bca4]
+- Updated dependencies [89077b6]
+- Updated dependencies [d2c28ec]
+- Updated dependencies [6d352bd]
+- Updated dependencies [08f9c75]
+- Updated dependencies [b70c735]
+- Updated dependencies [8cb6ecf]
+- Updated dependencies [d9f9681]
+- Updated dependencies [024dae9]
+- Updated dependencies [ff750f8]
+- Updated dependencies [48ba4c7]
+- Updated dependencies [b1ad22f]
+- Updated dependencies [fdd066b]
+- Updated dependencies [bf182b1]
+- Updated dependencies [14c53f6]
+- Updated dependencies [84c62db]
+- Updated dependencies [c9e096d]
+  - @memberjunction/ai-agents@6.3.0-edge.9
+  - @memberjunction/core-entities@6.3.0-edge.9
+  - @memberjunction/core-entities-server@6.3.0-edge.9
+  - @memberjunction/core-actions@6.3.0-edge.9
+  - @memberjunction/ai-core-plus@6.3.0-edge.9
+  - @memberjunction/core@6.3.0-edge.9
+  - @memberjunction/ai-anthropic@6.3.0-edge.9
+  - @memberjunction/generic-database-provider@6.3.0-edge.9
+  - @memberjunction/postgresql-dataprovider@6.3.0-edge.9
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.9
+  - @memberjunction/ai-prompts@6.3.0-edge.9
+  - @memberjunction/ai-openai@6.3.0-edge.9
+  - @memberjunction/config@6.3.0-edge.9
+  - @memberjunction/actions@6.3.0-edge.9
+  - @memberjunction/ai@6.3.0-edge.9
+  - @memberjunction/ai-betty@6.3.0-edge.9
+  - @memberjunction/ai-betty-bot@6.3.0-edge.9
+  - @memberjunction/ai-cerebras@6.3.0-edge.9
+  - @memberjunction/ai-groq@6.3.0-edge.9
+  - @memberjunction/ai-mistral@6.3.0-edge.9
+  - @memberjunction/dynamic-packages@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Patch Changes

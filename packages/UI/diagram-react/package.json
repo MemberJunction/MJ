@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/diagram-react",
-  "version": "6.3.0-edge.8",
+  "version": "6.3.0-edge.9",
   "description": "React 19 L1R/L2R wrappers for @memberjunction/diagram-core supporting Editable Custom ERDs and Live Data-Bound Diagrams.",
   "type": "module",
   "mjUILayer": "L1R",
@@ -50,7 +50,7 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/diagram-core": "6.3.0-edge.8"
+    "@memberjunction/diagram-core": "6.3.0-edge.9"
   },
   "peerDependencies": {
     "react": "^19.1.0",

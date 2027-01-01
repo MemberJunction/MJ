@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/tours-server",
   "type": "module",
-  "version": "6.3.0-edge.8",
+  "version": "6.3.0-edge.9",
   "description": "MemberJunction Guided Tours server package — entity subclasses, Remote Operations, server predicates, tour publishing/version snapshotting, and AI Agent Actions",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -16,14 +16,14 @@
   "author": "MemberJunction.com",
   "license": "BUSL-1.1",
   "dependencies": {
-    "@memberjunction/global": "6.3.0-edge.8",
-    "@memberjunction/core": "6.3.0-edge.8",
-    "@memberjunction/core-entities": "6.3.0-edge.8",
-    "@memberjunction/actions-base": "6.3.0-edge.8",
-    "@memberjunction/actions": "6.3.0-edge.8",
-    "@memberjunction/generic-database-provider": "6.3.0-edge.8",
-    "@memberjunction/tours-runtime": "6.3.0-edge.8",
-    "@memberjunction/graph": "6.3.0-edge.8",
+    "@memberjunction/global": "6.3.0-edge.9",
+    "@memberjunction/core": "6.3.0-edge.9",
+    "@memberjunction/core-entities": "6.3.0-edge.9",
+    "@memberjunction/actions-base": "6.3.0-edge.9",
+    "@memberjunction/actions": "6.3.0-edge.9",
+    "@memberjunction/generic-database-provider": "6.3.0-edge.9",
+    "@memberjunction/tours-runtime": "6.3.0-edge.9",
+    "@memberjunction/graph": "6.3.0-edge.9",
     "uuid": "^13.0.1"
   },
   "devDependencies": {

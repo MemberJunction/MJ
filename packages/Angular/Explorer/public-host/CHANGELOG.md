@@ -1,5 +1,13 @@
 # @memberjunction/ng-public-host
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- Updated dependencies [489bca4]
+  - @memberjunction/public-pages-core@6.3.0-edge.9
+  - @memberjunction/theme-engine@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Patch Changes

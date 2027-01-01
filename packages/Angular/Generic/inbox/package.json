@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/ng-inbox",
-  "version": "6.3.0-edge.8",
+  "version": "6.3.0-edge.9",
   "description": "Pure L1A standalone Angular Inbox wrappers mounting the exact Vanilla DOM controllers from @memberjunction/inbox-core/dom. Zero MJ Core, zero Router, zero duplicated markup.",
   "main": "./dist/public-api.js",
   "typings": "./dist/public-api.d.ts",
@@ -25,7 +25,7 @@
   "devDependencies": {
     "@angular/compiler": "21.2.22",
     "@angular/compiler-cli": "21.2.22",
-    "@memberjunction/ng-test-utils": "6.3.0-edge.8",
+    "@memberjunction/ng-test-utils": "6.3.0-edge.9",
     "rimraf": "^5.0.10",
     "vitest": "^4.0.18"
   },
@@ -34,7 +34,7 @@
     "@angular/core": "^21.2.22"
   },
   "dependencies": {
-    "@memberjunction/inbox-core": "6.3.0-edge.8",
+    "@memberjunction/inbox-core": "6.3.0-edge.9",
     "tslib": "^2.8.1"
   },
   "sideEffects": false,

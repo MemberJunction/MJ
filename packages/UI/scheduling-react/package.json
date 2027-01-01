@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/scheduling-react",
-  "version": "6.3.0-edge.8",
+  "version": "6.3.0-edge.9",
   "description": "Pure L1R React 19 wrappers mounting the exact Vanilla DOM controllers from @memberjunction/scheduling-core/dom with zero MJ runtime dependencies and zero duplicated markup.",
   "type": "module",
   "mjUILayer": "L1R",
@@ -38,7 +38,7 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/scheduling-core": "6.3.0-edge.8"
+    "@memberjunction/scheduling-core": "6.3.0-edge.9"
   },
   "peerDependencies": {
     "react": "^19.1.0",

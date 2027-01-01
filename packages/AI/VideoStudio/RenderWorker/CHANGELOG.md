@@ -1,5 +1,14 @@
 # @memberjunction/video-studio-render-worker
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- 0fc1764: Add per-production configurable TTS model, vendor, voice, Brand Kit inheritance, and provider-capability-aware audio settings to Media Studio driven live by active TTS models in `MJ: AI Models`, with full L0/L1 Vanilla DOM, React 19 L1R/L2R (`@memberjunction/artifacts-react`), Angular L3A (`<mj-media-tts-settings>`), `GeminiAudioGenerator`, OpenAI TTS voice/instruction improvements, and `MediaStudio.GetTTSCatalog` / `MediaStudio.PreviewTTSVoice` Remote Operations.
+- 12d5647: Fix the RenderWorker Docker image build. It now copies and builds `@memberjunction/workflow-studio-core`, which `@memberjunction/artifacts-core` depends on.
+- Updated dependencies [0fc1764]
+  - @memberjunction/video-studio-core@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Minor Changes

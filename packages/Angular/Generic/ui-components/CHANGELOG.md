@@ -1,5 +1,12 @@
 # @memberjunction/ng-ui-components
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- ff885d9: Skip no-op ungrounded coordinate clicks during Computer Use trace gating and recording when URL, interactive elements, and decoded screenshot pixels are identical, and focus `<mj-left-nav>`'s resize separator on `mousedown` so keyboard resize (`Arrow`/`Shift+Arrow`) works after clicking the handle.
+  - @memberjunction/ui-primitives-core@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @memberjunction/sql-converter
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- @memberjunction/sql-dialect@6.3.0-edge.9
+- @memberjunction/sqlglot-ts@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Patch Changes

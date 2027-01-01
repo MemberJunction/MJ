@@ -1,5 +1,16 @@
 # @memberjunction/ng-pagination
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- Updated dependencies [a043941]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [b744825]
+- Updated dependencies [9dac291]
+- Updated dependencies [a5054b0]
+  - @memberjunction/display-core@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Patch Changes
