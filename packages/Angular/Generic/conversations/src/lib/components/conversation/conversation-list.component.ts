@@ -144,38 +144,99 @@ interface ListContextMenu {
           } @else {
             @if (showSearch) {
               <div class="search-box">
+                <i class="fas fa-magnifying-glass search-icon" aria-hidden="true"></i>
                 <input
                   #searchInput
                   type="text"
                   class="search-input"
-                  placeholder="Search conversations..."
+                  placeholder="Filter conversations & projects..."
+                  aria-label="Filter conversations and projects"
                   [(ngModel)]="SearchQuery"
                   (keydown)="OnSearchKeydown($event)">
                 @if (IsSearching) {
-                  <button class="search-clear" (click)="ClearSearch()" title="Clear search">
-                    <i class="fas fa-xmark"></i>
+                  <button type="button" class="search-clear" (click)="ClearSearch()" title="Clear filter" aria-label="Clear filter">
+                    <i class="fas fa-xmark" aria-hidden="true"></i>
                   </button>
                 }
               </div>
             }
             @if (ShowHeaderMenu) {
               <div class="header-menu-container">
-                <button class="btn-menu" (click)="ToggleHeaderMenu($event)" title="Options">
-                  <i class="fas fa-ellipsis-v"></i>
+                <button #headerMenuBtn
+                        type="button"
+                        class="btn-menu"
+                        [class.active]="IsHeaderMenuOpen"
+                        (click)="ToggleHeaderMenu($event)"
+                        title="Options"
+                        aria-label="Conversation list options"
+                        aria-haspopup="menu"
+                        [attr.aria-expanded]="IsHeaderMenuOpen">
+                  <i class="fas fa-ellipsis-v" aria-hidden="true"></i>
                 </button>
                 @if (IsHeaderMenuOpen) {
-                  <div class="header-dropdown-menu">
-                    <button class="dropdown-item" (click)="OnRefreshConversationsClick($event)" [disabled]="IsRefreshing">
-                      <i class="fas fa-sync-alt" [class.fa-spin]="IsRefreshing"></i>
+                  <div #headerDropdownMenu
+                       class="header-dropdown-menu"
+                       role="menu"
+                       aria-label="Conversation list options"
+                       (keydown)="OnHeaderMenuKeydown($event)">
+                    <div role="group" aria-label="Sort by">
+                      <div class="dropdown-section-label" role="presentation">Sort by</div>
+                      <button type="button"
+                              role="menuitemradio"
+                              class="dropdown-item"
+                              [class.active]="SortBy === 'date'"
+                              [attr.aria-checked]="SortBy === 'date'"
+                              data-testid="header-menu-sort-date"
+                              [title]="SortBy === 'date' ? (SortDirection === 'asc' ? 'Oldest first — click to reverse' : 'Newest first — click to reverse') : 'Sort by date'"
+                              (click)="OnSortMenuClick('date', $event)">
+                        <i class="fas" [ngClass]="SortIcon('date')" aria-hidden="true"></i>
+                        <span>Sort by Date</span>
+                        @if (SortBy === 'date') {
+                          <span class="dropdown-item-meta">{{ SortDirectionLabel('date') }}</span>
+                          <i class="fas fa-check dropdown-check" aria-hidden="true"></i>
+                        }
+                      </button>
+                      <button type="button"
+                              role="menuitemradio"
+                              class="dropdown-item"
+                              [class.active]="SortBy === 'name'"
+                              [attr.aria-checked]="SortBy === 'name'"
+                              data-testid="header-menu-sort-name"
+                              [title]="SortBy === 'name' ? (SortDirection === 'asc' ? 'A to Z — click to reverse' : 'Z to A — click to reverse') : 'Sort by name'"
+                              (click)="OnSortMenuClick('name', $event)">
+                        <i class="fas" [ngClass]="SortIcon('name')" aria-hidden="true"></i>
+                        <span>Sort by Name</span>
+                        @if (SortBy === 'name') {
+                          <span class="dropdown-item-meta">{{ SortDirectionLabel('name') }}</span>
+                          <i class="fas fa-check dropdown-check" aria-hidden="true"></i>
+                        }
+                      </button>
+                    </div>
+                    <div class="dropdown-divider" role="separator"></div>
+                    <button type="button"
+                            role="menuitem"
+                            class="dropdown-item"
+                            [class.active]="IsQuickFilterOpen || IsSearching"
+                            data-testid="header-menu-quick-filter"
+                            (click)="OnQuickFilterMenuClick($event)">
+                      <i class="fas fa-filter" aria-hidden="true"></i>
+                      <span>{{ !showSearch && IsQuickFilterOpen ? 'Hide quick filter' : 'Quick filter' }}</span>
+                      @if (IsSearching) {
+                        <i class="fas fa-check dropdown-check" aria-hidden="true"></i>
+                      }
+                    </button>
+                    <div class="dropdown-divider" role="separator"></div>
+                    <button type="button" role="menuitem" class="dropdown-item" (click)="OnRefreshConversationsClick($event)" [disabled]="IsRefreshing">
+                      <i class="fas fa-sync-alt" [class.fa-spin]="IsRefreshing" aria-hidden="true"></i>
                       <span>{{ IsRefreshing ? 'Refreshing...' : 'Refresh' }}</span>
                     </button>
-                    <button class="dropdown-item" (click)="OnToggleGroupByClick($event)">
-                      <i class="fas" [class.fa-folder-tree]="GroupBy !== 'project'" [class.fa-list]="GroupBy === 'project'"></i>
+                    <button type="button" role="menuitem" class="dropdown-item" (click)="OnToggleGroupByClick($event)">
+                      <i class="fas" [class.fa-folder-tree]="GroupBy !== 'project'" [class.fa-list]="GroupBy === 'project'" aria-hidden="true"></i>
                       <span>{{ GroupBy === 'project' ? 'Show as flat list' : 'Group by project' }}</span>
                     </button>
                     @if (!IsMobileView) {
-                      <button class="dropdown-item" (click)="OnUnpinSidebarClick($event)">
-                        <i class="fas fa-table-columns"></i>
+                      <button type="button" role="menuitem" class="dropdown-item" (click)="OnUnpinSidebarClick($event)">
+                        <i class="fas fa-table-columns" aria-hidden="true"></i>
                         <span>Hide Sidebar</span>
                       </button>
                     }
@@ -185,23 +246,28 @@ interface ListContextMenu {
             }
           }
         </div>
-        <!-- Sort controls. Live in the header strip, so a host that hides all
-             chrome (showSearch + ShowHeaderMenu both false) gets no sort row.
-             They stay put while selecting, so the list does not jump. -->
-        @if (showSearch || ShowHeaderMenu) {
-          <div class="sort-row">
-            <button class="sort-btn" [class.active]="SortBy === 'date'"
-                    (click)="SetSort('date')"
-                    [title]="SortBy === 'date' ? (SortDirection === 'asc' ? 'Oldest first' : 'Newest first') : 'Sort by date'">
-              <i class="fas" [ngClass]="SortIcon('date')"></i>
-              <span>Date</span>
-            </button>
-            <button class="sort-btn" [class.active]="SortBy === 'name'"
-                    (click)="SetSort('name')"
-                    [title]="SortBy === 'name' ? (SortDirection === 'asc' ? 'A to Z' : 'Z to A') : 'Sort by name'">
-              <i class="fas" [ngClass]="SortIcon('name')"></i>
-              <span>Name</span>
-            </button>
+        @if (!showSearch && IsQuickFilterOpen) {
+          <div class="quick-filter-bar" data-testid="quick-filter-bar">
+            <div class="search-box">
+              <i class="fas fa-magnifying-glass search-icon" aria-hidden="true"></i>
+              <input
+                #quickFilterInput
+                type="text"
+                class="search-input quick-filter-input"
+                data-testid="quick-filter-input"
+                placeholder="Filter conversations & projects..."
+                aria-label="Filter conversations and projects"
+                [(ngModel)]="SearchQuery"
+                (keydown)="OnSearchKeydown($event)">
+              <button type="button"
+                      class="search-clear"
+                      data-testid="quick-filter-clear"
+                      (click)="OnQuickFilterClearClick()"
+                      [title]="IsSearching ? 'Clear filter' : 'Close filter'"
+                      [attr.aria-label]="IsSearching ? 'Clear filter' : 'Close filter'">
+                <i class="fas fa-xmark" aria-hidden="true"></i>
+              </button>
+            </div>
           </div>
         }
       </div>
@@ -255,7 +321,7 @@ interface ListContextMenu {
               <div class="section-title">
                 <i class="fas fa-chevron-right"></i>
                 <span>Projects</span>
-                <span class="section-count-pill">{{ FolderTree.length }}</span>
+                <span class="section-count-pill">{{ VisibleFolderCount }}</span>
               </div>
               <button type="button"
                       class="section-action-btn"
@@ -315,6 +381,12 @@ interface ListContextMenu {
                 <ng-container [ngTemplateOutlet]="conversationItem" [ngTemplateOutletContext]="{ $implicit: conversation }"></ng-container>
               }
             </div>
+          </div>
+        }
+        @if (IsSearching && !HasSearchMatches) {
+          <div class="filter-empty-state" data-testid="filter-empty-state">
+            <i class="fas fa-filter" aria-hidden="true"></i>
+            <span>No conversations or projects match &ldquo;{{ SearchQuery.trim() }}&rdquo;</span>
           </div>
         }
       </div>
@@ -702,7 +774,16 @@ interface ListContextMenu {
     .conversation-list button,
     .conversation-list input { font-family: inherit; }
     .list-header { padding: 8px; border-bottom: 1px solid color-mix(in srgb, var(--conv-list-ink) 10%, transparent); }
-    .search-box { position: relative; flex: 1; min-width: 0; display: flex; }
+    .search-box { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; }
+    .search-icon {
+      position: absolute;
+      left: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      font-size: 12px;
+      color: color-mix(in srgb, var(--conv-list-ink) 50%, transparent);
+      pointer-events: none;
+    }
     .search-clear {
       position: absolute;
       right: 4px;
@@ -722,39 +803,35 @@ interface ListContextMenu {
       cursor: pointer;
       transition: all 0.2s;
     }
-    .sort-row { display: flex; gap: 6px; margin-top: 8px; }
-    .sort-btn {
+    .quick-filter-bar {
+      margin-top: 8px;
       display: flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 10px;
-      background: transparent;
-      border: 1px solid color-mix(in srgb, var(--conv-list-ink) 20%, transparent);
-      border-radius: 6px;
-      color: color-mix(in srgb, var(--conv-list-ink) 70%, transparent);
-      font-size: 12px;
-      cursor: pointer;
-      transition: all 0.2s;
-    }
-    .sort-btn i { font-size: 11px; }
-    .sort-btn:hover { background: var(--conv-list-hover-bg); color: var(--conv-list-ink); }
-    .sort-btn.active {
-      background: color-mix(in srgb, var(--conv-list-accent) 18%, transparent);
-      border-color: var(--conv-list-accent);
-      color: var(--conv-list-ink);
-      font-weight: 600;
     }
     .search-clear:hover { background: color-mix(in srgb, var(--conv-list-ink) 12%, transparent); color: var(--conv-list-ink); }
     .search-input {
+      box-sizing: border-box;
       width: 100%;
-      padding: 8px 28px 8px 12px;
+      padding: 7px 28px 7px 30px;
       background: color-mix(in srgb, var(--conv-list-ink) 10%, transparent);
       border: 1px solid color-mix(in srgb, var(--conv-list-ink) 20%, transparent);
       border-radius: 6px;
       color: var(--conv-list-ink);
       font-size: 13px;
+      line-height: 1.4;
       transition: all 0.2s;
     }
+    .filter-empty-state {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 16px 14px;
+      font-size: 12.5px;
+      line-height: 1.4;
+      color: color-mix(in srgb, var(--conv-list-ink) 60%, transparent);
+    }
+    .filter-empty-state i { font-size: 12px; flex-shrink: 0; opacity: 0.75; }
     .search-input::placeholder { color: color-mix(in srgb, var(--conv-list-ink) 50%, transparent); }
     .search-input:focus { outline: none; background: color-mix(in srgb, var(--conv-list-ink) 15%, transparent); border-color: var(--conv-list-accent); }
     .btn-new-conversation {
@@ -1242,6 +1319,7 @@ interface ListContextMenu {
     .header-menu-container {
       position: relative;
       flex-shrink: 0;
+      margin-left: auto;
     }
 
     .btn-menu {
@@ -1258,17 +1336,18 @@ interface ListContextMenu {
       transition: all 0.2s;
     }
 
-    .btn-menu:hover {
-      background: color-mix(in srgb, var(--conv-list-ink) 10%, transparent);
+    .btn-menu:hover,
+    .btn-menu.active {
+      background: color-mix(in srgb, var(--conv-list-ink) 12%, transparent);
       color: var(--conv-list-ink);
-      border-color: color-mix(in srgb, var(--conv-list-ink) 30%, transparent);
+      border-color: color-mix(in srgb, var(--conv-list-ink) 32%, transparent);
     }
 
     .header-dropdown-menu {
       position: absolute;
       top: calc(100% + 4px);
       right: 0;
-      min-width: 200px;
+      min-width: 224px;
       background: var(--conv-list-bg);
       border: 1px solid color-mix(in srgb, var(--conv-list-ink) 15%, transparent);
       border-radius: 8px;
@@ -1278,16 +1357,33 @@ interface ListContextMenu {
       padding: 4px 0;
     }
 
+    .header-dropdown-menu .dropdown-section-label {
+      padding: 6px 14px 4px;
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: color-mix(in srgb, var(--conv-list-ink) 50%, transparent);
+      user-select: none;
+    }
+
+    .header-dropdown-menu .dropdown-divider {
+      height: 1px;
+      background: color-mix(in srgb, var(--conv-list-ink) 12%, transparent);
+      margin: 4px 0;
+    }
+
     .header-dropdown-menu .dropdown-item {
       width: 100%;
       display: flex;
       align-items: center;
       gap: 10px;
-      padding: 10px 14px;
+      padding: 9px 14px;
       background: transparent;
       border: none;
       color: color-mix(in srgb, var(--conv-list-ink) 85%, transparent);
       font-size: 13px;
+      line-height: 1.4;
       text-align: left;
       cursor: pointer;
       transition: all 0.15s;
@@ -1298,14 +1394,49 @@ interface ListContextMenu {
       color: var(--conv-list-ink);
     }
 
+    .header-dropdown-menu .dropdown-item.active {
+      background: color-mix(in srgb, var(--conv-list-accent) 12%, transparent);
+      color: var(--conv-list-ink);
+      font-weight: 600;
+    }
+
     .header-dropdown-menu .dropdown-item i {
       width: 16px;
       font-size: 13px;
       color: color-mix(in srgb, var(--conv-list-ink) 60%, transparent);
+      flex-shrink: 0;
+      text-align: center;
     }
 
     .header-dropdown-menu .dropdown-item:hover i {
       color: var(--conv-list-ink);
+    }
+
+    .header-dropdown-menu .dropdown-item.active i:first-child {
+      color: var(--conv-list-accent);
+    }
+
+    .header-dropdown-menu .dropdown-item-meta {
+      margin-left: auto;
+      font-size: 11px;
+      font-weight: 500;
+      color: color-mix(in srgb, var(--conv-list-ink) 58%, transparent);
+    }
+
+    .header-dropdown-menu .dropdown-item .dropdown-check {
+      width: auto;
+      margin-left: auto;
+      font-size: 11px;
+      color: var(--conv-list-accent);
+      flex-shrink: 0;
+    }
+
+    .header-dropdown-menu .dropdown-item .dropdown-item-meta + .dropdown-check {
+      margin-left: 6px;
+    }
+
+    .header-dropdown-menu .dropdown-item:hover .dropdown-check {
+      color: var(--conv-list-accent);
     }
 
     .header-dropdown-menu .dropdown-item .shortcut {
@@ -1495,6 +1626,8 @@ interface ListContextMenu {
     .folder-name {
       flex: 0 1 auto;
       min-width: 0;
+      line-height: 1.4;
+      padding: 1px 0;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -1663,8 +1796,11 @@ export class ConversationListComponent implements OnInit, OnDestroy {
    *  search so a hidden filter can't keep silently narrowing the list. */
   @Input()
   set showSearch(value: boolean) {
-    if (!value && this._searchQuery) {
-      this.SearchQuery = ''; // setter rebuilds the groupings
+    if (!value) {
+      this.IsQuickFilterOpen = false;
+      if (this._searchQuery) {
+        this.SearchQuery = ''; // setter rebuilds the groupings
+      }
     }
     this._showSearch = value;
   }
@@ -1853,10 +1989,15 @@ export class ConversationListComponent implements OnInit, OnDestroy {
   private ignoreNextRowClick = false;
 
   public IsHeaderMenuOpen: boolean = false;
+  /** True when the collapsible quick-filter bar under the header is open (used when showSearch is false). */
+  public IsQuickFilterOpen: boolean = false;
 
   public IsRefreshing: boolean = false;
 
   @ViewChild('searchInput') private searchInput?: ElementRef<HTMLInputElement>;
+  @ViewChild('quickFilterInput') private quickFilterInput?: ElementRef<HTMLInputElement>;
+  @ViewChild('headerMenuBtn') private headerMenuBtn?: ElementRef<HTMLButtonElement>;
+  @ViewChild('headerDropdownMenu') private headerDropdownMenu?: ElementRef<HTMLElement>;
   @ViewChild('contextMenuEl') private contextMenuEl?: ElementRef<HTMLElement>;
 
   /** UserInfoEngine key for persisting folder collapse state + group-by mode. */
@@ -1919,11 +2060,34 @@ export class ConversationListComponent implements OnInit, OnDestroy {
     this._searchQuery = value ?? '';
     this.rebuildGroups();
     this.dropHiddenRowsFromSelection();
+    this.cdr.markForCheck();
   }
 
   /** True when a search filter is active. */
   get IsSearching(): boolean {
     return this._searchQuery.trim().length > 0;
+  }
+
+  /** Number of top-level projects currently visible (respects active quick filter). */
+  public get VisibleFolderCount(): number {
+    if (!this.IsSearching) {
+      return this.FolderTree.length;
+    }
+    return this.FolderTree.filter(node => node.hasContent).length;
+  }
+
+  /** True when at least one conversation or project matches the active filter (or no filter is active). */
+  public get HasSearchMatches(): boolean {
+    if (!this.IsSearching) {
+      return true;
+    }
+    if (this.PinnedConversations.length > 0) {
+      return true;
+    }
+    if (this.ShowSectionHeaders && this.GroupBy === 'project') {
+      return this.UngroupedConversations.length > 0 || this.FolderTree.some(node => node.hasContent);
+    }
+    return this.UnpinnedConversations.length > 0;
   }
 
   /** Hand the current filter term to the host to search across every Chat entity. */
@@ -1934,22 +2098,62 @@ export class ConversationListComponent implements OnInit, OnDestroy {
   /** Clears the search box and returns focus to it. */
   public ClearSearch(): void {
     this.SearchQuery = '';
-    this.searchInput?.nativeElement.focus();
+    const input = this.searchInput?.nativeElement ?? this.quickFilterInput?.nativeElement;
+    input?.focus();
   }
 
-  /** Escape in the search box clears it without closing any host overlay. */
-  public OnSearchKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape' && this.IsSearching) {
-      event.stopPropagation();
-      this.ClearSearch();
+  /** Clears active quick-filter text or collapses the filter bar when already empty (restoring focus to the menu button). */
+  public OnQuickFilterClearClick(): void {
+    if (this.IsSearching) {
+      this.SearchQuery = '';
+      this.quickFilterInput?.nativeElement?.focus();
+    } else {
+      this.IsQuickFilterOpen = false;
+      this.restoreHeaderMenuFocus();
     }
+  }
+
+  /** Escape in the filter input clears the query first; pressing Escape again when empty closes the collapsible bar and restores focus. */
+  public OnSearchKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape') {
+      return;
+    }
+    if (this.IsSearching) {
+      event.stopPropagation();
+      this.SearchQuery = '';
+      return;
+    }
+    if (this.IsQuickFilterOpen) {
+      event.stopPropagation();
+      this.IsQuickFilterOpen = false;
+      this.restoreHeaderMenuFocus();
+    }
+  }
+
+  private restoreHeaderMenuFocus(): void {
+    queueMicrotask(() => this.headerMenuBtn?.nativeElement?.focus());
+  }
+
+  private getHeaderMenuItems(): HTMLButtonElement[] {
+    const menuEl = this.headerDropdownMenu?.nativeElement;
+    if (!menuEl) return [];
+    return Array.from(
+      menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled)')
+    );
+  }
+
+  private focusHeaderMenuItem(index: number): void {
+    const items = this.getHeaderMenuItems();
+    if (items.length === 0) return;
+    const clamped = ((index % items.length) + items.length) % items.length;
+    items[clamped]?.focus();
   }
 
   private filterConversations(conversations: MJConversationEntity[]): MJConversationEntity[] {
     if (!this.IsSearching) {
       return conversations;
     }
-    const lowerQuery = this._searchQuery.toLowerCase();
+    const lowerQuery = this._searchQuery.trim().toLowerCase();
     return conversations.filter(c =>
       (c.Name?.toLowerCase().includes(lowerQuery)) ||
       (c.Description?.toLowerCase().includes(lowerQuery))
@@ -2072,6 +2276,11 @@ export class ConversationListComponent implements OnInit, OnDestroy {
 
   @HostListener('document:keydown.escape')
   onDocumentEscape(): void {
+    if (this.IsHeaderMenuOpen) {
+      this.CloseHeaderMenu();
+      this.restoreHeaderMenuFocus();
+      return;
+    }
     if (this.ContextMenu) {
       this.CloseContextMenu();
       return;
@@ -2084,10 +2293,77 @@ export class ConversationListComponent implements OnInit, OnDestroy {
   public ToggleHeaderMenu(event: Event): void {
     event.stopPropagation();
     this.IsHeaderMenuOpen = !this.IsHeaderMenuOpen;
+    if (this.IsHeaderMenuOpen) {
+      this.cdr.detectChanges();
+      queueMicrotask(() => this.focusHeaderMenuItem(0));
+    }
   }
 
   public CloseHeaderMenu(): void {
     this.IsHeaderMenuOpen = false;
+  }
+
+  public OnHeaderMenuKeydown(event: KeyboardEvent): void {
+    const items = this.getHeaderMenuItems();
+    const activeIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      this.focusHeaderMenuItem(activeIdx >= 0 ? activeIdx + 1 : 0);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      this.focusHeaderMenuItem(activeIdx >= 0 ? activeIdx - 1 : items.length - 1);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      this.focusHeaderMenuItem(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      this.focusHeaderMenuItem(items.length - 1);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.CloseHeaderMenu();
+      this.restoreHeaderMenuFocus();
+    } else if (event.key === 'Tab') {
+      this.CloseHeaderMenu();
+    }
+  }
+
+  public OnSortMenuClick(field: ConversationSortBy, event: Event): void {
+    event.stopPropagation();
+    this.SetSort(field);
+    this.CloseHeaderMenu();
+    this.restoreHeaderMenuFocus();
+  }
+
+  public OnQuickFilterMenuClick(event: Event): void {
+    event.stopPropagation();
+    this.CloseHeaderMenu();
+    if (this.showSearch) {
+      queueMicrotask(() => {
+        const el = this.searchInput?.nativeElement;
+        if (el) {
+          el.focus();
+          el.select();
+        }
+      });
+      return;
+    }
+    this.IsQuickFilterOpen = !this.IsQuickFilterOpen;
+    if (!this.IsQuickFilterOpen) {
+      this.SearchQuery = '';
+      this.restoreHeaderMenuFocus();
+    } else {
+      this.cdr.detectChanges();
+      queueMicrotask(() => this.quickFilterInput?.nativeElement?.focus());
+    }
+  }
+
+  public SortDirectionLabel(field: ConversationSortBy): string {
+    if (field === 'date') {
+      return this.SortDirection === 'asc' ? 'Oldest' : 'Newest';
+    }
+    return this.SortDirection === 'asc' ? 'A–Z' : 'Z–A';
   }
 
   public OnToggleGroupByClick(event: Event): void {
@@ -2213,12 +2489,27 @@ export class ConversationListComponent implements OnInit, OnDestroy {
   }
 
   private rebuildGroups(): void {
-    const matching = this.sortConversations(this.filterConversations(this.engine.Conversations));
+    const allSorted = this.sortConversations(this.engine.Conversations);
+    const matching = this.filterConversations(allSorted);
     this.PinnedConversations = matching.filter(c => c.IsPinned);
     this.UnpinnedConversations = matching.filter(c => !c.IsPinned);
 
     const projects = this.engine.Projects;
     const projectIds = new Set(projects.map(p => NormalizeUUID(p.ID)));
+    const lowerQuery = this._searchQuery.trim().toLowerCase();
+
+    // Bucket all unpinned conversations by project so a project that matches the
+    // quick-filter by its own Name/Description still displays its conversations.
+    const allConversationsByProject = new Map<string, MJConversationEntity[]>();
+    for (const c of allSorted) {
+      if (c.IsPinned) continue;
+      const pid = c.ProjectID ? NormalizeUUID(c.ProjectID) : null;
+      if (pid && projectIds.has(pid)) {
+        const arr = allConversationsByProject.get(pid) ?? [];
+        arr.push(c);
+        allConversationsByProject.set(pid, arr);
+      }
+    }
 
     // Bucket unpinned conversations by their folder (pinned ones live in the
     // Pinned section). Conversations with no/unknown folder are "ungrouped".
@@ -2247,13 +2538,24 @@ export class ConversationListComponent implements OnInit, OnDestroy {
       childrenByParent.set(key, arr);
     }
 
-    const build = (parentKey: string | null, depth: number): FolderNode[] => {
+    const build = (parentKey: string | null, depth: number, ancestorMatched: boolean): FolderNode[] => {
       const projectsAtLevel = childrenByParent.get(parentKey) ?? [];
       return projectsAtLevel.map(p => {
-        const children = build(NormalizeUUID(p.ID), depth + 1);
-        const conversations = conversationsByProject.get(NormalizeUUID(p.ID)) ?? [];
+        const pid = NormalizeUUID(p.ID);
+        const selfMatches = this.IsSearching && (
+          (p.Name?.toLowerCase().includes(lowerQuery) ?? false) ||
+          (p.Description?.toLowerCase().includes(lowerQuery) ?? false)
+        );
+        const subtreeMatched = ancestorMatched || selfMatches;
+        const children = build(pid, depth + 1, subtreeMatched);
+        // When a project (or any ancestor project) matches the filter query by name or
+        // description, consistently display its entire subtree (all direct conversations
+        // and nested subprojects).
+        const conversations = subtreeMatched
+          ? (allConversationsByProject.get(pid) ?? [])
+          : (conversationsByProject.get(pid) ?? []);
         const totalCount = conversations.length + children.reduce((sum, ch) => sum + ch.totalCount, 0);
-        const hasContent = conversations.length > 0 || children.some(ch => ch.hasContent);
+        const hasContent = subtreeMatched || conversations.length > 0 || children.some(ch => ch.hasContent);
         const colorClass = this.GetProjectColorClassForEntity(p);
         const iconClass = this.GetProjectIconForEntity(p);
         const sharedCount = this.getProjectSharedPrincipalCount(p.ID);
@@ -2280,7 +2582,7 @@ export class ConversationListComponent implements OnInit, OnDestroy {
         };
       });
     };
-    this.FolderTree = build(null, 0);
+    this.FolderTree = build(null, 0, false);
     this.FlatFolders = this.flattenFolders(this.FolderTree);
   }
 

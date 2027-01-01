@@ -78,7 +78,7 @@ type PickerRenderRow =
       <div class="assign-context-strip">
         <div class="assign-context-label">
           <i class="fa-solid fa-folder-tree assign-context-ico" aria-hidden="true"></i>
-          <span>Assign to Project</span>
+          <span class="assign-context-prefix">Assign to Project</span>
           @if (ConversationName) {
             <span class="assign-context-sep" aria-hidden="true">:</span>
             <strong class="assign-context-conv" [title]="ConversationName">{{ ConversationName }}</strong>
@@ -157,7 +157,7 @@ type PickerRenderRow =
                 <span class="assign-remove-ico">
                   <i class="fa-solid fa-link-slash" aria-hidden="true"></i>
                 </span>
-                <span>Remove from <strong>{{ item.CurrentProject.Name }}</strong></span>
+                <span class="assign-remove-label" [title]="'Remove from ' + item.CurrentProject.Name">Remove from <strong>{{ item.CurrentProject.Name }}</strong></span>
               </button>
             } @else if (item.Kind === 'project') {
               @if (item.IsFirstProject) {
@@ -184,7 +184,7 @@ type PickerRenderRow =
                   </div>
                   <div class="assign-row-body">
                     <div class="assign-row-top">
-                      <span class="assign-row-name">{{ item.Project.Name }}</span>
+                      <span class="assign-row-name" [title]="item.Project.Name">{{ item.Project.Name }}</span>
                       <span
                         class="vis-pill"
                         [class.shared]="item.Display.Visibility.IsSharedStyle"
@@ -195,7 +195,7 @@ type PickerRenderRow =
                       </span>
                     </div>
                     @if (item.Project.Description) {
-                      <div class="assign-row-desc">{{ item.Project.Description }}</div>
+                      <div class="assign-row-desc" [title]="item.Project.Description">{{ item.Project.Description }}</div>
                     }
                     @if (ShowStats) {
                       <div class="assign-row-counts">
@@ -249,7 +249,7 @@ type PickerRenderRow =
                   <span class="assign-create-ico">
                     <i class="fa-solid fa-plus" aria-hidden="true"></i>
                   </span>
-                  <span class="assign-create-text">{{ item.Label }}</span>
+                  <span class="assign-create-text" [title]="item.Label">{{ item.Label }}</span>
                 </span>
                 <span class="assign-create-hint">↵ New</span>
               </button>
@@ -316,8 +316,16 @@ type PickerRenderRow =
       align-items: center;
       gap: 7px;
       font-size: 12px;
+      line-height: 1.4;
       color: var(--mj-text-muted);
+      flex: 1;
       min-width: 0;
+    }
+
+    .assign-context-prefix,
+    .assign-context-sep {
+      flex-shrink: 0;
+      white-space: nowrap;
     }
 
     .assign-context-ico {
@@ -329,6 +337,10 @@ type PickerRenderRow =
     .assign-context-conv {
       color: var(--mj-text-primary);
       font-weight: 600;
+      flex: 0 1 auto;
+      min-width: 0;
+      line-height: 1.4;
+      padding: 1px 0;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -473,6 +485,16 @@ type PickerRenderRow =
       color: var(--mj-status-error-text);
     }
 
+    .assign-remove-label {
+      flex: 1;
+      min-width: 0;
+      line-height: 1.4;
+      padding: 1px 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
     .assign-section-label {
       font-size: 10.5px;
       font-weight: 700;
@@ -601,12 +623,17 @@ type PickerRenderRow =
       display: flex;
       align-items: center;
       gap: 7px;
+      min-width: 0;
       margin-bottom: 2px;
     }
 
     .assign-row-name {
+      flex: 0 1 auto;
+      min-width: 0;
       font-size: 13.5px;
       font-weight: 600;
+      line-height: 1.4;
+      padding: 1px 0;
       color: var(--mj-text-primary);
       white-space: nowrap;
       overflow: hidden;
@@ -619,7 +646,8 @@ type PickerRenderRow =
       gap: 4px;
       font-size: 10.5px;
       font-weight: 600;
-      padding: 1px 7px;
+      line-height: 1.35;
+      padding: 2px 7px;
       border-radius: var(--mj-radius-full);
       flex-shrink: 0;
     }
@@ -640,6 +668,8 @@ type PickerRenderRow =
 
     .assign-row-desc {
       font-size: 12px;
+      line-height: 1.4;
+      padding: 1px 0;
       color: var(--mj-text-muted);
       white-space: nowrap;
       overflow: hidden;
@@ -698,6 +728,7 @@ type PickerRenderRow =
       align-items: center;
       justify-content: center;
       font-size: 10.5px;
+      flex-shrink: 0;
     }
 
     .assign-empty {
@@ -715,8 +746,9 @@ type PickerRenderRow =
     .assign-create-cta {
       position: sticky;
       bottom: 0;
-      width: calc(100% + 16px);
-      margin: 6px -8px -8px;
+      box-sizing: border-box;
+      width: calc(100% + 12px);
+      margin: 6px -6px -6px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -742,6 +774,7 @@ type PickerRenderRow =
       display: flex;
       align-items: center;
       gap: 9px;
+      flex: 1;
       min-width: 0;
     }
 
@@ -759,6 +792,10 @@ type PickerRenderRow =
     }
 
     .assign-create-text {
+      flex: 0 1 auto;
+      min-width: 0;
+      line-height: 1.4;
+      padding: 1px 0;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;

@@ -81,8 +81,8 @@ const DEFAULT_PROJECT_ICONS = [...PROJECT_CURATED_ICONS];
             [ngClass]="SelectedColorClass"
             data-testid="project-live-preview-chip"
             title="Live preview of how this Project appears across MJ">
-            <i class="fa-solid {{ NormalizedIcon }}" aria-hidden="true"></i>
-            <span class="preview-name">{{ formData.name.trim() || 'Untitled Project' }}</span>
+            <i class="fa-solid {{ NormalizedIcon }} preview-icon" aria-hidden="true"></i>
+            <span class="preview-name" [title]="formData.name.trim() || 'Untitled Project'">{{ formData.name.trim() || 'Untitled Project' }}</span>
             <i class="fa-solid {{ PreviewVisibilityIcon }} preview-vis" aria-hidden="true"></i>
           </div>
         </div>
@@ -498,6 +498,7 @@ const DEFAULT_PROJECT_ICONS = [...PROJECT_CURATED_ICONS];
       border-radius: var(--mj-radius-md);
       background: var(--mj-bg-surface-card);
       border: 1px solid var(--mj-border-subtle);
+      min-width: 0;
     }
 
     .pm-preview-label {
@@ -506,24 +507,36 @@ const DEFAULT_PROJECT_ICONS = [...PROJECT_CURATED_ICONS];
       text-transform: uppercase;
       letter-spacing: 0.06em;
       color: var(--mj-text-muted);
+      flex-shrink: 0;
     }
 
     .live-preview-chip {
       display: inline-flex;
       align-items: center;
       gap: 7px;
-      padding: 4px 12px 4px 9px;
+      padding: 5px 12px 5px 10px;
       border-radius: var(--mj-radius-full);
       border: 1px solid var(--proj-bd, var(--mj-border-default));
       background: var(--proj-bg, var(--mj-bg-surface-sunken));
       color: var(--proj-fg, var(--mj-brand-primary));
       font-size: 12.5px;
       font-weight: 600;
-      max-width: 320px;
+      line-height: 1.4;
+      flex: 0 1 auto;
+      min-width: 0;
+      max-width: 100%;
       transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
     }
 
+    .live-preview-chip .preview-icon {
+      flex-shrink: 0;
+    }
+
     .live-preview-chip .preview-name {
+      flex: 0 1 auto;
+      min-width: 0;
+      line-height: 1.4;
+      padding: 1px 0;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -616,6 +629,13 @@ const DEFAULT_PROJECT_ICONS = [...PROJECT_CURATED_ICONS];
     }
 
     .full-width { width: 100%; }
+
+    .pm-input,
+    .pm-textarea {
+      box-sizing: border-box;
+      width: 100%;
+      line-height: 1.45;
+    }
 
     .error-message {
       color: var(--mj-status-error-text);
@@ -1017,6 +1037,8 @@ const DEFAULT_PROJECT_ICONS = [...PROJECT_CURATED_ICONS];
     .folder-acl-name {
       font-size: 12.5px;
       font-weight: 600;
+      line-height: 1.4;
+      padding: 1px 0;
       color: var(--mj-text-primary);
       overflow: hidden;
       text-overflow: ellipsis;
@@ -1035,6 +1057,8 @@ const DEFAULT_PROJECT_ICONS = [...PROJECT_CURATED_ICONS];
 
     .folder-acl-sub {
       font-size: 11px;
+      line-height: 1.4;
+      padding: 1px 0;
       color: var(--mj-text-muted);
       overflow: hidden;
       text-overflow: ellipsis;
@@ -1146,7 +1170,8 @@ const DEFAULT_PROJECT_ICONS = [...PROJECT_CURATED_ICONS];
 
     .inline-delete-msg {
       min-width: 0;
-      line-height: 1.35;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
     }
 
     .inline-delete-actions {
