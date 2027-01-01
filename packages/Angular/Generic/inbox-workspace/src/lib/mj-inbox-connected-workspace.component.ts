@@ -5437,11 +5437,6 @@ export class MJInboxConnectedWorkspaceComponent
         return res;
       },
       OnConnectAccountRequested: () => this.OpenConnectAccountDialog(),
-      OnReconnectAccountRequested: (account, missingScopes) =>
-        this.OpenReconnectAccountDialog({
-          Account: account,
-          MissingScopes: missingScopes ? [...missingScopes] : [],
-        }),
       OnDismissConnectBanner: () => this.dismissConnectBanner(),
       OnStartConnectTourRequested: () => this.StartConnectTourRequested.emit(),
       OnRenderNotificationDetail: (container, thread) =>

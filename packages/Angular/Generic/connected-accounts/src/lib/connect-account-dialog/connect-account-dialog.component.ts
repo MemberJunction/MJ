@@ -38,7 +38,6 @@ import {
     type SavePostConnectBindingsResult,
 } from '../connected-accounts-client.service';
 
-/** Active step in `<mj-connect-account-dialog>`. */
 /** Optional reconnect pre-selection target passed by hosts (e.g., Unified Inbox Missing Scopes CTA). */
 export interface ConnectDialogReconnectTarget {
     InboxAccountId?: string | null;
@@ -47,6 +46,7 @@ export interface ConnectDialogReconnectTarget {
     RequiredScopes?: readonly string[];
 }
 
+/** Active step in `<mj-connect-account-dialog>`. */
 export type ConnectAccountDialogStep = 'select-type' | 'configure' | 'bind-agents';
 
 /** Option rendered in Step 1 of `<mj-connect-account-dialog>`. */
@@ -888,17 +888,16 @@ export class MJConnectAccountDialogComponent extends BaseAngularComponent {
 
         if (!matchedAccount) {
             const emailLower = (target.EmailOrHandle ?? '').trim().toLowerCase();
-            const typeAccounts = this.connectedAccounts.filter((c) => UUIDsEqual(c.TypeID, matchedType!.TypeId));
-            matchedAccount =
-                (emailLower
-                    ? typeAccounts.find(
-                          (c) =>
-                              (c.ExternalEmail ?? '').trim().toLowerCase() === emailLower ||
-                              (c.Label ?? '').trim().toLowerCase().includes(emailLower),
-                      )
-                    : null) ??
-                typeAccounts[0] ??
-                null;
+            if (emailLower) {
+                const typeAccounts = this.connectedAccounts.filter((c) => UUIDsEqual(c.TypeID, matchedType!.TypeId));
+                const exactMatches = typeAccounts.filter(
+                    (c) => (c.ExternalEmail ?? '').trim().toLowerCase() === emailLower,
+                );
+                // Only auto-bind to an existing account on an unambiguous exact email match (Opus H2)
+                if (exactMatches.length === 1) {
+                    matchedAccount = exactMatches[0]!;
+                }
+            }
         }
 
         this.selectedType = matchedType;
@@ -907,15 +906,20 @@ export class MJConnectAccountDialogComponent extends BaseAngularComponent {
         this.step = 'configure';
         this.resetStep2FormState();
 
-        if (target.RequiredScopes && target.RequiredScopes.length > 0) {
+        if (target.RequiredScopes && target.RequiredScopes.length > 0 && matchedType.AvailableScopes.length > 0) {
+            const nextScopes = new Set(this.SelectedOAuthScopes);
             for (const reqScope of target.RequiredScopes) {
                 const reqNorm = reqScope.trim().toLowerCase();
                 if (!reqNorm) continue;
                 const matchedOption = matchedType.AvailableScopes.find(
                     (s) => s.scope.trim().toLowerCase() === reqNorm,
                 );
-                this.SelectedOAuthScopes.add(matchedOption ? matchedOption.scope : reqScope.trim());
+                // Only pre-select scopes known to the provider catalog (Opus L2)
+                if (matchedOption) {
+                    nextScopes.add(matchedOption.scope);
+                }
             }
+            this.SelectedOAuthScopes = nextScopes;
         }
         this.cdr.markForCheck();
     }

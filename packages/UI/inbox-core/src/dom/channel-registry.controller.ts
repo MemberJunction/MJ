@@ -63,6 +63,7 @@ interface ProviderPresentation {
   IconClass: string;
   ToneClass: string;
   ProviderLabel: string;
+  ChannelNoun: string;
   DefaultScopes: readonly string[];
   SupportsOAuthReconnect: boolean;
 }
@@ -120,6 +121,7 @@ function resolveProviderPresentation(driverClass: string): ProviderPresentation 
       IconClass: 'fa-solid fa-envelope',
       ToneClass: 'mj-inbox-ca-icon--outlook',
       ProviderLabel: 'Microsoft Outlook',
+      ChannelNoun: 'Outlook folders',
       DefaultScopes: ['Mail.ReadWrite', 'Mail.Send', 'Calendars.ReadWrite', 'User.Read'],
       SupportsOAuthReconnect: true,
     };
@@ -129,6 +131,7 @@ function resolveProviderPresentation(driverClass: string): ProviderPresentation 
       IconClass: 'fa-solid fa-people-group',
       ToneClass: 'mj-inbox-ca-icon--teams',
       ProviderLabel: 'Teams Channels',
+      ChannelNoun: 'Teams channels',
       DefaultScopes: ['Team.ReadBasic.All', 'Channel.ReadBasic.All', 'ChannelMessage.Read.All'],
       SupportsOAuthReconnect: true,
     };
@@ -138,6 +141,7 @@ function resolveProviderPresentation(driverClass: string): ProviderPresentation 
       IconClass: 'fa-solid fa-comments',
       ToneClass: 'mj-inbox-ca-icon--teams',
       ProviderLabel: 'Microsoft Teams Chat',
+      ChannelNoun: 'Teams chats',
       DefaultScopes: ['Chat.ReadWrite', 'User.ReadBasic.All'],
       SupportsOAuthReconnect: true,
     };
@@ -147,6 +151,7 @@ function resolveProviderPresentation(driverClass: string): ProviderPresentation 
       IconClass: 'fa-brands fa-slack',
       ToneClass: 'mj-inbox-ca-icon--slack',
       ProviderLabel: 'Slack',
+      ChannelNoun: 'Slack channels',
       DefaultScopes: ['channels:read', 'channels:history', 'groups:read', 'groups:history'],
       SupportsOAuthReconnect: true,
     };
@@ -156,6 +161,7 @@ function resolveProviderPresentation(driverClass: string): ProviderPresentation 
       IconClass: 'fa-solid fa-envelope',
       ToneClass: 'mj-inbox-ca-icon--gmail',
       ProviderLabel: 'Google Gmail',
+      ChannelNoun: 'Gmail labels',
       DefaultScopes: ['gmail.readonly', 'gmail.send', 'gmail.modify'],
       SupportsOAuthReconnect: true,
     };
@@ -165,6 +171,7 @@ function resolveProviderPresentation(driverClass: string): ProviderPresentation 
       IconClass: 'fa-solid fa-message',
       ToneClass: 'mj-inbox-ca-icon--collab',
       ProviderLabel: 'MemberJunction Collaboration',
+      ChannelNoun: 'Collaboration spaces',
       DefaultScopes: [],
       SupportsOAuthReconnect: false,
     };
@@ -173,6 +180,7 @@ function resolveProviderPresentation(driverClass: string): ProviderPresentation 
     IconClass: 'fa-solid fa-plug',
     ToneClass: 'mj-inbox-ca-icon--generic',
     ProviderLabel: driverClass || 'Connected Account',
+    ChannelNoun: 'channels',
     DefaultScopes: [],
     SupportsOAuthReconnect: true,
   };
@@ -207,13 +215,15 @@ export class MJInboxChannelRegistryController {
   private folderAnchor: HTMLElement | null = null;
   private openFoldersAccountId: string | null = null;
 
-  // Async in-flight state
-  private loadingFoldersAccountId: string | null = null;
-  private loadingChannelsAccountId: string | null = null;
+  // Async in-flight state (per-account sets so switching accounts never loses spinner or duplicates fetches — Opus M4)
+  private loadingFoldersAccountIds = new Set<string>();
+  private loadingChannelsAccountIds = new Set<string>();
   private savingAccountIds = new Set<string>();
   private syncingAccountIds = new Set<string>();
   private backfillingAccountIds = new Set<string>();
   private isSavingFooter = false;
+  private pendingDiscardConfirmation = false;
+  private syncPolicyErrorByAccountId = new Map<string, string>();
 
   // Per-account folders state
   private foldersByAccountId = new Map<string, InboxAccountFolderModel[]>();
@@ -236,7 +246,9 @@ export class MJInboxChannelRegistryController {
   private channelLoadSeqByAccountId = new Map<string, number>();
 
   // Live in-place DOM refs for search-preserving updates
+  private footerEl: HTMLElement | null = null;
   private footerStatusEl: HTMLElement | null = null;
+  private footerActionsEl: HTMLElement | null = null;
   private footerSaveBtnEl: HTMLButtonElement | null = null;
   private detailTabBadgeEl: HTMLElement | null = null;
   private railAccountBadgesElByKey = new Map<string, HTMLElement>();
@@ -281,8 +293,11 @@ export class MJInboxChannelRegistryController {
   public Open(tab: 'active' | 'register' = 'active', accountId?: string): void {
     this.folderAnchor = null;
     this.openFoldersAccountId = null;
+    this.pendingDiscardConfirmation = false;
     this.activeMode = tab === 'register' && this.options.OnRegisterDownstreamPlugin ? 'register' : 'accounts';
     this.registerError = null;
+    // Invalidate cached discovery statuses on every open so post-reconnect scopes are always re-checked (Opus H3)
+    this.channelDiscoveryStatusByAccountId.clear();
     if (accountId) {
       const target = this.options.Accounts.find((a) => InboxIdsEqual(a.ID, accountId));
       if (target) {
@@ -299,7 +314,7 @@ export class MJInboxChannelRegistryController {
   /** The navigation rail and registry share the same live Outlook folder picker and save path. */
   public OpenFolders(account: InboxAccountModel, anchor: HTMLElement): void {
     if (this.folderAnchor === anchor && InboxIdsEqual(this.openFoldersAccountId, account.ID)) {
-      this.Close();
+      this.Close(true);
       return;
     }
     this.folderAnchor = anchor;
@@ -307,10 +322,39 @@ export class MJInboxChannelRegistryController {
     void this.loadAccountFolders(account, true);
   }
 
-  public Close(): void {
+  /**
+   * Close the Connected Accounts modal.
+   * - Blocked while a footer save is in flight so remaining accounts are never skipped mid-save (Opus H1).
+   * - When unsaved edits exist and `force` is false, shows an inline confirmation in the sticky footer
+   *   instead of silently discarding changes (Opus M1).
+   */
+  public Close(force = false): void {
+    if (this.isSavingFooter) {
+      return;
+    }
+    const isDetachedFlyout = Boolean(this.folderAnchor && this.openFoldersAccountId);
+    if (!force && !isDetachedFlyout && this.options.IsOpen && this.getDirtyAccounts().length > 0) {
+      this.pendingDiscardConfirmation = true;
+      this.Render();
+      return;
+    }
+    this.pendingDiscardConfirmation = false;
     this.folderAnchor = null;
     this.openFoldersAccountId = null;
     this.discardAllDrafts();
+    this.options.IsOpen = false;
+    this.Render();
+    this.options.OnClose?.();
+  }
+
+  /** Close visually while preserving unsaved drafts (e.g., when jumping out to OAuth reconnect). */
+  private closePreservingDrafts(): void {
+    if (this.isSavingFooter) {
+      return;
+    }
+    this.pendingDiscardConfirmation = false;
+    this.folderAnchor = null;
+    this.openFoldersAccountId = null;
     this.options.IsOpen = false;
     this.Render();
     this.options.OnClose?.();
@@ -322,16 +366,38 @@ export class MJInboxChannelRegistryController {
 
   public Render(): void {
     if (!this.container) return;
+    const doc = this.container.ownerDocument;
+
+    // Preserve focused element, caret position, and pane scroll offsets across full re-renders (Opus M3)
+    let savedFocusTestId: string | null = null;
+    let savedSelectionStart: number | null = null;
+    let savedSelectionEnd: number | null = null;
+    const activeEl = doc.activeElement as HTMLElement | null;
+    if (activeEl && this.container.contains(activeEl)) {
+      savedFocusTestId = activeEl.dataset?.['testid'] ?? null;
+      if (activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement) {
+        try {
+          savedSelectionStart = activeEl.selectionStart;
+          savedSelectionEnd = activeEl.selectionEnd;
+        } catch {
+          // Some input types do not support selectionStart/selectionEnd
+        }
+      }
+    }
+    const savedRailScrollTop = this.container.querySelector<HTMLElement>('.mj-inbox-ca-rail')?.scrollTop ?? 0;
+    const savedDetailScrollTop = this.container.querySelector<HTMLElement>('.mj-inbox-ca-detail-scroll')?.scrollTop ?? 0;
+
     this.listeners.Clear();
     this.listListeners.Clear();
+    this.footerEl = null;
     this.footerStatusEl = null;
+    this.footerActionsEl = null;
     this.footerSaveBtnEl = null;
     this.detailTabBadgeEl = null;
     this.railAccountBadgesElByKey.clear();
     this.railDirtyDotElByKey.clear();
     ClearEl(this.container);
 
-    const doc = this.container.ownerDocument;
     if (this.folderAnchor && this.openFoldersAccountId) {
       const account = this.options.Accounts.find((item) => InboxIdsEqual(item.ID, this.openFoldersAccountId));
       if (account) {
@@ -357,9 +423,17 @@ export class MJInboxChannelRegistryController {
       }
     });
     this.listeners.Add(doc, 'keydown', (event) => {
-      if ((event as KeyboardEvent).key === 'Escape' && !this.isSavingFooter) {
-        this.Close();
+      const ke = event as KeyboardEvent;
+      if (ke.key !== 'Escape' || ke.defaultPrevented || this.isSavingFooter) {
+        return;
       }
+      // Do not steal Escape if another dialog is rendered on top of this modal (Opus L5)
+      const allOpenDialogs = doc.querySelectorAll('[role="dialog"]');
+      const lastDialog = allOpenDialogs.length > 0 ? allOpenDialogs[allOpenDialogs.length - 1] : null;
+      if (lastDialog && !backdrop.contains(lastDialog)) {
+        return;
+      }
+      this.Close();
     });
 
     const modal = CreateEl(doc, 'div', 'mj-inbox-modal mj-inbox-ca-modal');
@@ -374,12 +448,39 @@ export class MJInboxChannelRegistryController {
     );
     backdrop.appendChild(modal);
     this.container.appendChild(backdrop);
+
+    // Restore scroll positions and focus/caret after DOM rebuild (Opus M3)
+    const nextRail = this.container.querySelector<HTMLElement>('.mj-inbox-ca-rail');
+    if (nextRail && savedRailScrollTop > 0) nextRail.scrollTop = savedRailScrollTop;
+    const nextDetail = this.container.querySelector<HTMLElement>('.mj-inbox-ca-detail-scroll');
+    if (nextDetail && savedDetailScrollTop > 0) nextDetail.scrollTop = savedDetailScrollTop;
+    if (savedFocusTestId) {
+      const focusTarget = this.container.querySelector<HTMLElement>(
+        `[data-testid="${savedFocusTestId.replace(/"/g, '\\"')}"]`,
+      );
+      if (focusTarget) {
+        focusTarget.focus();
+        if (
+          (focusTarget instanceof HTMLInputElement || focusTarget instanceof HTMLTextAreaElement) &&
+          savedSelectionStart !== null &&
+          savedSelectionEnd !== null
+        ) {
+          try {
+            focusTarget.setSelectionRange(savedSelectionStart, savedSelectionEnd);
+          } catch {
+            // Non-text input types ignore setSelectionRange
+          }
+        }
+      }
+    }
   }
 
   public Destroy(): void {
     this.listeners.Clear();
     this.listListeners.Clear();
+    this.footerEl = null;
     this.footerStatusEl = null;
+    this.footerActionsEl = null;
     this.footerSaveBtnEl = null;
     this.detailTabBadgeEl = null;
     this.railAccountBadgesElByKey.clear();
@@ -483,7 +584,7 @@ export class MJInboxChannelRegistryController {
     }
     const key = accountMapKey(acct.ID);
     const status = this.channelDiscoveryStatusByAccountId.get(key);
-    if (status?.Loaded || this.loadingChannelsAccountId === key) {
+    if (status?.Loaded || this.loadingChannelsAccountIds.has(key)) {
       return;
     }
     void this.loadDiscoverableChannels(acct);
@@ -494,7 +595,7 @@ export class MJInboxChannelRegistryController {
       return;
     }
     const key = accountMapKey(acct.ID);
-    if (this.foldersByAccountId.has(key) || this.loadingFoldersAccountId === key) {
+    if (this.foldersByAccountId.has(key) || this.loadingFoldersAccountIds.has(key)) {
       return;
     }
     void this.loadAccountFolders(acct, false);
@@ -572,12 +673,23 @@ export class MJInboxChannelRegistryController {
     return this.options.Accounts.filter((acct) => this.hasAccountUnsavedChanges(acct));
   }
 
+  /** Dirty accounts that have at least one savable (non-discovery-blocked) change (Opus M2). */
+  private getSavableDirtyAccounts(): InboxAccountModel[] {
+    return this.options.Accounts.filter((acct) => {
+      const key = accountMapKey(acct.ID);
+      const hasSavableChannel = this.dirtyChannelAccountKeys.has(key) && !this.isDiscoveryBlocked(acct);
+      const hasSavableFolder = this.dirtyFolderAccountKeys.has(key);
+      return hasSavableChannel || hasSavableFolder;
+    });
+  }
+
   private discardAllDrafts(): void {
     this.draftSubscriptionByAccountId.clear();
     this.dirtyChannelAccountKeys.clear();
     this.draftFoldersByAccountId.clear();
     this.dirtyFolderAccountKeys.clear();
     this.channelSaveErrorByAccountId.clear();
+    this.pendingDiscardConfirmation = false;
   }
 
   private getDiscoveryStatus(acct: InboxAccountModel): ChannelDiscoveryStatus | null {
@@ -704,7 +816,8 @@ export class MJInboxChannelRegistryController {
       plusIcon.setAttribute('aria-hidden', 'true');
       connectBtn.append(plusIcon, doc.createTextNode('Connect Account'));
       this.listeners.Add(connectBtn, 'click', () => {
-        this.Close();
+        if (this.isSavingFooter) return;
+        this.closePreservingDrafts();
         this.options.OnConnectAccount?.();
       });
       right.appendChild(connectBtn);
@@ -764,6 +877,23 @@ export class MJInboxChannelRegistryController {
         item.setAttribute('role', 'option');
         item.setAttribute('aria-selected', String(isSelected));
         this.listeners.Add(item, 'click', () => this.selectAccount(acct));
+        this.listeners.Add(item, 'keydown', (event) => {
+          const ke = event as KeyboardEvent;
+          const accounts = this.options.Accounts;
+          const idx = accounts.findIndex((a) => InboxIdsEqual(a.ID, acct.ID));
+          if (idx < 0) return;
+          if (ke.key === 'ArrowDown' && idx + 1 < accounts.length) {
+            ke.preventDefault();
+            const nextAcct = accounts[idx + 1]!;
+            this.selectAccount(nextAcct);
+            this.container?.querySelector<HTMLButtonElement>(`[data-testid="inbox-account-row-${nextAcct.ID}"]`)?.focus();
+          } else if (ke.key === 'ArrowUp' && idx > 0) {
+            ke.preventDefault();
+            const prevAcct = accounts[idx - 1]!;
+            this.selectAccount(prevAcct);
+            this.container?.querySelector<HTMLButtonElement>(`[data-testid="inbox-account-row-${prevAcct.ID}"]`)?.focus();
+          }
+        });
 
         const iconBox = CreateEl(doc, 'div', `mj-inbox-ca-acct-icon ${pres.ToneClass}`);
         const iconEl = CreateEl(doc, 'i', pres.IconClass);
@@ -1034,6 +1164,7 @@ export class MJInboxChannelRegistryController {
     tabs.setAttribute('role', 'tablist');
     tabs.setAttribute('aria-label', `${acct.DisplayLabel} configuration tabs`);
 
+    const orderedTabs: Array<{ Id: InboxAccountDetailTab; TestId: string }> = [];
     const addTab = (
       id: InboxAccountDetailTab,
       iconClass: string,
@@ -1042,6 +1173,7 @@ export class MJInboxChannelRegistryController {
       badge?: { Text: string; Warn: boolean },
       isChannelsBadge = false,
     ): void => {
+      orderedTabs.push({ Id: id, TestId: testId });
       const isActive = this.activeDetailTab === id;
       const btn = CreateBtn(
         doc,
@@ -1051,6 +1183,7 @@ export class MJInboxChannelRegistryController {
       );
       btn.setAttribute('role', 'tab');
       btn.setAttribute('aria-selected', String(isActive));
+      btn.tabIndex = isActive ? 0 : -1;
       const icon = CreateEl(doc, 'i', iconClass);
       icon.setAttribute('aria-hidden', 'true');
       btn.append(icon, doc.createTextNode(label));
@@ -1068,6 +1201,22 @@ export class MJInboxChannelRegistryController {
         btn.appendChild(badgeEl);
       }
       this.listeners.Add(btn, 'click', () => this.selectDetailTab(id, acct));
+      this.listeners.Add(btn, 'keydown', (event) => {
+        const ke = event as KeyboardEvent;
+        const idx = orderedTabs.findIndex((t) => t.Id === id);
+        if (idx < 0) return;
+        if (ke.key === 'ArrowRight') {
+          ke.preventDefault();
+          const next = orderedTabs[(idx + 1) % orderedTabs.length]!;
+          this.selectDetailTab(next.Id, acct);
+          this.container?.querySelector<HTMLButtonElement>(`[data-testid="${next.TestId}"]`)?.focus();
+        } else if (ke.key === 'ArrowLeft') {
+          ke.preventDefault();
+          const prev = orderedTabs[(idx - 1 + orderedTabs.length) % orderedTabs.length]!;
+          this.selectDetailTab(prev.Id, acct);
+          this.container?.querySelector<HTMLButtonElement>(`[data-testid="${prev.TestId}"]`)?.focus();
+        }
+      });
       tabs.appendChild(btn);
     };
 
@@ -1117,7 +1266,8 @@ export class MJInboxChannelRegistryController {
   private appendChannelsTabContent(doc: Document, pane: HTMLElement, acct: InboxAccountModel): void {
     const key = accountMapKey(acct.ID);
     const isSaving = this.savingAccountIds.has(key) || this.isSavingFooter;
-    const isLoading = this.loadingChannelsAccountId === key;
+    const isLoading = this.loadingChannelsAccountIds.has(key);
+    const isBlocked = this.isDiscoveryBlocked(acct);
     const status = this.getDiscoveryStatus(acct);
     const channels = this.discoverableChannelsByAccountId.get(key) ?? [];
     const draft = this.getDraftSubscription(acct);
@@ -1133,11 +1283,11 @@ export class MJInboxChannelRegistryController {
         ? acct.DriverClass.toLowerCase().includes('teams')
           ? 'Additional Microsoft Teams permissions required'
           : `Additional ${pres.ProviderLabel} permissions required`
-        : `Unable to load ${pres.ProviderLabel} channels`;
+        : `Unable to load ${pres.ChannelNoun}`;
       const calloutDesc =
         status.WarningMessage ||
         status.ErrorMessage ||
-        `Your current sign-in token does not include delegated channel permissions, so MemberJunction couldn't list your ${pres.ProviderLabel} channels. Reconnect this account to grant the missing scopes (your existing sync won't be interrupted):`;
+        `Your current sign-in token does not include delegated channel permissions, so MemberJunction couldn't list your ${pres.ChannelNoun}. Reconnect this account to grant the missing scopes (your existing sync won't be interrupted):`;
 
       const callout = this.buildCallout(
         doc,
@@ -1161,7 +1311,7 @@ export class MJInboxChannelRegistryController {
     const modeText = CreateEl(doc, 'div', 'mj-inbox-ca-setting-text');
     const modeHelp =
       draft.Mode === 'all_except_suppressed'
-        ? `Sync all ${pres.ProviderLabel} automatically — uncheck any noisy channels below to suppress them.`
+        ? `Sync all ${pres.ChannelNoun} automatically — uncheck any noisy channels below to suppress them.`
         : draft.Mode === 'selected_only'
           ? 'Only explicitly checked channels below will sync into Unified Inbox.'
           : 'Channel syncing is turned off for this account.';
@@ -1186,8 +1336,12 @@ export class MJInboxChannelRegistryController {
         `inbox-ch-mode-${acct.ID}-${opt.Value}`,
       );
       btn.setAttribute('aria-pressed', String(draft.Mode === opt.Value));
-      btn.disabled = isSaving;
+      btn.disabled = isSaving || isBlocked;
+      if (isBlocked) {
+        btn.title = 'Reconnect account to modify channel settings';
+      }
       this.listeners.Add(btn, 'click', () => {
+        if (this.isDiscoveryBlocked(acct)) return;
         const latest = this.getDraftSubscription(acct);
         this.setDraftSubscription(acct, { ...latest, Mode: opt.Value });
         if (opt.Value !== 'none') {
@@ -1227,8 +1381,12 @@ export class MJInboxChannelRegistryController {
           `inbox-ch-filter-${acct.ID}-${opt.Value}`,
         );
         btn.setAttribute('aria-pressed', String(draft.FilterMode === opt.Value));
-        btn.disabled = isSaving;
+        btn.disabled = isSaving || isBlocked;
+        if (isBlocked) {
+          btn.title = 'Reconnect account to modify message filter';
+        }
         this.listeners.Add(btn, 'click', () => {
+          if (this.isDiscoveryBlocked(acct)) return;
           const latest = this.getDraftSubscription(acct);
           this.setDraftSubscription(acct, { ...latest, FilterMode: opt.Value });
           this.Render();
@@ -1249,11 +1407,11 @@ export class MJInboxChannelRegistryController {
       loadingCard.setAttribute('aria-busy', 'true');
       const spin = CreateEl(doc, 'i', 'fa-solid fa-spinner fa-spin');
       spin.setAttribute('aria-hidden', 'true');
-      loadingCard.append(spin, CreateEl(doc, 'span', undefined, `Discovering ${pres.ProviderLabel}…`));
+      loadingCard.append(spin, CreateEl(doc, 'span', undefined, `Discovering ${pres.ChannelNoun}…`));
       panel.appendChild(loadingCard);
     } else if (draft.Mode === 'none') {
       // Crystal-clear "Channels Off" empty state (fixes the two blank horizontal lines bug!)
-      if (!this.isDiscoveryBlocked(acct)) {
+      if (!isBlocked) {
         const enableBtn = CreateBtn(
           doc,
           'mj-inbox-btn-primary',
@@ -1276,7 +1434,7 @@ export class MJInboxChannelRegistryController {
           'info',
           'fa-solid fa-circle-info',
           `${pres.ProviderLabel} syncing is currently turned off`,
-          `Your account is connected, but no ${pres.ProviderLabel} are being pulled into Unified Inbox yet. Choose All channels (recommended — automatically picks up new channels you join while letting you suppress noisy ones) or Selected only to browse your channels.`,
+          `Your account is connected, but no ${pres.ChannelNoun} are being pulled into Unified Inbox yet. Choose All channels (recommended — automatically picks up new channels you join while letting you suppress noisy ones) or Selected only to browse your channels.`,
           [],
           [enableBtn],
         );
@@ -1284,7 +1442,7 @@ export class MJInboxChannelRegistryController {
         panel.appendChild(offCallout);
       }
     } else if (channels.length === 0) {
-      if (!this.isDiscoveryBlocked(acct)) {
+      if (!isBlocked) {
         const retryBtn = CreateBtn(doc, 'mj-inbox-btn-secondary', '', `inbox-ch-retry-${acct.ID}`);
         const retryIcon = CreateEl(doc, 'i', 'fa-solid fa-rotate-right');
         retryIcon.setAttribute('aria-hidden', 'true');
@@ -1296,7 +1454,7 @@ export class MJInboxChannelRegistryController {
           doc,
           'info',
           'fa-solid fa-circle-info',
-          `No ${pres.ProviderLabel} discovered yet`,
+          `No ${pres.ChannelNoun} discovered yet`,
           'MemberJunction did not find any joined channels for this account. If you recently joined a team or workspace, retry discovery.',
           [],
           this.options.OnListDiscoverableChannels ? [retryBtn] : [],
@@ -1596,7 +1754,7 @@ export class MJInboxChannelRegistryController {
     const panel = CreateEl(doc, 'div', 'mj-inbox-ca-tab-panel');
     panel.dataset['testid'] = `inbox-folder-panel-${acct.ID}`;
 
-    if (this.loadingFoldersAccountId === key) {
+    if (this.loadingFoldersAccountIds.has(key)) {
       const loadingCard = CreateEl(doc, 'div', 'mj-inbox-ca-card mj-inbox-ca-loading-card');
       loadingCard.setAttribute('role', 'status');
       loadingCard.setAttribute('aria-busy', 'true');
@@ -1691,6 +1849,20 @@ export class MJInboxChannelRegistryController {
       errCallout.dataset['testid'] = `inbox-account-sync-error-${acct.ID}`;
       errCallout.setAttribute('role', 'status');
       panel.appendChild(errCallout);
+    }
+
+    const syncPolicyErr = this.syncPolicyErrorByAccountId.get(key);
+    if (syncPolicyErr) {
+      const policyErrCallout = this.buildCallout(
+        doc,
+        'danger',
+        'fa-solid fa-circle-exclamation',
+        'Unable to update sync settings',
+        syncPolicyErr,
+      );
+      policyErrCallout.dataset['testid'] = `inbox-sync-policy-error-${acct.ID}`;
+      policyErrCallout.setAttribute('role', 'alert');
+      panel.appendChild(policyErrCallout);
     }
 
     const syncCard = CreateEl(doc, 'div', 'mj-inbox-ca-card');
@@ -1964,13 +2136,49 @@ export class MJInboxChannelRegistryController {
   // ---------------------------------------------------------------------------
 
   private buildFooter(doc: Document): HTMLElement {
-    const footer = CreateEl(doc, 'div', 'mj-inbox-modal-footer mj-inbox-ca-footer');
+    const isConfirming = this.pendingDiscardConfirmation && this.getDirtyAccounts().length > 0;
+    const footer = CreateEl(
+      doc,
+      'div',
+      isConfirming ? 'mj-inbox-modal-footer mj-inbox-ca-footer mj-inbox-ca-footer--confirm' : 'mj-inbox-modal-footer mj-inbox-ca-footer',
+    );
+    this.footerEl = footer;
 
     const statusEl = CreateEl(doc, 'div', 'mj-inbox-ca-footer-status');
     statusEl.dataset['testid'] = 'inbox-channels-footer-status';
     this.footerStatusEl = statusEl;
 
     const actions = CreateEl(doc, 'div', 'mj-inbox-modal-actions mj-inbox-ca-footer-actions');
+    this.footerActionsEl = actions;
+
+    if (isConfirming) {
+      const dirtyCount = this.getDirtyAccounts().length;
+      const warnIcon = CreateEl(doc, 'i', 'fa-solid fa-triangle-exclamation');
+      warnIcon.setAttribute('aria-hidden', 'true');
+      statusEl.append(
+        warnIcon,
+        CreateEl(
+          doc,
+          'span',
+          undefined,
+          `Discard unsaved changes on ${dirtyCount} account${dirtyCount === 1 ? '' : 's'}?`,
+        ),
+      );
+
+      // MJ Convention: Primary / decisive action LEFT, secondary Keep Editing RIGHT
+      const discardBtn = CreateBtn(doc, 'mj-inbox-ca-btn-danger', 'Discard Changes', 'inbox-channels-confirm-discard');
+      this.listeners.Add(discardBtn, 'click', () => this.Close(true));
+
+      const keepBtn = CreateBtn(doc, 'mj-inbox-btn-secondary', 'Keep Editing', 'inbox-channels-keep-editing');
+      this.listeners.Add(keepBtn, 'click', () => {
+        this.pendingDiscardConfirmation = false;
+        this.Render();
+      });
+
+      actions.append(discardBtn, keepBtn);
+      footer.append(statusEl, actions);
+      return footer;
+    }
 
     // MJ Convention: Primary Save LEFT, Secondary Cancel RIGHT
     const saveBtn = CreateBtn(doc, 'mj-inbox-btn-primary mj-inbox-ca-save-btn', '', 'inbox-channels-save-btn');
@@ -1997,37 +2205,44 @@ export class MJInboxChannelRegistryController {
 
     ClearEl(statusEl);
     const selectedAcct = this.getSelectedAccount();
-    const dirtyAccounts = this.getDirtyAccounts();
-    const isBlocked = Boolean(
+    const savableDirtyAccounts = this.getSavableDirtyAccounts();
+    const selectedIsBlocked = Boolean(
       selectedAcct &&
         (this.activeDetailTab === 'channels' || this.activeDetailTab === 'permissions') &&
         this.isDiscoveryBlocked(selectedAcct),
     );
-    const canSave = dirtyAccounts.length > 0 && !this.isSavingFooter && !isBlocked;
+    // Allow saving non-blocked dirty accounts even when another account is discovery-blocked (Opus M2)
+    const canSave = savableDirtyAccounts.length > 0 && !this.isSavingFooter;
 
     if (this.isSavingFooter) {
       const spin = CreateEl(doc, 'i', 'fa-solid fa-spinner fa-spin');
       spin.setAttribute('aria-hidden', 'true');
       statusEl.append(spin, CreateEl(doc, 'span', undefined, 'Saving changes…'));
-    } else if (isBlocked && dirtyAccounts.length === 0) {
-      statusEl.appendChild(
-        CreateEl(doc, 'span', undefined, 'Reconnect required before channel preferences can be saved.'),
-      );
-    } else if (dirtyAccounts.length > 0) {
+    } else if (savableDirtyAccounts.length > 0) {
       const dot = CreateEl(doc, 'span', 'mj-inbox-ca-unsaved-dot');
       dot.setAttribute('aria-hidden', 'true');
       const primaryDirty =
-        (selectedAcct && this.hasAccountUnsavedChanges(selectedAcct) ? selectedAcct : dirtyAccounts[0]!) ;
+        selectedAcct && savableDirtyAccounts.some((a) => InboxIdsEqual(a.ID, selectedAcct.ID))
+          ? selectedAcct
+          : savableDirtyAccounts[0]!;
       const summary = this.describeUnsavedAccountChanges(primaryDirty);
-      const extra = dirtyAccounts.length > 1 ? ` (+${dirtyAccounts.length - 1} more account${dirtyAccounts.length > 2 ? 's' : ''})` : '';
+      const extra =
+        savableDirtyAccounts.length > 1
+          ? ` (+${savableDirtyAccounts.length - 1} more account${savableDirtyAccounts.length > 2 ? 's' : ''})`
+          : '';
+      const blockedNote = selectedIsBlocked ? ' · Reconnect required for current account' : '';
 
       const textSpan = CreateEl(doc, 'span');
       textSpan.append(
         doc.createTextNode('Unsaved changes on '),
         CreateEl(doc, 'strong', undefined, primaryDirty.DisplayLabel),
-        doc.createTextNode(summary ? ` (${summary})${extra}` : extra),
+        doc.createTextNode(`${summary ? ` (${summary})` : ''}${extra}${blockedNote}`),
       );
       statusEl.append(dot, textSpan);
+    } else if (selectedIsBlocked) {
+      statusEl.appendChild(
+        CreateEl(doc, 'span', undefined, 'Reconnect required before channel preferences can be saved.'),
+      );
     } else if (
       selectedAcct &&
       IsChannelSubscriptionSupportedDriver(selectedAcct.DriverClass) &&
@@ -2079,68 +2294,91 @@ export class MJInboxChannelRegistryController {
 
   private async handleFooterSaveChanges(): Promise<void> {
     if (this.isSavingFooter) return;
-    const dirtyAccounts = this.getDirtyAccounts();
-    if (dirtyAccounts.length === 0) return;
+    const savableAccounts = this.getSavableDirtyAccounts();
+    if (savableAccounts.length === 0) return;
+
+    // Snapshot all pending edits before the first await so nothing mid-flight can skip remaining accounts (Opus H1)
+    const snapshot = savableAccounts.map((acct) => {
+      const key = accountMapKey(acct.ID);
+      const saveChannels =
+        this.dirtyChannelAccountKeys.has(key) &&
+        !this.isDiscoveryBlocked(acct) &&
+        Boolean(this.options.OnUpdateChannelSubscription);
+      const saveFolders =
+        this.dirtyFolderAccountKeys.has(key) && Boolean(this.options.OnUpdateAccountSyncPolicy);
+      const availableFolders = this.foldersByAccountId.get(key) ?? [
+        { ID: 'inbox', Name: 'Inbox', DisplayName: 'Inbox', IsSystemFolder: true },
+      ];
+      const selectedLower = new Set(this.getDraftFolderSet(acct));
+      const chosenNames = availableFolders
+        .filter((f) => selectedLower.has(f.Name.toLowerCase()) || selectedLower.has(f.ID.toLowerCase()))
+        .map((f) => f.Name);
+      const includedFolders = chosenNames.length > 0 ? chosenNames : ['Inbox'];
+
+      return {
+        Account: acct,
+        Key: key,
+        SaveChannels: saveChannels,
+        ChannelDraft: saveChannels ? NormalizeChannelSubscriptionConfig(this.getDraftSubscription(acct)) : null,
+        SaveFolders: saveFolders,
+        IncludedFolders: includedFolders,
+      };
+    });
 
     this.isSavingFooter = true;
-    for (const acct of dirtyAccounts) {
-      this.channelSaveErrorByAccountId.delete(accountMapKey(acct.ID));
+    this.pendingDiscardConfirmation = false;
+    for (const item of snapshot) {
+      this.channelSaveErrorByAccountId.delete(item.Key);
+      this.folderErrorByAccountId.delete(item.Key); // clear stale folder errors before retry (Opus L7)
     }
     this.Render();
 
     try {
-      for (const acct of dirtyAccounts) {
-        const key = accountMapKey(acct.ID);
-        if (this.dirtyChannelAccountKeys.has(key) && this.options.OnUpdateChannelSubscription) {
-          const draft = this.getDraftSubscription(acct);
+      for (const item of snapshot) {
+        if (item.SaveChannels && item.ChannelDraft && this.options.OnUpdateChannelSubscription) {
           try {
             // Omit ResetCursor so server resets cursors strictly when subscription semantically changed (M7).
             const res = await this.options.OnUpdateChannelSubscription({
-              AccountID: acct.ID,
-              Subscription: draft,
+              AccountID: item.Account.ID,
+              Subscription: item.ChannelDraft,
             });
             if (res.Success) {
-              const saved = NormalizeChannelSubscriptionConfig(res.Subscription ?? draft);
-              this.persistedSubscriptionByAccountId.set(key, saved);
-              this.draftSubscriptionByAccountId.set(key, saved);
-              this.dirtyChannelAccountKeys.delete(key);
+              const saved = NormalizeChannelSubscriptionConfig(res.Subscription ?? item.ChannelDraft);
+              this.persistedSubscriptionByAccountId.set(item.Key, saved);
+              this.draftSubscriptionByAccountId.set(item.Key, saved);
+              this.dirtyChannelAccountKeys.delete(item.Key);
             } else {
               this.channelSaveErrorByAccountId.set(
-                key,
+                item.Key,
                 res.ErrorMessage ?? 'Failed to save channel subscription.',
               );
             }
           } catch (err) {
             this.channelSaveErrorByAccountId.set(
-              key,
+              item.Key,
               err instanceof Error ? err.message : String(err),
             );
           }
         }
 
-        if (this.dirtyFolderAccountKeys.has(key) && this.options.OnUpdateAccountSyncPolicy) {
-          const available = this.foldersByAccountId.get(key) ?? [
-            { ID: 'inbox', Name: 'Inbox', DisplayName: 'Inbox', IsSystemFolder: true },
-          ];
-          const selectedLower = this.getDraftFolderSet(acct);
-          const chosenNames = available
-            .filter((f) => selectedLower.has(f.Name.toLowerCase()) || selectedLower.has(f.ID.toLowerCase()))
-            .map((f) => f.Name);
-          const includedFolders = chosenNames.length > 0 ? chosenNames : ['Inbox'];
+        if (item.SaveFolders && this.options.OnUpdateAccountSyncPolicy) {
           try {
             const res = await this.options.OnUpdateAccountSyncPolicy({
-              AccountID: acct.ID,
-              IncludedFolders: includedFolders,
+              AccountID: item.Account.ID,
+              IncludedFolders: item.IncludedFolders,
               ResetCursor: true,
             });
             if (res.Success) {
-              this.dirtyFolderAccountKeys.delete(key);
-              this.draftFoldersByAccountId.set(key, new Set(includedFolders.map((f) => f.toLowerCase())));
+              this.dirtyFolderAccountKeys.delete(item.Key);
+              this.draftFoldersByAccountId.set(
+                item.Key,
+                new Set(item.IncludedFolders.map((f) => f.toLowerCase())),
+              );
             } else {
-              this.folderErrorByAccountId.set(key, res.ErrorMessage ?? 'Failed to save folders.');
+              this.folderErrorByAccountId.set(item.Key, res.ErrorMessage ?? 'Failed to save folders.');
             }
           } catch (err) {
-            this.folderErrorByAccountId.set(key, err instanceof Error ? err.message : String(err));
+            this.folderErrorByAccountId.set(item.Key, err instanceof Error ? err.message : String(err));
           }
         }
       }
@@ -2155,20 +2393,24 @@ export class MJInboxChannelRegistryController {
   // ---------------------------------------------------------------------------
 
   private triggerReconnect(acct: InboxAccountModel, missingScopes?: readonly string[]): void {
+    const key = accountMapKey(acct.ID);
+    // Invalidate discovery cache for this account so reopening after OAuth re-fetches fresh scopes (Opus H3)
+    this.channelDiscoveryStatusByAccountId.delete(key);
     const scopes = missingScopes && missingScopes.length > 0 ? [...missingScopes] : undefined;
     if (this.options.OnReconnectAccount) {
-      this.Close();
+      // Preserve unsaved drafts on sibling accounts when jumping out to OAuth reconnect (Opus M1)
+      this.closePreservingDrafts();
       this.options.OnReconnectAccount(acct, scopes);
       return;
     }
     if (this.options.OnConnectAccount) {
-      this.Close();
+      this.closePreservingDrafts();
       this.options.OnConnectAccount();
       return;
     }
     if (this.options.OnOpenConnectedAccounts) {
       this.options.OnOpenConnectedAccounts(new OpenConnectedAccountsRequestedEventArgs('AccountReconnect'));
-      this.Close();
+      this.closePreservingDrafts();
     }
   }
 
@@ -2179,11 +2421,11 @@ export class MJInboxChannelRegistryController {
   private async loadDiscoverableChannels(acct: InboxAccountModel, forceReload = false): Promise<void> {
     if (!this.options.OnListDiscoverableChannels) return;
     const key = accountMapKey(acct.ID);
-    if (!forceReload && this.loadingChannelsAccountId === key) return;
+    if (!forceReload && this.loadingChannelsAccountIds.has(key)) return;
 
     const seq = (this.channelLoadSeqByAccountId.get(key) ?? 0) + 1;
     this.channelLoadSeqByAccountId.set(key, seq);
-    this.loadingChannelsAccountId = key;
+    this.loadingChannelsAccountIds.add(key);
     this.channelSaveErrorByAccountId.delete(key);
     this.Render();
 
@@ -2232,11 +2474,11 @@ export class MJInboxChannelRegistryController {
         ErrorMessage: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      if (this.channelLoadSeqByAccountId.get(key) === seq && this.loadingChannelsAccountId === key) {
-        this.loadingChannelsAccountId = null;
-      }
-      if (this.container && this.channelLoadSeqByAccountId.get(key) === seq) {
-        this.Render();
+      if (this.channelLoadSeqByAccountId.get(key) === seq) {
+        this.loadingChannelsAccountIds.delete(key);
+        if (this.container) {
+          this.Render();
+        }
       }
     }
   }
@@ -2250,7 +2492,7 @@ export class MJInboxChannelRegistryController {
     }
     const seq = (this.folderLoadSeqByAccountId.get(key) ?? 0) + 1;
     this.folderLoadSeqByAccountId.set(key, seq);
-    this.loadingFoldersAccountId = key;
+    this.loadingFoldersAccountIds.add(key);
     this.Render();
     try {
       const res = await this.options.OnListAccountFolders(acct.ID);
@@ -2268,11 +2510,11 @@ export class MJInboxChannelRegistryController {
       if (this.folderLoadSeqByAccountId.get(key) !== seq) return;
       this.folderErrorByAccountId.set(key, err instanceof Error ? err.message : String(err));
     } finally {
-      if (this.folderLoadSeqByAccountId.get(key) === seq && this.loadingFoldersAccountId === key) {
-        this.loadingFoldersAccountId = null;
-      }
-      if (this.container && this.folderLoadSeqByAccountId.get(key) === seq) {
-        this.Render();
+      if (this.folderLoadSeqByAccountId.get(key) === seq) {
+        this.loadingFoldersAccountIds.delete(key);
+        if (this.container) {
+          this.Render();
+        }
       }
     }
   }
@@ -2500,12 +2742,21 @@ export class MJInboxChannelRegistryController {
     const key = accountMapKey(acct.ID);
     if (this.savingAccountIds.has(key)) return;
     this.savingAccountIds.add(key);
+    this.syncPolicyErrorByAccountId.delete(key);
     this.Render();
     try {
-      await this.options.OnUpdateAccountSyncPolicy({
+      const res = await this.options.OnUpdateAccountSyncPolicy({
         AccountID: acct.ID,
         SyncLookbackDays: days,
       });
+      if (res && !res.Success) {
+        this.syncPolicyErrorByAccountId.set(key, res.ErrorMessage || 'Failed to save sync history window.');
+      }
+    } catch (err) {
+      this.syncPolicyErrorByAccountId.set(
+        key,
+        err instanceof Error ? err.message : 'Failed to save sync history window.',
+      );
     } finally {
       this.savingAccountIds.delete(key);
       if (this.container) this.Render();
@@ -2520,6 +2771,11 @@ export class MJInboxChannelRegistryController {
     this.Render();
     try {
       await this.options.OnLoadOlderHistory(accountID);
+    } catch (err) {
+      this.syncPolicyErrorByAccountId.set(
+        key,
+        err instanceof Error ? err.message : 'Failed to load older history.',
+      );
     } finally {
       this.backfillingAccountIds.delete(key);
       if (this.container) this.Render();
@@ -2534,6 +2790,11 @@ export class MJInboxChannelRegistryController {
     this.Render();
     try {
       await this.options.OnSyncAccount(accountID);
+    } catch (err) {
+      this.syncPolicyErrorByAccountId.set(
+        key,
+        err instanceof Error ? err.message : 'Failed to sync account.',
+      );
     } finally {
       this.syncingAccountIds.delete(key);
       if (this.container) this.Render();
@@ -2545,12 +2806,21 @@ export class MJInboxChannelRegistryController {
     const key = accountMapKey(acct.ID);
     if (this.savingAccountIds.has(key)) return;
     this.savingAccountIds.add(key);
+    this.syncPolicyErrorByAccountId.delete(key);
     this.Render();
     try {
-      await this.options.OnUpdateAccountSyncPolicy({
+      const res = await this.options.OnUpdateAccountSyncPolicy({
         AccountID: acct.ID,
         IsActive: !acct.IsActive,
       });
+      if (res && !res.Success) {
+        this.syncPolicyErrorByAccountId.set(key, res.ErrorMessage || 'Failed to update account status.');
+      }
+    } catch (err) {
+      this.syncPolicyErrorByAccountId.set(
+        key,
+        err instanceof Error ? err.message : 'Failed to update account status.',
+      );
     } finally {
       this.savingAccountIds.delete(key);
       if (this.container) this.Render();
@@ -2569,7 +2839,7 @@ export class MJInboxChannelRegistryController {
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-label', `Outlook folders for ${account.AddressOrHandle}`);
 
-    if (this.loadingFoldersAccountId === key) {
+    if (this.loadingFoldersAccountIds.has(key)) {
       panel.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', 'Loading Microsoft Outlook mail folders...'));
     } else {
       const err = this.folderErrorByAccountId.get(key);

@@ -374,14 +374,278 @@ describe('MJInboxChannelRegistryController — Master-Detail Connected Accounts 
       'Unsaved changes on Teams Channels (2 of 2 channels included)',
     );
 
-    // Sticky footer Cancel discards unsaved edits and closes modal
+    // Sticky footer Cancel with unsaved edits asks for confirmation first (Opus M1)
     (container.querySelector('[data-testid="inbox-channels-cancel-btn"]') as HTMLButtonElement).click();
+    expect(ctrl.GetIsOpen()).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="inbox-channels-footer-status"]')!.textContent).toContain(
+      'Discard unsaved changes on 1 account?',
+    );
+
+    // Keep Editing returns cleanly without losing drafts
+    (container.querySelector('[data-testid="inbox-channels-keep-editing"]') as HTMLButtonElement).click();
+    expect(ctrl.GetIsOpen()).toBe(true);
+    expect(container.querySelector('[data-testid="inbox-ch-checkbox-acct-teams-ch-t1::ch-gen"]')).not.toBeNull();
+
+    // Cancel -> Discard Changes discards unsaved edits and closes modal
+    (container.querySelector('[data-testid="inbox-channels-cancel-btn"]') as HTMLButtonElement).click();
+    (container.querySelector('[data-testid="inbox-channels-confirm-discard"]') as HTMLButtonElement).click();
     expect(ctrl.GetIsOpen()).toBe(false);
     expect(onClose).toHaveBeenCalledTimes(1);
 
     // Reopening restores original Off state (unsaved edits were discarded)
     ctrl.Open('active');
+    await flushMicrotasks();
     expect(container.querySelector('[data-testid="inbox-ch-off-callout-acct-teams-ch"]')).not.toBeNull();
+
+    ctrl.Destroy();
+    container.remove();
+  });
+
+  it('Opus H1: blocks Close/Escape while multi-account save is in flight and saves every account from snapshot', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    let resolveFirstSave!: () => void;
+    const savedIds: string[] = [];
+
+    const ctrl = new MJInboxChannelRegistryController({
+      IsOpen: true,
+      ChannelTypes: CHANNEL_TYPES,
+      Accounts: [TEAMS_CHANNELS_ACCOUNT, SLACK_ACCOUNT],
+      OnListDiscoverableChannels: vi.fn(async (accountID: string) => ({
+        Success: true,
+        AccountID: accountID,
+        Channels:
+          accountID === 'acct-teams-ch'
+            ? [{ ID: 't1::ch-gen', Name: 'General', GroupID: 't1', GroupName: 'Product' }]
+            : [{ ID: 'C01ENG', Name: 'engineering', GroupID: 'W1', GroupName: 'Acme' }],
+        Subscription:
+          accountID === 'acct-teams-ch'
+            ? TEAMS_CHANNELS_ACCOUNT.ChannelSubscription!
+            : SLACK_ACCOUNT.ChannelSubscription!,
+      })),
+      OnUpdateChannelSubscription: vi.fn(async (req) => {
+        savedIds.push(req.AccountID);
+        if (savedIds.length === 1) {
+          await new Promise<void>((resolve) => {
+            resolveFirstSave = resolve;
+          });
+        }
+        return { Success: true, AccountID: req.AccountID, Subscription: req.Subscription };
+      }),
+    });
+
+    ctrl.Mount(container);
+    await flushMicrotasks();
+
+    // Dirty Teams account
+    const tCb = container.querySelector('[data-testid="inbox-ch-checkbox-acct-teams-ch-t1::ch-gen"]') as HTMLInputElement;
+    tCb.checked = false;
+    tCb.dispatchEvent(new Event('change'));
+
+    // Dirty Slack account
+    (container.querySelector('[data-testid="inbox-account-row-acct-slack"]') as HTMLButtonElement).click();
+    await flushMicrotasks();
+    const sCb = container.querySelector('[data-testid="inbox-ch-checkbox-acct-slack-C01ENG"]') as HTMLInputElement;
+    sCb.checked = false;
+    sCb.dispatchEvent(new Event('change'));
+
+    // Start Save Changes -> pause during first save and attempt programmatic Close() + Escape
+    (container.querySelector('[data-testid="inbox-channels-save-btn"]') as HTMLButtonElement).click();
+    await flushMicrotasks();
+
+    ctrl.Close();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(ctrl.GetIsOpen()).toBe(true);
+
+    // Finish first save -> second account MUST still save from snapshot!
+    resolveFirstSave();
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    expect(savedIds).toEqual(['acct-teams-ch', 'acct-slack']);
+    expect(container.querySelector('[data-testid="inbox-channels-footer-status"]')!.textContent).toContain('All changes saved');
+
+    ctrl.Destroy();
+    container.remove();
+  });
+
+  it('Opus H3 & M1: Reconnect invalidates discovery cache on reopen and preserves sibling unsaved drafts', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const reconnectSpy = vi.fn();
+    let teamsAttempts = 0;
+
+    const listSpy = vi.fn(async (accountID: string) => {
+      if (accountID === 'acct-teams-ch') {
+        teamsAttempts++;
+        if (teamsAttempts === 1) {
+          return {
+            Success: true,
+            AccountID: accountID,
+            Channels: [],
+            Subscription: TEAMS_CHANNELS_ACCOUNT.ChannelSubscription!,
+            AdminConsentRequired: true,
+            MissingScopes: ['Team.ReadBasic.All', 'Channel.ReadBasic.All', 'ChannelMessage.Read.All'],
+          };
+        }
+        return {
+          Success: true,
+          AccountID: accountID,
+          Channels: [{ ID: 't1::ch-gen', Name: 'General', GroupID: 't1', GroupName: 'Engineering' }],
+          Subscription: TEAMS_CHANNELS_ACCOUNT.ChannelSubscription!,
+        };
+      }
+      return {
+        Success: true,
+        AccountID: accountID,
+        Channels: [{ ID: 'C01ENG', Name: 'engineering', GroupID: 'W1', GroupName: 'Acme' }],
+        Subscription: SLACK_ACCOUNT.ChannelSubscription!,
+      };
+    });
+
+    const ctrl = new MJInboxChannelRegistryController({
+      IsOpen: true,
+      ChannelTypes: CHANNEL_TYPES,
+      Accounts: [TEAMS_CHANNELS_ACCOUNT, SLACK_ACCOUNT],
+      OnListDiscoverableChannels: listSpy,
+      OnUpdateChannelSubscription: vi.fn(),
+      OnReconnectAccount: reconnectSpy,
+    });
+
+    ctrl.Mount(container);
+    await flushMicrotasks();
+
+    // Teams is blocked: its mode controls are disabled (Opus M2)
+    const teamsModeOffBtn = container.querySelector('[data-testid="inbox-ch-mode-acct-teams-ch-none"]') as HTMLButtonElement;
+    expect(teamsModeOffBtn.disabled).toBe(true);
+
+    // Edit Slack account, then switch back to blocked Teams account -> Save MUST still be enabled for Slack (Opus M2)!
+    (container.querySelector('[data-testid="inbox-account-row-acct-slack"]') as HTMLButtonElement).click();
+    await flushMicrotasks();
+    const sCb = container.querySelector('[data-testid="inbox-ch-checkbox-acct-slack-C01ENG"]') as HTMLInputElement;
+    sCb.checked = false;
+    sCb.dispatchEvent(new Event('change'));
+
+    (container.querySelector('[data-testid="inbox-account-row-acct-teams-ch"]') as HTMLButtonElement).click();
+    expect((container.querySelector('[data-testid="inbox-channels-save-btn"]') as HTMLButtonElement).disabled).toBe(false);
+
+    // Click Reconnect on Teams -> closes preserving Slack draft
+    (container.querySelector('[data-testid="inbox-ch-reconnect-acct-teams-ch"]') as HTMLButtonElement).click();
+    expect(reconnectSpy).toHaveBeenCalledTimes(1);
+    expect(ctrl.GetIsOpen()).toBe(false);
+
+    // Reopen modal after OAuth -> Teams discovery runs again automatically, warning gone, Slack draft still intact!
+    ctrl.Open('active');
+    await flushMicrotasks();
+    expect(teamsAttempts).toBe(2);
+    expect(container.querySelector('[data-testid="inbox-channel-sub-notice-acct-teams-ch"]')).toBeNull();
+    expect(container.querySelector('[data-testid="inbox-ch-checkbox-acct-teams-ch-t1::ch-gen"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-channels-footer-status"]')!.textContent).toContain(
+      'Unsaved changes on Slack Workspace',
+    );
+
+    ctrl.Destroy();
+    container.remove();
+  });
+
+  it('Opus M3, M4 & partial save: preserves search focus across Update(), tracks per-account loading spinners without duplicate fetches, and retains failed account errors', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    let resolveTeamsDiscovery!: (val: {
+      Success: boolean;
+      AccountID: string;
+      Channels: Array<{ ID: string; Name: string; GroupID: string; GroupName: string }>;
+      Subscription: ChannelSubscriptionConfig;
+    }) => void;
+
+    const listSpy = vi.fn((accountID: string) => {
+      if (accountID === 'acct-teams-ch') {
+        return new Promise<any>((resolve) => {
+          resolveTeamsDiscovery = resolve;
+        });
+      }
+      return Promise.resolve({
+        Success: true,
+        AccountID: accountID,
+        Channels: [{ ID: 'C01ENG', Name: 'engineering', GroupID: 'W1', GroupName: 'Acme' }],
+        Subscription: SLACK_ACCOUNT.ChannelSubscription!,
+      });
+    });
+
+    const saveSpy = vi.fn(async (req: { AccountID: string; Subscription: ChannelSubscriptionConfig }) => {
+      if (req.AccountID === 'acct-teams-ch') {
+        return { Success: false, AccountID: req.AccountID, ErrorMessage: 'Teams write throttled' };
+      }
+      return { Success: true, AccountID: req.AccountID, Subscription: req.Subscription };
+    });
+
+    const ctrl = new MJInboxChannelRegistryController({
+      IsOpen: true,
+      ChannelTypes: CHANNEL_TYPES,
+      Accounts: [TEAMS_CHANNELS_ACCOUNT, SLACK_ACCOUNT],
+      OnListDiscoverableChannels: listSpy,
+      OnUpdateChannelSubscription: saveSpy,
+    });
+
+    ctrl.Mount(container);
+
+    // M4: Teams is loading -> switch to Slack -> switch back to Teams -> spinner still shown & only 1 Teams fetch!
+    expect(container.querySelector('[data-testid="inbox-ch-loading-acct-teams-ch"]')).not.toBeNull();
+    (container.querySelector('[data-testid="inbox-account-row-acct-slack"]') as HTMLButtonElement).click();
+    await flushMicrotasks();
+    (container.querySelector('[data-testid="inbox-account-row-acct-teams-ch"]') as HTMLButtonElement).click();
+
+    expect(container.querySelector('[data-testid="inbox-ch-loading-acct-teams-ch"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-ch-empty-acct-teams-ch"]')).toBeNull();
+    expect(listSpy.mock.calls.filter(([id]) => id === 'acct-teams-ch')).toHaveLength(1);
+
+    // Resolve Teams discovery
+    resolveTeamsDiscovery({
+      Success: true,
+      AccountID: 'acct-teams-ch',
+      Channels: [
+        { ID: 't1::ch-gen', Name: 'General', GroupID: 't1', GroupName: 'Product' },
+        { ID: 't1::ch-alerts', Name: 'Alerts', GroupID: 't1', GroupName: 'Product' },
+      ],
+      Subscription: TEAMS_CHANNELS_ACCOUNT.ChannelSubscription!,
+    });
+    await flushMicrotasks();
+
+    // M3: Focus search input, type, move caret, trigger full ctrl.Update() -> focus & caret preserved!
+    const search = container.querySelector('[data-testid="inbox-ch-search-acct-teams-ch"]') as HTMLInputElement;
+    search.focus();
+    search.value = 'ale';
+    search.dispatchEvent(new Event('input'));
+    search.setSelectionRange(2, 2);
+
+    ctrl.Update({ Accounts: [TEAMS_CHANNELS_ACCOUNT, SLACK_ACCOUNT] });
+    const searchAfterUpdate = container.querySelector('[data-testid="inbox-ch-search-acct-teams-ch"]') as HTMLInputElement;
+    expect(document.activeElement).toBe(searchAfterUpdate);
+    expect(searchAfterUpdate.value).toBe('ale');
+    expect(searchAfterUpdate.selectionStart).toBe(2);
+
+    // Partial save failure: edit both Teams & Slack -> Slack succeeds, Teams keeps error + dirty state
+    const alertCb = container.querySelector('[data-testid="inbox-ch-checkbox-acct-teams-ch-t1::ch-alerts"]') as HTMLInputElement;
+    alertCb.checked = false;
+    alertCb.dispatchEvent(new Event('change'));
+    (container.querySelector('[data-testid="inbox-account-row-acct-slack"]') as HTMLButtonElement).click();
+    const slackCb = container.querySelector('[data-testid="inbox-ch-checkbox-acct-slack-C01ENG"]') as HTMLInputElement;
+    slackCb.checked = false;
+    slackCb.dispatchEvent(new Event('change'));
+
+    (container.querySelector('[data-testid="inbox-channels-save-btn"]') as HTMLButtonElement).click();
+    await flushMicrotasks();
+
+    expect(saveSpy).toHaveBeenCalledTimes(2);
+    // Teams still dirty with error; Slack cleared
+    (container.querySelector('[data-testid="inbox-account-row-acct-teams-ch"]') as HTMLButtonElement).click();
+    expect(container.querySelector('[data-testid="inbox-channel-save-error-acct-teams-ch"]')?.textContent).toContain(
+      'Teams write throttled',
+    );
+    expect(container.querySelector('[data-testid="inbox-channels-footer-status"]')!.textContent).toContain(
+      'Unsaved changes on Teams Channels',
+    );
 
     ctrl.Destroy();
     container.remove();

@@ -11646,6 +11646,46 @@
   gap: 7px;
 }
 
+.mj-inbox-ca-btn-danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: var(--mj-radius-sm);
+  border: 1px solid transparent;
+  background: var(--mj-status-error);
+  color: var(--mj-status-on-error);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  line-height: 1.2;
+  transition: background var(--mj-inbox-transition-ms) ease;
+}
+
+.mj-inbox-ca-btn-danger:hover:not(:disabled) {
+  background: var(--mj-status-error-hover);
+}
+
+.mj-inbox-ca-btn-danger:focus-visible {
+  outline: 2px solid var(--mj-focus-ring-color);
+  outline-offset: 2px;
+}
+
+.mj-inbox-ca-btn-danger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.mj-inbox-ca-footer--confirm {
+  background: var(--mj-status-warning-bg);
+  border-top-color: color-mix(in srgb, var(--mj-status-warning) 45%, var(--mj-border-default));
+}
+
+.mj-inbox-ca-footer--confirm .mj-inbox-ca-footer-status {
+  color: var(--mj-status-warning-text);
+  font-weight: 600;
+}
+
 @media (max-width: 820px) {
   .mj-inbox-ca-body {
     grid-template-columns: 1fr;
