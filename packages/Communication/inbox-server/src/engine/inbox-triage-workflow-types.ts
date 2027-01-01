@@ -28,6 +28,7 @@ import type {
   InboxRuleRecord,
   MatchedRuleActionTrigger,
   MatchedRuleAgentTrigger,
+  MatchedRuleProjectLink,
   MatchedRuleProviderAction,
 } from '../rules/deterministic-rule-engine.js';
 import type {
@@ -75,6 +76,8 @@ export interface InboxLoadedTriageContext {
   UserSettings: InboxUserSettings | null;
   UserTriageSteering: string | null;
   ResolvedEntityContext: string[];
+  /** Active accessible Cross-App Projects offered to AI triage for optional project assignment. */
+  ActiveProjects?: ReadonlyArray<{ ID: string; Name: string; Description?: string | null }>;
   DeclaredProviderActions: ProviderActionDescriptor[];
   UserRoleNames: string[];
   ImportedSourceTags: string[];
@@ -185,6 +188,7 @@ export interface InboxRuleEvaluationSnapshot {
   ProviderActions: MatchedRuleProviderAction[];
   TriggerActions: MatchedRuleActionTrigger[];
   TriggerAgents: MatchedRuleAgentTrigger[];
+  LinkProjects?: MatchedRuleProjectLink[];
   SmartOverridePromptID: string | null;
   SmartOverrideInstructions: string | null;
 }
@@ -211,6 +215,7 @@ export function ToRuleEvaluationSnapshot(result: InboxRuleEvaluationResult): Inb
     })),
     TriggerActions: result.TriggerActions.map((a) => ({ ...a })),
     TriggerAgents: result.TriggerAgents.map((a) => ({ ...a })),
+    LinkProjects: (result.LinkProjects ?? []).map((p) => ({ ...p })),
     SmartOverridePromptID: result.SmartOverridePromptID,
     SmartOverrideInstructions: result.SmartOverrideInstructions,
   };
@@ -242,6 +247,7 @@ export function FromRuleEvaluationSnapshot(snapshot: InboxRuleEvaluationSnapshot
     })),
     TriggerActions: (snapshot.TriggerActions ?? []).map((a) => ({ ...a })),
     TriggerAgents: (snapshot.TriggerAgents ?? []).map((a) => ({ ...a })),
+    LinkProjects: (snapshot.LinkProjects ?? []).map((p) => ({ ...p })),
     SmartOverridePromptID: snapshot.SmartOverridePromptID ?? null,
     SmartOverrideInstructions: snapshot.SmartOverrideInstructions ?? null,
   };

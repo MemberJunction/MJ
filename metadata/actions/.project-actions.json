@@ -1,0 +1,740 @@
+[
+  {
+    "fields": {
+      "Name": "List Projects",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
+      "Description": "List and search Cross-App Projects accessible to the user, strictly honoring MJ: Resource Permissions and any active AI Agent User Policy ProjectScopeMode.",
+      "DriverClass": "List Projects",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=System&ParentID=null",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-layer-group"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Query",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional case-insensitive filter matched against Project Name and Description.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "cd2bbffb-b363-4d3a-b7ed-377625806e8f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ParentID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional parent Project ID to list only its direct sub-projects.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8232d042-7303-48b6-b4b2-f893ebb9df5c"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IncludeArchived",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "DefaultValue": "false",
+            "Description": "When true, includes archived projects alongside active projects.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "87b989b2-2065-40e0-a375-775c6d441df4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Projects",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Accessible project summary records matching the query and policy scope.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "215bf974-c124-4733-b112-da49fc605590"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Count",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total number of returned projects.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "d9c65025-e022-4805-ba62-3ff1796796be"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Projects listed successfully."
+          },
+          "primaryKey": {
+            "ID": "14bbe0d3-34a5-405a-88ca-db7d7670f5e4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNAUTHORIZED",
+            "IsSuccess": false,
+            "Description": "Authenticated user context is required."
+          },
+          "primaryKey": {
+            "ID": "549d02d5-0fa3-491d-a03a-15c081a00aed"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "c659c16f-3cdc-42c6-9bcd-642fe40573fb"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Get Project Contents",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
+      "Description": "Retrieve a Project's details, persistent AI instructions, nested sub-projects, and all linked cross-app records (Docs, Chats, Views, Queries, Inbox threads, Meetings, Tasks, and BizApp records) grouped by section and MJ: Applications.",
+      "DriverClass": "Get Project Contents",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=System&ParentID=null",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-folder-tree"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProjectID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "UUID of the target MJ: Projects record.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "32f65ad1-6bd9-4037-8698-8fbe7c71390c"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityNames",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Optional list of MJ entity names to filter the returned project items.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "b3ebff4b-3d87-4b37-bc8d-26462dd53c12"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProjectContents",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Structured payload containing Project metadata, Instructions, SubProjects, Items, and OtherByApplication.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "77ea0fc4-eb39-49c6-8246-c3d5aed7052f"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Project contents loaded successfully."
+          },
+          "primaryKey": {
+            "ID": "80ce01dd-7713-4fa0-b728-247e117315b8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Project not found or not readable by caller."
+          },
+          "primaryKey": {
+            "ID": "e42e4cad-9009-4b8b-b79b-207dd73885d8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PROJECT_SCOPE_DENIED",
+            "IsSuccess": false,
+            "Description": "Blocked by the user's AI Agent User Policy ProjectScopeMode."
+          },
+          "primaryKey": {
+            "ID": "6f0d81dc-fe21-453d-b90a-0bbfe28063e5"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "8211f460-5097-48b4-9112-7066164ae865"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Create Project",
+      "Config": {
+        "sideEffectLevel": "write"
+      },
+      "Description": "Create a new Cross-App Project workspace or nested Sub-Project (by supplying ParentID) with optional description, AI instructions, semantic color, and Font Awesome icon.",
+      "DriverClass": "Create Project",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=System&ParentID=null",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-folder-plus"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Name",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Display name for the new Project or Sub-Project.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "41c45e91-930a-4942-951e-a852dee0089f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Description",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional human-readable project summary.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "ec7547c4-8e82-4455-b580-e898ce5f9e18"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Instructions",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional persistent AI context, goals, tone, and guardrails for sessions scoped to this project.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "c236185a-8afd-4f3d-80f7-cec7e0c69dbb"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ParentID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional parent Project ID to nest this as a Sub-Project.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "31c3ff64-d46b-452c-9465-636a0014c998"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Color",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional project hex color or palette key.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "18a5ca76-c2c8-4f6e-aed3-d837e1df5cb2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Icon",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional Font Awesome 6 icon class (e.g., fa-solid fa-rocket).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "dc043b63-3fc3-421d-a5f5-5b04118d453d"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProjectID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "UUID of the newly created MJ: Projects record.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "71d11ec8-6b63-424e-a137-1796767bc58c"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Project created successfully."
+          },
+          "primaryKey": {
+            "ID": "aceceb5e-13d0-4f3d-9f09-ef0f80547a24"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PROJECT_SCOPE_DENIED",
+            "IsSuccess": false,
+            "Description": "Parent project is outside the agent's allowed project scope."
+          },
+          "primaryKey": {
+            "ID": "4ebebccf-f06a-463a-aaab-c0427090c1d3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SAVE_FAILED",
+            "IsSuccess": false,
+            "Description": "Project save failed validation or permission checks."
+          },
+          "primaryKey": {
+            "ID": "cbd2ecfb-6a75-4a00-8e7c-810f6778e06f"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "33bdebaf-432c-41fa-a60d-a7e518723599"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Link Record to Project",
+      "Config": {
+        "sideEffectLevel": "write"
+      },
+      "Description": "Attach any MemberJunction or downstream BizApp record (Artifact/Doc, Conversation, User View, Query, Inbox Thread, Meeting, Notetaker Session, Task, Deal, etc.) to a Project via MJ: Project Record Links.",
+      "DriverClass": "Link Record to Project",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=System&ParentID=null",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-link"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProjectID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target MJ: Projects record UUID.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "ba822215-bdff-463b-b21c-5837268a2516"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Exact MJ entity name (e.g., 'MJ: Artifacts', 'MJ: User Views', 'MJ: Queries', 'MJ: Inbox Threads', 'MJ: Meetings').",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "f2acee83-11d8-490d-9253-cbac4db43b67"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Primary key value (or compact composite URL segment) of the target record.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "3a9d28f8-9cce-477f-88b2-96512e3eace5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LinkTypeName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "DefaultValue": "Member",
+            "Description": "Optional semantic link type from MJ: Project Link Types (Member, Deliverable, Reference, Source, Output).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "de181fac-4b26-46c6-8be1-7a1e29d10aae"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DisplayLabel",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional custom label override displayed in the Project Hub.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "d8efb377-ee05-4219-9f3a-10a4f2c77af0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IsPinned",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "DefaultValue": "false",
+            "Description": "When true, pins this linked record to the top of the Project Hub and widgets.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "df007ef2-a9b0-4e87-9012-ec79b0a15ec9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Notes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional note explaining why this record belongs to the Project.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "d961a326-7063-4e75-965f-8ee196aec2fe"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LinkID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "UUID of the created or updated MJ: Project Record Links record.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "ef1f66ec-6136-487b-8ab3-644d932b2214"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Record linked to Project successfully."
+          },
+          "primaryKey": {
+            "ID": "63c7f03c-f8ed-4982-bf75-40c15ffb3ce7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PROJECT_SCOPE_DENIED",
+            "IsSuccess": false,
+            "Description": "Blocked by the user's AI Agent User Policy ProjectScopeMode."
+          },
+          "primaryKey": {
+            "ID": "5f2d18d6-2a1b-4671-b8a0-6fb413375252"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SAVE_FAILED",
+            "IsSuccess": false,
+            "Description": "Failed to save Project Record Link (permission or validation error)."
+          },
+          "primaryKey": {
+            "ID": "a8cc28de-66db-4996-a0fd-f75ec7d90133"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "97ae68ae-a32e-4a28-87ca-abf75510d06c"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Unlink Record from Project",
+      "Config": {
+        "sideEffectLevel": "write"
+      },
+      "Description": "Remove an MJ: Project Record Links association between a record and a Project.",
+      "DriverClass": "Unlink Record from Project",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=System&ParentID=null",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-link-slash"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProjectID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "UUID of the Project to unlink from.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "7ff1695d-422f-4951-936a-e8abca5bc7e6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Exact MJ entity name of the linked record.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "c3807b06-84bb-4cf1-a3af-0ba4ad56f956"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Primary key value of the linked record.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "78854b03-ab54-4684-81d6-0f5cea04c315"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Removed",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True if an existing link was found and deleted.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5316f90f-262f-4d34-8a6d-ce3687c333b8"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Record unlinked from Project."
+          },
+          "primaryKey": {
+            "ID": "aabbdd61-ff8d-4f58-a507-c2aba5b7d592"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PROJECT_SCOPE_DENIED",
+            "IsSuccess": false,
+            "Description": "Blocked by the user's AI Agent User Policy ProjectScopeMode."
+          },
+          "primaryKey": {
+            "ID": "538b35cb-672d-469d-9cec-5d5a0b96e912"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "aedeaf9b-bebd-4342-99fc-286812815bae"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Update Project Instructions",
+      "Config": {
+        "sideEffectLevel": "write"
+      },
+      "Description": "Update or append persistent AI context, domain goals, tone, and guardrails in Project.Instructions.",
+      "DriverClass": "Update Project Instructions",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=System&ParentID=null",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-wand-magic-sparkles"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProjectID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "UUID of the target Project.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "f0af1fdc-eed4-4b6f-928c-2a8b58ae537b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Instructions",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "New or appended persistent instructions text.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "52fe7a64-0993-4cfb-adbc-dfd9ce6279e2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Mode",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "DefaultValue": "replace",
+            "Description": "'replace' (default) overwrites Instructions; 'append' appends a new paragraph.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9445373b-eab4-4e6c-b6df-d9b822adc78b"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Project instructions updated."
+          },
+          "primaryKey": {
+            "ID": "1223f59f-7dc7-40e8-8903-087ec2a5b654"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PROJECT_SCOPE_DENIED",
+            "IsSuccess": false,
+            "Description": "Blocked by the user's AI Agent User Policy ProjectScopeMode."
+          },
+          "primaryKey": {
+            "ID": "068f3777-4a74-482b-b534-d512e5b3c568"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Project not found or not editable by caller."
+          },
+          "primaryKey": {
+            "ID": "a99c3bb6-c991-4a52-90c9-b66b9d9c1849"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "c1619afb-3d3a-4f6a-bdde-99c7f76d2ee4"
+    }
+  }
+]

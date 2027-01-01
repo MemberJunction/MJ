@@ -28,11 +28,14 @@ import {
     MJNotetakerTemplateEntity,
     MJTranscriptEntity,
     MJTranscriptSegmentEntity,
+    ProjectHubEngine,
+    ProjectRecordLinkSummary,
     UserInfoEngine,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, IndexByUUID, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, IsValidUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MarkdownModule } from '@memberjunction/ng-markdown';
+import { ProjectsModule } from '@memberjunction/ng-projects';
 import { MJAlertComponent, MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import {
     NotetakerBrowserCaptureSession,
@@ -147,6 +150,7 @@ const LIVE_TRANSCRIPT_FRESH_HIGHLIGHT_MS = 2500;
         CommonModule,
         FormsModule,
         MarkdownModule,
+        ProjectsModule,
         MJButtonDirective,
         MJAlertComponent,
         MJEmptyStateComponent,
@@ -950,6 +954,87 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         }
     }
 
+  public SelectedSessionProjects: ProjectRecordLinkSummary[] = [];
+  public ShowSaveToProjectDialog = false;
+  private sessionProjectsLoadSeq = 0;
+
+  public async LoadSelectedSessionProjects(sessionId: string): Promise<void> {
+    const provider = this.ProviderToUse;
+    const user = provider?.CurrentUser;
+    const seq = ++this.sessionProjectsLoadSeq;
+    if (!provider || !user || !sessionId) {
+      this.SelectedSessionProjects = [];
+      return;
+    }
+    try {
+      const map = await ProjectHubEngine.Instance.GetProjectsForRecords(
+        'MJ: Notetaker Sessions',
+        [sessionId],
+        user,
+        provider,
+      );
+      if (seq !== this.sessionProjectsLoadSeq || !UUIDsEqual(this.SelectedSession?.ID, sessionId)) {
+        return;
+      }
+      this.SelectedSessionProjects = map.Get(sessionId) ?? [];
+    } catch {
+      if (seq === this.sessionProjectsLoadSeq && UUIDsEqual(this.SelectedSession?.ID, sessionId)) {
+        this.SelectedSessionProjects = [];
+      }
+    } finally {
+      if (seq === this.sessionProjectsLoadSeq) {
+        this.markForCheck();
+      }
+    }
+  }
+
+    public OpenSaveRecapToProject(): void {
+        if (!this.SelectedSession) {
+            return;
+        }
+        this.ShowSaveToProjectDialog = true;
+        this.markForCheck();
+    }
+
+    public async OnSessionLinkedToProject(ev: { ProjectID: string; ProjectName: string }): Promise<void> {
+        const session = this.SelectedSession;
+        const provider = this.ProviderToUse;
+        const user = provider?.CurrentUser;
+        if (session && provider && user) {
+            // Also link any published recap/action-item MJ Doc artifact to the same project as Output
+            const publishedArtifactId = this.SessionNotes.find((n) => n.ArtifactID)?.ArtifactID;
+            if (publishedArtifactId) {
+                await ProjectHubEngine.Instance.LinkRecordToProject(
+                    {
+                        ProjectID: ev.ProjectID,
+                        EntityNameOrID: 'MJ: Artifacts',
+                        RecordID: publishedArtifactId,
+                        DisplayLabel: `${session.Title || 'Meeting'} — Recap & Action Items`,
+                        ProjectLinkTypeName: 'Output',
+                        Notes: 'Saved from Notetaker Studio meeting recap',
+                    },
+                    user,
+                    provider,
+                ).catch(() => undefined);
+            }
+            this.StatusBannerMessage = `Saved recap & action items to project "${ev.ProjectName}".`;
+            await this.LoadSelectedSessionProjects(session.ID);
+        }
+    }
+
+    public OnSessionUnlinkedFromProject(): void {
+        if (this.SelectedSession) {
+            void this.LoadSelectedSessionProjects(this.SelectedSession.ID);
+        }
+    }
+
+    public OnOpenProjectPill(projectId: string): void {
+        this.OpenEntityRecord.emit({
+            EntityName: 'MJ: Projects',
+            RecordID: projectId,
+        } as RealtimeOpenEntityRecordEvent);
+    }
+
     public async SelectSession(session: MJNotetakerSessionEntity): Promise<void> {
         if (this.IsRecording) {
             return;
@@ -972,7 +1057,10 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             this.ActiveDetailTab = 'notes';
         }
         this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(session.ID, session.Title));
-        await this.loadSessionDetail(session);
+        await Promise.all([
+            this.loadSessionDetail(session),
+            this.LoadSelectedSessionProjects(session.ID),
+        ]);
         this.emitStateChanged();
         this.markForCheck();
     }

@@ -1893,8 +1893,26 @@ export interface InboxMessageModel extends InboxRecordSources {
 }
 
 /** Thread or native Notification item rendered in the unified stream and detail pane. */
+/** Lightweight Cross-App Project reference displayed on Inbox threads & left-rail filters. */
+export interface InboxProjectLinkModel {
+  ProjectID: string;
+  ProjectName: string;
+  ProjectColor?: string | null;
+  ProjectIcon?: string | null;
+}
+
+/** Accessible Cross-App Project entry shown in the Unified Inbox left-rail Projects filter. */
+export interface InboxProjectFilterModel {
+  ID: string;
+  Name: string;
+  Color?: string | null;
+  Icon?: string | null;
+}
+
 export interface InboxThreadModel extends InboxRecordSources {
   ID: string;
+  /** Cross-App Projects linked to this thread (`MJ: Project Record Links`). */
+  Projects?: InboxProjectLinkModel[];
   /** Item discriminator (`'thread'` default; `'notification'` for native MemberJunction Notifications). */
   ItemKind?: 'thread' | 'notification';
   /** True when the item requires action from the user and belongs in the pinned `Needs you` section. */
@@ -2141,7 +2159,8 @@ export type InboxRuleActionType =
   | 'SnoozeMinutes'
   | 'CategoryName'
   | 'Priority'
-  | 'Collapse';
+  | 'Collapse'
+  | 'LinkToProjectID';
 
 /** Deterministic T0 Inbox rule (`MJ: Inbox Rules`, zero AI). */
 export interface InboxRuleModel {
@@ -2580,6 +2599,8 @@ export interface InboxWorkspaceData {
   LastPlanRevisionID?: string | null;
   /** Standard & custom `MJ: User Views` backing the calm Inbox left-rail views primitive. */
   UserViews?: InboxUserViewModel[];
+  /** Accessible Cross-App Projects surfaced in the Inbox left-rail filter section. */
+  Projects?: ReadonlyArray<InboxProjectFilterModel>;
   SlotContributions: InboxSlotContributionModel[];
   /** Thread ID that `SlotContributions` were loaded for (`null` = global/no thread; `undefined` = unscoped/static). */
   SlotContributionsThreadID?: string | null;

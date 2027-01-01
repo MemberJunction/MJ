@@ -11706,3 +11706,33 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Cross-App Projects chips, pills & left-rail filter inside Unified Inbox */
+.mj-inbox-chip-project {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: color-mix(in srgb, var(--mj-brand-primary) 11%, var(--mj-bg-surface));
+  color: var(--mj-brand-primary);
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 24%, transparent);
+  font-weight: 500;
+}
+
+.mj-inbox-project-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--mj-brand-primary);
+  border-color: color-mix(in srgb, var(--mj-brand-primary) 28%, var(--mj-border-subtle));
+  background: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface));
+}
+
+.mj-inbox-link-project-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mj-inbox-projects-rail-section {
+  margin-top: 8px;
+}

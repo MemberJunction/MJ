@@ -16,7 +16,7 @@ Choose EXACTLY ONE category name from this list (do not invent categories):
 - `High`: Direct question or time-sensitive request from a key stakeholder, customer, or member.
 - `Normal`: Routine work thread, update, or request without an urgent deadline.
 - `Low`: Newsletter, bulk broadcast, automated digest, or informational CC.
-{{ userTriagePreferencesBlock }}{{ resolvedEntityContextBlock }}{{ smartOverrideBlock }}
+{{ userTriagePreferencesBlock }}{{ resolvedEntityContextBlock }}{{ activeProjectsBlock }}{{ smartOverrideBlock }}
 ## Message
 - Channel: {{ channelKind }}
 - External Audience: {{ isExternalAudience }}
@@ -36,6 +36,7 @@ Return ONLY valid JSON matching this Decision Envelope schema (all fields beyond
   "summary": "<one concise sentence summarizing the thread, max 240 chars>",
   "needsReply": true,
   "suggestedTags": ["optional-short-tag (include exact tag names requested in User Triage Preferences when matched)"],
+  "suggestedProjectId": "<exact Project ID from Active Projects ONLY when the message clearly belongs to that project, otherwise null>",
   "disposition": "Keep | Archive | Snooze | Collapse",
   "snoozeUntilIso": null,
   "followUp": {

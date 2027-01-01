@@ -33,12 +33,25 @@ import {
   MJCollectionPermissionEntity,
   MJConversationEntity,
   MJEnvironmentEntityExtended,
+  MJProjectEntity,
   MJResourcePermissionEntity,
   ParseArtifactVersionConfiguration,
+  ProjectHubEngine,
+  ProjectRecordLinkSummary,
+  PROJECTS_RESOURCE_TYPE_ID,
   ResolveArtifactTypeThumbnailPolicy,
   UserInfoEngine,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, IndexByUUID, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import {
+  BuildProjectBreadcrumbs,
+  FilterProjects,
+  PROJECT_COLOR_PALETTE,
+  ProjectDirectoryScope,
+  ProjectSummaryModel,
+  ResolveProjectColor,
+  ResolveProjectIcon,
+} from '@memberjunction/projects-core';
 import { GraphQLDataProvider, GraphQLFileStorageClient } from '@memberjunction/graphql-dataprovider';
 import {
   ArtifactIconService,
@@ -144,11 +157,14 @@ const SETTING_STARRED_IDS = 'Library.StarredArtifactIDs';
 const SETTING_LEFT_RAIL_COLLAPSED = 'MJ.Library.LeftRailCollapsed';
 const SETTING_ITEM_VIEW_MODE = 'MJ.Library.ItemViewMode';
 const SETTING_SHOW_CARD_THUMBNAILS = 'Library/ShowCardThumbnails';
+const SETTING_PINNED_PROJECT_IDS = 'Library.PinnedProjectIDs';
 
 export interface LibraryExternalRouteParams {
   mode?: string | null;
   tab?: string | null;
   section?: string | null;
+  scope?: string | null;
+  projectId?: string | null;
   collectionId?: string | null;
   driveId?: string | null;
   folder?: string | null;
@@ -254,6 +270,29 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   public IsSaveToCollectionOpen = false;
   public SaveToCollectionArtifact: LibraryItemSummary | null = null;
   public SaveToCollectionExcludedIds: string[] = [];
+
+  // Cross-App Projects state (Library left rail, directory, inline hub & artifact linking)
+  public ProjectsScope: 'projects-all' | 'projects-mine' | 'projects-shared' | 'projects-archived' | 'project' | null = null;
+  public SelectedProjectId: string | null = null;
+  public AllProjects: MJProjectEntity[] = [];
+  public ProjectSummaries: ProjectSummaryModel[] = [];
+  public PinnedProjectIds = new UUIDSet();
+  public ProjectFilterText = '';
+  public IsLoadingProjects = false;
+  public ProjectsByArtifactId = new UUIDMap<ProjectRecordLinkSummary[]>();
+
+  // Create New Project dialog
+  public ShowNewProjectDialog = false;
+  public NewProjectName = '';
+  public NewProjectDescription = '';
+  public NewProjectInstructions = '';
+  public NewProjectColor = PROJECT_COLOR_PALETTE[0].Hex;
+  public IsCreatingProject = false;
+  public readonly ProjectColorPalette = PROJECT_COLOR_PALETTE;
+
+  // Link Artifact to Project dialog
+  public ShowLinkArtifactToProject = false;
+  public LinkingArtifactItem: LibraryItemSummary | null = null;
 
   public readonly RefreshViewerSubject = new Subject<{ artifactId: string; versionNumber: number }>();
 
@@ -565,6 +604,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   }
 
   public get UnifiedScope(): LibraryUnifiedScope {
+    if (this.ProjectsScope) {
+      return this.ProjectsScope;
+    }
     if (
       this.SelectedDriveId ||
       (this.SurfaceMode === 'hub' && this.HubTab === 'drives') ||
@@ -586,6 +628,55 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     return 'home';
   }
 
+  public get IsProjectsMode(): boolean {
+    return this.ProjectsScope !== null;
+  }
+
+  public get SelectedProjectSummary(): ProjectSummaryModel | null {
+    if (!this.SelectedProjectId) {
+      return null;
+    }
+    return this.ProjectSummaries.find((p) => UUIDsEqual(p.ID, this.SelectedProjectId)) ?? null;
+  }
+
+  public get ActiveProjectsCount(): number {
+    return this.ProjectSummaries.filter((p) => !p.IsArchived).length;
+  }
+
+  public get MyProjectsCount(): number {
+    const uid = this.EffectiveUser?.ID;
+    return this.ProjectSummaries.filter((p) => !p.IsArchived && Boolean(uid && p.OwnerUserID && UUIDsEqual(p.OwnerUserID, uid))).length;
+  }
+
+  public get SharedProjectsCount(): number {
+    const uid = this.EffectiveUser?.ID;
+    return this.ProjectSummaries.filter((p) => !p.IsArchived && Boolean(uid && p.OwnerUserID && !UUIDsEqual(p.OwnerUserID, uid))).length;
+  }
+
+  public get ArchivedProjectsCount(): number {
+    return this.ProjectSummaries.filter((p) => p.IsArchived).length;
+  }
+
+  public get PinnedProjects(): ProjectSummaryModel[] {
+    return this.ProjectSummaries.filter((p) => !p.IsArchived && this.PinnedProjectIds.Has(p.ID));
+  }
+
+  public get FilteredProjectSummaries(): ProjectSummaryModel[] {
+    const scopeMap: Record<string, ProjectDirectoryScope> = {
+      'projects-all': 'all',
+      'projects-mine': 'mine',
+      'projects-shared': 'shared',
+      'projects-archived': 'archived',
+    };
+    const dirScope: ProjectDirectoryScope = scopeMap[this.ProjectsScope ?? 'projects-all'] ?? 'all';
+    return FilterProjects(
+      this.ProjectSummaries,
+      dirScope,
+      this.EffectiveUser?.ID ?? null,
+      this.ProjectFilterText,
+    );
+  }
+
   public get UnifiedLayout(): LibraryUnifiedLayout {
     if (this.SurfaceMode === 'navigator') return 'split';
     return this.ListStyle === 'list' ? 'list' : 'grid';
@@ -594,7 +685,26 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   public get LibraryBreadcrumbs(): LibraryBreadcrumbSegment[] {
     const segments: LibraryBreadcrumbSegment[] = [{ Label: 'Library', Scope: 'home' }];
     const scope = this.UnifiedScope;
-    if (scope === 'all') {
+    if (scope === 'projects-all') {
+      segments.push({ Label: 'Projects', Scope: 'projects-all' });
+    } else if (scope === 'projects-mine') {
+      segments.push({ Label: 'Projects', Scope: 'projects-all' });
+      segments.push({ Label: 'My Projects', Scope: 'projects-mine' });
+    } else if (scope === 'projects-shared') {
+      segments.push({ Label: 'Projects', Scope: 'projects-all' });
+      segments.push({ Label: 'Shared with Me', Scope: 'projects-shared' });
+    } else if (scope === 'projects-archived') {
+      segments.push({ Label: 'Projects', Scope: 'projects-all' });
+      segments.push({ Label: 'Archived', Scope: 'projects-archived' });
+    } else if (scope === 'project' && this.SelectedProjectId) {
+      segments.push({ Label: 'Projects', Scope: 'projects-all' });
+      const trail = BuildProjectBreadcrumbs(this.ProjectSummaries, this.SelectedProjectId);
+      for (const crumb of trail) {
+        if (crumb.ID && crumb.ID !== '__projects__') {
+          segments.push({ Label: crumb.Label, Scope: 'project', ProjectId: crumb.ID });
+        }
+      }
+    } else if (scope === 'all') {
       segments.push({ Label: 'All Items', Scope: 'all' });
     } else if (scope === 'shared') {
       segments.push({ Label: 'Shared with Me', Scope: 'shared' });
@@ -618,6 +728,13 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   public get CurrentScopeLabel(): string {
     const scope = this.UnifiedScope;
+    if (scope === 'project' && this.SelectedProjectSummary) {
+      return this.SelectedProjectSummary.Name;
+    }
+    if (scope === 'projects-all') return 'All Projects';
+    if (scope === 'projects-mine') return 'My Projects';
+    if (scope === 'projects-shared') return 'Shared Projects';
+    if (scope === 'projects-archived') return 'Archived Projects';
     if (scope === 'collection' && this.SelectedCollectionNode) {
       return this.SelectedCollectionNode.Name;
     }
@@ -633,6 +750,12 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   public get CurrentScopeSubtitle(): string {
     const scope = this.UnifiedScope;
+    if (scope === 'project' && this.SelectedProjectSummary) {
+      return this.SelectedProjectSummary.Description || 'Cross-app project hub — docs, chats, views, queries, inbox & meetings';
+    }
+    if (scope === 'projects-all' || scope === 'projects-mine' || scope === 'projects-shared' || scope === 'projects-archived') {
+      return 'Cross-app workspaces unifying docs, AI chats, views, queries, inbox threads, and meetings';
+    }
     if (scope === 'collection' && this.SelectedCollectionNode) {
       return this.SelectedCollectionNode.Description || 'Collection items and nested folders';
     }
@@ -843,8 +966,45 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     this.cdr.detectChanges();
   }
 
-  public SetUnifiedScope(scope: LibraryUnifiedScope, collectionId?: string | null): void {
+  public SetUnifiedScope(
+    scope: LibraryUnifiedScope,
+    collectionId?: string | null,
+    projectId?: string | null,
+  ): void {
     this.IsFullCanvasOpen = false;
+    if (
+      scope === 'projects-all' ||
+      scope === 'projects-mine' ||
+      scope === 'projects-shared' ||
+      scope === 'projects-archived' ||
+      scope === 'project'
+    ) {
+      this.ActiveArtifactId = null;
+      this.ActiveVersionNumber = undefined;
+      this.SelectedCollectionId = null;
+      this.SelectedDriveId = null;
+      this.DriveFolderPrefix = '';
+      if (scope === 'project') {
+        const targetProjectId = projectId ?? this.SelectedProjectId;
+        if (!targetProjectId) {
+          this.ProjectsScope = 'projects-all';
+          this.SelectedProjectId = null;
+        } else {
+          this.ProjectsScope = 'project';
+          this.SelectedProjectId = targetProjectId;
+        }
+      } else {
+        this.ProjectsScope = scope;
+        this.SelectedProjectId = null;
+      }
+      this.emitWorkspaceState();
+      this.cdr.detectChanges();
+      return;
+    }
+
+    this.ProjectsScope = null;
+    this.SelectedProjectId = null;
+
     if (this.UnifiedLayout !== 'split') {
       this.ActiveArtifactId = null;
       this.ActiveVersionNumber = undefined;
@@ -892,6 +1052,268 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
     this.emitWorkspaceState();
     this.cdr.detectChanges();
+  }
+
+  public OpenProjectById(projectId: string): void {
+    this.SetUnifiedScope('project', null, projectId);
+  }
+
+  public OpenProjectFullForm(projectId: string): void {
+    this.HostNavigate.emit({
+      Kind: 'entity-record',
+      EntityName: 'MJ: Projects',
+      CompositeKey: CompositeKey.FromID(projectId),
+    });
+  }
+
+  public OnProjectOpenRecord(ev: { EntityName: string; RecordID: string }): void {
+    if (ev.EntityName === 'MJ: Projects') {
+      this.OpenProjectById(ev.RecordID);
+      return;
+    }
+    const entityInfo = this.ProviderToUse.EntityByName(ev.EntityName);
+    const key = entityInfo
+      ? CompositeKey.FromURLSegment(entityInfo, ev.RecordID)
+      : CompositeKey.FromID(ev.RecordID); // first-pk-ok: fallback only if entity metadata is unavailable
+    this.HostNavigate.emit({
+      Kind: 'entity-record',
+      EntityName: ev.EntityName,
+      CompositeKey: key,
+    });
+  }
+
+  public TogglePinProject(project: ProjectSummaryModel): void {
+    if (this.PinnedProjectIds.Has(project.ID)) {
+      this.PinnedProjectIds.Delete(project.ID);
+    } else {
+      this.PinnedProjectIds.Add(project.ID);
+    }
+    this.saveSettingSafe(SETTING_PINNED_PROJECT_IDS, JSON.stringify([...this.PinnedProjectIds]));
+    this.ProjectSummaries = this.ProjectSummaries.map((p) => ({
+      ...p,
+      IsPinned: this.PinnedProjectIds.Has(p.ID),
+    }));
+    this.cdr.detectChanges();
+  }
+
+  public OpenNewProjectDialog(): void {
+    this.NewProjectName = '';
+    this.NewProjectDescription = '';
+    this.NewProjectInstructions = '';
+    this.NewProjectColor = PROJECT_COLOR_PALETTE[0].Hex;
+    this.ShowNewProjectDialog = true;
+    this.cdr.detectChanges();
+  }
+
+  public async CreateNewProject(): Promise<void> {
+    if (!this.NewProjectName.trim() || this.IsCreatingProject) {
+      return;
+    }
+    this.IsCreatingProject = true;
+    this.cdr.detectChanges();
+    try {
+      const md = this.ProviderToUse;
+      const res = await ProjectHubEngine.Instance.CreateProject(
+        {
+          Name: this.NewProjectName.trim(),
+          Description: this.NewProjectDescription.trim() || null,
+          Instructions: this.NewProjectInstructions.trim() || null,
+          Color: this.NewProjectColor,
+          EnvironmentID: this.EffectiveEnvironmentId,
+        },
+        this.EffectiveUser,
+        md,
+      );
+      if (res.Success && res.Project) {
+        this.ShowNewProjectDialog = false;
+        this.notifications.CreateSimpleNotification(`Created project "${res.Project.Name}"`, 'success', 2400);
+        await this.ReloadProjects();
+        this.OpenProjectById(res.Project.ID);
+      } else {
+        this.notifications.CreateSimpleNotification(
+          res.ErrorMessage || 'Could not create project',
+          'error',
+          3500,
+        );
+      }
+    } finally {
+      this.IsCreatingProject = false;
+      this.cdr.detectChanges();
+    }
+  }
+
+  public ResolveProjectColorKey(color: string | null | undefined): string {
+    return ResolveProjectColor(color).Key;
+  }
+
+  public ResolveProjectIconClass(icon: string | null | undefined): string {
+    return ResolveProjectIcon(icon);
+  }
+
+  public GetProjectsForArtifact(artifactId: string): ProjectRecordLinkSummary[] {
+    return this.ProjectsByArtifactId.Get(artifactId) ?? [];
+  }
+
+  public OpenLinkArtifactToProject(item: LibraryItemSummary, event?: Event): void {
+    event?.stopPropagation();
+    this.LinkingArtifactItem = item;
+    this.ShowLinkArtifactToProject = true;
+    this.cdr.detectChanges();
+  }
+
+  public async OnArtifactProjectLinkChanged(): Promise<void> {
+    await this.loadProjectsForLoadedArtifacts();
+    this.cdr.detectChanges();
+  }
+
+  public async ReloadProjects(): Promise<void> {
+    const md = this.ProviderToUse;
+    const user = this.EffectiveUser;
+    if (!user) {
+      return;
+    }
+    this.IsLoadingProjects = true;
+    this.cdr.detectChanges();
+    try {
+      const projects = await ProjectHubEngine.Instance.LoadAccessibleProjects(
+        { IncludeArchived: true },
+        user,
+        md,
+      );
+      this.AllProjects = projects;
+      const childCountByParent = new UUIDMap<number>();
+      for (const p of projects) {
+        if (p.ParentID) {
+          childCountByParent.Set(p.ParentID, (childCountByParent.Get(p.ParentID) ?? 0) + 1);
+        }
+      }
+
+      const itemCountByProject = new UUIDMap<number>();
+      const memberCountByProject = new UUIDMap<number>();
+      if (projects.length > 0) {
+        const idList = projects.map((p) => `'${EscapeSQLString(p.ID)}'`).join(',');
+        const rv = RunView.FromMetadataProvider(md);
+        const [linksRes, convsRes, tasksRes, permsRes] = await rv.RunViews(
+          [
+            {
+              EntityName: 'MJ: Project Record Links',
+              ExtraFilter: `ProjectID IN (${idList})`,
+              Fields: ['ProjectID'],
+              ResultType: 'simple',
+            },
+            {
+              EntityName: 'MJ: Conversations',
+              ExtraFilter: `ProjectID IN (${idList})`,
+              Fields: ['ProjectID'],
+              ResultType: 'simple',
+            },
+            {
+              EntityName: 'MJ: Tasks',
+              ExtraFilter: `ProjectID IN (${idList})`,
+              Fields: ['ProjectID'],
+              ResultType: 'simple',
+            },
+            {
+              EntityName: 'MJ: Resource Permissions',
+              ExtraFilter: `ResourceTypeID='${EscapeSQLString(PROJECTS_RESOURCE_TYPE_ID)}' AND ResourceRecordID IN (${idList}) AND Status='Approved'`,
+              Fields: ['ResourceRecordID', 'UserID', 'RoleID', 'PermissionLevel'],
+              ResultType: 'simple',
+            },
+          ],
+          user,
+        );
+        for (const res of [linksRes, convsRes, tasksRes]) {
+          if (res?.Success) {
+            for (const row of (res.Results as Array<{ ProjectID?: string }>)) {
+              if (row.ProjectID) {
+                itemCountByProject.Set(row.ProjectID, (itemCountByProject.Get(row.ProjectID) ?? 0) + 1);
+              }
+            }
+          }
+        }
+        const userRoleIds = new UUIDSet((user.UserRoles ?? []).map((ur) => ur.RoleID));
+        const permRank = (lvl: string | undefined): number => (lvl === 'Owner' ? 3 : lvl === 'Edit' ? 2 : 1);
+        const userPermByProject = new UUIDMap<'View' | 'Edit' | 'Owner'>();
+        if (permsRes?.Success) {
+          for (const row of (permsRes.Results as Array<{
+            ResourceRecordID?: string;
+            UserID?: string | null;
+            RoleID?: string | null;
+            PermissionLevel?: string;
+          }>)) {
+            if (!row.ResourceRecordID) {
+              continue;
+            }
+            memberCountByProject.Set(row.ResourceRecordID, (memberCountByProject.Get(row.ResourceRecordID) ?? 0) + 1);
+            const matchesUser =
+              (row.UserID && UUIDsEqual(row.UserID, user.ID)) ||
+              (row.RoleID && userRoleIds.Has(row.RoleID));
+            if (matchesUser && row.PermissionLevel) {
+              const cur = userPermByProject.Get(row.ResourceRecordID);
+              const next: 'View' | 'Edit' | 'Owner' =
+                row.PermissionLevel === 'Owner' ? 'Owner' : row.PermissionLevel === 'Edit' ? 'Edit' : 'View';
+              if (!cur || permRank(next) > permRank(cur)) {
+                userPermByProject.Set(row.ResourceRecordID, next);
+              }
+            }
+          }
+        }
+
+        this.ProjectSummaries = projects.map((p) => {
+          const isOwner = Boolean(p.OwnerUserID && UUIDsEqual(p.OwnerUserID, user.ID));
+          const extraGrants = memberCountByProject.Get(p.ID) ?? 0;
+          const memberCount = p.OwnerUserID ? 1 + extraGrants : Math.max(extraGrants, 1);
+          const visibility = !p.OwnerUserID ? 'Public' : extraGrants > 0 ? 'Shared' : 'Private';
+          const effectivePermission: 'View' | 'Edit' | 'Owner' = isOwner
+            ? 'Owner'
+            : (userPermByProject.Get(p.ID) ?? 'View');
+          return {
+            ID: p.ID,
+            ParentID: p.ParentID ?? null,
+            Name: p.Name,
+            Description: p.Description ?? null,
+            Instructions: p.Instructions ?? null,
+            Color: p.Color ?? null,
+            Icon: p.Icon ?? null,
+            IsArchived: Boolean(p.IsArchived),
+            OwnerUserID: p.OwnerUserID ?? null,
+            Visibility: visibility,
+            EffectivePermission: effectivePermission,
+            MemberCount: memberCount,
+            ChildCount: childCountByParent.Get(p.ID) ?? 0,
+            TotalItemCount: itemCountByProject.Get(p.ID) ?? 0,
+            IsPinned: this.PinnedProjectIds.Has(p.ID),
+          };
+        });
+      } else {
+        this.ProjectSummaries = [];
+      }
+    } catch {
+      this.AllProjects = [];
+      this.ProjectSummaries = [];
+    } finally {
+      this.IsLoadingProjects = false;
+      this.cdr.detectChanges();
+    }
+  }
+
+  private async loadProjectsForLoadedArtifacts(): Promise<void> {
+    const md = this.ProviderToUse;
+    const user = this.EffectiveUser;
+    if (!user || this.AllItems.length === 0) {
+      this.ProjectsByArtifactId = new UUIDMap<ProjectRecordLinkSummary[]>();
+      return;
+    }
+    try {
+      this.ProjectsByArtifactId = await ProjectHubEngine.Instance.GetProjectsForRecords(
+        'MJ: Artifacts',
+        this.AllItems.map((i) => i.Id),
+        user,
+        md,
+      );
+    } catch {
+      this.ProjectsByArtifactId = new UUIDMap<ProjectRecordLinkSummary[]>();
+    }
   }
 
   /** Opens a shared conversation (or `ParentID` side thread) or shared artifact from the Library sharing view. */
@@ -1931,6 +2353,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       this.LoadedArtifactCount = initial.Scoped.Artifacts.length;
       this.TotalArtifactCount = initial.TotalArtifactCount;
       this.hydrateWorkspaceViewModels({ user, artifactTypes, ...initial.Scoped }, grants, requestScope);
+      void this.ReloadProjects();
+      void this.loadProjectsForLoadedArtifacts();
 
       if (this.pendingExternalParams) {
         const pending = this.pendingExternalParams;
@@ -2151,6 +2575,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         undefined,
         requestScope,
       );
+      void this.loadProjectsForLoadedArtifacts();
     } catch (err) {
       if (!this.isReloadStale(generation, requestScope)) {
         const msg = err instanceof Error ? err.message : 'Failed to load additional Library items.';
@@ -3343,6 +3768,22 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       this.DriveFolderPrefix = '';
     }
 
+    if (params.projectId) {
+      this.ProjectsScope = 'project';
+      this.SelectedProjectId = params.projectId;
+    } else if (
+      params.scope === 'projects-all' ||
+      params.scope === 'projects-mine' ||
+      params.scope === 'projects-shared' ||
+      params.scope === 'projects-archived'
+    ) {
+      this.ProjectsScope = params.scope;
+      this.SelectedProjectId = null;
+    } else {
+      this.ProjectsScope = null;
+      this.SelectedProjectId = null;
+    }
+
     this.SearchQuery = params.q ?? '';
 
     if (params.artifactId) {
@@ -3415,6 +3856,17 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         }
       } catch (err) {
         LogError(`LibraryWorkspaceComponent: failed to parse ${SETTING_STARRED_IDS}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const pinnedProjectsRaw = UserInfoEngine.Instance.GetSetting(SETTING_PINNED_PROJECT_IDS);
+    if (pinnedProjectsRaw) {
+      try {
+        const parsed = JSON.parse(pinnedProjectsRaw) as string[];
+        if (Array.isArray(parsed)) {
+          this.PinnedProjectIds = new UUIDSet(parsed);
+        }
+      } catch {
+        this.PinnedProjectIds = new UUIDSet();
       }
     }
   }
@@ -4397,6 +4849,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       NavigatorSection: this.NavigatorSection,
       CollectionId: this.SelectedCollectionId,
       CollectionName: selectedCol?.Name ?? null,
+      ProjectId: this.SelectedProjectId,
+      ProjectName: this.SelectedProjectSummary?.Name ?? null,
       DriveId: this.SelectedDriveId,
       DriveName: selectedDrive?.AccountName ?? null,
       DriveFolderPrefix: this.DriveFolderPrefix,

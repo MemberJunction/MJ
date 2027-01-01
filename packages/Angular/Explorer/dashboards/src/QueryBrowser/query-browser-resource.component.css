@@ -1001,3 +1001,16 @@ mj-query-viewer {
 .qb-header-fav-btn--active i {
     color: var(--mj-status-warning);
 }
+
+/* Cross-App Project filter select inside Query Browser left rail */
+.qb-project-filter-select {
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  border-radius: var(--mj-radius-sm, 6px);
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  font-size: 12px;
+  font-family: inherit;
+}

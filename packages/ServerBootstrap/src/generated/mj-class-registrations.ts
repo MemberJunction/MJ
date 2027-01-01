@@ -344,7 +344,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (691 classes)
+// @memberjunction/core-entities (694 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -438,6 +438,7 @@ import {
     MJAIAgentTypeEntity,
     MJAIAgentUserPolicyCommunicationChannelEntity,
     MJAIAgentUserPolicyEntity,
+    MJAIAgentUserPolicyProjectEntity,
     MJAIArchitectureEntity,
     MJAIBridgeAgentIdentityEntity,
     MJAIBridgeProviderChannelEntity,
@@ -829,6 +830,8 @@ import {
     MJProcessScheduleStateEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
+    MJProjectLinkTypeEntity,
+    MJProjectRecordLinkEntity,
     MJPublicEndpointEntity,
     MJPublicLinkEntity,
     MJQueryCategoryEntity,
@@ -1967,7 +1970,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (199 classes)
+// @memberjunction/core-entities-server (201 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -2000,6 +2003,7 @@ import {
     MJAIAgentTypeEntityServer,
     MJAIAgentUserPolicyCommunicationChannelEntityServer,
     MJAIAgentUserPolicyEntityServer,
+    MJAIAgentUserPolicyProjectEntityServer,
     MJAIBridgeAgentIdentityEntityServer,
     MJAIBridgeProviderChannelEntityServer,
     MJAIBridgeProviderEntityServer,
@@ -2108,6 +2112,7 @@ import {
     MJNotetakerSessionEntityServer,
     MJPageEntityServer,
     MJProjectEntityServer,
+    MJProjectRecordLinkEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
     MJQuerySQLEntityServer,
@@ -2304,7 +2309,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (281 classes)
+// @memberjunction/core-actions (287 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -2357,6 +2362,7 @@ import {
     CreateListFromQueryAction,
     CreateMermaidDiagramAction,
     CreatePlatformMeetingAction,
+    CreateProjectAction,
     CreateRecordAction,
     CreateRuntimeActionAction,
     CreateSVGChartAction,
@@ -2427,6 +2433,7 @@ import {
     GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
+    GetProjectContentsAction,
     GetQueryDisplaySchemaAction,
     GetRecordAction,
     GetRecordListMembershipAction,
@@ -2467,6 +2474,7 @@ import {
     IntegrationActionExecutor,
     InviteToListAction,
     JSONTransformAction,
+    LinkRecordToProjectAction,
     ListAvailableRhythmsAction,
     ListConnectedChatChannelsAction,
     ListDashboardsAction,
@@ -2474,6 +2482,7 @@ import {
     ListMyAgentRoutinesAction,
     ListMyPendingApprovalsAction,
     ListObjectsAction,
+    ListProjectsAction,
     ListStorageAccountsAction,
     ListUserViewsAction,
     ListWorkspaceArtifactsAction,
@@ -2567,9 +2576,11 @@ import {
     URLMetadataExtractorAction,
     UndoFieldSuggestionAction,
     UnitConverterAction,
+    UnlinkRecordFromProjectAction,
     UnshareListAction,
     UpdateDashboardAction,
     UpdateListItemStatusAction,
+    UpdateProjectInstructionsAction,
     UpdateRecordAction,
     UpdateSavedQueryAction,
     UpdateUserViewAction,
@@ -2603,7 +2614,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (122 classes)
+// @memberjunction/inbox-server (123 classes)
 import {
     AgentInboxGetUntrustedMessageSummaryServerOperation,
     ApplyInboxTriagePlanAction,
@@ -2706,6 +2717,7 @@ import {
     InboxUpdateAccountSyncPolicyServerOperation,
     InboxUpdateChannelSubscriptionServerOperation,
     InboxUpdateDraftServerOperation,
+    LinkThreadToProjectMessageAction,
     LocalJsonMultiSourceInboxProvider,
     MJCollaborationInboxProvider,
     MJInboxAccountEntityServer,
@@ -3086,6 +3098,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJAIAgentTypeEntity,
     MJAIAgentUserPolicyCommunicationChannelEntity,
     MJAIAgentUserPolicyEntity,
+    MJAIAgentUserPolicyProjectEntity,
     MJAIArchitectureEntity,
     MJAIBridgeAgentIdentityEntity,
     MJAIBridgeProviderChannelEntity,
@@ -3252,11 +3265,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJConversationCompactionRunEntity,
     MJConversationDetailArtifactEntity,
     MJConversationDetailAttachmentEntity,
-    MJConversationDetailEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJConversationDetailEntity,
     MJConversationDetailEntityExtended,
     MJConversationDetailRatingEntity,
     MJConversationDetailSourceTypeEntity,
@@ -3456,11 +3469,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
     MJNotetakerSessionParticipantEntity,
-    MJNotetakerTemplateEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJNotetakerTemplateEntity,
     MJNotetakerTypeEntity,
     MJNumberPoolEntity,
     MJOAuthAuthServerMetadataCacheEntity,
@@ -3485,6 +3498,8 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJProcessScheduleStateEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
+    MJProjectLinkTypeEntity,
+    MJProjectRecordLinkEntity,
     MJPublicEndpointEntity,
     MJPublicLinkEntity,
     MJQueryCategoryEntity,
@@ -3658,13 +3673,13 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJUserViewRunEntity,
     MJUserWorkSurfacePreferenceEntity,
     MJVectorDatabaseEntity,
-    MJVectorIndexEntity,
-    MJVersionInstallationEntity,
-    MJVersionLabelEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    MJVectorIndexEntity,
+    MJVersionInstallationEntity,
+    MJVersionLabelEntity,
     MJVersionLabelItemEntity,
     MJVersionLabelRestoreEntity,
     MJVideoArchetypeEntity,
@@ -3862,13 +3877,13 @@ const CLASS_REGISTRATIONS_4: any[] = [
     YouTubeScheduleVideoAction,
     YouTubeSearchVideosAction,
     YouTubeUpdateVideoMetadataAction,
-    YouTubeUploadVideoAction,
-    PDLEnrichPeopleAction,
-    AWSKMSKeySource,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    YouTubeUploadVideoAction,
+    PDLEnrichPeopleAction,
+    AWSKMSKeySource,
     AzureKeyVaultKeySource,
     ConfigFileKeySource,
     EnableFieldEncryptionAction,
@@ -4066,13 +4081,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     TagSearchProvider,
     TypesenseSearchProvider,
     VectorSearchProvider,
-    VoyageReRanker,
-    AISkillExportMarkdownServerOperation,
-    AISkillImportMarkdownServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    VoyageReRanker,
+    AISkillExportMarkdownServerOperation,
+    AISkillImportMarkdownServerOperation,
     ActionsStepHandler,
     AgentActionPolicyHelper,
     AgentActionsHelper,
@@ -4270,13 +4285,13 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MarkdownArtifactFileExporter,
     MarkdownArtifactPreviewer,
     PdfArtifactPreviewer,
-    PlainTextArtifactPreviewer,
-    SlackMessagingExtension,
-    SlideDeckArtifactFileExporter,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    PlainTextArtifactPreviewer,
+    SlackMessagingExtension,
+    SlideDeckArtifactFileExporter,
     SlideDeckArtifactPreviewer,
     SpreadsheetArtifactFileExporter,
     SpreadsheetArtifactPreviewer,
@@ -4340,6 +4355,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJAIAgentTypeEntityServer,
     MJAIAgentUserPolicyCommunicationChannelEntityServer,
     MJAIAgentUserPolicyEntityServer,
+    MJAIAgentUserPolicyProjectEntityServer,
     MJAIBridgeAgentIdentityEntityServer,
     MJAIBridgeProviderChannelEntityServer,
     MJAIBridgeProviderEntityServer,
@@ -4448,6 +4464,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJNotetakerSessionEntityServer,
     MJPageEntityServer,
     MJProjectEntityServer,
+    MJProjectRecordLinkEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
     MJQuerySQLEntityServer,
@@ -4472,15 +4489,15 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
     MJSplitTestEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     MJSplitTestGoalEntityServer,
     MJSplitTestSnapshotEntityServer,
     MJSplitTestVariantEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     MJTaskDependencyEntityServer,
     MJTaskEntityServer,
     MJTelemetryAuditLogEntityServer,
@@ -4657,6 +4674,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CreateListFromQueryAction,
     CreateMermaidDiagramAction,
     CreatePlatformMeetingAction,
+    CreateProjectAction,
     CreateRecordAction,
     CreateRuntimeActionAction,
     CreateSVGChartAction,
@@ -4675,16 +4693,16 @@ const CLASS_REGISTRATIONS_8: any[] = [
     DataGovernanceRouteStewardReviewAction,
     DataGovernanceRunDuplicateReviewWorkflowAction,
     DataMapperAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     DelayAction,
     DeleteDirectoryAction,
     DeleteObjectAction,
     DeleteRecordAction,
     DetectPIIAction,
     DirectoryExistsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     DownloadSignedDocumentAction,
     EnableAgentRhythmAction,
     EvaluateCanonMetricTriggersAction,
@@ -4731,6 +4749,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
+    GetProjectContentsAction,
     GetQueryDisplaySchemaAction,
     GetRecordAction,
     GetRecordListMembershipAction,
@@ -4771,6 +4790,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     IntegrationActionExecutor,
     InviteToListAction,
     JSONTransformAction,
+    LinkRecordToProjectAction,
     ListAvailableRhythmsAction,
     ListConnectedChatChannelsAction,
     ListDashboardsAction,
@@ -4778,6 +4798,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ListMyAgentRoutinesAction,
     ListMyPendingApprovalsAction,
     ListObjectsAction,
+    ListProjectsAction,
     ListStorageAccountsAction,
     ListUserViewsAction,
     ListWorkspaceArtifactsAction,
@@ -4871,9 +4892,15 @@ const CLASS_REGISTRATIONS_9: any[] = [
     URLMetadataExtractorAction,
     UndoFieldSuggestionAction,
     UnitConverterAction,
+    UnlinkRecordFromProjectAction,
     UnshareListAction,
     UpdateDashboardAction,
     UpdateListItemStatusAction,
+    UpdateProjectInstructionsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     UpdateRecordAction,
     UpdateSavedQueryAction,
     UpdateUserViewAction,
@@ -4885,10 +4912,6 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     VerifyMyCommunicationCapabilitiesAction,
     VoidSignatureRequestAction,
     WebPageContentAction,
@@ -5006,6 +5029,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     InboxUpdateAccountSyncPolicyServerOperation,
     InboxUpdateChannelSubscriptionServerOperation,
     InboxUpdateDraftServerOperation,
+    LinkThreadToProjectMessageAction,
     LocalJsonMultiSourceInboxProvider,
     MJCollaborationInboxProvider,
     MJInboxAccountEntityServer,
@@ -5077,6 +5101,10 @@ const CLASS_REGISTRATIONS_10: any[] = [
     EntityBulkUpdateFieldServerOperation,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_11: any[] = [
     GraphConfirmRelatedContextServerOperation,
     GraphDismissRelatedContextServerOperation,
     GraphGetRelatedContextServerOperation,
@@ -5089,10 +5117,6 @@ const CLASS_REGISTRATIONS_10: any[] = [
     MessagingAppsGetStatusOperationServer,
     MessagingAppsSaveOperationServer,
     MessagingAppsVerifyCredentialsOperationServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_11: any[] = [
     PublishArtifactToPageServerOperation,
     PublishPageAction,
     RateLimitMiddleware,
@@ -5144,7 +5168,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2229;
+export const CLASS_REGISTRATIONS_COUNT = 2241;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

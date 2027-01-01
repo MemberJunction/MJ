@@ -21,7 +21,7 @@ import {
   ApplySemanticFeedback, IsSemanticLink, ParseInboxTextQuoteAnchor, PersistSemanticLinks, SemanticPresentation,
   type InboxMentionPresentation,
 } from './inbox-semantic-link-service.js';
-import { GraphEngine } from '@memberjunction/core-entities';
+import { GraphEngine, ProjectHubEngine } from '@memberjunction/core-entities';
 import { RetractUserGraphProvenance } from '@memberjunction/core-entities-server';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -4454,6 +4454,45 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
     }
 
+    let activeProjects: Array<{ ID: string; Name: string; Description?: string | null }> = [];
+    if (!isNoCache && !isOrgShared) {
+      try {
+        const triageAgentIds: string[] = [];
+        const activeAgentId = AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID();
+        if (activeAgentId) {
+          triageAgentIds.push(activeAgentId);
+        }
+        for (const cid of AgentUserPolicyEngine.Instance.GetActivePolicyCeilingAgentIDs()) {
+          if (cid && !triageAgentIds.includes(cid)) {
+            triageAgentIds.push(cid);
+          }
+        }
+        const projects = await ProjectHubEngine.Instance.LoadAccessibleProjects(
+          { IncludeArchived: false, AgentIDs: triageAgentIds.length > 0 ? triageAgentIds : undefined },
+          user,
+          provider,
+        );
+        const editableProjects: Array<{ ID: string; Name: string; Description?: string | null }> = [];
+        for (const p of projects) {
+          if (editableProjects.length >= 25) {
+            break;
+          }
+          const perm = await ProjectHubEngine.Instance.GetEffectiveProjectPermission(p, user, provider);
+          if (perm === 'Owner' || perm === 'Edit') {
+            editableProjects.push({
+              ID: p.ID,
+              Name: p.Name,
+              Description: p.Description ?? null,
+            });
+          }
+        }
+        activeProjects = editableProjects;
+      } catch (projErr: unknown) {
+        LogError(`InboxService.loadTriageContext: failed to load editable projects for AI triage: ${projErr instanceof Error ? projErr.message : String(projErr)}`);
+        activeProjects = [];
+      }
+    }
+
     const context: InboxLoadedTriageContext = {
       ThreadID: thread.ID,
       AccountID: thread.AccountID,
@@ -4479,6 +4518,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       UserSettings: userSettings,
       UserTriageSteering: userSettings?.Triage.SteeringInstructions.trim() || null,
       ResolvedEntityContext: resolvedEntityContext,
+      ...(activeProjects.length > 0 ? { ActiveProjects: activeProjects } : {}),
       DeclaredProviderActions: [...getDriverDeclaredActions(channelDriver)],
       UserRoleNames: user.UserRoles?.map((r) => r.Role) ?? [],
       ImportedSourceTags: effectiveImportedSourceTags,
@@ -5475,6 +5515,30 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
     }
 
+    if (errors.length === 0 && triage.SuggestedProjectID && !input.AbortSignal?.aborted) {
+      try {
+        // Leave DisplayLabel unset so private thread subjects are never copied into shared ProjectRecordLink rows;
+        // ProjectHubEngine dynamically hydrates titles only for users who have CanRead on the thread.
+        const linkRes = await ProjectHubEngine.Instance.LinkRecordToProject(
+          {
+            ProjectID: triage.SuggestedProjectID,
+            EntityNameOrID: 'MJ: Inbox Threads',
+            RecordID: thread.ID,
+            ProjectLinkTypeName: 'Reference',
+            Notes: 'Linked by AI Inbox Triage',
+            PreserveExisting: true,
+          },
+          user,
+          provider,
+        );
+        if (!linkRes.Success) {
+          LogError(`InboxService.TriageThread: failed linking thread '${thread.ID}' to project '${triage.SuggestedProjectID}': ${linkRes.ErrorMessage ?? 'unknown error'}`);
+        }
+      } catch (linkErr: unknown) {
+        LogError(`InboxService.TriageThread: exception linking thread '${thread.ID}' to project '${triage.SuggestedProjectID}': ${linkErr instanceof Error ? linkErr.message : String(linkErr)}`);
+      }
+    }
+
     // Astra R5-M5 / R15-M22: Return ONLY confirmed effective fields and applied tags.
     return {
       Success: errors.length === 0,
@@ -6343,7 +6407,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const hasAutomations =
         committedRule.ProviderActions.length > 0 ||
         committedRule.TriggerActions.length > 0 ||
-        committedRule.TriggerAgents.length > 0;
+        committedRule.TriggerAgents.length > 0 ||
+        (committedRule.LinkProjects?.length ?? 0) > 0;
       if (!hasAutomations) {
         return committedRule;
       }
@@ -6984,6 +7049,32 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           'Archive',
           { PreloadedAccount: ctx.Account },
         );
+      }
+      if (triageResult?.SuggestedProjectID && !ctx.AbortSignal?.aborted) {
+        const alreadyRuleLinked = (effectiveRuleOutcome?.LinkProjects ?? []).some((lp) =>
+          UUIDsEqual(lp.ProjectID, triageResult.SuggestedProjectID!),
+        );
+        if (!alreadyRuleLinked) {
+          try {
+            const linkRes = await ProjectHubEngine.Instance.LinkRecordToProject(
+              {
+                ProjectID: triageResult.SuggestedProjectID,
+                EntityNameOrID: 'MJ: Inbox Threads',
+                RecordID: ctx.Thread.ID,
+                ProjectLinkTypeName: 'Reference',
+                Notes: 'Linked by AI Inbox Triage',
+                PreserveExisting: true,
+              },
+              ctx.User,
+              ctx.Provider,
+            );
+            if (!linkRes.Success) {
+              LogError(`InboxService.applyIngestionTriageOutcome: failed linking thread '${ctx.Thread.ID}' to project '${triageResult.SuggestedProjectID}': ${linkRes.ErrorMessage ?? 'unknown error'}`);
+            }
+          } catch (linkErr: unknown) {
+            LogError(`InboxService.applyIngestionTriageOutcome: exception linking thread '${ctx.Thread.ID}' to project '${triageResult.SuggestedProjectID}': ${linkErr instanceof Error ? linkErr.message : String(linkErr)}`);
+          }
+        }
       }
     }
     ruleTagsApplied = tagMirrorRes.AppliedRuleTags;
@@ -22043,7 +22134,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const hasSteps =
       ruleOutcome.ProviderActions.length > 0 ||
       ruleOutcome.TriggerActions.length > 0 ||
-      ruleOutcome.TriggerAgents.length > 0;
+      ruleOutcome.TriggerAgents.length > 0 ||
+      (ruleOutcome.LinkProjects?.length ?? 0) > 0;
     if (!hasSteps) {
       return {
         ExecutedActions: [],
@@ -22435,6 +22527,81 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       if (!res.Success && abortSignal?.aborted) {
         aborted = true;
         break;
+      }
+    }
+
+    for (const linkSpec of ruleOutcome.LinkProjects ?? []) {
+      if (aborted || abortSignal?.aborted) {
+        aborted = true;
+        break;
+      }
+      const idemKey = BuildAutomationIdempotencyKey(
+        account.ID,
+        msg.ID,
+        linkSpec.RuleID,
+        `project:${linkSpec.ProjectID}`,
+      );
+      if (seenKeys.has(idemKey)) {
+        recordExpectedKey(idemKey);
+        continue;
+      }
+      const reserveRes = await reserveIdempotencyKey(idemKey);
+      if (reserveRes.Status === 'already_reserved') {
+        recordExpectedKey(idemKey);
+        continue;
+      }
+      if (reserveRes.Status === 'failed') {
+        executed.push({
+          RuleID: linkSpec.RuleID,
+          RuleName: linkSpec.RuleName,
+          Kind: 'MJAction',
+          Key: 'Link Record to Project',
+          Success: false,
+          ExecutedAt: new Date().toISOString(),
+          ErrorMessage: 'Failed to persist durable idempotency reservation before linking thread to project.',
+        });
+        continue;
+      }
+      if (abortSignal?.aborted) {
+        await releaseIdempotencyKeyOnPreEffectFailure(idemKey, reserveRes.Token);
+        aborted = true;
+        break;
+      }
+      recordExpectedKey(idemKey);
+      try {
+        const linkRes = await ProjectHubEngine.Instance.LinkRecordToProject(
+          {
+            ProjectID: linkSpec.ProjectID,
+            EntityNameOrID: 'MJ: Inbox Threads',
+            RecordID: thread.ID,
+            ProjectLinkTypeName: linkSpec.LinkTypeName ?? 'Reference',
+            Notes: `Linked by Inbox Rule: ${linkSpec.RuleName}`,
+            PreserveExisting: true,
+          },
+          user,
+          provider,
+        );
+        recordCompletedKey(idemKey);
+        executed.push({
+          RuleID: linkSpec.RuleID,
+          RuleName: linkSpec.RuleName,
+          Kind: 'MJAction',
+          Key: 'Link Record to Project',
+          Success: linkRes.Success,
+          ExecutedAt: new Date().toISOString(),
+          ...(linkRes.ErrorMessage ? { ErrorMessage: linkRes.ErrorMessage } : {}),
+        });
+      } catch (err) {
+        recordCompletedKey(idemKey);
+        executed.push({
+          RuleID: linkSpec.RuleID,
+          RuleName: linkSpec.RuleName,
+          Kind: 'MJAction',
+          Key: 'Link Record to Project',
+          Success: false,
+          ExecutedAt: new Date().toISOString(),
+          ErrorMessage: err instanceof Error ? err.message : String(err),
+        });
       }
     }
 

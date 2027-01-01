@@ -35,7 +35,7 @@ const SINGULAR_RESOURCE_TYPE_LABELS: Record<string, string> = {
     'user views': 'View',
     queries: 'Query',
     records: 'Record',
-    projects: 'Folder',
+    projects: 'Project',
 };
 
 function resolveSingularResourceTypeLabel(rawLabel: string | null | undefined): string {

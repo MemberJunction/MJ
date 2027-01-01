@@ -207,6 +207,7 @@ export function ComputeInboxThreadRowFingerprint(
     surface.ShouldCollapse,
     surface.HiddenCount,
     cleanTags,
+    (thread.Projects ?? []).map((p) => `${normalizeIdKey(p.ProjectID)}:${p.ProjectName}:${p.ProjectColor ?? ''}`),
     projectMeetingInvite(resolveThreadMeetingInviteForFingerprint(thread)),
   ]);
 }
@@ -317,6 +318,7 @@ export function ComputeInboxThreadSummaryFingerprint(thread: InboxThreadModel): 
     thread.AudienceHash ?? '',
     projectParticipants(thread.AudienceRecipients ?? []),
     thread.Tags ?? [],
+    (thread.Projects ?? []).map((p) => `${normalizeIdKey(p.ProjectID)}:${p.ProjectName}`),
     thread.TriagePriority ?? '',
     thread.TriageCategoryName ?? '',
     thread.TriageSummary ?? '',

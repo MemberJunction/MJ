@@ -732,6 +732,8 @@ export interface GovernancePolicyDraft {
     RequireApprovalForDestructiveActions: boolean;
     AutoApproveAmountThreshold: number | null;
     InstructionsOverride: string;
+    ProjectScopeMode: MJAIAgentUserPolicyEntity['ProjectScopeMode'];
+    ProjectScopeProjectIDs: string[];
     UserPolicySettings: Record<string, AgentUserPolicySettingValue>;
 }
 
@@ -760,6 +762,8 @@ export function CreateDefaultPolicyDraft(
                 ? (sd.AutoApproveAmountThreshold ?? null)
                 : 0,
         InstructionsOverride: '',
+        ProjectScopeMode: 'All',
+        ProjectScopeProjectIDs: [],
         UserPolicySettings: ResolveEffectiveAgentUserPolicySettings(agentSchema, null, { Strict: true }),
     };
 }
@@ -789,6 +793,8 @@ export function BuildPolicyDraftFromEntity(
         RequireApprovalForDestructiveActions: entity.RequireApprovalForDestructiveActions,
         AutoApproveAmountThreshold: entity.AutoApproveAmountThreshold,
         InstructionsOverride: entity.InstructionsOverride ?? '',
+        ProjectScopeMode: entity.ProjectScopeMode ?? 'All',
+        ProjectScopeProjectIDs: [],
         UserPolicySettings: ResolveEffectiveAgentUserPolicySettings(
             agentSchema,
             entity.Settings ?? entity.SettingsObject ?? null,

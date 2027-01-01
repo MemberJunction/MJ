@@ -5320,6 +5320,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Project Record Links Section -->
+    <mj-collapsible-panel
+        SectionKey="mJProjectRecordLinks"
+        SectionName="Project Record Links"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJProjectRecordLinks')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Project Record Links','AddedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Project Record Links','AddedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJProjectRecordLinks')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJProjectRecordLinks', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

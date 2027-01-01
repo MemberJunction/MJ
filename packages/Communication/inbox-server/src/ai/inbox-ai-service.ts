@@ -507,6 +507,36 @@ ${sanitized}
 `;
 }
 
+/** Maximum number of active projects injected into triage prompt context for project assignment. */
+export const MAX_ACTIVE_PROJECTS_CONTEXT_ITEMS = 25; // bounds prompt context while covering the user's active projects
+
+/**
+ * Build the safe `<active_projects>` block listing the caller's active accessible Cross-App Projects
+ * so AI triage can optionally return a validated `suggestedProjectId` (never arbitrary/unowned IDs).
+ */
+export function BuildActiveProjectsPromptBlock(
+  projects: ReadonlyArray<{ ID: string; Name: string; Description?: string | null }> | null | undefined,
+): string {
+  if (!Array.isArray(projects) || projects.length === 0) return '';
+  const lines: string[] = [];
+  for (const proj of projects) {
+    if (lines.length >= MAX_ACTIVE_PROJECTS_CONTEXT_ITEMS) break;
+    const id = typeof proj.ID === 'string' ? proj.ID.trim() : '';
+    const safeName = SanitizeUntrustedMessageField(proj.Name, 80).replace(/[\r\n]+/g, ' ').trim();
+    if (!id || !safeName) continue;
+    const safeDesc = SanitizeUntrustedMessageField(proj.Description, 120).replace(/[\r\n]+/g, ' ').trim();
+    lines.push(`- ${id} | ${safeName}${safeDesc ? `: ${safeDesc}` : ''}`);
+  }
+  if (lines.length === 0) return '';
+  return `
+## Active Projects (Optional Assignment)
+If this message clearly belongs to one of these active projects, set \`suggestedProjectId\` to its exact ID; otherwise set \`suggestedProjectId\` to \`null\`:
+<active_projects>
+${lines.join('\n')}
+</active_projects>
+`;
+}
+
 /**
  * Build the safe `<resolved_entities>` business-context block from T0 resolved display labels
  * (`EntityName: DisplayName` strings ONLY — never raw sensitive field values).
@@ -577,6 +607,8 @@ export interface InboxTriageOutput {
   /** Alternative tag array field accepted if a prompt or model returns `tags` instead of `suggestedTags`. */
   // case-violation-ok-legacy-back-compat: LLM JSON output contract uses camelCase keys matching existing prompt templates
   tags?: string[];
+  // case-violation-ok-legacy-back-compat: LLM JSON output contract uses camelCase keys matching existing prompt templates
+  suggestedProjectId?: string | null;
   // case-violation-ok-legacy-back-compat: LLM JSON output contract uses camelCase keys matching existing prompt templates
   disposition?: InboxTriageDisposition;
   // case-violation-ok-legacy-back-compat: LLM JSON output contract uses camelCase keys matching existing prompt templates
@@ -651,6 +683,8 @@ export interface InboxTriageMessageInput {
   UserTriagePreferences?: string | null;
   /** Safe T0 resolved business entity labels (`EntityName: DisplayName`) — zero sensitive field values. */
   ResolvedEntityContext?: ReadonlyArray<string>;
+  /** Active accessible Cross-App Projects offered for validated `suggestedProjectId` assignment. */
+  ActiveProjects?: ReadonlyArray<{ ID: string; Name: string; Description?: string | null }>;
   /** Optional declared provider actions for the thread's channel (used to validate LLM `recommendedActions`). */
   DeclaredProviderActions?: ReadonlyArray<ProviderActionDescriptor>;
   /** Optional Smart-Model Final Override configuration (gated by `GovernancePolicy.AllowSmartModelOverride`). */
@@ -688,6 +722,8 @@ export interface InboxTriageResult {
   Summary?: string | null;
   NeedsReply?: boolean;
   SuggestedTags: string[];
+  /** Validated `MJ: Projects.ID` suggested by AI triage (strictly matched against `input.ActiveProjects`). */
+  SuggestedProjectID?: string | null;
   Disposition?: InboxTriageDisposition;
   SnoozeUntilIso?: string | null;
   FollowUp?: InboxTriageFollowUp | null;
@@ -898,6 +934,7 @@ export class InboxAIService {
         resolvedPolicy,
         input.DeclaredProviderActions,
         false,
+        input.ActiveProjects,
       ),
       TriageTier: 'GeneralLLM',
       ...(input.FastDecisionBaseline
@@ -1037,6 +1074,7 @@ export class InboxAIService {
       resolvedPolicy,
       input.DeclaredProviderActions,
       true,
+      input.ActiveProjects,
     );
     if (overrideRes.ErrorMessage) {
       // Fail-soft to fast triage baseline if secondary override pass returned an unparseable response.
@@ -1054,6 +1092,10 @@ export class InboxAIService {
       NeedsReply: overrideRes.NeedsReply !== undefined ? overrideRes.NeedsReply : baseline.NeedsReply,
       SuggestedTags:
         overrideRes.SuggestedTags.length > 0 ? overrideRes.SuggestedTags : baseline.SuggestedTags,
+      SuggestedProjectID:
+        overrideRes.SuggestedProjectID !== undefined
+          ? overrideRes.SuggestedProjectID
+          : baseline.SuggestedProjectID,
       Disposition: overrideRes.Disposition ?? baseline.Disposition,
       SnoozeUntilIso:
         overrideRes.SnoozeUntilIso !== undefined ? overrideRes.SnoozeUntilIso : baseline.SnoozeUntilIso,
@@ -1278,10 +1320,12 @@ export class InboxAIService {
       input.OrgOnly === true,
     );
     const resolvedEntityContextBlock = BuildResolvedEntityContextBlock(input.ResolvedEntityContext);
+    const activeProjectsBlock = BuildActiveProjectsPromptBlock(input.ActiveProjects);
     return {
       categoriesList: categoriesList || '- FYI / Updates: General informational messages',
       userTriagePreferencesBlock,
       resolvedEntityContextBlock,
+      activeProjectsBlock,
       smartOverrideBlock: '',
       channelKind: input.ChannelKind,
       isExternalAudience: String(input.IsExternalAudience),
@@ -1299,11 +1343,13 @@ export class InboxAIService {
     resolvedPolicy: ResolvedInboxPolicyResult,
     declaredProviderActions: ReadonlyArray<ProviderActionDescriptor> | undefined,
     smartOverrideApplied: boolean,
+    activeProjects?: ReadonlyArray<{ ID: string; Name: string; Description?: string | null }>,
   ): InboxTriageResult {
     const parsed = parsePromptResult<InboxTriageOutput>(runResult.result, runResult.rawResult);
     const normalizedPriority = parsed ? normalizePriority(parsed.priority) : undefined;
     const matchedCategory = parsed ? findCategoryByName(categories, parsed.categoryName) : undefined;
     const mergedTags = extractNormalizedTriageTags(parsed);
+    const suggestedProjectId = validateSuggestedProjectId(parsed?.suggestedProjectId, activeProjects);
     const disposition = parsed ? NormalizeTriageDisposition(parsed.disposition) : undefined;
     const snoozeUntilIso = parsed ? normalizeValidIsoDate(parsed.snoozeUntilIso) : undefined;
     const followUp = parsed ? sanitizeFollowUp(parsed.followUp) : undefined;
@@ -1361,6 +1407,7 @@ export class InboxAIService {
       Summary: parsed.summary ?? null,
       ...(normalizedNeedsReply !== undefined ? { NeedsReply: normalizedNeedsReply } : {}),
       SuggestedTags: mergedTags,
+      ...(suggestedProjectId ? { SuggestedProjectID: suggestedProjectId } : {}),
       ...(disposition ? { Disposition: disposition } : {}),
       ...(snoozeUntilIso ? { SnoozeUntilIso: snoozeUntilIso } : {}),
       ...(followUp ? { FollowUp: followUp } : {}),
@@ -1489,6 +1536,18 @@ function normalizePriority(raw: string | undefined): MJInboxThreadEntity['Triage
     default:
       return undefined;
   }
+}
+
+function validateSuggestedProjectId(
+  rawId: unknown,
+  activeProjects?: ReadonlyArray<{ ID: string; Name: string; Description?: string | null }>,
+): string | null {
+  if (typeof rawId !== 'string' || !rawId.trim() || !Array.isArray(activeProjects) || activeProjects.length === 0) {
+    return null;
+  }
+  const candidate = rawId.trim();
+  const matched = activeProjects.find((p) => UUIDsEqual(p.ID, candidate));
+  return matched ? matched.ID : null;
 }
 
 function extractNormalizedTriageTags(parsed: InboxTriageOutput | null): string[] {

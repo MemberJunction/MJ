@@ -26,7 +26,12 @@ export type LibraryUnifiedScope =
   | 'shared-by-me'
   | 'starred'
   | 'collection'
-  | 'drive';
+  | 'drive'
+  | 'projects-all'
+  | 'projects-mine'
+  | 'projects-shared'
+  | 'projects-archived'
+  | 'project';
 
 /**
  * Unified layout mode (`Grid | List | Split`) that preserves the active scope.
@@ -37,6 +42,7 @@ export interface LibraryBreadcrumbSegment {
   Label: string;
   Scope: LibraryUnifiedScope;
   CollectionId?: string | null;
+  ProjectId?: string | null;
 }
 
 /**
@@ -162,6 +168,8 @@ export interface LibraryWorkspaceState {
   NavigatorSection: LibraryNavigatorSection;
   CollectionId: string | null;
   CollectionName: string | null;
+  ProjectId?: string | null;
+  ProjectName?: string | null;
   DriveId: string | null;
   DriveName: string | null;
   DriveFolderPrefix: string;

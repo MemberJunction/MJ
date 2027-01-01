@@ -5947,6 +5947,17 @@ export const MJAIAgentUserPolicySchema = /* @__PURE__ */ deferredEntitySchema(()
         * * SQL Data Type: nvarchar(MAX)
         * * JSON Type: MJAIAgentUserPolicyEntity_IAgentUserPolicySettings
         * * Description: Structured JSON settings bag (IAgentUserPolicySettings) holding agent-specific user policy values shaped by the base agent's AIAgent.Configuration.UserPolicySettingsSchema.`),
+    ProjectScopeMode: z.union([z.literal('All'), z.literal('Exclude'), z.literal('Include')]).describe(`
+        * * Field Name: ProjectScopeMode
+        * * Display Name: Project Scope Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: All
+    * * Value List Type: List
+    * * Possible Values 
+    *   * All
+    *   * Exclude
+    *   * Include
+        * * Description: Controls which Projects this agent may access on behalf of the user: All (every project accessible to the user, default), Include (only projects listed in AIAgentUserPolicyProject), or Exclude (all accessible projects except those listed in AIAgentUserPolicyProject).`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent Name
@@ -6037,6 +6048,45 @@ export const MJAIAgentUserPolicyCommunicationChannelSchema = /* @__PURE__ */ def
 });
 
 export type MJAIAgentUserPolicyCommunicationChannelEntityType = z.infer<typeof MJAIAgentUserPolicyCommunicationChannelSchema>;
+
+/**
+ * zod schema definition for the entity MJ: AI Agent User Policy Projects
+ */
+export const MJAIAgentUserPolicyProjectSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    AIAgentUserPolicyID: z.string().describe(`
+        * * Field Name: AIAgentUserPolicyID
+        * * Display Name: AI Agent User Policy ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent User Policies (vwAIAgentUserPolicies.ID)`),
+    ProjectID: z.string().describe(`
+        * * Field Name: ProjectID
+        * * Display Name: Project ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Projects (vwProjects.ID)`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Project: z.string().nullable().describe(`
+        * * Field Name: Project
+        * * Display Name: Project
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJAIAgentUserPolicyProjectEntityType = z.infer<typeof MJAIAgentUserPolicyProjectSchema>;
 
 /**
  * zod schema definition for the entity MJ: AI Agents
@@ -45059,6 +45109,151 @@ export const MJProcessScheduleStateSchema = /* @__PURE__ */ deferredEntitySchema
 export type MJProcessScheduleStateEntityType = z.infer<typeof MJProcessScheduleStateSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Project Link Types
+ */
+export const MJProjectLinkTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Unique canonical name of the project link type (e.g., Member, Deliverable, Reference, Source, Output).`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Human-readable description explaining when to assign this link type.`),
+    Icon: z.string().nullable().describe(`
+        * * Field Name: Icon
+        * * Display Name: Icon
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional Font Awesome icon class rendered on link type badges (e.g., fa-solid fa-flag-checkered).`),
+    Color: z.string().nullable().describe(`
+        * * Field Name: Color
+        * * Display Name: Color
+        * * SQL Data Type: nvarchar(30)
+        * * Description: Optional semantic color key or CSS token hint for link type pill styling.`),
+    DefaultSortOrder: z.number().describe(`
+        * * Field Name: DefaultSortOrder
+        * * Display Name: Default Sort Order
+        * * SQL Data Type: int
+        * * Default Value: 100
+        * * Description: Default display ordering for this link type in pickers and grouped project views.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Indicates whether this link type is available for new project record links.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJProjectLinkTypeEntityType = z.infer<typeof MJProjectLinkTypeSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Project Record Links
+ */
+export const MJProjectRecordLinkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    ProjectID: z.string().describe(`
+        * * Field Name: ProjectID
+        * * Display Name: Project ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Projects (vwProjects.ID)`),
+    EntityID: z.string().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    RecordID: z.string().describe(`
+        * * Field Name: RecordID
+        * * Display Name: Record ID
+        * * SQL Data Type: nvarchar(750)
+        * * Description: Primary key value (single GUID/scalar or concatenated composite key) of the linked record within the entity identified by EntityID.`),
+    ProjectLinkTypeID: z.string().nullable().describe(`
+        * * Field Name: ProjectLinkTypeID
+        * * Display Name: Project Link Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Project Link Types (vwProjectLinkTypes.ID)`),
+    DisplayLabel: z.string().nullable().describe(`
+        * * Field Name: DisplayLabel
+        * * Display Name: Display Label
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional display label override or cached title shown in Project Hub cards when the user customizes the link title or before full record hydration.`),
+    IsPinned: z.boolean().describe(`
+        * * Field Name: IsPinned
+        * * Display Name: Is Pinned
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When true, pins this item to the top of the Project Hub and Single Project Widget highlights.`),
+    SortOrder: z.number().describe(`
+        * * Field Name: SortOrder
+        * * Display Name: Sort Order
+        * * SQL Data Type: int
+        * * Default Value: 100
+        * * Description: Manual display sort order within the project (lower values sort first; default 100).`),
+    AddedByUserID: z.string().nullable().describe(`
+        * * Field Name: AddedByUserID
+        * * Display Name: Added By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    Notes: z.string().nullable().describe(`
+        * * Field Name: Notes
+        * * Display Name: Notes
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Optional contextual note explaining why this record belongs to the project.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Project: z.string().nullable().describe(`
+        * * Field Name: Project
+        * * Display Name: Project
+        * * SQL Data Type: nvarchar(255)`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+    ProjectLinkType: z.string().nullable().describe(`
+        * * Field Name: ProjectLinkType
+        * * Display Name: Project Link Type
+        * * SQL Data Type: nvarchar(100)`),
+    AddedByUser: z.string().nullable().describe(`
+        * * Field Name: AddedByUser
+        * * Display Name: Added By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJProjectRecordLinkEntityType = z.infer<typeof MJProjectRecordLinkSchema>;
+
+/**
  * zod schema definition for the entity MJ: Projects
  */
 export const MJProjectSchema = /* @__PURE__ */ deferredEntitySchema(() => {
@@ -45121,6 +45316,11 @@ export const MJProjectSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
         * * Description: The user who owns this folder, or NULL when the folder is shared with the whole environment. NULL (the value every pre-existing folder carries) means SHARED: visible to anyone who can read projects in the environment, which was the only possible behaviour before this column existed. A set value means PERSONAL: the folder belongs to that user and consumers filter it to them, so it stays out of other people's sidebars. Personal is opt-in at create time; nothing is migrated.`),
+    Instructions: z.string().nullable().describe(`
+        * * Field Name: Instructions
+        * * Display Name: Instructions
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional persistent instructions, domain context, goals, and guardrails for this project. Automatically injected into AI Chat, Chief of Staff, and Sage sessions scoped to the project.`),
     Environment: z.string().nullable().describe(`
         * * Field Name: Environment
         * * Display Name: Environment
