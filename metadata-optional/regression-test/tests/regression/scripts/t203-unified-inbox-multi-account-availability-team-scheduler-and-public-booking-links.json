@@ -1,0 +1,185 @@
+{
+  "TestId": "D6362FD5-C3DC-4078-845A-4E23ABDC9D5B",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "34c03eb3",
+  "RecordedAt": "2026-12-31T10:16:42.774Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Dismiss the Welcome to MemberJunction tour modal by clicking 'Not now' so we can access the Inbox application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will now click 'Open Inbox' (index 14) to open the Inbox application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open Inbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/div[2]/mj-dashboard-viewer[1]/div[1]/div[2]/div[1]/div[2]/div[1]/mj-component-part[1]/div[1]/mj-home-quick-access-widget[1]/div[1]/section[1]/div[1]/mj-card[2]",
+          "BoundingBox": {
+            "XMin": 278,
+            "YMin": 362,
+            "XMax": 511,
+            "YMax": 449
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/inbox/Inbox"
+      }
+    },
+    {
+      "Instruction": "We are in the Inbox application. The Messages tab shows an INBOX_HMAC_SECRET error, but the Scheduling & Booking tab (index 12) is visible in the top mode strip. Let's click it to proceed with the goa",
+      "UrlBefore": "http://localhost:4200/app/inbox/Inbox",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Scheduling & Booking",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-inbox-dashboard-resource[1]/mj-inbox-connected-workspace[1]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 119,
+            "YMin": 66,
+            "XMax": 290,
+            "YMax": 92
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/inbox/Inbox"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/inbox/Inbox?view=scheduling"
+      }
+    },
+    {
+      "Instruction": "The guided tour popup is still open. I will use ClickElement on index 33 ('Not now') to dismiss it cleanly.",
+      "UrlBefore": "http://localhost:4200/app/inbox/Inbox?view=scheduling",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/inbox/Inbox?view=scheduling"
+      }
+    },
+    {
+      "Instruction": "The guided tour popup is dismissed. I can see the Unified Availability & Team Scheduler with multi-account free/busy lanes and recommended mutual windows. Now I will click 'What Colleagues See' (index",
+      "UrlBefore": "http://localhost:4200/app/inbox/Inbox?view=scheduling",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "What Colleagues See",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-inbox-dashboard-resource[1]/mj-inbox-connected-workspace[1]/div[2]/mj-inbox-scheduling-panel[1]/div[2]/div[1]/div[1]/div[1]/div[1]/div[1]/div[2]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 951,
+            "YMin": 189,
+            "XMax": 1089,
+            "YMax": 217
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/inbox/Inbox?view=scheduling"
+      }
+    },
+    {
+      "Instruction": "What Colleagues See is active and private event titles are hidden (all replaced with Busy / Sanitized BusyOnly). Now I will click the 'Public & Team Booking Links (/book)' sub-tab (index 14) to verify",
+      "UrlBefore": "http://localhost:4200/app/inbox/Inbox?view=scheduling",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Public & Team Booking Links (/book)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-inbox-dashboard-resource[1]/mj-inbox-connected-workspace[1]/div[2]/mj-inbox-scheduling-panel[1]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 304,
+            "YMin": 113,
+            "XMax": 583,
+            "YMax": 140
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/inbox/Inbox?view=scheduling"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/inbox/Inbox?schedView=booking&view=scheduling"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/inbox/Inbox?schedView=booking&view=scheduling",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

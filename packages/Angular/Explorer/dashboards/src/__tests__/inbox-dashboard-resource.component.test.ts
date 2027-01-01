@@ -140,6 +140,7 @@ describe('InboxDashboardResourceComponent (L4A routing, NotifyLoadComplete & que
     expect(updateQueryParamsSpy).toHaveBeenCalledWith({
       view: 'snoozed',
       channel: 'ch-teams',
+      account: null,
       thread: 'thr-99',
       schedView: null,
     });
@@ -149,6 +150,7 @@ describe('InboxDashboardResourceComponent (L4A routing, NotifyLoadComplete & que
     expect(updateQueryParamsSpy).toHaveBeenLastCalledWith({
       view: null,
       channel: null,
+      account: null,
       thread: null,
       schedView: null,
     });
@@ -161,6 +163,7 @@ describe('InboxDashboardResourceComponent (L4A routing, NotifyLoadComplete & que
     expect(comp.workspace.ApplyNavigationState).toHaveBeenCalledWith({
       View: 'starred',
       ChannelTypeID: 'ch-1',
+      AccountID: null,
       SelectedThreadID: 'thr-deep',
     });
 

@@ -3,6 +3,7 @@
  */
 
 import nunjucks from 'nunjucks';
+import { HardenNunjucksRuntime } from '@memberjunction/nunjucks-sandbox';
 import { BaseLLM, ChatParams, ChatResult } from '@memberjunction/ai';
 import { PromptFileLoader } from './PromptFileLoader.js';
 import { AIConfig, RetryConfig } from '../types/config.js';
@@ -23,6 +24,7 @@ export class PromptEngine {
     promptsDir: string
   ) {
     // Initialize Nunjucks with custom loader
+    HardenNunjucksRuntime();
     const loader = new PromptFileLoader(promptsDir);
     this.nunjucksEnv = new nunjucks.Environment(loader, {
       autoescape: false,
@@ -117,6 +119,7 @@ export class PromptEngine {
    * Pattern from Templates.renderTemplateAsync()
    */
   private async renderTemplate(promptName: string, context: any): Promise<string> {
+    HardenNunjucksRuntime();
     return new Promise((resolve, reject) => {
       this.nunjucksEnv.render(promptName, context, (err, result) => {
         if (err) {

@@ -1822,10 +1822,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       ...this.BuildViewTargetParams(entity),
       // Property and runtime-compiled views supply full Fields in the target. Override those last.
       // BypassCache reaches the server through GraphQL. Avoid caching a wide copy of this one-off read.
-      ...(fields ? { Fields: fields, SkipTotalRowCount: true, BypassCache: true } : {}),
+      ...(fields ? { Fields: fields, BypassCache: true } : {}),
       ResultType: 'simple',
-      // One extra row detects overflow in the same read. Exports and full-record listeners retain the exact total.
-      MaxRows: EntityViewerComponent.EXPORT_MAX_RECORDS + (fields ? 1 : 0),
+      // Stay within MaxViewRows (100,000); detect overflow via TotalRowCount > EXPORT_MAX_RECORDS.
+      MaxRows: EntityViewerComponent.EXPORT_MAX_RECORDS,
       StartRow: 0,
       OrderBy: this.resolveOrderBy(),
       UserSearchString: this.EffectiveConfig.serverSideFiltering && (!this.ViewEntity?.SmartFilterEnabled || routing.replaceViewWhereClause)

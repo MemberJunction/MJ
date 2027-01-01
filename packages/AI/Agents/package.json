@@ -18,6 +18,7 @@
   "license": "BUSL-1.1",
   "dependencies": {
     "nunjucks": "3.2.4",
+    "@memberjunction/nunjucks-sandbox": "6.3.0-edge.8",
     "@evan/opus": "1.0.3",
     "@memberjunction/actions": "6.3.0-edge.8",
     "@memberjunction/actions-base": "6.3.0-edge.8",

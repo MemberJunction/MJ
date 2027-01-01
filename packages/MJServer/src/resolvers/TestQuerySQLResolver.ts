@@ -8,6 +8,8 @@ import { GetReadOnlyProvider } from '../util.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
+import { AssertNotImpersonationSession } from '../auth/impersonationGuard.js';
+import { RefuseImpersonationSessions } from '../auth/scopeLimitedAccess.js';
 
 /**
  * GraphQL input type for inline dependency queries.
@@ -105,6 +107,7 @@ export class TestQuerySQLResult {
  *
  * @see https://github.com/MemberJunction/MJ/issues/2172
  */
+@RefuseImpersonationSessions()
 @RefuseScopeLimitedPrincipals()
 @Resolver()
 export class TestQuerySQLResolver extends ResolverBase {
@@ -116,6 +119,7 @@ export class TestQuerySQLResolver extends ResolverBase {
         @Ctx() context: AppContext
     ): Promise<TestQuerySQLResult> {
         try {
+            AssertNotImpersonationSession(context.userPayload, 'TestQuerySQL');
             await this.CheckAPIKeyScopeAuthorization('query:test', '*', context.userPayload);
             // SECURITY: refuse principals whose read authority is narrower than their role grant.
             // Transient test SQL does not go through RunView, entity permissions or row-level

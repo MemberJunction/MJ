@@ -77,7 +77,7 @@ const loadNgDashboardsArchivingDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/archiving-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./communication-dashboards.module (9 entries) ---
+// --- @memberjunction/ng-dashboards → ./communication-dashboards.module (10 entries) ---
 const loadNgDashboardsCommunicationDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/communication-dashboards.module',
   load: () => import('@memberjunction/ng-dashboards/communication-dashboards.module').then(() => {})
@@ -262,6 +262,7 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::CommunicationRunsResource': loadNgDashboardsCommunicationDashboardsModule,
   'BaseResourceComponent::CommunicationTemplatesResource': loadNgDashboardsCommunicationDashboardsModule,
   'BaseResourceComponent::CommunicationsNewMessageResource': loadNgDashboardsCommunicationDashboardsModule,
+  'BaseResourceComponent::CommunicationsTurnkeySetupResource': loadNgDashboardsCommunicationDashboardsModule,
 
   // @memberjunction/ng-dashboards → ./component-studio-dashboards.module
   'BaseDashboard::ComponentStudioDashboard': loadNgDashboardsComponentStudioDashboardsModule,
@@ -456,4 +457,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 208;
+export const LAZY_FEATURE_CONFIG_COUNT = 209;

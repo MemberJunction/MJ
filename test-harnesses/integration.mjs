@@ -496,7 +496,10 @@ function runCheckInSubprocess(name) {
 
 function extractLastJsonObject(text) {
     const marker = text.lastIndexOf('\n{\n');
-    const candidate = marker >= 0 ? text.slice(marker + 1) : text.trim();
+    const fromStart = marker >= 0 ? text.slice(marker + 1) : text.trim();
+    // Background work can still log after the summary, so stop at the summary's own closing brace.
+    const close = fromStart.search(/\n\}(?:\r?\n|$)/);
+    const candidate = close >= 0 ? fromStart.slice(0, close + 2) : fromStart;
     try {
         return JSON.parse(candidate);
     } catch {

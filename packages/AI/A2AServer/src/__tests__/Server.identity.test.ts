@@ -27,6 +27,20 @@ describe('A2A Server identity', () => {
     });
 });
 
+describe('A2A Server API key principal', () => {
+    it('resolves the request user through ResolveA2ARequestUser and stops when it refuses', () => {
+        // ResolveA2ARequestUser is tested by execution in A2APrincipal.test.ts.
+        const start = source.search(/async function authenticateRequest\b/);
+        const body = source.slice(start, source.indexOf('\n}\n', start));
+        const resolveAt = body.search(/ResolveA2ARequestUser\(\s*validationResult\.User/);
+        const refuseAt = body.search(/if \(!hydratedUser\)\s*\{[\s\S]*?status\(401\)[\s\S]*?return;/);
+        const assignAt = body.indexOf('authenticatedUser = hydratedUser');
+        expect(resolveAt).toBeGreaterThan(0);
+        expect(refuseAt).toBeGreaterThan(resolveAt);
+        expect(assignAt).toBeGreaterThan(refuseAt);
+    });
+});
+
 describe('A2A Server task access', () => {
     it('looks up an existing task only through the caller-scoped accessor', () => {
         expect(source).not.toMatch(/tasks\.(get|Get)\(/);

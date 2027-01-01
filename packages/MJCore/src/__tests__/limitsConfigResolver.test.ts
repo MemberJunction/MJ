@@ -652,17 +652,24 @@ describe('LimitsConfigResolver & CODE_FALLBACK_LIMITS', () => {
 });
 
 describe('Read resource guards', () => {
-    it('normalizes deployment ceilings and rejects nonpositive overrides', () => {
+    it('defaults MaxViewRows to 100,000, accepts 0 escape hatch, and rejects negative overrides', () => {
         const resolver = new LimitsConfigResolver();
+        expect(resolver.ReadPolicy.MaxViewRows).toBe(100_000);
+        expect(resolver.ReadPolicy.MaxQueryRows).toBe(10_000);
+
         resolver.RegisterMjConfigLimits({ resourceGuards: {
             maxViewRows: 11, maxQueryRows: 12, maxResultBytes: 13,
             maxBatchItems: 14, maxBatchBytes: 15, maxVectorBatchSize: 16,
         } });
-        const resolved = resolver.Resolve({ RunOverride: NormalizeLimitsInput({ ResourceGuards: { MaxViewRows: 0 } }) });
-        expect(resolved.Limits.ResourceGuards).toMatchObject({
+        const rejectedNegative = resolver.Resolve({ RunOverride: NormalizeLimitsInput({ ResourceGuards: { MaxViewRows: -1 } }) });
+        expect(rejectedNegative.Limits.ResourceGuards).toMatchObject({
             MaxViewRows: 11, MaxQueryRows: 12, MaxResultBytes: 13,
             MaxBatchItems: 14, MaxBatchBytes: 15, MaxVectorBatchSize: 16,
         });
-        expect(resolved.Provenance['ResourceGuards.MaxViewRows'].SourceTier).toBe('MjConfig');
+        expect(rejectedNegative.Provenance['ResourceGuards.MaxViewRows'].SourceTier).toBe('MjConfig');
+
+        const disabledViewRows = resolver.Resolve({ RunOverride: NormalizeLimitsInput({ ResourceGuards: { MaxViewRows: 0 } }) });
+        expect(disabledViewRows.Limits.ResourceGuards.MaxViewRows).toBe(0);
+        expect(ValidateLimitsConfig(disabledViewRows.Limits).Valid).toBe(true);
     });
 });

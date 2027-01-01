@@ -1,5 +1,5 @@
-import { BaseEntity, EntityPermissionType, IMetadataProvider, UserInfo, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
-import { MJAPIKeyEntity, MJAPIKeyScopeEntity, MJAPIScopeEntity, MJUserEntity } from '@memberjunction/core-entities';
+import { BaseEntity, EntityPermissionType, IMetadataProvider, IsAnonymousUserIdentity, IsSystemUserIdentity, UserInfo, ValidationErrorInfo, ValidationErrorType, ValidationResult, WellKnownUserSource } from '@memberjunction/core';
+import { HasServerMintedCredential, MJAPIKeyEntity, MJAPIKeyScopeEntity, MJAPIScopeEntity, MJUserEntity } from '@memberjunction/core-entities';
 import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { CallerIsOwner } from './ownerOnlyWrites.js';
 
@@ -48,6 +48,14 @@ function preservesKeyRestrictions(key: MJAPIKeyEntity, stored: MJAPIKeyEntity): 
 export async function ValidateKey(key: MJAPIKeyEntity, context: ApiKeyWriteContext, result: ValidationResult, deleting = false): Promise<ValidationResult> {
     const user = context.Caller;
     if (!user?.ID?.trim() || user.IsActive === false || !IsValidUUID(key.UserID)) return refuse(result);
+    if (!deleting && !key.IsSaved) {
+        if (IsSystemUserIdentity(key.UserID) || IsAnonymousUserIdentity(key.UserID)) {
+            return refuse(result);
+        }
+        if (!WellKnownUserSource.Instance.IsSystemUser(user) && !HasServerMintedCredential(key)) {
+            return refuse(result);
+        }
+    }
     if (CallerIsOwner(user)) {
         if (deleting || UUIDsEqual(user.ID, key.UserID)) return result;
         let requiresActiveTarget = !key.IsSaved;

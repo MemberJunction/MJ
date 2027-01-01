@@ -1486,6 +1486,10 @@ export abstract class BaseChiefOfStaffPage extends BaseResourceComponent impleme
     // Agent Context & Client Tools
     // =========================================================================
 
+    protected get SuppressChatOverlayForSurface(): boolean {
+        return false;
+    }
+
     protected publishAgentContext(): void {
         if (this.navigationService.IsResourceDetached(this)) {
             return;
@@ -1505,7 +1509,10 @@ export abstract class BaseChiefOfStaffPage extends BaseResourceComponent impleme
             Routines: this.Routines.map((r) => this.toRoutineSummary(r)),
             PendingRequests: this.PendingRequests.map((r) => this.toRequestSummary(r)),
         });
-        this.navigationService.SetAgentContext(this, context);
+        this.navigationService.SetAgentContext(this, {
+            ...context,
+            ...(this.SuppressChatOverlayForSurface ? { SuppressChatOverlay: true } : {}),
+        });
     }
 
     private coreAgentTools(): ChiefOfStaffClientTool[] {

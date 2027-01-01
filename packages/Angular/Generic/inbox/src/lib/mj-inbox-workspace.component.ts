@@ -341,6 +341,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
   public ApplyNavigationState(state: {
     View?: InboxViewKey;
     ChannelTypeID?: string | null;
+    AccountID?: string | null;
     SelectedThreadID?: string | null;
   }): void {
     this.controller?.ApplyNavigationState(state);

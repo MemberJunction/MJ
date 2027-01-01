@@ -90,6 +90,10 @@ import { AIOverviewHubComponent, LoadAIOverviewHub } from './AI/components/overv
 import { ChiefOfStaffOverviewComponent, LoadChiefOfStaffOverview } from './ChiefOfStaff/chief-of-staff-overview.component';
 import { ChiefOfStaffApprovalsComponent, LoadChiefOfStaffApprovals } from './ChiefOfStaff/chief-of-staff-approvals.component';
 import { ChiefOfStaffGovernanceComponent, LoadChiefOfStaffGovernance } from './ChiefOfStaff/chief-of-staff-governance.component';
+import { ChiefOfStaffSimpleAgentViewComponent } from './ChiefOfStaff/chief-of-staff-simple-agent-view.component';
+import { ChiefOfStaffGuidedSetupWizardComponent } from './ChiefOfStaff/chief-of-staff-guided-setup-wizard.component';
+import { ChiefOfStaffSetupHelperPanelComponent } from './ChiefOfStaff/chief-of-staff-setup-helper-panel.component';
+import { ChiefOfStaffRuleBuilderSimulatorComponent } from './ChiefOfStaff/chief-of-staff-rule-builder-simulator.component';
 import { ChiefOfStaffAgentChannelsComponent, LoadChiefOfStaffAgentChannels } from './ChiefOfStaff/chief-of-staff-agent-channels.component';
 import { ChiefOfStaffFollowedSurfacesComponent, LoadChiefOfStaffFollowedSurfaces } from './ChiefOfStaff/chief-of-staff-followed-surfaces.component';
 import {
@@ -226,6 +230,10 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ChiefOfStaffApprovalsComponent,
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffGovernanceComponent,
+    ChiefOfStaffSimpleAgentViewComponent,
+    ChiefOfStaffGuidedSetupWizardComponent,
+    ChiefOfStaffSetupHelperPanelComponent,
+    ChiefOfStaffRuleBuilderSimulatorComponent,
     ChiefOfStaffFollowedSurfacesComponent,
     NotetakerStudioResourceComponent,
     ConnectedAccountsResourceComponent,
@@ -344,6 +352,10 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ChiefOfStaffApprovalsComponent,
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffGovernanceComponent,
+    ChiefOfStaffSimpleAgentViewComponent,
+    ChiefOfStaffGuidedSetupWizardComponent,
+    ChiefOfStaffSetupHelperPanelComponent,
+    ChiefOfStaffRuleBuilderSimulatorComponent,
     ChiefOfStaffFollowedSurfacesComponent,
     NotetakerStudioResourceComponent,
     ConnectedAccountsResourceComponent,

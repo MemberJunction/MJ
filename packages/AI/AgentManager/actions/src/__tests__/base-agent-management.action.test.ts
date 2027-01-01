@@ -30,6 +30,7 @@ vi.mock('@memberjunction/core', () => {
     },
     UserInfo: class {},
     LogError: vi.fn(),
+  AgentExecutionContext: { Instance: { GetCurrent: vi.fn(() => null) } },
     DatabaseProviderBase: class {},
   };
 });
@@ -49,10 +50,13 @@ vi.mock('@memberjunction/core-entities', () => ({
 }));
 
 vi.mock('@memberjunction/ai-core-plus', () => ({
+  AGENT_MANAGER_AGENT_ID: '0B5F4A65-0341-4A1E-B725-44F90E476E76',
+  IsActionAllowedByCapabilityEnvelope: vi.fn(() => true),
   MJAIPromptEntityExtended: vi.fn(),
   MJAIAgentEntityExtended: vi.fn(),
 }));
 
+import { AgentExecutionContext } from '@memberjunction/core';
 import { BaseAgentManagementAction } from '../actions/base-agent-management.action';
 
 // Concrete subclass for testing
@@ -100,12 +104,26 @@ describe('BaseAgentManagementAction', () => {
   });
 
   describe('validateAgentManagerPermission', () => {
-    it('should return null (permission granted) when ContextUser is provided', async () => {
+    it('should return null (permission granted) when ContextUser and Agent Manager execution context are provided', async () => {
+      vi.mocked(AgentExecutionContext.Instance.GetCurrent).mockReturnValueOnce({
+        AgentID: '0B5F4A65-0341-4A1E-B725-44F90E476E76',
+      } as never);
       const result = await action.testValidatePermission({
         ContextUser: { ID: 'user-1' },
         Params: [],
       });
       expect(result).toBeNull();
+    });
+
+    it('should return error when active Agent Manager execution context is missing', async () => {
+      vi.mocked(AgentExecutionContext.Instance.GetCurrent).mockReturnValueOnce(null);
+      const result = await action.testValidatePermission({
+        ContextUser: { ID: 'user-1' },
+        Params: [],
+      });
+      expect(result).not.toBeNull();
+      expect(result!.Success).toBe(false);
+      expect(result!.ResultCode).toBe('PERMISSION_DENIED');
     });
 
     it('should return error when ContextUser is missing', async () => {

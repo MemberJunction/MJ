@@ -29,7 +29,10 @@
         "ResourceType": "Custom",
         "DriverClass": "ChiefOfStaffAgentChannels"
       }
-    ]
+    ],
+    "AgentSettings": {
+      "DefaultAgentID": "@lookup:MJ: AI Agents.Name=Agent Manager"
+    }
   },
   "relatedEntities": {
     "MJ: Application Entities": []

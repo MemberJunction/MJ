@@ -589,13 +589,24 @@ class FourTypesHarness {
             }
             throw new Error(`FourTypesHarness: unexpected GetEntityObject('${entityName}')`);
         },
-        RunView: async () => ({
-            Success: true,
-            Results: [],
-            RowCount: 0,
-            TotalRowCount: 0,
-            ExecutionTime: 0,
-        }),
+        RunView: async (params?: { EntityName?: string }) => {
+            if (params?.EntityName === "MJ: Conversations") {
+                return {
+                    Success: true,
+                    Results: [{ ID: "cccccccc-0000-4000-8000-000000000001", CapabilityEnvelopeJSON: null }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 0,
+                };
+            }
+            return {
+                Success: true,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 0,
+            };
+        },
         EntityByName: () => undefined,
     };
 }
@@ -1016,7 +1027,7 @@ describe('Stage 1 Pinning — 4-Agent-Type Integration Suite (Loop, Flow, Harnes
         const res = await rtAgent.Execute(
             baseParams(state.realtimeAgent, {
                 cancellationToken: abortController.signal,
-                data: { conversationId: 'conv-pin-1' },
+                data: { conversationId: 'cccccccc-0000-4000-8000-000000000001' },
                 agentSessionID: 'sess-pin-1',
             }),
         );

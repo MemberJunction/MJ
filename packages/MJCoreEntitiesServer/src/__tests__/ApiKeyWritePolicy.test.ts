@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MJAPIKeyEntityServer } from '../custom/MJAPIKeyEntityServer.server.js';
+import { MarkServerMintedCredential } from '@memberjunction/core-entities';
+
+const minted = new WeakSet<object>();
 
 vi.mock('@memberjunction/core-entities', () => ({
     MJAPIKeyEntity: class {
@@ -10,6 +13,9 @@ vi.mock('@memberjunction/core-entities', () => ({
         Delete() { return Promise.resolve(true); }
         RegisterResultHistoryEntry = vi.fn();
     },
+    MarkServerMintedCredential: (entity: object) => { minted.add(entity); },
+    HasServerMintedCredential: (entity: object) => minted.has(entity),
+    ConsumeServerMintedCredential: (entity: object) => minted.delete(entity),
 }));
 
 const self = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -31,8 +37,13 @@ function key(userID = self, stored = self, isSaved = true, type = 'User') {
 }
 
 describe('API key lifecycle', () => {
-    it('allows self-service creation, update and revocation', async () => {
-        expect(await key(self.toUpperCase(), self, false).Save()).toBe(true);
+    it('allows server-minted self-service creation, update and revocation, and refuses unstamped create', async () => {
+        // Direct unstamped create is refused
+        expect(await key(self.toUpperCase(), self, false).Save()).toBe(false);
+        // Server-minted create succeeds
+        const mintedKey = key(self.toUpperCase(), self, false);
+        MarkServerMintedCredential(mintedKey);
+        expect(await mintedKey.Save()).toBe(true);
         const own = key();
         own.Status = 'Revoked';
         expect(await own.Save()).toBe(true);

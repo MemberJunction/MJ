@@ -23,6 +23,7 @@
   "author": "MemberJunction.com",
   "license": "BUSL-1.1",
   "dependencies": {
+    "@memberjunction/config": "6.3.0-edge.8",
     "@memberjunction/core": "6.3.0-edge.8",
     "@memberjunction/dynamic-packages": "6.3.0-edge.8",
     "@memberjunction/global": "6.3.0-edge.8",

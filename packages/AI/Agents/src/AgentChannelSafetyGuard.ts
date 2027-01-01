@@ -1,3 +1,4 @@
+import { ApplyAgentInboxOrgPolicyGate } from './helpers/AgentInboxOrgPolicyHelper';
 /**
  * @fileoverview Durable multi-pod safety guard for Agent Inbox / Channel turns:
  * - Immediate kill-switch gate for paused agent policies (`Status !== 'Active'`),
@@ -265,6 +266,10 @@ export class AgentChannelSafetyGuard {
         reserveTurnSlot: boolean
     ): Promise<EvaluateChannelSafetyResult> {
         const now = input.Now ?? new Date();
+
+        const orgGate = await ApplyAgentInboxOrgPolicyGate(input.Provider, input.ContextUser, input.Limits);
+        if (orgGate.BlockedResult) return orgGate.BlockedResult;
+        input = { ...input, Limits: orgGate.EffectiveLimits };
         const dayWin = utcDayWindow(now);
         const hourWin = utcHourWindow(now);
         const estimated = Math.max(0, input.EstimatedTurnCostUSD ?? 0);
