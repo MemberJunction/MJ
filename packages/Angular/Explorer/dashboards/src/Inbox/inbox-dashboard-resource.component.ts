@@ -645,10 +645,13 @@ export class InboxDashboardResourceComponent
       this.SchedulingOpen &&
       !isPopstateClearingSchedulingChannel &&
       (rawChannel === null || rawChannel === this.ActiveChannelID);
+    const parsedView = ParseInboxViewKey(params['view']);
+    const isNotificationsTarget =
+      !isSchedulingUrl && (parsedView === 'notifications' || IsNotificationsChannelID(rawChannel));
     if (!isSchedulingEcho) {
       this.ExplicitQueryParams = {
-        View: Boolean(rawView),
-        Channel: Boolean(rawChannel),
+        View: Boolean(rawView) || isNotificationsTarget,
+        Channel: Boolean(rawChannel) || isNotificationsTarget,
         Thread: Boolean(rawThread),
         Scheduling: isSchedulingUrl || Boolean(rawSchedView),
       };
@@ -681,15 +684,16 @@ export class InboxDashboardResourceComponent
     if (rawSchedView === 'booking' || rawSchedView === 'team') {
       this.SchedulingSubView = rawSchedView;
     }
-    const parsedView = ParseInboxViewKey(params['view']);
-    if (parsedView === 'notifications' || IsNotificationsChannelID(rawChannel)) {
-      this.ActiveView = 'inbox';
+    if (isNotificationsTarget) {
+      this.ActiveView =
+        parsedView === 'needsYou' || parsedView === 'unread' ? parsedView : 'inbox';
       this.ActiveChannelID = INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID;
+      this.ActiveAccountID = null;
     } else {
       this.ActiveView = parsedView;
       this.ActiveChannelID = rawChannel;
+      this.ActiveAccountID = this.ActiveView === 'calendar' ? null : rawAccount;
     }
-    this.ActiveAccountID = this.ActiveView === 'calendar' ? null : rawAccount;
     this.SelectedThreadID = this.ActiveView === 'calendar' ? null : rawThread;
     if (this.ActiveView !== 'calendar') {
       this.savedInboxNav = {

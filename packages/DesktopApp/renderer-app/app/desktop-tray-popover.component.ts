@@ -1,5 +1,15 @@
 import { AsyncPipe } from '@angular/common';
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnInit, inject } from '@angular/core';
+import {
+  AfterViewInit,
+  ChangeDetectionStrategy,
+  ChangeDetectorRef,
+  Component,
+  HostListener,
+  OnDestroy,
+  OnInit,
+  inject,
+} from '@angular/core';
+import { Subscription } from 'rxjs';
 import type {
   DesktopMediaAccessStatus,
   DesktopSystemPreferencesPane,
@@ -14,8 +24,10 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
 
 /**
  * Anchored Menu-Bar / System Tray Companion Popover (`app://mj-shell/tray.html`).
- * Displays live connection status, 1-click Talk to Agent, Quick Summon shortcut, OS media permission
- * indicators, recent notifications & approvals, and Open Main Window / Quit actions.
+ * Renders a single-surface rounded card filling 100% of the transparent BrowserWindow bounds
+ * with live connection status, 1-click Talk to Agent & Quick Summon actions, a compact inline
+ * media permissions status strip, notifications list with relative timestamps and unread dots,
+ * and clean Inbox / Open Main Window / Quit footer controls.
  */
 @Component({
   selector: 'mj-desktop-tray-popover',
@@ -73,17 +85,6 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
               <span>Quick Summon</span>
               <kbd>{{ ShortcutLabel }}</kbd>
             </button>
-            @if (summary.InboxAvailable !== false) {
-              <button
-                type="button"
-                class="mj-tray-secondary-btn mj-tray-inbox-btn"
-                data-testid="tray-inbox-btn"
-                (click)="OnOpenInbox()"
-              >
-                <i class="fa-solid fa-inbox" aria-hidden="true"></i>
-                <span>Open Inbox</span>
-              </button>
-            }
           </div>
 
           @if (MiniBar$ | async; as miniBar) {
@@ -106,57 +107,66 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
             }
           }
 
-          <section class="mj-tray-section">
-            <div class="mj-tray-section-header">
-              <span>Media Permissions</span>
-              <button type="button" class="mj-tray-link-btn" (click)="RefreshPermissions()">
-                <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
-              </button>
-            </div>
-            <div class="mj-tray-perm-grid" data-testid="tray-media-permissions">
+          <div class="mj-tray-perm-strip" data-testid="tray-media-permissions">
+            <span class="mj-tray-perm-strip-label">Media</span>
+            <div class="mj-tray-perm-pills">
               <button
                 type="button"
-                class="mj-tray-perm-chip"
+                class="mj-tray-perm-pill"
                 [class.is-granted]="Permissions.Microphone === 'granted'"
                 [class.is-denied]="Permissions.Microphone === 'denied' || Permissions.Microphone === 'restricted'"
+                [title]="'Microphone: ' + FormatPermLabel(Permissions.Microphone)"
                 (click)="OnPermissionClick('microphone')"
               >
+                <span class="mj-tray-perm-dot" aria-hidden="true"></span>
                 <i class="fa-solid fa-microphone" aria-hidden="true"></i>
                 <span>Mic</span>
-                <span class="mj-tray-perm-badge">{{ FormatPermLabel(Permissions.Microphone) }}</span>
               </button>
               <button
                 type="button"
-                class="mj-tray-perm-chip"
+                class="mj-tray-perm-pill"
                 [class.is-granted]="Permissions.Camera === 'granted'"
                 [class.is-denied]="Permissions.Camera === 'denied' || Permissions.Camera === 'restricted'"
+                [title]="'Camera: ' + FormatPermLabel(Permissions.Camera)"
                 (click)="OnPermissionClick('camera')"
               >
+                <span class="mj-tray-perm-dot" aria-hidden="true"></span>
                 <i class="fa-solid fa-video" aria-hidden="true"></i>
                 <span>Cam</span>
-                <span class="mj-tray-perm-badge">{{ FormatPermLabel(Permissions.Camera) }}</span>
               </button>
               <button
                 type="button"
-                class="mj-tray-perm-chip"
+                class="mj-tray-perm-pill"
                 [class.is-granted]="Permissions.Screen === 'granted'"
                 [class.is-denied]="Permissions.Screen === 'denied' || Permissions.Screen === 'restricted'"
+                [title]="'Screen Recording: ' + FormatPermLabel(Permissions.Screen)"
                 (click)="OnPermissionClick('screen')"
               >
+                <span class="mj-tray-perm-dot" aria-hidden="true"></span>
                 <i class="fa-solid fa-display" aria-hidden="true"></i>
                 <span>Screen</span>
-                <span class="mj-tray-perm-badge">{{ FormatPermLabel(Permissions.Screen) }}</span>
               </button>
             </div>
-          </section>
+            <button
+              type="button"
+              class="mj-tray-icon-btn"
+              title="Refresh media permissions"
+              aria-label="Refresh media permissions"
+              (click)="RefreshPermissions()"
+            >
+              <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
+            </button>
+          </div>
 
           <section class="mj-tray-section mj-tray-section-grow">
             <div class="mj-tray-section-header">
-              <span>Notifications</span>
-              <div class="mj-tray-section-header-right">
+              <div class="mj-tray-section-header-left">
+                <span>Notifications</span>
                 @if (summary.UnreadNotificationCount > 0) {
                   <span class="mj-tray-unread-pill" data-testid="tray-unread-count">{{ summary.UnreadNotificationCount }}</span>
                 }
+              </div>
+              <div class="mj-tray-section-header-right">
                 <button
                   type="button"
                   class="mj-tray-link-btn"
@@ -173,27 +183,43 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
               @if (GetNeedsYouItems(summary.RecentNotifications).length > 0) {
                 <div class="mj-tray-group-label" data-testid="tray-needs-you-header">Needs you</div>
                 @for (item of GetNeedsYouItems(summary.RecentNotifications); track item.Id) {
-                  <div class="mj-tray-item-row is-needs-action" [class.is-unread]="item.IsUnread !== false">
+                  <div
+                    class="mj-tray-item-row is-needs-action"
+                    [class.is-unread]="IsItemUnread(item)"
+                    [class.is-read]="item.IsUnread === false"
+                  >
                     <button
                       type="button"
                       class="mj-tray-item"
+                      [attr.aria-label]="GetNotificationAriaLabel(item, NowMs)"
                       (click)="OnOpenNotificationItem(item)"
                     >
+                      <span
+                        class="mj-tray-unread-dot"
+                        [class.is-visible]="IsItemUnread(item)"
+                        aria-hidden="true"
+                      ></span>
                       <span class="mj-tray-item-icon is-needs-action" aria-hidden="true">
                         <i [class]="item.Kind === 'approval' ? 'fa-solid fa-check-double' : 'fa-solid fa-circle-exclamation'"></i>
                       </span>
                       <span class="mj-tray-item-text">
-                        <span class="mj-tray-item-title">{{ item.Title }}</span>
+                        <span class="mj-tray-item-head">
+                          <span class="mj-tray-item-title">{{ item.Title }}</span>
+                          @if (FormatRelativeTime(item.CreatedAt, NowMs); as relTime) {
+                            <span class="mj-tray-item-time" data-testid="tray-item-time">{{ relTime }}</span>
+                          }
+                        </span>
                         @if (item.Subtitle) {
                           <span class="mj-tray-item-sub">{{ item.Subtitle }}</span>
                         }
                       </span>
                     </button>
-                    @if (item.IsUnread !== false && item.NotificationId) {
+                    @if (IsItemUnread(item) && item.NotificationId) {
                       <button
                         type="button"
                         class="mj-tray-mark-read-btn"
                         title="Mark as read"
+                        [attr.aria-label]="'Mark ' + item.Title + ' as read'"
                         data-testid="tray-mark-read-btn"
                         (click)="OnMarkItemRead($event, item)"
                       >
@@ -208,27 +234,43 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
                   <div class="mj-tray-group-label">Recent</div>
                 }
                 @for (item of GetRecentItems(summary.RecentNotifications); track item.Id) {
-                  <div class="mj-tray-item-row" [class.is-unread]="item.IsUnread !== false">
+                  <div
+                    class="mj-tray-item-row"
+                    [class.is-unread]="IsItemUnread(item)"
+                    [class.is-read]="item.IsUnread === false"
+                  >
                     <button
                       type="button"
                       class="mj-tray-item"
+                      [attr.aria-label]="GetNotificationAriaLabel(item, NowMs)"
                       (click)="OnOpenNotificationItem(item)"
                     >
+                      <span
+                        class="mj-tray-unread-dot"
+                        [class.is-visible]="IsItemUnread(item)"
+                        aria-hidden="true"
+                      ></span>
                       <span class="mj-tray-item-icon" aria-hidden="true">
                         <i class="fa-solid fa-bell"></i>
                       </span>
                       <span class="mj-tray-item-text">
-                        <span class="mj-tray-item-title">{{ item.Title }}</span>
+                        <span class="mj-tray-item-head">
+                          <span class="mj-tray-item-title">{{ item.Title }}</span>
+                          @if (FormatRelativeTime(item.CreatedAt, NowMs); as relTime) {
+                            <span class="mj-tray-item-time" data-testid="tray-item-time">{{ relTime }}</span>
+                          }
+                        </span>
                         @if (item.Subtitle) {
                           <span class="mj-tray-item-sub">{{ item.Subtitle }}</span>
                         }
                       </span>
                     </button>
-                    @if (item.IsUnread !== false && item.NotificationId) {
+                    @if (IsItemUnread(item) && item.NotificationId) {
                       <button
                         type="button"
                         class="mj-tray-mark-read-btn"
                         title="Mark as read"
+                        [attr.aria-label]="'Mark ' + item.Title + ' as read'"
                         data-testid="tray-mark-read-btn"
                         (click)="OnMarkItemRead($event, item)"
                       >
@@ -279,15 +321,29 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
           </section>
 
           <footer class="mj-tray-footer">
-            <button
-              type="button"
-              class="mj-tray-footer-primary"
-              data-testid="tray-open-main-btn"
-              (click)="OnOpenMainWindow()"
-            >
-              <i class="fa-solid fa-window-maximize" aria-hidden="true"></i>
-              <span>Open Main Window</span>
-            </button>
+            <div class="mj-tray-footer-left">
+              <button
+                type="button"
+                class="mj-tray-footer-primary"
+                data-testid="tray-open-main-btn"
+                (click)="OnOpenMainWindow()"
+              >
+                <i class="fa-solid fa-window-maximize" aria-hidden="true"></i>
+                <span>Open Main Window</span>
+              </button>
+              @if (summary.InboxAvailable !== false) {
+                <button
+                  type="button"
+                  class="mj-tray-footer-secondary"
+                  title="Open Unified Inbox"
+                  data-testid="tray-inbox-btn"
+                  (click)="OnOpenInbox()"
+                >
+                  <i class="fa-solid fa-inbox" aria-hidden="true"></i>
+                  <span>Inbox</span>
+                </button>
+              }
+            </div>
             <button
               type="button"
               class="mj-tray-footer-quit"
@@ -307,32 +363,50 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       display: block;
       width: 100%;
       height: 100%;
+      margin: 0;
+      padding: 0;
       background: transparent;
+      overflow: hidden;
     }
 
     .mj-tray-shell {
       width: 100%;
       height: 100%;
-      padding: 6px;
+      margin: 0;
+      padding: 0;
       display: flex;
       background: transparent;
+      overflow: hidden;
     }
 
     .mj-tray-card {
       width: 100%;
       height: 100%;
-      border-radius: 14px;
+      border-radius: 12px;
       background: var(--mj-bg-surface-elevated);
       border: 1px solid var(--mj-border-default);
-      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.24);
+      box-shadow: none;
       display: flex;
       flex-direction: column;
       overflow: hidden;
       color: var(--mj-text-primary);
     }
 
+    /* Suppress automatic/initial focus outlines on window show; show crisp ring only on keyboard navigation */
+    .mj-tray-card button:focus:not(:focus-visible),
+    .mj-tray-card input:focus:not(:focus-visible) {
+      outline: none;
+      box-shadow: none;
+    }
+
+    .mj-tray-card button:focus-visible,
+    .mj-tray-card input:focus-visible {
+      outline: 2px solid var(--mj-brand-primary);
+      outline-offset: 1px;
+    }
+
     .mj-tray-header {
-      padding: 12px 14px;
+      padding: 11px 14px;
       border-bottom: 1px solid var(--mj-border-subtle);
       background: var(--mj-bg-surface);
       display: flex;
@@ -349,19 +423,6 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       min-width: 0;
     }
 
-    .mj-tray-mark {
-      width: 28px;
-      height: 28px;
-      border-radius: 8px;
-      background: var(--mj-brand-primary);
-      color: var(--mj-brand-on-primary);
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 13px;
-      flex-shrink: 0;
-    }
-
     .mj-tray-brand-text {
       display: flex;
       flex-direction: column;
@@ -372,6 +433,7 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       font-size: 13px;
       font-weight: 600;
       color: var(--mj-text-primary);
+      line-height: 1.25;
     }
 
     .mj-tray-subtitle {
@@ -412,7 +474,7 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
     }
 
     .mj-tray-actions {
-      padding: 12px 14px 10px;
+      padding: 10px 14px;
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 8px;
@@ -421,15 +483,15 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
 
     .mj-tray-primary-btn,
     .mj-tray-secondary-btn {
-      height: 38px;
+      height: 36px;
       padding: 0 10px;
-      border-radius: 9px;
+      border-radius: 8px;
       font-size: 12px;
       font-weight: 600;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 5px;
+      gap: 6px;
       white-space: nowrap;
       cursor: pointer;
     }
@@ -454,11 +516,6 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       background: var(--mj-bg-surface-hover);
     }
 
-    .mj-tray-inbox-btn {
-      grid-column: 1 / -1;
-      height: 34px;
-    }
-
     .mj-tray-secondary-btn kbd {
       font-family: inherit;
       font-size: 10px;
@@ -477,6 +534,7 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       display: flex;
       align-items: center;
       gap: 8px;
+      flex-shrink: 0;
     }
 
     .mj-tray-live-dot {
@@ -509,8 +567,107 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       justify-content: center;
     }
 
-    .mj-tray-section {
+    /* Compact single-line Media Permissions status strip */
+    .mj-tray-perm-strip {
       padding: 6px 14px;
+      border-top: 1px solid var(--mj-border-subtle);
+      border-bottom: 1px solid var(--mj-border-subtle);
+      background: var(--mj-bg-surface-card);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .mj-tray-perm-strip-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--mj-text-muted);
+      flex-shrink: 0;
+    }
+
+    .mj-tray-perm-pills {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 1;
+      min-width: 0;
+    }
+
+    .mj-tray-perm-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 24px;
+      padding: 0 8px;
+      border-radius: 999px;
+      border: 1px solid var(--mj-border-default);
+      background: var(--mj-bg-surface);
+      color: var(--mj-text-secondary);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .mj-tray-perm-pill:hover {
+      background: var(--mj-bg-surface-hover);
+      color: var(--mj-text-primary);
+    }
+
+    .mj-tray-perm-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--mj-text-muted);
+      flex-shrink: 0;
+    }
+
+    .mj-tray-perm-pill.is-granted {
+      border-color: var(--mj-status-success-border);
+      background: var(--mj-status-success-bg);
+      color: var(--mj-status-success-text);
+    }
+
+    .mj-tray-perm-pill.is-granted .mj-tray-perm-dot {
+      background: var(--mj-status-success);
+    }
+
+    .mj-tray-perm-pill.is-denied {
+      border-color: var(--mj-status-warning-border);
+      background: var(--mj-status-warning-bg);
+      color: var(--mj-status-warning-text);
+    }
+
+    .mj-tray-perm-pill.is-denied .mj-tray-perm-dot {
+      background: var(--mj-status-warning);
+    }
+
+    .mj-tray-icon-btn {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      border: none;
+      background: transparent;
+      color: var(--mj-text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .mj-tray-icon-btn:hover {
+      background: var(--mj-bg-surface-hover);
+      color: var(--mj-text-primary);
+    }
+
+    .mj-tray-section {
+      padding: 8px 14px 6px;
       display: flex;
       flex-direction: column;
       gap: 6px;
@@ -530,60 +687,36 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       text-transform: uppercase;
       letter-spacing: 0.04em;
       color: var(--mj-text-muted);
+      flex-shrink: 0;
+    }
+
+    .mj-tray-section-header-left,
+    .mj-tray-section-header-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
     }
 
     .mj-tray-link-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       border: none;
       background: transparent;
       color: var(--mj-text-muted);
       cursor: pointer;
       font-size: 11px;
-      padding: 2px 4px;
+      font-weight: 500;
+      padding: 3px 6px;
+      border-radius: 5px;
+      white-space: nowrap;
+      text-transform: none;
+      letter-spacing: 0;
     }
 
     .mj-tray-link-btn:hover {
-      color: var(--mj-text-primary);
-    }
-
-    .mj-tray-perm-grid {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 6px;
-    }
-
-    .mj-tray-perm-chip {
-      padding: 6px 8px;
-      border-radius: 8px;
-      border: 1px solid var(--mj-border-default);
-      background: var(--mj-bg-surface);
-      color: var(--mj-text-secondary);
-      font-size: 11px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 3px;
-      cursor: pointer;
-    }
-
-    .mj-tray-perm-chip:hover {
       background: var(--mj-bg-surface-hover);
-    }
-
-    .mj-tray-perm-chip.is-granted {
-      border-color: var(--mj-status-success-border);
-      background: var(--mj-status-success-bg);
-      color: var(--mj-status-success-text);
-    }
-
-    .mj-tray-perm-chip.is-denied {
-      border-color: var(--mj-status-warning-border);
-      background: var(--mj-status-warning-bg);
-      color: var(--mj-status-warning-text);
-    }
-
-    .mj-tray-perm-badge {
-      font-size: 10px;
-      font-weight: 600;
+      color: var(--mj-text-primary);
     }
 
     .mj-tray-unread-pill {
@@ -600,25 +733,58 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       overflow-y: auto;
       display: flex;
       flex-direction: column;
+    }
+
+    .mj-tray-group-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--mj-text-muted);
+      padding: 4px 2px 3px;
+    }
+
+    .mj-tray-item-row {
+      display: flex;
+      align-items: center;
       gap: 4px;
+      padding: 2px 0;
+      border-bottom: 1px solid var(--mj-border-subtle);
+    }
+
+    .mj-tray-item-row:last-child {
+      border-bottom: none;
     }
 
     .mj-tray-item {
-      width: 100%;
-      padding: 8px 9px;
-      border-radius: 8px;
-      border: 1px solid var(--mj-border-subtle);
-      background: var(--mj-bg-surface);
+      flex: 1;
+      min-width: 0;
+      padding: 7px 6px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
       color: var(--mj-text-primary);
       display: flex;
       align-items: center;
-      gap: 9px;
+      gap: 8px;
       text-align: left;
       cursor: pointer;
     }
 
     .mj-tray-item:hover {
       background: var(--mj-bg-surface-hover);
+    }
+
+    .mj-tray-unread-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: transparent;
+      flex-shrink: 0;
+    }
+
+    .mj-tray-unread-dot.is-visible {
+      background: var(--mj-brand-primary);
     }
 
     .mj-tray-item-icon {
@@ -634,19 +800,54 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       flex-shrink: 0;
     }
 
+    .mj-tray-item-row.is-read .mj-tray-item-icon {
+      background: var(--mj-bg-surface-sunken);
+      color: var(--mj-text-muted);
+    }
+
+    .mj-tray-item-row.is-needs-action .mj-tray-item-icon {
+      background: var(--mj-status-warning-bg);
+      color: var(--mj-status-warning-text);
+    }
+
     .mj-tray-item-text {
       flex: 1;
       min-width: 0;
       display: flex;
       flex-direction: column;
+      gap: 1px;
+    }
+
+    .mj-tray-item-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
     }
 
     .mj-tray-item-title {
       font-size: 12px;
       font-weight: 600;
+      color: var(--mj-text-primary);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      flex: 1;
+      min-width: 0;
+    }
+
+    .mj-tray-item-row.is-read .mj-tray-item-title {
+      font-weight: 500;
+      color: var(--mj-text-secondary);
+    }
+
+    .mj-tray-item-time {
+      font-size: 10px;
+      font-weight: 500;
+      color: var(--mj-text-muted);
+      white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .mj-tray-item-sub {
@@ -657,44 +858,13 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       white-space: nowrap;
     }
 
-    .mj-tray-section-header-right {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .mj-tray-group-label {
-      font-size: 10px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: var(--mj-text-muted);
-      padding: 4px 2px 2px;
-    }
-
-    .mj-tray-item-row {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-    }
-
-    .mj-tray-item-row .mj-tray-item {
-      flex: 1;
-      min-width: 0;
-    }
-
-    .mj-tray-item-row.is-needs-action .mj-tray-item-icon {
-      background: var(--mj-status-warning-bg);
-      color: var(--mj-status-warning-text);
-    }
-
     .mj-tray-mark-read-btn {
-      width: 26px;
-      height: 26px;
+      width: 24px;
+      height: 24px;
       border-radius: 6px;
-      border: 1px solid var(--mj-border-subtle);
-      background: var(--mj-bg-surface-card);
-      color: var(--mj-text-secondary);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--mj-text-muted);
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -706,11 +876,11 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
     .mj-tray-mark-read-btn:hover {
       background: var(--mj-bg-surface-hover);
       color: var(--mj-brand-primary);
-      border-color: var(--mj-brand-primary);
+      border-color: var(--mj-border-default);
     }
 
     .mj-tray-resident-bar {
-      padding: 7px 14px;
+      padding: 6px 14px;
       border-top: 1px solid var(--mj-border-subtle);
       background: var(--mj-bg-surface-card);
       display: flex;
@@ -738,7 +908,7 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
     .mj-tray-empty {
       flex: 1;
       padding: 18px 12px;
-      border-radius: 9px;
+      border-radius: 8px;
       border: 1px dashed var(--mj-border-default);
       background: var(--mj-bg-surface-card);
       color: var(--mj-text-muted);
@@ -752,7 +922,7 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
     }
 
     .mj-tray-footer {
-      padding: 10px 14px;
+      padding: 9px 14px;
       border-top: 1px solid var(--mj-border-subtle);
       background: var(--mj-bg-surface);
       display: flex;
@@ -762,10 +932,18 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       flex-shrink: 0;
     }
 
+    .mj-tray-footer-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
     .mj-tray-footer-primary,
+    .mj-tray-footer-secondary,
     .mj-tray-footer-quit {
-      height: 32px;
-      padding: 0 12px;
+      height: 30px;
+      padding: 0 10px;
       border-radius: 7px;
       font-size: 12px;
       font-weight: 600;
@@ -773,6 +951,7 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       align-items: center;
       gap: 6px;
       cursor: pointer;
+      white-space: nowrap;
     }
 
     .mj-tray-footer-primary {
@@ -785,8 +964,20 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       background: var(--mj-bg-surface-hover);
     }
 
-    .mj-tray-footer-quit {
+    .mj-tray-footer-secondary {
       border: 1px solid var(--mj-border-subtle);
+      background: transparent;
+      color: var(--mj-text-secondary);
+    }
+
+    .mj-tray-footer-secondary:hover {
+      background: var(--mj-bg-surface-hover);
+      color: var(--mj-text-primary);
+      border-color: var(--mj-border-default);
+    }
+
+    .mj-tray-footer-quit {
+      border: 1px solid transparent;
       background: transparent;
       color: var(--mj-text-secondary);
     }
@@ -798,12 +989,15 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
     }
   `],
 })
-export class DesktopTrayPopoverComponent implements OnInit {
+export class DesktopTrayPopoverComponent implements OnInit, AfterViewInit, OnDestroy {
   private readonly companion = inject(DesktopCompanionBridgeService);
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly subscriptions = new Subscription();
+  private lastInputWasKeyboard = false;
 
   public readonly Summary$ = this.companion.CompanionSummary$;
   public readonly MiniBar$ = this.companion.MiniBarState$;
+  public NowMs: number = Date.now();
   public Permissions: DesktopMediaPermissionsView = {
     Platform: this.companion.Platform,
     Microphone: 'unknown',
@@ -822,7 +1016,7 @@ export class DesktopTrayPopoverComponent implements OnInit {
       return false;
     }
     const ts = Date.parse(this.ResidentSettings.PausedUntilIso);
-    return Number.isFinite(ts) && ts > Date.now();
+    return Number.isFinite(ts) && ts > this.NowMs;
   }
 
   public get ShortcutLabel(): string {
@@ -830,9 +1024,61 @@ export class DesktopTrayPopoverComponent implements OnInit {
   }
 
   public ngOnInit(): void {
+    this.subscriptions.add(
+      this.Summary$.subscribe(() => {
+        this.NowMs = Date.now();
+        this.cdr.markForCheck();
+      })
+    );
     void this.companion.RefreshCompanionState();
     void this.RefreshPermissions();
     void this.RefreshResidentSettings();
+  }
+
+  public ngAfterViewInit(): void {
+    this.clearInitialProgrammaticFocus();
+  }
+
+  public ngOnDestroy(): void {
+    this.subscriptions.unsubscribe();
+  }
+
+  @HostListener('window:keydown')
+  public OnWindowKeyDown(): void {
+    this.lastInputWasKeyboard = true;
+  }
+
+  @HostListener('window:mousedown')
+  public OnWindowMouseDown(): void {
+    this.lastInputWasKeyboard = false;
+  }
+
+  @HostListener('window:blur')
+  public OnWindowBlur(): void {
+    this.lastInputWasKeyboard = false;
+  }
+
+  @HostListener('window:focus')
+  public OnWindowFocus(): void {
+    this.NowMs = Date.now();
+    this.clearInitialProgrammaticFocus();
+    this.cdr.markForCheck();
+  }
+
+  public IsItemUnread(item: CompanionRecentItem): boolean {
+    return item.IsUnread === true;
+  }
+
+  public GetNotificationAriaLabel(item: CompanionRecentItem, nowMs: number = this.NowMs): string {
+    const statePrefix =
+      item.IsUnread === true ? 'Unread: ' : item.IsUnread === false ? 'Read: ' : '';
+    const relTime = this.FormatRelativeTime(item.CreatedAt, nowMs);
+    const parts = [
+      `${statePrefix}${item.Title}`,
+      ...(item.Subtitle ? [item.Subtitle] : []),
+      ...(relTime ? [relTime] : []),
+    ];
+    return parts.join(' — ');
   }
 
   public async RefreshPermissions(): Promise<void> {
@@ -892,6 +1138,7 @@ export class DesktopTrayPopoverComponent implements OnInit {
   }
 
   public OnOpenInbox(): void {
+    this.blurActiveElement();
     void this.companion.HideTrayPopover();
     void this.companion.SubmitQuickSummon({
       Route: 'explorer',
@@ -901,6 +1148,7 @@ export class DesktopTrayPopoverComponent implements OnInit {
   }
 
   public OnOpenQuickSummon(): void {
+    this.blurActiveElement();
     void this.companion.HideTrayPopover();
     void this.companion.ToggleQuickSummon(false);
   }
@@ -921,6 +1169,7 @@ export class DesktopTrayPopoverComponent implements OnInit {
   }
 
   public OnOpenNotificationItem(item: CompanionRecentItem): void {
+    this.blurActiveElement();
     void this.companion.HideTrayPopover();
     const notificationId = item.NotificationId ?? (item.Kind === 'notification' ? item.Id : undefined);
     if (item.InboxPath) {
@@ -937,7 +1186,7 @@ export class DesktopTrayPopoverComponent implements OnInit {
         Route: 'explorer',
         AppSlug: 'inbox',
         NotificationId: notificationId,
-        WebPath: `/app/inbox?notification=${encodeURIComponent(notificationId)}`,
+        WebPath: `/app/inbox?channel=notifications&notification=${encodeURIComponent(notificationId)}`,
       });
       return;
     }
@@ -953,11 +1202,13 @@ export class DesktopTrayPopoverComponent implements OnInit {
   }
 
   public OnOpenMainWindow(): void {
+    this.blurActiveElement();
     void this.companion.HideTrayPopover();
     void this.companion.OpenMainWindow();
   }
 
   public OnQuit(): void {
+    this.blurActiveElement();
     void this.companion.QuitApp();
   }
 
@@ -994,6 +1245,54 @@ export class DesktopTrayPopoverComponent implements OnInit {
         return 'Ask';
       default:
         return 'Check';
+    }
+  }
+
+  /** Formats an ISO timestamp into a compact relative label (`Just now`, `2m ago`, `1h ago`, `3d ago`). */
+  public FormatRelativeTime(iso?: string, nowMs: number = Date.now()): string {
+    if (!iso) {
+      return '';
+    }
+    const ts = Date.parse(iso);
+    if (!Number.isFinite(ts)) {
+      return '';
+    }
+    const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+    if (diffSec < 60) {
+      return 'Just now';
+    }
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) {
+      return `${diffMin}m ago`;
+    }
+    const diffHours = Math.floor(diffMin / 60);
+    if (diffHours < 24) {
+      return `${diffHours}h ago`;
+    }
+    const diffDays = Math.floor(diffHours / 24);
+    if (diffDays < 30) {
+      return `${diffDays}d ago`;
+    }
+    return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  }
+
+  private clearInitialProgrammaticFocus(): void {
+    if (typeof document === 'undefined' || this.lastInputWasKeyboard) {
+      return;
+    }
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body && !active.matches(':focus-visible')) {
+      active.blur();
+    }
+  }
+
+  private blurActiveElement(): void {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body) {
+      active.blur();
     }
   }
 }
