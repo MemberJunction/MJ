@@ -732,12 +732,26 @@ describe('ShellComponent desktop lifecycle & template integration', () => {
     expect(html).toContain('(click)="OnDesktopUpdateRestartClick()"');
 
     expect(css).toContain('.mj-desktop-drag-region');
+    expect(css).toMatch(/(?:^|[\s;{])app-region\s*:\s*drag;/m);
     expect(css).toContain('-webkit-app-region: drag;');
+    expect(css).toMatch(/(?:^|[\s;{])app-region\s*:\s*no-drag;/m);
     expect(css).toContain('-webkit-app-region: no-drag;');
     expect(css).toContain('var(--mj-desktop-titlebar-inset-left, 0px)');
     expect(css).toContain('var(--mj-desktop-titlebar-inset-right, 0px)');
     expect(css).toContain('.shell-container[data-desktop-host="true"] > .shell-region-top');
     expect(css).toContain('.desktop-update-pill');
     expect(css).toContain('.shell-container--tearoff');
+
+    // Regression guard: parse every no-drag rule selector block and ensure open-space layout wrappers are never opted out
+    const strippedCss = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    const noDragSelectors = Array.from(strippedCss.matchAll(/([^{}@]+)\{([^{}]+)\}/g))
+      .filter((m) => /(?:-webkit-)?app-region\s*:\s*no-drag\b/.test(m[2]))
+      .map((m) => m[1])
+      .join('\n');
+    expect(noDragSelectors).not.toMatch(/\bmj-app-nav\b/);
+    expect(noDragSelectors).not.toMatch(/\bmj-app-switcher\b/);
+    expect(noDragSelectors).not.toMatch(/\bmj-records-hub-pill\b/);
+    expect(noDragSelectors).not.toMatch(/\.header-actions\b/);
+    expect(noDragSelectors).not.toMatch(/\.nav-bar-apps\b/);
   });
 });

@@ -877,7 +877,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             Y: resolvedBounds.Y,
             MinWidth: DEFAULT_MAIN_WINDOW_MIN_WIDTH,
             MinHeight: DEFAULT_MAIN_WINDOW_MIN_HEIGHT,
-            Frame: false,
+            Resizable: true,
             ...this.buildExplorerWindowChrome(target.IsConnectedExplorer),
             ...(target.PartitionId ? { Partition: target.PartitionId } : {}),
             Show: showOnReady,
@@ -1152,7 +1152,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     private buildExplorerWindowChrome(
         isConnectedExplorer: boolean,
         isTearOff: boolean = false
-    ): Pick<ElectronBrowserWindowOptions, 'TitleBarStyle' | 'TrafficLightPosition' | 'TitleBarOverlay'> {
+    ): Pick<ElectronBrowserWindowOptions, 'Frame' | 'TitleBarStyle' | 'TrafficLightPosition' | 'TitleBarOverlay'> {
         const isMac = this.appHost.GetPlatform() === 'darwin';
         if (isMac) {
             const trafficLightPosition = isTearOff
@@ -1161,12 +1161,19 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                   ? DesktopAppShell.MACOS_EXPLORER_TRAFFIC_LIGHT_POSITION
                   : DEFAULT_LOCAL_TRAFFIC_LIGHT_POSITION;
             return {
+                // Match Electron's documented hiddenInset configuration (frame defaults to true;
+                // avoids pairing contradictory frame: false with titleBarStyle: 'hiddenInset').
+                Frame: true,
                 TitleBarStyle: 'hiddenInset',
                 TrafficLightPosition: trafficLightPosition,
             };
         }
         const overlayHeight = isTearOff ? DesktopAppShell.TEAR_OFF_OVERLAY_TITLEBAR_HEIGHT_PX : undefined;
         return {
+            // Connected Explorer uses Electron's documented titleBarStyle: 'hidden' + titleBarOverlay
+            // configuration (frame: true); local connect/dashboard screens render custom HTML controls
+            // without a titleBarOverlay so they stay explicitly frameless (frame: false).
+            Frame: isConnectedExplorer,
             TitleBarStyle: 'hidden',
             ...(isConnectedExplorer ? { TitleBarOverlay: this.resolveInitialTitleBarOverlay(overlayHeight) } : {}),
         };
@@ -1274,7 +1281,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             Y: Math.round(primary.Y + (primary.Height - DEFAULT_TEAR_OFF_HEIGHT) / 2 + offset),
             MinWidth: DEFAULT_MAIN_WINDOW_MIN_WIDTH,
             MinHeight: DEFAULT_MAIN_WINDOW_MIN_HEIGHT,
-            Frame: false,
+            Resizable: true,
             ...this.buildExplorerWindowChrome(true, true),
             ...(target.PartitionId ? { Partition: target.PartitionId } : {}),
             Show: true,
@@ -1637,7 +1644,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             Y: Math.round(primary.Y + (primary.Height - DEFAULT_MAIN_WINDOW_HEIGHT) / 2 + offset),
             MinWidth: DEFAULT_MAIN_WINDOW_MIN_WIDTH,
             MinHeight: DEFAULT_MAIN_WINDOW_MIN_HEIGHT,
-            Frame: false,
+            Resizable: true,
             ...this.buildExplorerWindowChrome(target.IsConnectedExplorer),
             ...(target.PartitionId ? { Partition: target.PartitionId } : {}),
             Show: true,
@@ -1749,16 +1756,14 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         const x = options.Bounds?.X ?? Math.round(primary.X + (primary.Width - width) / 2);
         const y = options.Bounds?.Y ?? Math.round(primary.Y + (primary.Height - height) / 2);
 
-        const isMac = this.appHost.GetPlatform() === 'darwin';
         const win = this.windowFactory.CreateWindow({
             Title: options.Title ?? `Dashboard · ${trimmedId}`,
             Width: width,
             Height: height,
             X: x,
             Y: y,
-            Frame: false,
-            TitleBarStyle: isMac ? 'hiddenInset' : 'hidden',
-            ...(isMac ? { TrafficLightPosition: { X: 14, Y: 12 } } : {}),
+            Resizable: true,
+            ...this.buildExplorerWindowChrome(false),
             Show: true,
             WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
         });
