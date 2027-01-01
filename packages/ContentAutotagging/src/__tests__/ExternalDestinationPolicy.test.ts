@@ -1118,4 +1118,140 @@ describe('WebsiteCrawl — bounded single-hop external destination crawling', ()
         expect(foundResumed).toContain('https://job-boards.greenhouse.io/acme/jobs/2');
         expect(readsResumed).not.toContain('https://boards.greenhouse.io/partner');
     });
+
+    it('F-15 regression: reserved vendor subdomain (www.bamboohr.com) is rejected before consuming slots so the real org tenant board is crawled', async () => {
+        const reads: string[] = [];
+        const site: Record<string, CrawlPage> = {
+            'https://org.test/': {
+                Html:
+                    '<a href="https://www.bamboohr.com/">Powered by BambooHR</a>' +
+                    '<a href="https://acme.bamboohr.com/careers">Open Positions</a>',
+                FinalURL: 'https://org.test/',
+                Status: 200,
+            },
+            'https://www.bamboohr.com/': {
+                Html: '<a href="/pricing">Pricing</a>',
+                FinalURL: 'https://www.bamboohr.com/',
+                Status: 200,
+            },
+            'https://acme.bamboohr.com/careers': {
+                Html: '<a href="/careers/42">Executive Director</a>',
+                FinalURL: 'https://acme.bamboohr.com/careers',
+                Status: 200,
+            },
+            'https://acme.bamboohr.com/careers/42': {
+                Html: '<h1>Executive Director</h1>',
+                FinalURL: 'https://acme.bamboohr.com/careers/42',
+                Status: 200,
+            },
+        };
+        const extOpts = CreateSingleOrgExternalDestinationOptions(undefined, { UrlValidator: mockPublicValidator });
+        const { found } = await drain(
+            new WebsiteCrawl(makeOptions({ ExternalDestination: extOpts }), {
+                Page: async (url) => {
+                    reads.push(url);
+                    return site[url] ?? { Html: '', FinalURL: url, Status: 404 };
+                },
+                Text: async () => null,
+            }),
+        );
+
+        expect(found).toEqual([
+            'https://org.test/',
+            'https://acme.bamboohr.com/careers',
+            'https://acme.bamboohr.com/careers/42',
+        ]);
+        expect(reads).not.toContain('https://www.bamboohr.com/');
+        expect(reads).not.toContain('https://www.bamboohr.com/pricing');
+    });
+
+    it('F-16 regression: same-host http->https upgrades crawl same tenant on shared and subdomain ATS hosts while blocking cross-tenant upgrades and https->http downgrades', async () => {
+        const extOpts = CreateSingleOrgExternalDestinationOptions(undefined, { UrlValidator: mockPublicValidator });
+
+        // (a) Shared host http://boards.greenhouse.io/acme -> https://boards.greenhouse.io/acme -> /acme/jobs/1
+        const ghSite: Record<string, CrawlPage> = {
+            'https://org.test/': { Html: '<a href="http://boards.greenhouse.io/acme">Jobs</a>', FinalURL: 'https://org.test/', Status: 200 },
+            'http://boards.greenhouse.io/acme': {
+                Html: '<a href="/acme/jobs/1">Job 1</a>',
+                FinalURL: 'https://boards.greenhouse.io/acme',
+                Status: 200,
+            },
+            'https://boards.greenhouse.io/acme/jobs/1': {
+                Html: '<h1>Job 1</h1>',
+                FinalURL: 'https://boards.greenhouse.io/acme/jobs/1',
+                Status: 200,
+            },
+        };
+        const ghRes = await drain(
+            new WebsiteCrawl(makeOptions({ ExternalDestination: extOpts }), {
+                Page: async (url) => ghSite[url] ?? { Html: '', FinalURL: url, Status: 404 },
+                Text: async () => null,
+            }),
+        );
+        expect(ghRes.found).toEqual([
+            'https://org.test/',
+            'http://boards.greenhouse.io/acme',
+            'https://boards.greenhouse.io/acme/jobs/1',
+        ]);
+
+        // (b) Subdomain-tenant host http://acme.bamboohr.com/careers -> https://acme.bamboohr.com/careers -> /careers/42
+        const bambooSite: Record<string, CrawlPage> = {
+            'https://org.test/': { Html: '<a href="http://acme.bamboohr.com/careers">Jobs</a>', FinalURL: 'https://org.test/', Status: 200 },
+            'http://acme.bamboohr.com/careers': {
+                Html: '<a href="/careers/42">Job 42</a>',
+                FinalURL: 'https://acme.bamboohr.com/careers',
+                Status: 200,
+            },
+            'https://acme.bamboohr.com/careers/42': {
+                Html: '<h1>Job 42</h1>',
+                FinalURL: 'https://acme.bamboohr.com/careers/42',
+                Status: 200,
+            },
+        };
+        const bambooRes = await drain(
+            new WebsiteCrawl(makeOptions({ ExternalDestination: extOpts }), {
+                Page: async (url) => bambooSite[url] ?? { Html: '', FinalURL: url, Status: 404 },
+                Text: async () => null,
+            }),
+        );
+        expect(bambooRes.found).toEqual([
+            'https://org.test/',
+            'http://acme.bamboohr.com/careers',
+            'https://acme.bamboohr.com/careers/42',
+        ]);
+
+        // (c) Upgrade redirect to a DIFFERENT tenant (/acme -> /other) stays blocked
+        const crossTenantSite: Record<string, CrawlPage> = {
+            'https://org.test/': { Html: '<a href="http://boards.greenhouse.io/acme">Jobs</a>', FinalURL: 'https://org.test/', Status: 200 },
+            'http://boards.greenhouse.io/acme': {
+                Html: '<h1>Other Tenant</h1>',
+                FinalURL: 'https://boards.greenhouse.io/other',
+                Status: 200,
+            },
+        };
+        const crossTenantRes = await drain(
+            new WebsiteCrawl(makeOptions({ ExternalDestination: extOpts }), {
+                Page: async (url) => crossTenantSite[url] ?? { Html: '', FinalURL: url, Status: 404 },
+                Text: async () => null,
+            }),
+        );
+        expect(crossTenantRes.found).toEqual(['https://org.test/']);
+
+        // (d) https -> http downgrade MUST remain blocked
+        const downgradeSite: Record<string, CrawlPage> = {
+            'https://org.test/': { Html: '<a href="https://boards.greenhouse.io/acme">Jobs</a>', FinalURL: 'https://org.test/', Status: 200 },
+            'https://boards.greenhouse.io/acme': {
+                Html: '<h1>Insecure</h1>',
+                FinalURL: 'http://boards.greenhouse.io/acme',
+                Status: 200,
+            },
+        };
+        const downgradeRes = await drain(
+            new WebsiteCrawl(makeOptions({ ExternalDestination: extOpts }), {
+                Page: async (url) => downgradeSite[url] ?? { Html: '', FinalURL: url, Status: 404 },
+                Text: async () => null,
+            }),
+        );
+        expect(downgradeRes.found).toEqual(['https://org.test/']);
+    });
 });

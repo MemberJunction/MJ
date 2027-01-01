@@ -53,9 +53,12 @@ export const COMMON_PUBLIC_ATS_HOST_PATTERNS: readonly string[] = Object.freeze(
 ]);
 
 /**
- * Known same-vendor ATS host alias groups where one hostname canonically 301-redirects to another
- * for the exact same tenant (e.g. `boards.greenhouse.io/<org>` → `job-boards.greenhouse.io/<org>`).
- * Redirects within a group that preserve the tenant path do not consume an extra hop, host, or root slot.
+ * Known same-vendor ATS host alias groups where two hostnames serve the exact same tenant
+ * (e.g. `boards.greenhouse.io/<org>` ↔ `job-boards.greenhouse.io/<org>`,
+ * `careers.smartrecruiters.com/<org>` ↔ `jobs.smartrecruiters.com/<org>`).
+ * Alias equivalence applies across all transition kinds (`redirect`, `link`, `iframe`, `selection`)
+ * and against already-admitted roots without consuming an extra origin or root slot (a transition
+ * originating on the crawl's root site still counts as the first external hop).
  */
 export const COMMON_PUBLIC_ATS_ALIAS_HOST_GROUPS: ReadonlyArray<readonly string[]> = Object.freeze([
     Object.freeze(['boards.greenhouse.io', 'job-boards.greenhouse.io']),
@@ -66,6 +69,32 @@ export const COMMON_PUBLIC_ATS_ALIAS_HOST_GROUPS: ReadonlyArray<readonly string[
 const KNOWN_SHARED_PATH_TENANT_HOSTS: ReadonlySet<string> = new Set(
     COMMON_PUBLIC_ATS_HOST_PATTERNS.filter((p) => !p.startsWith('*.')),
 );
+
+/**
+ * Reserved non-tenant leftmost subdomain labels on wildcard ATS domains (such as vendor marketing,
+ * support, or login hosts like `www.bamboohr.com` linked from "Powered by" footers). Rejected before
+ * consuming the single external host/root slot so the organization's real tenant board is not starved.
+ */
+export const RESERVED_NON_TENANT_SUBDOMAINS: ReadonlySet<string> = new Set([
+    'www',
+    'app',
+    'login',
+    'auth',
+    'help',
+    'support',
+    'docs',
+    'blog',
+    'status',
+    'api',
+    'developers',
+    'developer',
+    'marketing',
+    'info',
+    'mail',
+    'static',
+    'cdn',
+    'assets',
+]);
 
 /** Valid tenant slug characters accepted in Greenhouse embed `?for=<tenant>` query parameters. */
 const GREENHOUSE_TENANT_SLUG = /^[a-z0-9][a-z0-9_-]*$/i;
@@ -126,12 +155,40 @@ const SHARED_HOST_RESERVED_FIRST_SEGMENTS: Readonly<Record<string, readonly stri
 };
 
 /**
+ * Returns true when `rawUrl` matches a `*.domain` wildcard pattern in `allowedPatterns` (not an exact
+ * host pattern) and its leftmost subdomain label is in {@link RESERVED_NON_TENANT_SUBDOMAINS} (e.g. `www.bamboohr.com`).
+ */
+function isReservedWildcardSubdomain(rawUrl: string, allowedPatterns: readonly string[]): boolean {
+    let parsed: URL;
+    try {
+        parsed = new URL(rawUrl);
+    } catch {
+        return false;
+    }
+    const host = normalizeHostname(parsed.hostname);
+    if (KNOWN_SHARED_PATH_TENANT_HOSTS.has(host)) {
+        return false;
+    }
+    const matchedPatterns = allowedPatterns.filter((pattern) => HostMatchesPattern(parsed, pattern));
+    if (matchedPatterns.length === 0) {
+        return false;
+    }
+    const matchedExact = matchedPatterns.some((pattern) => !pattern.trim().toLowerCase().startsWith('*.'));
+    if (matchedExact) {
+        return false;
+    }
+    const firstLabel = host.split('.')[0];
+    return RESERVED_NON_TENANT_SUBDOMAINS.has(firstLabel);
+}
+
+/**
  * Derives the organization-level tenant root URL for a single-org external destination crawl:
  * - Greenhouse `/embed/job_board?for=<tenant>` → `https://<host>/<tenant>`
- * - Subdomain-tenant hosts (matched via `*.domain` wildcard patterns) → `https://<host>/`
+ * - Subdomain-tenant hosts (matched via `*.domain` wildcard patterns) → `https://<host>/` (returning `null` for reserved non-tenant subdomains such as `www`)
  * - Shared exact-match hosts (e.g. `boards.greenhouse.io/<tenant>/jobs/1`) → `https://<host>/<tenant>`
  *   (or `https://<host>/<fixed>/<tenant>` for hosts with a fixed namespace prefix like `jobs.jobvite.com/careers/<tenant>`)
- * Returns `null` when a shared exact-match host lacks a valid tenant segment (e.g. bare `/` or bare `/careers`).
+ * Returns `null` when a shared exact-match host lacks a valid tenant segment (e.g. bare `/` or bare `/careers`)
+ * or when a wildcard host uses a reserved non-tenant subdomain (e.g. `www.bamboohr.com`).
  */
 function resolveSingleOrgTenantRoot(
     landingUrl: string,
@@ -141,6 +198,9 @@ function resolveSingleOrgTenantRoot(
     const ghEmbedRoot = resolveGreenhouseEmbedRoot(landingUrl);
     if (ghEmbedRoot) {
         return ghEmbedRoot;
+    }
+    if (isReservedWildcardSubdomain(landingUrl, allowedPatterns)) {
+        return null;
     }
     if (!scopeToLandingPathPrefix) {
         return DeriveExternalRootURL(landingUrl, false);
@@ -245,6 +305,9 @@ export function CreateSingleOrgExternalDestinationOptions(
             ? {
                   AllowExternalHost: async (fromUrl, toUrl, context) => {
                       if (!callerResolveRoot) {
+                          if (isReservedWildcardSubdomain(toUrl, resolvedPatterns)) {
+                              return false;
+                          }
                           if (isGreenhouseEmbedPath(toUrl) && !resolveGreenhouseEmbedRoot(toUrl)) {
                               return false;
                           }
@@ -305,8 +368,10 @@ export interface ExternalDestinationOptions {
     RequireNonRootPathOnExactHosts?: boolean;
     /**
      * Optional groups of same-vendor alias hostnames (e.g. `[['boards.greenhouse.io', 'job-boards.greenhouse.io']]`).
-     * A redirect between two hosts in the same group whose derived tenant path is identical is treated as the
-     * same destination (no extra hop, host, or root slot consumed; SSRF and robots checks still run).
+     * Applies across all transition kinds (`redirect`, `link`, `iframe`, `selection`) and against already-admitted
+     * roots: two hosts in the same group with an identical non-root tenant path are treated as the same destination
+     * without consuming an extra origin or root slot (a transition from the crawl's root site still counts as hop 1;
+     * SSRF, allowlist, and `robots.txt` checks still run).
      */
     AliasHostGroups?: ReadonlyArray<readonly string[]>;
     /**
@@ -556,13 +621,15 @@ export class ExternalDestinationPolicy {
         const admittedRoots = context.AdmittedExternalRoots ?? [];
 
         // Same-vendor alias equivalence (e.g. boards.greenhouse.io <-> job-boards.greenhouse.io,
-        // careers.smartrecruiters.com <-> jobs.smartrecruiters.com) for the exact same non-root tenant:
-        // - Preserves CurrentExternalHops when transitioning between alias hosts on an already-external page.
+        // careers.smartrecruiters.com <-> jobs.smartrecruiters.com) AND same-host http->https upgrades
+        // for the exact same tenant:
+        // - Preserves CurrentExternalHops when transitioning from an already-external page.
         // - Reuses the already-admitted origin & root slot from either an external page or a root-site page.
         const isSameTenantAliasHop =
-            context.CurrentExternalHops > 0 && this.isAliasSameTenantTransition(fromUrl, derivedRootURL);
+            context.CurrentExternalHops > 0 && this.isEquivalentSameTenantTransition(fromUrl, derivedRootURL);
         const matchesAdmittedAliasTenant =
-            isSameTenantAliasHop || admittedRoots.some((admitted) => this.areAliasSameTenantRoots(derivedRootURL, admitted));
+            isSameTenantAliasHop ||
+            admittedRoots.some((admitted) => this.isEquivalentSameTenantRoot(admitted, derivedRootURL));
         const effectiveNextHops = isSameTenantAliasHop ? context.CurrentExternalHops : context.NextExternalHops;
 
         if (effectiveNextHops > this.MaxExternalHops) {
@@ -636,13 +703,23 @@ export class ExternalDestinationPolicy {
         };
     }
 
-    /** Returns true when `fromUrl` and `targetRootURL` are alias hosts for the identical non-root tenant. */
-    private isAliasSameTenantTransition(fromUrl: string, targetRootURL: string): boolean {
-        if (this.aliasHostGroups.length === 0) {
-            return false;
-        }
+    /**
+     * Returns true when `fromUrl` and `targetRootURL` represent the same tenant via either a same-vendor
+     * alias host group or a same-host `http:` -> `https:` upgrade.
+     */
+    private isEquivalentSameTenantTransition(fromUrl: string, targetRootURL: string): boolean {
         const fromRoot = this.resolveRootForLanding(fromUrl);
-        return this.areAliasSameTenantRoots(fromRoot, targetRootURL);
+        return this.isEquivalentSameTenantRoot(fromRoot, targetRootURL);
+    }
+
+    /**
+     * Returns true when `targetRoot` is equivalent to `priorRoot` for the same tenant via:
+     * 1. A same-host `http:` → `https:` upgrade on default ports with an identical tenant root path
+     *    (including `'/'` on subdomain-tenant hosts; never `https:` → `http:` downgrades), OR
+     * 2. Two distinct hostnames in the same `AliasHostGroups` group with an identical non-root tenant path.
+     */
+    private isEquivalentSameTenantRoot(priorRoot: string, targetRoot: string): boolean {
+        return isSameHostHttpToHttpsUpgrade(priorRoot, targetRoot) || this.areAliasSameTenantRoots(priorRoot, targetRoot);
     }
 
     /**
@@ -717,6 +794,34 @@ export class ExternalDestinationPolicy {
             }
         }
         return DeriveExternalRootURL(landingUrl, this.scopeToLandingPathPrefix);
+    }
+}
+
+/**
+ * Returns true when `targetRoot` is a same-host `http:` → `https:` upgrade of `priorRoot` on standard
+ * default ports with the exact same normalized tenant root path (including `'/'` for subdomain-tenant hosts).
+ * Never matches `https:` → `http:` downgrades or sibling tenants.
+ */
+function isSameHostHttpToHttpsUpgrade(priorRoot: string, targetRoot: string): boolean {
+    try {
+        const prior = new URL(priorRoot);
+        const target = new URL(targetRoot);
+        if (prior.protocol !== 'http:' || target.protocol !== 'https:') {
+            return false;
+        }
+        const priorDefaultPort = prior.port === '' || prior.port === '80';
+        const targetDefaultPort = target.port === '' || target.port === '443';
+        if (!priorDefaultPort || !targetDefaultPort) {
+            return false;
+        }
+        if (normalizeHostname(prior.hostname) !== normalizeHostname(target.hostname)) {
+            return false;
+        }
+        const priorPath = normalizedRootPath(priorRoot);
+        const targetPath = normalizedRootPath(targetRoot);
+        return Boolean(priorPath && targetPath && priorPath.toLowerCase() === targetPath.toLowerCase());
+    } catch {
+        return false;
     }
 }
 
