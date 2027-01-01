@@ -1,3 +1,4 @@
+import { EscapeSQLString } from '@memberjunction/global';
 import { Injectable } from '@angular/core';
 import { IMetadataProvider, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import {
@@ -430,7 +431,7 @@ export class ListSharingService {
     // Check if user is the owner
     const listResult = await rv.RunView<MJListEntity>({
       EntityName: 'MJ: Lists',
-      ExtraFilter: `ID = '${listId}' AND UserID = '${userId}'`,
+      ExtraFilter: `ID = '${EscapeSQLString(listId)}' AND UserID = '${EscapeSQLString(userId)}'`,
       ResultType: 'simple'
     });
 
@@ -454,9 +455,10 @@ export class ListSharingService {
   async SearchUsers(searchTerm: string, limit: number = 10): Promise<ShareRecipient[]> {
     const rv = RunView.FromMetadataProvider(this.Provider);
 
+    const escapedTerm = EscapeSQLString(searchTerm);
     const result = await rv.RunView<MJUserEntity>({
       EntityName: 'MJ: Users',
-      ExtraFilter: `(Name LIKE '%${searchTerm}%' OR Email LIKE '%${searchTerm}%') AND IsActive = 1`,
+      ExtraFilter: `(Name LIKE '%${escapedTerm}%' OR Email LIKE '%${escapedTerm}%') AND IsActive = 1`,
       OrderBy: 'Name',
       MaxRows: limit,
       ResultType: 'entity_object'
@@ -485,9 +487,10 @@ export class ListSharingService {
   async SearchRoles(searchTerm: string, limit: number = 10): Promise<ShareRecipient[]> {
     const rv = RunView.FromMetadataProvider(this.Provider);
 
+    const escapedTerm = EscapeSQLString(searchTerm);
     const result = await rv.RunView<MJRoleEntity>({
       EntityName: 'MJ: Roles',
-      ExtraFilter: `Name LIKE '%${searchTerm}%'`,
+      ExtraFilter: `Name LIKE '%${escapedTerm}%'`,
       OrderBy: 'Name',
       MaxRows: limit,
       ResultType: 'entity_object'

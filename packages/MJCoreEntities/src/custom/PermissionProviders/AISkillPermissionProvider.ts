@@ -6,7 +6,7 @@ import {
     PermissionProviderBase,
     UserInfo,
 } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
 interface AISkillPermissionRow {
     ID: string;
@@ -94,8 +94,8 @@ export class AISkillPermissionProvider extends PermissionProviderBase {
         if (resourceType && resourceType !== 'AI Skills') return [];
 
         const userRoleIds = (user.UserRoles ?? []).map((ur) => ur.RoleID);
-        const userFilter = `UserID='${user.ID}'`;
-        const roleFilter = userRoleIds.length ? `RoleID IN (${userRoleIds.map((r) => `'${r}'`).join(',')})` : null;
+        const userFilter = `UserID='${EscapeSQLString(user.ID)}'`;
+        const roleFilter = userRoleIds.length ? `RoleID IN (${userRoleIds.map((r) => `'${EscapeSQLString(r)}'`).join(',')})` : null;
         const combinedFilter = roleFilter ? `(${userFilter}) OR (${roleFilter})` : userFilter;
 
         const rows = await this.fetchRows<AISkillPermissionRow>(
@@ -134,7 +134,7 @@ export class AISkillPermissionProvider extends PermissionProviderBase {
 
         const rows = await this.fetchRows<AISkillPermissionRow>(
             'MJ: AI Skill Permissions',
-            `SkillID='${resourceId}'`,
+            `SkillID='${EscapeSQLString(resourceId)}'`,
             ['ID', 'SkillID', 'RoleID', 'UserID', 'Role', 'User', 'CanView', 'CanRun', 'CanEdit', 'CanDelete'],
             'GetResourcePermissions'
         );
@@ -162,7 +162,7 @@ export class AISkillPermissionProvider extends PermissionProviderBase {
     private async fetchPermissionsForSkill(skillId: string): Promise<AISkillPermissionRow[]> {
         return this.fetchRows<AISkillPermissionRow>(
             'MJ: AI Skill Permissions',
-            `SkillID='${skillId}'`,
+            `SkillID='${EscapeSQLString(skillId)}'`,
             ['ID', 'SkillID', 'RoleID', 'UserID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete'],
             'fetchPermissionsForSkill'
         );

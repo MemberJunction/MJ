@@ -244,4 +244,22 @@ describe('AISkillPermissionProvider', () => {
             expect(result).toEqual([]);
         });
     });
+
+    describe('filter escaping', () => {
+        it('escapes apostrophes in skill, user, and role identifiers', async () => {
+            const userWithQuotedIds = {
+                ID: "user'1",
+                Name: 'User A',
+                UserRoles: [{ RoleID: "role'1" }],
+            } as unknown as UserInfo;
+
+            await provider.CheckPermission(userWithQuotedIds, 'AI Skills', "skill'1", 'Read');
+            await provider.GetUserResources(userWithQuotedIds);
+            await provider.GetResourcePermissions('AI Skills', "skill'2");
+
+            expect(runViewCalls[0]?.ExtraFilter).toBe("SkillID='skill''1'");
+            expect(runViewCalls[1]?.ExtraFilter).toBe("(UserID='user''1') OR (RoleID IN ('role''1'))");
+            expect(runViewCalls[2]?.ExtraFilter).toBe("SkillID='skill''2'");
+        });
+    });
 });

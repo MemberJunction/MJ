@@ -1893,11 +1893,13 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
       msg.From = this.config.fromAddress ?? '';
       msg.To = email;
       msg.ContainsSecrets = true;
+      const escapedAppName = escapeHtmlValue(appName);
+      const escapedRedemptionUrl = escapeHtmlValue(redemptionUrl);
       msg.Subject = `You've been invited to ${appName}`;
       msg.Body = `You've been invited to access ${appName}. Open this link to sign in:\n\n${redemptionUrl}\n\nThis link is single-use and will expire.`;
       msg.HTMLBody =
-        `<p>You've been invited to access <strong>${appName}</strong>.</p>` +
-        `<p><a href="${redemptionUrl}">Click here to sign in</a></p>` +
+        `<p>You've been invited to access <strong>${escapedAppName}</strong>.</p>` +
+        `<p><a href="${escapedRedemptionUrl}">Click here to sign in</a></p>` +
         `<p>This link is single-use and will expire.</p>`;
 
       const result = await engine.SendSingleMessage(this.config.communicationProvider!, 'Email', msg);
@@ -1915,6 +1917,15 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
 
 function isRunViewProvider(provider: IMetadataProvider | undefined): provider is IMetadataProvider & IRunViewProvider {
   return provider != null && 'RunView' in provider && typeof (provider as Partial<IRunViewProvider>).RunView === 'function';
+}
+
+function escapeHtmlValue(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function createRunViewForProvider(provider: IMetadataProvider | undefined): RunView {

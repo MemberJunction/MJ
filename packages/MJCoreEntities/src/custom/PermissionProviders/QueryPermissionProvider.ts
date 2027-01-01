@@ -8,7 +8,7 @@ import {
     PermissionProviderBase,
     UserInfo,
 } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
 interface QueryPermissionRow {
     ID: string;
@@ -96,7 +96,7 @@ export class QueryPermissionProvider extends PermissionProviderBase {
 
         const rows = await this.fetchRows<QueryPermissionRow>(
             'MJ: Query Permissions',
-            `RoleID IN (${userRoleIds.map((r) => `'${r}'`).join(',')})`,
+            `RoleID IN (${userRoleIds.map((r) => `'${EscapeSQLString(r)}'`).join(',')})`,
             ['ID', 'QueryID', 'RoleID', 'Query'],
             'GetUserResources'
         );
@@ -142,7 +142,7 @@ export class QueryPermissionProvider extends PermissionProviderBase {
     private async fetchPermissionsForQuery(queryId: string): Promise<QueryPermissionRow[]> {
         return this.fetchRows<QueryPermissionRow>(
             'MJ: Query Permissions',
-            `QueryID='${queryId}'`,
+            `QueryID='${EscapeSQLString(queryId)}'`,
             ['ID', 'QueryID', 'RoleID', 'Role'],
             'fetchPermissionsForQuery'
         );
