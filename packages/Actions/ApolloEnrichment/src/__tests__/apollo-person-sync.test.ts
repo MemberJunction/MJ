@@ -1734,6 +1734,117 @@ describe('ApolloPersonSyncEngine with JunctionRelationshipStoreAdapter', () => {
         expect(titleEvents).toHaveLength(1);
         expect(world.SaveCallCount).toBe(savesBeforeReplay);
     });
+
+    it('Cycle 2 F-1 & F-2 regressions: null-title backfill and FillEmptyOnly symmetry hold both with and without UpdateActiveRelationshipTitle', async () => {
+        const makeNoRelTitleEngine = () => {
+            const base = buildJunctionAdapter(world);
+            const adapter: IApolloPersonStoreAdapter = {
+                LockScope: base.LockScope,
+                RunInTransaction: (work) => base.RunInTransaction(work),
+                FindByApolloPersonID: (id) => base.FindByApolloPersonID(id),
+                FindByNormalizedLinkedInURL: (url) => base.FindByNormalizedLinkedInURL(url),
+                FindByEmail: (email) => base.FindByEmail(email),
+                FindByNormalizedName: (first, last) => base.FindByNormalizedName(first, last),
+                LoadPersonByID: (id) => base.LoadPersonByID(id),
+                CreatePerson: (input) => base.CreatePerson(input),
+                UpdatePersonFields: (id, fields) => base.UpdatePersonFields(id, fields),
+                RotatePrimaryEmail: (input) => base.RotatePrimaryEmail(input),
+                EndEmploymentRelationships: (input) => base.EndEmploymentRelationships(input),
+                CreateEmploymentRelationship: (input) => base.CreateEmploymentRelationship(input),
+                ResolveOrganizationID: (org) => base.ResolveOrganizationID(org),
+            };
+            return new ApolloPersonSyncEngine(adapter);
+        };
+
+        const setTitles = (personTitle: string | null, relTitle: string | null): void => {
+            const p = world.Rows('People').find((row) => row.ID === 'person-jane');
+            const r = world.Rows('Relationships').find((row) => row.ID === 'rel-jane-orga');
+            if (p) p.Title = personTitle;
+            if (r) r.Title = relTitle;
+        };
+
+        // (a) Adapter without UpdateActiveRelationshipTitle: Person.Title=null, rel.Title='CEO', incoming 'CEO' -> no event + zero-write replay
+        setTitles(null, 'CEO');
+        const eventsA: unknown[] = [];
+        const customA = makeNoRelTitleEngine();
+        const resA = await customA.SyncPerson(
+            {
+                Match: makeMatch({ ApolloPersonID: 'ap-jane-1', FirstName: 'Jane', LastName: 'Doe', Title: 'CEO', Email: 'jane@orga.example.org', LinkedInURL: 'https://www.linkedin.com/in/jane-doe' }),
+                TargetOrganizationID: ORG_A_ID,
+                TargetOrganizationName: 'Org Alpha',
+            },
+            { OnTitleChange: (ev) => { eventsA.push(ev); } },
+        );
+        expect(resA.TitleChangeEvent).toBeNull();
+        expect(eventsA).toHaveLength(0);
+        const replayA = await customA.SyncPerson({
+            Match: makeMatch({ ApolloPersonID: 'ap-jane-1', FirstName: 'Jane', LastName: 'Doe', Title: 'CEO', Email: 'jane@orga.example.org', LinkedInURL: 'https://www.linkedin.com/in/jane-doe' }),
+            TargetOrganizationID: ORG_A_ID,
+            TargetOrganizationName: 'Org Alpha',
+        });
+        expect(replayA.NoOp).toBe(true);
+
+        // (b) Adapter without UpdateActiveRelationshipTitle: Person.Title=null, rel.Title='Director', incoming 'CEO', FillEmptyOnly -> suppressed + zero-write replay
+        setTitles(null, 'Director');
+        const eventsB: unknown[] = [];
+        const resB = await customA.SyncPerson(
+            {
+                Match: makeMatch({ ApolloPersonID: 'ap-jane-1', FirstName: 'Jane', LastName: 'Doe', Title: 'CEO', Email: 'jane@orga.example.org', LinkedInURL: 'https://www.linkedin.com/in/jane-doe' }),
+                TargetOrganizationID: ORG_A_ID,
+                TargetOrganizationName: 'Org Alpha',
+            },
+            { PersonFieldMergePolicy: 'FillEmptyOnly', OnTitleChange: (ev) => { eventsB.push(ev); } },
+        );
+        expect(resB.TitleChangeEvent).toBeNull();
+        expect(eventsB).toHaveLength(0);
+        const replayB = await customA.SyncPerson(
+            {
+                Match: makeMatch({ ApolloPersonID: 'ap-jane-1', FirstName: 'Jane', LastName: 'Doe', Title: 'CEO', Email: 'jane@orga.example.org', LinkedInURL: 'https://www.linkedin.com/in/jane-doe' }),
+                TargetOrganizationID: ORG_A_ID,
+                TargetOrganizationName: 'Org Alpha',
+            },
+            { PersonFieldMergePolicy: 'FillEmptyOnly' },
+        );
+        expect(replayB.NoOp).toBe(true);
+
+        // (c) Adapter without UpdateActiveRelationshipTitle: Person.Title=null, rel.Title='Director', incoming 'CEO', OverwriteNonEmpty -> emits Director -> CEO once + zero-write replay
+        setTitles(null, 'Director');
+        const eventsC: unknown[] = [];
+        const resC = await customA.SyncPerson(
+            {
+                Match: makeMatch({ ApolloPersonID: 'ap-jane-1', FirstName: 'Jane', LastName: 'Doe', Title: 'CEO', Email: 'jane@orga.example.org', LinkedInURL: 'https://www.linkedin.com/in/jane-doe' }),
+                TargetOrganizationID: ORG_A_ID,
+                TargetOrganizationName: 'Org Alpha',
+            },
+            { PersonFieldMergePolicy: 'OverwriteNonEmpty', OnTitleChange: (ev) => { eventsC.push(ev); } },
+        );
+        expect(resC.TitleChangeEvent).toMatchObject({ PreviousTitle: 'Director', NewTitle: 'CEO', OrganizationID: ORG_A_ID, RelationshipID: 'rel-jane-orga' });
+        expect(eventsC).toHaveLength(1);
+        const replayC = await customA.SyncPerson(
+            {
+                Match: makeMatch({ ApolloPersonID: 'ap-jane-1', FirstName: 'Jane', LastName: 'Doe', Title: 'CEO', Email: 'jane@orga.example.org', LinkedInURL: 'https://www.linkedin.com/in/jane-doe' }),
+                TargetOrganizationID: ORG_A_ID,
+                TargetOrganizationName: 'Org Alpha',
+            },
+            { PersonFieldMergePolicy: 'OverwriteNonEmpty', OnTitleChange: (ev) => { eventsC.push(ev); } },
+        );
+        expect(replayC.NoOp).toBe(true);
+        expect(eventsC).toHaveLength(1);
+
+        // (d) F-2 mirror: Adapter WITH UpdateActiveRelationshipTitle under FillEmptyOnly: Person.Title='Director' (retained), rel.Title=null, incoming 'CEO' -> suppressed
+        setTitles('Director', null);
+        const eventsD: unknown[] = [];
+        const resD = await engine.SyncPerson(
+            {
+                Match: makeMatch({ ApolloPersonID: 'ap-jane-1', FirstName: 'Jane', LastName: 'Doe', Title: 'CEO', Email: 'jane@orga.example.org', LinkedInURL: 'https://www.linkedin.com/in/jane-doe' }),
+                TargetOrganizationID: ORG_A_ID,
+                TargetOrganizationName: 'Org Alpha',
+            },
+            { PersonFieldMergePolicy: 'FillEmptyOnly', OnTitleChange: (ev) => { eventsD.push(ev); } },
+        );
+        expect(resD.TitleChangeEvent).toBeNull();
+        expect(eventsD).toHaveLength(0);
+    });
 });
 
 // ── Suite 2: FlatFKContactStoreAdapter ────────────────────────────────────────

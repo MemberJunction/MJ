@@ -925,6 +925,7 @@ export class ApolloPersonSyncEngine {
                   matchedBy,
                   finalPlan,
                   targetOrgName,
+                  policy,
                   canUpdateRelationshipTitle,
                   committedResult.EffectiveDate,
               )
@@ -1500,6 +1501,7 @@ function buildTitleChangeEvent(
     matchedBy: PersonMatchChannel,
     plan: PersonUpdatePlan,
     targetOrgName: string | null,
+    policy: FieldMergePolicy,
     canUpdateRelationshipTitle: boolean,
     effectiveDate: Date,
 ): PersonTitleChangeEvent | null {
@@ -1515,11 +1517,20 @@ function buildTitleChangeEvent(
     }
 
     const activeRel = plan.ActiveAtTargetOrg;
+    const hasExistingPersonTitle = Boolean(existing.Title && existing.Title.trim().length > 0);
+    const hasExistingRelTitle = Boolean(activeRel.Title && activeRel.Title.trim().length > 0);
+
+    // Under FillEmptyOnly, filling one blank title column while a curated non-empty title already exists on the
+    // companion column (Person.Title vs ActiveRelationship.Title) is a backfill, never a title promotion.
+    if (policy === 'FillEmptyOnly' && (hasExistingPersonTitle || hasExistingRelTitle)) {
+        return null;
+    }
+
     const committedPersonTitle = plan.ChangedFields.includes('Title')
         ? (plan.ScalarPatch.Title ?? null)
         : (existing.Title ?? null);
 
-    // Compare effective before/after titles actually persisted by this sync (respecting FillEmptyOnly and adapter capabilities).
+    // Compare effective before/after titles actually persisted by this sync (respecting adapter capabilities).
     let previousTitle: string | null;
     let newTitle: string | null;
     if (canUpdateRelationshipTitle) {
@@ -1527,7 +1538,7 @@ function buildTitleChangeEvent(
         const committedRelTitle = plan.ShouldUpdateRelationshipTitle ? plan.NextTitle : activeRel.Title;
         newTitle = committedRelTitle ?? committedPersonTitle ?? null;
     } else {
-        previousTitle = existing.Title ?? null;
+        previousTitle = existing.Title ?? activeRel.Title ?? null;
         newTitle = committedPersonTitle;
     }
 
