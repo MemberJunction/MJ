@@ -53,7 +53,10 @@ describe('PR1-S41 Diagram Builder skill, channel registration, realtime attribut
         expect(skill.fields.CreatedByUserID).toBe('@lookup:MJ: Users.Name=System');
         expect(skill.fields.Instructions).toBe('@file:templates/diagram-builder.skill.md');
         expect(skill.primaryKey.ID).toMatch(/^[0-9A-F-]{36}$/i);
-        expect(skill.sync).toBeUndefined();
+        // `sync` is populated by `mj sync push` writeback during release preparation.
+        if (skill.sync !== undefined) {
+            expect(skill.sync).toEqual(expect.objectContaining({ checksum: expect.any(String), lastModified: expect.any(String) }));
+        }
 
         const instructions = fs.readFileSync(templatePath, 'utf8');
         expect(instructions).toContain('get_diagram_summary');
