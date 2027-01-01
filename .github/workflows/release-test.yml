@@ -700,7 +700,7 @@ jobs:
         run: >-
           pnpm exec playwright test --config e2e/playwright.config.ts
           --reporter=line,html,json
-          omnibar.spec.ts chat-drafts.spec.ts flagship-inbox-and-skills.spec.ts transaction-group-cache.spec.ts
+          omnibar.spec.ts chat-drafts.spec.ts flagship-inbox-and-skills.spec.ts transaction-group-cache.spec.ts editable-erd-and-designer.spec.ts
 
       # Anti-vacuity gate: fail closed if Playwright passed by skipping everything (0 executed specs).
       - name: Verify non-vacuous E2E execution
