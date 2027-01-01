@@ -394,6 +394,11 @@ export interface AppOperationResult {
     Status?: AppStatus;
     /** True when package installation failed after package.json was updated, leaving the app Disabled. */
     PackageInstallFailed?: boolean;
+    /**
+     * Problems that did not fail the operation but need the operator's attention — for example a
+     * catalog permission backfill that was skipped or could not save a grant.
+     */
+    Warnings?: string[];
 }
 
 /**

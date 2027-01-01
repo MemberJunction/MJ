@@ -161,6 +161,58 @@
   align-self: flex-start;
 }
 
+/* Wrapper for plain multi-line textareas so the quiet focus-only corner "@" trigger
+   positions inside the field without adding any persistent bottom bar or text hint. */
+.mj-forms-field-textarea-wrap {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.mj-forms-field-textarea-wrap .mj-forms-field-input--textarea {
+  display: block;
+}
+
+.mj-forms-field-input--textarea-linkable,
+.mj-forms-field-input--textarea-linkable:focus {
+  padding-right: 34px;
+}
+
+.mj-forms-field-inline-link-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--mj-radius-sm, 6px);
+  background: color-mix(in srgb, var(--mj-bg-surface) 88%, transparent);
+  color: var(--mj-text-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color var(--mj-transition-fast, 120ms) ease,
+              background var(--mj-transition-fast, 120ms) ease,
+              border-color var(--mj-transition-fast, 120ms) ease;
+}
+
+.mj-forms-field-inline-link-btn:hover {
+  border-color: var(--mj-border-default);
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-brand-primary);
+}
+
+.mj-forms-field-inline-link-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 1px;
+}
+
 /* Read-only fields in edit mode */
 .mj-forms-field--readonly {
   opacity: 0.7;

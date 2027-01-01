@@ -435,6 +435,47 @@ describe('RunQuery CacheLocal / Redis caller isolation (#7528 §8)', () => {
         expect(provider.ProbeRequiresCallerScope({ QueryID: EXT_QUERY_ID }, scopedAlice)).toBe(true);
     });
 
+    it('shares CacheLocal slots when ResolveQueryCacheAuthorization supplies matching rlsPostureKey and isolates differing postures', async () => {
+        const postureByUser = new Map<string, string | undefined>();
+        class PostureTestProvider extends ServerIsolationTestProvider {
+            protected override ResolveQueryCacheAuthorization(params: RunQueryParams, user?: UserInfo): QueryCacheAuthorization {
+                const base = super.ResolveQueryCacheAuthorization(params, user);
+                return {
+                    ...base,
+                    rlsPostureKey: user ? postureByUser.get(user.ID) : undefined,
+                };
+            }
+        }
+
+        const provider = new PostureTestProvider('prod-db');
+        const alice = makeUser(ALICE_ID, 'alice@example.com', [ROLE_USER]);
+        const bob = makeUser(BOB_ID, 'bob@example.com', [ROLE_USER]);
+
+        // Same posture key ('exempt-everywhere|stamp:v1'): Alice and Bob share one slot
+        postureByUser.set(ALICE_ID, 'exempt-everywhere|stamp:v1');
+        postureByUser.set(BOB_ID, 'exempt-everywhere|stamp:v1');
+        const aliceWarm = await provider.RunQuery({ QueryID: QUERY_ID, CacheLocal: true }, alice);
+        await flushCacheWrites();
+        const aliceHit = await provider.RunQuery({ QueryID: QUERY_ID, CacheLocal: true }, alice);
+        const bobShared = await provider.RunQuery({ QueryID: QUERY_ID, CacheLocal: true }, bob);
+        expect(aliceWarm.Success).toBe(true);
+        expect(aliceHit.CacheHit).toBe(true);
+        expect(bobShared.Success).toBe(true);
+        expect(bobShared.CacheHit).toBe(true);
+        expect(bobShared.CacheKey).toBe(aliceHit.CacheKey);
+        expect(provider.Executions).toHaveLength(1);
+
+        // Different posture key (no-grant '(1=0)' vs exempt): Bob misses and never gets Alice's rows
+        postureByUser.set(BOB_ID, 'filtered|[["MJ: Artifacts","(1=0)"]]|stamp:v1');
+        const bobDenied = await provider.RunQuery({ QueryID: QUERY_ID, CacheLocal: true }, bob);
+        await flushCacheWrites();
+        const bobDeniedHit = await provider.RunQuery({ QueryID: QUERY_ID, CacheLocal: true }, bob);
+        expect(bobDenied.CacheHit).not.toBe(true);
+        expect(bobDeniedHit.CacheHit).toBe(true);
+        expect(bobDeniedHit.CacheKey).not.toBe(aliceHit.CacheKey);
+        expect(provider.Executions).toHaveLength(2);
+    });
+
     it('never serves a TTL cache hit without a resolved caller identity (closes no-user TTL bypass)', async () => {
         const provider = new ServerIsolationTestProvider('prod-db');
         const unstampedFp = LocalCacheManager.Instance.GenerateRunQueryFingerprint(

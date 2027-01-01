@@ -75,6 +75,7 @@ import {
   InferAttachmentMimeType,
   InferAttachmentSourceLabel,
   IsEligibleReplyAnchorMessage,
+  NormalizeMessageReactions,
   ValidateSafeHttpsUrl,
   type InboxAccountFolderModel,
   type InboxAccountFoldersResult,
@@ -2431,7 +2432,7 @@ export class InboxRemoteDataAdapter {
       return {
         Success: Boolean(res.Output.Success),
         MessageID: res.Output.MessageID || messageID,
-        Reactions: safeParseArray<InboxMessageReactionModel>(res.Output.ReactionsJSON),
+        Reactions: NormalizeMessageReactions(safeParseArray<unknown>(res.Output.ReactionsJSON)),
         ErrorMessage: res.Output.ErrorMessage ?? null,
       };
     } catch (err) {
@@ -5358,9 +5359,7 @@ export class InboxRemoteDataAdapter {
       meetingInvite?: unknown;
     }>(row.MetadataJSON, {});
     const meetingInvite = NormalizeMeetingInvite(parsedMeta.meetingInvite);
-    const reactions = Array.isArray(parsedMeta.reactions)
-      ? parsedMeta.reactions.filter((r) => Boolean(r && r.Emoji && typeof r.Count === 'number' && r.Count > 0))
-      : [];
+    const reactions = NormalizeMessageReactions(parsedMeta.reactions);
     const mappedOutboxState = MapOutboxState(row.OutboxState);
     const hasServerStoredDraftAttachments =
       Boolean(row.IsDraft) || mappedOutboxState === 'Cancelled' || mappedOutboxState === 'Failed';

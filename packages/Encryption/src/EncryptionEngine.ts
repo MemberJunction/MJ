@@ -589,6 +589,23 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
     }
 
     /**
+     * Validates that the key material for an encryption key can be loaded for writing, through
+     * the same resolution {@link Encrypt} uses: the key's configured source (environment variable,
+     * config file, vault, ...) with the key's own `KeyLookupValue` and current `KeyVersion`.
+     *
+     * @param encryptionKeyId - UUID of the encryption key
+     * @param contextUser - User context for database access
+     *
+     * @throws Error if the key, its algorithm or its source is missing or inactive, or the key
+     *   material cannot be loaded or has the wrong length
+     */
+    async ValidateKeyForWrite(encryptionKeyId: string, contextUser?: UserInfo): Promise<void> {
+        await this.ensureConfigured(contextUser);
+        const keyConfig = this.buildKeyConfiguration(encryptionKeyId);
+        await this.getKeyMaterial(keyConfig, 'Write');
+    }
+
+    /**
      * Validates that key material is accessible at a given lookup value.
      *
      * Used before key rotation to verify the new key exists and is valid.

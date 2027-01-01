@@ -1,35 +1,54 @@
-import { BaseEntity, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
+import { BaseEntity, EntityDeleteOptions, EntitySaveOptions, ValidationResult } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { MJAISkillPermissionEntity } from '@memberjunction/core-entities';
+import {
+    CanManageOwnedParentPermissions,
+    DeriveGranteeTypeForNewRow,
+    IsPermissionParentReassigned,
+    RefusePermissionMutation,
+    RefusePermissionParentReassignment,
+    ValidateThreeWayGrantee,
+} from './permissionEntityGuards';
 
 /**
- * Server-side AISkillPermission entity enforcing the grantee-exclusivity invariant:
- * **exactly one** of `UserID` / `RoleID` must be set — never both, never neither.
- *
- * This mirrors the generated `MJAIAgentPermissionEntity.ValidateRoleIDAndUserIDExclusive`
- * rule (which AIAgentPermission gets from a DB-authored, LLM-generated table-level
- * validation baked into the shared entity). We enforce it here as a **version-controlled,
- * deterministic** server-side gate so the invariant holds on every server save path
- * (`Save()` calls `Validate()` and the ClassFactory resolves this higher-priority subclass
- * server-side) without depending on non-deterministic LLM codegen. The sharing UI sets a
- * single grantee per row by construction, so this is the integrity backstop for any other
- * write path (Remote Operations, scripts, imports).
+ * Server-side `MJ: AI Skill Permissions` entity enforcing:
+ * 1. 3-way grantee exclusivity matching `Type` (`'Everyone' | 'Role' | 'User'`); a new row that
+ *    names only a user or only a role gets that `Type` when the caller left it at its default.
+ * 2. Write authorization: only Owners, System, or the parent skill's `CreatedByUserID` may
+ *    create, update, or delete permission rows.
+ * 3. A saved row cannot be moved to a different skill.
  */
 @RegisterClass(BaseEntity, 'MJ: AI Skill Permissions')
 export class MJAISkillPermissionEntityServer extends MJAISkillPermissionEntity {
     public override Validate(): ValidationResult {
         const result = super.Validate();
-        const hasRole = this.RoleID != null;
-        const hasUser = this.UserID != null;
-        if ((hasRole && hasUser) || (!hasRole && !hasUser)) {
-            result.Errors.push(new ValidationErrorInfo(
-                'RoleID/UserID',
-                'You must specify either a Role or a User, but not both and not neither.',
-                `RoleID: ${this.RoleID}, UserID: ${this.UserID}`,
-                ValidationErrorType.Failure
-            ));
-        }
-        result.Success = result.Success && result.Errors.length === 0;
+        ValidateThreeWayGrantee(this.Type, this.RoleID, this.UserID, result);
         return result;
+    }
+
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const op = this.IsSaved ? 'update' : 'create';
+        if (IsPermissionParentReassigned(this, 'SkillID')) {
+            return RefusePermissionParentReassignment(this, 'update');
+        }
+        DeriveGranteeTypeForNewRow(this);
+        if (!(await this.callerManagesSkill())) {
+            return RefusePermissionMutation(this, op);
+        }
+        return super.Save(options);
+    }
+
+    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        if (IsPermissionParentReassigned(this, 'SkillID')) {
+            return RefusePermissionParentReassignment(this, 'delete');
+        }
+        if (!(await this.callerManagesSkill())) {
+            return RefusePermissionMutation(this, 'delete');
+        }
+        return super.Delete(options);
+    }
+
+    private callerManagesSkill(): Promise<boolean> {
+        return CanManageOwnedParentPermissions(this.ProviderToUse, 'MJ: AI Skills', this.SkillID, 'CreatedByUserID', this.ContextCurrentUser);
     }
 }

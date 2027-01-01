@@ -281,6 +281,23 @@
             "checksum": "d558752c6f8c527064ad53c4ee5e7565f29e579251f3a1a02d07bef481df10a6"
           }
         }
+      ],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "237E796C-F4B6-467F-AC52-58AC70AD7F80"
+          }
+        }
       ]
     },
     "primaryKey": {
@@ -511,6 +528,23 @@
             "checksum": "ef476b0e9c0375c7ae87f46457491bed7223eeb024007fdf073bb14257bd0b68"
           }
         }
+      ],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "D36CEFBF-8E33-47BE-B5E0-8FE6642303E6"
+          }
+        }
       ]
     },
     "primaryKey": {
@@ -650,6 +684,23 @@
           "sync": {
             "lastModified": "2026-10-06T20:21:55.485Z",
             "checksum": "7b4863814d2890b8fcaecbcad2a026195d577eb6c693ae13d30eccd3c054ce65"
+          }
+        }
+      ],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "1B01A8C3-3BE2-4BD9-A4D6-772ED677E00A"
           }
         }
       ]
@@ -1133,6 +1184,23 @@
                   "checksum": "d8d288fd1b42267b2fc231995421fda66680c27e6408d1fdf957b93850859a97"
                 }
               }
+            ],
+            "MJ: AI Agent Permissions": [
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Type": "Everyone",
+                  "CanView": true,
+                  "CanRun": true,
+                  "CanInstantiate": true,
+                  "CanEdit": false,
+                  "CanDelete": false,
+                  "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+                },
+                "primaryKey": {
+                  "ID": "932D4FDF-1F7F-4204-A8CE-C410D52DFF66"
+                }
+              }
             ]
           },
           "primaryKey": {
@@ -1346,6 +1414,23 @@
           "sync": {
             "lastModified": "2026-10-06T20:21:55.530Z",
             "checksum": "78e9af07435ed80cccc0c2a60ff0f7cb402768644c3521ba8b3fb5a43c0ef2b1"
+          }
+        }
+      ],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "441AAB76-E557-4985-8FE4-FCA1A1178C8C"
           }
         }
       ]

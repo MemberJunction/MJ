@@ -72,7 +72,17 @@ export function IsSvgImageUrlOrMime(url?: string | null, mimeType?: string | nul
         const parsed = new URL(trimmed);
         return parsed.pathname.endsWith('.svg') || parsed.pathname.endsWith('.svgz');
     } catch {
-        return /\.svgz?(?:[?#].*)?$/i.test(trimmed);
+        const queryIdx = trimmed.indexOf('?');
+        const hashIdx = trimmed.indexOf('#');
+        let pathEnd = trimmed.length;
+        if (queryIdx !== -1 && queryIdx < pathEnd) {
+            pathEnd = queryIdx;
+        }
+        if (hashIdx !== -1 && hashIdx < pathEnd) {
+            pathEnd = hashIdx;
+        }
+        const pathOnly = trimmed.slice(0, pathEnd);
+        return pathOnly.endsWith('.svg') || pathOnly.endsWith('.svgz');
     }
 }
 

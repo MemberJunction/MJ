@@ -7,7 +7,7 @@ import {
   ViewChild, ViewEncapsulation, ElementRef, Injector
 } from '@angular/core';
 import { BaseEntity, BaseEntityEvent, CompositeKey, EntityField, EntityInfo, KeyValuePair, LogError, RunView, type EntityRelationshipInfo, type FormChromeRule, type FormInclusion } from '@memberjunction/core';
-import { EscapeSQLString, MJGlobal, UUIDsEqual, type ValidationErrorInfo } from '@memberjunction/global';
+import { EscapeSQLString, IsEncryptedSentinel, MJGlobal, UUIDsEqual, type ValidationErrorInfo } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UserInfoEngine, MJRecordChangeEntity } from '@memberjunction/core-entities';
 import { Subject } from 'rxjs';
@@ -4579,6 +4579,17 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
         (f.CodeName && f.CodeName.toLowerCase() === req.FieldName.toLowerCase())
     );
     if (!targetField) return;
+
+    // Only the placeholder is unrestorable; a value in its stored encrypted form is written back as-is.
+    // The placeholder is refused whatever the field's current Encrypt setting is.
+    if (typeof req.HistoricalValue === 'string' && IsEncryptedSentinel(req.HistoricalValue)) {
+      this.notificationService.CreateSimpleNotification(
+        `Encrypted field '${targetField.EntityFieldInfo?.DisplayNameOrName || targetField.Name}' cannot be restored from change history; please re-enter the value.`,
+        'warning',
+        5000,
+      );
+      return;
+    }
 
     const savedSourceChange = this.activePreviewSourceChange;
     const savedIndex = this.ActiveVersionPreview?.CurrentIndex;

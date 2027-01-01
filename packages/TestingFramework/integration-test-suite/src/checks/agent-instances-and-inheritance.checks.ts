@@ -309,6 +309,7 @@ async function checkAii3TwoByTwoRbacAncestorInvariantAndRls(ctx: IntegrationChec
     const perm = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
     perm.NewRecord();
     perm.AgentID = f.L1_ID!;
+    perm.Type = 'Role';
     perm.RoleID = f.SalesRoleID;
     perm.CanView = true;
     perm.CanRun = true;

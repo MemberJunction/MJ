@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { simpleGit, SimpleGit } from 'simple-git';
 import { z } from 'zod';
-import { mergeConfigs, parseBooleanEnv } from '@memberjunction/config';
+import { mergeConfigs, parseBooleanEnv, StrictBoolean } from '@memberjunction/config';
 import { resolveDbPlatformFromEnv } from '@memberjunction/generic-database-provider';
 import { BuildPgPasswordSource, BuildPgSslConfig, ResolvePgAuthMode, type PgSslConfig } from '@memberjunction/postgresql-dataprovider';
 import { DEFAULT_MIGRATION_REQUEST_TIMEOUT_MS } from './lib/migration-timeout';
@@ -166,8 +166,8 @@ const mjConfigSchema = z.object({
   codeGenLogin: z.string().min(1),
   codeGenPassword: z.string().min(1),
   migrationsLocation: z.string().optional().default('filesystem:./migrations'),
-  dbEncrypt: z.coerce.boolean().default(true),
-  dbTrustServerCertificate: z.coerce.boolean().default(false),
+  dbEncrypt: StrictBoolean(true),
+  dbTrustServerCertificate: StrictBoolean(false),
   dbRequestTimeout: z.number({ coerce: true }).optional(),
   coreSchema: z.string().optional().default('__mj'),
   cleanDisabled: z.boolean().optional().default(true),
@@ -215,8 +215,8 @@ const mjConfigSchemaOptional = z.object({
   codeGenLogin: z.string().optional(),
   codeGenPassword: z.string().optional(),
   migrationsLocation: z.string().optional().default('filesystem:./migrations'),
-  dbEncrypt: z.coerce.boolean().default(true),
-  dbTrustServerCertificate: z.coerce.boolean().default(false),
+  dbEncrypt: StrictBoolean(true),
+  dbTrustServerCertificate: StrictBoolean(false),
   dbRequestTimeout: z.number({ coerce: true }).optional(),
   coreSchema: z.string().optional().default('__mj'),
   cleanDisabled: z.boolean().optional().default(true),

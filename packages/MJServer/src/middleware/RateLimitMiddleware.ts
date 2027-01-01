@@ -1,87 +1,138 @@
 /**
- * Global rate-limiting middleware for MJ Server.
+ * Request rate limiting for MJ Server.
  *
- * Registers as a BaseServerMiddleware plugin via @RegisterClass and contributes
- * pre-auth Express handlers when rateLimiting.enabled is true in mj.config.cjs.
+ * Registers as a BaseServerMiddleware plugin via @RegisterClass. When `rateLimiting.enabled` is true
+ * (the default) it contributes:
+ * - before sign-in: a global limiter per client IP (every route, GraphQL included) and a limiter on
+ *   failed credential-exchange attempts per client IP;
+ * - after sign-in: a GraphQL limiter per signed-in user, keyed on the verified user ID.
  *
- * Disabled by default — opt-in via config to preserve backward compatibility.
+ * It also applies `rateLimiting.trustProxy` to the Express app (whether or not the limiters are on),
+ * so per-IP buckets see the client's address behind a reverse proxy or load balancer.
  */
 
+import { timingSafeEqual } from 'node:crypto';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseServerMiddleware } from './BaseServerMiddleware.js';
 import { configInfo } from '../config.js';
-import { rateLimit } from 'express-rate-limit';
-import type { RequestHandler } from 'express';
+import { ApiRoute } from '../apiRoot.js';
+import { CreateGlobalCorsMiddleware } from '../globalCors.js';
+import { IsLocalDevAuthEnabled } from '../auth/initializeProviders.js';
+import {
+  ApplyRateLimitTrustProxy,
+  CreateAuthAttemptRateLimiter,
+  CreateGlobalIpRateLimiter,
+  CreateGraphQLUserRateLimiter,
+  type RateLimitRequestRules,
+} from './rateLimitHandlers.js';
+import type { Application, Request, RequestHandler } from 'express';
 
-@RegisterClass(BaseServerMiddleware, 'mj:rateLimit')
-export class RateLimitMiddleware extends BaseServerMiddleware {
-    get Label(): string { return 'mj:rateLimit'; }
+function normalizeRoutePath(pathValue: string): string {
+  const trimmed = pathValue.trim();
+  if (!trimmed || trimmed === '/') return '/';
+  const withLeading = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  return withLeading.replace(/\/+$/, '') || '/';
+}
 
-    get Enabled(): boolean {
-        return configInfo.rateLimiting?.enabled ?? false;
-    }
+function isHealthcheckRequest(req: Request): boolean {
+  const reqPath = normalizeRoutePath(req.path);
+  const healthPath = normalizeRoutePath(ApiRoute('/healthcheck'));
+  return reqPath === healthPath || reqPath === '/healthcheck';
+}
 
-    GetPreAuthMiddleware(): RequestHandler[] {
-        const cfg = configInfo.rateLimiting;
-        if (!cfg?.enabled) return [];
-
-        const handlers: RequestHandler[] = [];
-
-        // Global rate limit — all requests, keyed by IP
-        handlers.push(
-            rateLimit({
-                windowMs: cfg.global.windowMs,
-                max: cfg.global.maxRequests,
-                message: cfg.global.message,
-                standardHeaders: true,
-                legacyHeaders: false,
-            }) as RequestHandler
-        );
-
-        // GraphQL-specific rate limit — tighter limit on the GraphQL endpoint.
-        // Uses graphqlRootPath from config (defaults to '/').
-        const gqlPath = configInfo.graphqlRootPath ?? '/';
-        handlers.push(
-            createPathScopedLimiter(gqlPath, {
-                windowMs: cfg.graphql.windowMs,
-                max: cfg.graphql.maxRequests,
-            })
-        );
-
-        // Auth endpoint rate limit — protects against brute-force login attempts
-        handlers.push(
-            createPathScopedLimiter('/auth', {
-                windowMs: cfg.auth.windowMs,
-                max: cfg.auth.maxAttempts,
-            })
-        );
-
-        return handlers;
-    }
+/** True when the request carries the configured system API key (constant-time comparison). */
+function isSystemApiKeyRequest(req: Request): boolean {
+  const configuredKey = configInfo.apiKey;
+  if (!configuredKey) return false;
+  const header = req.headers['x-mj-api-key'];
+  if (typeof header !== 'string') return false;
+  const a = Buffer.from(header, 'utf8');
+  const b = Buffer.from(configuredKey, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /**
- * Creates a rate limiter scoped to a specific path prefix.
- * Requests that don't match the prefix pass through untouched.
+ * Returns true only for credential-exchange auth endpoints that warrant the strict
+ * failed-attempt limiter. Read-only metadata endpoints (`GET /auth/login-screen`,
+ * `GET /auth/providers`) are excluded so Explorer page loads never count against it.
  */
-function createPathScopedLimiter(
-    pathPrefix: string,
-    opts: { windowMs: number; max: number },
-): RequestHandler {
-    const limiter = rateLimit({
-        windowMs: opts.windowMs,
-        max: opts.max,
-        standardHeaders: true,
-        legacyHeaders: false,
-    }) as RequestHandler;
+function isCredentialExchangeAuthRequest(req: Request): boolean {
+  if (req.method.toUpperCase() !== 'POST') {
+    return false;
+  }
+  const reqPath = normalizeRoutePath(req.path);
+  const authPrefix = normalizeRoutePath(ApiRoute('/auth'));
+  const magicLinkPrefix = normalizeRoutePath(ApiRoute('/magic-link'));
+  const oauthPrefix = normalizeRoutePath(ApiRoute('/oauth'));
 
-    const handler: RequestHandler = (req, res, next) => {
-        if (req.path.startsWith(pathPrefix)) {
-            limiter(req, res, next);
-        } else {
-            next();
-        }
+  return (
+    reqPath === `${authPrefix}/dev-login` ||
+    reqPath === '/auth/dev-login' ||
+    reqPath.startsWith(`${authPrefix}/magic-link`) ||
+    reqPath.startsWith('/auth/magic-link') ||
+    reqPath.startsWith(`${magicLinkPrefix}/redeem`) ||
+    reqPath.startsWith('/magic-link/redeem') ||
+    reqPath === `${oauthPrefix}/token` ||
+    reqPath === '/oauth/token'
+  );
+}
+
+/** Exact match on the GraphQL endpoint (a root path of `/` matches only `/`, not every route). */
+function createGraphQLPathMatcher(): (req: Request) => boolean {
+  const resolvedGraphqlPath = normalizeRoutePath(ApiRoute(configInfo.graphqlRootPath ?? '/'));
+  return (req) => normalizeRoutePath(req.path) === resolvedGraphqlPath;
+}
+
+/** The app's CORS policy (`cors` config), applied to 429 responses sent before the app's CORS middleware runs. */
+function createCorsHeadersForLimitResponses(): RequestHandler {
+  return CreateGlobalCorsMiddleware(configInfo.cors, [], [], IsLocalDevAuthEnabled);
+}
+
+@RegisterClass(BaseServerMiddleware, 'mj:rateLimit')
+export class RateLimitMiddleware extends BaseServerMiddleware {
+  get Label(): string {
+    return 'mj:rateLimit';
+  }
+
+  get Enabled(): boolean {
+    const cfg = configInfo.rateLimiting;
+    return (cfg?.enabled ?? true) || cfg?.trustProxy !== undefined;
+  }
+
+  ConfigureExpressApp(app: Application): void {
+    ApplyRateLimitTrustProxy(app, configInfo.rateLimiting?.trustProxy);
+  }
+
+  GetPreAuthMiddleware(): RequestHandler[] {
+    const cfg = configInfo.rateLimiting;
+    if (!cfg?.enabled) return [];
+
+    const applyCorsHeaders = createCorsHeadersForLimitResponses();
+    const rules: RateLimitRequestRules = {
+      IsExempt: (req) => isHealthcheckRequest(req) || isSystemApiKeyRequest(req),
+      ApplyCorsHeaders: applyCorsHeaders,
     };
+    return [
+      CreateGlobalIpRateLimiter({ WindowMs: cfg.global.windowMs, MaxRequests: cfg.global.maxRequests, Message: cfg.global.message }, rules),
+      CreateAuthAttemptRateLimiter(
+        { WindowMs: cfg.auth.windowMs, MaxRequests: cfg.auth.maxAttempts, Message: cfg.global.message },
+        isCredentialExchangeAuthRequest,
+        applyCorsHeaders,
+      ),
+    ];
+  }
 
-    return handler;
+  GetPostAuthMiddleware(): RequestHandler[] {
+    const cfg = configInfo.rateLimiting;
+    if (!cfg?.enabled) return [];
+
+    return [
+      CreateGraphQLUserRateLimiter(
+        { WindowMs: cfg.graphql.windowMs, MaxRequests: cfg.graphql.maxRequests, Message: cfg.global.message },
+        createGraphQLPathMatcher(),
+        // Sign-in has verified any system API key by now; the limiter exempts it from the verified payload.
+        { IsExempt: isHealthcheckRequest },
+      ),
+    ];
+  }
 }

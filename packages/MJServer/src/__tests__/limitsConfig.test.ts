@@ -50,7 +50,8 @@ describe('MJServer mj.config.cjs limits schema & LimitsConfigResolver wiring', (
     expect(LimitsConfigResolver.Resolve().Limits.ResourceGuards).toMatchObject({
       MaxViewRows: 8, MaxQueryRows: 9, MaxResultBytes: 1024, MaxBatchItems: 3, MaxBatchBytes: 2048, MaxVectorBatchSize: 5,
     });
-    expect(LimitsConfigSchema.safeParse({ resourceGuards: { maxViewRows: 0 } }).success).toBe(false);
+    expect(LimitsConfigSchema.safeParse({ resourceGuards: { maxViewRows: 0 } }).success).toBe(true);
+    expect(LimitsConfigSchema.safeParse({ resourceGuards: { maxViewRows: -1 } }).success).toBe(false);
   });
 
   it('falls back to DEFAULT_MJ_LIMITS_CONFIG when mj.config.cjs omits limits', () => {

@@ -30,7 +30,7 @@ import { CleanAndParseJSON, IndexByUUID, NormalizeUUID, UUIDSet, UUIDsEqual } fr
 import { CanonContextResolver } from './CanonContextResolver';
 import { AssertGraphIsAuthoritativeCanonGraph } from './CanonGraphClassification';
 import { AssertCanonOperationNotAborted, CanonGovernanceError } from './CanonGovernanceError';
-import { IsOwnerOrSystemUser } from './CanonGovernanceRequestHelpers';
+import { IsOwnerOrSystemUser } from '@memberjunction/core';
 import { EscapeUntrustedReviewPromptText } from './CanonProposalAIReviewer';
 import {
     EnsureProviderScopedAICatalog,

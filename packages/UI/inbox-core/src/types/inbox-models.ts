@@ -1484,6 +1484,12 @@ export interface InboxParticipantModel {
 export interface InboxMessageReactionUserModel {
   ID?: string;
   Name: string;
+  /** Optional email address or handle for secondary display and avatar lookup. */
+  Email?: string;
+  /** Stable self-identity flag indicating the current viewer/user. */
+  IsSelf?: boolean;
+  /** Optional ISO-8601 timestamp when this reaction was added. */
+  ReactedAt?: string;
 }
 
 /** Video conferencing provider inferred from a meeting join URL. */
@@ -2578,6 +2584,8 @@ export interface InboxWorkspaceData {
   /** When true, a deep-linked `?notification=<id>` could not be found or is forbidden and the reading pane shows the fail-closed unavailable card. */
   NotificationDeepLinkUnavailable?: boolean;
   IsLoading?: boolean;
+  /** True while a stale-while-revalidate refresh is in flight over already-rendered data (never flashes skeletons). */
+  IsRefreshing?: boolean;
   /** Thread ID currently fetching full messages over the network (never set for cached hits). */
   LoadingThreadID?: string | null;
   LoadError?: string | null;

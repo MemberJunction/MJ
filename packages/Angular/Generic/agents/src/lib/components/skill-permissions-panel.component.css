@@ -163,6 +163,11 @@
     color: color-mix(in srgb, var(--mj-brand-primary) 80%, var(--mj-text-violet));
 }
 
+.ap-avatar.ap-avatar-everyone {
+    background: color-mix(in srgb, var(--mj-status-success) 12%, var(--mj-bg-surface));
+    color: var(--mj-status-success);
+}
+
 .ap-row-info {
     display: flex;
     flex-direction: column;
@@ -494,6 +499,15 @@
     color: var(--mj-text-disabled);
 }
 
+/* Everyone grant hint */
+
+.ap-form-hint {
+    margin: 0 0 16px 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--mj-text-secondary);
+}
+
 /* Textarea */
 
 .ap-textarea {
@@ -519,6 +533,67 @@
 
 .ap-textarea::placeholder {
     color: var(--mj-text-disabled);
+}
+
+/* Confirmation before removing the Everyone grant */
+
+.ap-lockdown-banner {
+    display: flex;
+    gap: 12px;
+    padding: 12px 14px;
+    margin-bottom: 16px;
+    background: color-mix(in srgb, var(--mj-status-warning) 12%, var(--mj-bg-surface));
+    border: 1px solid color-mix(in srgb, var(--mj-status-warning) 35%, var(--mj-bg-surface));
+    border-radius: 10px;
+}
+
+.ap-lockdown-banner-icon {
+    color: var(--mj-status-warning);
+    font-size: 16px;
+    padding-top: 2px;
+    flex-shrink: 0;
+}
+
+.ap-lockdown-banner-content h5 {
+    margin: 0 0 4px 0;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--mj-text-primary);
+}
+
+.ap-lockdown-banner-content p {
+    margin: 0 0 8px 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--mj-text-secondary);
+}
+
+.ap-lockdown-actions {
+    display: flex;
+    gap: 8px;
+}
+
+/* Save error banner */
+
+.ap-error-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    margin-bottom: 14px;
+    background: color-mix(in srgb, var(--mj-status-error) 10%, var(--mj-bg-surface));
+    border: 1px solid color-mix(in srgb, var(--mj-status-error) 35%, var(--mj-bg-surface));
+    border-radius: 8px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--mj-text-primary);
+}
+
+.ap-error-banner-icon {
+    color: var(--mj-status-error);
+    font-size: 14px;
+    margin-top: 2px;
+    flex-shrink: 0;
 }
 
 /* Form actions */

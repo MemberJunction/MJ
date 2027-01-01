@@ -15,9 +15,9 @@ import { ConversationUtility, type MentionContent } from './conversation-utility
 import {
     FindMarkdownCodeRanges,
     IsIndexInCodeRange,
+    ScanWikiAppNavTokens,
     ScanWikiCitationTokens,
-} from './conversation-citation-scanner';
-import { ScanWikiAppNavTokens } from './conversation-app-nav';
+} from '@memberjunction/global';
 
 export type MessageCitationKind = 'record' | 'url' | 'artifact';
 

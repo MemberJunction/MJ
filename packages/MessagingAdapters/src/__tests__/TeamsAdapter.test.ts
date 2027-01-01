@@ -157,7 +157,11 @@ async function createInitializedAdapter(
     options?: TeamsAdapterOptions
 ): Promise<TeamsAdapter> {
     aiEngineState.agents = agents.map(a => ({ ...a, Status: 'Active', InvocationMode: 'Top-Level', ParentID: null }));
-    aiEngineState.permissions = [];
+    // An agent with no permission rows is open only to its owner, so each agent gets a row
+    // that lets every signed-in user view and run it.
+    aiEngineState.permissions = agents.map(a => ({
+        AgentID: a.ID, Type: 'Everyone', UserID: null, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false,
+    }));
     const { RunView } = await import('@memberjunction/core');
     vi.mocked(RunView).mockImplementation(() => ({
         RunView: vi.fn().mockResolvedValue({

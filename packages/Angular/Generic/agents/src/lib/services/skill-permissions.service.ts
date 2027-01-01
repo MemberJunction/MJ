@@ -2,6 +2,12 @@ import { Injectable } from '@angular/core';
 import { IMetadataProvider, Metadata, RoleInfo, RunView } from '@memberjunction/core';
 import { MJAISkillPermissionEntity, MJAISkillEntity, MJUserEntity } from '@memberjunction/core-entities';
 import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
+import {
+    ApplyPermissionGrantee,
+    EVERYONE_GRANTEE_NAME,
+    GrantTypeOfPermission,
+    PermissionGrantType,
+} from './permission-grantee';
 
 /**
  * Enriched permission row for display in the skill permissions panel.
@@ -13,7 +19,7 @@ export interface SkillPermissionRow {
     UserID: string | null;
     RoleID: string | null;
     GrantedToName: string;
-    GrantType: 'user' | 'role';
+    GrantType: PermissionGrantType;
     CanView: boolean;
     CanRun: boolean;
     CanEdit: boolean;
@@ -58,7 +64,7 @@ export class SkillPermissionsService {
      * Load all data needed for the permissions panel.
      * Fetches permissions, users, and roles in parallel.
      * @throws When the skill's permission rows cannot be read — an empty list would otherwise be
-     *   indistinguishable from "no rows", which the panel presents as "open to everyone".
+     *   indistinguishable from "no rows", which the panel presents as an access level.
      */
     public async LoadAll(skillId: string): Promise<SkillPermissionRow[]> {
         const [perms] = await Promise.all([
@@ -80,12 +86,14 @@ export class SkillPermissionsService {
     }
 
     /**
-     * Save a new or existing permission record.
+     * Save a new or existing permission record. `Type` is always written explicitly from
+     * `grantType`, and the ID the grant type does not use is cleared.
+     * @param granteeId - The user or role ID; ignored (and stored as null) for `everyone`.
      */
     public async SavePermission(
         skill: MJAISkillEntity,
-        grantType: 'user' | 'role',
-        granteeId: string,
+        grantType: PermissionGrantType,
+        granteeId: string | null,
         canView: boolean,
         canRun: boolean,
         canEdit: boolean,
@@ -98,8 +106,7 @@ export class SkillPermissionsService {
             await md.GetEntityObject<MJAISkillPermissionEntity>('MJ: AI Skill Permissions', md.CurrentUser);
 
         entity.SkillID = skill.ID;
-        entity.UserID = grantType === 'user' ? granteeId : null;
-        entity.RoleID = grantType === 'role' ? granteeId : null;
+        ApplyPermissionGrantee(entity, grantType, granteeId);
         entity.CanView = canView;
         entity.CanRun = canRun;
         entity.CanEdit = canEdit;
@@ -165,10 +172,12 @@ export class SkillPermissionsService {
         const usersByID = IndexByUUID(this.users);
         const rolesByID = IndexByUUID(this.roles);
         return this.permissions.map(p => {
-            const grantType: 'user' | 'role' = p.UserID ? 'user' : 'role';
-            const grantedToName = p.UserID
-                ? usersByID.Get(p.UserID)?.Name || 'Unknown User'
-                : rolesByID.Get(p.RoleID)?.Name || 'Unknown Role';
+            const grantType = GrantTypeOfPermission(p);
+            const grantedToName = grantType === 'everyone'
+                ? EVERYONE_GRANTEE_NAME
+                : grantType === 'user'
+                    ? usersByID.Get(p.UserID)?.Name || 'Unknown User'
+                    : rolesByID.Get(p.RoleID)?.Name || 'Unknown Role';
 
             const effectiveCanDelete = p.CanDelete || false;
             const effectiveCanEdit = effectiveCanDelete || (p.CanEdit || false);

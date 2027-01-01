@@ -17,7 +17,8 @@ it('IT254.SM2 keeps the baseline grant through owner revocation so the account n
     const read = vi.spyOn(evaluator, 'UserCanAccessAccount').mockImplementation(async (_, user, access) =>
         evaluator.GrantsAccess(fixture.Permissions, user, access));
     try {
-        expect(evaluator.GrantsAccess([], owner, 'Read')).toBe(true);
+        // An account with no grants is closed to everyone but Owners and the system user.
+        expect(evaluator.GrantsAccess([], owner, 'Read')).toBe(false);
         const revoke = await GrantRevocableStorageRead(ctx, fixture, owner);
         expect(evaluator.GrantsAccess(fixture.Permissions, owner, 'Read')).toBe(true);
         await revoke();

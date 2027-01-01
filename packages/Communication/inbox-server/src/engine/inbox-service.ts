@@ -1950,24 +1950,35 @@ function reactionUserMatchesActor(
   actor: { UserID?: string | null; Email?: string | null; Name?: string | null },
   allowPersonalSelfMarker: boolean,
 ): boolean {
+  const userIdLower = (userEntry.ID ?? '').trim().toLowerCase();
   const actorIdLower = (actor.UserID ?? '').trim().toLowerCase();
+  if (userIdLower.length > 0 && actorIdLower.length > 0) {
+    if (userIdLower === actorIdLower) return true;
+  }
+  const userEmailLower = (userEntry.Email ?? '').trim().toLowerCase();
   const actorEmailLower = (actor.Email ?? '').trim().toLowerCase();
-  const actorNameLower = (actor.Name ?? '').trim().toLowerCase();
-  if (actorIdLower.length > 0 && (userEntry.ID ?? '').trim().toLowerCase() === actorIdLower) {
+  if (userEmailLower.length > 0 && actorEmailLower.length > 0) {
+    if (userEmailLower === actorEmailLower) return true;
+  }
+  if (allowPersonalSelfMarker && userEntry.IsSelf === true) {
     return true;
   }
-  if (actorEmailLower.length > 0 && (userEntry.Email ?? '').trim().toLowerCase() === actorEmailLower) {
-    return true;
+  // Only fall back to display-name comparison when no concrete ID or email is present on the reactor
+  // so two distinct people sharing a display name (e.g. "Chris Lee") are never conflated (M6).
+  const hasConcreteIdentity = userIdLower.length > 0 || userEmailLower.length > 0;
+  if (!hasConcreteIdentity) {
+    const actorNameLower = (actor.Name ?? '').trim().toLowerCase();
+    if (actorNameLower.length > 0 && userEntry.Name.trim().toLowerCase() === actorNameLower) {
+      return true;
+    }
   }
-  if (actorNameLower.length > 0 && userEntry.Name.trim().toLowerCase() === actorNameLower) {
-    return true;
-  }
-  return allowPersonalSelfMarker && userEntry.IsSelf === true;
+  return false;
 }
 
 /**
- * Project persisted message reactions for a specific viewing principal so `ReactedByMe`
- * is always accurate per-caller on Org Shared mailboxes (H2) instead of leaking the last writer's state.
+ * Project persisted message reactions for a specific viewing principal so `ReactedByMe` and
+ * per-user `IsSelf` are always accurate per-caller on Org Shared and delegated mailboxes (H2/M1)
+ * instead of leaking the owner's or last writer's self-identity across callers.
  */
 export function ProjectReactionsForViewer(
   reactions: ReadonlyArray<InboxMessageReaction>,
@@ -1976,11 +1987,17 @@ export function ProjectReactionsForViewer(
 ): InboxMessageReaction[] {
   const allowPersonalSelfMarker = !options?.IsOrgShared;
   return reactions.map((item) => {
-    const matched = item.Users.some((u) => reactionUserMatchesActor(u, viewer, allowPersonalSelfMarker));
+    let matchedSelf = false;
+    const projectedUsers = item.Users.map((u) => {
+      const isSelf = !matchedSelf && reactionUserMatchesActor(u, viewer, allowPersonalSelfMarker);
+      if (isSelf) matchedSelf = true;
+      const { IsSelf: _staleSelf, ...rest } = u;
+      return isSelf ? { ...rest, IsSelf: true } : { ...rest };
+    });
     return {
       ...item,
-      Users: item.Users.map((u) => ({ ...u })),
-      ReactedByMe: matched || (allowPersonalSelfMarker && Boolean(item.ReactedByMe)),
+      Users: projectedUsers,
+      ReactedByMe: matchedSelf || (allowPersonalSelfMarker && Boolean(item.ReactedByMe)),
     };
   });
 }
@@ -1991,13 +2008,13 @@ export function ApplyMessageReactionToggle(
   reactionTypeOrEmoji: string,
   action: 'add' | 'remove',
   actor: { UserID?: string | null; Email?: string | null; Name: string },
-  options?: { MaxPerMessagePerUser?: number; IsOrgShared?: boolean },
+  options?: { MaxPerMessagePerUser?: number; IsOrgShared?: boolean; IsSharedNonOwner?: boolean },
 ): InboxMessageReaction[] {
   const emoji = NormalizeReactionEmoji(reactionTypeOrEmoji) || MapTeamsReactionTypeToEmoji(reactionTypeOrEmoji);
   const canonicalType = DeriveCanonicalReactionType(emoji) || NormalizeReactionTypeForTeams(reactionTypeOrEmoji);
   const typeLower = canonicalType.toLowerCase();
   const singlePerUser = options?.MaxPerMessagePerUser === 1;
-  const allowPersonalSelfMarker = !options?.IsOrgShared;
+  const allowPersonalSelfMarker = !options?.IsOrgShared && !options?.IsSharedNonOwner;
 
   const matchesActor = (u: { ID?: string; Email?: string; Name: string; IsSelf?: boolean }): boolean =>
     reactionUserMatchesActor(u, actor, allowPersonalSelfMarker);
@@ -2036,6 +2053,7 @@ export function ApplyMessageReactionToggle(
         ...(actor.Email?.trim() ? { Email: actor.Email.trim() } : {}),
         Name: actor.Name || 'You',
         ...(allowPersonalSelfMarker ? { IsSelf: true } : {}),
+        ReactedAt: new Date().toISOString(),
       });
       next.push({
         Emoji: item.Emoji || emoji,
@@ -2066,6 +2084,7 @@ export function ApplyMessageReactionToggle(
           ...(actor.Email?.trim() ? { Email: actor.Email.trim() } : {}),
           Name: actor.Name || 'You',
           ...(allowPersonalSelfMarker ? { IsSelf: true } : {}),
+          ReactedAt: new Date().toISOString(),
         },
       ],
       ReactedByMe: true,
@@ -2855,13 +2874,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return { Success: false, MessageID: messageId, Reactions: [], ErrorMessage: 'Inbox account not found or inactive.' };
     }
     const isOrgShared = account.AccountScope === 'Org Shared';
+    const isSharedNonOwner = isSharedNonOwnerThread(access.Thread, user.ID, access.IsSharedGrant);
+    const stripOwnerSelfMarkers = isOrgShared || isSharedNonOwner;
     const viewerIdentity = {
       UserID: user.ID,
       Email: user.Email,
       Name: (user.Name ?? user.Email ?? 'You').trim(),
     };
     const projectForCaller = (list: ReadonlyArray<InboxMessageReaction>): InboxMessageReaction[] =>
-      ProjectReactionsForViewer(list, viewerIdentity, { IsOrgShared: isOrgShared });
+      ProjectReactionsForViewer(list, viewerIdentity, { IsOrgShared: stripOwnerSelfMarkers });
 
     if (msg.IsDraft) {
       return {
@@ -2929,7 +2950,6 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const freshMsg = (await this.loadMessageForReactionMutation(provider, user, msg.ID)) ?? msg;
     const currentReactions = parseReactionsFromMetadataJson(freshMsg.MetadataJSON);
     let updatedReactions = currentReactions;
-    const isSharedNonOwner = isSharedNonOwnerThread(access.Thread, user.ID, access.IsSharedGrant);
     const saved = await this.persistMessageMetadataJsonTransform(
       provider,
       user,
@@ -2941,7 +2961,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           validation.CanonicalEmoji,
           action,
           viewerIdentity,
-          { MaxPerMessagePerUser: reactionCaps.MaxPerMessagePerUser, IsOrgShared: isOrgShared },
+          {
+            MaxPerMessagePerUser: reactionCaps.MaxPerMessagePerUser,
+            IsOrgShared: isOrgShared,
+            IsSharedNonOwner: isSharedNonOwner,
+          },
         );
         return { reactions: updatedReactions };
       },
@@ -9046,7 +9070,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     const isAutomaticMode = mode === 'background' || mode === 'auto_foreground';
     // R2-M01 / R3-M07: Revalidate BOTH explicit job driver restrictions AND default inbound capability
-    // (excluding Slack outbound-only accounts) inside the lease against the freshly loaded channel.
+    // (excluding any drivers listed in INBOX_NON_INBOUND_DRIVER_CLASSES) inside the lease against the freshly loaded channel.
     if (
       (isAutomaticMode && !IsInboxDriverInboundCapable(channelType.DriverClass)) ||
       (options?.AllowedDriverClasses &&
@@ -12446,21 +12470,22 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       } else if (isNoCacheThread && msg.MetadataJSON) {
         msg.MetadataJSON = ScrubNoCacheMetadataJsonString(msg.MetadataJSON).Value;
       }
-      // Project reactions per-viewer on Org Shared mailboxes so ReactedByMe never leaks across callers (H2).
-      if (account?.AccountScope === 'Org Shared' && Array.isArray(nextMeta['reactions'])) {
+      // Shared non-owners viewing a personal mailbox thread cannot RSVP on the owner's calendar,
+      // and must never inherit the mailbox owner's saved `IsSelf` / `ReactedByMe` markers (H2/M1).
+      const isPersonalSharedNonOwner =
+        account?.AccountScope !== 'Org Shared' &&
+        isSharedNonOwnerThread(rawThread, user.ID, IsSharedGrant);
+      if (Array.isArray(nextMeta['reactions'])) {
         const parsedReactions = parseReactionsFromMetadataJson(msg.MetadataJSON);
+        const stripOwnerSelfMarkers = account?.AccountScope === 'Org Shared' || isPersonalSharedNonOwner;
         const projected = ProjectReactionsForViewer(
           parsedReactions,
           { UserID: user.ID, Email: user.Email, Name: user.Name },
-          { IsOrgShared: true },
+          { IsOrgShared: stripOwnerSelfMarkers },
         );
         nextMeta['reactions'] = projected;
         msg.MetadataJSON = JSON.stringify(nextMeta);
       }
-      // Shared non-owners viewing a personal mailbox thread cannot RSVP on the owner's calendar.
-      const isPersonalSharedNonOwner =
-        account?.AccountScope !== 'Org Shared' &&
-        isSharedNonOwnerThread(rawThread, user.ID, IsSharedGrant);
       if (isPersonalSharedNonOwner && nextMeta['meetingInvite']) {
         const parsedInvite = parseMeetingInviteFromMetadataJson(msg.MetadataJSON);
         if (parsedInvite && parsedInvite.CanRespond) {
@@ -29073,12 +29098,24 @@ function parseReactionsFromMetadataJson(raw: string | null | undefined): InboxMe
             : '';
       if (!emoji) continue;
       const users = Array.isArray(rec.Users)
-        ? rec.Users.filter((u): u is Record<string, unknown> => Boolean(u && typeof u === 'object')).map((u) => ({
-            ...(typeof u.ID === 'string' && u.ID.trim() ? { ID: u.ID.trim() } : {}),
-            ...(typeof u.Email === 'string' && u.Email.trim() ? { Email: u.Email.trim() } : {}),
-            Name: typeof u.Name === 'string' && u.Name.trim() ? u.Name.trim() : 'Someone',
-            ...(u.IsSelf === true ? { IsSelf: true } : {}),
-          }))
+        ? rec.Users.filter((u): u is Record<string, unknown> => Boolean(u && typeof u === 'object')).map((u) => {
+            const id = typeof u.ID === 'string' && u.ID.trim() ? u.ID.trim() : undefined;
+            const email = typeof u.Email === 'string' && u.Email.trim() ? u.Email.trim() : undefined;
+            const name =
+              (typeof u.Name === 'string' && u.Name.trim()) ||
+              email ||
+              id ||
+              'Someone';
+            const reactedAt =
+              typeof u.ReactedAt === 'string' && u.ReactedAt.trim() ? u.ReactedAt.trim() : undefined;
+            return {
+              ...(id ? { ID: id } : {}),
+              ...(email ? { Email: email } : {}),
+              Name: name,
+              ...(u.IsSelf === true ? { IsSelf: true } : {}),
+              ...(reactedAt ? { ReactedAt: reactedAt } : {}),
+            };
+          })
         : [];
       const count = typeof rec.Count === 'number' && rec.Count >= 0 ? rec.Count : users.length;
       if (count <= 0) continue;

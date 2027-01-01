@@ -9,6 +9,7 @@ import {
     AuthorizationInfo,
     BaseRemotableOperation,
     IMetadataProvider,
+    IsAnonymousUserIdentity,
     LogError,
     UserInfo,
 } from '@memberjunction/core';
@@ -23,15 +24,21 @@ import { AuditLogTypeEngine } from '../../engines/AuditLogTypeEngine';
 import { EvaluateAuthorizationChecks } from './EvaluateAuthorizationChecks';
 
 const AUDIT_TYPE_NAME = 'Authorization Check';
+// Cap per-call authorization names batch size to prevent abusive audit-log fan-out.
+const MAX_AUTHORIZATION_CHECK_NAMES = 100;
 
 @RegisterClass(BaseRemotableOperation, 'Authorization.Check')
 export class AuthorizationCheckServerOperation extends AuthorizationCheckOperationBase {
+    protected override async Authorize(_input: AuthorizationCheckInput, user: UserInfo): Promise<boolean> {
+        return Boolean(user && user.ID && user.IsActive !== false && !IsAnonymousUserIdentity(user));
+    }
+
     protected async InternalExecute(
         input: AuthorizationCheckInput,
         provider: IMetadataProvider,
         user: UserInfo,
     ): Promise<AuthorizationCheckOutput> {
-        const names = Array.isArray(input?.Names) ? input.Names : [];
+        const names = Array.isArray(input?.Names) ? input.Names.slice(0, MAX_AUTHORIZATION_CHECK_NAMES) : [];
         const authorizations: AuthorizationInfo[] = provider.Authorizations ?? [];
         const results = EvaluateAuthorizationChecks(names, user, authorizations);
         await this.writeAuditLogs(results, authorizations, provider, user);
