@@ -200,6 +200,18 @@ export interface PersonMoveEvent {
     MatchedBy: PersonMatchChannel;
 }
 
+/** Structured event emitted after a non-move sync commits a real title change at the same organization. */
+export interface PersonTitleChangeEvent {
+    PersonID: string | number;
+    OrganizationID: string | number | null;
+    OrganizationName: string | null;
+    RelationshipID: string | number | null;
+    PreviousTitle: string | null;
+    NewTitle: string | null;
+    EffectiveDate: Date;
+    MatchedBy: PersonMatchChannel;
+}
+
 /** Input to {@link ApolloPersonSyncEngine.SyncPerson} and {@link ApolloPersonSyncEngine.SyncMatchedPerson}. */
 export interface PersonSyncInput {
     Match: ApolloPersonMatch;
@@ -242,6 +254,12 @@ export interface PersonSyncOptions {
     SyncEducationHistory?: boolean;
     /** Callback invoked after an atomic employer move transaction commits. */
     OnMove?: (event: PersonMoveEvent) => void | Promise<void>;
+    /**
+     * Callback invoked after a non-move sync commits a real title change at the same organization
+     * (e.g., an internal promotion). Never fired on cross-organization moves (which emit `OnMove`
+     * with `PreviousTitle` and `NewTitle`) or on zero-write no-ops.
+     */
+    OnTitleChange?: (event: PersonTitleChangeEvent) => void | Promise<void>;
 }
 
 /** Detailed result returned by {@link ApolloPersonSyncEngine.SyncPerson} and {@link ApolloPersonSyncEngine.SyncMatchedPerson}. */
@@ -257,7 +275,12 @@ export interface PersonSyncResult {
     /** True when no database writes occurred. */
     NoOp: boolean;
     MoveEvent: PersonMoveEvent | null;
-    /** Non-null when persistence committed cleanly but the post-commit `OnMove` hook threw. */
+    /**
+     * Populated when a non-move existing-person sync commits a real change in effective title
+     * (even when additional fields or history also updated). Null on moves, creates, and no-ops.
+     */
+    TitleChangeEvent: PersonTitleChangeEvent | null;
+    /** Non-null when persistence committed cleanly but a post-commit `OnMove` or `OnTitleChange` hook threw. */
     NotificationError?: string | null;
     Errors: string[];
 }

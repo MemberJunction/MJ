@@ -33,6 +33,7 @@ import type {
     PersonSyncInput,
     PersonSyncOptions,
     PersonSyncResult,
+    PersonTitleChangeEvent,
     StoredEmploymentRelationship,
     StoredOrganizationRecord,
     StoredPersonRecord,
@@ -732,6 +733,7 @@ export class ApolloPersonSyncEngine {
                 ChangedFields: collectCreatedFieldNames(match, targetOrgID),
                 NoOp: false,
                 MoveEvent: null,
+                TitleChangeEvent: null,
                 Errors: [],
             };
         } catch (error) {
@@ -772,6 +774,7 @@ export class ApolloPersonSyncEngine {
                 ChangedFields: [],
                 NoOp: true,
                 MoveEvent: null,
+                TitleChangeEvent: null,
                 Errors: [],
             };
         }
@@ -897,14 +900,32 @@ export class ApolloPersonSyncEngine {
                   committedResult.EffectiveDate,
               )
             : null;
+        const titleChangeEvent = !finalPlan.IsMove
+            ? buildTitleChangeEvent(
+                  committedResult.FinalExisting,
+                  matchedBy,
+                  finalPlan,
+                  targetOrgID,
+                  targetOrgName,
+                  committedResult.EffectiveDate,
+              )
+            : null;
 
-        // Notify OnMove AFTER commit and outside the persistence error handler so callback errors never mask a committed move.
+        // Notify OnMove / OnTitleChange AFTER commit and outside the persistence error handler so callback errors never mask committed persistence.
         let notificationError: string | null = null;
         if (moveEvent && options?.OnMove) {
             try {
                 await options.OnMove(moveEvent);
             } catch (error) {
                 notificationError = errorMessage(error);
+            }
+        }
+        if (titleChangeEvent && options?.OnTitleChange) {
+            try {
+                await options.OnTitleChange(titleChangeEvent);
+            } catch (error) {
+                const titleErr = errorMessage(error);
+                notificationError = notificationError ? `${notificationError}; ${titleErr}` : titleErr;
             }
         }
 
@@ -927,6 +948,7 @@ export class ApolloPersonSyncEngine {
             ChangedFields: changedFields,
             NoOp: !didWrite,
             MoveEvent: moveEvent,
+            TitleChangeEvent: titleChangeEvent,
             NotificationError: notificationError,
             Errors: [],
         };
@@ -1148,6 +1170,7 @@ function evaluateRelationshipPolicies(
                 ChangedFields: [],
                 NoOp: true,
                 MoveEvent: null,
+                TitleChangeEvent: null,
                 Errors: [],
             };
         }
@@ -1451,6 +1474,42 @@ function buildMoveEvent(
     };
 }
 
+function buildTitleChangeEvent(
+    existing: StoredPersonRecord,
+    matchedBy: PersonMatchChannel,
+    plan: PersonUpdatePlan,
+    targetOrgID: string | number | null,
+    targetOrgName: string | null,
+    effectiveDate: Date,
+): PersonTitleChangeEvent | null {
+    const titleFieldTouched =
+        plan.ChangedFields.includes('Title') || plan.ChangedFields.includes('RelationshipTitle');
+    if (!titleFieldTouched) {
+        return null;
+    }
+
+    const activeRel =
+        plan.ActiveAtTargetOrg ??
+        (existing.ActiveRelationships.length === 1 ? existing.ActiveRelationships[0] : null);
+    const previousTitle = activeRel?.Title ?? existing.Title ?? null;
+    const newTitle = plan.NextTitle ?? null;
+
+    if (NormalizeTitle(previousTitle) === NormalizeTitle(newTitle)) {
+        return null;
+    }
+
+    return {
+        PersonID: existing.PersonID,
+        OrganizationID: activeRel?.OrganizationID ?? targetOrgID,
+        OrganizationName: activeRel?.OrganizationName ?? targetOrgName,
+        RelationshipID: activeRel?.RelationshipID ?? null,
+        PreviousTitle: previousTitle,
+        NewTitle: newTitle,
+        EffectiveDate: effectiveDate,
+        MatchedBy: matchedBy,
+    };
+}
+
 function classifyUpdateAction(plan: PersonUpdatePlan, historyChanged: boolean): PersonSyncResult['Action'] {
     if (plan.IsMove) return 'MovedOrganization';
     if (!plan.HasAnyDataChange && !historyChanged) return 'Unchanged';
@@ -1507,6 +1566,7 @@ function buildSkippedResult(): PersonSyncResult {
         ChangedFields: [],
         NoOp: true,
         MoveEvent: null,
+        TitleChangeEvent: null,
         Errors: [],
     };
 }
@@ -1525,6 +1585,7 @@ function buildNeedsReviewResult(
         ChangedFields: [],
         NoOp: true,
         MoveEvent: null,
+        TitleChangeEvent: null,
         Errors: [],
     };
 }
@@ -1544,6 +1605,7 @@ function buildErrorResult(
         ChangedFields: [],
         NoOp: true,
         MoveEvent: null,
+        TitleChangeEvent: null,
         Errors: [message],
     };
 }
