@@ -67,7 +67,7 @@ const PICKER_HEIGHT_PX = 380;
  * Multi-line text editor with atomic inline Record / App chips, sharing the exact token
  * grammar of Chat (`@memberjunction/global` `ParseInAppLinkTokens`).
  *
- * - `@` (at a word start) or the **+ Link Record / App** button opens the shared picker.
+ * - `@` (at a word start) or the focus-only corner `@` icon button opens the shared picker.
  * - Chips are atomic: Backspace / Delete / the chip's `×` remove the whole token.
  * - Ctrl/⌘+click a chip opens it (Shift adds "new tab") — routed out via events, never navigates.
  * - Copy / cut put the raw tokens on the clipboard, so pasting into Chat, Tasks, Comments or
@@ -90,7 +90,7 @@ const PICKER_HEIGHT_PX = 380;
                 [attr.aria-label]="AriaLabel"
                 [attr.aria-disabled]="Disabled ? 'true' : null"
                 [attr.data-testid]="TestId"
-                [attr.data-placeholder]="Placeholder"
+                [attr.data-placeholder]="Placeholder || null"
                 (input)="OnInput($event)"
                 (compositionstart)="OnCompositionStart()"
                 (compositionend)="OnCompositionEnd()"
@@ -103,15 +103,19 @@ const PICKER_HEIGHT_PX = 380;
                 (click)="OnSurfaceClick($event)"
                 (mouseover)="OnSurfaceHover($event)"
                 (mouseout)="OnSurfaceHoverEnd($event)"
+                (focus)="OnSurfaceFocus()"
                 (blur)="OnSurfaceBlur()"></div>
-            @if (!Disabled) {
-                <div class="mj-ilink-editor__toolbar">
-                    <button #linkButton type="button" class="mj-ilink-editor__link-btn" (mousedown)="$event.preventDefault()"
-                        (click)="TogglePicker(linkButton)">
-                        <i class="fa-solid fa-plus" aria-hidden="true"></i> Link Record / App
-                    </button>
-                    <span class="mj-ilink-editor__hint">Type &#64; to link{{ LinksEnabled ? ' · Ctrl/⌘+click a chip to open' : '' }}</span>
-                </div>
+            @if (ShowLinkTrigger) {
+                <button #linkButton type="button"
+                    class="mj-ilink-editor__link-btn"
+                    [class.mj-ilink-editor__link-btn--open]="PickerOpen"
+                    title="Link a record or app (&#64;)"
+                    aria-label="Link a record or app (&#64;)"
+                    [attr.aria-expanded]="PickerOpen"
+                    (mousedown)="$event.preventDefault()"
+                    (click)="TogglePicker(linkButton)">
+                    <i class="fa-solid fa-at" aria-hidden="true"></i>
+                </button>
             }
             @if (PickerOpen) {
                 <mj-inline-link-picker [Provider]="Provider" [Anchor]="PickerAnchor" [Mode]="PickerMode"
@@ -166,7 +170,7 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
         return this._value;
     }
 
-    @Input() Placeholder = 'Type @ to link a record or app…';
+    @Input() Placeholder = '';
     @Input() AriaLabel: string | null = null;
     @Input() TestId: string | null = null;
     /** Read-only surface: no typing, no picker, no chip removal. */
@@ -178,6 +182,7 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
         }
         this._disabled = next;
         if (next) {
+            this.IsFocused = false;
             this.closePicker();
         }
         if (this.SurfaceRef) {
@@ -236,6 +241,12 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     public PickerOpen = false;
     public PickerMode: InAppLinkPickerMode = 'records';
     public PickerAnchor: InAppLinkPickerAnchor | null = null;
+    public IsFocused = false;
+
+    /** Quiet corner `@` trigger shows only while the editable surface is focused or its picker is open. */
+    public get ShowLinkTrigger(): boolean {
+        return !this.Disabled && (this.IsFocused || this.PickerOpen);
+    }
 
     private get surface(): HTMLDivElement {
         return this.SurfaceRef.nativeElement;
@@ -264,8 +275,10 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
     /** Focuses the editor, placing the caret at `sourceOffset` (default: end). */
     public Focus(sourceOffset?: number): void {
         this.surface.focus();
+        this.IsFocused = true;
         PlaceCaretAtSourceOffset(this.surface, sourceOffset ?? this._value.length);
         this.RememberCaret();
+        this.cdr.markForCheck();
     }
 
     /**
@@ -286,7 +299,7 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
         this.cdr.markForCheck();
     }
 
-    /** Toolbar button: opens the picker, or closes it when it is already open. */
+    /** Corner `@` button: opens the picker, or closes it when it is already open. */
     public TogglePicker(anchorEl: HTMLElement): void {
         if (this.PickerOpen) {
             this.OnPickerCancelled();
@@ -433,6 +446,10 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
         const at = this.pendingInsertAt;
         const fromAt = this.pickerFromAt;
         this.closePicker();
+        if (!refocus) {
+            this.IsFocused = false;
+            this.cdr.markForCheck();
+        }
         if (fromAt && at != null) {
             this.apply(InsertAtSourceOffset(this._value, at, '@'), refocus);
         } else if (refocus) {
@@ -486,6 +503,7 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
         this.render();
         if (focus) {
             this.surface.focus();
+            this.IsFocused = true;
             PlaceCaretAtSourceOffset(this.surface, result.Cursor);
         }
         this.lastCaret = result.Cursor;
@@ -564,10 +582,19 @@ export class MjInlineLinkEditorComponent extends BaseAngularComponent implements
         }
     }
 
+    public OnSurfaceFocus(): void {
+        if (!this.IsFocused) {
+            this.IsFocused = true;
+            this.cdr.markForCheck();
+        }
+    }
+
     /** Blur that moves focus into our own picker is not a real "editor blurred". */
     public OnSurfaceBlur(): void {
         if (!this.PickerOpen) {
+            this.IsFocused = false;
             this.EditorBlurred.emit();
+            this.cdr.markForCheck();
         }
     }
 

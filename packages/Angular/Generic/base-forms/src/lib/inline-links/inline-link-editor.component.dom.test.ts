@@ -151,8 +151,33 @@ describe('MjInlineLinkEditorComponent (DOM)', () => {
         expect(cmp.PickerOpen).toBe(false);
     });
 
+    it('renders zero persistent bottom toolbar/hint bar and shows the quiet corner @ trigger only on focus', () => {
+        const { fixture, root, surface, cmp } = render('');
+        expect(cmp.Placeholder).toBe('');
+        expect(surface.getAttribute('data-placeholder')).toBeNull();
+        expect(root.querySelector('.mj-ilink-editor__toolbar')).toBeNull();
+        expect(root.querySelector('.mj-ilink-editor__hint')).toBeNull();
+        expect(root.querySelector('.mj-ilink-editor__link-btn')).toBeNull();
+
+        surface.dispatchEvent(new FocusEvent('focus'));
+        fixture.detectChanges();
+        const btn = root.querySelector('.mj-ilink-editor__link-btn') as HTMLButtonElement | null;
+        expect(btn).not.toBeNull();
+        expect(btn?.getAttribute('title')).toBe('Link a record or app (@)');
+        expect(btn?.getAttribute('aria-label')).toBe('Link a record or app (@)');
+        expect(btn?.textContent?.trim()).toBe('');
+        expect(root.querySelector('.mj-ilink-editor__toolbar')).toBeNull();
+        expect(root.querySelector('.mj-ilink-editor__hint')).toBeNull();
+
+        surface.dispatchEvent(new FocusEvent('blur'));
+        fixture.detectChanges();
+        expect(root.querySelector('.mj-ilink-editor__link-btn')).toBeNull();
+    });
+
     it('a picked token is inserted at the remembered caret with a trailing space', () => {
         const { surface, emitted, cmp, fixture } = render('see now');
+        surface.dispatchEvent(new FocusEvent('focus'));
+        fixture.detectChanges();
         PlaceCaretAtSourceOffset(surface, 4);
         cmp.RememberCaret();
         (fixture.nativeElement.querySelector('.mj-ilink-editor__link-btn') as HTMLButtonElement).click();
@@ -271,8 +296,10 @@ describe('MjInlineLinkEditorComponent (DOM)', () => {
         outside.remove();
     });
 
-    it('the toolbar button toggles the picker open and closed', () => {
-        const { fixture, cmp } = render('x');
+    it('the focus-only corner @ button toggles the picker open and closed', () => {
+        const { fixture, surface, cmp } = render('x');
+        surface.dispatchEvent(new FocusEvent('focus'));
+        fixture.detectChanges();
         const btn = fixture.nativeElement.querySelector('.mj-ilink-editor__link-btn') as HTMLButtonElement;
         btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
         btn.click();
@@ -490,7 +517,7 @@ describe('MjInlineLinkEditorComponent (DOM)', () => {
         expect(recs).toHaveLength(1);
     });
 
-    it('Disabled hides the toolbar and makes the surface read-only (no remove buttons)', () => {
+    it('Disabled hides the corner @ trigger even on focus and makes the surface read-only (no remove buttons)', () => {
         TestBed.configureTestingModule({ imports: [MjInlineLinkEditorComponent] });
         const fixture = TestBed.createComponent(MjInlineLinkEditorComponent);
         fixture.componentRef.setInput('Provider', fakeProvider());
@@ -498,7 +525,11 @@ describe('MjInlineLinkEditorComponent (DOM)', () => {
         fixture.componentRef.setInput('Value', REC);
         fixture.detectChanges();
         const root = fixture.nativeElement as HTMLElement;
-        expect(root.querySelector('.mj-ilink-editor__surface')?.getAttribute('contenteditable')).toBe('false');
+        const surface = root.querySelector('.mj-ilink-editor__surface') as HTMLDivElement;
+        surface.dispatchEvent(new FocusEvent('focus'));
+        fixture.detectChanges();
+        expect(surface.getAttribute('contenteditable')).toBe('false');
+        expect(root.querySelector('.mj-ilink-editor__toolbar')).toBeNull();
         expect(root.querySelector('.mj-ilink-editor__link-btn')).toBeNull();
         expect(root.querySelector('.mj-ilink-chip__remove')).toBeNull();
     });

@@ -1579,18 +1579,42 @@ describe('MjFormFieldComponent — inline in-app link chips (DOM)', () => {
     expect(f.componentInstance.Record.Get('Description')).toBe(`Saw ${REC}`);
   });
 
-  it('edit mode keeps the plain textarea for token-free values and offers a Link Record / App button', () => {
+  it('edit mode keeps the plain textarea clean when unfocused and reveals a focus-only corner @ trigger (zero bottom hint bar)', () => {
     const { f } = renderLinks('plain notes', { EditMode: true });
-    expect(query(f, 'textarea.mj-forms-field-input--textarea')).not.toBeNull();
+    const area = query(f, 'textarea.mj-forms-field-input--textarea') as HTMLTextAreaElement;
+    expect(area).not.toBeNull();
     expect(query(f, 'mj-inline-link-editor')).toBeNull();
+    expect(query(f, '.mj-ilink-editor__toolbar')).toBeNull();
+    expect(query(f, '.mj-ilink-editor__hint')).toBeNull();
+    expect(query(f, '[data-testid="form-field-link-Description"]')).toBeNull();
+
+    area.dispatchEvent(new FocusEvent('focus'));
+    f.detectChanges();
+    const trigger = query(f, '[data-testid="form-field-link-Description"]') as HTMLButtonElement | null;
+    expect(trigger).not.toBeNull();
+    expect(trigger?.getAttribute('title')).toBe('Link a record or app (@)');
+    expect(trigger?.getAttribute('aria-label')).toBe('Link a record or app (@)');
+    expect(trigger?.textContent?.trim()).toBe('');
+
+    area.dispatchEvent(new FocusEvent('blur'));
+    f.detectChanges();
+    expect(query(f, '[data-testid="form-field-link-Description"]')).toBeNull();
+
+    area.dispatchEvent(new FocusEvent('focus'));
+    f.detectChanges();
     (query(f, '[data-testid="form-field-link-Description"]') as HTMLButtonElement).click();
     f.detectChanges();
     expect(query(f, 'textarea.mj-forms-field-input--textarea')).toBeNull();
+    expect(query(f, '.mj-ilink-editor__toolbar')).toBeNull();
+    expect(query(f, '.mj-ilink-editor__hint')).toBeNull();
     expect(document.querySelector('mj-inline-link-picker')).not.toBeNull(); // portaled to <body>
   });
 
-  it('the Link button on an unfocused textarea appends the pick (does not prepend at offset 0)', () => {
+  it('the corner @ trigger appends the pick when the textarea is not activeElement (does not prepend at offset 0)', () => {
     const { f } = renderLinks('plain notes', { EditMode: true });
+    const area = query(f, 'textarea.mj-forms-field-input--textarea') as HTMLTextAreaElement;
+    area.dispatchEvent(new FocusEvent('focus'));
+    f.detectChanges();
     (query(f, '[data-testid="form-field-link-Description"]') as HTMLButtonElement).click();
     f.detectChanges();
     const editor = f.debugElement.query((d) => d.name === 'mj-inline-link-editor').componentInstance as MjInlineLinkEditorComponent;
@@ -1619,10 +1643,13 @@ describe('MjFormFieldComponent — inline in-app link chips (DOM)', () => {
     expect(query(f, 'mj-inline-link-editor')).toBeNull();
   });
 
-  it('InlineLinks="off" hides the link button in edit mode', () => {
+  it('InlineLinks="off" hides the corner @ trigger even on focus in edit mode', () => {
     const { f } = renderLinks('plain', { EditMode: true, InlineLinks: 'off' });
+    const area = query(f, 'textarea.mj-forms-field-input--textarea') as HTMLTextAreaElement;
+    expect(area).not.toBeNull();
+    area.dispatchEvent(new FocusEvent('focus'));
+    f.detectChanges();
     expect(query(f, '[data-testid="form-field-link-Description"]')).toBeNull();
-    expect(query(f, 'textarea.mj-forms-field-input--textarea')).not.toBeNull();
   });
 
   it('InlineLinks="always" uses the chip editor even without tokens', () => {

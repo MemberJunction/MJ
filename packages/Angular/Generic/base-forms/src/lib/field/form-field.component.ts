@@ -3693,8 +3693,8 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   /**
    * Inline Record / App chip support for multi-line text fields (same token syntax as Chat).
    * - `'auto'` (default): read mode renders tokens as chips; edit mode keeps the plain textarea
-   *   (plus a "Link Record / App" button and `@` trigger) and switches to the chip editor when the
-   *   value already holds tokens or the user inserts one.
+   *   (with `@` trigger and a focus-only corner `@` button) and switches to the chip editor when
+   *   the value already holds tokens or the user inserts one.
    * - `'always'`: always edit multi-line fields with the chip editor.
    * - `'off'`: plain text everywhere (tokens shown raw).
    */
@@ -3706,6 +3706,8 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   private _useInlineLinkEditor: boolean | null = null;
   private _inlineLinkCacheValue: string | null = null;
   private _inlineLinkCacheResult = false;
+  /** Tracks focus on the plain textarea so the corner `@` link trigger shows only while focused. */
+  public TextareaFocused = false;
 
   /** True when the current value contains at least one in-app link token (memoized per value). */
   get HasInlineLinkTokens(): boolean {
@@ -3788,7 +3790,21 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     return i;
   }
 
-  /** "+ Link Record / App" under the plain textarea. */
+  public OnTextareaFocus(): void {
+    if (!this.TextareaFocused) {
+      this.TextareaFocused = true;
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnTextareaBlur(): void {
+    if (this.TextareaFocused) {
+      this.TextareaFocused = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Focus-only corner `@` trigger inside the plain textarea. */
   OnTextareaLinkButton(textarea: HTMLTextAreaElement): void {
     // An unfocused textarea reports selectionStart = 0 — append instead of prepending.
     const focused = textarea.ownerDocument.activeElement === textarea;
@@ -3797,6 +3813,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   private switchToInlineLinkEditor(atSourceOffset: number, fromAt: boolean): void {
     this._useInlineLinkEditor = true;
+    this.TextareaFocused = false;
     this.cdr.detectChanges();
     const editor = this.InlineLinkEditorRef;
     if (editor) {
@@ -4162,6 +4179,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
         this._fkSelectSeq++;
         this.invalidateFKNameCache();
         this._useInlineLinkEditor = null; // re-snapshot the chip-editor decision for the new field
+        this.TextareaFocused = false;
       }
     }
     if (changes['FormContext'] || changes['EditMode'] || changes['Record']) {
@@ -4209,6 +4227,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
         this._editRichTextMode = null;
         this._htmlEditorMode = null;
         this._useInlineLinkEditor = null;
+        this.TextareaFocused = false;
         this.closeOriginalValuePopover();
       }
       // Reset validation state when exiting edit mode
@@ -4225,6 +4244,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
         this._editRichTextMode = null;
         this._htmlEditorMode = null;
         this._useInlineLinkEditor = null;
+        this.TextareaFocused = false;
       }
       this.cdr.markForCheck();
     }

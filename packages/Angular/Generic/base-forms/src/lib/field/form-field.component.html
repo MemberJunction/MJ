@@ -579,7 +579,7 @@
             @case ('textarea') {
               @if (UseInlineLinkEditor) {
                 <!-- Multi-line field holding in-app link tokens: atomic chip editor with the shared
-                     @ / "+ Link Record / App" picker. Emits the exact stored text. -->
+                     @ trigger and focus-only corner button. Emits the exact stored text. -->
                 <mj-inline-link-editor
                   #inlineLinkEditor
                   class="mj-forms-field-input--inline-links"
@@ -594,21 +594,26 @@
                   (AppChipClicked)="OnAppChipClicked($event)"
                   (Navigate)="Navigate.emit($event)"></mj-inline-link-editor>
               } @else {
-                <div class="mj-forms-field-rich-edit">
+                <div class="mj-forms-field-textarea-wrap">
                   <textarea
                     #plainTextarea
                     class="mj-forms-field-input mj-forms-field-input--textarea"
+                    [class.mj-forms-field-input--textarea-linkable]="InlineLinks !== 'off'"
                     [attr.aria-label]="DisplayName"
                     [attr.data-testid]="'form-field-' + FieldName"
                     [value]="FormatValue()"
+                    (focus)="OnTextareaFocus()"
+                    (blur)="OnTextareaBlur()"
                     (keydown)="OnTextareaKeydown($event)"
                     (input)="OnInputChange($event)"></textarea>
-                  @if (InlineLinks !== 'off') {
+                  @if (InlineLinks !== 'off' && TextareaFocused) {
                     <button type="button" class="mj-forms-field-inline-link-btn"
                       [attr.data-testid]="'form-field-link-' + FieldName"
+                      title="Link a record or app (&#64;)"
+                      aria-label="Link a record or app (&#64;)"
                       (mousedown)="$event.preventDefault()"
                       (click)="OnTextareaLinkButton(plainTextarea)">
-                      <i class="fa-solid fa-plus" aria-hidden="true"></i> Link Record / App
+                      <i class="fa-solid fa-at" aria-hidden="true"></i>
                     </button>
                   }
                 </div>
