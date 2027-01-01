@@ -27088,6 +27088,10 @@ export class MJBrandKitAsset_ {
     @Field({nullable: true, description: "JSON (IBrandKitAssetConfiguration): focal point, alt text, color-scheme affinity, responsive variants, and extensible asset settings."}) 
     Configuration?: string;
         
+    @Field({nullable: true, description: "Optional public HTTPS URL pointing to an externally hosted image asset (for example a CDN-hosted logo). Validated against SSRF/private IP rules and image MIME checks; at least one of FileID or ExternalURL must be populated."}) 
+    @MaxLength(2048)
+    ExternalURL?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     BrandKit?: string;
@@ -27119,7 +27123,7 @@ export class CreateMJBrandKitAssetInput {
     AssetType?: string;
 
     @Field({ nullable: true })
-    FileID?: string;
+    FileID: string | null;
 
     @Field({ nullable: true })
     Usage: string | null;
@@ -27138,6 +27142,9 @@ export class CreateMJBrandKitAssetInput {
 
     @Field({ nullable: true })
     Configuration: string | null;
+
+    @Field({ nullable: true })
+    ExternalURL: string | null;
 
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
@@ -27162,7 +27169,7 @@ export class UpdateMJBrandKitAssetInput {
     AssetType?: string;
 
     @Field({ nullable: true })
-    FileID?: string;
+    FileID?: string | null;
 
     @Field({ nullable: true })
     Usage?: string | null;
@@ -27181,6 +27188,9 @@ export class UpdateMJBrandKitAssetInput {
 
     @Field({ nullable: true })
     Configuration?: string | null;
+
+    @Field({ nullable: true })
+    ExternalURL?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -113648,6 +113658,10 @@ export class MJUserNotificationPreference_ {
     @Field(() => Boolean, {nullable: true, description: "User preference for mobile/web push notifications (Push channel) (NULL = use default)."}) 
     PushEnabled?: boolean;
         
+    @Field({nullable: true, description: "Optional per-user priority override (Low, Normal, or High) for this notification type. NULL inherits the notification or type default priority."}) 
+    @MaxLength(20)
+    UserPriority?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     User?: string;
@@ -113693,6 +113707,9 @@ export class CreateMJUserNotificationPreferenceInput {
     @Field(() => Boolean, { nullable: true })
     PushEnabled: boolean | null;
 
+    @Field({ nullable: true })
+    UserPriority: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -113729,6 +113746,9 @@ export class UpdateMJUserNotificationPreferenceInput {
 
     @Field(() => Boolean, { nullable: true })
     PushEnabled?: boolean | null;
+
+    @Field({ nullable: true })
+    UserPriority?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -113834,6 +113854,24 @@ export class MJUserNotificationType_ {
     @Field(() => Boolean, {nullable: true, description: "Whether mobile/web push notifications (Push channel) are enabled by default for this type."}) 
     DefaultPush?: boolean;
         
+    @Field({nullable: true, description: "Default semantic priority level (Low, Normal, or High) applied to newly created notifications of this type unless overridden by user preference or caller."}) 
+    @MaxLength(20)
+    DefaultPriority?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "When true, notifications of this type default to NeedsAction = 1 and surface in the Unified Inbox Needs you group."}) 
+    DefaultNeedsAction?: boolean;
+        
+    @Field({nullable: true, description: "Optional @RegisterClass driver key for rendering a custom notification card in Unified Inbox. When NULL, the standard notification card is rendered."}) 
+    @MaxLength(255)
+    CardDriverClass?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "When true, email notifications of this type are wrapped in the resolved Brand Kit HTML chrome (inline CSS, dark-mode safe)."}) 
+    WrapInBrandKit?: boolean;
+        
+    @Field({nullable: true, description: "Optional explicit Brand Kit used when wrapping email notifications of this type. Resolution order: BrandKitID -> company default kit -> org default kit -> neutral fallback."}) 
+    @MaxLength(36)
+    BrandKitID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     EmailTemplate?: string;
@@ -113841,6 +113879,10 @@ export class MJUserNotificationType_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     SMSTemplate?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    BrandKit?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -113897,6 +113939,21 @@ export class CreateMJUserNotificationTypeInput {
     @Field(() => Boolean, { nullable: true })
     DefaultPush?: boolean;
 
+    @Field({ nullable: true })
+    DefaultPriority?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    DefaultNeedsAction?: boolean;
+
+    @Field({ nullable: true })
+    CardDriverClass: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    WrapInBrandKit?: boolean;
+
+    @Field({ nullable: true })
+    BrandKitID: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -113951,6 +114008,21 @@ export class UpdateMJUserNotificationTypeInput {
 
     @Field(() => Boolean, { nullable: true })
     DefaultPush?: boolean;
+
+    @Field({ nullable: true })
+    DefaultPriority?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    DefaultNeedsAction?: boolean;
+
+    @Field({ nullable: true })
+    CardDriverClass?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    WrapInBrandKit?: boolean;
+
+    @Field({ nullable: true })
+    BrandKitID?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -114040,6 +114112,32 @@ export class MJUserNotification_ {
     @MaxLength(36)
     NotificationTypeID?: string;
         
+    @Field({nullable: true, description: "Semantic priority level for this notification (Low, Normal, or High). Stamped at creation from user preference override, caller priority, or notification type default."}) 
+    @MaxLength(20)
+    Priority?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "When true, this notification requires an explicit user action (such as answering an Agent Request) and appears in the Unified Inbox Needs you group until ActionCompletedAt is set."}) 
+    NeedsAction?: boolean;
+        
+    @Field({nullable: true, description: "Timestamp when the user completed the required action or marked the notification done. Clears the item from the Needs you group while preserving history."}) 
+    ActionCompletedAt?: Date;
+        
+    @Field({nullable: true, description: "Optional provenance reference to the MJ: Applications record that originated this notification, enabling indexed application filtering in Unified Inbox."}) 
+    @MaxLength(36)
+    SourceApplicationID?: string;
+        
+    @Field({nullable: true, description: "Optional provenance reference to the MJ: AI Agents record that originated this notification."}) 
+    @MaxLength(36)
+    SourceAgentID?: string;
+        
+    @Field({nullable: true, description: "Optional provenance reference to the MJ: Conversation Details message that originated this notification."}) 
+    @MaxLength(36)
+    SourceConversationDetailID?: string;
+        
+    @Field({nullable: true, description: "Optional provenance reference to the MJ: Inbox Messages record associated with or originating this notification."}) 
+    @MaxLength(36)
+    SourceInboxMessageID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     User?: string;
@@ -114051,6 +114149,18 @@ export class MJUserNotification_ {
     @Field({nullable: true}) 
     @MaxLength(100)
     NotificationType?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    SourceApplication?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    SourceAgent?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    SourceConversationDetail?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -114092,6 +114202,27 @@ export class CreateMJUserNotificationInput {
     @Field({ nullable: true })
     NotificationTypeID: string | null;
 
+    @Field({ nullable: true })
+    Priority?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    NeedsAction?: boolean;
+
+    @Field({ nullable: true })
+    ActionCompletedAt: Date | null;
+
+    @Field({ nullable: true })
+    SourceApplicationID: string | null;
+
+    @Field({ nullable: true })
+    SourceAgentID: string | null;
+
+    @Field({ nullable: true })
+    SourceConversationDetailID: string | null;
+
+    @Field({ nullable: true })
+    SourceInboxMessageID: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -114131,6 +114262,27 @@ export class UpdateMJUserNotificationInput {
 
     @Field({ nullable: true })
     NotificationTypeID?: string | null;
+
+    @Field({ nullable: true })
+    Priority?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    NeedsAction?: boolean;
+
+    @Field({ nullable: true })
+    ActionCompletedAt?: Date | null;
+
+    @Field({ nullable: true })
+    SourceApplicationID?: string | null;
+
+    @Field({ nullable: true })
+    SourceAgentID?: string | null;
+
+    @Field({ nullable: true })
+    SourceConversationDetailID?: string | null;
+
+    @Field({ nullable: true })
+    SourceInboxMessageID?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

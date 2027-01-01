@@ -21,7 +21,8 @@ export class MJBrandKitFormComponent extends BaseFormComponent {
             { sectionKey: 'mJPages', sectionName: 'Pages', isExpanded: false },
             { sectionKey: 'mJThemes', sectionName: 'Themes', isExpanded: false },
             { sectionKey: 'mJBrandKitVersions', sectionName: 'Brand Kit Versions', isExpanded: false },
-            { sectionKey: 'mJCommunicationSenders', sectionName: 'Communication Senders', isExpanded: false }
+            { sectionKey: 'mJCommunicationSenders', sectionName: 'Communication Senders', isExpanded: false },
+            { sectionKey: 'mJUserNotificationTypes', sectionName: 'User Notification Types', isExpanded: false }
         ]);
     }
 }

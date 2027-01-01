@@ -9,7 +9,10 @@
     "Icon": "fa-calendar-check",
     "Color": "#0076b6",
     "AutoExpireDays": 14,
-    "Priority": 30
+    "Priority": 30,
+    "DefaultPriority": "Normal",
+    "DefaultNeedsAction": true,
+    "WrapInBrandKit": true
   },
   "primaryKey": {
     "ID": "EA2237A9-BC49-47A2-A601-04E35238D022"
