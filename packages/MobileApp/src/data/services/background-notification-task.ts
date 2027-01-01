@@ -21,7 +21,7 @@ import * as TaskManager from 'expo-task-manager';
 import {
     HandleSilentNotificationSync,
     SILENT_NOTIFICATION_SYNC_TYPE,
-} from '@/data/services/notifications';
+} from './notifications';
 
 /** Stable `expo-task-manager` task name for background silent notification sync. */
 export const BACKGROUND_NOTIFICATION_SYNC_TASK = 'MJ_BACKGROUND_NOTIFICATION_SYNC';
