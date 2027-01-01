@@ -118,6 +118,8 @@ import {
 } from './desktop-brand-config.js';
 import { FetchDesktopClientVersionPolicy } from './desktop-runtime-policy.js';
 import {
+    BuildMemberJunctionBowtieTrayIconDataUrl,
+    BuildMemberJunctionBowtieTrayIconPng,
     BuildWindowsTaskbarOverlayBadgeDataUrl,
     CompositeUnreadDotOntoBitmap,
 } from './badge-png.js';
@@ -174,6 +176,14 @@ export interface RawElectronNativeImage {
     getSize?(): { readonly width: number; readonly height: number };
     // case-violation-ok-legacy-back-compat: mirrors Electron NativeImage API
     setTemplateImage?(option: boolean): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron NativeImage API
+    addRepresentation?(options: {
+        readonly scaleFactor: number;
+        readonly width?: number;
+        readonly height?: number;
+        readonly buffer?: Uint8Array;
+        readonly dataURL?: string;
+    }): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron NativeImage API
     isEmpty?(): boolean;
 }
@@ -1076,9 +1086,9 @@ export function CreateElectronApplicationMenuHost(
 
 function createPlatformTrayIcon(
     NativeImageStatic?: RawElectronNativeImageStatic,
-    explicitPath?: string
+    explicitPath?: string,
+    platform: DesktopPlatform = resolveNodePlatform()
 ): string | object {
-    const platform = resolveNodePlatform();
     const candidatePath = explicitPath ?? ResolveDefaultTrayIconPath(platform);
     if (NativeImageStatic?.createFromPath && existsSync(candidatePath)) {
         const img = NativeImageStatic.createFromPath(candidatePath);
@@ -1087,6 +1097,26 @@ function createPlatformTrayIcon(
                 img.setTemplateImage?.(true);
             }
             return img;
+        }
+    }
+    if (NativeImageStatic?.createFromDataURL) {
+        const fallbackDataUrl = BuildMemberJunctionBowtieTrayIconDataUrl(
+            platform === 'darwin' ? 16 : 32,
+            platform === 'darwin' ? 'template' : 'color'
+        );
+        const fallbackImg = NativeImageStatic.createFromDataURL(fallbackDataUrl);
+        if (!fallbackImg.isEmpty?.()) {
+            if (platform === 'darwin') {
+                // Attach 32x32 @2x Retina representation so the fallback icon stays razor-sharp on HiDPI displays.
+                fallbackImg.addRepresentation?.({
+                    scaleFactor: 2.0,
+                    width: 16,
+                    height: 16,
+                    buffer: BuildMemberJunctionBowtieTrayIconPng(32, 'template'),
+                });
+                fallbackImg.setTemplateImage?.(true);
+            }
+            return fallbackImg;
         }
     }
     return NativeImageStatic ? NativeImageStatic.createEmpty() : '';
@@ -1847,9 +1877,14 @@ async function registerCompanionSurfaceHtmlDocuments(
 
 function injectDesktopSurfaceMeta(baseHtml: string, surfaceName: string, title: string): string {
     const metaTag = `<meta name="mj-desktop-surface" content="${surfaceName}" />`;
-    const withTitle = /<title>[\s\S]*?<\/title>/i.test(baseHtml)
-        ? baseHtml.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${title}</title>`)
+    const withSurfaceAttr = /<html\b[^>]*>/i.test(baseHtml)
+        ? baseHtml.replace(/<html\b([^>]*)>/i, (_match, attrs: string) =>
+              /data-surface=/i.test(attrs) ? `<html${attrs}>` : `<html${attrs} data-surface="overlay">`
+          )
         : baseHtml;
+    const withTitle = /<title>[\s\S]*?<\/title>/i.test(withSurfaceAttr)
+        ? withSurfaceAttr.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${title}</title>`)
+        : withSurfaceAttr;
     if (/<\/head>/i.test(withTitle)) {
         return withTitle.replace(/<\/head>/i, () => `  ${metaTag}\n</head>`);
     }
@@ -2759,6 +2794,7 @@ function mapBrowserWindowOptions(
             ? { trafficLightPosition: { x: options.TrafficLightPosition.X, y: options.TrafficLightPosition.Y } }
             : {}),
         transparent: options.Transparent ?? false,
+        ...(options.Transparent ? { backgroundColor: '#00000000' } : {}),
         alwaysOnTop: options.AlwaysOnTop ?? false,
         skipTaskbar: options.SkipTaskbar ?? false,
         resizable: options.Resizable ?? true,

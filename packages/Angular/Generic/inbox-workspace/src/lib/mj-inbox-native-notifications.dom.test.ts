@@ -1231,4 +1231,143 @@ describe('MJInboxConnectedWorkspaceComponent — Native Notifications inside 3-P
     expect(hydratedPair.SenderAddress).toBe('bob@partner.org');
     expect(hydratedPair.SenderName).toBe('bob@partner.org');
   });
+
+  it('switches immediately from Needs You + Outlook/Teams channel filter to Notifications when Bell navigation arrives (both channel=notifications and view=notifications)', async () => {
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    fixture.componentInstance.Provider = createMockProvider({ IncludeOutlookAccount: true });
+    fixture.detectChanges();
+    await fixture.componentInstance.Refresh();
+    await flushAsync();
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance;
+    const el = fixture.nativeElement as HTMLElement;
+
+    // 1. User filters Inbox to Needs You + an external channel (Microsoft Outlook / Teams Channels)
+    comp.ApplyNavigationState({
+      View: 'needsYou',
+      ChannelTypeID: 'ch-outlook-1',
+      AccountID: null,
+    });
+    await flushAsync();
+    fixture.detectChanges();
+
+    // Notifications are hidden while filtered to the external channel
+    expect(el.querySelector('[data-testid="inbox-thread-row-notif-agent-1"]')).toBeNull();
+    expect(el.querySelector('[data-testid="inbox-thread-row-notif-share-1"]')).toBeNull();
+
+    // 2. Bell icon clicks deliver { View: 'inbox', ChannelTypeID: 'notifications', AccountID: null }
+    comp.ApplyNavigationState({
+      View: 'inbox',
+      ChannelTypeID: 'notifications',
+      AccountID: null,
+    });
+    await flushAsync();
+    fixture.detectChanges();
+
+    expect(el.querySelector('[data-testid="inbox-thread-row-notif-agent-1"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="inbox-thread-row-notif-share-1"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="inbox-thread-row-thread-outlook-1"]')).toBeNull();
+
+    // 3. Even if an account filter was active and legacy { View: 'notifications' } is applied, it clears the conflicting channel/account and shows notifications
+    comp.ApplyNavigationState({
+      View: 'needsYou',
+      ChannelTypeID: null,
+      AccountID: 'acct-outlook-1',
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="inbox-thread-row-notif-share-1"]')).toBeNull();
+
+    comp.ApplyNavigationState({ View: 'notifications' });
+    await flushAsync();
+    fixture.detectChanges();
+
+    expect(el.querySelector('[data-testid="inbox-thread-row-notif-agent-1"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="inbox-thread-row-notif-share-1"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="inbox-thread-row-thread-outlook-1"]')).toBeNull();
+
+    fixture.destroy();
+  });
+
+  it('prevents saved UserInfoEngine Teams/Outlook channel preferences from overwriting Notifications on cold bell navigation', async () => {
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockImplementation((key: string) => {
+      if (key === 'Inbox/UserSettings') {
+        return JSON.stringify({
+          Version: 1,
+          Stream: {
+            ActiveView: 'needsYou',
+            ChannelTypeID: 'ch-outlook-1',
+            ActiveUserViewID: null,
+            HasAttachmentsOnly: false,
+          },
+        });
+      }
+      return undefined;
+    });
+
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    fixture.componentInstance.Provider = createMockProvider({ IncludeOutlookAccount: true });
+    fixture.componentInstance.InitialView = 'inbox';
+    fixture.componentInstance.InitialChannelID = INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID;
+    fixture.componentInstance.ExplicitQueryParams = {
+      View: true,
+      Channel: false,
+      Thread: false,
+      Scheduling: false,
+    };
+    fixture.detectChanges();
+    await fixture.componentInstance.Refresh();
+    await flushAsync();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="inbox-thread-row-notif-agent-1"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="inbox-thread-row-notif-share-1"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="inbox-thread-row-thread-outlook-1"]')).toBeNull();
+
+    fixture.destroy();
+  });
+
+  it('honors view-only switches (snoozed, calendar) while Notifications is active by dropping the incompatible Notifications channel', async () => {
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    fixture.componentInstance.Provider = createMockProvider({ IncludeOutlookAccount: true });
+    fixture.detectChanges();
+    await fixture.componentInstance.Refresh();
+    await flushAsync();
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance;
+
+    // Start in Notifications channel
+    comp.ApplyNavigationState({
+      View: 'inbox',
+      ChannelTypeID: INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID,
+      AccountID: null,
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.InitialChannelID).toBe(INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID);
+    expect(comp.InitialView).toBe('inbox');
+
+    // View-only switch to 'snoozed' (as triggered by SwitchInboxView agent tool / InitialView setter)
+    comp.ApplyNavigationState({ View: 'snoozed' });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.InitialView).toBe('snoozed');
+    expect(comp.InitialChannelID).toBeNull();
+
+    // Return to Notifications, then view-only switch to 'calendar'
+    comp.ApplyNavigationState({ ChannelTypeID: INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID });
+    await flushAsync();
+    expect(comp.InitialChannelID).toBe(INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID);
+
+    comp.ApplyNavigationState({ View: 'calendar' });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.InitialView).toBe('calendar');
+    expect(comp.InitialChannelID).toBeNull();
+
+    fixture.destroy();
+  });
 });

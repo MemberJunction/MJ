@@ -465,6 +465,7 @@ export class DesktopRealtimeMiniBarController {
             Y: bounds.Y,
             Frame: false,
             Transparent: true,
+            HasShadow: false,
             AlwaysOnTop: true,
             AlwaysOnTopLevel: 'floating',
             SkipTaskbar: true,

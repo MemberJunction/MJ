@@ -130,7 +130,45 @@ describe('InboxDashboardResourceComponent — notifications deep-link & session 
     expect(adoptSessionApplication).toHaveBeenCalledWith(INBOX_APPLICATION_ID);
     expect(comp.ActiveView).toBe('inbox');
     expect(comp.ActiveChannelID).toBe(INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID);
+    expect(comp.ActiveAccountID).toBeNull();
+    expect(comp.ExplicitQueryParams.View).toBe(true);
+    expect(comp.ExplicitQueryParams.Channel).toBe(true);
     expect(comp.SelectedNotificationID).toBe('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+  });
+
+  it('switches from a previously active Teams/Outlook channel and view directly to Notifications when Bell query params arrive via OnQueryParamsChanged', () => {
+    const comp = TestBed.runInInjectionContext(() => new TestableInboxDashboardResource());
+    const applyNavigationState = vi.fn();
+    Reflect.set(comp, 'workspace', {
+      ApplyNavigationState: applyNavigationState,
+      SyncSchedulingStateFromHost: vi.fn(),
+    });
+
+    // User was previously viewing Needs You filtered to Teams Channels
+    comp.MockQueryParams = {
+      view: 'needsYou',
+      channel: 'ch-teams-channels-1',
+      account: 'acct-teams-1',
+    };
+    comp.ngOnInit();
+    expect(comp.ActiveView).toBe('needsYou');
+    expect(comp.ActiveChannelID).toBe('ch-teams-channels-1');
+    expect(comp.ActiveAccountID).toBe('acct-teams-1');
+
+    // User clicks the top-bar Bell icon -> delivers { channel: 'notifications' }
+    Reflect.get(comp, 'OnQueryParamsChanged').call(comp, { channel: 'notifications' }, 'deeplink');
+
+    expect(comp.ActiveView).toBe('inbox');
+    expect(comp.ActiveChannelID).toBe(INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID);
+    expect(comp.ActiveAccountID).toBeNull();
+    expect(comp.ExplicitQueryParams.Channel).toBe(true);
+    expect(comp.ExplicitQueryParams.View).toBe(true);
+    expect(applyNavigationState).toHaveBeenCalledWith({
+      View: 'inbox',
+      ChannelTypeID: INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID,
+      AccountID: null,
+      SelectedThreadID: null,
+    });
   });
 
   it('maps ?channel=notifications directly onto the native Notifications channel', () => {

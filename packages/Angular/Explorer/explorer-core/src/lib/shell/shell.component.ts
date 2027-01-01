@@ -6517,7 +6517,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
     if (this.navigationService?.SwitchToApp) {
       void this.navigationService
-        .SwitchToApp(inboxAppId, 'Inbox', { view: 'notifications' })
+        .SwitchToApp(
+          inboxAppId,
+          'Inbox',
+          { channel: 'notifications' },
+          { ReplaceQueryParams: true, ForceQueryParamDelivery: true }
+        )
         .then((switched) => {
           if (switched === false) {
             openFallbackTab();
