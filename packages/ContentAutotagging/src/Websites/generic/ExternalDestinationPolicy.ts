@@ -24,6 +24,71 @@ const BLOCKED_HOSTNAME_SUFFIXES: readonly string[] = ['.localhost', '.local', '.
 /** File extensions treated as document endpoints when deriving a landing directory path prefix. */
 const FILE_LEAF_EXTENSION = /\.(?:html?|xhtml|php|aspx?|jsp|cfm)$/i;
 
+/**
+ * Standard public applicant-tracking-system (ATS) host patterns commonly linked from an organization's
+ * own careers page. Intended for use with {@link CreateSingleOrgExternalDestinationOptions} so a
+ * single-organization website crawl can follow one hop onto a hosted careers portal while staying
+ * strictly scoped to that organization's tenant path prefix (`ScopeToLandingPathPrefix: true`).
+ */
+export const COMMON_PUBLIC_ATS_HOST_PATTERNS: readonly string[] = Object.freeze([
+    'boards.greenhouse.io',
+    'job-boards.greenhouse.io',
+    'jobs.lever.co',
+    '*.bamboohr.com',
+    '*.myworkdayjobs.com',
+    'jobs.ashbyhq.com',
+    '*.icims.com',
+    '*.jazzhr.com',
+    'apply.workable.com',
+    'jobs.smartrecruiters.com',
+    'jobs.jobvite.com',
+    '*.breezy.hr',
+    '*.recruitee.com',
+    'recruiting.paylocity.com',
+    '*.paycomonline.net',
+    '*.ultipro.com',
+    '*.dayforcehcm.com',
+    '*.applicantpro.com',
+    '*.clearcompany.com',
+]);
+
+/**
+ * Builds bounded, SSRF-hardened {@link ExternalDestinationOptions} for crawling a single organization's
+ * primary website plus at most one off-site hosted portal (such as an ATS career board).
+ *
+ * Defaults:
+ * - `MaxExternalHops: 1` (never chains from the portal onto third-party sites)
+ * - `MaxExternalHosts: 1` (at most one external portal origin per crawl)
+ * - `ScopeToLandingPathPrefix: true` (multi-tenant portals stay locked to the landing tenant's prefix)
+ * - `IncludeIframeSources: true` (discovers embedded `<iframe src="...">` job boards)
+ * - `EnforceSSRFGuard: true` (DNS-backed public IP validation on every external transition)
+ *
+ * Passing `undefined` for `allowedHostPatterns` uses {@link COMMON_PUBLIC_ATS_HOST_PATTERNS}; passing
+ * an explicit empty array `[]` preserves fail-closed behavior unless `overrides.AllowExternalHost` or
+ * `overrides.AllowAnyPublicExternalHost` is explicitly provided.
+ */
+export function CreateSingleOrgExternalDestinationOptions(
+    allowedHostPatterns?: readonly string[],
+    overrides?: Partial<ExternalDestinationOptions>,
+): ExternalDestinationOptions {
+    const resolvedPatterns =
+        overrides?.AllowedHostPatterns !== undefined
+            ? [...overrides.AllowedHostPatterns]
+            : allowedHostPatterns !== undefined
+              ? [...allowedHostPatterns]
+              : [...COMMON_PUBLIC_ATS_HOST_PATTERNS];
+
+    return {
+        MaxExternalHops: 1,
+        MaxExternalHosts: 1,
+        ScopeToLandingPathPrefix: true,
+        IncludeIframeSources: true,
+        EnforceSSRFGuard: true,
+        ...overrides,
+        AllowedHostPatterns: resolvedPatterns,
+    };
+}
+
 /** Context supplied to {@link ExternalDestinationOptions.AllowExternalHost}. */
 export interface ExternalDestinationContext {
     /** Seed URL of the crawl. */

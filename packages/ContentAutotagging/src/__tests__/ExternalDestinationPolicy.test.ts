@@ -3,6 +3,8 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import {
+    COMMON_PUBLIC_ATS_HOST_PATTERNS,
+    CreateSingleOrgExternalDestinationOptions,
     DeriveExternalRootURL,
     ExternalDestinationPolicy,
     HostMatchesPattern,
@@ -375,5 +377,78 @@ describe('WebsiteCrawl — bounded single-hop external destination crawling', ()
             'https://boards.greenhouse.io/acme/jobs/1',
         ]);
         expect(reads).not.toContain('https://jobs.lever.co/acme');
+    });
+
+    it('CreateSingleOrgExternalDestinationOptions defaults to bounded single-org public ATS crawling and preserves fail-closed empty allowlists', async () => {
+        const defaultOpts = CreateSingleOrgExternalDestinationOptions(undefined, { UrlValidator: mockPublicValidator });
+        expect(defaultOpts.MaxExternalHops).toBe(1);
+        expect(defaultOpts.MaxExternalHosts).toBe(1);
+        expect(defaultOpts.ScopeToLandingPathPrefix).toBe(true);
+        expect(defaultOpts.IncludeIframeSources).toBe(true);
+        expect(defaultOpts.EnforceSSRFGuard).toBe(true);
+        expect(defaultOpts.AllowedHostPatterns).toEqual(COMMON_PUBLIC_ATS_HOST_PATTERNS);
+
+        const defaultPolicy = new ExternalDestinationPolicy(defaultOpts);
+        const allowedGreenhouse = await defaultPolicy.EvaluateTransition(
+            'https://org.test/careers',
+            'https://boards.greenhouse.io/org-acme',
+            {
+                SeedURL: 'https://org.test/careers',
+                RootURL: 'https://org.test/',
+                CurrentExternalHops: 0,
+                NextExternalHops: 1,
+                TransitionKind: 'link',
+                AdmittedExternalOrigins: [],
+            },
+        );
+        expect(allowedGreenhouse.Allowed).toBe(true);
+        expect(allowedGreenhouse.ExternalRootURL).toBe('https://boards.greenhouse.io/org-acme');
+
+        const allowedWorkday = await defaultPolicy.EvaluateTransition(
+            'https://org.test/careers',
+            'https://orgacme.wd5.myworkdayjobs.com/External_Careers',
+            {
+                SeedURL: 'https://org.test/careers',
+                RootURL: 'https://org.test/',
+                CurrentExternalHops: 0,
+                NextExternalHops: 1,
+                TransitionKind: 'link',
+                AdmittedExternalOrigins: [],
+            },
+        );
+        expect(allowedWorkday.Allowed).toBe(true);
+        expect(allowedWorkday.ExternalRootURL).toBe('https://orgacme.wd5.myworkdayjobs.com/External_Careers');
+
+        const rejectedUnlisted = await defaultPolicy.EvaluateTransition(
+            'https://org.test/careers',
+            'https://evil-greenhouse.io/org-acme',
+            {
+                SeedURL: 'https://org.test/careers',
+                RootURL: 'https://org.test/',
+                CurrentExternalHops: 0,
+                NextExternalHops: 1,
+                TransitionKind: 'link',
+                AdmittedExternalOrigins: [],
+            },
+        );
+        expect(rejectedUnlisted.Allowed).toBe(false);
+
+        // Explicit empty allowlist MUST fail closed rather than silently falling back to defaults.
+        const emptyPolicy = new ExternalDestinationPolicy(
+            CreateSingleOrgExternalDestinationOptions([], { UrlValidator: mockPublicValidator }),
+        );
+        const rejectedWhenEmpty = await emptyPolicy.EvaluateTransition(
+            'https://org.test/careers',
+            'https://boards.greenhouse.io/org-acme',
+            {
+                SeedURL: 'https://org.test/careers',
+                RootURL: 'https://org.test/',
+                CurrentExternalHops: 0,
+                NextExternalHops: 1,
+                TransitionKind: 'link',
+                AdmittedExternalOrigins: [],
+            },
+        );
+        expect(rejectedWhenEmpty.Allowed).toBe(false);
     });
 });
