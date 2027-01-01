@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
     ConversationUtility,
     FindMarkdownCodeRanges,
-    MAX_APP_NAV_PARAMS,
     NormalizeAppNavPayload,
     ParseAppNavQueryString,
     ParseMessageCitations,
@@ -13,6 +12,7 @@ import {
     ScanWikiCitationTokens,
     type MentionContent,
 } from '../index';
+import { MAX_APP_NAV_PARAMS } from '@memberjunction/global';
 
 describe('App Navigation Chips — parsing, sanitization & plain-text conversion', () => {
     it('parses relaxed JSON @{type:"app",...} with unquoted keys and strict JSON @{"type":"app",...}', () => {
