@@ -474,6 +474,13 @@
       </div>
     </div>
   } @else if (BookingLinks.length > 0) {
+    <div
+      class="mj-sched-sr-only"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      data-testid="sched-copy-status"
+    >{{ CopyStatusAnnouncement }}</div>
     <div class="mj-sched-links-grid" data-testid="sched-booking-links-list">
       @for (link of BookingLinks; track link.ID) {
         <div
@@ -512,11 +519,18 @@
             <button
               type="button"
               class="mj-sched-btn mj-sched-btn--sm"
+              [class.mj-sched-btn--copied]="IsBookingLinkCopied(link)"
               data-testid="sched-copy-link-btn"
+              [attr.aria-label]="'Copy ' + link.Name + ' booking link'"
               (click)="CopyBookingLink(link)"
             >
-              <i class="fa-regular fa-copy" aria-hidden="true"></i>
-              Copy Link
+              @if (IsBookingLinkCopied(link)) {
+                <i class="fa-solid fa-check" aria-hidden="true"></i>
+                Copied!
+              } @else {
+                <i class="fa-regular fa-copy" aria-hidden="true"></i>
+                Copy Link
+              }
             </button>
             <button
               type="button"

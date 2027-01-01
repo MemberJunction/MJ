@@ -64,6 +64,7 @@ export interface InboxSchedulingNotificationEvent {
 
 const COLLEAGUE_SEARCH_MAX_ROWS = 8; // Limits autocomplete dropdown suggestions per keystroke
 const COLLEAGUE_SEARCH_DEBOUNCE_MS = 220; // Debounce delay before issuing MJ: Users RunView search
+const COPY_CONFIRMATION_DURATION_MS = 2000; // Visual "Copied!" confirmation duration in milliseconds
 const MS_PER_DAY = 24 * 60 * 60 * 1000; // Standard 24-hour day in milliseconds
 
 /**
@@ -116,6 +117,7 @@ export class MJInboxSchedulingPanelComponent
   private previewLoadSeq = 0;
   private colleagueSearchSeq = 0;
   private colleagueSearchTimer: ReturnType<typeof setTimeout> | null = null;
+  private copiedFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
   private eventSlugEditedManually = false;
 
   private teamController: TeamSchedulerController | null = null;
@@ -183,6 +185,8 @@ export class MJInboxSchedulingPanelComponent
   public ShowCreateLinkForm = false;
   public IsCreatingLink = false;
   public TogglingBookingLinkID: string | null = null;
+  public CopiedBookingLinkID: string | null = null;
+  public CopyStatusAnnouncement = '';
   public CreateLinkError: string | null = null;
   public NewLinkDraft: NewBookingLinkDraft = this.createInitialLinkDraft();
 
@@ -241,6 +245,10 @@ export class MJInboxSchedulingPanelComponent
     if (this.colleagueSearchTimer !== null) {
       clearTimeout(this.colleagueSearchTimer);
       this.colleagueSearchTimer = null;
+    }
+    if (this.copiedFeedbackTimer !== null) {
+      clearTimeout(this.copiedFeedbackTimer);
+      this.copiedFeedbackTimer = null;
     }
     this.destroyTeamController();
     this.destroyBookingController();
@@ -643,13 +651,107 @@ export class MJInboxSchedulingPanelComponent
 
   public async CopyBookingLink(link: MJSchedulingEventTypeEntity): Promise<void> {
     const url = this.BuildBookingLinkUrl(link.ProfileSlug, link.EventSlug);
-    try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(url);
-      }
+    const copied = await this.copyTextToClipboard(url);
+    if (this.destroyed) {
+      return;
+    }
+    if (copied) {
+      this.markBookingLinkCopied(link.ID, url);
       this.Notification.emit({ Message: `Copied ${url}`, Style: 'success' });
-    } catch {
+    } else {
+      this.clearCopiedFeedback();
+      this.CopyStatusAnnouncement = `Unable to copy automatically. Booking link: ${url}`;
       this.Notification.emit({ Message: `Booking link: ${url}`, Style: 'info' });
+      this.cdr.markForCheck();
+    }
+  }
+
+  public IsBookingLinkCopied(link: MJSchedulingEventTypeEntity): boolean {
+    return Boolean(this.CopiedBookingLinkID && UUIDsEqual(this.CopiedBookingLinkID, link.ID));
+  }
+
+  private markBookingLinkCopied(linkID: string, url: string): void {
+    if (this.copiedFeedbackTimer !== null) {
+      clearTimeout(this.copiedFeedbackTimer);
+      this.copiedFeedbackTimer = null;
+    }
+    this.CopiedBookingLinkID = linkID;
+    // Clear then re-apply on next microtask when repeating the exact same text so aria-live re-announces
+    const announcement = `Copied booking link ${url}`;
+    if (this.CopyStatusAnnouncement === announcement) {
+      this.CopyStatusAnnouncement = '';
+      this.cdr.markForCheck();
+      queueMicrotask(() => {
+        if (!this.destroyed) {
+          this.CopyStatusAnnouncement = announcement;
+          this.cdr.markForCheck();
+        }
+      });
+    } else {
+      this.CopyStatusAnnouncement = announcement;
+    }
+    this.copiedFeedbackTimer = setTimeout(() => {
+      this.copiedFeedbackTimer = null;
+      if (!this.destroyed) {
+        this.CopiedBookingLinkID = null;
+        this.cdr.markForCheck();
+      }
+    }, COPY_CONFIRMATION_DURATION_MS);
+    this.cdr.markForCheck();
+  }
+
+  private clearCopiedFeedback(): void {
+    if (this.copiedFeedbackTimer !== null) {
+      clearTimeout(this.copiedFeedbackTimer);
+      this.copiedFeedbackTimer = null;
+    }
+    this.CopiedBookingLinkID = null;
+  }
+
+  private async copyTextToClipboard(text: string): Promise<boolean> {
+    if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fall back to execCommand when Clipboard API rejects (e.g. HTTP, Electron, sandbox)
+      }
+    }
+    return this.copyViaLegacyExecCommand(text);
+  }
+
+  private copyViaLegacyExecCommand(text: string): boolean {
+    if (typeof document === 'undefined' || !document.body || typeof document.execCommand !== 'function') {
+      return false;
+    }
+    const previousActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.setAttribute('aria-hidden', 'true');
+    textarea.tabIndex = -1;
+    textarea.style.position = 'fixed';
+    textarea.style.top = '0';
+    textarea.style.left = '-9999px';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+    document.body.appendChild(textarea);
+    try {
+      textarea.focus({ preventScroll: true });
+      textarea.select();
+      textarea.setSelectionRange(0, text.length);
+      return Boolean(document.execCommand('copy'));
+    } catch {
+      return false;
+    } finally {
+      textarea.remove();
+      if (previousActive && typeof previousActive.focus === 'function') {
+        try {
+          previousActive.focus({ preventScroll: true });
+        } catch {
+          // Ignore focus restore failures on detached elements
+        }
+      }
     }
   }
 
@@ -1323,9 +1425,21 @@ export class MJInboxSchedulingPanelComponent
     return null;
   }
 
+  /** Copy Link button helper: resolves base origin + optional base href sub-path (e.g. `/explorer`). */
   private resolvePublicBookingOrigin(): string {
     if (this._publicBookingHostUrl.trim()) {
       return this._publicBookingHostUrl.trim().replace(/\/+$/, '');
+    }
+    if (typeof document !== 'undefined' && document.baseURI) {
+      try {
+        const parsed = new URL(document.baseURI);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          const basePath = parsed.pathname.replace(/\/+$/, '');
+          return `${parsed.origin}${basePath}`;
+        }
+      } catch {
+        // Fall through to location.origin
+      }
     }
     if (typeof globalThis.location !== 'undefined' && globalThis.location?.origin) {
       return globalThis.location.origin;
