@@ -75,6 +75,8 @@ export const GR_COVERAGE_MANIFEST_CLAIMS = {
         'CreateScopedAttachmentUploadToken',
         'FinalizeScopedAttachmentUpload',
         'HandleAgentActionableCommand',
+        'GetNotificationClientConfig',
+        'ReportNotificationClientPresence',
     ],
     authNegative: [
         'UpdateClientToolDefinitions',
@@ -91,6 +93,8 @@ export const GR_COVERAGE_MANIFEST_CLAIMS = {
         'CreateScopedAttachmentUploadToken',
         'FinalizeScopedAttachmentUpload',
         'HandleAgentActionableCommand',
+        'GetNotificationClientConfig',
+        'ReportNotificationClientPresence',
         'RunRuntimeSchemaUpdate',
         'RunRuntimeSchemaUpdateBatch',
         'PreviewRuntimeSchemaUpdate',
@@ -272,6 +276,19 @@ export const HIGH_RISK_UNAUTH_PROBES: readonly ResolverAuthProbe[] = [
         Variables: {
             commandJSON: JSON.stringify({ type: 'request:binding', label: 'z_neg_probe' }),
         },
+    },
+    {
+        Label: 'NotificationClientConfigResolver.GetNotificationClientConfig',
+        ResolverFile: 'NotificationClientConfigResolver.ts',
+        OperationField: 'GetNotificationClientConfig',
+        Query: 'query { GetNotificationClientConfig { WebPushEnabled VapidPublicKey MinPrivacyMode } }',
+    },
+    {
+        Label: 'NotificationClientConfigResolver.ReportNotificationClientPresence',
+        ResolverFile: 'NotificationClientConfigResolver.ts',
+        OperationField: 'ReportNotificationClientPresence',
+        Query: 'mutation($sid: String!, $kind: String!, $focused: Boolean!) { ReportNotificationClientPresence(SessionID: $sid, ClientKind: $kind, Focused: $focused) { Success ErrorMessage } }',
+        Variables: { sid: PEN_IT_UUIDS.NonexistentSessionID, kind: 'browser', focused: true },
     },
 ];
 
@@ -964,6 +981,42 @@ export async function CheckGr4IdorAndScratchIsolation(ctx: IntegrationCheckConte
         ) {
             findings.push(
                 `RunAIAgentResolver.HandleAgentActionableCommand (authenticated positive control): unexpected response (HTTP ${actionableCmdRes.Status}, body=${actionableCmdRes.RawBody.slice(0, 180)})`
+            );
+        }
+
+        // Notification client config & presence probes (IT-MJ-0351 happy-path):
+        const notifConfigRes = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: 'query { GetNotificationClientConfig { WebPushEnabled VapidPublicKey MinPrivacyMode } }',
+            Headers: headersA,
+        });
+        const notifConfigPayload = notifConfigRes.Data?.GetNotificationClientConfig as
+            | { WebPushEnabled?: boolean; MinPrivacyMode?: string }
+            | undefined;
+        if (
+            notifConfigRes.Status !== 200 ||
+            notifConfigRes.Errors.length > 0 ||
+            typeof notifConfigPayload?.WebPushEnabled !== 'boolean'
+        ) {
+            findings.push(
+                `NotificationClientConfigResolver.GetNotificationClientConfig (authenticated positive control): unexpected response (HTTP ${notifConfigRes.Status}, body=${notifConfigRes.RawBody.slice(0, 180)})`
+            );
+        }
+
+        const notifPresenceRes = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: 'mutation($sid: String!, $kind: String!, $focused: Boolean!) { ReportNotificationClientPresence(SessionID: $sid, ClientKind: $kind, Focused: $focused, Disconnected: true) { Success ErrorMessage } }',
+            Variables: { sid: 'pen-it-presence-probe', kind: 'browser', focused: false },
+            Headers: headersA,
+        });
+        const notifPresencePayload = notifPresenceRes.Data?.ReportNotificationClientPresence as
+            | { Success?: boolean }
+            | undefined;
+        if (
+            notifPresenceRes.Status !== 200 ||
+            notifPresenceRes.Errors.length > 0 ||
+            notifPresencePayload?.Success !== true
+        ) {
+            findings.push(
+                `NotificationClientConfigResolver.ReportNotificationClientPresence (authenticated positive control): unexpected response (HTTP ${notifPresenceRes.Status}, body=${notifPresenceRes.RawBody.slice(0, 180)})`
             );
         }
 

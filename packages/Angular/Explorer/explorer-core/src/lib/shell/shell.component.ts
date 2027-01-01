@@ -2011,6 +2011,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           });
         })
       );
+      void this.bootstrapNotificationClientConfigAndPresence();
     }
 
     // Subscribe to active app changes
@@ -4119,6 +4120,16 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.userMenu?.Destroy();
     this.desktopCompanionSync?.Stop();
     this.desktopCompanionUser$?.complete();
+    if (this.presenceHeartbeatTimer) {
+      clearInterval(this.presenceHeartbeatTimer);
+      this.presenceHeartbeatTimer = null;
+    }
+    if (this.presenceCleanupFns) {
+      for (const cleanup of this.presenceCleanupFns) {
+        cleanup();
+      }
+      this.presenceCleanupFns.length = 0;
+    }
     if (this.recentlyClosedDesktopTabs) {
       this.recentlyClosedDesktopTabs.length = 0;
     }
@@ -5242,12 +5253,122 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    */
   async OnLogout(): Promise<void> {
     this.UserMenuVisible = false;
+    // Wait (bounded to 3s) for Web Push unsubscribe & presence disconnect BEFORE tearing down auth tokens
+    // so a shared browser does not continue receiving the previous user's notifications.
+    const LOGOUT_CLEANUP_TIMEOUT_MS = 3000; // Bounded grace timeout so logout never hangs on slow networks
+    await Promise.race([
+      Promise.allSettled([
+        this.osNotificationService?.UnsubscribeWebPush({ Provider: this.ProviderToUse }) ?? Promise.resolve(true),
+        this.reportNotificationPresence(false, true),
+      ]),
+      new Promise<void>((resolve) => setTimeout(resolve, LOGOUT_CLEANUP_TIMEOUT_MS)),
+    ]);
     // Global sign-out: the only place a Meet session is cleared without its owner's token.
     this.meetActiveSession?.ForceClearSession();
     this.publishDesktopCompanionUser(null);
     this.authBase.logout();
     localStorage.removeItem('auth');
     localStorage.removeItem('claims');
+  }
+
+  private readonly notificationPresenceSessionId = `mj-client-${ShellComponent.generatePresenceSessionToken()}`;
+  private presenceCleanupFns: Array<() => void> = [];
+  private presenceHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
+  private static generatePresenceSessionToken(): string {
+    const cryptoObj = globalThis.crypto;
+    if (typeof cryptoObj?.randomUUID === 'function') {
+      return cryptoObj.randomUUID();
+    }
+    if (typeof cryptoObj?.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      cryptoObj.getRandomValues(bytes);
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    return `${Date.now().toString(36)}`;
+  }
+
+  /**
+   * Fetches client-safe Web Push / privacy floor config (`GetNotificationClientConfig`), syncs any
+   * existing Web Push subscription, and attaches focus/visibility presence heartbeats (Decision A5).
+   */
+  private async bootstrapNotificationClientConfigAndPresence(): Promise<void> {
+    const provider = this.ProviderToUse;
+    if (provider instanceof GraphQLDataProvider) {
+      try {
+        const res = await provider.ExecuteGQL(
+          `query GetNotificationClientConfig {
+            GetNotificationClientConfig {
+              WebPushEnabled
+              VapidPublicKey
+              MinPrivacyMode
+            }
+          }`,
+          {}
+        ) as { GetNotificationClientConfig?: { WebPushEnabled: boolean; VapidPublicKey: string | null; MinPrivacyMode?: 'Full' | 'TitleOnly' | 'Generic' } };
+        const cfg = res?.GetNotificationClientConfig;
+        if (cfg && this.osNotificationService) {
+          this.osNotificationService.ConfigureWebPush(cfg);
+          await this.osNotificationService.SyncExistingWebPushSubscription({ Provider: provider });
+        }
+      } catch {
+        // Non-fatal: older servers or unconfigured deployments may not expose Web Push config.
+      }
+    }
+    this.attachNotificationPresenceHeartbeats();
+  }
+
+  private attachNotificationPresenceHeartbeats(): void {
+    if (typeof window === 'undefined' || typeof document === 'undefined' || this.presenceCleanupFns.length > 0) {
+      return;
+    }
+    const PRESENCE_HEARTBEAT_INTERVAL_MS = 30_000; // 30s focus heartbeat within Decision A5 60s active window
+    const sendState = (): void => {
+      const focused = !document.hidden && (typeof document.hasFocus === 'function' ? document.hasFocus() : true);
+      void this.reportNotificationPresence(focused, false);
+    };
+    const onFocus = (): void => void this.reportNotificationPresence(true, false);
+    const onBlur = (): void => void this.reportNotificationPresence(false, false);
+    const onUnload = (): void => void this.reportNotificationPresence(false, true);
+
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', sendState);
+    window.addEventListener('beforeunload', onUnload);
+
+    this.presenceCleanupFns.push(
+      () => window.removeEventListener('focus', onFocus),
+      () => window.removeEventListener('blur', onBlur),
+      () => document.removeEventListener('visibilitychange', sendState),
+      () => window.removeEventListener('beforeunload', onUnload),
+    );
+    sendState();
+    this.presenceHeartbeatTimer = setInterval(sendState, PRESENCE_HEARTBEAT_INTERVAL_MS);
+  }
+
+  private async reportNotificationPresence(focused: boolean, disconnected: boolean): Promise<void> {
+    const provider = this.ProviderToUse;
+    if (!(provider instanceof GraphQLDataProvider)) {
+      return;
+    }
+    const clientKind = this.osNotificationService?.HostKind === 'electron' ? 'desktop' : 'browser';
+    try {
+      await provider.ExecuteGQL(
+        `mutation ReportNotificationClientPresence($SessionID: String!, $ClientKind: String!, $Focused: Boolean!, $Disconnected: Boolean) {
+          ReportNotificationClientPresence(SessionID: $SessionID, ClientKind: $ClientKind, Focused: $Focused, Disconnected: $Disconnected) {
+            Success
+          }
+        }`,
+        {
+          SessionID: this.notificationPresenceSessionId,
+          ClientKind: clientKind,
+          Focused: focused,
+          Disconnected: disconnected,
+        }
+      );
+    } catch {
+      // Presence heartbeat is best-effort; never interrupt UI interactions.
+    }
   }
 
   /** @deprecated Use {@link OnLogout}. */

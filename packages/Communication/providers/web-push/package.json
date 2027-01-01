@@ -1,0 +1,32 @@
+{
+  "name": "@memberjunction/communication-web-push",
+  "license": "BUSL-1.1",
+  "type": "module",
+  "version": "6.3.0-edge.8",
+  "description": "Web Push (VAPID / RFC 8291 + RFC 8292) notification provider for MemberJunction Communication framework",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist/**/*"
+  ],
+  "scripts": {
+    "build": "tsc && tsc-alias -f",
+    "clean": "rimraf dist",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@memberjunction/communication-types": "6.3.0-edge.8",
+    "@memberjunction/core": "6.3.0-edge.8",
+    "@memberjunction/global": "6.3.0-edge.8",
+    "dotenv": "^17.2.4",
+    "env-var": "^7.4.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "rimraf": "^6.1.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  }
+}

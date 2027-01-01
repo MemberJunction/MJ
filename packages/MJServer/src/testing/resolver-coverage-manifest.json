@@ -4,8 +4,8 @@
     "packages/MJServer/src/resolvers",
     "packages/MJServer/src/generic"
   ],
-  "resolverFileCount": 85,
-  "operationCount": 392,
+  "resolverFileCount": 86,
+  "operationCount": 394,
   "debtBaseline": {
     "description": "Transitional shrink-only baseline for legacy uncovered GraphQL operations. All new operations MUST ship with happy-path and auth-negative coverage; do not add operations or raise ceilings.",
     "maxMissingHappyPath": 375,
@@ -1423,6 +1423,19 @@
       "authNegativeTestIds": [],
       "uncoveredReason": "Only probed anonymously (HTTP 401 middleware) or via auth-layer token rejection; resolver-level negative probe pending."
     },
+    "GetNotificationClientConfig": {
+      "resolverFile": "NotificationClientConfigResolver.ts",
+      "sourceDir": "resolvers",
+      "kind": "Query",
+      "happyPathCovered": true,
+      "happyPathTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
+    },
     "GetQueryData": {
       "resolverFile": "QueryResolver.ts",
       "sourceDir": "resolvers",
@@ -2796,6 +2809,19 @@
       "happyPathTestIds": [],
       "authNegativeCovered": false,
       "authNegativeTestIds": []
+    },
+    "ReportNotificationClientPresence": {
+      "resolverFile": "NotificationClientConfigResolver.ts",
+      "sourceDir": "resolvers",
+      "kind": "Mutation",
+      "happyPathCovered": true,
+      "happyPathTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "RequestParticipantUnmute": {
       "resolverFile": "MeetingResolver.ts",

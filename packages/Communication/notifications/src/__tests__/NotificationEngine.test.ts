@@ -1655,4 +1655,71 @@ describe('NotificationEngine — Native OS Notifications (A1 desktopOS, A4 priva
     expect(dispatchPushSpy).not.toHaveBeenCalled();
     expect(dispatched).toHaveLength(0);
   });
+
+  it('A2: dispatches WebPush devices under scope="web" and auto-deactivates on HTTP 410 / 404 expired subscriptions', async () => {
+    const { CommunicationEngine } = await import('@memberjunction/communication-engine');
+    CommunicationEngine.Instance.Providers.push({ Name: 'Web Push', Status: 'Active', SupportsSending: true } as unknown as never);
+    NotificationEngine.WebPushCredentials = {
+      subject: 'mailto:alerts@example.com',
+      publicKey: 'BPubKey',
+      privateKey: 'PrivKey',
+    };
+
+    const expiredWebDevice = {
+      ID: 'dev-web-expired',
+      UserID: 'user-1',
+      Platform: 'Web',
+      Provider: 'WebPush',
+      DeviceToken: 'https://fcm.googleapis.com/fcm/send/expired-1',
+      SubscriptionData: '{"endpoint":"https://fcm.googleapis.com/fcm/send/expired-1","keys":{"p256dh":"a","auth":"b"}}',
+      NotificationPrivacyMode: null,
+      IsActive: true,
+      LastError: null as string | null,
+      LastErrorAt: null as Date | null,
+      Save: vi.fn().mockResolvedValue(true),
+    };
+    const healthyWebDevice = {
+      ID: 'dev-web-ok',
+      UserID: 'user-1',
+      Platform: 'Web',
+      Provider: 'WebPush',
+      DeviceToken: 'https://fcm.googleapis.com/fcm/send/healthy-2',
+      SubscriptionData: '{"endpoint":"https://fcm.googleapis.com/fcm/send/healthy-2","keys":{"p256dh":"c","auth":"d"}}',
+      NotificationPrivacyMode: 'TitleOnly',
+      IsActive: true,
+      LastError: null as string | null,
+      LastErrorAt: null as Date | null,
+      Save: vi.fn().mockResolvedValue(true),
+    };
+    mockRunView
+      .mockResolvedValueOnce({ Success: true, Results: [expiredWebDevice, healthyWebDevice] })
+      .mockResolvedValueOnce({ Success: true, Results: [] });
+
+    const sendMock = CommunicationEngine.Instance.SendSingleMessage as unknown as ReturnType<typeof vi.fn>;
+    sendMock
+      .mockResolvedValueOnce({ Success: false, Error: 'WebPushSubscriptionExpired (HTTP 410): Gone' })
+      .mockResolvedValueOnce({ Success: true });
+
+    const typeEntity = notifType({ DefaultDesktopOS: true }) as unknown as import('@memberjunction/core-entities').MJUserNotificationTypeEntity;
+    const summary = await engine.DispatchPushNotifications(
+      { userId: 'user-1', typeNameOrId: 'Agent Feedback Request', title: 'Closed Tab Alert', message: 'Sensitive details' },
+      typeEntity,
+      callerUser,
+      'notif-web-1',
+      undefined,
+      'web',
+    );
+
+    expect(summary.Attempted).toBe(2);
+    expect(summary.Succeeded).toBe(1);
+    expect(summary.Deactivated).toBe(1);
+    expect(expiredWebDevice.IsActive).toBe(false);
+    expect(expiredWebDevice.LastError).toContain('HTTP 410');
+    expect(expiredWebDevice.Save).toHaveBeenCalledTimes(1);
+    // Second device had TitleOnly privacy mode
+    expect(sendMock.mock.calls[1][0]).toBe('Web Push');
+    expect(sendMock.mock.calls[1][2].Body).toBe('Open MemberJunction to view details.');
+
+    NotificationEngine.WebPushCredentials = undefined;
+  });
 });

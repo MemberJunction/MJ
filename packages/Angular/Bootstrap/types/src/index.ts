@@ -133,6 +133,12 @@ export interface MJEnvironmentConfig {
   enableServiceWorker?: boolean;
 
   /**
+   * Enables the composable Web Push + NGSW service worker (`mj-push-sw.js`) for closed-tab
+   * Browser Web Push alerts (Decision A2). Effective when `production` is also true.
+   */
+  enableWebPush?: boolean;
+
+  /**
    * Additional custom environment properties
    */
   [key: string]: string | number | boolean | null | undefined | object | Function;

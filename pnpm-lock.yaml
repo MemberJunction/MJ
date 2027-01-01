@@ -10503,6 +10503,9 @@ importers:
       '@angular/compiler-cli':
         specifier: 21.2.22
         version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
+      '@memberjunction/ng-test-utils':
+        specifier: 6.3.0-edge.8
+        version: link:../test-utils
       vitest:
         specifier: ^4.0.18
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
@@ -13393,6 +13396,31 @@ importers:
       twilio:
         specifier: ^5.12.1
         version: 5.12.1
+    devDependencies:
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
+  packages/Communication/providers/web-push:
+    dependencies:
+      '@memberjunction/communication-types':
+        specifier: 6.3.0-edge.8
+        version: link:../../base-types
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../MJCore
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.8
+        version: link:../../../MJGlobal
+      dotenv:
+        specifier: ^17.2.4
+        version: 17.2.4
+      env-var:
+        specifier: ^7.4.1
+        version: 7.5.0
     devDependencies:
       rimraf:
         specifier: ^5.0.10
@@ -16577,6 +16605,9 @@ importers:
       '@memberjunction/communication-types':
         specifier: 6.3.0-edge.8
         version: link:../Communication/base-types
+      '@memberjunction/communication-web-push':
+        specifier: 6.3.0-edge.8
+        version: link:../Communication/providers/web-push
       '@memberjunction/component-registry-client-sdk':
         specifier: 6.3.0-edge.8
         version: link:../ComponentRegistryClientSDK
@@ -19302,6 +19333,9 @@ importers:
       '@memberjunction/communication-types':
         specifier: 6.3.0-edge.8
         version: link:../Communication/base-types
+      '@memberjunction/communication-web-push':
+        specifier: 6.3.0-edge.8
+        version: link:../Communication/providers/web-push
       '@memberjunction/computer-use-engine':
         specifier: 6.3.0-edge.8
         version: link:../AI/MJComputerUse

@@ -1,5 +1,6 @@
 import { NgModule } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { OSNotificationPermissionBannerComponent } from '@memberjunction/ng-notifications';
 import {
   MJInboxConnectedWorkspaceComponent,
   MJInboxRecordTimelineComponent,
@@ -24,6 +25,7 @@ export { InboxMessageRecordOpener, InboxThreadRecordOpener, LoadInboxRecordOpene
   declarations: [InboxDashboardResourceComponent],
   imports: [
     CommonModule,
+    OSNotificationPermissionBannerComponent,
     MJInboxConnectedWorkspaceComponent,
     MJInboxRecordTimelineComponent,
   ],

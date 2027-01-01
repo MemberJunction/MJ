@@ -365,6 +365,7 @@ export * from './resolvers/PipelineProgressResolver.js';
 export * from './resolvers/IntegrationProgressResolver.js';
 export * from './resolvers/IdentityClaimRedemptionResolver.js';
 export * from './resolvers/UserAvatarResolver.js';
+export * from './resolvers/NotificationClientConfigResolver.js';
 export * from './resolvers/avatarInputValidation.js';
 export * from './resolvers/ClientToolRequestResolver.js';
 export * from './resolvers/AutotagPipelineResolver.js';
@@ -2524,6 +2525,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   NotificationEngine.SMSProviderNames = configInfo.notifications?.smsProviders;
   NotificationEngine.SMSMessageTypeName = configInfo.notifications?.smsMessageType;
   NotificationEngine.PushProviderName = configInfo.notifications?.pushProvider;
+  NotificationEngine.WebPushProviderName = configInfo.notifications?.webPushProvider;
+  NotificationEngine.WebPushCredentials = configInfo.notifications?.webPush;
   NotificationEngine.AppBaseUrl = configInfo.notifications?.appBaseUrl;
   NotificationEngine.AllowFallbackEmailWithoutTemplate = configInfo.notifications?.allowFallbackEmailWithoutTemplate;
   NotificationEngine.MinPrivacyMode = configInfo.notifications?.minPrivacyMode;

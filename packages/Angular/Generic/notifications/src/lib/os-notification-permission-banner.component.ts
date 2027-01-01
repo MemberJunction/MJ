@@ -1,3 +1,4 @@
+import { DOCUMENT } from '@angular/common';
 import {
     ChangeDetectionStrategy,
     ChangeDetectorRef,
@@ -15,7 +16,54 @@ import {
 } from '@memberjunction/interactive-component-types';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
-import { OSNotificationService } from './os-notification.service';
+import { DetectBrowserDeviceLabel, OSNotificationService, type WebPushClientConfig } from './os-notification.service';
+
+export interface BrowserNotificationRecoveryTip {
+    readonly BrowserName: string;
+    readonly Steps: string;
+}
+
+/**
+ * Pure helper returning browser-specific denied-state notification recovery instructions
+ * detected from `navigator.userAgent`.
+ */
+export function DetectBrowserNotificationRecoveryTip(userAgent: string | null | undefined): BrowserNotificationRecoveryTip {
+    const ua = typeof userAgent === 'string' ? userAgent : '';
+    if (/iPhone|iPad|iPod/i.test(ua)) {
+        return {
+            BrowserName: 'Safari (iOS)',
+            Steps: 'Add this app to your Home Screen first, then open iOS Settings -> Notifications -> MemberJunction and turn Allow Notifications on.',
+        };
+    }
+    if (/Edg\//i.test(ua)) {
+        return {
+            BrowserName: 'Microsoft Edge',
+            Steps: 'Click the lock/tune icon to the left of the address bar -> Permissions for this site -> Notifications -> Allow, then reload.',
+        };
+    }
+    if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) {
+        return {
+            BrowserName: 'Chrome',
+            Steps: 'Click the tune/lock icon to the left of the address bar -> Notifications -> Allow, then reload this tab.',
+        };
+    }
+    if (/Firefox\//i.test(ua)) {
+        return {
+            BrowserName: 'Firefox',
+            Steps: 'Click the lock/permissions icon in the address bar -> clear "Blocked" next to Send Notifications, then reload.',
+        };
+    }
+    if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) {
+        return {
+            BrowserName: 'Safari (macOS)',
+            Steps: 'Open Safari -> Settings -> Websites -> Notifications -> set this site to Allow.',
+        };
+    }
+    return {
+        BrowserName: 'your browser',
+        Steps: 'Open site permissions from the address bar, set Notifications to Allow, and return to this tab.',
+    };
+}
 
 /**
  * Display mode for {@link OSNotificationPermissionBannerComponent}:
@@ -43,6 +91,7 @@ export type OSNotificationBannerMode = 'banner' | 'settings';
 })
 export class OSNotificationPermissionBannerComponent implements OnInit, OnDestroy {
     private readonly osNotifications = inject(OSNotificationService);
+    private readonly doc = inject(DOCUMENT, { optional: true });
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly destroy$ = new Subject<void>();
 
@@ -79,9 +128,30 @@ export class OSNotificationPermissionBannerComponent implements OnInit, OnDestro
     public EnabledPreference = true;
     public Requesting = false;
     public TestSent = false;
+    public WebPushSubscribed = false;
+    public WebPushBusy = false;
+    public WebPushConfig: WebPushClientConfig = { WebPushEnabled: false, VapidPublicKey: null, MinPrivacyMode: 'Full' };
+    public WebPushError: string | null = null;
 
     public get HostKind(): OSNotificationHostKind {
         return this.osNotifications.HostKind;
+    }
+
+    /** Browser-specific denied-state recovery instructions detected from `navigator.userAgent`. */
+    public get DeniedRecoveryTip(): BrowserNotificationRecoveryTip {
+        const ua = this.doc?.defaultView?.navigator?.userAgent ?? '';
+        return DetectBrowserNotificationRecoveryTip(ua);
+    }
+
+    /** Friendly label for the current browser/device (e.g. "Chrome on macOS"). */
+    public get CurrentBrowserDeviceLabel(): string {
+        const ua = this.doc?.defaultView?.navigator?.userAgent ?? '';
+        return DetectBrowserDeviceLabel(ua);
+    }
+
+    /** True when Background Web Push (VAPID) controls should be shown in Settings mode. */
+    public get ShowWebPushControls(): boolean {
+        return this.Mode === 'settings' && this.HostKind !== 'electron' && this.WebPushConfig.WebPushEnabled && Boolean(this.WebPushConfig.VapidPublicKey);
     }
 
     /** True when the component should render in the current mode and permission state. */
@@ -157,6 +227,20 @@ export class OSNotificationPermissionBannerComponent implements OnInit, OnDestro
                 this.cdr.markForCheck();
             });
 
+        this.osNotifications.WebPushSubscribed$
+            ?.pipe(takeUntil(this.destroy$))
+            .subscribe((subscribed) => {
+                this.WebPushSubscribed = subscribed;
+                this.cdr.markForCheck();
+            });
+
+        this.osNotifications.WebPushConfig$
+            ?.pipe(takeUntil(this.destroy$))
+            .subscribe((cfg) => {
+                this.WebPushConfig = cfg;
+                this.cdr.markForCheck();
+            });
+
         void this.osNotifications.RefreshPermissionState();
     }
 
@@ -191,6 +275,46 @@ export class OSNotificationPermissionBannerComponent implements OnInit, OnDestro
     /** Toggles whether OS notifications are actively dispatched when permission is granted. */
     public OnToggleEnabled(): void {
         this.osNotifications.SetEnabledPreference(!this.EnabledPreference);
+    }
+
+    /** Subscribes this browser to closed-tab Web Push alerts via VAPID. */
+    public async OnEnableWebPushClick(): Promise<void> {
+        if (this.WebPushBusy || !this.WebPushConfig.VapidPublicKey) {
+            return;
+        }
+        this.WebPushBusy = true;
+        this.WebPushError = null;
+        this.cdr.markForCheck();
+        try {
+            const res = await this.osNotifications.SubscribeWebPush(this.WebPushConfig.VapidPublicKey, {
+                DeviceName: this.CurrentBrowserDeviceLabel,
+            });
+            if (!res.Success) {
+                this.WebPushError = res.ErrorMessage ?? 'Failed to enable background push.';
+            }
+        } finally {
+            this.WebPushBusy = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    /** Unsubscribes this browser from closed-tab Web Push and marks the device inactive. */
+    public async OnUnsubscribeWebPushClick(): Promise<void> {
+        if (this.WebPushBusy) {
+            return;
+        }
+        this.WebPushBusy = true;
+        this.WebPushError = null;
+        this.cdr.markForCheck();
+        try {
+            const ok = await this.osNotifications.UnsubscribeWebPush();
+            if (!ok) {
+                this.WebPushError = 'Could not unsubscribe this browser from background push.';
+            }
+        } finally {
+            this.WebPushBusy = false;
+            this.cdr.markForCheck();
+        }
     }
 
     /** Sends an immediate test OS notification (forcing OS display even while tab is focused). */

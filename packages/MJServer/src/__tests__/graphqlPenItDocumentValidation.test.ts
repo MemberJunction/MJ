@@ -227,6 +227,7 @@ function buildProbeValidationSchema(): GraphQLSchema {
         join(MJSERVER_SRC, 'resolvers/IntegrationDiscoveryResolver.ts'),
         join(MJSERVER_SRC, 'resolvers/RSUResolver.ts'),
         join(MJSERVER_SRC, 'resolvers/MCPResolver.ts'),
+        join(MJSERVER_SRC, 'resolvers/NotificationClientConfigResolver.ts'),
         join(MJSERVER_SRC, 'resolvers/PipelineProgressResolver.ts'),
         join(MJSERVER_SRC, 'resolvers/RealtimeSessionEventsResolver.ts'),
         join(MJSERVER_SRC, 'resolvers/SearchKnowledgeStreamResolver.ts'),
