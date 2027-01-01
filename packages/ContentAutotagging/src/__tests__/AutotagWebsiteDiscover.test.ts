@@ -66,6 +66,9 @@ vi.mock('@memberjunction/network-utils', async (importOriginal) => ({
 }));
 
 import { AutotagWebsite } from '../Websites/generic/AutotagWebsite';
+import { CreateSingleOrgExternalDestinationOptions, ExternalDestinationOptions } from '../Websites/generic/ExternalDestinationPolicy';
+import { ShallowCrawlOptions } from '../Websites/generic/PageSelectionStrategy';
+import { RobotsPolicyOptions } from '../Websites/generic/RobotsPolicy';
 import { CrawlFetchers, CrawlOptions, CrawlPage, ParsedPage, WebsiteCrawl } from '../Websites/generic/WebsiteCrawl';
 import { MAX_SITEMAP_BYTES, ReadStreamText, WebsiteCrawlFetchers } from '../Websites/generic/WebsiteCrawlFetchers';
 import { BasePageRenderer, BasePageRenderPolicy, DiscoverRequest, PageRenderRequest } from '@memberjunction/content-pipeline-base';
@@ -511,5 +514,174 @@ describe('AutotagWebsite.Discover: the crawl settings rank as the layers do (rev
             }),
         );
         expect(found).toEqual(DEPTH_0);
+    });
+});
+
+describe('AutotagWebsite.Discover: robots.txt obedience and single-org off-site ATS hook', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mockHttpHead.mockReset();
+        mockHttpGet.mockReset();
+        renders.length = 0;
+    });
+
+    function streamOf(html: string): ReadableStream<Uint8Array> {
+        return new ReadableStream({
+            start(controller) {
+                controller.enqueue(new TextEncoder().encode(html));
+                controller.close();
+            },
+        });
+    }
+
+    it('enforces ResolveRobotsPolicy on both root and off-site ATS origins, scopes to the single org tenant prefix, and never leaks root session headers', async () => {
+        const requestedUrls: Array<{ url: string; headers?: Record<string, string> }> = [];
+        const htmlPages: Record<string, string> = {
+            'https://assoc.test/careers':
+                '<html><body>' +
+                '<a href="/careers/private-draft">Private Draft</a>' +
+                '<a href="/careers/benefits">Benefits</a>' +
+                '<a href="https://boards.greenhouse.io/assoc-one">Open Positions</a>' +
+                '</body></html>',
+            'https://assoc.test/careers/private-draft': '<html><body>Secret</body></html>',
+            'https://assoc.test/careers/benefits': '<html><body>Benefits</body></html>',
+            'https://boards.greenhouse.io/assoc-one':
+                '<html><body>' +
+                '<a href="/assoc-one/jobs/101">Director of Membership</a>' +
+                '<a href="/assoc-one/admin/internal">Blocked ATS Path</a>' +
+                '<a href="/other-org/jobs/999">Sibling Tenant</a>' +
+                '<a href="https://jobs.lever.co/assoc-one">Second Hop Escape</a>' +
+                '</body></html>',
+            'https://boards.greenhouse.io/assoc-one/jobs/101': '<html><body><h1>Director of Membership</h1></body></html>',
+            'https://boards.greenhouse.io/assoc-one/admin/internal': '<html><body>Internal</body></html>',
+            'https://boards.greenhouse.io/other-org/jobs/999': '<html><body>Other Org</body></html>',
+            'https://jobs.lever.co/assoc-one': '<html><body>Second Hop</body></html>',
+        };
+        const textFiles: Record<string, string> = {
+            'https://assoc.test/robots.txt': 'User-agent: *\nDisallow: /careers/private-draft\n',
+            'https://boards.greenhouse.io/robots.txt': 'User-agent: *\nDisallow: /assoc-one/admin/\n',
+        };
+
+        mockHttpGet.mockImplementation(async (url: string, opts?: { ResponseType?: string; Headers?: Record<string, string> }) => {
+            requestedUrls.push({ url, headers: opts?.Headers });
+            if (opts?.ResponseType === 'text') {
+                const body = textFiles[url];
+                return body !== undefined
+                    ? { Ok: true, Status: 200, Url: url, Headers: { 'content-type': 'text/plain' }, Data: body }
+                    : { Ok: false, Status: 404, Url: url, Headers: { 'content-type': 'text/plain' }, Data: '' };
+            }
+            const html = htmlPages[url];
+            if (html === undefined) {
+                return { Ok: false, Status: 404, Url: url, Headers: { 'content-type': 'text/html' }, Data: null };
+            }
+            return { Ok: true, Status: 200, Url: url, Headers: { 'content-type': 'text/html; charset=utf-8' }, Data: streamOf(html) };
+        });
+
+        class CareersPortalWebsiteDriver extends AutotagWebsite {
+            protected override ResolveRobotsPolicy(): { RespectRobotsTxt: boolean; RobotsPolicy?: RobotsPolicyOptions } {
+                return { RespectRobotsTxt: true, RobotsPolicy: { UserAgent: 'MJBot/1.0' } };
+            }
+
+            protected override ResolveExternalDestination(): ExternalDestinationOptions {
+                return CreateSingleOrgExternalDestinationOptions(undefined, {
+                    UrlValidator: async () => undefined,
+                });
+            }
+        }
+
+        const driver = new CareersPortalWebsiteDriver();
+        const found: string[] = [];
+        const walkReq: DiscoverRequest = request({
+            ContentSourceID: 'S-CAREERS',
+            URL: 'https://assoc.test/careers',
+            Parameters: {},
+            Configuration: { Website: { MaxDepth: 3, CrawlDelayMs: 0 } },
+            Access: { Headers: { Authorization: 'Bearer root-secret', Cookie: 'sid=root-secret' } },
+        });
+        for await (const item of driver.Discover(walkReq) as AsyncGenerator<{ URL: string }, unknown>) {
+            found.push(item.URL);
+        }
+
+        expect(found).toEqual([
+            'https://assoc.test/careers',
+            'https://assoc.test/careers/benefits',
+            'https://boards.greenhouse.io/assoc-one',
+            'https://boards.greenhouse.io/assoc-one/jobs/101',
+        ]);
+
+        // Root & external robots.txt disallowed paths, sibling tenant, and 2nd hop must NEVER be fetched.
+        const fetchedUrlList = requestedUrls.map((r) => r.url);
+        expect(fetchedUrlList).not.toContain('https://assoc.test/careers/private-draft');
+        expect(fetchedUrlList).not.toContain('https://boards.greenhouse.io/assoc-one/admin/internal');
+        expect(fetchedUrlList).not.toContain('https://boards.greenhouse.io/other-org/jobs/999');
+        expect(fetchedUrlList).not.toContain('https://jobs.lever.co/assoc-one');
+
+        // Root-origin requests MUST carry the session Authorization and Cookie headers.
+        const rootRequests = requestedUrls.filter((r) => r.url.startsWith('https://assoc.test'));
+        expect(rootRequests.length).toBeGreaterThan(0);
+        for (const req of rootRequests) {
+            expect(req.headers?.Authorization).toBe('Bearer root-secret');
+            expect(req.headers?.Cookie).toBe('sid=root-secret');
+        }
+
+        // Root session Authorization & Cookie headers must NEVER leak to the external ATS host (pages or robots.txt).
+        const externalRequests = requestedUrls.filter((r) => r.url.startsWith('https://boards.greenhouse.io'));
+        expect(externalRequests.length).toBeGreaterThan(0);
+        for (const req of externalRequests) {
+            expect(req.headers?.Authorization).toBeUndefined();
+            expect(req.headers?.Cookie).toBeUndefined();
+        }
+    });
+
+    it('wires ResolvePageSelection through AutotagWebsite.Discover to filter deep crawl targets', async () => {
+        const htmlPages: Record<string, string> = {
+            'https://assoc.test/': '<html><body><a href="/careers">Careers</a><a href="/blog">Blog</a></body></html>',
+            'https://assoc.test/careers': '<html><body><a href="/careers/ceo">CEO Role</a></body></html>',
+            'https://assoc.test/careers/ceo': '<html><body><h1>Chief Executive Officer</h1></body></html>',
+            'https://assoc.test/blog': '<html><body><a href="/blog/post-1">Post 1</a></body></html>',
+            'https://assoc.test/blog/post-1': '<html><body>Blog Post</body></html>',
+        };
+        mockHttpGet.mockImplementation(async (url: string, opts?: { ResponseType?: string }) => {
+            if (opts?.ResponseType === 'text') {
+                return { Ok: false, Status: 404, Url: url, Headers: { 'content-type': 'text/plain' }, Data: '' };
+            }
+            const html = htmlPages[url];
+            return html !== undefined
+                ? { Ok: true, Status: 200, Url: url, Headers: { 'content-type': 'text/html; charset=utf-8' }, Data: streamOf(html) }
+                : { Ok: false, Status: 404, Url: url, Headers: { 'content-type': 'text/html' }, Data: null };
+        });
+
+        class CareersSelectiveDriver extends AutotagWebsite {
+            protected override ResolvePageSelection(): ShallowCrawlOptions {
+                return {
+                    ShallowMaxDepth: 0,
+                    ShallowMaxPages: 5,
+                    Strategy: {
+                        SelectPagesToInvestigate: async () => ({
+                            SelectedPages: [{ URL: 'https://assoc.test/careers', MaxDepth: 2 }],
+                            DeepMaxDepth: 2,
+                            DeepPageBudget: 5,
+                        }),
+                    },
+                };
+            }
+        }
+
+        const found: string[] = [];
+        for await (const item of new CareersSelectiveDriver().Discover(
+            request({
+                ContentSourceID: 'S-SELECT',
+                URL: 'https://assoc.test/',
+                Parameters: {},
+                Configuration: { Website: { MaxDepth: 3, CrawlDelayMs: 0 } },
+                Access: undefined,
+            }),
+        ) as AsyncGenerator<{ URL: string }, unknown>) {
+            found.push(item.URL);
+        }
+
+        expect(found).toContain('https://assoc.test/careers');
+        expect(found).toContain('https://assoc.test/careers/ceo');
+        expect(found).not.toContain('https://assoc.test/blog/post-1');
     });
 });

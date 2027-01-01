@@ -24,6 +24,307 @@ const BLOCKED_HOSTNAME_SUFFIXES: readonly string[] = ['.localhost', '.local', '.
 /** File extensions treated as document endpoints when deriving a landing directory path prefix. */
 const FILE_LEAF_EXTENSION = /\.(?:html?|xhtml|php|aspx?|jsp|cfm)$/i;
 
+/**
+ * Standard public applicant-tracking-system (ATS) host patterns commonly linked from an organization's
+ * own careers page, where each organization's postings are isolated either by a dedicated subdomain
+ * (`*.bamboohr.com`, `*.myworkdayjobs.com`, `*.applytojob.com`, etc.) or by a non-root tenant path
+ * prefix on a shared host (`boards.greenhouse.io/<tenant>`, `jobs.lever.co/<tenant>`, etc.).
+ *
+ * Query-parameter-only multi-tenant portals are intentionally excluded from this default allowlist.
+ * Intended for use with {@link CreateSingleOrgExternalDestinationOptions}.
+ */
+export const COMMON_PUBLIC_ATS_HOST_PATTERNS: readonly string[] = Object.freeze([
+    'boards.greenhouse.io',
+    'job-boards.greenhouse.io',
+    'jobs.lever.co',
+    'jobs.ashbyhq.com',
+    'apply.workable.com',
+    'jobs.smartrecruiters.com',
+    'careers.smartrecruiters.com',
+    'jobs.jobvite.com',
+    '*.bamboohr.com',
+    '*.myworkdayjobs.com',
+    '*.icims.com',
+    '*.applytojob.com',
+    '*.breezy.hr',
+    '*.recruitee.com',
+    '*.applicantpro.com',
+    '*.clearcompany.com',
+]);
+
+/**
+ * Known same-vendor ATS host alias groups where two hostnames serve the exact same tenant
+ * (e.g. `boards.greenhouse.io/<org>` ↔ `job-boards.greenhouse.io/<org>`,
+ * `careers.smartrecruiters.com/<org>` ↔ `jobs.smartrecruiters.com/<org>`).
+ * Alias equivalence applies across all transition kinds (`redirect`, `link`, `iframe`, `selection`)
+ * and against already-admitted roots without consuming an extra origin or root slot (a transition
+ * originating on the crawl's root site still counts as the first external hop).
+ */
+export const COMMON_PUBLIC_ATS_ALIAS_HOST_GROUPS: ReadonlyArray<readonly string[]> = Object.freeze([
+    Object.freeze(['boards.greenhouse.io', 'job-boards.greenhouse.io']),
+    Object.freeze(['jobs.smartrecruiters.com', 'careers.smartrecruiters.com']),
+]);
+
+/** Exact shared path-tenant hosts from {@link COMMON_PUBLIC_ATS_HOST_PATTERNS} (never scoped to `'/'` even under wildcard patterns). */
+const KNOWN_SHARED_PATH_TENANT_HOSTS: ReadonlySet<string> = new Set(
+    COMMON_PUBLIC_ATS_HOST_PATTERNS.filter((p) => !p.startsWith('*.')),
+);
+
+/**
+ * Reserved non-tenant leftmost subdomain labels on wildcard ATS domains (such as vendor marketing,
+ * support, or login hosts like `www.bamboohr.com` linked from "Powered by" footers). Rejected before
+ * consuming the single external host/root slot so the organization's real tenant board is not starved.
+ */
+export const RESERVED_NON_TENANT_SUBDOMAINS: ReadonlySet<string> = new Set([
+    'www',
+    'app',
+    'login',
+    'auth',
+    'help',
+    'support',
+    'docs',
+    'blog',
+    'status',
+    'api',
+    'developers',
+    'developer',
+    'marketing',
+    'info',
+    'mail',
+    'static',
+    'cdn',
+    'assets',
+]);
+
+/** Valid tenant slug characters accepted in Greenhouse embed `?for=<tenant>` query parameters. */
+const GREENHOUSE_TENANT_SLUG = /^[a-z0-9][a-z0-9_-]*$/i;
+
+/** Greenhouse shared hosts that support `/embed/job_board?for=<tenant>` iframe landings. */
+function isGreenhouseBoardHost(hostname: string): boolean {
+    const host = normalizeHostname(hostname);
+    return host === 'boards.greenhouse.io' || host === 'job-boards.greenhouse.io';
+}
+
+/**
+ * Extracts a validated Greenhouse tenant root URL (`https://<host>/<tenant>`) from an embed URL
+ * such as `https://boards.greenhouse.io/embed/job_board?for=acme`. Returns `null` if the URL is not
+ * a Greenhouse `/embed/` URL or does not carry a valid `?for=<tenant>` slug.
+ */
+function resolveGreenhouseEmbedRoot(rawUrl: string): string | null {
+    try {
+        const parsed = new URL(rawUrl);
+        if (!isGreenhouseBoardHost(parsed.hostname)) {
+            return null;
+        }
+        const pathLower = parsed.pathname.toLowerCase();
+        if (pathLower !== '/embed' && !pathLower.startsWith('/embed/')) {
+            return null;
+        }
+        const tenant = parsed.searchParams.get('for')?.trim() ?? '';
+        if (!GREENHOUSE_TENANT_SLUG.test(tenant)) {
+            return null;
+        }
+        return `${parsed.origin}/${tenant}`;
+    } catch {
+        return null;
+    }
+}
+
+/** Returns true when `rawUrl` targets a Greenhouse `/embed/` path (which requires a valid `?for=` tenant). */
+function isGreenhouseEmbedPath(rawUrl: string): boolean {
+    try {
+        const parsed = new URL(rawUrl);
+        if (!isGreenhouseBoardHost(parsed.hostname)) {
+            return false;
+        }
+        const pathLower = parsed.pathname.toLowerCase();
+        return pathLower === '/embed' || pathLower.startsWith('/embed/');
+    } catch {
+        return false;
+    }
+}
+
+/** Shared exact hosts where a known first path segment is a shared namespace preceding the tenant slug. */
+const SHARED_HOST_FIXED_PREFIXES: Readonly<Record<string, readonly string[]>> = {
+    'jobs.jobvite.com': ['careers'],
+};
+
+/** Shared exact hosts where a first path segment is a tenant-less short-link prefix (never a valid tenant slug). */
+const SHARED_HOST_RESERVED_FIRST_SEGMENTS: Readonly<Record<string, readonly string[]>> = {
+    'apply.workable.com': ['j'],
+};
+
+/**
+ * Returns true when `rawUrl` matches a `*.domain` wildcard pattern in `allowedPatterns` (not an exact
+ * host pattern) and its leftmost subdomain label is in {@link RESERVED_NON_TENANT_SUBDOMAINS} (e.g. `www.bamboohr.com`).
+ */
+function isReservedWildcardSubdomain(rawUrl: string, allowedPatterns: readonly string[]): boolean {
+    let parsed: URL;
+    try {
+        parsed = new URL(rawUrl);
+    } catch {
+        return false;
+    }
+    const host = normalizeHostname(parsed.hostname);
+    if (KNOWN_SHARED_PATH_TENANT_HOSTS.has(host)) {
+        return false;
+    }
+    const matchedPatterns = allowedPatterns.filter((pattern) => HostMatchesPattern(parsed, pattern));
+    if (matchedPatterns.length === 0) {
+        return false;
+    }
+    const matchedExact = matchedPatterns.some((pattern) => !pattern.trim().toLowerCase().startsWith('*.'));
+    if (matchedExact) {
+        return false;
+    }
+    const firstLabel = host.split('.')[0];
+    return RESERVED_NON_TENANT_SUBDOMAINS.has(firstLabel);
+}
+
+/**
+ * Derives the organization-level tenant root URL for a single-org external destination crawl:
+ * - Greenhouse `/embed/job_board?for=<tenant>` → `https://<host>/<tenant>`
+ * - Subdomain-tenant hosts (matched via `*.domain` wildcard patterns) → `https://<host>/` (returning `null` for reserved non-tenant subdomains such as `www`)
+ * - Shared exact-match hosts (e.g. `boards.greenhouse.io/<tenant>/jobs/1`) → `https://<host>/<tenant>`
+ *   (or `https://<host>/<fixed>/<tenant>` for hosts with a fixed namespace prefix like `jobs.jobvite.com/careers/<tenant>`)
+ * Returns `null` when a shared exact-match host lacks a valid tenant segment (e.g. bare `/` or bare `/careers`)
+ * or when a wildcard host uses a reserved non-tenant subdomain (e.g. `www.bamboohr.com`).
+ */
+function resolveSingleOrgTenantRoot(
+    landingUrl: string,
+    allowedPatterns: readonly string[],
+    scopeToLandingPathPrefix: boolean,
+): string | null {
+    const ghEmbedRoot = resolveGreenhouseEmbedRoot(landingUrl);
+    if (ghEmbedRoot) {
+        return ghEmbedRoot;
+    }
+    if (isReservedWildcardSubdomain(landingUrl, allowedPatterns)) {
+        return null;
+    }
+    if (!scopeToLandingPathPrefix) {
+        return DeriveExternalRootURL(landingUrl, false);
+    }
+
+    let parsed: URL;
+    try {
+        parsed = new URL(landingUrl);
+    } catch {
+        return null;
+    }
+
+    const host = normalizeHostname(parsed.hostname);
+    const matchedPatterns = allowedPatterns.filter((pattern) => HostMatchesPattern(parsed, pattern));
+    const isKnownSharedPathHost = KNOWN_SHARED_PATH_TENANT_HOSTS.has(host);
+    const hasWildcardMatch = !isKnownSharedPathHost && matchedPatterns.some((pattern) => pattern.trim().toLowerCase().startsWith('*.'));
+    if (hasWildcardMatch) {
+        // Subdomain itself isolates the tenant (e.g. <tenant>.bamboohr.com, careers-<tenant>.icims.com).
+        return `${parsed.origin}/`;
+    }
+
+    const isExactOnlyMatch =
+        isKnownSharedPathHost ||
+        (matchedPatterns.length > 0 && matchedPatterns.every((pattern) => !pattern.trim().toLowerCase().startsWith('*.')));
+    if (!isExactOnlyMatch) {
+        return DeriveExternalRootURL(landingUrl, true);
+    }
+
+    const segments = parsed.pathname.split('/').filter((s) => s.length > 0);
+    if (segments.length === 0) {
+        return null;
+    }
+    const firstLower = segments[0].toLowerCase();
+    const reservedSegments = SHARED_HOST_RESERVED_FIRST_SEGMENTS[host];
+    if (reservedSegments && reservedSegments.includes(firstLower)) {
+        return null;
+    }
+    const fixedPrefixes = SHARED_HOST_FIXED_PREFIXES[host];
+    if (fixedPrefixes && fixedPrefixes.includes(firstLower)) {
+        if (segments.length < 2) {
+            return null;
+        }
+        return `${parsed.origin}/${segments[0]}/${segments[1]}`;
+    }
+    return `${parsed.origin}/${segments[0]}`;
+}
+
+/**
+ * Builds bounded, SSRF-hardened {@link ExternalDestinationOptions} for crawling a single organization's
+ * primary website plus at most one off-site hosted portal (such as an ATS career board).
+ *
+ * Defaults:
+ * - `MaxExternalHops: 1` (never chains from the portal onto third-party sites)
+ * - `MaxExternalHosts: 1` (at most one external portal origin per crawl)
+ * - `MaxExternalRoots: 1` (at most one external tenant root per crawl, preventing sibling-tenant drift on shared ATS hosts)
+ * - `ScopeToLandingPathPrefix: true` (derives the tenant root: `/<tenant>` on shared exact-match hosts, `/` on subdomain-tenant wildcard hosts)
+ * - `RequireNonRootPathOnExactHosts: true` (shared exact-host boards like `jobs.lever.co/` must include a tenant path segment)
+ * - `IncludeIframeSources: true` (discovers embedded `<iframe src="...">` job boards, normalizing Greenhouse `/embed/job_board?for=<tenant>` to `/<tenant>`)
+ * - `EnforceSSRFGuard: true` (DNS-backed public IP validation on every external transition)
+ *
+ * Passing `undefined` for `allowedHostPatterns` uses {@link COMMON_PUBLIC_ATS_HOST_PATTERNS}; passing
+ * an explicit empty array `[]` preserves fail-closed behavior unless `overrides.AllowExternalHost` or
+ * `overrides.AllowAnyPublicExternalHost` is explicitly provided.
+ */
+export function CreateSingleOrgExternalDestinationOptions(
+    allowedHostPatterns?: readonly string[],
+    overrides?: Partial<ExternalDestinationOptions>,
+): ExternalDestinationOptions {
+    const resolvedPatterns =
+        overrides?.AllowedHostPatterns !== undefined
+            ? [...overrides.AllowedHostPatterns]
+            : allowedHostPatterns !== undefined
+              ? [...allowedHostPatterns]
+              : [...COMMON_PUBLIC_ATS_HOST_PATTERNS];
+
+    const callerAllow = overrides?.AllowExternalHost;
+    const callerResolveRoot = overrides?.ResolveExternalRootURL;
+    const scopeToPrefix = overrides?.ScopeToLandingPathPrefix ?? true;
+    const requireNonRootOnExact = overrides?.RequireNonRootPathOnExactHosts ?? true;
+    const hasAnyAuthorizedHostRule =
+        resolvedPatterns.length > 0 || Boolean(callerAllow) || overrides?.AllowAnyPublicExternalHost === true;
+
+    return {
+        ...overrides,
+        MaxExternalHops: overrides?.MaxExternalHops ?? 1,
+        MaxExternalHosts: overrides?.MaxExternalHosts ?? 1,
+        MaxExternalRoots: overrides?.MaxExternalRoots ?? 1,
+        ScopeToLandingPathPrefix: scopeToPrefix,
+        RequireNonRootPathOnExactHosts: requireNonRootOnExact,
+        IncludeIframeSources: overrides?.IncludeIframeSources ?? true,
+        EnforceSSRFGuard: overrides?.EnforceSSRFGuard ?? true,
+        AliasHostGroups: overrides?.AliasHostGroups ?? COMMON_PUBLIC_ATS_ALIAS_HOST_GROUPS,
+        AllowedHostPatterns: resolvedPatterns,
+        ResolveExternalRootURL: (landingUrl: string) => {
+            if (callerResolveRoot) {
+                return callerResolveRoot(landingUrl);
+            }
+            const tenantRoot = resolveSingleOrgTenantRoot(landingUrl, resolvedPatterns, scopeToPrefix);
+            return tenantRoot ?? DeriveExternalRootURL(landingUrl, scopeToPrefix);
+        },
+        ...(hasAnyAuthorizedHostRule
+            ? {
+                  AllowExternalHost: async (fromUrl, toUrl, context) => {
+                      if (!callerResolveRoot) {
+                          if (isReservedWildcardSubdomain(toUrl, resolvedPatterns)) {
+                              return false;
+                          }
+                          if (isGreenhouseEmbedPath(toUrl) && !resolveGreenhouseEmbedRoot(toUrl)) {
+                              return false;
+                          }
+                          if (scopeToPrefix && requireNonRootOnExact && resolveSingleOrgTenantRoot(toUrl, resolvedPatterns, true) === null) {
+                              return false;
+                          }
+                      }
+                      if (callerAllow) {
+                          return callerAllow(fromUrl, toUrl, context);
+                      }
+                      return true;
+                  },
+              }
+            : { AllowExternalHost: undefined }),
+    };
+}
+
 /** Context supplied to {@link ExternalDestinationOptions.AllowExternalHost}. */
 export interface ExternalDestinationContext {
     /** Seed URL of the crawl. */
@@ -38,6 +339,8 @@ export interface ExternalDestinationContext {
     TransitionKind: 'link' | 'iframe' | 'redirect' | 'selection';
     /** Origins already admitted during this crawl. */
     AdmittedExternalOrigins: readonly string[];
+    /** External tenant root URLs already admitted during this crawl (used with `MaxExternalRoots`). */
+    AdmittedExternalRoots?: readonly string[];
 }
 
 /** Configuration for bounded external destination following in {@link WebsiteCrawl}. */
@@ -51,6 +354,26 @@ export interface ExternalDestinationOptions {
      * Maximum distinct external origins that may be admitted across one crawl. Default: `1`.
      */
     MaxExternalHosts?: number;
+    /**
+     * Optional maximum number of distinct external tenant root URLs that may be admitted across one crawl
+     * (e.g. `1` ensures a crawl cannot admit both `boards.greenhouse.io/org-a` and `boards.greenhouse.io/org-b`).
+     * Unset: unlimited within `MaxExternalHosts`.
+     */
+    MaxExternalRoots?: number;
+    /**
+     * When true, transitions matching only exact (non-wildcard) host patterns in `AllowedHostPatterns`
+     * must resolve to a non-root tenant path prefix (rejecting bare shared hosts such as `https://jobs.lever.co/`),
+     * while subdomain-wildcard hosts (`*.bamboohr.com`) remain allowed at `/`. Default: `false`.
+     */
+    RequireNonRootPathOnExactHosts?: boolean;
+    /**
+     * Optional groups of same-vendor alias hostnames (e.g. `[['boards.greenhouse.io', 'job-boards.greenhouse.io']]`).
+     * Applies across all transition kinds (`redirect`, `link`, `iframe`, `selection`) and against already-admitted
+     * roots: two hosts in the same group with an identical non-root tenant path are treated as the same destination
+     * without consuming an extra origin or root slot (a transition from the crawl's root site still counts as hop 1;
+     * SSRF, allowlist, and `robots.txt` checks still run).
+     */
+    AliasHostGroups?: ReadonlyArray<readonly string[]>;
     /**
      * Hostname patterns permitted as external destinations. Supports:
      * - Exact hostnames: `'boards.greenhouse.io'` (standard port only unless `host:port` is specified).
@@ -105,6 +428,11 @@ export interface ExternalDestinationDecision {
     ExternalHops?: number;
     /** Normalized target origin (`scheme://host[:port]`) when parsed. */
     TargetOrigin?: string;
+    /**
+     * True when the transition matched an already-admitted external destination via `AliasHostGroups`
+     * with the identical non-root tenant path (so no extra origin or root slot is consumed).
+     */
+    AliasEquivalent?: boolean;
     /** Diagnostic reason when rejected. */
     Reason?: string;
 }
@@ -240,11 +568,14 @@ function nonNegativeInt(value: number | undefined, fallback: number): number {
 export class ExternalDestinationPolicy {
     public readonly MaxExternalHops: number;
     public readonly MaxExternalHosts: number;
+    public readonly MaxExternalRoots: number | null;
     public readonly IncludeIframeSources: boolean;
     private readonly allowedHostPatterns: readonly string[];
     private readonly allowExternalHost?: ExternalDestinationOptions['AllowExternalHost'];
     private readonly allowAnyPublicExternalHost: boolean;
     private readonly scopeToLandingPathPrefix: boolean;
+    private readonly requireNonRootPathOnExactHosts: boolean;
+    private readonly aliasHostGroups: ReadonlyArray<ReadonlySet<string>>;
     private readonly resolveExternalRootURL?: (landingUrl: string) => string;
     private readonly enforceSSRFGuard: boolean;
     private readonly urlValidator: (url: string) => Promise<void> | void;
@@ -252,11 +583,21 @@ export class ExternalDestinationPolicy {
     constructor(options: ExternalDestinationOptions = {}) {
         this.MaxExternalHops = nonNegativeInt(options.MaxExternalHops, DEFAULT_MAX_EXTERNAL_HOPS);
         this.MaxExternalHosts = nonNegativeInt(options.MaxExternalHosts, DEFAULT_MAX_EXTERNAL_HOSTS);
+        this.MaxExternalRoots =
+            options.MaxExternalRoots === undefined
+                ? null
+                : typeof options.MaxExternalRoots === 'number' && Number.isFinite(options.MaxExternalRoots) && options.MaxExternalRoots >= 0
+                  ? Math.floor(options.MaxExternalRoots)
+                  : 0;
         this.IncludeIframeSources = options.IncludeIframeSources === true;
         this.allowedHostPatterns = (options.AllowedHostPatterns ?? []).filter((p) => typeof p === 'string' && p.trim().length > 0);
         this.allowExternalHost = options.AllowExternalHost;
         this.allowAnyPublicExternalHost = options.AllowAnyPublicExternalHost === true;
         this.scopeToLandingPathPrefix = options.ScopeToLandingPathPrefix !== false;
+        this.requireNonRootPathOnExactHosts = options.RequireNonRootPathOnExactHosts === true;
+        this.aliasHostGroups = (options.AliasHostGroups ?? [])
+            .map((group) => new Set(group.map((h) => normalizeHostname(h.trim())).filter((h) => h.length > 0)))
+            .filter((set) => set.size > 1);
         this.resolveExternalRootURL = options.ResolveExternalRootURL;
         this.enforceSSRFGuard = options.EnforceSSRFGuard !== false;
         this.urlValidator = options.UrlValidator ?? (async (url) => { await AssertPublicUrl(url); });
@@ -276,17 +617,31 @@ export class ExternalDestinationPolicy {
             return { Allowed: false, Reason: syntax.Reason };
         }
         const targetOrigin = syntax.Parsed.origin;
+        const derivedRootURL = this.resolveRootForLanding(syntax.Parsed.href);
+        const admittedRoots = context.AdmittedExternalRoots ?? [];
 
-        if (context.NextExternalHops > this.MaxExternalHops) {
+        // Same-vendor alias equivalence (e.g. boards.greenhouse.io <-> job-boards.greenhouse.io,
+        // careers.smartrecruiters.com <-> jobs.smartrecruiters.com) AND same-host http->https upgrades
+        // for the exact same tenant:
+        // - Preserves CurrentExternalHops when transitioning from an already-external page.
+        // - Reuses the already-admitted origin & root slot from either an external page or a root-site page.
+        const isSameTenantAliasHop =
+            context.CurrentExternalHops > 0 && this.isEquivalentSameTenantTransition(fromUrl, derivedRootURL);
+        const matchesAdmittedAliasTenant =
+            isSameTenantAliasHop ||
+            admittedRoots.some((admitted) => this.isEquivalentSameTenantRoot(admitted, derivedRootURL));
+        const effectiveNextHops = isSameTenantAliasHop ? context.CurrentExternalHops : context.NextExternalHops;
+
+        if (effectiveNextHops > this.MaxExternalHops) {
             return {
                 Allowed: false,
                 TargetOrigin: targetOrigin,
-                Reason: `external hop count ${context.NextExternalHops} exceeds MaxExternalHops (${this.MaxExternalHops})`,
+                Reason: `external hop count ${effectiveNextHops} exceeds MaxExternalHops (${this.MaxExternalHops})`,
             };
         }
 
         const alreadyAdmitted = context.AdmittedExternalOrigins.includes(targetOrigin);
-        if (!alreadyAdmitted && context.AdmittedExternalOrigins.length >= this.MaxExternalHosts) {
+        if (!matchesAdmittedAliasTenant && !alreadyAdmitted && context.AdmittedExternalOrigins.length >= this.MaxExternalHosts) {
             return {
                 Allowed: false,
                 TargetOrigin: targetOrigin,
@@ -317,13 +672,84 @@ export class ExternalDestinationPolicy {
             }
         }
 
-        const externalRootURL = this.resolveRootForLanding(syntax.Parsed.href);
+        if (this.requireNonRootPathOnExactHosts && this.matchedOnlyExactHostPatterns(syntax.Parsed) && isRootPathOnly(derivedRootURL)) {
+            return {
+                Allowed: false,
+                TargetOrigin: targetOrigin,
+                Reason: `shared multi-tenant host '${syntax.Parsed.host}' requires a non-root tenant path prefix`,
+            };
+        }
+
+        let effectiveRootURL = derivedRootURL;
+        if (!matchesAdmittedAliasTenant && this.MaxExternalRoots !== null) {
+            const matchingAdmittedRoot = admittedRoots.find((admitted) => isSameOrSubRoot(derivedRootURL, admitted));
+            if (matchingAdmittedRoot) {
+                effectiveRootURL = matchingAdmittedRoot;
+            } else if (admittedRoots.length >= this.MaxExternalRoots) {
+                return {
+                    Allowed: false,
+                    TargetOrigin: targetOrigin,
+                    Reason: `external tenant root cap (${this.MaxExternalRoots}) already reached`,
+                };
+            }
+        }
+
         return {
             Allowed: true,
-            ExternalRootURL: externalRootURL,
-            ExternalHops: context.NextExternalHops,
+            ExternalRootURL: effectiveRootURL,
+            ExternalHops: effectiveNextHops,
             TargetOrigin: targetOrigin,
+            ...(matchesAdmittedAliasTenant ? { AliasEquivalent: true } : {}),
         };
+    }
+
+    /**
+     * Returns true when `fromUrl` and `targetRootURL` represent the same tenant via either a same-vendor
+     * alias host group or a same-host `http:` -> `https:` upgrade.
+     */
+    private isEquivalentSameTenantTransition(fromUrl: string, targetRootURL: string): boolean {
+        const fromRoot = this.resolveRootForLanding(fromUrl);
+        return this.isEquivalentSameTenantRoot(fromRoot, targetRootURL);
+    }
+
+    /**
+     * Returns true when `targetRoot` is equivalent to `priorRoot` for the same tenant via:
+     * 1. A same-host `http:` → `https:` upgrade on default ports with an identical tenant root path
+     *    (including `'/'` on subdomain-tenant hosts; never `https:` → `http:` downgrades), OR
+     * 2. Two distinct hostnames in the same `AliasHostGroups` group with an identical non-root tenant path.
+     */
+    private isEquivalentSameTenantRoot(priorRoot: string, targetRoot: string): boolean {
+        return isSameHostHttpToHttpsUpgrade(priorRoot, targetRoot) || this.areAliasSameTenantRoots(priorRoot, targetRoot);
+    }
+
+    /**
+     * Returns true when `rootA` and `rootB` sit on two hostnames in the same configured `AliasHostGroups`
+     * group and share the exact same non-root tenant path (case-insensitive, never matching `'/'` or sibling tenants).
+     */
+    private areAliasSameTenantRoots(rootA: string, rootB: string): boolean {
+        if (this.aliasHostGroups.length === 0) {
+            return false;
+        }
+        let parsedA: URL;
+        let parsedB: URL;
+        try {
+            parsedA = new URL(rootA);
+            parsedB = new URL(rootB);
+        } catch {
+            return false;
+        }
+        const hostA = normalizeHostname(parsedA.hostname);
+        const hostB = normalizeHostname(parsedB.hostname);
+        if (hostA === hostB) {
+            return false;
+        }
+        const sameVendorGroup = this.aliasHostGroups.some((group) => group.has(hostA) && group.has(hostB));
+        if (!sameVendorGroup) {
+            return false;
+        }
+        const pathA = normalizedRootPath(rootA);
+        const pathB = normalizedRootPath(rootB);
+        return Boolean(pathA && pathB && pathA !== '/' && pathA.toLowerCase() === pathB.toLowerCase());
     }
 
     /** Checks whether `parsedUrl` is permitted by `AllowedHostPatterns` or explicit opt-in flags. */
@@ -332,6 +758,15 @@ export class ExternalDestinationPolicy {
             return this.allowedHostPatterns.some((pattern) => HostMatchesPattern(parsedUrl, pattern));
         }
         return Boolean(this.allowExternalHost) || this.allowAnyPublicExternalHost;
+    }
+
+    /** Returns true when `parsedUrl` matched `AllowedHostPatterns` solely via exact (non-wildcard) host patterns. */
+    private matchedOnlyExactHostPatterns(parsedUrl: URL): boolean {
+        if (this.allowedHostPatterns.length === 0) {
+            return false;
+        }
+        const matched = this.allowedHostPatterns.filter((pattern) => HostMatchesPattern(parsedUrl, pattern));
+        return matched.length > 0 && matched.every((pattern) => !pattern.trim().toLowerCase().startsWith('*.'));
     }
 
     /** Runs async DNS/SSRF validation, returning an error message if blocked or null when safe. */
@@ -359,5 +794,75 @@ export class ExternalDestinationPolicy {
             }
         }
         return DeriveExternalRootURL(landingUrl, this.scopeToLandingPathPrefix);
+    }
+}
+
+/**
+ * Returns true when `targetRoot` is a same-host `http:` → `https:` upgrade of `priorRoot` on standard
+ * default ports with the exact same normalized tenant root path (including `'/'` for subdomain-tenant hosts).
+ * Never matches `https:` → `http:` downgrades or sibling tenants.
+ */
+function isSameHostHttpToHttpsUpgrade(priorRoot: string, targetRoot: string): boolean {
+    try {
+        const prior = new URL(priorRoot);
+        const target = new URL(targetRoot);
+        if (prior.protocol !== 'http:' || target.protocol !== 'https:') {
+            return false;
+        }
+        const priorDefaultPort = prior.port === '' || prior.port === '80';
+        const targetDefaultPort = target.port === '' || target.port === '443';
+        if (!priorDefaultPort || !targetDefaultPort) {
+            return false;
+        }
+        if (normalizeHostname(prior.hostname) !== normalizeHostname(target.hostname)) {
+            return false;
+        }
+        const priorPath = normalizedRootPath(priorRoot);
+        const targetPath = normalizedRootPath(targetRoot);
+        return Boolean(priorPath && targetPath && priorPath.toLowerCase() === targetPath.toLowerCase());
+    } catch {
+        return false;
+    }
+}
+
+/** Returns the normalized pathname of `rootUrl` without trailing slashes (except `'/'`). */
+function normalizedRootPath(rootUrl: string): string | null {
+    try {
+        const parsed = new URL(rootUrl);
+        return parsed.pathname.replace(/\/+$/, '') || '/';
+    } catch {
+        return null;
+    }
+}
+
+/** Returns true when `rootUrl` has no path segments (e.g. `https://jobs.lever.co/`). */
+function isRootPathOnly(rootUrl: string): boolean {
+    try {
+        const parsed = new URL(rootUrl);
+        return parsed.pathname.split('/').filter((s) => s.length > 0).length === 0;
+    } catch {
+        return true;
+    }
+}
+
+/**
+ * Returns true when `candidateRoot` equals `admittedRoot` or is a deeper path under `admittedRoot`
+ * on the exact same origin, respecting path-segment boundaries.
+ */
+function isSameOrSubRoot(candidateRoot: string, admittedRoot: string): boolean {
+    try {
+        const cand = new URL(candidateRoot);
+        const adm = new URL(admittedRoot);
+        if (cand.origin !== adm.origin) {
+            return false;
+        }
+        const candPath = cand.pathname.replace(/\/+$/, '') || '/';
+        const admPath = adm.pathname.replace(/\/+$/, '') || '/';
+        if (admPath === '/') {
+            return true;
+        }
+        return candPath === admPath || candPath.startsWith(`${admPath}/`);
+    } catch {
+        return false;
     }
 }
