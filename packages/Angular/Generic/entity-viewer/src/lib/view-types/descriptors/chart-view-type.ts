@@ -1,5 +1,6 @@
 import { EntityInfo, IMetadataProvider } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
+import { ResolveViewTypeRequiredFields } from '@memberjunction/viewing-core';
 import { BaseViewTypeDescriptor } from '../view-type.contracts';
 import { ChartDataRendererComponent } from '@memberjunction/ng-data-viewer';
 import { ChartViewPropSheetComponent } from '../renderers/chart-view-prop-sheet.component';
@@ -26,6 +27,10 @@ export class ChartViewType extends BaseViewTypeDescriptor {
       return false;
     }
     return entity.Fields.some((f) => !f.IsPrimaryKey && !f.Name.startsWith('__mj_'));
+  }
+
+  override GetRequiredFields(entity: EntityInfo, config: Record<string, unknown>): string[] | null {
+    return ResolveViewTypeRequiredFields(entity, this.Name, config);
   }
 }
 

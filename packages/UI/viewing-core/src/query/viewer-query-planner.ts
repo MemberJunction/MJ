@@ -13,16 +13,14 @@ import {
   type CompositeFilterDescriptor,
 } from '@memberjunction/core';
 import type { MJUserViewEntityExtended, ViewGridState } from '@memberjunction/core-entities';
-import {
-  CollectDisplayConfigRequiredFields,
-  type IDisplayConfiguration,
-} from '@memberjunction/display-core';
+import type { IDisplayConfiguration } from '@memberjunction/display-core';
 import {
   HasExtendedFilterNodes,
   type ExtendedCompositeFilterDescriptor,
 } from '../filters/filter-pill.adapter.js';
 import type { SortState } from '../types/view-metadata.types.js';
 import { ComputeFieldsList } from '../utils/record.util.js';
+import { NormalizeAndFilterProjectedFields } from './view-type-required-fields.util.js';
 
 /** Wire serialization hint returned alongside planned `RunViewParams`. */
 export type ViewerWireFormat = 'columnar' | 'row';
@@ -46,8 +44,14 @@ export interface ViewerQueryPlannerInput {
   AlternateBaseView?: string | null;
   /** Active canonical grid state used for `Fields` narrowing and fallback sorting. */
   GridState?: ViewGridState | null;
-  /** Explicit host columns requested for rendering. */
+  /** Explicit host columns requested for rendering (merged with `ComputeFieldsList` defaults). */
   HostColumnFields?: readonly string[] | null;
+  /**
+   * Exact narrowed projection list (e.g. from `ResolveViewTypeRequiredFields` or `IViewRenderer.GetRequiredFields`).
+   * When provided and non-empty, projects ONLY these validated entity fields (plus PKs and
+   * master-detail parent bindings, filtered by FLS and binary rules) without expanding via `ComputeFieldsList`.
+   */
+  ExplicitFields?: readonly string[] | null;
   /** Optional active view-type config (e.g. Grid `masterDetail` / `rowDetail` / `drilldownTarget`) whose parent-row field bindings must be auto-projected. */
   ViewTypeConfig?: Record<string, unknown> | null;
   /** Optional canonical `IDisplayConfiguration` whose view-type detail/drilldown bindings must be auto-projected. */
@@ -513,66 +517,27 @@ export class ViewerQueryPlanner {
   } {
     const entity = input.EntityInfo;
     const viewHasProperties = (input.ViewEntity?.PropertiesObject?.length ?? 0) > 0;
-    const baseCandidateFields =
-      viewHasProperties && !input.GridState && !input.HostColumnFields?.length
+    const hasExplicitFields = Boolean(input.ExplicitFields && input.ExplicitFields.length > 0);
+    const baseCandidateFields = hasExplicitFields
+      ? input.ExplicitFields!
+      : viewHasProperties && !input.GridState && !input.HostColumnFields?.length
         ? entity.Fields.filter((f) => input.IncludeBinaryFields || !f.IsBinaryFieldType).map((f) => f.Name)
         : ComputeFieldsList(entity, input.GridState, input.HostColumnFields);
 
-    // Auto-project hidden parent-row fields referenced by Master-Detail / drilldown bindings
-    // (e.g. dashboard sourceForeignKeyField 'PersonID', query parameterBindings, related-view parentKeyField)
-    // while ignoring invalid/non-existent field names and leaving visible columns untouched.
-    const candidateFields = [...baseCandidateFields];
-    const candidateLower = new Set(candidateFields.map((f) => f.trim().toLowerCase()));
-    const detailRefFields = CollectDisplayConfigRequiredFields([
-      input.ViewTypeConfig,
-      input.DisplayConfig,
-      input.GridState,
-      input.ViewEntity?.DisplayState,
-    ]);
-    if (detailRefFields.length > 0) {
-      const entityFieldByLower = new Map(entity.Fields.map((f) => [f.Name.trim().toLowerCase(), f.Name]));
-      for (const refName of detailRefFields) {
-        const lower = refName.trim().toLowerCase();
-        const canonicalName = entityFieldByLower.get(lower);
-        if (canonicalName && !candidateLower.has(lower)) {
-          candidateLower.add(lower);
-          candidateFields.push(canonicalName);
-        }
-      }
-    }
-
-    const denied = new Set<string>();
-    if (input.User) {
-      for (const f of entity.GetEffectiveDeniedReadFields(input.User)) {
-        denied.add(f.trim().toLowerCase());
-      }
-    }
-    if (input.DeniedReadFields) {
-      for (const f of input.DeniedReadFields) {
-        denied.add(f.trim().toLowerCase());
-      }
-    }
-
-    const fields: string[] = [];
-    const omitted: string[] = [];
-    const binaryNames = new Set(
-      entity.Fields.filter((f) => f.IsBinaryFieldType).map((f) => f.Name.toLowerCase())
-    );
-
-    for (const fieldName of candidateFields) {
-      const key = fieldName.trim().toLowerCase();
-      if (denied.has(key)) {
-        omitted.push(fieldName);
-        continue;
-      }
-      if (!input.IncludeBinaryFields && binaryNames.has(key)) {
-        omitted.push(fieldName);
-        continue;
-      }
-      fields.push(fieldName);
-    }
-
-    return { Fields: fields, OmittedFields: omitted };
+    return NormalizeAndFilterProjectedFields(entity, baseCandidateFields, {
+      EnsurePrimaryKeys: hasExplicitFields,
+      ValidateAgainstEntity: hasExplicitFields,
+      DetailSources: [
+        input.ViewTypeConfig,
+        input.DisplayConfig,
+        input.GridState,
+        input.ViewEntity?.DisplayState,
+      ],
+      DisplayConfig: input.DisplayConfig ?? null,
+      User: input.User,
+      DeniedReadFields: input.DeniedReadFields,
+      IncludeBinaryFields: input.IncludeBinaryFields,
+    });
   }
 
   private static resolveOrderBy(input: ViewerQueryPlannerInput): string | PlatformSQL | undefined {
