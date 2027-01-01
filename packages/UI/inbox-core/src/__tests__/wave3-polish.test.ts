@@ -6,12 +6,16 @@ import * as XLSX from 'xlsx';
 import {
   ApplyThreadMutationToViewCounts,
   ClassifyAttachmentForPreview,
+  INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID,
+  IsFallbackSenderName,
   IsValidPdfBytes,
   NormalizeInboxLayoutPrefs,
   ParseSpreadsheetAttachment,
   ResolveChannelCapabilities,
+  ResolveFallbackThreadSenderLabel,
   ResolveInboxKeyboardCommand,
   ResolveThreadCapabilities,
+  ResolveThreadDisplaySenderName,
   SelectVisibleThreads,
   type InboxChannelTypeModel,
   type InboxMessageModel,
@@ -20,6 +24,7 @@ import {
 } from '../index.js';
 import {
   BuildThreadAvatarElement,
+  ExtractInitials,
   MJInboxAttachmentPreviewModalController,
   MJInboxComposerController,
   MJInboxThreadDetailController,
@@ -869,6 +874,109 @@ describe('Inbox Wave 3 Pre-Build Polish & Architecture (L0 + L1)', () => {
     } finally {
       ctrl.Destroy();
       host.remove();
+    }
+  });
+
+  it('12. never renders "(Sender loading...)" or "(L" avatar initials for Automatic reply / missing-sender threads and strips punctuation in ExtractInitials', () => {
+    expect(ExtractInitials('Elena Rossi')).toBe('ER');
+    expect(ExtractInitials('(Sender loading...)')).toBe('SL');
+    expect(ExtractInitials('(Automatic Reply)')).toBe('AR');
+    expect(ExtractInitials('"Acme" (Support)')).toBe('AS');
+    expect(ExtractInitials('---')).toBe('?');
+
+    expect(ResolveFallbackThreadSenderLabel('Automatic reply: Out of office this week')).toBe('Automatic Reply');
+    expect(ResolveFallbackThreadSenderLabel('RE: Automatic reply: Out of office this week')).toBe('Automatic Reply');
+    expect(ResolveFallbackThreadSenderLabel('[EXT] Out of Office - Vacation')).toBe('Automatic Reply');
+    expect(ResolveFallbackThreadSenderLabel('Undeliverable: Quarterly Report')).toBe('System Notification');
+    expect(ResolveFallbackThreadSenderLabel('Quarterly Report')).toBe('Unknown sender');
+
+    expect(
+      ResolveThreadDisplaySenderName('(Sender loading...)', '', 'Automatic reply: Q4 Planning'),
+    ).toBe('Automatic Reply');
+    expect(ResolveThreadDisplaySenderName('', '', 'Random Subject')).toBe('Unknown sender');
+    expect(ResolveThreadDisplaySenderName('(Sender loading...)', 'ooo@partner.org', 'Automatic reply: Hi')).toBe(
+      'ooo@partner.org',
+    );
+    expect(
+      ResolveThreadDisplaySenderName('', '11111111-1111-4111-8111-111111111111', 'Teams Thread'),
+    ).toBe('Unknown sender');
+    expect(IsFallbackSenderName('(Sender loading...)')).toBe(true);
+    expect(IsFallbackSenderName('Automatic Reply')).toBe(true);
+    expect(IsFallbackSenderName('Unknown sender')).toBe(true);
+    expect(IsFallbackSenderName('Elena Rossi')).toBe(false);
+
+    const autoReplyThread = makeBaseThread({
+      ID: 'thr-auto-reply',
+      Subject: 'Automatic reply: Q4 Board Meeting',
+      SenderName: '(Sender loading...)',
+      SenderAddress: '',
+      Participants: [],
+      Messages: [],
+    });
+    const avatarEl = BuildThreadAvatarElement(document, autoReplyThread, undefined, { Size: 'list' });
+    expect(avatarEl.textContent?.trim()).toBe('');
+    expect(avatarEl.dataset['fallbackSender']).toBe('auto-reply');
+    expect(avatarEl.querySelector('i.fa-reply')).not.toBeNull();
+
+    const unknownThread = makeBaseThread({
+      ID: 'thr-unknown-sender',
+      Subject: 'Mystery Notice',
+      SenderName: '',
+      SenderAddress: '',
+      Participants: [],
+      Messages: [],
+    });
+    const unknownAvatar = BuildThreadAvatarElement(document, unknownThread, undefined, { Size: 'list' });
+    expect(unknownAvatar.dataset['fallbackSender']).toBe('unknown');
+    expect(unknownAvatar.querySelector('i.fa-user')).not.toBeNull();
+
+    // Thread list controller also sanitizes any legacy "(Sender loading...)" sender string on render
+    const listHost = document.createElement('div');
+    document.body.appendChild(listHost);
+    const listCtrl = new MJInboxThreadListController({
+      Threads: [autoReplyThread, unknownThread],
+      TotalCount: 2,
+      ActiveView: 'inbox',
+      SelectedThreadID: null,
+      UnreadOnly: false,
+      Density: 'comfortable',
+      ChannelTypes: [],
+    });
+    listCtrl.Mount(listHost);
+    try {
+      const senderTexts = Array.from(listHost.querySelectorAll('.mj-inbox-thread-sender')).map((e) =>
+        e.textContent?.trim(),
+      );
+      expect(senderTexts).toContain('Automatic Reply');
+      expect(senderTexts).toContain('Unknown sender');
+      expect(listHost.textContent).not.toContain('(Sender loading...)');
+      expect(listHost.textContent).not.toContain('(L');
+    } finally {
+      listCtrl.Destroy();
+      listHost.remove();
+    }
+
+    // ApplyNavigationState to Notifications channel from Starred + HasAttachmentsOnly resets to a notification-compatible stream
+    const wsHost = document.createElement('div');
+    document.body.appendChild(wsHost);
+    const wsCtrl = new MJInboxWorkspaceController({ Data: makeSampleWorkspaceData() });
+    wsCtrl.Mount(wsHost);
+    try {
+      wsCtrl.ApplyNavigationState({ View: 'starred' });
+      wsCtrl.ApplyNavigationState({ ChannelTypeID: INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID });
+      const st = wsCtrl.GetStreamState();
+      expect(st.ChannelTypeID).toBe(INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID);
+      expect(st.ActiveView).toBe('inbox');
+      expect(st.HasAttachmentsOnly).toBe(false);
+
+      // Switching explicitly to an account while Notifications is open MUST release Notifications and apply the account (Opus M5)
+      wsCtrl.ApplyNavigationState({ AccountID: 'acc-w3-mail' });
+      const afterAccount = wsCtrl.GetStreamState();
+      expect(afterAccount.ChannelTypeID).toBeNull();
+      expect(afterAccount.AccountID).toBe('acc-w3-mail');
+    } finally {
+      wsCtrl.Destroy();
+      wsHost.remove();
     }
   });
 });

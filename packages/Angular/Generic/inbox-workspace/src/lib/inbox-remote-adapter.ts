@@ -77,9 +77,12 @@ import {
   InferAttachmentSourceLabel,
   IsChannelSubscriptionSupportedDriver,
   IsEligibleReplyAnchorMessage,
+  IsFallbackSenderName,
+  IsUuidIdentifier,
   NormalizeChannelSubscriptionConfig,
   NormalizeMessageReactions,
   ParseChannelSubscriptionFromSyncPolicy,
+  ResolveThreadDisplaySenderName,
   ValidateSafeHttpsUrl,
   type ChannelSubscriptionConfig,
   type InboxAccountFolderModel,
@@ -4689,7 +4692,11 @@ export class InboxRemoteDataAdapter {
   } {
     if (messages.length === 0) {
       return {
-        SenderName: fallback.SenderName,
+        SenderName: ResolveThreadDisplaySenderName(
+          fallback.SenderName,
+          fallback.SenderAddress,
+          fallback.Subject,
+        ),
         SenderAddress: fallback.SenderAddress,
         LastMessageDirection: fallback.LastMessageDirection ?? null,
         LastMessageSenderName: fallback.LastMessageSenderName ?? null,
@@ -4814,9 +4821,48 @@ export class InboxRemoteDataAdapter {
       }
     }
 
+    // Align sender resolution with server buildThreadSummaries and ALWAYS take SenderName + SenderAddress
+    // as a matched pair from the same chosen message (falling back to the server summary only as a pair).
+    const hasRealMsgSender = (m: InboxMessageModel | undefined): boolean => {
+      if (!m) return false;
+      const name = (m.SenderName ?? '').trim();
+      const addr = (m.SenderAddress ?? '').trim();
+      return Boolean(
+        (name.length > 0 && !IsFallbackSenderName(name) && !IsUuidIdentifier(name)) ||
+          (addr.length > 0 && !IsUuidIdentifier(addr)),
+      );
+    };
+    const chosenSenderMsg = hasRealMsgSender(primaryMsg)
+      ? primaryMsg
+      : ([...eligibleMessages].reverse().find((m) => m.Direction === 'Inbound' && hasRealMsgSender(m)) ??
+        [...eligibleMessages].reverse().find((m) => hasRealMsgSender(m)) ??
+        [...nonDrafts].reverse().find((m) => hasRealMsgSender(m)) ??
+        null);
+
+    let resolvedSenderAddress: string;
+    let resolvedSenderName: string;
+    if (chosenSenderMsg) {
+      resolvedSenderAddress = chosenSenderMsg.SenderAddress?.trim() ?? '';
+      resolvedSenderName = ResolveThreadDisplaySenderName(
+        chosenSenderMsg.SenderName,
+        resolvedSenderAddress,
+        fallback.Subject,
+      );
+    } else if (!IsFallbackSenderName(fallback.SenderName) || Boolean(fallback.SenderAddress?.trim())) {
+      resolvedSenderAddress = fallback.SenderAddress?.trim() ?? '';
+      resolvedSenderName = ResolveThreadDisplaySenderName(
+        fallback.SenderName,
+        resolvedSenderAddress,
+        fallback.Subject,
+      );
+    } else {
+      resolvedSenderAddress = '';
+      resolvedSenderName = ResolveThreadDisplaySenderName('', '', fallback.Subject);
+    }
+
     return {
-      SenderName: primaryMsg.SenderName || primaryMsg.SenderAddress || fallback.SenderName,
-      SenderAddress: primaryMsg.SenderAddress || fallback.SenderAddress,
+      SenderName: resolvedSenderName,
+      SenderAddress: resolvedSenderAddress,
       LastMessageDirection: lastMessageDirection,
       LastMessageSenderName: lastMessageSenderName,
       LastMessageSenderAddress: lastMessageSenderAddress,
@@ -5349,8 +5395,12 @@ export class InboxRemoteDataAdapter {
       SourceChannelKind: sourceChannelKind,
       Subject: row.Subject || '(No subject)',
       Snippet: row.Snippet ?? '',
-      SenderName: summary?.SenderName || summary?.SenderAddress || '(Sender loading...)',
-      SenderAddress: summary?.SenderAddress ?? '',
+      SenderName: ResolveThreadDisplaySenderName(
+        summary?.SenderName,
+        summary?.SenderAddress,
+        row.Subject,
+      ),
+      SenderAddress: summary?.SenderAddress?.trim() ?? '',
       ...(summary?.LastInboundAt ? { LastInboundAt: summary.LastInboundAt } : {}),
       ...(summary?.Capabilities
         ? {
