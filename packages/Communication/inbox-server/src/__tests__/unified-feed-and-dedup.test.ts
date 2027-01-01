@@ -195,8 +195,22 @@ describe('Unified Feed & Verified Email Deduplication (Wave 1B)', () => {
           return {
             Success: true,
             Results: [
-              { ID: TYPE_ID_AR, Name: 'Agent Request', DefaultPriority: 'High', CardDriverClass: 'AgentRequestNotificationCard' },
-              { ID: TYPE_ID_SHARE, Name: 'Resource Shared', DefaultPriority: 'Normal', CardDriverClass: 'ShareNotificationCard' },
+              {
+                ID: TYPE_ID_AR,
+                Name: 'Agent Request',
+                Icon: 'fa-light fa-comment-dots',
+                Color: '#EA580C',
+                DefaultPriority: 'High',
+                CardDriverClass: 'AgentRequestNotificationCard',
+              },
+              {
+                ID: TYPE_ID_SHARE,
+                Name: 'Resource Shared',
+                Icon: 'fa-share-nodes',
+                Color: 'not-a-hex',
+                DefaultPriority: 'Normal',
+                CardDriverClass: 'ShareNotificationCard',
+              },
             ],
           };
         }
@@ -274,15 +288,36 @@ describe('Unified Feed & Verified Email Deduplication (Wave 1B)', () => {
         NeedsYouLimit: 10,
       });
 
-      const needsYou = JSON.parse(res.NeedsYouItemsJSON ?? '[]') as Array<{ Kind: string; ID: string; Priority: string }>;
-      const fyi = JSON.parse(res.ItemsJSON) as Array<{ Kind: string; ID: string; Priority: string }>;
+      const needsYou = JSON.parse(res.NeedsYouItemsJSON ?? '[]') as Array<{
+        Kind: string;
+        ID: string;
+        Priority: string;
+        IconClass?: string | null;
+        AccentColor?: string | null;
+        Notification?: { NotificationTypeIcon?: string | null; NotificationTypeColor?: string | null };
+      }>;
+      const fyi = JSON.parse(res.ItemsJSON) as Array<{
+        Kind: string;
+        ID: string;
+        Priority: string;
+        IconClass?: string | null;
+        AccentColor?: string | null;
+        Notification?: { NotificationTypeIcon?: string | null; NotificationTypeColor?: string | null };
+      }>;
       const counts = JSON.parse(res.ViewCountsJSON) as Record<string, number>;
 
       // Needs you pinned top section has Agent Request (High) + NeedsReply thread (Normal)
       expect(needsYou.map((x) => x.ID)).toEqual([NOTIF_ID_1, 'thread-real']);
+      expect(needsYou[0].IconClass).toBe('fa-solid fa-comment-dots');
+      expect(needsYou[0].AccentColor).toBe('#EA580C');
+      expect(needsYou[0].Notification?.NotificationTypeIcon).toBe('fa-solid fa-comment-dots');
+      expect(needsYou[0].Notification?.NotificationTypeColor).toBe('#EA580C');
       // Duplicate notification email thread (`thread-dup`) was suppressed; Share notification has live UserPriority='High'
       expect(fyi.map((x) => x.ID)).toEqual([NOTIF_ID_2]);
       expect(fyi[0].Priority).toBe('High');
+      expect(fyi[0].IconClass).toBe('fa-solid fa-share-nodes');
+      expect(fyi[0].AccentColor).toBeNull();
+      expect(fyi[0].Notification?.NotificationTypeColor).toBeNull();
       // Badge counts: NotificationsUnread = 2, NeedsYou = 1 notif + 1 thread = 2, Unread = 2 + 2 - 1 dedup = 3
       expect(counts['NotificationsUnread']).toBe(2);
       expect(counts['NeedsYou']).toBe(2);

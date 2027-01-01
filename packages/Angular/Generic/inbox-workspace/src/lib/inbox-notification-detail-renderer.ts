@@ -5,7 +5,7 @@ import {
   Type,
   createComponent,
 } from '@angular/core';
-import { MJGlobal } from '@memberjunction/global';
+import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import {
   INBOX_NOTIFICATIONS_ACCOUNT_ID,
   INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID,
@@ -15,12 +15,16 @@ import {
 import { BaseNotificationCardComponent } from '@memberjunction/ng-notifications';
 import {
   DefaultNotificationCardRegistry,
+  NormalizeNotificationIconClass,
+  ResolvePrimaryNotificationNavigationIntent,
+  SanitizeNotificationHexColor,
   type AgentRequestFormModel,
   type AgentRequestFormSubmission,
   type InboxNotificationFeedItem,
   type NotificationCardAction,
   type NotificationNavigationIntent,
   type NotificationResolvedBanner,
+  type PrimaryNotificationNavigationTarget,
 } from '@memberjunction/notifications-core';
 import {
   MJAgentRequestFormController,
@@ -72,7 +76,8 @@ export function MapNotificationFeedItemToInboxThread(
     NotificationID: item.ID,
     NeedsAction: isNeedsActionOpen,
     ActionCompletedAt: item.ActionCompletedAt,
-    NotificationIconClass: item.IconClass ?? rec.NotificationTypeIcon ?? 'fa-solid fa-bell',
+    NotificationIconClass: NormalizeNotificationIconClass(item.IconClass ?? rec.NotificationTypeIcon),
+    NotificationColor: SanitizeNotificationHexColor(item.AccentColor ?? rec.NotificationTypeColor),
     NotificationSourceAppName: sourceApp,
     NotificationTypeName: rec.NotificationTypeName ?? null,
     NotificationPriority: item.Priority,
@@ -123,6 +128,9 @@ export class InboxNotificationDetailRenderer {
   private customCardRef: ComponentRef<BaseNotificationCardComponent> | null = null;
   private customCardType: Type<BaseNotificationCardComponent> | null = null;
   private customCardSubs: Array<{ unsubscribe: () => void }> = [];
+  private customCardAsyncTarget: PrimaryNotificationNavigationTarget | false | null | undefined = undefined;
+  private lastRenderInput: InboxNotificationDetailRenderInput | null = null;
+  private lastRenderCallbacks: InboxNotificationDetailCallbacks | null = null;
 
   constructor(
     private readonly envInjector: EnvironmentInjector | null,
@@ -152,7 +160,8 @@ export class InboxNotificationDetailRenderer {
     }
 
     this.ensureReadingPaneShell(container);
-    this.renderReaderToolbar(this.headerSlotEl!, input, callbacks);
+    this.lastRenderInput = input;
+    this.lastRenderCallbacks = callbacks;
 
     const record = input.Item.Notification;
     const driverKey = (record.CardDriverClass ?? '').trim();
@@ -167,17 +176,25 @@ export class InboxNotificationDetailRenderer {
       this.envInjector
     ) {
       this.teardownL1Controllers();
-      this.mountOrUpdateCustomCard(
-        this.bodySlotEl!,
-        reg.SubClass as Type<BaseNotificationCardComponent>,
-        input,
-        callbacks,
-      );
-      return;
+      try {
+        this.mountOrUpdateCustomCard(
+          this.bodySlotEl!,
+          reg.SubClass as Type<BaseNotificationCardComponent>,
+          input,
+          callbacks,
+        );
+        const customTarget = this.resolveCustomCardPrimaryTarget();
+        this.renderReaderToolbar(this.headerSlotEl!, input, callbacks, customTarget);
+        return;
+      } catch {
+        // Fall back safely to L1 card + fresh header so stale toolbar actions never linger
+        this.teardownCustomCard();
+      }
     }
 
     this.teardownCustomCard();
     this.mountOrUpdateL1Controllers(this.bodySlotEl!, input, callbacks);
+    this.renderReaderToolbar(this.headerSlotEl!, input, callbacks, null);
   }
 
   public SetAgentFormSaving(saving: boolean): void {
@@ -219,12 +236,34 @@ export class InboxNotificationDetailRenderer {
     headerEl: HTMLElement,
     input: InboxNotificationDetailRenderInput,
     callbacks: InboxNotificationDetailCallbacks,
+    customPrimaryTarget: PrimaryNotificationNavigationTarget | false | null,
   ): void {
     const item = input.Item!;
     const rec = item.Notification;
     const doc = headerEl.ownerDocument;
     const topRow = doc.createElement('div');
     topRow.className = 'mj-inbox-reader-header-top';
+
+    const lead = doc.createElement('div');
+    lead.className = 'mj-inbox-notification-header-lead';
+
+    const badge = doc.createElement('span');
+    badge.className = 'mj-inbox-notification-header-badge';
+    badge.setAttribute('data-testid', 'inbox-notification-header-badge');
+    badge.dataset['priority'] = (item.Priority ?? 'Normal').toLowerCase();
+    badge.setAttribute('aria-hidden', 'true');
+    const typeColor = SanitizeNotificationHexColor(item.AccentColor ?? rec.NotificationTypeColor);
+    if (typeColor) {
+      badge.style.setProperty('--mj-notif-type-color', typeColor);
+      badge.dataset['hasTypeColor'] = 'true';
+    }
+    const badgeIcon = doc.createElement('i');
+    badgeIcon.className = NormalizeNotificationIconClass(item.IconClass ?? rec.NotificationTypeIcon);
+    badgeIcon.setAttribute('aria-hidden', 'true');
+    badge.appendChild(badgeIcon);
+
+    const headingCol = doc.createElement('div');
+    headingCol.className = 'mj-inbox-notification-header-heading';
 
     const titleGroup = doc.createElement('div');
     titleGroup.className = 'mj-inbox-reader-header-title-group';
@@ -240,10 +279,57 @@ export class InboxNotificationDetailRenderer {
       titleGroup.appendChild(prio);
     }
 
+    const meta = doc.createElement('div');
+    meta.className = 'mj-inbox-notification-reader-meta';
+    const metaParts = [
+      'Notifications',
+      rec.NotificationTypeName,
+      item.SourceAppName ?? rec.SourceApplicationName,
+    ].filter((part): part is string => Boolean(part && part.trim()));
+    meta.textContent = metaParts.join(' · ');
+
+    headingCol.append(titleGroup, meta);
+    lead.append(badge, headingCol);
+
     const actions = doc.createElement('div');
     actions.className = 'mj-inbox-reader-actions';
     const quick = doc.createElement('div');
     quick.className = 'mj-inbox-quick-actions';
+
+    const primaryTarget =
+      customPrimaryTarget === false
+        ? null
+        : (this.validateNavigationTarget(customPrimaryTarget) ?? ResolvePrimaryNotificationNavigationIntent(rec));
+    if (primaryTarget) {
+      const openBtn = doc.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'mj-inbox-btn-primary mj-inbox-notif-open-btn';
+      openBtn.disabled = input.IsBusy;
+      if (input.IsBusy) {
+        openBtn.setAttribute('aria-busy', 'true');
+      }
+      openBtn.setAttribute('data-testid', 'inbox-notif-action-open');
+      openBtn.dataset['intentKind'] = primaryTarget.Intent.Kind;
+      if (primaryTarget.Intent.Kind === 'external' && primaryTarget.Intent.Url) {
+        const host = this.extractSafeExternalHost(primaryTarget.Intent.Url);
+        if (host) {
+          const hint = `Open external link to ${host}`;
+          openBtn.title = hint;
+          openBtn.setAttribute('aria-label', hint);
+        }
+      }
+      const openIcon = doc.createElement('i');
+      openIcon.className = NormalizeNotificationIconClass(
+        primaryTarget.IconClass,
+        'fa-solid fa-arrow-up-right-from-square',
+      );
+      openIcon.setAttribute('aria-hidden', 'true');
+      const openLabel = doc.createElement('span');
+      openLabel.textContent = primaryTarget.Label;
+      openBtn.append(openIcon, openLabel);
+      openBtn.addEventListener('click', () => callbacks.OnNavigateIntent(primaryTarget.Intent));
+      quick.appendChild(openBtn);
+    }
 
     const readBtn = doc.createElement('button');
     readBtn.type = 'button';
@@ -281,18 +367,9 @@ export class InboxNotificationDetailRenderer {
     }
 
     actions.appendChild(quick);
-    topRow.append(titleGroup, actions);
+    topRow.append(lead, actions);
 
-    const meta = doc.createElement('div');
-    meta.className = 'mj-inbox-notification-reader-meta';
-    const metaParts = [
-      'Notifications',
-      rec.NotificationTypeName,
-      item.SourceAppName ?? rec.SourceApplicationName,
-    ].filter((part): part is string => Boolean(part && part.trim()));
-    meta.textContent = metaParts.join(' · ');
-
-    headerEl.replaceChildren(topRow, meta);
+    headerEl.replaceChildren(topRow);
   }
 
   private renderUnavailableState(
@@ -397,6 +474,10 @@ export class InboxNotificationDetailRenderer {
   ): void {
     const record = input.Item!.Notification;
     if (this.customCardRef && this.customCardType === componentType && container.contains(this.customCardRef.location.nativeElement)) {
+      const notificationChanged = !UUIDsEqual(this.customCardRef.instance.Notification?.ID, record.ID);
+      if (notificationChanged) {
+        this.customCardAsyncTarget = undefined;
+      }
       this.customCardRef.instance.Notification = record;
       this.customCardRef.instance.ResolvedBanner = input.ResolvedBanner;
       this.customCardRef.instance.Busy = input.IsBusy;
@@ -420,13 +501,69 @@ export class InboxNotificationDetailRenderer {
     ref.instance.Busy = input.IsBusy;
     this.customCardRef = ref;
     this.customCardType = componentType;
+    this.customCardAsyncTarget = undefined;
     this.customCardSubs = [
       ref.instance.Navigate.subscribe((intent) => callbacks.OnNavigateIntent(intent)),
       ref.instance.MarkReadChange.subscribe((e) => callbacks.OnMarkReadChange(e.NotificationID, e.Unread)),
       ref.instance.MarkDone.subscribe((e) => callbacks.OnMarkDone(e.NotificationID)),
       ref.instance.ActionCompleted.subscribe(() => callbacks.OnActionCompleted()),
     ];
+    if (ref.instance.PrimaryNavigationTargetChange && typeof ref.instance.PrimaryNavigationTargetChange.subscribe === 'function') {
+      this.customCardSubs.push(
+        ref.instance.PrimaryNavigationTargetChange.subscribe((target) => {
+          this.customCardAsyncTarget = target;
+          if (this.headerSlotEl && this.lastRenderInput?.Item && this.lastRenderCallbacks) {
+            this.renderReaderToolbar(
+              this.headerSlotEl,
+              this.lastRenderInput,
+              this.lastRenderCallbacks,
+              this.resolveCustomCardPrimaryTarget(),
+            );
+          }
+        }),
+      );
+    }
     ref.changeDetectorRef.detectChanges();
+  }
+
+  private resolveCustomCardPrimaryTarget(): PrimaryNotificationNavigationTarget | false | null {
+    if (this.customCardAsyncTarget !== undefined) {
+      return this.customCardAsyncTarget;
+    }
+    const hook = this.customCardRef?.instance?.GetPrimaryNavigationTarget;
+    if (typeof hook !== 'function') {
+      return null;
+    }
+    try {
+      const result = hook.call(this.customCardRef!.instance);
+      return result === undefined ? null : result;
+    } catch {
+      return null;
+    }
+  }
+
+  private validateNavigationTarget(
+    target: PrimaryNotificationNavigationTarget | null | undefined,
+  ): PrimaryNotificationNavigationTarget | null {
+    if (!target || !target.Intent || !target.Label || !target.Label.trim()) {
+      return null;
+    }
+    if (target.Intent.Kind === 'external') {
+      const url = target.Intent.Url?.trim() ?? '';
+      if (!/^https:\/\//i.test(url)) {
+        return null;
+      }
+    }
+    return target;
+  }
+
+  private extractSafeExternalHost(rawUrl: string): string | null {
+    try {
+      const parsed = new URL(rawUrl.trim());
+      return parsed.protocol === 'https:' && parsed.hostname ? parsed.hostname : null;
+    } catch {
+      return null;
+    }
   }
 
   private teardownControllers(): void {
@@ -448,6 +585,7 @@ export class InboxNotificationDetailRenderer {
       sub.unsubscribe();
     }
     this.customCardSubs = [];
+    this.customCardAsyncTarget = undefined;
     if (this.customCardRef) {
       this.appRef?.detachView(this.customCardRef.hostView);
       this.customCardRef.destroy();

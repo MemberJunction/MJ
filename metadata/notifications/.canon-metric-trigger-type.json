@@ -6,8 +6,8 @@
     "DefaultEmail": false,
     "DefaultSMS": false,
     "AllowUserPreference": true,
-    "Icon": "fa-bell",
-    "Color": "#D97706",
+    "Icon": "fa-solid fa-chart-line",
+    "Color": "#A16207",
     "AutoExpireDays": 14,
     "Priority": 10
   },

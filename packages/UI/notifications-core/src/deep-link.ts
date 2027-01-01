@@ -1,4 +1,8 @@
-import type { NotificationNavigationIntent } from './types.js';
+import type {
+  NotificationFeedRecord,
+  NotificationNavigationIntent,
+  PrimaryNotificationNavigationTarget,
+} from './types.js';
 
 /** Well-known Application ID for Unified Inbox (`metadata/applications/.inbox-application.json`). */
 export const INBOX_APPLICATION_ID = '78B0C46C-2E66-4956-9FBF-71B204FEFB68';
@@ -44,6 +48,63 @@ export interface ParsedTourConfig {
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SAFE_HEX_COLOR_PATTERN = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+const SAFE_ICON_TOKEN_PATTERN = /^[a-z0-9-]+$/i;
+const FA_FREE_STYLE_PREFIXES = new Set(['fa-solid', 'fa-regular', 'fa-brands', 'fas', 'far', 'fab']);
+const FA_PRO_STYLE_PREFIXES = new Set(['fa-light', 'fa-thin', 'fa-duotone', 'fa-sharp', 'fal', 'fat', 'fad']);
+const FA_COMPOUND_PRO_STYLE_PATTERN = /^fa-(?:sharp|duotone|light|thin)(?:-(?:solid|regular|light|thin|duotone))+$/i;
+
+/**
+ * Validates and normalizes a notification type hex color (`#RGB` or `#RRGGBB`).
+ * Returns `null` when absent or invalid so callers fall back cleanly to design tokens.
+ */
+export function SanitizeNotificationHexColor(rawColor: string | null | undefined): string | null {
+  if (!rawColor || typeof rawColor !== 'string') {
+    return null;
+  }
+  const trimmed = rawColor.trim();
+  return SAFE_HEX_COLOR_PATTERN.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * Normalizes a Font Awesome icon class for Font Awesome Free rendering:
+ * - Rejects unsafe characters outside `[a-z0-9 -]`.
+ * - Replaces Pro-only style prefixes (`fa-light`, `fa-thin`, `fa-duotone`, `fa-sharp`,
+ *   compound `fa-sharp-duotone-solid`, etc.) with `fa-solid`.
+ * - Prepends `fa-solid` when a bare glyph (`fa-bell`) omits its style prefix.
+ * - Falls back to `fa-solid fa-bell` when empty or containing no valid `fa-*` glyph token.
+ */
+export function NormalizeNotificationIconClass(
+  rawIcon: string | null | undefined,
+  fallback = 'fa-solid fa-bell',
+): string {
+  const trimmed = typeof rawIcon === 'string' ? rawIcon.trim() : '';
+  if (!trimmed) {
+    return fallback;
+  }
+  const rawTokens = trimmed.split(/\s+/).filter(Boolean);
+  if (rawTokens.length === 0 || rawTokens.some((token) => !SAFE_ICON_TOKEN_PATTERN.test(token))) {
+    return fallback;
+  }
+
+  let styleToken: string | null = null;
+  const glyphTokens: string[] = [];
+  for (const token of rawTokens) {
+    const lower = token.toLowerCase();
+    if (FA_FREE_STYLE_PREFIXES.has(lower)) {
+      styleToken = lower;
+    } else if (FA_PRO_STYLE_PREFIXES.has(lower) || FA_COMPOUND_PRO_STYLE_PATTERN.test(lower) || lower === 'fa') {
+      styleToken = styleToken ?? 'fa-solid';
+    } else if (lower.startsWith('fa-')) {
+      glyphTokens.push(lower);
+    }
+  }
+
+  if (glyphTokens.length === 0) {
+    return fallback;
+  }
+  return `${styleToken ?? 'fa-solid'} ${glyphTokens.join(' ')}`;
+}
 
 /** Builds the canonical in-app relative path for opening a specific notification inside Unified Inbox. */
 export function BuildNotificationInboxPath(notificationId: string): string {
@@ -248,23 +309,196 @@ export function BuildNavigationIntentFromConfig(
     }
   }
 
+  if (rtKey === 'mj: meetings' || rtKey === 'meetings' || rtKey === 'meeting') {
+    if (recordId) {
+      return { Kind: 'record', EntityName: 'MJ: Meetings', RecordID: recordId };
+    }
+  }
+
+  if (rtKey === 'space' || rtKey === 'spaces') {
+    if (recordId) {
+      return { Kind: 'record', EntityName: 'MJ_BizApps_Collaboration: Spaces', RecordID: recordId };
+    }
+  }
+
+  if (typeKey === 'scheduledjob') {
+    const scheduledJobRunId = readStr(cfg, 'scheduledJobRunId', 'ScheduledJobRunID') ?? recordId;
+    if (scheduledJobRunId) {
+      return { Kind: 'record', EntityName: 'MJ: Scheduled Job Runs', RecordID: scheduledJobRunId };
+    }
+    const scheduledJobId = readStr(cfg, 'scheduledJobId', 'ScheduledJobID');
+    if (scheduledJobId) {
+      return { Kind: 'record', EntityName: 'MJ: Scheduled Jobs', RecordID: scheduledJobId };
+    }
+  }
+
+  const linkedEntityName = readStr(cfg, 'linkedEntityName', 'LinkedEntityName');
+  const linkedRecordId = readStr(cfg, 'linkedRecordId', 'LinkedRecordID');
+  if (linkedEntityName && linkedRecordId) {
+    return { Kind: 'record', EntityName: linkedEntityName, RecordID: linkedRecordId };
+  }
+
   const entityName = readStr(cfg, 'Entity', 'EntityName', 'entityName', 'entity');
   if (entityName && recordId) {
     return { Kind: 'record', EntityName: entityName, RecordID: recordId };
   }
 
+  if (conversationId) {
+    return {
+      Kind: 'conversation',
+      ConversationID: conversationId,
+      MessageID: readStr(cfg, 'messageId', 'ConversationDetailID') ?? undefined,
+      ArtifactID: readStr(cfg, 'artifactId', 'ArtifactID') ?? undefined,
+    };
+  }
+
   const appName = readStr(cfg, 'AppName', 'appName');
-  if (appName) {
+  const appId = readStr(cfg, 'AppID', 'appId');
+  if (appName || appId) {
     return {
       Kind: 'app',
-      AppName: appName,
+      ...(appId ? { AppID: appId } : {}),
+      ...(appName ? { AppName: appName } : {}),
       NavItemName: readStr(cfg, 'NavItemName', 'navItemName', 'ResourceName', 'resourceName') ?? undefined,
     };
   }
 
-  const externalUrl = readStr(cfg, 'URL', 'url');
+  const externalUrl = readStr(cfg, 'ResourceUrl', 'resourceUrl', 'URL', 'url');
   if (externalUrl && /^https:\/\//i.test(externalUrl)) {
     return { Kind: 'external', Url: externalUrl };
+  }
+
+  return null;
+}
+
+/**
+ * Formats a declarative {@link NotificationNavigationIntent} into a concise, consistent
+ * header jump button label and Font Awesome Free icon class.
+ */
+export function FormatPrimaryNavigationTarget(
+  intent: NotificationNavigationIntent,
+  fallbackAppName?: string | null,
+): PrimaryNotificationNavigationTarget {
+  switch (intent.Kind) {
+    case 'conversation':
+      return {
+        Intent: intent,
+        Label: 'Open Conversation',
+        IconClass: 'fa-solid fa-comments',
+      };
+    case 'dashboard':
+      return {
+        Intent: intent,
+        Label: 'Open Dashboard',
+        IconClass: 'fa-solid fa-table-columns',
+      };
+    case 'view':
+      return {
+        Intent: intent,
+        Label: 'Open View',
+        IconClass: 'fa-solid fa-table-list',
+      };
+    case 'query':
+      return {
+        Intent: intent,
+        Label: 'Open Query',
+        IconClass: 'fa-solid fa-database',
+      };
+    case 'record':
+      return {
+        Intent: intent,
+        Label: 'Open Record',
+        IconClass: 'fa-solid fa-arrow-up-right-from-square',
+      };
+    case 'app': {
+      const appLabel = intent.AppName?.trim() || fallbackAppName?.trim() || '';
+      return {
+        Intent: intent,
+        Label: appLabel ? `Open in ${appLabel}` : 'Open App',
+        IconClass: 'fa-solid fa-arrow-up-right-from-square',
+      };
+    }
+    case 'inbox':
+      return {
+        Intent: intent,
+        Label: 'Open Message',
+        IconClass: 'fa-solid fa-envelope-open-text',
+      };
+    case 'tour':
+      return {
+        Intent: intent,
+        Label: 'Start Tour',
+        IconClass: 'fa-solid fa-compass',
+      };
+    case 'external':
+      return {
+        Intent: intent,
+        Label: 'Open Link',
+        IconClass: 'fa-solid fa-arrow-up-right-from-square',
+      };
+  }
+}
+
+/**
+ * Shared L0 resolver producing the unified primary jump target for ANY notification
+ * (Standard cards AND Custom cards alike) from:
+ * 1. `ResourceConfiguration` + `ResourceTypeName` + `ResourceRecordID`
+ * 2. `SourceConversationDetailID`
+ * 3. `SourceInboxMessageID`
+ * 4. `SourceApplicationID` / `SourceApplicationName`
+ */
+export function ResolvePrimaryNotificationNavigationIntent(
+  notification: Pick<
+    NotificationFeedRecord,
+    | 'ResourceConfiguration'
+    | 'ResourceTypeName'
+    | 'ResourceRecordID'
+    | 'SourceConversationDetailID'
+    | 'SourceInboxMessageID'
+    | 'SourceApplicationID'
+    | 'SourceApplicationName'
+  > | null | undefined,
+): PrimaryNotificationNavigationTarget | null {
+  if (!notification) {
+    return null;
+  }
+
+  const configIntent = BuildNavigationIntentFromConfig(
+    notification.ResourceConfiguration,
+    notification.ResourceTypeName,
+    notification.ResourceRecordID,
+  );
+  if (configIntent) {
+    return FormatPrimaryNavigationTarget(configIntent, notification.SourceApplicationName);
+  }
+
+  const conversationDetailId = notification.SourceConversationDetailID?.trim();
+  if (conversationDetailId) {
+    return FormatPrimaryNavigationTarget({
+      Kind: 'conversation',
+      MessageID: conversationDetailId,
+    });
+  }
+
+  const inboxMessageId = notification.SourceInboxMessageID?.trim();
+  if (inboxMessageId) {
+    return FormatPrimaryNavigationTarget({
+      Kind: 'inbox',
+      MessageID: inboxMessageId,
+    });
+  }
+
+  const sourceAppId = notification.SourceApplicationID?.trim();
+  const sourceAppName = notification.SourceApplicationName?.trim();
+  if (sourceAppId || sourceAppName) {
+    return FormatPrimaryNavigationTarget(
+      {
+        Kind: 'app',
+        ...(sourceAppId ? { AppID: sourceAppId } : {}),
+        ...(sourceAppName ? { AppName: sourceAppName } : {}),
+      },
+      sourceAppName,
+    );
   }
 
   return null;

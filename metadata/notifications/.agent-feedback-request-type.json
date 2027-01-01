@@ -7,7 +7,7 @@
     "DefaultSMS": false,
     "AllowUserPreference": true,
     "Icon": "fa-solid fa-comment-dots",
-    "Color": "#FF9800",
+    "Color": "#EA580C",
     "AutoExpireDays": 30,
     "Priority": 5,
     "DefaultPriority": "High",

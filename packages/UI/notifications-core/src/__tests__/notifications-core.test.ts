@@ -9,11 +9,15 @@ import {
   ComputeEffectivePriority,
   ComputeNotificationBucket,
   DefaultNotificationCardRegistry,
+  FormatPrimaryNavigationTarget,
   FormatRelativeNotificationTime,
   MatchesNotificationTypeFilter,
   NO_NOTIFICATION_TYPE_FILTER,
+  NormalizeNotificationIconClass,
   ParseNotificationDeepLink,
   PartitionFeedByNeedsAction,
+  ResolvePrimaryNotificationNavigationIntent,
+  SanitizeNotificationHexColor,
   StripNotificationMarkdown,
   ValidateAgentRequestFormValues,
   ValidateSafeReturnUrl,
@@ -208,5 +212,127 @@ describe('@memberjunction/notifications-core (L0)', () => {
     expect(
       BuildNavigationIntentFromConfig(JSON.stringify({ type: 'tour', tourKey: 'inbox.connect-accounts' })),
     ).toEqual({ Kind: 'tour', TourKey: 'inbox.connect-accounts' });
+  });
+
+  it('normalizes Font Awesome Free icon classes and validates notification hex colors safely', () => {
+    expect(NormalizeNotificationIconClass('fa-robot')).toBe('fa-solid fa-robot');
+    expect(NormalizeNotificationIconClass('fa-solid fa-comment-dots')).toBe('fa-solid fa-comment-dots');
+    expect(NormalizeNotificationIconClass('fa-regular fa-envelope')).toBe('fa-regular fa-envelope');
+    expect(NormalizeNotificationIconClass('fa-light fa-bell')).toBe('fa-solid fa-bell');
+    expect(NormalizeNotificationIconClass('fa-duotone fa-shield-halved')).toBe('fa-solid fa-shield-halved');
+    expect(NormalizeNotificationIconClass('fa-sharp-duotone-solid fa-bell')).toBe('fa-solid fa-bell');
+    expect(NormalizeNotificationIconClass('invalid<script>')).toBe('fa-solid fa-bell');
+    expect(NormalizeNotificationIconClass(null)).toBe('fa-solid fa-bell');
+
+    expect(SanitizeNotificationHexColor('#EA580C')).toBe('#EA580C');
+    expect(SanitizeNotificationHexColor(' #0af ')).toBe('#0af');
+    expect(SanitizeNotificationHexColor('red; background:url(x)')).toBeNull();
+    expect(SanitizeNotificationHexColor('#12345')).toBeNull();
+    expect(SanitizeNotificationHexColor(null)).toBeNull();
+  });
+
+  it('resolves a unified primary navigation intent across config, linked records, scheduled jobs, conversation detail, inbox message, and source app', () => {
+    // 1. Task approval linked record (e.g. Accounting JE Batch)
+    const jeTarget = ResolvePrimaryNotificationNavigationIntent(
+      makeRecord({
+        ResourceTypeName: 'Records',
+        ResourceRecordID: 'task-1',
+        SourceApplicationName: 'Tasks',
+        ResourceConfiguration: JSON.stringify({
+          type: 'TaskApproval',
+          taskId: 'task-1',
+          linkedEntityName: 'MJ_BizApps_Accounting: Journal Entry Batches',
+          linkedRecordId: 'je-batch-1',
+        }),
+      }),
+    );
+    expect(jeTarget).toEqual({
+      Intent: {
+        Kind: 'record',
+        EntityName: 'MJ_BizApps_Accounting: Journal Entry Batches',
+        RecordID: 'je-batch-1',
+      },
+      Label: 'Open Record',
+      IconClass: 'fa-solid fa-arrow-up-right-from-square',
+    });
+
+    // 2. Scheduled Job run record
+    const jobTarget = ResolvePrimaryNotificationNavigationIntent(
+      makeRecord({
+        ResourceRecordID: 'run-1',
+        ResourceConfiguration: JSON.stringify({
+          type: 'ScheduledJob',
+          scheduledJobId: 'job-1',
+          scheduledJobRunId: 'run-1',
+        }),
+      }),
+    );
+    expect(jobTarget?.Intent).toEqual({
+      Kind: 'record',
+      EntityName: 'MJ: Scheduled Job Runs',
+      RecordID: 'run-1',
+    });
+
+    // 3. Agent Feedback Request -> Conversation
+    const convTarget = ResolvePrimaryNotificationNavigationIntent(
+      makeRecord({
+        ResourceTypeName: 'Conversations',
+        ResourceRecordID: 'req-1',
+        ResourceConfiguration: JSON.stringify({
+          requestId: 'req-1',
+          conversationId: 'conv-42',
+        }),
+      }),
+    );
+    expect(convTarget).toEqual({
+      Intent: { Kind: 'conversation', ConversationID: 'conv-42', MessageID: undefined, ArtifactID: undefined },
+      Label: 'Open Conversation',
+      IconClass: 'fa-solid fa-comments',
+    });
+
+    // 4. Fallback to SourceConversationDetailID
+    const detailTarget = ResolvePrimaryNotificationNavigationIntent(
+      makeRecord({ SourceConversationDetailID: 'detail-77' }),
+    );
+    expect(detailTarget?.Intent).toEqual({ Kind: 'conversation', MessageID: 'detail-77' });
+    expect(detailTarget?.Label).toBe('Open Conversation');
+
+    // 5. Fallback to SourceInboxMessageID
+    const inboxTarget = ResolvePrimaryNotificationNavigationIntent(
+      makeRecord({ SourceInboxMessageID: 'msg-88' }),
+    );
+    expect(inboxTarget?.Intent).toEqual({ Kind: 'inbox', MessageID: 'msg-88' });
+    expect(inboxTarget?.Label).toBe('Open Message');
+
+    // 6. Fallback to SourceApplicationID + SourceApplicationName
+    const appTarget = ResolvePrimaryNotificationNavigationIntent(
+      makeRecord({
+        SourceApplicationID: '5EFD8B97-5F08-4B13-A9E7-0598A5994A6E',
+        SourceApplicationName: 'Planning',
+      }),
+    );
+    expect(appTarget?.Intent).toEqual({
+      Kind: 'app',
+      AppID: '5EFD8B97-5F08-4B13-A9E7-0598A5994A6E',
+      AppName: 'Planning',
+    });
+    expect(appTarget?.Label).toBe('Open in Planning');
+
+    // 7. No navigable target -> null
+    expect(ResolvePrimaryNotificationNavigationIntent(makeRecord())).toBeNull();
+
+    // 8. FormatPrimaryNavigationTarget helper formats every intent kind cleanly
+    expect(FormatPrimaryNavigationTarget({ Kind: 'app', AppName: 'Marketplace' }).Label).toBe(
+      'Open in Marketplace',
+    );
+    expect(FormatPrimaryNavigationTarget({ Kind: 'dashboard', DashboardID: 'd-1' }).Label).toBe(
+      'Open Dashboard',
+    );
+    expect(FormatPrimaryNavigationTarget({ Kind: 'view', ViewID: 'v-1' }).Label).toBe('Open View');
+    expect(FormatPrimaryNavigationTarget({ Kind: 'query', QueryID: 'q-1' }).Label).toBe('Open Query');
+    expect(FormatPrimaryNavigationTarget({ Kind: 'tour', TourKey: 'intro' }).Label).toBe('Start Tour');
+    expect(FormatPrimaryNavigationTarget({ Kind: 'external', Url: 'https://example.com' }).Label).toBe(
+      'Open Link',
+    );
   });
 });

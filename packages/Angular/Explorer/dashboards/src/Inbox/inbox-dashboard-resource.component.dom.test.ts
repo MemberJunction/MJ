@@ -2,6 +2,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EMPTY } from 'rxjs';
 import { ChangeDetectorRef } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import {
+  RunView,
+  type ApplicationInfo,
+  type IMetadataProvider,
+  type RunViewResult,
+} from '@memberjunction/core';
+import { MJEventType, MJGlobal } from '@memberjunction/global';
 import { ArtifactFileService } from '@memberjunction/ng-artifacts';
 import { NavigationService } from '@memberjunction/ng-shared';
 import { TourSignals } from '@memberjunction/tours-runtime';
@@ -9,10 +16,44 @@ import { INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID } from '@memberjunction/inbox-core'
 import { InboxDashboardResourceComponent } from './inbox-dashboard-resource.component';
 import { INBOX_APPLICATION_ID } from './inbox-record-openers';
 
+type MockApplicationStub = Pick<ApplicationInfo, 'ID' | 'Name' | 'Path'>;
+type MockMetadataProviderStub = Pick<IMetadataProvider, 'Applications' | 'EntityByName'>;
+
+function toMetadataProvider(stub: MockMetadataProviderStub): IMetadataProvider {
+  return stub as unknown as IMetadataProvider;
+}
+
+function toApplications(apps: MockApplicationStub[]): ApplicationInfo[] {
+  return apps as unknown as ApplicationInfo[];
+}
+
+function createRunViewResult<T>(results: T[]): RunViewResult<T> {
+  return {
+    Success: true,
+    Results: results,
+    RowCount: results.length,
+    TotalRowCount: results.length,
+    ExecutionTime: 0,
+    ErrorMessage: '',
+  } satisfies Pick<
+    RunViewResult<T>,
+    'Success' | 'Results' | 'RowCount' | 'TotalRowCount' | 'ExecutionTime' | 'ErrorMessage'
+  >;
+}
+
 class TestableInboxDashboardResource extends InboxDashboardResourceComponent {
   public MockQueryParams: Record<string, string> = {};
+  public MockApplications: MockApplicationStub[] = [];
   public readonly UpdateQueryParamsSpy = vi.fn();
   public readonly NotifyLoadCompleteSpy = vi.fn();
+
+  public override get ProviderToUse(): IMetadataProvider {
+    const stub = {
+      Applications: toApplications(this.MockApplications),
+      EntityByName: () => undefined,
+    } satisfies Pick<IMetadataProvider, 'Applications' | 'EntityByName'>;
+    return toMetadataProvider(stub);
+  }
 
   protected override GetQueryParams(): Record<string, string> {
     return this.MockQueryParams;
@@ -29,7 +70,11 @@ class TestableInboxDashboardResource extends InboxDashboardResourceComponent {
 
 describe('InboxDashboardResourceComponent — notifications deep-link & session auto-adopt', () => {
   const adoptSessionApplication = vi.fn().mockReturnValue(true);
+  const checkAppAccess = vi.fn().mockReturnValue({ status: 'not_installed', canInstall: true });
+  const getAppById = vi.fn().mockReturnValue(undefined);
+  const getAppByName = vi.fn((name: string) => (name === 'Chat' ? { ID: 'chat-app-id', Name: 'Chat' } : undefined));
   const switchToApp = vi.fn().mockResolvedValue(true);
+  const switchToAppByNameOrID = vi.fn().mockResolvedValue(true);
   const openDashboard = vi.fn();
   const openView = vi.fn();
   const openQuery = vi.fn();
@@ -38,6 +83,13 @@ describe('InboxDashboardResourceComponent — notifications deep-link & session 
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.restoreAllMocks();
+    adoptSessionApplication.mockReturnValue(true);
+    checkAppAccess.mockReturnValue({ status: 'not_installed', canInstall: true });
+    getAppById.mockReturnValue(undefined);
+    getAppByName.mockImplementation((name: string) =>
+      name === 'Chat' ? { ID: 'chat-app-id', Name: 'Chat' } : undefined,
+    );
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       providers: [
@@ -49,9 +101,12 @@ describe('InboxDashboardResourceComponent — notifications deep-link & session 
             QueryParamChanged$: EMPTY,
             AppManager: {
               AdoptSessionApplication: adoptSessionApplication,
-              GetAppByName: vi.fn().mockReturnValue({ ID: 'chat-app-id' }),
+              CheckAppAccess: checkAppAccess,
+              GetAppById: getAppById,
+              GetAppByName: getAppByName,
             },
             SwitchToApp: switchToApp,
+            SwitchToAppByNameOrID: switchToAppByNameOrID,
             OpenDashboard: openDashboard,
             OpenView: openView,
             OpenQuery: openQuery,
@@ -129,5 +184,133 @@ describe('InboxDashboardResourceComponent — notifications deep-link & session 
       conversationId: 'conv-1',
       messageId: 'msg-1',
     });
+  });
+
+  it('routes app intents with CheckAppAccess-gated adoption, blocks mismatched ID/name & unauthorized/disabled adoption, and handles inbox thread intents', async () => {
+    const comp = TestBed.runInInjectionContext(() => new TestableInboxDashboardResource());
+    comp.MockApplications = [
+      { ID: '5EFD8B97-5F08-4B13-A9E7-0598A5994A6E', Name: 'Planning', Path: 'planning' },
+      { ID: '99999999-9999-4999-8999-999999999999', Name: 'RestrictedAdmin', Path: 'admin' },
+      { ID: '88888888-8888-4888-8888-888888888888', Name: 'DisabledOrgApp', Path: 'disabled-org' },
+    ];
+    const raiseSpy = vi.spyOn(MJGlobal.Instance, 'RaiseEvent');
+
+    // 1. Authorized unpinned app resolved from authoritative ProviderToUse.Applications
+    await comp.OnNotificationNavigateRequested({
+      Kind: 'app',
+      AppID: '5EFD8B97-5F08-4B13-A9E7-0598A5994A6E',
+      AppName: 'Planning',
+      NavItemName: 'Approvals',
+    });
+    expect(checkAppAccess).toHaveBeenCalledWith('planning');
+    expect(adoptSessionApplication).toHaveBeenCalledWith('5EFD8B97-5F08-4B13-A9E7-0598A5994A6E');
+    expect(switchToApp).toHaveBeenCalledWith(
+      '5EFD8B97-5F08-4B13-A9E7-0598A5994A6E',
+      'Approvals',
+      undefined,
+    );
+
+    // 2. Mismatched AppID + AppName (Opus R2 B1): must NEVER check Planning and adopt RestrictedAdmin
+    switchToApp.mockClear();
+    switchToAppByNameOrID.mockClear();
+    adoptSessionApplication.mockClear();
+    checkAppAccess.mockClear();
+    await comp.OnNotificationNavigateRequested({
+      Kind: 'app',
+      AppID: '99999999-9999-4999-8999-999999999999',
+      AppName: 'Planning',
+    });
+    expect(checkAppAccess).not.toHaveBeenCalled();
+    expect(adoptSessionApplication).not.toHaveBeenCalled();
+    expect(switchToApp).not.toHaveBeenCalled();
+    expect(switchToAppByNameOrID).not.toHaveBeenCalled();
+
+    // 3. Unauthorized app (CheckAppAccess.canInstall === false) must NOT adopt or fall through to SwitchToAppByNameOrID (Opus R2 B2)
+    switchToApp.mockClear();
+    switchToAppByNameOrID.mockClear();
+    adoptSessionApplication.mockClear();
+    checkAppAccess.mockReturnValueOnce({ status: 'disabled', canInstall: false });
+    await comp.OnNotificationNavigateRequested({
+      Kind: 'app',
+      AppID: '99999999-9999-4999-8999-999999999999',
+      AppName: 'RestrictedAdmin',
+    });
+    expect(adoptSessionApplication).not.toHaveBeenCalled();
+    expect(switchToApp).not.toHaveBeenCalled();
+    expect(switchToAppByNameOrID).not.toHaveBeenCalled();
+    expect(raiseSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ event: MJEventType.DisplaySimpleNotificationRequest }),
+    );
+
+    // 4. AdoptSessionApplication returns false (e.g. org-disabled) must NOT call SwitchToApp or SwitchToAppByNameOrID
+    switchToApp.mockClear();
+    switchToAppByNameOrID.mockClear();
+    adoptSessionApplication.mockReturnValueOnce(false);
+    await comp.OnNotificationNavigateRequested({
+      Kind: 'app',
+      AppID: '88888888-8888-4888-8888-888888888888',
+      AppName: 'DisabledOrgApp',
+    });
+    expect(switchToApp).not.toHaveBeenCalled();
+    expect(switchToAppByNameOrID).not.toHaveBeenCalled();
+
+    // 5. Direct inbox thread intent switches thread cleanly
+    comp.SelectedNotificationID = 'notif-99';
+    comp.ActiveChannelID = INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID;
+    await comp.OnNotificationNavigateRequested({
+      Kind: 'inbox',
+      ThreadID: 'thread-42',
+    });
+    expect(comp.SelectedNotificationID).toBeNull();
+    expect(comp.SelectedThreadID).toBe('thread-42');
+    expect(comp.ActiveChannelID).toBeNull();
+    expect(comp.UpdateQueryParamsSpy).toHaveBeenCalledWith({
+      thread: 'thread-42',
+      notification: null,
+      channel: null,
+    });
+  });
+
+  it('resolves SourceConversationDetailID & SourceInboxMessageID via RunView, discards stale async results after selection change, and rejects invalid UUIDs', async () => {
+    const comp = TestBed.runInInjectionContext(() => new TestableInboxDashboardResource());
+    const raiseSpy = vi.spyOn(MJGlobal.Instance, 'RaiseEvent');
+
+    // 1. Invalid UUID skips RunView and emits user warning toast
+    const runViewSpy = vi.spyOn(RunView.prototype, 'RunView');
+    await comp.OnNotificationNavigateRequested({ Kind: 'conversation', MessageID: 'not-a-uuid' });
+    expect(runViewSpy).not.toHaveBeenCalled();
+    expect(raiseSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ event: MJEventType.DisplaySimpleNotificationRequest }),
+    );
+
+    // 2. Valid SourceConversationDetailID resolves ConversationID and opens Chat
+    runViewSpy.mockResolvedValueOnce(
+      createRunViewResult([{ ConversationID: '44444444-0001-4000-8000-000000000001' }]),
+    );
+    await comp.OnNotificationNavigateRequested({
+      Kind: 'conversation',
+      MessageID: '11111111-1111-4111-8111-111111111111',
+    });
+    expect(switchToApp).toHaveBeenCalledWith('chat-app-id', 'Chat', {
+      conversationId: '44444444-0001-4000-8000-000000000001',
+      messageId: '11111111-1111-4111-8111-111111111111',
+    });
+
+    // 3. Stale async lookup race (HIGH-2): user selects another notification while inbox lookup is in flight
+    let resolveLookup!: (value: RunViewResult) => void;
+    runViewSpy.mockImplementationOnce(
+      () => new Promise<RunViewResult>((resolve) => { resolveLookup = resolve; }),
+    );
+    comp.SelectedNotificationID = 'notif-A';
+    const pendingNav = comp.OnNotificationNavigateRequested({
+      Kind: 'inbox',
+      MessageID: '22222222-2222-4222-8222-222222222222',
+    });
+    // User switches to notif-B before RunView completes
+    comp.OnNotificationSelected('notif-B');
+    resolveLookup(createRunViewResult([{ ThreadID: 'stale-thread-id' }]));
+    await pendingNav;
+    expect(comp.SelectedNotificationID).toBe('notif-B');
+    expect(comp.SelectedThreadID).not.toBe('stale-thread-id');
   });
 });

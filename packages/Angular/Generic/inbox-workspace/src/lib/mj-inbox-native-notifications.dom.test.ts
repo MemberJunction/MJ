@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import '@angular/compiler';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { Component, EnvironmentInjector } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
-import { MJNotificationService } from '@memberjunction/ng-notifications';
+import { MJGlobal } from '@memberjunction/global';
+import { BaseNotificationCardComponent, MJNotificationService } from '@memberjunction/ng-notifications';
 import type { InboxFeedViewCounts, InboxNotificationFeedItem } from '@memberjunction/notifications-core';
+import { InboxNotificationDetailRenderer } from './inbox-notification-detail-renderer';
 import {
   INBOX_HIDE_CONNECT_BANNER_SETTING_KEY,
   InboxNotificationAdapter,
@@ -651,5 +654,143 @@ describe('MJInboxConnectedWorkspaceComponent — Native Notifications inside 3-P
     expect(detailHost?.querySelector('.mj-notif-agent-form')).toBeNull();
 
     fixture.destroy();
+  });
+
+  it('renders colored icon badge in middle row & right-pane header and fires unified Open jump button from header', async () => {
+    const coloredShare = makeNotification('notif-share-1', {
+      AccentColor: '#2563EB',
+      IconClass: 'fa-share-nodes',
+      Notification: {
+        ...makeNotification('notif-share-1').Notification,
+        NotificationTypeColor: '#2563EB',
+        NotificationTypeIcon: 'fa-share-nodes',
+      },
+    });
+    vi.spyOn(InboxNotificationAdapter.prototype, 'ListUnifiedFeed').mockResolvedValue({
+      Items: [coloredShare],
+      TotalCount: 1,
+      HasMore: false,
+      NextCursor: null,
+      NeedsYouItems: [needsYouNotif],
+      NeedsYouTotal: 1,
+      NeedsYouHasMore: false,
+      NeedsYouNextCursor: null,
+      ViewCounts: { ...DEFAULT_COUNTS },
+    });
+
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    fixture.componentInstance.Provider = createMockProvider({ IncludeOutlookAccount: true });
+    fixture.detectChanges();
+    await fixture.componentInstance.Refresh();
+    await flushAsync();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const navSpy = vi.fn();
+    fixture.componentInstance.NotificationNavigateRequested.subscribe(navSpy);
+
+    // Middle-column notification row carries sanitized type color and normalized FA Free icon
+    const rowAvatar = el.querySelector<HTMLElement>(
+      '[data-testid="inbox-thread-row-notif-share-1"] [data-testid="inbox-notification-avatar"]',
+    );
+    expect(rowAvatar).not.toBeNull();
+    expect(rowAvatar?.dataset['hasTypeColor']).toBe('true');
+    expect(rowAvatar?.style.getPropertyValue('--mj-notif-type-color')).toBe('#2563EB');
+    expect(rowAvatar?.querySelector('i')?.className).toBe('fa-solid fa-share-nodes');
+
+    // Select Share notification -> top-left right-pane header badge + unified Open button appear
+    el.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-notif-share-1"]')!.click();
+    await flushAsync();
+    fixture.detectChanges();
+
+    const detailHost = el.querySelector<HTMLElement>('[data-testid="inbox-notification-detail-host"]');
+    const headerBadge = detailHost?.querySelector<HTMLElement>('[data-testid="inbox-notification-header-badge"]');
+    expect(headerBadge).not.toBeNull();
+    expect(headerBadge?.dataset['hasTypeColor']).toBe('true');
+    expect(headerBadge?.style.getPropertyValue('--mj-notif-type-color')).toBe('#2563EB');
+    expect(headerBadge?.querySelector('i')?.className).toBe('fa-solid fa-share-nodes');
+
+    const headerOpenBtn = detailHost?.querySelector<HTMLButtonElement>('[data-testid="inbox-notif-action-open"]');
+    expect(headerOpenBtn).not.toBeNull();
+    expect(headerOpenBtn?.textContent).toContain('Open Dashboard');
+    headerOpenBtn!.click();
+    expect(navSpy).toHaveBeenCalledWith(expect.objectContaining({ Kind: 'dashboard', DashboardID: 'dash-1' }));
+
+    fixture.destroy();
+  });
+
+  it('supports custom card GetPrimaryNavigationTarget (including throw-safety, false suppression, async updates, and external host hint)', () => {
+    @Component({ selector: 'mj-test-custom-notif-card', standalone: true, template: '<div>custom</div>' })
+    class TestCustomCard extends BaseNotificationCardComponent {
+      public Mode: 'throw' | 'suppress' | 'external' = 'throw';
+      public override GetPrimaryNavigationTarget() {
+        if (this.Mode === 'throw') {
+          throw new Error('custom card boom');
+        }
+        if (this.Mode === 'suppress') {
+          return false as const;
+        }
+        return {
+          Intent: { Kind: 'external' as const, Url: 'https://docs.example.com/guide' },
+          Label: 'Open Link',
+          IconClass: 'fa-solid fa-arrow-up-right-from-square',
+        };
+      }
+    }
+
+    const driverKey = 'TestOpusCustomNotifCard';
+    MJGlobal.Instance.ClassFactory.Register(BaseNotificationCardComponent, TestCustomCard, driverKey);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const envInjector = TestBed.inject(EnvironmentInjector);
+    const renderer = new InboxNotificationDetailRenderer(envInjector, null);
+    const navSpy = vi.fn();
+    const callbacks = {
+      OnCardAction: vi.fn(),
+      OnAgentRequestSubmit: vi.fn(),
+      OnNavigateIntent: navSpy,
+      OnMarkReadChange: vi.fn(),
+      OnMarkDone: vi.fn(),
+      OnActionCompleted: vi.fn(),
+      OnClearDeepLink: vi.fn(),
+    };
+    const item = makeNotification('notif-custom-1', {
+      CardDriverClass: driverKey,
+      Notification: {
+        ...makeNotification('notif-custom-1').Notification,
+        CardDriverClass: driverKey,
+      },
+    });
+
+    // 1. Throwing GetPrimaryNavigationTarget fails safe to L0 resolver without breaking header
+    renderer.Render(
+      container,
+      { Item: item, ResolvedBanner: null, AgentRequestForm: null, IsBusy: false, DeepLinkUnavailable: false },
+      callbacks,
+    );
+    expect(container.querySelector('[data-testid="inbox-notif-action-read"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-notif-action-open"]')?.textContent).toContain(
+      'Open Dashboard',
+    );
+
+    // 2. Async PrimaryNavigationTargetChange(false) suppresses the Open button
+    const mounted = (renderer as unknown as { customCardRef: { instance: TestCustomCard } }).customCardRef.instance;
+    mounted.PrimaryNavigationTargetChange.emit(false);
+    expect(container.querySelector('[data-testid="inbox-notif-action-open"]')).toBeNull();
+
+    // 3. Async external HTTPS target shows destination host in title & aria-label
+    mounted.PrimaryNavigationTargetChange.emit({
+      Intent: { Kind: 'external', Url: 'https://docs.example.com/guide' },
+      Label: 'Open Link',
+      IconClass: 'fa-solid fa-arrow-up-right-from-square',
+    });
+    const extBtn = container.querySelector<HTMLButtonElement>('[data-testid="inbox-notif-action-open"]');
+    expect(extBtn).not.toBeNull();
+    expect(extBtn?.title).toBe('Open external link to docs.example.com');
+    expect(extBtn?.getAttribute('aria-label')).toBe('Open external link to docs.example.com');
+
+    renderer.Destroy();
+    container.remove();
   });
 });

@@ -1365,13 +1365,33 @@ export function BuildThreadAvatarElement(
     notifAvatar.dataset['priority'] = (thread.NotificationPriority ?? 'Normal').toLowerCase();
     notifAvatar.dataset['testid'] = 'inbox-notification-avatar';
     notifAvatar.setAttribute('aria-hidden', 'true');
+    const rawColor = (thread.NotificationColor ?? '').trim();
+    if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(rawColor)) {
+      notifAvatar.style.setProperty('--mj-notif-type-color', rawColor);
+      notifAvatar.dataset['hasTypeColor'] = 'true';
+    }
+    // Mirrors NormalizeNotificationIconClass from @memberjunction/notifications-core
+    // (kept inline so inbox-core remains decoupled with zero dependency on notifications-core).
     const rawIcon = (thread.NotificationIconClass ?? '').trim();
-    const safeIcon = rawIcon && /^[a-z0-9 -]+$/i.test(rawIcon) ? rawIcon : '';
-    const iconClass = safeIcon
-      ? /\b(fa-solid|fa-regular|fa-brands|fa-light|fas|far|fab)\b/i.test(safeIcon)
-        ? safeIcon
-        : `fa-solid ${safeIcon}`
-      : 'fa-solid fa-bell';
+    const rawTokens = rawIcon ? rawIcon.split(/\s+/).filter(Boolean) : [];
+    const safeTokens =
+      rawTokens.length > 0 && rawTokens.every((token) => /^[a-z0-9-]+$/i.test(token)) ? rawTokens : [];
+    const freeStylePrefixes = new Set(['fa-solid', 'fa-regular', 'fa-brands', 'fas', 'far', 'fab']);
+    const proStylePrefixes = new Set(['fa-light', 'fa-thin', 'fa-duotone', 'fa-sharp', 'fal', 'fat', 'fad']);
+    const compoundProStylePattern = /^fa-(?:sharp|duotone|light|thin)(?:-(?:solid|regular|light|thin|duotone))+$/i;
+    let styleToken: string | null = null;
+    const glyphTokens: string[] = [];
+    for (const token of safeTokens) {
+      const lower = token.toLowerCase();
+      if (freeStylePrefixes.has(lower)) {
+        styleToken = lower;
+      } else if (proStylePrefixes.has(lower) || compoundProStylePattern.test(lower) || lower === 'fa') {
+        styleToken = styleToken ?? 'fa-solid';
+      } else if (lower.startsWith('fa-')) {
+        glyphTokens.push(lower);
+      }
+    }
+    const iconClass = glyphTokens.length > 0 ? `${styleToken ?? 'fa-solid'} ${glyphTokens.join(' ')}` : 'fa-solid fa-bell';
     const iconEl = CreateEl(doc, 'i', iconClass);
     iconEl.setAttribute('aria-hidden', 'true');
     notifAvatar.appendChild(iconEl);

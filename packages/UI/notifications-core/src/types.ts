@@ -116,15 +116,24 @@ export interface NotificationNavigationIntent {
   RecordID?: string;
   ConversationID?: string;
   MessageID?: string;
+  ThreadID?: string;
   ArtifactID?: string;
   DashboardID?: string;
   ViewID?: string;
   QueryID?: string;
+  AppID?: string;
   AppName?: string;
   NavItemName?: string;
   TourKey?: string;
   Url?: string;
   QueryParams?: Record<string, string>;
+}
+
+/** Resolved primary jump target displayed in the unified right-pane notification header. */
+export interface PrimaryNotificationNavigationTarget {
+  Intent: NotificationNavigationIntent;
+  Label: string;
+  IconClass: string;
 }
 
 /** Declarative action button inside a notification card model. */
