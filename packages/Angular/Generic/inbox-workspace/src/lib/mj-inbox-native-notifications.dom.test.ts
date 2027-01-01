@@ -1370,4 +1370,201 @@ describe('MJInboxConnectedWorkspaceComponent — Native Notifications inside 3-P
 
     fixture.destroy();
   });
+
+  it('auto-marks an unread notification read on detail interaction (Open Target / card action) without overriding Mark Unread or passive load', async () => {
+    const markReadSpy = vi
+      .spyOn(InboxNotificationAdapter.prototype, 'MarkNotificationRead')
+      .mockResolvedValue(true);
+    const navSpy = vi.fn();
+
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    fixture.componentInstance.Provider = createMockProvider({ IncludeOutlookAccount: true });
+    fixture.componentInstance.NotificationNavigateRequested.subscribe(navSpy);
+    fixture.detectChanges();
+    await fixture.componentInstance.Refresh();
+    await flushAsync();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const detailHost = el.querySelector<HTMLElement>('[data-testid="inbox-notification-detail-host"]')!;
+    expect(detailHost.hidden).toBe(false);
+
+    // 1. Passive initial load of the first unread notification (notif-agent-1) MUST stay unread
+    expect(markReadSpy).not.toHaveBeenCalled();
+    expect(
+      detailHost.querySelector('[data-testid="inbox-notif-action-read"]')?.textContent,
+    ).toBe('Mark Read');
+
+    // 2. Clicking Notification Preferences gear does NOT mark the notification read
+    detailHost.querySelector<HTMLButtonElement>('[data-testid="inbox-notif-action-prefs"]')!.click();
+    await flushAsync();
+    fixture.detectChanges();
+    expect(markReadSpy).not.toHaveBeenCalled();
+
+    // 3. Focusing the Agent Request Form note textarea marks the unread notification read once
+    const noteArea = detailHost.querySelector<HTMLTextAreaElement>('.mj-notif-agent-form textarea');
+    expect(noteArea).not.toBeNull();
+    noteArea!.focus();
+    noteArea!.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    await flushAsync();
+    fixture.detectChanges();
+    expect(markReadSpy).toHaveBeenCalledTimes(1);
+    expect(markReadSpy).toHaveBeenCalledWith('notif-agent-1', false);
+    expect(
+      detailHost.querySelector('[data-testid="inbox-notif-action-read"]')?.textContent,
+    ).toBe('Mark Unread');
+
+    // 4. Explicitly clicking "Mark Unread" marks it unread, is NOT overridden, AND stays sticky on subsequent interaction!
+    markReadSpy.mockClear();
+    detailHost.querySelector<HTMLButtonElement>('[data-testid="inbox-notif-action-read"]')!.click();
+    await flushAsync();
+    fixture.detectChanges();
+    expect(markReadSpy).toHaveBeenCalledTimes(1);
+    expect(markReadSpy).toHaveBeenCalledWith('notif-agent-1', true);
+    expect(
+      detailHost.querySelector('[data-testid="inbox-notif-action-read"]')?.textContent,
+    ).toBe('Mark Read');
+
+    markReadSpy.mockClear();
+    const noteAfterUnread = detailHost.querySelector<HTMLTextAreaElement>('.mj-notif-agent-form textarea')!;
+    noteAfterUnread.focus();
+    noteAfterUnread.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    await flushAsync();
+    fixture.detectChanges();
+    expect(markReadSpy).not.toHaveBeenCalled();
+
+    // 5. Explicitly clicking "Mark Read" invokes MarkNotificationRead(id, false) ONCE (not doubled!)
+    markReadSpy.mockClear();
+    detailHost.querySelector<HTMLButtonElement>('[data-testid="inbox-notif-action-read"]')!.click();
+    await flushAsync();
+    fixture.detectChanges();
+    expect(markReadSpy).toHaveBeenCalledTimes(1);
+    expect(markReadSpy).toHaveBeenCalledWith('notif-agent-1', false);
+
+    // 6. Select Share notification with 5s linger delay -> clicking Open Dashboard immediately marks it read once AND emits navigation!
+    fixture.componentInstance.LayoutPrefs = {
+      ...fixture.componentInstance.LayoutPrefs,
+      AutoMarkReadMode: 'on-open',
+      AutoMarkReadDelaySeconds: 5,
+    };
+    fixture.detectChanges();
+    markReadSpy.mockClear();
+    el.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-notif-share-1"]')!.click();
+    await flushAsync();
+    fixture.detectChanges();
+    expect(markReadSpy).not.toHaveBeenCalled();
+
+    const openBtn = detailHost.querySelector<HTMLButtonElement>('[data-testid="inbox-notif-action-open"]')!;
+    expect(openBtn).not.toBeNull();
+    openBtn.click();
+    await flushAsync();
+    fixture.detectChanges();
+    expect(navSpy).toHaveBeenCalledWith(expect.objectContaining({ Kind: 'dashboard', DashboardID: 'dash-1' }));
+    expect(markReadSpy).toHaveBeenCalledTimes(1);
+    expect(markReadSpy).toHaveBeenCalledWith('notif-share-1', false);
+
+    // 7. Sticky Mark Unread on Share notification -> clicking Open Dashboard afterwards MUST NOT re-mark it read!
+    markReadSpy.mockClear();
+    detailHost.querySelector<HTMLButtonElement>('[data-testid="inbox-notif-action-read"]')!.click();
+    await flushAsync();
+    fixture.detectChanges();
+    expect(markReadSpy).toHaveBeenCalledTimes(1);
+    expect(markReadSpy).toHaveBeenCalledWith('notif-share-1', true);
+
+    markReadSpy.mockClear();
+    detailHost.querySelector<HTMLButtonElement>('[data-testid="inbox-notif-action-open"]')!.click();
+    await flushAsync();
+    fixture.detectChanges();
+    expect(markReadSpy).not.toHaveBeenCalled();
+
+    fixture.destroy();
+  });
+
+  it('deduplicates Mark Read and honors sticky Mark Unread for custom notification cards without data-skip-auto-mark-read', async () => {
+    @Component({
+      standalone: true,
+      template: `
+        <div class="custom-card-body">
+          <button type="button" data-testid="custom-card-unmarked-read" (click)="emitRead(false)">
+            Done Reading
+          </button>
+          <button type="button" data-testid="custom-card-unmarked-unread" (click)="emitRead(true)">
+            Keep Unread
+          </button>
+          <button type="button" data-testid="custom-card-open" (click)="emitOpen()">
+            Open Item
+          </button>
+        </div>
+      `,
+    })
+    class UnmarkedCustomNotificationCardComponent extends BaseNotificationCardComponent {
+      public emitRead(unread: boolean): void {
+        if (this.Notification) {
+          this.MarkReadChange.emit({ NotificationID: this.Notification.ID, Unread: unread });
+        }
+      }
+      public emitOpen(): void {
+        this.Navigate.emit({ Kind: 'dashboard', DashboardID: 'dash-custom' });
+      }
+    }
+
+    const customNotif = makeNotification('notif-custom-1', {
+      CardDriverClass: 'UnmarkedCustomCardDriver',
+      Notification: {
+        ...makeNotification('notif-custom-1').Notification,
+        CardDriverClass: 'UnmarkedCustomCardDriver',
+      },
+    });
+    vi.spyOn(InboxNotificationAdapter.prototype, 'ListUnifiedFeed').mockResolvedValue({
+      NeedsYouItems: [],
+      Items: [customNotif],
+      ViewCounts: { ...DEFAULT_COUNTS, Notifications: 1, NotificationsUnread: 1, NeedsYou: 0 },
+      HasMore: false,
+      NextCursor: null,
+    });
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'GetRegistration').mockImplementation((base, key) => {
+      if (base === BaseNotificationCardComponent && key === 'UnmarkedCustomCardDriver') {
+        return { SubClass: UnmarkedCustomNotificationCardComponent } as ReturnType<
+          typeof MJGlobal.Instance.ClassFactory.GetRegistration
+        >;
+      }
+      return null as ReturnType<typeof MJGlobal.Instance.ClassFactory.GetRegistration>;
+    });
+    const markReadSpy = vi
+      .spyOn(InboxNotificationAdapter.prototype, 'MarkNotificationRead')
+      .mockResolvedValue(true);
+
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    fixture.componentInstance.Provider = createMockProvider({ IncludeOutlookAccount: false });
+    fixture.detectChanges();
+    await fixture.componentInstance.Refresh();
+    await flushAsync();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(markReadSpy).not.toHaveBeenCalled();
+
+    // Clicking custom card's unmarked Mark Read button fires MarkNotificationRead ONCE (no duplicate from interaction listener!)
+    el.querySelector<HTMLButtonElement>('[data-testid="custom-card-unmarked-read"]')!.click();
+    await flushAsync();
+    fixture.detectChanges();
+    expect(markReadSpy).toHaveBeenCalledTimes(1);
+    expect(markReadSpy).toHaveBeenCalledWith('notif-custom-1', false);
+
+    // Clicking custom card's unmarked Mark Unread button marks it unread ONCE and stays sticky even after clicking Open Item!
+    markReadSpy.mockClear();
+    el.querySelector<HTMLButtonElement>('[data-testid="custom-card-unmarked-unread"]')!.click();
+    await flushAsync();
+    fixture.detectChanges();
+    expect(markReadSpy).toHaveBeenCalledTimes(1);
+    expect(markReadSpy).toHaveBeenCalledWith('notif-custom-1', true);
+
+    markReadSpy.mockClear();
+    el.querySelector<HTMLButtonElement>('[data-testid="custom-card-open"]')!.click();
+    await flushAsync();
+    fixture.detectChanges();
+    expect(markReadSpy).not.toHaveBeenCalled();
+
+    fixture.destroy();
+  });
 });
