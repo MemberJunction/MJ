@@ -151,6 +151,8 @@ vi.mock('@memberjunction/generic-database-provider', () => ({
 // ---------------------------------------------------------------------------
 
 import { NotificationEngine } from '../NotificationEngine';
+import { NotificationPresenceTracker } from '../client-presence';
+import { USER_NOTIFICATION_DELIVERY_PREFS_SETTING_KEY } from '../delivery-preferences';
 import type { SendNotificationParams } from '../types';
 
 // ---------------------------------------------------------------------------
@@ -1318,5 +1320,278 @@ describe('NotificationEngine — SMS provider chain and fallback (BYOC)', () => 
     expect(NotificationEngine.ResolveSMSProvider().name).toBe('Twilio');
     NotificationEngine.SMSProviderName = 'Telnyx';
     expect(NotificationEngine.ResolveSMSProvider()).toEqual({ name: 'Telnyx', setting: 'mj.config.cjs notifications.smsProvider' });
+  });
+});
+
+describe('NotificationEngine — Native OS Notifications (A1 desktopOS, A4 privacy, A5 smart suppression, quiet hours)', () => {
+  let engine: NotificationEngine;
+  const callerUser = { ID: 'user-1', Name: 'Alice', Email: 'alice@example.com' } as unknown as import('@memberjunction/core').UserInfo;
+
+  const notifType = (overrides: Record<string, unknown> = {}) => ({
+    ID: 'type-os-1',
+    Name: 'Agent Feedback Request',
+    DefaultInApp: true,
+    DefaultEmail: false,
+    DefaultSMS: false,
+    DefaultMessaging: false,
+    DefaultPush: false,
+    DefaultDesktopOS: false,
+    DefaultPriority: 'Normal',
+    DefaultNeedsAction: false,
+    AllowUserPreference: true,
+    EmailTemplateID: '',
+    SMSTemplateID: '',
+    ...overrides,
+  });
+
+  const setScoped = (rows: unknown[]) => {
+    (engine as unknown as { _scopedConfigs: unknown[] })._scopedConfigs = rows;
+  };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    NotificationPresenceTracker.Instance.ClearAll();
+    NotificationEngine.MinPrivacyMode = undefined;
+    NotificationEngine.DeferredPushScheduler = undefined;
+    delete process.env.NOTIFICATION_MIN_PRIVACY_MODE;
+    engine = new NotificationEngine();
+    (engine as unknown as Record<string, boolean>)['_loaded'] = true;
+    mockUserInfoEngineInstance.GetUserPreferenceForType.mockReturnValue(null);
+    mockUserInfoEngineInstance.NotificationTypes = [notifType()];
+    setScoped([]);
+    mockRunView.mockResolvedValue({ Success: true, Results: [] });
+    const { CommunicationEngine } = await import('@memberjunction/communication-engine');
+    (CommunicationEngine.Instance.SendSingleMessage as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ Success: true });
+  });
+
+  afterEach(() => {
+    engine.ClearPendingDeferredPushes();
+    NotificationPresenceTracker.Instance.ClearAll();
+    NotificationEngine.MinPrivacyMode = undefined;
+    NotificationEngine.DeferredPushScheduler = undefined;
+  });
+
+  it('A1: resolves desktopOS independently from mobile push (default, user pref, scoped Allow/Deny/Locked, ceiling)', async () => {
+    const dispatched: Array<{ userId: string; payload: import('../types').DesktopOSNotification }> = [];
+    engine.RegisterDesktopOSDispatcher({
+      Name: 'TestOS',
+      Dispatch: async (userId, payload) => {
+        dispatched.push({ userId, payload });
+        return true;
+      },
+    });
+
+    // Type default enables desktopOS while push stays false
+    mockUserInfoEngineInstance.NotificationTypes = [notifType({ DefaultDesktopOS: true, DefaultPush: false })];
+    const fromDefault = await engine.SendNotification(
+      { userId: 'user-1', typeNameOrId: 'Agent Feedback Request', title: 'Approve', message: 'Needs approval' },
+      callerUser,
+    );
+    expect(fromDefault.deliveryChannels.desktopOS).toBe(true);
+    expect(fromDefault.deliveryChannels.push).toBe(false);
+    expect(fromDefault.desktopOSSent).toBe(true);
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0].payload.Title).toBe('Approve');
+
+    // User pref enables desktopOS when type default is false
+    mockUserInfoEngineInstance.NotificationTypes = [notifType({ DefaultDesktopOS: false, DefaultPush: true })];
+    mockUserInfoEngineInstance.GetUserPreferenceForType.mockReturnValue({
+      UserID: 'user-1',
+      NotificationTypeID: 'type-os-1',
+      Enabled: true,
+      InAppEnabled: true,
+      EmailEnabled: false,
+      SMSEnabled: false,
+      MessagingEnabled: false,
+      PushEnabled: false,
+      DesktopOSEnabled: true,
+    });
+    const fromPref = await engine.SendNotification(
+      { userId: 'user-1', typeNameOrId: 'Agent Feedback Request', title: 'Hi', message: 'Body' },
+      callerUser,
+    );
+    expect(fromPref.deliveryChannels.desktopOS).toBe(true);
+    expect(fromPref.deliveryChannels.push).toBe(false);
+
+    // Scoped locked Deny caps user preference for desktopOS
+    setScoped([{
+      ID: 'cfg-os-deny',
+      NotificationTypeID: 'type-os-1',
+      PrimaryScopeEntityID: null,
+      PrimaryScopeRecordID: null,
+      SecondaryScopes: null,
+      InApp: null,
+      Email: null,
+      SMS: null,
+      Messaging: null,
+      Push: null,
+      DesktopOS: 'Deny',
+      IsLocked: true,
+      Priority: 0,
+      Status: 'Active',
+    }]);
+    const locked = await engine.SendNotification(
+      { userId: 'user-1', typeNameOrId: 'Agent Feedback Request', title: 'Hi', message: 'Body' },
+      callerUser,
+    );
+    expect(locked.deliveryChannels.desktopOS).toBe(false);
+    expect(locked.desktopOSSent).toBeUndefined();
+  });
+
+  it('A4: enforces per-device privacy mode and org minimum privacy floor on push payloads (stripping metadata on Generic)', async () => {
+    NotificationEngine.MinPrivacyMode = 'TitleOnly';
+    const fullDevice = {
+      ID: 'dev-full',
+      UserID: 'user-1',
+      Platform: 'iOS',
+      Provider: 'Expo',
+      DeviceToken: 'ExponentPushToken[dev-full]',
+      NotificationPrivacyMode: 'Full',
+      IsActive: true,
+      LastError: null,
+      LastErrorAt: null,
+      Save: vi.fn().mockResolvedValue(true),
+    };
+    const genericDevice = {
+      ID: 'dev-generic',
+      UserID: 'user-1',
+      Platform: 'Android',
+      Provider: 'Expo',
+      DeviceToken: 'ExponentPushToken[dev-generic]',
+      NotificationPrivacyMode: 'Generic',
+      IsActive: true,
+      LastError: null,
+      LastErrorAt: null,
+      Save: vi.fn().mockResolvedValue(true),
+    };
+    mockRunView
+      .mockResolvedValueOnce({ Success: true, Results: [fullDevice, genericDevice] })
+      .mockResolvedValueOnce({ Success: true, Results: [] });
+
+    const typeEntity = notifType({ DefaultPush: true }) as unknown as import('@memberjunction/core-entities').MJUserNotificationTypeEntity;
+    await engine.DispatchPushNotifications(
+      {
+        userId: 'user-1',
+        typeNameOrId: 'Agent Feedback Request',
+        title: 'Secret deal title',
+        message: 'Confidential $2M terms',
+        resourceEntityName: 'Deals',
+        resourceRecordId: 'deal-9',
+      },
+      typeEntity,
+      callerUser,
+      'notif-sec-1',
+    );
+
+    const { CommunicationEngine } = await import('@memberjunction/communication-engine');
+    const calls = (CommunicationEngine.Instance.SendSingleMessage as unknown as ReturnType<typeof vi.fn>).mock.calls;
+    expect(calls).toHaveLength(2);
+    // dev-full requested Full, but org floor TitleOnly tightened it
+    expect(calls[0][2].Subject).toBe('Secret deal title');
+    expect(calls[0][2].Body).toBe('Open MemberJunction to view details.');
+    expect(calls[0][2].ContextData.pushData.resourceEntityName).toBe('Deals');
+    // dev-generic tightened beyond org floor to Generic -> zero PII/record metadata
+    expect(calls[1][2].Subject).toBe('MemberJunction');
+    expect(calls[1][2].Body).toBe('You have a new notification');
+    expect(calls[1][2].ContextData.pushData.resourceEntityName).toBeUndefined();
+    expect(calls[1][2].ContextData.pushData.notificationId).toBe('notif-sec-1');
+  });
+
+  it('A5: suppresses Low/Normal mobile push when Desktop/Browser is actively focused, and defers High/NeedsAction until unread check', async () => {
+    const scheduled: Array<{ delayMs: number; callback: () => void; cancelled: boolean }> = [];
+    NotificationEngine.DeferredPushScheduler = (delayMs, callback) => {
+      const entry = { delayMs, callback, cancelled: false };
+      scheduled.push(entry);
+      return () => {
+        entry.cancelled = true;
+      };
+    };
+
+    NotificationPresenceTracker.Instance.RecordActivity({
+      UserID: 'user-1',
+      SessionID: 'desktop-session-1',
+      ClientKind: 'desktop',
+      Focused: true,
+    });
+
+    const dispatchSpy = vi.spyOn(engine, 'DispatchPushNotifications').mockResolvedValue({
+      Attempted: 1,
+      Succeeded: 1,
+      Deactivated: 0,
+      LegacyFallbackAttempted: 0,
+      Errors: [],
+    });
+
+    // Normal priority -> suppressed immediately while focused on desktop
+    mockUserInfoEngineInstance.NotificationTypes = [notifType({ DefaultPush: true, DefaultPriority: 'Normal', DefaultNeedsAction: false })];
+    const normalRes = await engine.SendNotification(
+      { userId: 'user-1', typeNameOrId: 'Agent Feedback Request', title: 'FYI', message: 'Normal update' },
+      callerUser,
+    );
+    expect(normalRes.pushSent).toBeUndefined();
+    expect(dispatchSpy).not.toHaveBeenCalled();
+    expect(scheduled).toHaveLength(0);
+
+    // High / NeedsAction -> deferred by 60s grace window
+    mockUserInfoEngineInstance.NotificationTypes = [notifType({ DefaultPush: true, DefaultPriority: 'High', DefaultNeedsAction: true })];
+    const highRes = await engine.SendNotification(
+      { userId: 'user-1', typeNameOrId: 'Agent Feedback Request', title: 'Approve now', message: 'Urgent' },
+      callerUser,
+    );
+    expect(highRes.pushSent).toBe(true);
+    expect(dispatchSpy).not.toHaveBeenCalled();
+    expect(scheduled).toHaveLength(1);
+    expect(scheduled[0].delayMs).toBe(60_000);
+
+    // Simulate grace window elapsing with notification STILL unread -> delivers!
+    mockRunView
+      .mockResolvedValueOnce({ Success: true, Results: [{ Unread: true, ActionCompletedAt: null }] })
+      .mockResolvedValueOnce({ Success: true, Results: [] });
+    scheduled[0].callback();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(dispatchSpy).toHaveBeenCalledTimes(1);
+
+    // Second High notification cancelled when marked read before grace window fires
+    const highRes2 = await engine.SendNotification(
+      { userId: 'user-1', typeNameOrId: 'Agent Feedback Request', title: 'Approve 2', message: 'Urgent 2' },
+      callerUser,
+    );
+    expect(scheduled).toHaveLength(2);
+    expect(engine.CancelDeferredPushForNotification(highRes2.inAppNotificationId)).toBe(true);
+    expect(scheduled[1].cancelled).toBe(true);
+  });
+
+  it('suppresses disruptive push and desktopOS during pause while still creating in-app notification', async () => {
+    const dispatched: unknown[] = [];
+    engine.RegisterDesktopOSDispatcher({
+      Name: 'TestOS',
+      Dispatch: async (_userId, payload) => {
+        dispatched.push(payload);
+        return true;
+      },
+    });
+    const dispatchPushSpy = vi.spyOn(engine, 'DispatchPushNotifications');
+
+    const pausedUntil = new Date(Date.now() + 3600_000).toISOString();
+    mockRunView.mockImplementation(async (params: { EntityName?: string; ExtraFilter?: string }) => {
+      if (params.EntityName === 'MJ: User Settings' && params.ExtraFilter?.includes(USER_NOTIFICATION_DELIVERY_PREFS_SETTING_KEY)) {
+        return {
+          Success: true,
+          Results: [{ Value: JSON.stringify({ PausedUntilIso: pausedUntil }) }],
+        };
+      }
+      return { Success: true, Results: [] };
+    });
+
+    mockUserInfoEngineInstance.NotificationTypes = [notifType({ DefaultInApp: true, DefaultPush: true, DefaultDesktopOS: true })];
+    const res = await engine.SendNotification(
+      { userId: 'user-1', typeNameOrId: 'Agent Feedback Request', title: 'Muted', message: 'Still in inbox' },
+      callerUser,
+    );
+    expect(res.inAppNotificationId).toBeTruthy();
+    expect(res.pushSent).toBeUndefined();
+    expect(res.desktopOSSent).toBeUndefined();
+    expect(dispatchPushSpy).not.toHaveBeenCalled();
+    expect(dispatched).toHaveLength(0);
   });
 });

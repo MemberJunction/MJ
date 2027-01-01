@@ -146742,6 +146742,23 @@ export class MJScopedNotificationConfigEntity extends BaseEntity<MJScopedNotific
     }
 
     /**
+    * * Field Name: DesktopOS
+    * * Display Name: Desktop OS
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Allow
+    *   * Deny
+    * * Description: The Desktop/Browser OS notification channel: Allow, Deny, or NULL to leave it to the next scoped config row.
+    */
+    get DesktopOS(): 'Allow' | 'Deny' | null {
+        return this.Get('DesktopOS');
+    }
+    set DesktopOS(value: 'Allow' | 'Deny' | null) {
+        this.Set('DesktopOS', value);
+    }
+
+    /**
     * * Field Name: NotificationType
     * * Display Name: Notification Type Name
     * * SQL Data Type: nvarchar(100)
@@ -171968,6 +171985,19 @@ export class MJUserNotificationPreferenceEntity extends BaseEntity<MJUserNotific
     }
 
     /**
+    * * Field Name: DesktopOSEnabled
+    * * Display Name: Desktop OS Enabled
+    * * SQL Data Type: bit
+    * * Description: User preference for Desktop and Browser OS notifications (NULL = inherit notification type default).
+    */
+    get DesktopOSEnabled(): boolean | null {
+        return this.Get('DesktopOSEnabled');
+    }
+    set DesktopOSEnabled(value: boolean | null) {
+        this.Set('DesktopOSEnabled', value);
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User Name
     * * SQL Data Type: nvarchar(100)
@@ -172306,6 +172336,20 @@ export class MJUserNotificationTypeEntity extends BaseEntity<MJUserNotificationT
     }
     set BrandKitID(value: string | null) {
         this.Set('BrandKitID', value);
+    }
+
+    /**
+    * * Field Name: DefaultDesktopOS
+    * * Display Name: Default Desktop OS
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether Desktop and Browser OS notifications (Electron banners, Browser alerts, and Browser Web Push) are enabled by default for this notification type.
+    */
+    get DefaultDesktopOS(): boolean {
+        return this.Get('DefaultDesktopOS');
+    }
+    set DefaultDesktopOS(value: boolean) {
+        this.Set('DefaultDesktopOS', value);
     }
 
     /**
@@ -172775,7 +172819,7 @@ export class MJUserPushDeviceEntity extends BaseEntity<MJUserPushDeviceEntityTyp
     /**
     * * Field Name: DeviceToken
     * * Display Name: Device Token
-    * * SQL Data Type: nvarchar(400)
+    * * SQL Data Type: nvarchar(1000)
     * * Description: Provider-issued push destination token or subscription endpoint (for example ExponentPushToken[...]).
     */
     get DeviceToken(): string {
@@ -172909,6 +172953,63 @@ export class MJUserPushDeviceEntity extends BaseEntity<MJUserPushDeviceEntityTyp
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: TokenHash
+    * * Display Name: Token Hash
+    * * SQL Data Type: nvarchar(64)
+    * * Description: SHA-256 hex digest of DeviceToken used to enforce per-user, per-provider token uniqueness across long Web Push endpoints.
+    */
+    get TokenHash(): string | null {
+        return this.Get('TokenHash');
+    }
+    set TokenHash(value: string | null) {
+        this.Set('TokenHash', value);
+    }
+
+    /**
+    * * Field Name: NotificationPrivacyMode
+    * * Display Name: Notification Privacy Mode
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Full
+    *   * Generic
+    *   * TitleOnly
+    * * Description: Optional per-device lock-screen and OS banner privacy override (Full, TitleOnly, or Generic). NULL inherits the user global privacy mode subject to the org minimum floor.
+    */
+    get NotificationPrivacyMode(): 'Full' | 'Generic' | 'TitleOnly' | null {
+        return this.Get('NotificationPrivacyMode');
+    }
+    set NotificationPrivacyMode(value: 'Full' | 'Generic' | 'TitleOnly' | null) {
+        this.Set('NotificationPrivacyMode', value);
+    }
+
+    /**
+    * * Field Name: UserAgent
+    * * Display Name: User Agent
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional sanitized browser or runtime User-Agent summary displayed in the user Registered Devices settings list.
+    */
+    get UserAgent(): string | null {
+        return this.Get('UserAgent');
+    }
+    set UserAgent(value: string | null) {
+        this.Set('UserAgent', value);
+    }
+
+    /**
+    * * Field Name: OSVersion
+    * * Display Name: OS Version
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional operating system name and version summary for device diagnostics (for example macOS 15.2 or iOS 18.1).
+    */
+    get OSVersion(): string | null {
+        return this.Get('OSVersion');
+    }
+    set OSVersion(value: string | null) {
+        this.Set('OSVersion', value);
     }
 
     /**

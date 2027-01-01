@@ -41,11 +41,38 @@ export {
     ChannelNotificationTarget,
     NotificationMessagingSender,
     DesktopOSNotification,
+    NotificationDeliveryHints,
     NotificationDesktopOSDispatcher,
     PushDispatchResult,
     AgentInboxEmailSender,
     AgentInboxEmailSenderParams,
 } from './types';
+export {
+    USER_NOTIFICATION_DELIVERY_PREFS_SETTING_KEY,
+    TITLE_ONLY_PRIVACY_BODY,
+    GENERIC_PRIVACY_TITLE,
+    GENERIC_PRIVACY_BODY,
+    CreateDefaultUserNotificationDeliveryPreferences,
+    NormalizeNotificationPrivacyMode,
+    ResolveEffectivePrivacyMode,
+    ProjectNotificationForPrivacyMode,
+    ParseUserNotificationDeliveryPreferences,
+    EvaluateQuietHoursAndPause,
+    type NotificationPrivacyMode,
+    type NotificationSemanticPriority,
+    type UserNotificationQuietHours,
+    type UserNotificationSmartSuppressionConfig,
+    type UserNotificationDesktopResidentConfig,
+    type UserNotificationDeliveryPreferences,
+    type QuietHoursEvaluationResult,
+    type ProjectedNotificationText,
+} from './delivery-preferences';
+export {
+    NotificationPresenceTracker,
+    type ClientPresenceKind,
+    type ClientPresenceSession,
+    type UserPresenceSnapshot,
+} from './client-presence';
 export {
     RegisterResourceSharedNotificationHandler,
     CreateResourceSharedHandler, createResourceSharedHandler,

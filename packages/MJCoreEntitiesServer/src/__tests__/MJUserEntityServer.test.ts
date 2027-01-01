@@ -479,4 +479,40 @@ describe('MJUserEntityServer — privilege elevation guard (issue #4260)', () =>
             expect(row.SuperDeleteCalled).toBe(false);
         });
     });
+
+    describe('user deactivation push-device revocation hook', () => {
+        it('revokes all active MJ: User Push Devices when IsActive transitions from true to false', async () => {
+            const dev1 = { ID: 'dev-1', IsActive: true, LastError: null as string | null, LastErrorAt: null as Date | null, Save: vi.fn().mockResolvedValue(true) };
+            const dev2 = { ID: 'dev-2', IsActive: true, LastError: null as string | null, LastErrorAt: null as Date | null, Save: vi.fn().mockResolvedValue(true) };
+            const runViewMock = vi.fn().mockResolvedValue({ Success: true, Results: [dev1, dev2] });
+
+            const row = existingRow(BOB.ID, OWNER);
+            (row as unknown as { IsActive: boolean }).IsActive = false;
+            row.SetFieldState('IsActive', true, true as unknown as string);
+            (row as unknown as { RunViewProviderToUse: unknown }).RunViewProviderToUse = {
+                RunView: runViewMock,
+            };
+
+            expect(await row.Save()).toBe(true);
+            expect(runViewMock).toHaveBeenCalledTimes(1);
+            expect(dev1.IsActive).toBe(false);
+            expect(dev1.LastError).toBe('User account deactivated');
+            expect(dev1.Save).toHaveBeenCalledTimes(1);
+            expect(dev2.IsActive).toBe(false);
+            expect(dev2.Save).toHaveBeenCalledTimes(1);
+        });
+
+        it('does NOT query push devices when IsActive stays true or Save fails', async () => {
+            const runViewMock = vi.fn();
+            const row = existingRow(BOB.ID, OWNER);
+            (row as unknown as { IsActive: boolean }).IsActive = true;
+            row.SetFieldState('IsActive', false, true as unknown as string);
+            (row as unknown as { RunViewProviderToUse: unknown }).RunViewProviderToUse = {
+                RunView: runViewMock,
+            };
+
+            expect(await row.Save()).toBe(true);
+            expect(runViewMock).not.toHaveBeenCalled();
+        });
+    });
 });

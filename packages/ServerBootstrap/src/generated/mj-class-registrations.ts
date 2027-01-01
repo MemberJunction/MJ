@@ -1961,7 +1961,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (192 classes)
+// @memberjunction/core-entities-server (193 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -2138,6 +2138,7 @@ import {
     MJUserConnectedAccountTokenEntityServer,
     MJUserConnectedAccountTypeEntityServer,
     MJUserEntityServer,
+    MJUserPushDeviceEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
     MJUserRoutineRecipientEntityServer,
@@ -4470,6 +4471,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     MJUserConnectedAccountTokenEntityServer,
     MJUserConnectedAccountTypeEntityServer,
     MJUserEntityServer,
+    MJUserPushDeviceEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
     MJUserRoutineRecipientEntityServer,
@@ -4664,11 +4666,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ExecuteAgentAction,
     ExecuteCodeAction,
     ExecuteMCPToolAction,
-    ExploreDatabaseSchemaAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    ExploreDatabaseSchemaAction,
     ExportCanonBundleAction,
     ExternalChangeDetectionAction,
     FileCompressAction,
@@ -4868,11 +4870,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     XMLParserAction,
     AutotagAndVectorizeContentAction,
     BuildCanonConceptProfilesAction,
-    KnowledgeHubFinalizeCycleAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    KnowledgeHubFinalizeCycleAction,
     KnowledgeHubIngestSourcesAction,
     KnowledgeHubRouteStewardReviewAction,
     KnowledgeHubRunIngestionWorkflowAction,
@@ -5072,11 +5074,11 @@ const CLASS_REGISTRATIONS_10: any[] = [
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
     TestingGetBenchmarkLeaderboardOperation,
-    TestingGetCanaryReportOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_11: any[] = [
+    TestingGetCanaryReportOperation,
     WorkflowEnrollmentWorkHandler,
     DiagnosticRetentionScheduledJobDriver,
     DiagnosticsBuildBundleServerOperation,
@@ -5116,7 +5118,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2217;
+export const CLASS_REGISTRATIONS_COUNT = 2218;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

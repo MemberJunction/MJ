@@ -1,6 +1,6 @@
-import { BaseEntity, BaseEntityResult, EntityDeleteOptions, EntitySaveOptions, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { MJUserEntity } from '@memberjunction/core-entities';
+import { BaseEntity, BaseEntityResult, EntityDeleteOptions, EntitySaveOptions, LogError, LogStatus, RunView, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { MJUserEntity, MJUserPushDeviceEntity } from '@memberjunction/core-entities';
 import { LastOwnerRefusal, LeavesActiveOwners, OwnerState } from './lastOwnerGuard';
 
 /**
@@ -198,13 +198,78 @@ export class MJUserEntityServer extends MJUserEntity {
         if (options?.ReplayOnly && !this.callerIsOwner()) {
             return this.refuseSave();
         }
-        if (this.IsSaved && LeavesActiveOwners(this.ID, this.storedOwnerState(), this.currentOwnerState())) {
+        const storedState = this.storedOwnerState();
+        const currentState = this.currentOwnerState();
+        const isDeactivating = this.IsSaved && storedState.IsActive === true && currentState.IsActive === false;
+        if (this.IsSaved && LeavesActiveOwners(this.ID, storedState, currentState)) {
             const refusal = await LastOwnerRefusal(this.ID, this.RunViewProviderToUse, this.ContextCurrentUser);
             if (refusal) {
                 return this.refuseWith('update', refusal);
             }
         }
-        return super.Save(options);
+        const saved = await super.Save(options);
+        if (saved && isDeactivating) {
+            await this.revokeActivePushDevicesOnDeactivation();
+        }
+        return saved;
+    }
+
+    /**
+     * Revokes all active `MJ: User Push Devices` rows when a user account transitions from
+     * active to inactive so deactivated users immediately stop receiving mobile/web push alerts.
+     * Uses `BaseEntity.Save()` (never raw DML) and logs non-fatal errors without rolling back
+     * the already-committed user deactivation.
+     */
+    private async revokeActivePushDevicesOnDeactivation(): Promise<void> {
+        const userId = typeof this.ID === 'string' ? this.ID.trim() : '';
+        const provider = this.RunViewProviderToUse;
+        if (!userId || !provider) {
+            return;
+        }
+        try {
+            const rv = new RunView(provider);
+            const result = await rv.RunView<MJUserPushDeviceEntity>(
+                {
+                    EntityName: 'MJ: User Push Devices',
+                    ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND IsActive=1`,
+                    ResultType: 'entity_object',
+                },
+                this.ActiveUser ?? this.ContextCurrentUser,
+            );
+            if (!result.Success) {
+                LogError(
+                    `[MJUserEntityServer] Failed to load push devices for deactivated user ${userId}: ` +
+                    `${result.ErrorMessage ?? 'unknown error'}`,
+                );
+                return;
+            }
+            const devices = result.Results ?? [];
+            if (devices.length === 0) {
+                return;
+            }
+            const now = new Date();
+            let revokedCount = 0;
+            for (const device of devices) {
+                device.IsActive = false;
+                device.LastError = 'User account deactivated';
+                device.LastErrorAt = now;
+                const deviceSaved = await device.Save();
+                if (deviceSaved) {
+                    revokedCount += 1;
+                } else {
+                    LogError(
+                        `[MJUserEntityServer] Failed to revoke push device ${device.ID} for deactivated user ${userId}: ` +
+                        `${device.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
+            }
+            if (revokedCount > 0) {
+                LogStatus(`[MJUserEntityServer] Revoked ${revokedCount} active push device(s) for deactivated user ${userId}.`);
+            }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            LogError(`[MJUserEntityServer] Unexpected error revoking push devices for deactivated user ${userId}: ${message}`);
+        }
     }
 
     /** This user's Owner state as stored, i.e. before the pending edits. */
