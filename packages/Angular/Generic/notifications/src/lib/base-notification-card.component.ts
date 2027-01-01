@@ -1,5 +1,5 @@
 import { EventEmitter, Input, Output, Directive } from '@angular/core';
-import { RequiresSubclass } from '@memberjunction/global';
+import { RequiresSubclass, StampClassName } from '@memberjunction/global';
 import type {
   NotificationFeedRecord,
   NotificationNavigationIntent,
@@ -27,3 +27,4 @@ export abstract class BaseNotificationCardComponent {
   @Output() MarkDone = new EventEmitter<{ NotificationID: string }>();
   @Output() ActionCompleted = new EventEmitter<{ NotificationID: string }>();
 }
+StampClassName(BaseNotificationCardComponent, 'BaseNotificationCardComponent');
