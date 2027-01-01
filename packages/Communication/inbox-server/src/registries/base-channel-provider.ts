@@ -4843,10 +4843,60 @@ function parseAddressFromRfcHeaderValue(rawValue: string): { Name: string | null
   return { Name: null, Address: null };
 }
 
-function extractSenderFromInternetMessageHeaders(
-  headers: unknown,
-  includeReturnPath: boolean,
-): { Name: string | null; Address: string | null } {
+/** Matched sender display name and email address resolved from a single candidate source. */
+export interface ExtractedSourceSender {
+  Name: string | null;
+  Address: string | null;
+}
+
+function cleanOptionalSenderString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+function extractRecipientSenderPair(
+  recipient: GraphEmailRecipientLike | null | undefined,
+): ExtractedSourceSender | null {
+  if (!recipient || typeof recipient !== 'object') {
+    return null;
+  }
+  const name =
+    cleanOptionalSenderString(recipient.emailAddress?.name) ??
+    cleanOptionalSenderString(recipient.name);
+  const address =
+    cleanOptionalSenderString(recipient.emailAddress?.address) ??
+    cleanOptionalSenderString(recipient.address);
+  if (!name && !address) {
+    return null;
+  }
+  return { Name: name, Address: address };
+}
+
+function extractFlatSenderPair(name: unknown, address: unknown): ExtractedSourceSender | null {
+  const cleanName = cleanOptionalSenderString(name);
+  const cleanAddress = cleanOptionalSenderString(address);
+  if (!cleanName && !cleanAddress) {
+    return null;
+  }
+  return { Name: cleanName, Address: cleanAddress };
+}
+
+function selectWinningSenderPair(
+  candidates: ReadonlyArray<ExtractedSourceSender | null>,
+): ExtractedSourceSender {
+  let firstWithNameOnly: ExtractedSourceSender | null = null;
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (candidate.Address) {
+      return { Name: candidate.Name, Address: candidate.Address };
+    }
+    if (!firstWithNameOnly && candidate.Name) {
+      firstWithNameOnly = { Name: candidate.Name, Address: null };
+    }
+  }
+  return firstWithNameOnly ?? { Name: null, Address: null };
+}
+
+function extractSenderFromInternetMessageHeaders(headers: unknown): ExtractedSourceSender {
   if (!Array.isArray(headers)) {
     return { Name: null, Address: null };
   }
@@ -4860,31 +4910,29 @@ function extractSenderFromInternetMessageHeaders(
       byName.set(key, val);
     }
   }
-  const order = includeReturnPath
-    ? ['from', 'sender', 'reply-to', 'return-path']
-    : ['from', 'sender', 'reply-to'];
-  let bestName: string | null = null;
-  let bestAddr: string | null = null;
-  for (const headerName of order) {
+  const candidates: ExtractedSourceSender[] = [];
+  for (const headerName of ['from', 'sender', 'reply-to']) {
     const val = byName.get(headerName);
     if (!val) continue;
     const parsed = parseAddressFromRfcHeaderValue(val);
-    if (!bestName && parsed.Name) bestName = parsed.Name;
-    if (!bestAddr && parsed.Address) bestAddr = parsed.Address;
-    if (bestName && bestAddr) break;
+    if (parsed.Name || parsed.Address) {
+      candidates.push(parsed);
+    }
   }
-  return { Name: bestName, Address: bestAddr };
+  return selectWinningSenderPair(candidates);
 }
 
 /**
- * Extract the sender's human display name from a raw provider message object (e.g. Microsoft Graph
- * `from.emailAddress.name`, `sender.emailAddress.name`, `replyTo[0].emailAddress.name`, or
- * `internetMessageHeaders` when present on the provider payload), returning `null` when absent or
- * blank so callers only fall back to the email address when no display name exists.
+ * Resolve the sender's display name and email address as ONE matched pair from the same winning
+ * candidate source (`from` -> `sender` -> `replyTo` -> `internetMessageHeaders` `From` ->
+ * `Sender` -> `Reply-To`). Picks the first candidate with a non-empty address (or, if none have
+ * an address, the first with a non-empty name) and returns BOTH `Name` and `Address` strictly
+ * from that winning source so a bare `from` address can never be paired with a display name from
+ * `sender` or `replyTo`.
  */
-export function ExtractSenderNameFromSourceItem(sourceItem: unknown): string | null {
+export function ExtractSenderFromSourceItem(sourceItem: unknown): ExtractedSourceSender {
   if (!sourceItem || typeof sourceItem !== 'object') {
-    return null;
+    return { Name: null, Address: null };
   }
   const obj = sourceItem as {
     from?: GraphEmailRecipientLike;
@@ -4892,66 +4940,45 @@ export function ExtractSenderNameFromSourceItem(sourceItem: unknown): string | n
     replyTo?: unknown;
     internetMessageHeaders?: unknown;
     FromName?: unknown;
+    FromAddress?: unknown;
     SenderName?: unknown;
+    SenderAddress?: unknown;
   };
-  const candidates: unknown[] = [
-    obj.from?.emailAddress?.name,
-    obj.sender?.emailAddress?.name,
-    obj.from?.name,
-    obj.sender?.name,
-    obj.FromName,
-    obj.SenderName,
+  const candidates: Array<ExtractedSourceSender | null> = [
+    extractRecipientSenderPair(obj.from),
+    extractFlatSenderPair(obj.FromName, obj.FromAddress),
+    extractRecipientSenderPair(obj.sender),
+    extractFlatSenderPair(obj.SenderName, obj.SenderAddress),
   ];
   if (Array.isArray(obj.replyTo)) {
     for (const rt of obj.replyTo as GraphEmailRecipientLike[]) {
-      candidates.push(rt?.emailAddress?.name, rt?.name);
+      candidates.push(extractRecipientSenderPair(rt));
     }
   }
-  for (const candidate of candidates) {
-    if (typeof candidate === 'string' && candidate.trim().length > 0) {
-      return candidate.trim();
-    }
+  const headerSender = extractSenderFromInternetMessageHeaders(obj.internetMessageHeaders);
+  if (headerSender.Name || headerSender.Address) {
+    candidates.push(headerSender);
   }
-  return extractSenderFromInternetMessageHeaders(obj.internetMessageHeaders, false).Name;
+  return selectWinningSenderPair(candidates);
 }
 
 /**
- * Extract the sender's email address from a raw provider message object, falling back cleanly
- * from `from` -> `sender` -> `replyTo` (and `internetMessageHeaders` when present on the provider
- * payload) for Exchange Online automatic replies and server-generated messages whose `from` field
- * is null or empty.
+ * Extract the sender's human display name from the single winning sender source of a raw provider
+ * message object, returning `null` when that winning source has no display name so callers fall
+ * back to the winning address rather than pairing a display name from another mailbox.
+ */
+export function ExtractSenderNameFromSourceItem(sourceItem: unknown): string | null {
+  return ExtractSenderFromSourceItem(sourceItem).Name;
+}
+
+/**
+ * Extract the sender's email address from the single winning sender source of a raw provider
+ * message object (`from` -> `sender` -> `replyTo` -> `internetMessageHeaders` `From` -> `Sender`
+ * -> `Reply-To`) for Exchange Online automatic replies and server-generated messages whose `from`
+ * field is null or empty.
  */
 export function ExtractSenderAddressFromSourceItem(sourceItem: unknown): string | null {
-  if (!sourceItem || typeof sourceItem !== 'object') {
-    return null;
-  }
-  const obj = sourceItem as {
-    from?: GraphEmailRecipientLike;
-    sender?: GraphEmailRecipientLike;
-    replyTo?: unknown;
-    internetMessageHeaders?: unknown;
-    FromAddress?: unknown;
-    SenderAddress?: unknown;
-  };
-  const candidates: unknown[] = [
-    obj.from?.emailAddress?.address,
-    obj.sender?.emailAddress?.address,
-    obj.from?.address,
-    obj.sender?.address,
-    obj.FromAddress,
-    obj.SenderAddress,
-  ];
-  if (Array.isArray(obj.replyTo)) {
-    for (const rt of obj.replyTo as GraphEmailRecipientLike[]) {
-      candidates.push(rt?.emailAddress?.address, rt?.address);
-    }
-  }
-  for (const candidate of candidates) {
-    if (typeof candidate === 'string' && candidate.trim().length > 0) {
-      return candidate.trim();
-    }
-  }
-  return extractSenderFromInternetMessageHeaders(obj.internetMessageHeaders, true).Address;
+  return ExtractSenderFromSourceItem(sourceItem).Address;
 }
 
 function extractParentFolderIdFromSourceItem(sourceItem: unknown): string | null {
@@ -5247,8 +5274,9 @@ async function fetchAllMessagesPaged(
       const isRead = extractReadStateFromSourceItem(sourceArr[i]);
       const hasAttachments = extractHasAttachmentsFromSourceItem(sourceArr[i]);
       const parentFolderId = extractParentFolderIdFromSourceItem(sourceArr[i]);
-      const senderName = ExtractSenderNameFromSourceItem(sourceArr[i]);
-      const senderAddress = ExtractSenderAddressFromSourceItem(sourceArr[i]);
+      const sender = ExtractSenderFromSourceItem(sourceArr[i]);
+      const senderName = sender.Name;
+      const senderAddress = sender.Address;
       const sourceTags = extractSourceTagsFromSourceItem(sourceArr[i]);
       const reactions = ParseOutlookGraphReactions(sourceArr[i], {
         Email: mailbox,
@@ -17007,7 +17035,11 @@ async function persistFetchedMessages(
     const hasExplicitReadState = inSentFolder || direction === 'Outbound' || typeof sourceMeta?.IsRead === 'boolean';
     const isRead = inSentFolder ? true : direction === 'Outbound' ? true : (sourceMeta?.IsRead ?? false);
 
-    const senderName = sourceMeta?.SenderName || senderAddress;
+    const sourceMetaMatchesSender =
+      !sourceMeta?.SenderAddress ||
+      !senderAddress ||
+      sourceMeta.SenderAddress.trim().toLowerCase() === senderAddress.trim().toLowerCase();
+    const senderName = (sourceMetaMatchesSender ? sourceMeta?.SenderName : null) || senderAddress;
 
     items.push({
       ProviderThreadID: providerThreadId,

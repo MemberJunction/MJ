@@ -584,16 +584,7 @@ export interface InboxThreadPreviewAttribution {
   IsSelf: boolean;
 }
 
-/**
- * Resolve the middle-rail snippet attribution prefix for a thread row so the preview
- * NEVER attributes the user's own outbound reply to another participant:
- * - If the latest message is Outbound (or sender address matches the connected account / self),
- *   returns `{ SpeakerPrefix: 'You', IsSelf: true }` (unless the snippet is empty or already prefixed).
- * - In multi-party group chats (`isGroupConversation === true`) when another participant spoke last,
- *   returns their display name when distinct from the displayed group title.
- * - In 1:1 threads when another participant spoke last and matches the row header, returns `null`
- *   (or prefixes their name if `LastMessageSenderName` differs from `thread.SenderName`).
- */
+/** Structured classification for fallback sender labels when a thread lacks sender metadata. */
 export type InboxFallbackSenderKind = 'auto-reply' | 'system' | 'unknown';
 
 export const INBOX_FALLBACK_SENDER_LABELS: Readonly<Record<InboxFallbackSenderKind, string>> = {
@@ -688,6 +679,16 @@ export function ResolveThreadDisplaySenderName(
   return ResolveFallbackThreadSender(subject).Label;
 }
 
+/**
+ * Resolve the middle-rail snippet attribution prefix for a thread row so the preview
+ * NEVER attributes the user's own outbound reply to another participant:
+ * - If the latest message is Outbound (or sender address matches the connected account / self),
+ *   returns `{ SpeakerPrefix: 'You', IsSelf: true }` (unless the snippet is empty or already prefixed).
+ * - In multi-party group chats (`isGroupConversation === true`) when another participant spoke last,
+ *   returns their display name when distinct from the displayed group title.
+ * - In 1:1 threads when another participant spoke last and matches the row header, returns `null`
+ *   (or prefixes their name if `LastMessageSenderName` differs from `thread.SenderName`).
+ */
 export function ResolveThreadPreviewAttribution(
   thread: Pick<
     InboxThreadModel,

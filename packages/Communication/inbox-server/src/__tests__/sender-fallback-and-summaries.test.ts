@@ -3,6 +3,7 @@ import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/
 import type { MJInboxThreadEntity } from '@memberjunction/core-entities';
 import {
   ExtractSenderAddressFromSourceItem,
+  ExtractSenderFromSourceItem,
   ExtractSenderNameFromSourceItem,
 } from '../registries/base-channel-provider.js';
 import { InboxService } from '../engine/inbox-service.js';
@@ -90,6 +91,67 @@ describe('Outlook Automatic Reply sender extraction & ThreadSummary fallbacks', 
     // 5. Completely blank source item returns null (never throws)
     expect(ExtractSenderNameFromSourceItem({})).toBeNull();
     expect(ExtractSenderAddressFromSourceItem({})).toBeNull();
+  });
+
+  it('prevents cross-mailbox spoofing by taking Name and Address strictly from the same winning source', () => {
+    // 1. Bare `from` address (no display name) + named `replyTo` MUST NOT pair Reply-To's display name with From's address
+    const spoofedReplyTo = {
+      from: { emailAddress: { name: '', address: 'billing@evil.example' } },
+      replyTo: [{ emailAddress: { name: 'Jane Smith (CFO)', address: 'jane@corp.example' } }],
+    };
+    const resolvedStructured = ExtractSenderFromSourceItem(spoofedReplyTo);
+    expect(resolvedStructured.Address).toBe('billing@evil.example');
+    expect(resolvedStructured.Name).toBeNull();
+    expect(ExtractSenderAddressFromSourceItem(spoofedReplyTo)).toBe('billing@evil.example');
+    expect(ExtractSenderNameFromSourceItem(spoofedReplyTo)).not.toBe('Jane Smith (CFO)');
+    expect(ExtractSenderNameFromSourceItem(spoofedReplyTo)).toBeNull();
+
+    // 2. Bare `from` address + named `sender` MUST NOT pull display name from `sender`
+    const spoofedSender = {
+      from: { emailAddress: { name: '   ', address: 'billing@evil.example' } },
+      sender: { emailAddress: { name: 'Jane Smith (CFO)', address: 'jane@corp.example' } },
+    };
+    expect(ExtractSenderAddressFromSourceItem(spoofedSender)).toBe('billing@evil.example');
+    expect(ExtractSenderNameFromSourceItem(spoofedSender)).toBeNull();
+
+    // 3. Same paired rule inside `internetMessageHeaders`: bare `From` header + named `Reply-To` header
+    const spoofedHeaders = {
+      internetMessageHeaders: [
+        { name: 'From', value: 'billing@evil.example' },
+        { name: 'Reply-To', value: '"Jane Smith (CFO)" <jane@corp.example>' },
+      ],
+    };
+    expect(ExtractSenderAddressFromSourceItem(spoofedHeaders)).toBe('billing@evil.example');
+    expect(ExtractSenderNameFromSourceItem(spoofedHeaders)).toBeNull();
+
+    // 4. Encoded RFC 2047 `From` header + plain `Reply-To` header MUST NOT borrow `Reply-To`'s display name
+    const encodedFromWithReplyTo = {
+      internetMessageHeaders: [
+        { name: 'From', value: '=?utf-8?B?Q2xhaXJl?= <billing@evil.example>' },
+        { name: 'Reply-To', value: '"Jane Smith (CFO)" <jane@corp.example>' },
+      ],
+    };
+    expect(ExtractSenderAddressFromSourceItem(encodedFromWithReplyTo)).toBe('billing@evil.example');
+    expect(ExtractSenderNameFromSourceItem(encodedFromWithReplyTo)).toBeNull();
+
+    // 5. Name-only `from` (no address) + full `replyTo` resolves BOTH fields from the winning addressed source
+    const nameOnlyFromWithAddressedReplyTo = {
+      from: { emailAddress: { name: 'Spoofed Display Only', address: '' } },
+      replyTo: [{ emailAddress: { name: 'Real Sender', address: 'real@corp.example' } }],
+    };
+    expect(ExtractSenderFromSourceItem(nameOnlyFromWithAddressedReplyTo)).toEqual({
+      Name: 'Real Sender',
+      Address: 'real@corp.example',
+    });
+
+    // 6. When NO candidate has an address, falls back to the first candidate with a non-empty name
+    const nameOnlyFallback = {
+      from: { emailAddress: { name: 'System Responder', address: '' } },
+    };
+    expect(ExtractSenderFromSourceItem(nameOnlyFallback)).toEqual({
+      Name: 'System Responder',
+      Address: null,
+    });
   });
 
   it('buildThreadSummaries includes null-OutboxState inbound messages, runs bounded narrow backfill for truncated threads, and never misattributes CC recipients as sender', async () => {
