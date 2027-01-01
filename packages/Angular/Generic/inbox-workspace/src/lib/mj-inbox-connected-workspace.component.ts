@@ -79,6 +79,7 @@ import type { InboxWorkspaceControllerCallbacks } from '@memberjunction/inbox-co
 import {
   MJConnectAccountDialogComponent,
   type ConnectDialogAccountConnectedEvent,
+  type ConnectDialogReconnectTarget,
   type SavePostConnectBindingsResult,
 } from '@memberjunction/ng-connected-accounts';
 import { MJInboxWorkspaceComponent } from '@memberjunction/ng-inbox';
@@ -147,6 +148,7 @@ import {
       (RecordOpenRequested)="RecordOpenRequested.emit($event)"
       (OpenConnectedAccountsRequested)="OpenConnectedAccountsRequested.emit($event)"
       (ConnectAccountRequested)="OpenConnectAccountDialog()"
+      (ReconnectAccountRequested)="OpenReconnectAccountDialog($event)"
       (ViewStateChanged)="OnWorkspaceViewStateChanged($event)"
       (MultiSelectChanged)="MultiSelectChanged.emit($event)"
       (BeforeBulkThreadAction)="BeforeBulkThreadAction.emit($event)"
@@ -169,6 +171,7 @@ import {
       [DefaultEnableInboxChannels]="true"
       [ShowOpenFullBindings]="false"
       [PreferredCategories]="ConnectDialogPreferredCategories"
+      [ReconnectTarget]="ConnectAccountReconnectTarget"
       (Closed)="OnConnectAccountDialogClosed()"
       (AccountConnected)="OnConnectedAccountCreatedInInbox($event)"
       (BindingsSaved)="OnConnectAccountBindingsSaved($event)"
@@ -305,6 +308,7 @@ export class MJInboxConnectedWorkspaceComponent
   );
   public LoadError: string | null = null;
   public ConnectAccountDialogVisible = false;
+  public ConnectAccountReconnectTarget: ConnectDialogReconnectTarget | null = null;
   public readonly ConnectDialogPreferredCategories: readonly string[] = ['Communication', 'Productivity'];
   private pendingConnectedAccountRefresh = false;
   @Input() public OutboxSettlementRetryDelayMs?: number;
@@ -1450,6 +1454,19 @@ export class MJInboxConnectedWorkspaceComponent
   }
 
   public OpenConnectAccountDialog(): void {
+    this.ConnectAccountReconnectTarget = null;
+    this.ConnectAccountDialogVisible = true;
+    this.pendingConnectedAccountRefresh = false;
+    this.cdr.markForCheck();
+  }
+
+  public OpenReconnectAccountDialog(event: { Account: InboxAccountModel; MissingScopes: string[] }): void {
+    this.ConnectAccountReconnectTarget = {
+      InboxAccountId: event.Account.ID,
+      DriverClass: event.Account.DriverClass,
+      EmailOrHandle: event.Account.AddressOrHandle,
+      RequiredScopes: event.MissingScopes,
+    };
     this.ConnectAccountDialogVisible = true;
     this.pendingConnectedAccountRefresh = false;
     this.cdr.markForCheck();
@@ -1458,6 +1475,7 @@ export class MJInboxConnectedWorkspaceComponent
   public OnConnectAccountDialogClosed(): void {
     const needsRefresh = this.pendingConnectedAccountRefresh;
     this.ConnectAccountDialogVisible = false;
+    this.ConnectAccountReconnectTarget = null;
     this.pendingConnectedAccountRefresh = false;
     this.cdr.markForCheck();
     if (needsRefresh) {
@@ -1471,6 +1489,7 @@ export class MJInboxConnectedWorkspaceComponent
 
   public async OnConnectAccountBindingsSaved(result: SavePostConnectBindingsResult): Promise<void> {
     this.ConnectAccountDialogVisible = false;
+    this.ConnectAccountReconnectTarget = null;
     this.pendingConnectedAccountRefresh = false;
     this.cdr.markForCheck();
 

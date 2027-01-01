@@ -10,6 +10,7 @@ import {
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
+  ChannelSubscriptionConfigsEqual,
   CreateDefaultChannelSubscriptionConfig,
   NormalizeChannelSubscriptionConfig,
   ShouldIncludeChannel,
@@ -25,13 +26,13 @@ import { InboxRemoteDataAdapter } from './inbox-remote-adapter';
 export interface InboxDiscoverableChannelGroup {
   GroupName: string;
   Channels: InboxDiscoverableChannelModel[];
+  IncludedCount: number;
 }
 
 /**
  * L3A standalone Angular Channel Subscription Picker for Teams Channels & Slack Inbox accounts.
- * Allows users to pick sync mode (`All channels`, `Selected channels only`, `Off`),
- * filter messages (`All messages` vs `@mentions & threads I'm in`), search and toggle
- * individual channels, and persist via `Inbox.ListDiscoverableChannels` /
+ * Renders crystal-clear Active Channels, Missing OAuth Scopes + Reconnect, and Channels Off
+ * empty states, and persists via `Inbox.ListDiscoverableChannels` /
  * `Inbox.UpdateChannelSubscription` strictly through `this.ProviderToUse`.
  */
 @Component({
@@ -52,6 +53,7 @@ export class MJInboxChannelSubscriptionPickerComponent
   private readonly cdr = inject(ChangeDetectorRef);
   private _accountID: string = '';
   private _initialSubscription: ChannelSubscriptionConfig | null = null;
+  private persistedSubscription: ChannelSubscriptionConfig = CreateDefaultChannelSubscriptionConfig();
   private isInitialized = false;
   private loadSeq = 0;
   private saveSeq = 0;
@@ -79,7 +81,9 @@ export class MJInboxChannelSubscriptionPickerComponent
   public set InitialSubscription(value: ChannelSubscriptionConfig | null) {
     this._initialSubscription = value;
     if (value && !this.isDirty) {
-      this.DraftSubscription = NormalizeChannelSubscriptionConfig(value);
+      const normalized = NormalizeChannelSubscriptionConfig(value);
+      this.persistedSubscription = normalized;
+      this.DraftSubscription = normalized;
       this.cdr.markForCheck();
     }
   }
@@ -89,6 +93,10 @@ export class MJInboxChannelSubscriptionPickerComponent
 
   @Output() public readonly SubscriptionSaved = new EventEmitter<ChannelSubscriptionConfig>();
   @Output() public readonly Cancelled = new EventEmitter<void>();
+  @Output() public readonly ReconnectRequested = new EventEmitter<{
+    AccountID: string;
+    MissingScopes: string[];
+  }>();
 
   public IsLoading: boolean = false;
   public IsSaving: boolean = false;
@@ -102,35 +110,52 @@ export class MJInboxChannelSubscriptionPickerComponent
 
   public readonly ModeOptions: ReadonlyArray<{ Value: ChannelSubscriptionMode; Label: string }> = [
     { Value: 'all_except_suppressed', Label: 'All channels (auto-include new)' },
-    { Value: 'selected_only', Label: 'Selected channels only' },
+    { Value: 'selected_only', Label: 'Selected only' },
     { Value: 'none', Label: 'Off' },
   ];
 
   public readonly FilterOptions: ReadonlyArray<{ Value: ChannelSubscriptionFilterMode; Label: string }> = [
-    { Value: 'all_messages', Label: 'All messages' },
-    { Value: 'mentions_and_participating', Label: "@mentions & threads I'm in" },
+    { Value: 'all_messages', Label: 'All channel posts' },
+    { Value: 'mentions_and_participating', Label: '@Mentions & participating' },
   ];
 
   public ngOnInit(): void {
     this.isInitialized = true;
     if (this._initialSubscription) {
-      this.DraftSubscription = NormalizeChannelSubscriptionConfig(this._initialSubscription);
+      const normalized = NormalizeChannelSubscriptionConfig(this._initialSubscription);
+      this.persistedSubscription = normalized;
+      this.DraftSubscription = normalized;
     }
     if (this._accountID) {
       void this.LoadChannels();
     }
   }
 
-  public get VisibleGroups(): InboxDiscoverableChannelGroup[] {
+  public get HasScopeIssue(): boolean {
+    return this.AdminConsentRequired || this.MissingScopes.length > 0;
+  }
+
+  public get IsDiscoveryBlocked(): boolean {
+    return (this.HasScopeIssue || Boolean(this.ErrorMessage)) && this.Channels.length === 0;
+  }
+
+  public get HasUnsavedChanges(): boolean {
+    return !ChannelSubscriptionConfigsEqual(this.DraftSubscription, this.persistedSubscription);
+  }
+
+  public get VisibleChannels(): InboxDiscoverableChannelModel[] {
     const query = this.SearchQuery.trim().toLowerCase();
-    const filtered = query
-      ? this.Channels.filter(
-          (ch) =>
-            ch.Name.toLowerCase().includes(query) ||
-            (ch.GroupName ?? '').toLowerCase().includes(query) ||
-            (ch.Description ?? '').toLowerCase().includes(query),
-        )
-      : this.Channels;
+    if (!query) return this.Channels;
+    return this.Channels.filter(
+      (ch) =>
+        ch.Name.toLowerCase().includes(query) ||
+        (ch.GroupName ?? '').toLowerCase().includes(query) ||
+        (ch.Description ?? '').toLowerCase().includes(query),
+    );
+  }
+
+  public get VisibleGroups(): InboxDiscoverableChannelGroup[] {
+    const filtered = this.VisibleChannels;
     const byGroup = new Map<string, InboxDiscoverableChannelModel[]>();
     for (const ch of filtered) {
       const label = ch.GroupName?.trim() || 'Channels';
@@ -140,19 +165,25 @@ export class MJInboxChannelSubscriptionPickerComponent
     }
     const groups: InboxDiscoverableChannelGroup[] = [];
     for (const [groupName, channels] of byGroup.entries()) {
-      groups.push({ GroupName: groupName, Channels: channels });
+      const includedCount = channels.filter((c) => ShouldIncludeChannel(c.ID, this.DraftSubscription)).length;
+      groups.push({ GroupName: groupName, Channels: channels, IncludedCount: includedCount });
     }
     return groups;
   }
 
   public get ModeHintText(): string {
     if (this.DraftSubscription.Mode === 'all_except_suppressed') {
-      return 'New channels you join are included automatically. Uncheck any channel to suppress it.';
+      return 'Sync all channels automatically — uncheck any noisy channels below to suppress them.';
     }
     if (this.DraftSubscription.Mode === 'selected_only') {
       return 'Only checked channels below will sync into Unified Inbox.';
     }
     return 'Channel syncing is turned off for this account.';
+  }
+
+  public get IncludedChannelsCount(): number {
+    if (this.DraftSubscription.Mode === 'none') return 0;
+    return this.Channels.filter((c) => ShouldIncludeChannel(c.ID, this.DraftSubscription)).length;
   }
 
   public async LoadChannels(): Promise<void> {
@@ -171,7 +202,11 @@ export class MJInboxChannelSubscriptionPickerComponent
       if (seq !== this.loadSeq) return;
       if (res.Success) {
         this.Channels = [...res.Channels];
-        this.DraftSubscription = NormalizeChannelSubscriptionConfig(res.Subscription);
+        const serverSub = NormalizeChannelSubscriptionConfig(res.Subscription);
+        this.persistedSubscription = serverSub;
+        if (!this.isDirty) {
+          this.DraftSubscription = serverSub;
+        }
         this.AdminConsentRequired = Boolean(res.AdminConsentRequired);
         this.MissingScopes = [...(res.MissingScopes ?? [])];
         this.WarningMessage =
@@ -180,6 +215,9 @@ export class MJInboxChannelSubscriptionPickerComponent
             ? `Administrator consent is required for scopes: ${(res.MissingScopes ?? []).join(', ')}.`
             : null);
       } else {
+        this.AdminConsentRequired = Boolean(res.AdminConsentRequired);
+        this.MissingScopes = [...(res.MissingScopes ?? [])];
+        this.WarningMessage = res.WarningMessage ?? null;
         this.ErrorMessage = res.ErrorMessage ?? 'Failed to load discoverable channels.';
       }
     } catch (err) {
@@ -202,6 +240,13 @@ export class MJInboxChannelSubscriptionPickerComponent
     this.cdr.markForCheck();
   }
 
+  public EnableAllChannelsAndCustomize(): void {
+    this.SelectMode('all_except_suppressed');
+    if (this.Channels.length === 0 && !this.IsLoading && this._accountID) {
+      void this.LoadChannels();
+    }
+  }
+
   public SelectFilterMode(filterMode: ChannelSubscriptionFilterMode): void {
     this.isDirty = true;
     this.DraftSubscription = {
@@ -221,12 +266,46 @@ export class MJInboxChannelSubscriptionPickerComponent
     return ShouldIncludeChannel(channelId, this.DraftSubscription);
   }
 
+  public IsChannelSuppressed(channelId: string): boolean {
+    return (
+      this.DraftSubscription.Mode === 'all_except_suppressed' &&
+      !ShouldIncludeChannel(channelId, this.DraftSubscription)
+    );
+  }
+
   public OnToggleChannel(channelId: string, event: Event): void {
     const input = event.target as HTMLInputElement | null;
     const checked = Boolean(input?.checked);
     this.isDirty = true;
     this.DraftSubscription = ToggleChannelInSubscription(this.DraftSubscription, channelId, checked);
     this.cdr.markForCheck();
+  }
+
+  public SelectAllVisible(): void {
+    let next = this.DraftSubscription;
+    for (const ch of this.VisibleChannels) {
+      next = ToggleChannelInSubscription(next, ch.ID, true);
+    }
+    this.isDirty = true;
+    this.DraftSubscription = next;
+    this.cdr.markForCheck();
+  }
+
+  public SuppressAllVisible(): void {
+    let next = this.DraftSubscription;
+    for (const ch of this.VisibleChannels) {
+      next = ToggleChannelInSubscription(next, ch.ID, false);
+    }
+    this.isDirty = true;
+    this.DraftSubscription = next;
+    this.cdr.markForCheck();
+  }
+
+  public RequestReconnect(): void {
+    this.ReconnectRequested.emit({
+      AccountID: this._accountID,
+      MissingScopes: [...this.MissingScopes],
+    });
   }
 
   public async Save(): Promise<void> {
@@ -246,8 +325,9 @@ export class MJInboxChannelSubscriptionPickerComponent
       });
       if (seq !== this.saveSeq || targetAccountId !== this._accountID) return;
       if (res.Success) {
-        const persisted = res.Subscription ?? this.DraftSubscription;
-        this.DraftSubscription = NormalizeChannelSubscriptionConfig(persisted);
+        const persisted = NormalizeChannelSubscriptionConfig(res.Subscription ?? this.DraftSubscription);
+        this.persistedSubscription = persisted;
+        this.DraftSubscription = persisted;
         this.isDirty = false;
         this.SubscriptionSaved.emit(this.DraftSubscription);
       } else {
@@ -265,6 +345,8 @@ export class MJInboxChannelSubscriptionPickerComponent
   }
 
   public Cancel(): void {
+    this.DraftSubscription = NormalizeChannelSubscriptionConfig(this.persistedSubscription);
+    this.isDirty = false;
     this.Cancelled.emit();
   }
 }

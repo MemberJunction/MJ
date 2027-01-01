@@ -179,11 +179,11 @@ describe('MJInboxChannelSubscriptionPickerComponent (DOM)', () => {
     expect(root.querySelector('[data-testid="channel-picker-search"]')).toBeNull();
   });
 
-  it('surfaces AdminConsentRequired warning inline without breaking controls and emits Cancelled', async () => {
-    const { provider } = createMockProvider({
+  it('surfaces AdminConsentRequired warning with exact missing scope chips, emits ReconnectRequested, supports Retry Discovery, and emits Cancelled', async () => {
+    const { provider, routeSpy } = createMockProvider({
       Channels: [],
       AdminConsentRequired: true,
-      MissingScopes: ['ChannelMessage.Read.All', 'Team.ReadBasic.All'],
+      MissingScopes: ['Team.ReadBasic.All', 'Channel.ReadBasic.All', 'ChannelMessage.Read.All'],
       WarningMessage: 'Microsoft Entra Tenant Admin Consent is required for Teams Channels.',
     });
     const fixture = await RenderComponentFixture(MJInboxChannelSubscriptionPickerComponent, {
@@ -196,11 +196,67 @@ describe('MJInboxChannelSubscriptionPickerComponent (DOM)', () => {
     const notice = root.querySelector('[data-testid="channel-picker-notice"]');
     expect(notice?.textContent).toContain('Entra Tenant Admin Consent');
 
+    const scopeChips = root.querySelector('[data-testid="channel-picker-missing-scopes"]');
+    expect(scopeChips?.textContent).toContain('Team.ReadBasic.All');
+    expect(scopeChips?.textContent).toContain('Channel.ReadBasic.All');
+    expect(scopeChips?.textContent).toContain('ChannelMessage.Read.All');
+
+    const reconnectEvents: Array<{ AccountID: string; MissingScopes: string[] }> = [];
+    fixture.componentInstance.ReconnectRequested.subscribe((ev) => reconnectEvents.push(ev));
+    (root.querySelector('[data-testid="channel-picker-reconnect"]') as HTMLButtonElement).click();
+    expect(reconnectEvents).toEqual([
+      {
+        AccountID: ACCT_ID,
+        MissingScopes: ['Team.ReadBasic.All', 'Channel.ReadBasic.All', 'ChannelMessage.Read.All'],
+      },
+    ]);
+
+    (root.querySelector('[data-testid="channel-picker-retry"]') as HTMLButtonElement).click();
+    await flushMicrotasks();
+    expect(routeSpy).toHaveBeenCalledTimes(2);
+
     let cancelled = false;
     fixture.componentInstance.Cancelled.subscribe(() => {
       cancelled = true;
     });
     (root.querySelector('[data-testid="channel-picker-cancel"]') as HTMLButtonElement).click();
     expect(cancelled).toBe(true);
+  });
+
+  it('renders clear Off empty state callout and enables all channels on one-click CTA + bulk select/suppress', async () => {
+    const { provider } = createMockProvider({
+      Channels: SAMPLE_CHANNELS,
+      Subscription: {
+        Mode: 'none',
+        SuppressedChannelIDs: [],
+        SelectedChannelIDs: [],
+        FilterMode: 'all_messages',
+      },
+    });
+    const fixture = await RenderComponentFixture(MJInboxChannelSubscriptionPickerComponent, {
+      inputs: { Provider: provider, AccountID: ACCT_ID, AccountLabel: 'Teams Channels' },
+    });
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    const offCallout = root.querySelector('[data-testid="channel-picker-off-callout"]');
+    expect(offCallout?.textContent).toContain('Channel syncing is currently turned off');
+
+    (root.querySelector('[data-testid="channel-picker-enable-all"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(root.querySelector('[data-testid="channel-picker-off-callout"]')).toBeNull();
+    expect(root.querySelector('[data-testid="channel-picker-search"]')).not.toBeNull();
+
+    // Suppress all marks every channel Suppressed
+    (root.querySelector('[data-testid="channel-picker-suppress-all"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(root.textContent).toContain('Suppressed');
+
+    // Select all restores all channels
+    (root.querySelector('[data-testid="channel-picker-select-all"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.IncludedChannelsCount).toBe(SAMPLE_CHANNELS.length);
   });
 });
