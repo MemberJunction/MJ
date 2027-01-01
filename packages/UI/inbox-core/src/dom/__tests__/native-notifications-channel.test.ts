@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   BuildNativeNotificationsChannelType,
@@ -408,6 +410,55 @@ describe('Native Notifications Channel inside 3-Pane Unified Inbox (L0/L1)', () 
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-notif-fyi-1"]')!.click();
     await Promise.resolve();
     expect(onActionSpy).toHaveBeenCalledWith('notif-fyi-1', 'MarkRead');
+
+    ctrl.Destroy();
+  });
+
+  it('colors notification row avatars from NotificationColor, normalizes bare/Pro FA icons, and never replaces the selected row icon with a focus-within checkbox', () => {
+    const ctrl = new MJInboxWorkspaceController({
+      Data: createUnifiedData({
+        Threads: [
+          createNotificationItem({
+            ID: 'notif-colored',
+            NotificationID: 'notif-colored',
+            NotificationIconClass: 'fa-robot',
+            NotificationColor: '#16A34A',
+          }),
+          createNotificationItem({
+            ID: 'notif-pro-icon',
+            NotificationID: 'notif-pro-icon',
+            NeedsAction: false,
+            NotificationIconClass: 'fa-light fa-shield-halved',
+            NotificationColor: 'not-a-hex; color: red',
+          }),
+        ],
+      }),
+    });
+    ctrl.Mount(host);
+
+    const coloredAvatar = host.querySelector<HTMLElement>(
+      '[data-testid="inbox-thread-row-notif-colored"] [data-testid="inbox-notification-avatar"]',
+    );
+    expect(coloredAvatar).not.toBeNull();
+    expect(coloredAvatar?.dataset['hasTypeColor']).toBe('true');
+    expect(coloredAvatar?.style.getPropertyValue('--mj-notif-type-color')).toBe('#16A34A');
+    expect(coloredAvatar?.querySelector('i')?.className).toBe('fa-solid fa-robot');
+
+    const invalidColorAvatar = host.querySelector<HTMLElement>(
+      '[data-testid="inbox-thread-row-notif-pro-icon"] [data-testid="inbox-notification-avatar"]',
+    );
+    expect(invalidColorAvatar).not.toBeNull();
+    expect(invalidColorAvatar?.dataset['hasTypeColor']).toBeUndefined();
+    expect(invalidColorAvatar?.style.getPropertyValue('--mj-notif-type-color')).toBe('');
+    expect(invalidColorAvatar?.querySelector('i')?.className).toBe('fa-solid fa-shield-halved');
+
+    // Regression guard: selected/focused rows must NOT trigger bulk-selection checkbox overlay,
+    // while explicit avatar hover and keyboard :focus-visible remain accessible (WCAG 2.4.7).
+    const cssPath = path.resolve(__dirname, '../../../styles/inbox-widgets.css');
+    const cssText = fs.readFileSync(cssPath, 'utf8');
+    expect(cssText).not.toContain('.mj-inbox-thread-row:focus-within .mj-inbox-thread-checkbox');
+    expect(cssText).toContain('.mj-inbox-thread-avatar-slot:hover .mj-inbox-thread-checkbox');
+    expect(cssText).toContain('.mj-inbox-thread-checkbox:focus-visible');
 
     ctrl.Destroy();
   });

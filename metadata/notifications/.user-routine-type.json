@@ -6,8 +6,8 @@
     "DefaultEmail": false,
     "DefaultSMS": false,
     "AllowUserPreference": true,
-    "Icon": "fa-clock-rotate-left",
-    "Color": "#2196F3",
+    "Icon": "fa-solid fa-clock-rotate-left",
+    "Color": "#9333EA",
     "AutoExpireDays": 14,
     "Priority": 20
   },

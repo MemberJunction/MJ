@@ -29,6 +29,16 @@
   flex-shrink: 0;
 }
 
+.mj-notif-card-icon[data-has-type-color='true'] {
+  background: color-mix(in srgb, var(--mj-notif-type-color) 14%, var(--mj-bg-surface));
+  color: var(--mj-notif-type-color);
+}
+
+:root[data-theme='dark'] .mj-notif-card-icon[data-has-type-color='true'] {
+  background: color-mix(in srgb, var(--mj-notif-type-color) 22%, var(--mj-bg-surface));
+  color: color-mix(in srgb, var(--mj-notif-type-color) 62%, var(--mj-text-primary));
+}
+
 .mj-notif-card-title-wrap {
   display: flex;
   flex-direction: column;

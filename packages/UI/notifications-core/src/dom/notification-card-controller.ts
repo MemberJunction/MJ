@@ -3,25 +3,16 @@ import {
   ValidateAgentRequestFormValues,
   type AgentRequestFormSubmission,
 } from '../agent-request-form-model.js';
+import {
+  NormalizeNotificationIconClass,
+  SanitizeNotificationHexColor,
+} from '../deep-link.js';
 import type {
   AgentRequestFormModel,
   AgentRequestFormQuestion,
   NotificationCardAction,
   NotificationCardModel,
 } from '../types.js';
-
-const FA_STYLE_PREFIX_PATTERN = /\b(fa-solid|fa-regular|fa-brands|fa-light|fa-thin|fa-duotone|fa-sharp|fas|far|fab|fal|fat|fad)\b/i;
-
-function normalizeFaIconClass(raw: string | null | undefined): string {
-  const trimmed = (raw ?? '').trim();
-  if (!trimmed) {
-    return 'fa-solid fa-bell';
-  }
-  if (trimmed.includes('fa-') && !FA_STYLE_PREFIX_PATTERN.test(trimmed)) {
-    return `fa-solid ${trimmed}`;
-  }
-  return trimmed;
-}
 
 /** Callbacks emitted by the L1 Vanilla DOM {@link MJAgentRequestFormController}. */
 export interface AgentRequestFormCallbacks {
@@ -398,8 +389,13 @@ export class MJNotificationCardController {
     header.className = 'mj-notif-card-header';
     const iconWrap = doc.createElement('span');
     iconWrap.className = 'mj-notif-card-icon';
+    const accentColor = SanitizeNotificationHexColor(this.model.AccentColor);
+    if (accentColor) {
+      iconWrap.style.setProperty('--mj-notif-type-color', accentColor);
+      iconWrap.setAttribute('data-has-type-color', 'true');
+    }
     const icon = doc.createElement('i');
-    icon.className = normalizeFaIconClass(this.model.IconClass);
+    icon.className = NormalizeNotificationIconClass(this.model.IconClass);
     icon.setAttribute('aria-hidden', 'true');
     iconWrap.appendChild(icon);
     header.appendChild(iconWrap);
@@ -498,7 +494,7 @@ export class MJNotificationCardController {
         btn.className = `mj-notif-btn mj-notif-btn-${action.Variant}`;
         if (action.IconClass) {
           const iconEl = doc.createElement('i');
-          iconEl.className = normalizeFaIconClass(action.IconClass);
+          iconEl.className = NormalizeNotificationIconClass(action.IconClass);
           iconEl.setAttribute('aria-hidden', 'true');
           btn.appendChild(iconEl);
         }

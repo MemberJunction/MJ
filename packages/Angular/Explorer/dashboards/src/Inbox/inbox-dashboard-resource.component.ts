@@ -8,11 +8,11 @@ import {
   ViewChild,
   inject,
 } from '@angular/core';
-import { CompositeKey } from '@memberjunction/core';
+import { CompositeKey, LogError, RunView, type IRunViewProvider } from '@memberjunction/core';
 import type { ResourceData } from '@memberjunction/core-entities';
 import { GraphQLDataProvider, GraphQLFileStorageClient } from '@memberjunction/graphql-dataprovider';
 import { ArtifactFileService } from '@memberjunction/ng-artifacts';
-import { MJEventType, MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, MJEventType, MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
   INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID,
   InboxViewStateChangedEventArgs,
@@ -263,6 +263,7 @@ export class InboxDashboardResourceComponent
   }
 
   public OnViewStateChanged(args: InboxViewStateChangedEventArgs): void {
+    this.notificationNavSeq++;
     this.ActiveView = args.View;
     this.ActiveChannelID = args.ChannelID;
     this.ActiveAccountID = args.View === 'calendar' ? null : (args.AccountID ?? null);
@@ -312,6 +313,7 @@ export class InboxDashboardResourceComponent
   }
 
   public OnNotificationSelected(notificationId: string | null): void {
+    this.notificationNavSeq++;
     this.SelectedNotificationID = notificationId;
     this.UpdateQueryParams({
       notification: notificationId,
@@ -337,54 +339,82 @@ export class InboxDashboardResourceComponent
     });
   }
 
+  private notificationNavSeq = 0;
+
   public async OnNotificationNavigateRequested(intent: NotificationNavigationIntent): Promise<void> {
     if (!this.navigationService) return;
+    const seq = ++this.notificationNavSeq;
     switch (intent.Kind) {
-      case 'record':
-        if (intent.EntityName && intent.RecordID) {
-          await this.OnRecordOpenRequested(
-            new RecordOpenRequestedEventArgs(intent.EntityName, intent.RecordID),
-          );
+      case 'record': {
+        if (!intent.EntityName || !intent.RecordID) {
+          this.emitNavigationWarning('This record link is incomplete.');
+          return;
         }
+        const entityInfo = this.ProviderToUse?.EntityByName?.(intent.EntityName);
+        if (!entityInfo) {
+          this.emitNavigationWarning(`Unable to open "${intent.EntityName}". The record type is unavailable.`);
+          return;
+        }
+        await this.OnRecordOpenRequested(
+          new RecordOpenRequestedEventArgs(intent.EntityName, intent.RecordID),
+        );
         return;
+      }
       case 'dashboard':
         if (intent.DashboardID) {
           this.navigationService.OpenDashboard(intent.DashboardID, 'Dashboard');
+        } else {
+          this.emitNavigationWarning('This dashboard link is incomplete.');
         }
         return;
       case 'view':
         if (intent.ViewID) {
           this.navigationService.OpenView(intent.ViewID, 'View');
+        } else {
+          this.emitNavigationWarning('This view link is incomplete.');
         }
         return;
       case 'query':
         if (intent.QueryID) {
           this.navigationService.OpenQuery(intent.QueryID, 'Query');
+        } else {
+          this.emitNavigationWarning('This query link is incomplete.');
         }
         return;
       case 'conversation': {
-        if (intent.ConversationID) {
-          const chatApp = this.navigationService.AppManager?.GetAppByName?.('Chat');
-          if (chatApp?.ID) {
-            await this.navigationService.SwitchToApp(chatApp.ID, 'Chat', {
-              conversationId: intent.ConversationID,
-              ...(intent.MessageID ? { messageId: intent.MessageID } : {}),
-            });
-          }
+        const conversationId =
+          intent.ConversationID?.trim() ||
+          (intent.MessageID ? await this.resolveConversationIdFromDetail(intent.MessageID) : null);
+        if (seq !== this.notificationNavSeq) {
+          return;
         }
+        if (!conversationId) {
+          this.emitNavigationWarning('The source conversation is no longer available.');
+          return;
+        }
+        const chatAppId = this.resolveAuthorizedAppId(undefined, 'Chat');
+        if (!chatAppId) {
+          this.emitNavigationWarning('The Chat application is not available for your account.');
+          return;
+        }
+        await this.navigationService.SwitchToApp(chatAppId, 'Chat', {
+          conversationId,
+          ...(intent.MessageID ? { messageId: intent.MessageID } : {}),
+        });
         return;
       }
       case 'app': {
-        if (intent.AppName) {
-          const targetApp = this.navigationService.AppManager?.GetAppByName?.(intent.AppName);
-          if (targetApp?.ID) {
-            await this.navigationService.SwitchToApp(
-              targetApp.ID,
-              intent.NavItemName,
-              intent.QueryParams,
-            );
-          }
+        const appId = this.resolveAuthorizedAppId(intent.AppID, intent.AppName);
+        if (appId) {
+          await this.navigationService.SwitchToApp(
+            appId,
+            intent.NavItemName,
+            intent.QueryParams,
+          );
+          return;
         }
+        const label = intent.AppName?.trim() || 'the requested application';
+        this.emitNavigationWarning(`Unable to open "${label}". It may be unavailable or restricted.`);
         return;
       }
       case 'tour':
@@ -396,13 +426,187 @@ export class InboxDashboardResourceComponent
         }
         return;
       case 'external':
-        if (intent.Url && /^https?:\/\//i.test(intent.Url.trim()) && typeof window !== 'undefined') {
+        if (intent.Url && /^https:\/\//i.test(intent.Url.trim()) && typeof window !== 'undefined') {
           window.open(intent.Url.trim(), '_blank', 'noopener,noreferrer');
+        } else {
+          this.emitNavigationWarning('External links must use a valid HTTPS URL.');
         }
         return;
-      case 'inbox':
+      case 'inbox': {
+        const threadId =
+          intent.ThreadID?.trim() ||
+          (intent.MessageID ? await this.resolveInboxThreadIdFromMessage(intent.MessageID) : null);
+        if (seq !== this.notificationNavSeq) {
+          return;
+        }
+        if (!threadId) {
+          this.emitNavigationWarning('The source inbox message is no longer available.');
+          return;
+        }
+        this.SelectedNotificationID = null;
+        this.SelectedThreadID = threadId;
+        if (IsNotificationsChannelID(this.ActiveChannelID)) {
+          this.ActiveChannelID = null;
+        }
+        this.UpdateQueryParams({
+          thread: threadId,
+          notification: null,
+          channel: this.ActiveChannelID,
+        });
+        this.publishAgentContext();
+        this.cdr.markForCheck();
+        return;
+      }
       default:
         return;
+    }
+  }
+
+  /**
+   * Resolves an application UUID the current user is authorized to open.
+   *
+   * 1. Returns immediately when the app is already loaded in `AppManager`.
+   * 2. Otherwise gates session adoption through `AppManager.CheckAppAccess(...)` (`canInstall === true`)
+   *    matching `LibraryResourceComponent` so notification metadata can never bypass role-based
+   *    application access controls or org-disabled governance flags.
+   */
+  private resolveAuthorizedAppId(appId?: string, appName?: string): string | null {
+    const trimmedId = appId?.trim() || '';
+    const trimmedName = appName?.trim() || '';
+    const appManager = this.navigationService?.AppManager;
+    if (!appManager) {
+      return null;
+    }
+
+    if (trimmedId) {
+      const existingById = appManager.GetAppById?.(trimmedId);
+      if (existingById?.ID) {
+        if (
+          trimmedName &&
+          existingById.Name?.trim().toLowerCase() !== trimmedName.toLowerCase() &&
+          existingById.Path?.trim().toLowerCase() !== trimmedName.toLowerCase()
+        ) {
+          return null;
+        }
+        return existingById.ID;
+      }
+    }
+
+    if (trimmedName && !trimmedId) {
+      const existingByName = appManager.GetAppByName?.(trimmedName);
+      if (existingByName?.ID) {
+        return existingByName.ID;
+      }
+    }
+
+    const apps = this.ProviderToUse?.Applications ?? [];
+    const lowerName = trimmedName.toLowerCase();
+    const providerApp = trimmedId
+      ? apps.find((a) => UUIDsEqual(a.ID, trimmedId))
+      : trimmedName
+        ? apps.find(
+            (a) =>
+              a.Name?.trim().toLowerCase() === lowerName ||
+              a.Path?.trim().toLowerCase() === lowerName,
+          )
+        : undefined;
+
+    if (!providerApp?.ID) {
+      return null;
+    }
+
+    // When both AppID and AppName are supplied, require them to refer to the same application
+    // so a notification cannot pass CheckAppAccess under one app's name and adopt another app's ID.
+    if (
+      trimmedId &&
+      trimmedName &&
+      providerApp.Name?.trim().toLowerCase() !== lowerName &&
+      providerApp.Path?.trim().toLowerCase() !== lowerName
+    ) {
+      return null;
+    }
+
+    const lookupKey = providerApp.Path?.trim() || providerApp.Name?.trim();
+    if (!lookupKey || typeof appManager.CheckAppAccess !== 'function') {
+      return null;
+    }
+
+    const access = appManager.CheckAppAccess(lookupKey);
+    if (
+      access &&
+      (access.status === 'not_installed' || access.status === 'disabled') &&
+      access.canInstall === true
+    ) {
+      const adopted = appManager.AdoptSessionApplication?.(providerApp.ID);
+      return adopted === true ? providerApp.ID : null;
+    }
+
+    return null;
+  }
+
+  private emitNavigationWarning(message: string): void {
+    try {
+      MJGlobal.Instance?.RaiseEvent?.({
+        component: this,
+        event: MJEventType.DisplaySimpleNotificationRequest,
+        args: {
+          message,
+          style: 'warning',
+          DisplayDuration: 3500,
+        },
+      });
+    } catch {
+      // Non-fatal in minimal unit test harnesses without MJGlobal event bus
+    }
+  }
+
+  private async resolveConversationIdFromDetail(conversationDetailId: string): Promise<string | null> {
+    const trimmed = conversationDetailId.trim();
+    if (!trimmed || !IsValidUUID(trimmed)) return null;
+    try {
+      const candidate = this.ProviderToUse as Partial<IRunViewProvider> | null | undefined;
+      const rv = typeof candidate?.RunView === 'function' ? new RunView(candidate as IRunViewProvider) : new RunView();
+      const res = await rv.RunView<{ ConversationID?: string }>({
+        EntityName: 'MJ: Conversation Details',
+        ExtraFilter: `ID='${EscapeSQLString(trimmed)}'`,
+        Fields: ['ConversationID'],
+        MaxRows: 1,
+        ResultType: 'simple',
+      });
+      if (!res.Success) {
+        LogError(`InboxDashboardResourceComponent.resolveConversationIdFromDetail('${trimmed}'): ${res.ErrorMessage ?? 'RunView failed'}`);
+        return null;
+      }
+      const convId = res.Results?.[0]?.ConversationID;
+      return typeof convId === 'string' && convId.trim().length > 0 ? convId.trim() : null;
+    } catch (error) {
+      LogError(`InboxDashboardResourceComponent.resolveConversationIdFromDetail('${trimmed}'): ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+  }
+
+  private async resolveInboxThreadIdFromMessage(inboxMessageId: string): Promise<string | null> {
+    const trimmed = inboxMessageId.trim();
+    if (!trimmed || !IsValidUUID(trimmed)) return null;
+    try {
+      const candidate = this.ProviderToUse as Partial<IRunViewProvider> | null | undefined;
+      const rv = typeof candidate?.RunView === 'function' ? new RunView(candidate as IRunViewProvider) : new RunView();
+      const res = await rv.RunView<{ ThreadID?: string }>({
+        EntityName: 'MJ: Inbox Messages',
+        ExtraFilter: `ID='${EscapeSQLString(trimmed)}'`,
+        Fields: ['ThreadID'],
+        MaxRows: 1,
+        ResultType: 'simple',
+      });
+      if (!res.Success) {
+        LogError(`InboxDashboardResourceComponent.resolveInboxThreadIdFromMessage('${trimmed}'): ${res.ErrorMessage ?? 'RunView failed'}`);
+        return null;
+      }
+      const threadId = res.Results?.[0]?.ThreadID;
+      return typeof threadId === 'string' && threadId.trim().length > 0 ? threadId.trim() : null;
+    } catch (error) {
+      LogError(`InboxDashboardResourceComponent.resolveInboxThreadIdFromMessage('${trimmed}'): ${error instanceof Error ? error.message : String(error)}`);
+      return null;
     }
   }
 

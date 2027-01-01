@@ -1905,6 +1905,8 @@ export interface InboxThreadModel extends InboxRecordSources {
   NotificationID?: string | null;
   /** Font Awesome icon class for the notification row avatar (e.g. `fa-solid fa-comment-dots`). */
   NotificationIconClass?: string | null;
+  /** Validated hex accent color from `MJ: User Notification Types.Color` (e.g. `#EA580C`). */
+  NotificationColor?: string | null;
   /** Source application label shown on notification rows (e.g. `AI`, `Data Explorer`, `Admin`). */
   NotificationSourceAppName?: string | null;
   /** Notification type label (e.g. `Agent Feedback Request`, `Resource Shared`). */

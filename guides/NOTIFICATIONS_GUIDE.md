@@ -116,7 +116,7 @@ Metadata catalog of notification categories (`__mj.UserNotificationType`), autho
 
 | Column | Purpose |
 | --- | --- |
-| `Name`, `Description`, `Icon`, `Color` | Unique lookup name (used as `typeNameOrId`), description, Font Awesome icon class, and accent hex color. |
+| `Name`, `Description`, `Icon`, `Color` | Unique lookup name (used as `typeNameOrId`), description, **Font Awesome Free 6.5.2** icon class (always with explicit `fa-solid ` / `fa-regular ` / `fa-brands ` prefix — never Pro-only icons or Pro styles like `fa-light`/`fa-duotone`), and a distinct accessible `#RRGGBB` accent hex color. |
 | `DefaultInApp`, `DefaultEmail`, `DefaultSMS`, `DefaultMessaging`, `DefaultPush` | Per-channel default booleans when neither user preferences nor scoped configs speak. |
 | `AllowUserPreference` | When `false`, ignores per-user preference rows (admin/policy-enforced types). |
 | `DefaultPriority`, `DefaultNeedsAction` | Default Unified Inbox triage priority (`Low` / `Normal` / `High`) and `Needs you` action flag. |
@@ -218,13 +218,27 @@ export function IsThreadNeedsYou(
 - **Deterministic ordering**: `NeedsYou` items sort by priority weight (`Urgent` from thread `TriagePriority`, then `High` → `Normal` → `Low` across both thread `TriagePriority` and notification `Priority`), then newest `LastActivityAt`. Everything else flows chronologically under **`ALL MESSAGES`** / **`JUST SO YOU KNOW`**.
 - **Immediate clearing**: As soon as the user completes the action inline (or resolves the underlying record elsewhere and the server stamps `ActionCompletedAt`), the item leaves `Needs you`, the badge decrements, and when the count hits `0` the `NEEDS YOU` divider disappears cleanly.
 
-### 4.3 Right Reading Pane Card Host
+### 4.3 Right Reading Pane Card Host, Colored Icon Badges & Unified `Open <Target>` Jump Button
 
-[`InboxNotificationDetailRenderer`](../packages/Angular/Generic/inbox-workspace/src/lib/inbox-notification-detail-renderer.ts) renders the selected notification inside the standard reading pane toolbar (`Mark Read` / `Mark Done` / Preferences sliders):
+[`InboxNotificationDetailRenderer`](../packages/Angular/Generic/inbox-workspace/src/lib/inbox-notification-detail-renderer.ts) renders the selected notification inside the standard reading pane toolbar (`Open <Target>` / `Mark Read` / `Mark Done` / Preferences sliders):
 
-1. Looks up `record.CardDriverClass` in `MJGlobal.Instance.ClassFactory.GetRegistration(BaseNotificationCardComponent, driverKey)`.
-2. If an Angular override is registered, mounts it imperatively via `createComponent(...)` and wires `Navigate`, `MarkReadChange`, `MarkDone`, and `ActionCompleted` outputs directly back into Unified Inbox.
-3. Otherwise falls back cleanly to the framework-agnostic L0/L1 [`DefaultNotificationCardRegistry`](../packages/UI/notifications-core/src/card-driver.ts) + [`MJNotificationCardController`](../packages/UI/notifications-core/src/dom/notification-card-controller.ts) (which ships built-in drivers for `AgentRequestNotificationCard`, `ShareNotificationCard`, and `StandardNotificationCard`).
+1. **Consistent Type Icons & Accent Colors (Middle List + Right-Pane Header)**:
+   - `MJ: User Notification Types.Icon` and `Color` flow end-to-end from `UnifiedFeedService` (`NotificationTypeIcon` / `NotificationTypeColor` → `IconClass` / `AccentColor`) into `InboxThreadModel.NotificationIconClass` / `NotificationColor`.
+   - [`NormalizeNotificationIconClass`](../packages/UI/notifications-core/src/deep-link.ts) sanitizes icon strings, upgrades bare `fa-*` or Pro style prefixes (`fa-light`, `fa-duotone`, `fa-sharp-duotone-solid`, etc.) to `fa-solid`, and falls back to `fa-solid fa-bell`. Always author **Font Awesome Free 6.5.2** icons (matching `packages/MJExplorer/src/index.html`) with explicit `fa-solid fa-...` prefixes and distinct, WCAG 3:1+ `#RRGGBB` hex colors in metadata so solid/regular/brands icons render reliably in both light and dark themes.
+   - [`SanitizeNotificationHexColor`](../packages/UI/notifications-core/src/deep-link.ts) validates `#RGB`/`#RRGGBB` hex strings before binding `--mj-notif-type-color` on both the middle-column `.mj-inbox-notification-avatar` and the top-left right-pane header badge (`[data-testid="inbox-notification-header-badge"]`), with dedicated dark-mode `color-mix` contrast rules. The selected row keeps its colored icon badge visible (the bulk-selection checkbox only reveals on explicit avatar hover or when multi-select mode has `>= 1` checked item).
+2. **Unified `Open <Target>` Jump Button (Standard & Custom Cards Alike)**:
+   - Every notification with a navigable target renders a consistent primary jump button (`[data-testid="inbox-notif-action-open"]`) in the exact same first top-right header action slot right next to `Mark Read` / `Mark Done`.
+   - The target is resolved by the shared L0 helper [`ResolvePrimaryNotificationNavigationIntent`](../packages/UI/notifications-core/src/deep-link.ts) in deterministic priority order:
+     1. `ResourceConfiguration` + `ResourceTypeName` + `ResourceRecordID` (`Entity`/`EntityName`/`linkedEntityName` + `RecordID`/`linkedRecordId`, `conversationId`, `DashboardID`, `ViewID`, `QueryID`, `ScheduledJob` runs/jobs, `tourKey`, `AppName`/`AppID`, HTTPS `ResourceUrl`/`URL`)
+     2. `SourceConversationDetailID` → `Open Conversation`
+     3. `SourceInboxMessageID` → `Open Message`
+     4. `SourceApplicationID` / `SourceApplicationName` → `Open in <App>`
+   - Custom Angular cards that store navigation metadata under an app-private `ResourceConfiguration` schema can optionally implement `GetPrimaryNavigationTarget()` or emit `PrimaryNavigationTargetChange` on [`BaseNotificationCardComponent`](../packages/Angular/Generic/notifications/src/lib/base-notification-card.component.ts) to supply a domain-specific header jump target (or return/emit `false` to explicitly suppress the header button).
+   - Clicking the header button emits `OnNavigateIntent` → [`InboxDashboardResourceComponent.OnNotificationNavigateRequested`](../packages/Angular/Explorer/dashboards/src/Inbox/inbox-dashboard-resource.component.ts) → MJ Explorer `NavigationService` (`OpenEntityRecord`, `OpenArtifact`, `OpenDashboard`, `OpenView`, `OpenQuery`, `SwitchToApp` with `CheckAppAccess`-gated session app adoption, or in-place Inbox thread selection).
+3. **Pluggable Card Body Host**:
+   - Looks up `record.CardDriverClass` in `MJGlobal.Instance.ClassFactory.GetRegistration(BaseNotificationCardComponent, driverKey)`.
+   - If an Angular override is registered, mounts it imperatively via `createComponent(...)` and wires `Navigate`, `MarkReadChange`, `MarkDone`, and `ActionCompleted` outputs directly back into Unified Inbox.
+   - Otherwise falls back cleanly to the framework-agnostic L0/L1 [`DefaultNotificationCardRegistry`](../packages/UI/notifications-core/src/card-driver.ts) + [`MJNotificationCardController`](../packages/UI/notifications-core/src/dom/notification-card-controller.ts) (which ships built-in drivers for `AgentRequestNotificationCard`, `ShareNotificationCard`, and `StandardNotificationCard`).
 
 #### Core `AgentRequestNotificationCard` — Inline Approve & `Needs you` Settlement
 

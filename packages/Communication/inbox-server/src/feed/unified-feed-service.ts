@@ -36,8 +36,10 @@ import {
   ComputeEffectivePriority,
   ComputeNotificationBucket,
   MapThreadTriageToUnifiedPriority,
+  NormalizeNotificationIconClass,
   NormalizeNotificationPriority,
   ParseAgentRequestConfig,
+  SanitizeNotificationHexColor,
   StripNotificationMarkdown,
   type InboxFeedItem,
   type InboxFeedViewCounts,
@@ -1551,6 +1553,9 @@ function mapNotificationRowToFeedItem(
   const rawMessage = readStr(row, 'Message');
   const sourceApp = readStr(row, 'SourceApplication');
 
+  const normalizedIcon = NormalizeNotificationIconClass(type?.Icon);
+  const sanitizedColor = SanitizeNotificationHexColor(type?.Color);
+
   const record: NotificationFeedRecord = {
     ID: id,
     UserID: userId,
@@ -1566,8 +1571,8 @@ function mapNotificationRowToFeedItem(
     ActionCompletedAt: completedIso,
     NotificationTypeID: typeId,
     NotificationTypeName: type?.Name ?? readStr(row, 'NotificationType'),
-    NotificationTypeIcon: type?.Icon ?? null,
-    NotificationTypeColor: type?.Color ?? null,
+    NotificationTypeIcon: normalizedIcon,
+    NotificationTypeColor: sanitizedColor,
     CardDriverClass: type?.CardDriverClass ?? null,
     ResourceTypeID: readStr(row, 'ResourceTypeID'),
     ResourceTypeName: readStr(row, 'ResourceType'),
@@ -1595,8 +1600,8 @@ function mapNotificationRowToFeedItem(
     Title: title,
     Snippet: snippet,
     SourceAppName: sourceApp,
-    IconClass: type?.Icon ?? 'fa-solid fa-bell',
-    AccentColor: type?.Color ?? null,
+    IconClass: normalizedIcon,
+    AccentColor: sanitizedColor,
     Notification: record,
     CardDriverClass: type?.CardDriverClass ?? null,
     ActionCompletedAt: completedIso,
