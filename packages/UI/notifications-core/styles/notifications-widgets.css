@@ -262,7 +262,7 @@
 
 .mj-notif-btn-danger {
   background: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
 }
 
 .mj-notif-btn-ghost {
