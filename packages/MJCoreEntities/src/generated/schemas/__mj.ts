@@ -14595,7 +14595,7 @@ export const MJBrandKitAssetSchema = /* @__PURE__ */ deferredEntitySchema(() => 
     *   * SoundEffect
     *   * Video
         * * Description: Logo, LogoMark, Font, Image, Screenshot, Video, Music, SoundEffect or Other.`),
-    FileID: z.string().describe(`
+    FileID: z.string().nullable().describe(`
         * * Field Name: FileID
         * * Display Name: File ID
         * * SQL Data Type: uniqueidentifier
@@ -14645,6 +14645,11 @@ export const MJBrandKitAssetSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * SQL Data Type: nvarchar(MAX)
         * * JSON Type: MJBrandKitAssetEntity_IBrandKitAssetConfiguration
         * * Description: JSON (IBrandKitAssetConfiguration): focal point, alt text, color-scheme affinity, responsive variants, and extensible asset settings.`),
+    ExternalURL: z.string().nullable().describe(`
+        * * Field Name: ExternalURL
+        * * Display Name: External URL
+        * * SQL Data Type: nvarchar(2048)
+        * * Description: Optional public HTTPS URL pointing to an externally hosted image asset (for example a CDN-hosted logo). Validated against SSRF/private IP rules and image MIME checks; at least one of FileID or ExternalURL must be populated.`),
     BrandKit: z.string().nullable().describe(`
         * * Field Name: BrandKit
         * * Display Name: Brand Kit
@@ -60333,6 +60338,16 @@ export const MJUserNotificationPreferenceSchema = /* @__PURE__ */ deferredEntity
         * * Display Name: Push Enabled
         * * SQL Data Type: bit
         * * Description: User preference for mobile/web push notifications (Push channel) (NULL = use default).`),
+    UserPriority: z.union([z.literal('High'), z.literal('Low'), z.literal('Normal')]).nullable().describe(`
+        * * Field Name: UserPriority
+        * * Display Name: User Priority
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * High
+    *   * Low
+    *   * Normal
+        * * Description: Optional per-user priority override (Low, Normal, or High) for this notification type. NULL inherits the notification or type default priority.`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User Name
@@ -60438,6 +60453,40 @@ export const MJUserNotificationTypeSchema = /* @__PURE__ */ deferredEntitySchema
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: Whether mobile/web push notifications (Push channel) are enabled by default for this type.`),
+    DefaultPriority: z.union([z.literal('High'), z.literal('Low'), z.literal('Normal')]).describe(`
+        * * Field Name: DefaultPriority
+        * * Display Name: Default Priority
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Normal
+    * * Value List Type: List
+    * * Possible Values 
+    *   * High
+    *   * Low
+    *   * Normal
+        * * Description: Default semantic priority level (Low, Normal, or High) applied to newly created notifications of this type unless overridden by user preference or caller.`),
+    DefaultNeedsAction: z.boolean().describe(`
+        * * Field Name: DefaultNeedsAction
+        * * Display Name: Default Needs Action
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When true, notifications of this type default to NeedsAction = 1 and surface in the Unified Inbox Needs you group.`),
+    CardDriverClass: z.string().nullable().describe(`
+        * * Field Name: CardDriverClass
+        * * Display Name: Card Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional @RegisterClass driver key for rendering a custom notification card in Unified Inbox. When NULL, the standard notification card is rendered.`),
+    WrapInBrandKit: z.boolean().describe(`
+        * * Field Name: WrapInBrandKit
+        * * Display Name: Wrap In Brand Kit
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: When true, email notifications of this type are wrapped in the resolved Brand Kit HTML chrome (inline CSS, dark-mode safe).`),
+    BrandKitID: z.string().nullable().describe(`
+        * * Field Name: BrandKitID
+        * * Display Name: Brand Kit ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brand Kits (vwBrandKits.ID)
+        * * Description: Optional explicit Brand Kit used when wrapping email notifications of this type. Resolution order: BrandKitID -> company default kit -> org default kit -> neutral fallback.`),
     EmailTemplate: z.string().nullable().describe(`
         * * Field Name: EmailTemplate
         * * Display Name: Email Template Name
@@ -60445,6 +60494,10 @@ export const MJUserNotificationTypeSchema = /* @__PURE__ */ deferredEntitySchema
     SMSTemplate: z.string().nullable().describe(`
         * * Field Name: SMSTemplate
         * * Display Name: SMS Template Name
+        * * SQL Data Type: nvarchar(255)`),
+    BrandKit: z.string().nullable().describe(`
+        * * Field Name: BrandKit
+        * * Display Name: Brand Kit
         * * SQL Data Type: nvarchar(255)`),
   });
 });
@@ -60518,6 +60571,52 @@ export const MJUserNotificationSchema = /* @__PURE__ */ deferredEntitySchema(() 
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: User Notification Types (vwUserNotificationTypes.ID)
         * * Description: Optional reference to notification type for categorization and delivery preferences`),
+    Priority: z.union([z.literal('High'), z.literal('Low'), z.literal('Normal')]).describe(`
+        * * Field Name: Priority
+        * * Display Name: Priority
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Normal
+    * * Value List Type: List
+    * * Possible Values 
+    *   * High
+    *   * Low
+    *   * Normal
+        * * Description: Semantic priority level for this notification (Low, Normal, or High). Stamped at creation from user preference override, caller priority, or notification type default.`),
+    NeedsAction: z.boolean().describe(`
+        * * Field Name: NeedsAction
+        * * Display Name: Needs Action
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When true, this notification requires an explicit user action (such as answering an Agent Request) and appears in the Unified Inbox Needs you group until ActionCompletedAt is set.`),
+    ActionCompletedAt: z.date().nullable().describe(`
+        * * Field Name: ActionCompletedAt
+        * * Display Name: Action Completed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the user completed the required action or marked the notification done. Clears the item from the Needs you group while preserving history.`),
+    SourceApplicationID: z.string().nullable().describe(`
+        * * Field Name: SourceApplicationID
+        * * Display Name: Source Application ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Applications (vwApplications.ID)
+        * * Description: Optional provenance reference to the MJ: Applications record that originated this notification, enabling indexed application filtering in Unified Inbox.`),
+    SourceAgentID: z.string().nullable().describe(`
+        * * Field Name: SourceAgentID
+        * * Display Name: Source Agent ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+        * * Description: Optional provenance reference to the MJ: AI Agents record that originated this notification.`),
+    SourceConversationDetailID: z.string().nullable().describe(`
+        * * Field Name: SourceConversationDetailID
+        * * Display Name: Source Conversation Detail ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Conversation Details (vwConversationDetails.ID)
+        * * Description: Optional provenance reference to the MJ: Conversation Details message that originated this notification.`),
+    SourceInboxMessageID: z.string().nullable().describe(`
+        * * Field Name: SourceInboxMessageID
+        * * Display Name: Source Inbox Message ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Inbox Messages (vwInboxMessages.ID)
+        * * Description: Optional provenance reference to the MJ: Inbox Messages record associated with or originating this notification.`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User
@@ -60529,6 +60628,18 @@ export const MJUserNotificationSchema = /* @__PURE__ */ deferredEntitySchema(() 
     NotificationType: z.string().nullable().describe(`
         * * Field Name: NotificationType
         * * Display Name: Notification Type
+        * * SQL Data Type: nvarchar(100)`),
+    SourceApplication: z.string().nullable().describe(`
+        * * Field Name: SourceApplication
+        * * Display Name: Source Application
+        * * SQL Data Type: nvarchar(100)`),
+    SourceAgent: z.string().nullable().describe(`
+        * * Field Name: SourceAgent
+        * * Display Name: Source Agent
+        * * SQL Data Type: nvarchar(255)`),
+    SourceConversationDetail: z.string().nullable().describe(`
+        * * Field Name: SourceConversationDetail
+        * * Display Name: Source Conversation Detail
         * * SQL Data Type: nvarchar(100)`),
   });
 });

@@ -16,6 +16,11 @@ import {
   type DesktopBridgePkceStartRequest,
   type DesktopPreloadBridgeContract,
 } from './desktop-bridge.types';
+import {
+  ClearPostLoginReturnUrl,
+  ConsumePostLoginReturnUrl,
+  StashPostLoginReturnUrl,
+} from './post-login-return-url';
 
 /**
  * Base class for Angular authentication providers - v3.0.0
@@ -210,7 +215,18 @@ export abstract class MJAuthBase implements IAngularAuthProvider {
    * - `this.authBase.login().subscribe()` (Observable)
    */
   login(options?: Record<string, unknown>): Observable<void> {
+    // Preserve deep links (for example `/app/inbox?notification=<id>`) across interactive IdP redirects.
+    const explicitReturnUrl = typeof options?.['returnUrl'] === 'string' ? options['returnUrl'] : undefined;
+    StashPostLoginReturnUrl(explicitReturnUrl);
     return from(this.loginInternal(options));
+  }
+
+  /**
+   * Consumes any safe, unexpired post-login return URL stashed before an interactive OAuth redirect.
+   * Returns `null` when none was stashed or when the URL failed validation / expired.
+   */
+  consumePostLoginReturnUrl(): string | null {
+    return ConsumePostLoginReturnUrl();
   }
 
   /**
@@ -222,6 +238,7 @@ export abstract class MJAuthBase implements IAngularAuthProvider {
    * `logoutInternal()` and call `super.logoutInternal()` if applicable.
    */
   async logout(): Promise<void> {
+    ClearPostLoginReturnUrl();
     await this.clearClientCaches();
     await this.logoutInternal();
   }

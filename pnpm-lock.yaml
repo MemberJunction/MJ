@@ -10475,6 +10475,9 @@ importers:
       '@memberjunction/ng-base-types':
         specifier: 6.3.0-edge.8
         version: link:../base-types
+      '@memberjunction/notifications-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/notifications-core
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
@@ -13063,6 +13066,9 @@ importers:
       '@memberjunction/notifications':
         specifier: 6.3.0-edge.8
         version: link:../notifications
+      '@memberjunction/notifications-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../UI/notifications-core
       '@memberjunction/pii-protection':
         specifier: 6.3.0-edge.8
         version: link:../../PIIProtection/Core
@@ -21609,6 +21615,24 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.8
         version: link:../../MJGlobal
+    devDependencies:
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
+  packages/UI/notifications-core:
     devDependencies:
       '@types/node':
         specifier: 24.10.11

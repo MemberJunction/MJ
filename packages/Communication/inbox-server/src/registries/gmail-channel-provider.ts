@@ -28,6 +28,10 @@ import {
   type InboxMeetingInviteModel,
 } from '@memberjunction/inbox-core';
 import { MAX_ICS_INPUT_BYTES, ParseIcsCalendarInvite } from '../parsers/ics-parser.js';
+import {
+  ExtractVerifiedNotificationDedupFromHeaders,
+  SanitizeAllowedOutboundNotificationHeaders,
+} from '../feed/notification-email-dedup.js';
 import type { MJInboxAccountEntity } from '@memberjunction/core-entities';
 import { type InboxRecipient } from '../crypto/inbox-crypto.js';
 import { IsPlaceholderProviderMessageId } from '../entities/inbox-server-scope.js';
@@ -700,6 +704,7 @@ export interface BuildGmailRfc2822MessageParams {
   References?: string | null;
   CorrelationThreadID?: string | null;
   CorrelationMessageID?: string | null;
+  ExtraHeaders?: Record<string, string>;
   Attachments?: ReadonlyArray<InboxOutboundAttachment>;
   BoundarySeed?: string;
   Date?: Date;
@@ -745,6 +750,15 @@ export function BuildGmailRfc2822Message(params: BuildGmailRfc2822MessageParams)
   }
   if (params.CorrelationMessageID && sanitizeHeaderValue(params.CorrelationMessageID)) {
     headers.push(`X-MJ-Message-ID: ${sanitizeHeaderValue(params.CorrelationMessageID)}`);
+  }
+  const safeExtraHeaders = SanitizeAllowedOutboundNotificationHeaders(params.ExtraHeaders);
+  if (safeExtraHeaders) {
+    for (const [name, val] of Object.entries(safeExtraHeaders)) {
+      const safeVal = sanitizeHeaderValue(val);
+      if (safeVal) {
+        headers.push(`${name}: ${safeVal}`);
+      }
+    }
   }
   headers.push('MIME-Version: 1.0');
 
@@ -1590,6 +1604,15 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       }
     }
 
+    const notificationDedup = ExtractVerifiedNotificationDedupFromHeaders(headers);
+    const extraMeta: Record<string, unknown> = {};
+    if (meetingInvite) {
+      extraMeta['meetingInvite'] = meetingInvite;
+    }
+    if (notificationDedup) {
+      extraMeta['mjNotification'] = notificationDedup;
+    }
+
     return {
       ProviderThreadID: msg.threadId?.trim() || msg.id,
       ProviderMessageID: msg.id,
@@ -1612,7 +1635,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       IsArchived: isArchived,
       OutboundVerified: hasSentLabel,
       ...(sourceTags.length > 0 ? { SourceTags: sourceTags } : {}),
-      ...(meetingInvite ? { ExtraMetadata: { meetingInvite } } : {}),
+      ...(Object.keys(extraMeta).length > 0 ? { ExtraMetadata: extraMeta } : {}),
       CursorTimestampMs: receivedAt.getTime(),
     };
   }
@@ -2011,6 +2034,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       References: threading.References,
       CorrelationThreadID: shouldStampCorrelation ? input.CorrelationThreadID : null,
       CorrelationMessageID: shouldStampCorrelation ? input.CorrelationMessageID : null,
+      ...(input.ExtraHeaders ? { ExtraHeaders: input.ExtraHeaders } : {}),
       Attachments: input.Attachments,
     });
 

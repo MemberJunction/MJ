@@ -188,6 +188,7 @@ export * from './custom/MJMLOutputBindingEntityServer.server';
 export * from './custom/MJMLModelScoringBindingEntityServer.server';
 export * from './custom/MJMLSearchStrategyComparisonEntityServer.server';
 export * from './custom/MJBrandKitEntityServer.server';
+export * from './custom/MJBrandKitAssetEntityServer.server';
 export * from './custom/MJGraphEntityServer.server';
 export * from './custom/MJGraphConceptEntityServer.server';
 export * from './custom/MJGraphDecisionClassEntityServer.server';

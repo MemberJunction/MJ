@@ -45,6 +45,8 @@ export * from './engine/inbox-service.js';
 export * from './engine/inbox-background-sync-executor.js';
 export * from './engine/inbox-calendar-service.js';
 export * from './engine/inbox-outbox-dispatcher.js';
+export * from './feed/notification-email-dedup.js';
+export * from './feed/unified-feed-service.js';
 export * from './diagnostics/inbox-deployment-preflight.js';
 export * from './operations/inbox-remote-operations.js';
 export * from './operations/calendar-remote-operations.js';
@@ -74,14 +76,23 @@ import {
 } from './scheduling/index.js';
 import { TeamsDelegatedChannelsInboxProvider } from './registries/teams-channels-provider.js';
 import {
+  GetSharedInboxService,
+  InboxGetNotificationServerOperation,
   InboxGetViewCountsServerOperation,
   InboxCheckAgentEmailAvailabilityServerOperation,
   InboxListDiscoverableChannelsServerOperation,
   InboxUpdateChannelSubscriptionServerOperation,
+  InboxListFeedServerOperation,
+  InboxPreviewNotificationEmailServerOperation,
+  InboxSendTestNotificationEmailServerOperation,
   type InboxCheckAgentEmailAvailabilityInput,
   type InboxCheckAgentEmailAvailabilityOutput,
   InboxSearchRecipientsServerOperation,
 } from './operations/inbox-remote-operations.js';
+import { NotificationEngine } from '@memberjunction/notifications';
+import { RunView } from '@memberjunction/core';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import type { MJInboxAccountEntity } from '@memberjunction/core-entities';
 
 import { RegisterInboxZeroBypassRlsGuard } from '@memberjunction/core-entities-server';
 import { RegisterInboxAgentBindingEntityGuard } from './entities/inbox-agent-binding-entity-guard.js';
@@ -117,11 +128,64 @@ RegisterInboxAgentBindingEntityGuard();
 RegisterInboxZeroBypassRlsGuard();
 RegisterInboxGraphContributor();
 
+function registerNotificationAgentInboxSender(): void {
+  NotificationEngine.Instance.RegisterAgentInboxEmailSender(async (params) => {
+    // Verify under CallerUser RLS that the target mailbox is an active Agent Inbox account
+    // and (when a SourceAgentID is supplied) matches the originating agent.
+    const rv = RunView.FromMetadataProvider(params.Provider);
+    const acctRes = await rv.RunView<Pick<MJInboxAccountEntity, 'ID' | 'AgentID' | 'IsActive'>>(
+      {
+        EntityName: 'MJ: Inbox Accounts',
+        ExtraFilter: `ID='${EscapeSQLString(params.AccountID)}' AND AgentID IS NOT NULL AND IsActive=1`,
+        Fields: ['ID', 'AgentID', 'IsActive'],
+        MaxRows: 1,
+        ResultType: 'simple',
+      },
+      params.CallerUser,
+    );
+    const account = acctRes.Success ? acctRes.Results?.[0] : undefined;
+    if (!account || !account.AgentID) {
+      return {
+        Success: false,
+        ErrorMessage: 'Requested Agent Inbox account is not accessible or is not an active agent mailbox.',
+      };
+    }
+    if (params.SourceAgentID && !UUIDsEqual(account.AgentID, params.SourceAgentID)) {
+      return {
+        Success: false,
+        ErrorMessage: 'Requested Agent Inbox account is bound to a different AI agent than the notification source.',
+      };
+    }
+
+    // Never hardcode IsExternal: SendOrReply classifies internal vs. external server-side
+    // and enforces governance policy under CallerUser.
+    const res = await GetSharedInboxService().SendOrReply(params.Provider, params.CallerUser, {
+      AccountID: params.AccountID,
+      MessageKind: 'Original',
+      Subject: params.Subject,
+      BodyPlainText: params.TextBody,
+      BodyHTML: params.HtmlBody,
+      Recipients: [{ Address: params.ToEmail, Role: 'To' }],
+      ...(params.Headers ? { ExtraHeaders: params.Headers } : {}),
+    });
+    return {
+      Success: res.Success,
+      ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
+    };
+  });
+}
+registerNotificationAgentInboxSender();
+
 /** Tree-shaking anchor called by ServerBootstrap / manifests to register all Inbox classes. */
 export function LoadInboxServer(): void {
   RegisterInboxAgentBindingEntityGuard();
   RegisterInboxZeroBypassRlsGuard();
   RegisterInboxGraphContributor();
+  registerNotificationAgentInboxSender();
+  void InboxListFeedServerOperation;
+  void InboxGetNotificationServerOperation;
+  void InboxPreviewNotificationEmailServerOperation;
+  void InboxSendTestNotificationEmailServerOperation;
   void InboxGraphContributor;
   void SemanticSpanEntityResolver;
   LoadInboxCalendarOperations();

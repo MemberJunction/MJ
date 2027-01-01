@@ -17,7 +17,8 @@ export class MJInboxMessageFormComponent extends BaseFormComponent {
         await super.ngOnInit();
         this.initSections([
             { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
-            { sectionKey: 'mJInboxEntityLinks', sectionName: 'Inbox Entity Links', isExpanded: false }
+            { sectionKey: 'mJInboxEntityLinks', sectionName: 'Inbox Entity Links', isExpanded: false },
+            { sectionKey: 'mJUserNotifications', sectionName: 'User Notifications', isExpanded: false }
         ]);
     }
 }

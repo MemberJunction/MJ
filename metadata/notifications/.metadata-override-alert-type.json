@@ -9,7 +9,10 @@
     "Icon": "fa-triangle-exclamation",
     "Color": "#D97706",
     "AutoExpireDays": 30,
-    "Priority": 10
+    "Priority": 10,
+    "DefaultPriority": "High",
+    "DefaultNeedsAction": true,
+    "WrapInBrandKit": true
   },
   "primaryKey": {
     "ID": "9B6474A3-8934-44FF-869D-B5A304047FC5"
