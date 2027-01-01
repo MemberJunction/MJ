@@ -37,6 +37,7 @@ const DEFAULT_SESSION_TTL_MS = 5 * 60 * 1000; // 5 minutes without heartbeat -> 
 export class NotificationPresenceTracker extends BaseSingleton<NotificationPresenceTracker> {
   private readonly sessionsByUser = new Map<string, Map<string, ClientPresenceSession>>();
   private sessionTtlMs = DEFAULT_SESSION_TTL_MS;
+  private lastPruneAt = 0;
 
   public constructor() {
     super();
@@ -51,7 +52,13 @@ export class NotificationPresenceTracker extends BaseSingleton<NotificationPrese
     this.sessionTtlMs = Math.max(1000, ttlMs);
   }
 
-  /** Records or updates a client session's connection and focus heartbeat. */
+  /**
+   * Records or updates a client session's connection and focus heartbeat.
+   *
+   * SECURITY: Callers (e.g. GraphQL resolvers or WebSocket handlers) MUST supply `UserID`
+   * from the verified authenticated server context — never from untrusted client input.
+   * Future `LastActivityAt` timestamps are clamped to `now` to prevent spoofed suppression.
+   */
   public RecordActivity(input: {
     UserID: string;
     SessionID: string;
@@ -66,7 +73,11 @@ export class NotificationPresenceTracker extends BaseSingleton<NotificationPrese
       return;
     }
     const now = input.NowMs ?? Date.now();
-    const lastActivity = input.LastActivityAt ?? now;
+    if (now - this.lastPruneAt >= this.sessionTtlMs) {
+      this.PruneStaleSessions(now);
+      this.lastPruneAt = now;
+    }
+    const clampedActivity = Math.min(input.LastActivityAt ?? now, now);
 
     let userSessions = this.sessionsByUser.get(userKey);
     if (!userSessions) {
@@ -78,7 +89,7 @@ export class NotificationPresenceTracker extends BaseSingleton<NotificationPrese
       UserID: input.UserID,
       ClientKind: input.ClientKind,
       Focused: input.Focused,
-      LastActivityAt: lastActivity,
+      LastActivityAt: clampedActivity,
       UpdatedAt: now,
     });
   }
@@ -173,6 +184,7 @@ export class NotificationPresenceTracker extends BaseSingleton<NotificationPrese
   public ClearAll(): void {
     this.sessionsByUser.clear();
     this.sessionTtlMs = DEFAULT_SESSION_TTL_MS;
+    this.lastPruneAt = 0;
   }
 
   private getFreshUserSessions(userId: string, nowMs: number): ClientPresenceSession[] {

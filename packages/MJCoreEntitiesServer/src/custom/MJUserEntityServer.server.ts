@@ -1,6 +1,6 @@
 import { BaseEntity, BaseEntityResult, EntityDeleteOptions, EntitySaveOptions, LogError, LogStatus, RunView, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { MJUserEntity, MJUserPushDeviceEntity } from '@memberjunction/core-entities';
+import { MJUserEntity, MJUserPushDeviceEntity, MJUserSettingEntity } from '@memberjunction/core-entities';
 import { LastOwnerRefusal, LeavesActiveOwners, OwnerState } from './lastOwnerGuard';
 
 /**
@@ -266,9 +266,34 @@ export class MJUserEntityServer extends MJUserEntity {
             if (revokedCount > 0) {
                 LogStatus(`[MJUserEntityServer] Revoked ${revokedCount} active push device(s) for deactivated user ${userId}.`);
             }
+            await this.clearLegacyPushTokenSettingOnDeactivation(rv, userId);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             LogError(`[MJUserEntityServer] Unexpected error revoking push devices for deactivated user ${userId}: ${message}`);
+        }
+    }
+
+    /** Clears transitional legacy `mobile.pushDeviceToken` setting on deactivation so fallback push also stops. */
+    private async clearLegacyPushTokenSettingOnDeactivation(rv: RunView, userId: string): Promise<void> {
+        const legacyResult = await rv.RunView<MJUserSettingEntity>(
+            {
+                EntityName: 'MJ: User Settings',
+                ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND Setting='mobile.pushDeviceToken'`,
+                ResultType: 'entity_object',
+            },
+            this.ActiveUser ?? this.ContextCurrentUser,
+        );
+        if (!legacyResult.Success || !legacyResult.Results || legacyResult.Results.length === 0) {
+            return;
+        }
+        for (const setting of legacyResult.Results) {
+            const deleted = await setting.Delete();
+            if (!deleted) {
+                LogError(
+                    `[MJUserEntityServer] Failed to clear legacy push token setting ${setting.ID} for deactivated user ${userId}: ` +
+                    `${setting.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
         }
     }
 

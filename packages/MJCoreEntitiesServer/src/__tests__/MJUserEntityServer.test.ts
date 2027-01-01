@@ -481,10 +481,13 @@ describe('MJUserEntityServer — privilege elevation guard (issue #4260)', () =>
     });
 
     describe('user deactivation push-device revocation hook', () => {
-        it('revokes all active MJ: User Push Devices when IsActive transitions from true to false', async () => {
+        it('revokes all active MJ: User Push Devices and clears legacy push setting when IsActive transitions from true to false', async () => {
             const dev1 = { ID: 'dev-1', IsActive: true, LastError: null as string | null, LastErrorAt: null as Date | null, Save: vi.fn().mockResolvedValue(true) };
             const dev2 = { ID: 'dev-2', IsActive: true, LastError: null as string | null, LastErrorAt: null as Date | null, Save: vi.fn().mockResolvedValue(true) };
-            const runViewMock = vi.fn().mockResolvedValue({ Success: true, Results: [dev1, dev2] });
+            const legacySetting = { ID: 'set-1', Delete: vi.fn().mockResolvedValue(true) };
+            const runViewMock = vi.fn()
+                .mockResolvedValueOnce({ Success: true, Results: [dev1, dev2] })
+                .mockResolvedValueOnce({ Success: true, Results: [legacySetting] });
 
             const row = existingRow(BOB.ID, OWNER);
             (row as unknown as { IsActive: boolean }).IsActive = false;
@@ -494,12 +497,13 @@ describe('MJUserEntityServer — privilege elevation guard (issue #4260)', () =>
             };
 
             expect(await row.Save()).toBe(true);
-            expect(runViewMock).toHaveBeenCalledTimes(1);
+            expect(runViewMock).toHaveBeenCalledTimes(2);
             expect(dev1.IsActive).toBe(false);
             expect(dev1.LastError).toBe('User account deactivated');
             expect(dev1.Save).toHaveBeenCalledTimes(1);
             expect(dev2.IsActive).toBe(false);
             expect(dev2.Save).toHaveBeenCalledTimes(1);
+            expect(legacySetting.Delete).toHaveBeenCalledTimes(1);
         });
 
         it('does NOT query push devices when IsActive stays true or Save fails', async () => {

@@ -1486,15 +1486,76 @@ describe('NotificationEngine — Native OS Notifications (A1 desktopOS, A4 priva
     const { CommunicationEngine } = await import('@memberjunction/communication-engine');
     const calls = (CommunicationEngine.Instance.SendSingleMessage as unknown as ReturnType<typeof vi.fn>).mock.calls;
     expect(calls).toHaveLength(2);
-    // dev-full requested Full, but org floor TitleOnly tightened it
+    // dev-full requested Full, but org floor TitleOnly tightened it (omits resource metadata from third-party relay)
     expect(calls[0][2].Subject).toBe('Secret deal title');
     expect(calls[0][2].Body).toBe('Open MemberJunction to view details.');
-    expect(calls[0][2].ContextData.pushData.resourceEntityName).toBe('Deals');
-    // dev-generic tightened beyond org floor to Generic -> zero PII/record metadata
+    expect(calls[0][2].ContextData.pushData.notificationType).toBe('Agent Feedback Request');
+    expect(calls[0][2].ContextData.pushData.resourceEntityName).toBeUndefined();
+    // dev-generic tightened beyond org floor to Generic -> zero PII, type name, or record metadata
     expect(calls[1][2].Subject).toBe('MemberJunction');
     expect(calls[1][2].Body).toBe('You have a new notification');
+    expect(calls[1][2].ContextData.pushData.notificationType).toBeUndefined();
     expect(calls[1][2].ContextData.pushData.resourceEntityName).toBeUndefined();
     expect(calls[1][2].ContextData.pushData.notificationId).toBe('notif-sec-1');
+  });
+
+  it('P1-2 regression: isolates entity-scoped delivery hints across concurrent sends with identical title/type', async () => {
+    const capturedEntities: object[] = [];
+    const originalProvider = engine.ProviderToUse;
+    const savedHints: Array<{ entity: object; hints: import('../types').NotificationDeliveryHints | null }> = [];
+    const resolvers: Array<() => void> = [];
+
+    const providerSpy = vi.spyOn(engine, 'ProviderToUse', 'get').mockReturnValue({
+      ...originalProvider,
+      GetEntityObject: vi.fn(async () => {
+        const entity = {
+          ID: `notif-concurrent-${capturedEntities.length + 1}`,
+          Save: vi.fn(
+            () =>
+              new Promise<boolean>((resolve) => {
+                resolvers.push(() => {
+                  savedHints.push({
+                    entity,
+                    hints: engine.ConsumeEntityDeliveryHints(entity),
+                  });
+                  resolve(true);
+                });
+              }),
+          ),
+        };
+        capturedEntities.push(entity);
+        return entity;
+      }),
+    } as unknown as import('@memberjunction/core').IMetadataProvider);
+
+    mockUserInfoEngineInstance.NotificationTypes = [notifType({ DefaultInApp: true, DefaultDesktopOS: true })];
+
+    // Send 1: High priority, Send 2: Low priority — identical userId, type, title
+    const p1 = engine.SendNotification(
+      { userId: 'user-1', typeNameOrId: 'Agent Feedback Request', title: 'Same Title', message: 'First', priority: 'High' },
+      callerUser,
+    );
+    const p2 = engine.SendNotification(
+      { userId: 'user-1', typeNameOrId: 'Agent Feedback Request', title: 'Same Title', message: 'Second', priority: 'Low' },
+      callerUser,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(resolvers).toHaveLength(2);
+
+    // Complete Send 2 BEFORE Send 1 (out-of-order DB finish)
+    resolvers[1]();
+    resolvers[0]();
+    await Promise.all([p1, p2]);
+
+    // Each entity MUST receive its own exact hints (no FIFO swap!)
+    expect(savedHints[0].entity).toBe(capturedEntities[1]);
+    expect(savedHints[0].hints?.EffectivePriority).toBe('Low');
+    expect(savedHints[0].hints?.OSMessage).toBe('Second');
+    expect(savedHints[1].entity).toBe(capturedEntities[0]);
+    expect(savedHints[1].hints?.EffectivePriority).toBe('High');
+    expect(savedHints[1].hints?.OSMessage).toBe('First');
+
+    providerSpy.mockRestore();
   });
 
   it('A5: suppresses Low/Normal mobile push when Desktop/Browser is actively focused, and defers High/NeedsAction until unread check', async () => {

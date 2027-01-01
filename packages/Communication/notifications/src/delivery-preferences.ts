@@ -77,7 +77,7 @@ const PRIVACY_RANK: Record<NotificationPrivacyMode, number> = {
 
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const MIN_GRACE_WINDOW_SECONDS = 5; // Minimum 5s floor so focus/visibility races don't fire duplicate mobile push immediately
-const MAX_GRACE_WINDOW_SECONDS = 3600; // Upper bound of 1 hour so deferred High/NeedsAction mobile alerts never stall indefinitely
+const MAX_GRACE_WINDOW_SECONDS = 300; // Upper bound of 5 minutes so urgent High/NeedsAction mobile alerts never stall indefinitely
 const DEFAULT_GRACE_WINDOW_SECONDS = 60; // Decision A5: 60s active-focus window and High/NeedsAction mobile deferral grace period
 
 export function CreateDefaultUserNotificationDeliveryPreferences(): UserNotificationDeliveryPreferences {
@@ -130,17 +130,22 @@ export function NormalizeNotificationPrivacyMode(
 
 /**
  * Resolves the effective privacy mode for a delivery target (Decision A4):
- * - Starts with per-device override when set, otherwise user global preference, otherwise `'Full'`.
- * - Enforces the org-wide minimum privacy floor (`orgMinMode`), which can ONLY tighten (never relax).
+ * - Strictly monotonic tightening across user global preference, optional per-device override,
+ *   and admin org-wide minimum floor (`Full < TitleOnly < Generic`).
+ * - Neither a device override nor a user preference can relax a stricter global or org floor.
  */
 export function ResolveEffectivePrivacyMode(
   userMode: NotificationPrivacyMode | null | undefined,
   deviceMode: MJUserPushDeviceEntity['NotificationPrivacyMode'] | undefined,
   orgMinMode: NotificationPrivacyMode | null | undefined,
 ): NotificationPrivacyMode {
-  const candidate = NormalizeNotificationPrivacyMode(deviceMode ?? userMode ?? 'Full', 'Full');
+  const user = NormalizeNotificationPrivacyMode(userMode ?? 'Full', 'Full');
+  const device = NormalizeNotificationPrivacyMode(deviceMode ?? 'Full', 'Full');
   const floor = NormalizeNotificationPrivacyMode(orgMinMode ?? 'Full', 'Full');
-  return PRIVACY_RANK[floor] >= PRIVACY_RANK[candidate] ? floor : candidate;
+  const candidates: NotificationPrivacyMode[] = [user, device, floor];
+  return candidates.reduce((strictest, next) =>
+    PRIVACY_RANK[next] > PRIVACY_RANK[strictest] ? next : strictest,
+  );
 }
 
 /**

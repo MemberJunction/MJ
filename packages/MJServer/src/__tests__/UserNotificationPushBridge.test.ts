@@ -135,6 +135,7 @@ describe('UserNotificationPushBridge', () => {
         notificationId: '11111111-1111-4111-8111-111111111111',
         title: 'Morning Executive Brief finished',
         message: 'Routine completed with 3 highlights.',
+        desktopOSEnabled: false,
         desktopActive: false,
         privacyMode: 'Full',
         osTitle: 'Morning Executive Brief finished',

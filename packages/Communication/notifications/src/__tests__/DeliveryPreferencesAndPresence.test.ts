@@ -18,10 +18,13 @@ describe('delivery-preferences (Decisions A4 & quiet hours)', () => {
       expect(ResolveEffectivePrivacyMode(undefined, undefined, undefined)).toBe('Full');
     });
 
-    it('lets per-device override tighten or adjust relative to user preference when org floor is Full', () => {
+    it('lets per-device override tighten relative to user preference, and never relaxes a stricter global setting', () => {
       expect(ResolveEffectivePrivacyMode('Full', 'TitleOnly', 'Full')).toBe('TitleOnly');
       expect(ResolveEffectivePrivacyMode('Full', 'Generic', 'Full')).toBe('Generic');
       expect(ResolveEffectivePrivacyMode('TitleOnly', null, 'Full')).toBe('TitleOnly');
+      // Device cannot relax user global setting
+      expect(ResolveEffectivePrivacyMode('Generic', 'Full', 'Full')).toBe('Generic');
+      expect(ResolveEffectivePrivacyMode('TitleOnly', 'Full', 'Full')).toBe('TitleOnly');
     });
 
     it('enforces org minimum privacy floor strictly (cannot be relaxed by user or device)', () => {
@@ -106,7 +109,7 @@ describe('delivery-preferences (Decisions A4 & quiet hours)', () => {
       expect(parsed.PrivacyMode).toBe('TitleOnly');
       expect(parsed.SmartActiveDeviceSuppression).toEqual({
         Enabled: false,
-        GraceWindowSeconds: 3600,
+        GraceWindowSeconds: 300,
       });
       expect(parsed.DesktopResident).toEqual({
         KeepRunningInBackground: false,
@@ -268,5 +271,20 @@ describe('NotificationPresenceTracker (Decision A5)', () => {
     });
     tracker.RemoveSession('user-1', 'browser-1');
     expect(tracker.HasActiveFocusedDesktopOrBrowser('user-1', 60, t0 + 21_000)).toBe(false);
+  });
+
+  it('clamps future LastActivityAt timestamps to now so clients cannot spoof infinite focus', () => {
+    const tracker = NotificationPresenceTracker.Instance;
+    const t0 = 1_700_000_000_000;
+    tracker.RecordActivity({
+      UserID: 'user-1',
+      SessionID: 'browser-spoof',
+      ClientKind: 'browser',
+      Focused: true,
+      LastActivityAt: t0 + 300_000,
+      NowMs: t0,
+    });
+    // Past the 60s grace window from t0 -> no longer actively focused despite spoofed future LastActivityAt
+    expect(tracker.HasActiveFocusedDesktopOrBrowser('user-1', 60, t0 + 65_000)).toBe(false);
   });
 });

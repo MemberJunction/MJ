@@ -302,6 +302,9 @@ export function BuildUserNotificationPushPayload(
     payload.effectivePriority = hints.EffectivePriority;
     payload.needsAction = hints.NeedsAction;
   } else {
+    // Fail closed for notifications created outside NotificationEngine (no resolved user prefs,
+    // quiet hours, or privacy mode): do not raise OS banners from unrouted direct saves.
+    payload.desktopOSEnabled = false;
     if (notification.Priority) {
       payload.effectivePriority = notification.Priority;
     }
@@ -490,15 +493,12 @@ export function CreateWebSocketDesktopOSDispatcher(
  * action-completed, returning `'complete'`, `'read'`, or `null` for non-dismissal updates.
  */
 function resolveNotificationSyncAction(entity: UserNotificationPushSource): 'read' | 'complete' | null {
-  const maybeEntity = entity as UserNotificationPushSource & {
-    GetFieldByName?: (name: string) => { Dirty?: boolean; OldValue?: unknown } | undefined;
-  };
-  if (typeof maybeEntity.GetFieldByName === 'function') {
-    const completedField = maybeEntity.GetFieldByName('ActionCompletedAt');
+  if (entity instanceof BaseEntity) {
+    const completedField = entity.GetFieldByName('ActionCompletedAt');
     if (completedField?.Dirty && entity.ActionCompletedAt != null && completedField.OldValue == null) {
       return 'complete';
     }
-    const unreadField = maybeEntity.GetFieldByName('Unread');
+    const unreadField = entity.GetFieldByName('Unread');
     if (unreadField?.Dirty && entity.Unread === false && unreadField.OldValue !== false) {
       return 'read';
     }
@@ -548,11 +548,7 @@ export function RegisterUserNotificationPushBridge(
     const entity = beEvent.baseEntity as MJUserNotificationEntity;
     try {
       if (beEvent.saveSubType === 'create') {
-        const hints = NotificationEngine.Instance.ConsumePendingDeliveryHints(
-          entity.UserID,
-          entity.NotificationTypeID,
-          entity.Title,
-        );
+        const hints = NotificationEngine.Instance.ConsumeEntityDeliveryHints(beEvent.baseEntity);
         PublishUserNotificationCreated(entity, pubSub, hints);
       } else if (beEvent.saveSubType === 'update') {
         const syncAction = resolveNotificationSyncAction(entity);

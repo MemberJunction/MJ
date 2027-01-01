@@ -5,6 +5,7 @@ import {
   MJUserNotificationTypeEntity,
   MJUserNotificationPreferenceEntity,
   MJUserPushDeviceEntity,
+  MJUserSettingEntity,
   UserInfoEngine,
 } from '@memberjunction/core-entities';
 import { TemplateEngineServer } from '@memberjunction/templates';
@@ -250,8 +251,12 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   /** Pending cancellation handles for Decision A5 deferred `High`/`NeedsAction` mobile pushes, keyed by normalized notification ID. */
   private readonly pendingDeferredPushes = new Map<string, () => void>();
 
-  /** Short-lived delivery hints queued before `MJ: User Notifications` save so `UserNotificationPushBridge` attaches authoritative OS metadata. */
-  private readonly pendingDeliveryHints = new Map<string, Array<{ Hints: NotificationDeliveryHints; ExpiresAt: number }>>();
+  /**
+   * Race-free entity-scoped delivery hints keyed by the `MJUserNotificationEntity` instance
+   * created in `createInAppNotification` so concurrent sends with identical `(userId, type, title)`
+   * can never swap hints when `UserNotificationPushBridge` reads them inside `BaseEntity.Save()`.
+   */
+  private readonly hintsByEntity = new WeakMap<object, NotificationDeliveryHints>();
 
   /** Optional Agent Inbox email sender registered by `@memberjunction/inbox-server`. */
   private agentInboxEmailSender: AgentInboxEmailSender | null = null;
@@ -336,32 +341,19 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   }
 
   /**
-   * Consumes the next queued delivery hints recorded for a newly saved `MJ: User Notifications`
-   * record. Used by `UserNotificationPushBridge` to attach authoritative `desktopOSEnabled`,
-   * `desktopActive`, `privacyMode`, and privacy-projected OS text without duplicate WS events.
+   * Consumes the authoritative delivery hints attached to a specific `MJUserNotificationEntity`
+   * instance by `NotificationEngine.createInAppNotification`. Used by `UserNotificationPushBridge`
+   * during `BaseEntity.Save()` with zero cross-send race conditions.
    */
-  public ConsumePendingDeliveryHints(
-    userId: string | null | undefined,
-    notificationTypeId: string | null | undefined,
-    title: string | null | undefined,
-  ): NotificationDeliveryHints | null {
-    const key = buildDeliveryHintKey(userId, notificationTypeId, title);
-    const queue = this.pendingDeliveryHints.get(key);
-    if (!queue || queue.length === 0) {
+  public ConsumeEntityDeliveryHints(entity: object | null | undefined): NotificationDeliveryHints | null {
+    if (!entity) {
       return null;
     }
-    const now = Date.now();
-    while (queue.length > 0) {
-      const entry = queue.shift()!;
-      if (entry.ExpiresAt >= now) {
-        if (queue.length === 0) {
-          this.pendingDeliveryHints.delete(key);
-        }
-        return entry.Hints;
-      }
+    const hints = this.hintsByEntity.get(entity) ?? null;
+    if (hints) {
+      this.hintsByEntity.delete(entity);
     }
-    this.pendingDeliveryHints.delete(key);
-    return null;
+    return hints;
   }
 
   /** Every `MJ: Scoped Notification Configs` row, any status; the resolver filters. */
@@ -560,29 +552,26 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       const projectedOS = ProjectNotificationForPrivacyMode(params.title, params.message, osPrivacyMode);
 
       // 5. Create in-app notification if enabled (awaited - fast DB insert).
-      // Queue authoritative OS delivery hints beforehand so UserNotificationPushBridge reads them
-      // atomically during BaseEntity.Save() without emitting a duplicate WebSocket frame.
+      // Attach authoritative OS delivery hints directly on the entity instance via WeakMap so
+      // UserNotificationPushBridge reads them atomically during BaseEntity.Save() without races.
       if (channels.inApp) {
-        const hintKey = buildDeliveryHintKey(params.userId, type.ID, params.title);
-        const hintEntry = {
-          Hints: {
-            DesktopOSEnabled: effectiveDesktopOS,
-            DesktopActive: presence.DesktopConnected,
-            EffectivePriority: effectivePriority,
-            NeedsAction: effectiveNeedsAction,
-            PrivacyMode: projectedOS.PrivacyMode,
-            OSTitle: projectedOS.Title,
-            OSMessage: projectedOS.Body,
-            QuietHoursSuppressed: quietEval.Suppressed,
-          } satisfies NotificationDeliveryHints,
-          ExpiresAt: Date.now() + 15_000,
+        const deliveryHints: NotificationDeliveryHints = {
+          DesktopOSEnabled: effectiveDesktopOS,
+          DesktopActive: presence.DesktopConnected,
+          EffectivePriority: effectivePriority,
+          NeedsAction: effectiveNeedsAction,
+          PrivacyMode: projectedOS.PrivacyMode,
+          OSTitle: projectedOS.Title,
+          OSMessage: projectedOS.Body,
+          QuietHoursSuppressed: quietEval.Suppressed,
         };
-        this.enqueueDeliveryHint(hintKey, hintEntry);
-        try {
-          result.inAppNotificationId = await this.createInAppNotification(params, type, prefs, deliveryUser);
-        } finally {
-          this.removeDeliveryHintIfUnconsumed(hintKey, hintEntry);
-        }
+        result.inAppNotificationId = await this.createInAppNotification(
+          params,
+          type,
+          prefs,
+          deliveryUser,
+          deliveryHints,
+        );
       }
 
       // 6. Send email if enabled - fire and forget (don't block)
@@ -808,10 +797,14 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     params: SendNotificationParams,
     type: MJUserNotificationTypeEntity,
     prefs: MJUserNotificationPreferenceEntity | null,
-    contextUser: UserInfo
+    contextUser: UserInfo,
+    deliveryHints?: NotificationDeliveryHints
   ): Promise<string> {
     const md = this.ProviderToUse;
     const notification = await md.GetEntityObject<MJUserNotificationEntity>('MJ: User Notifications', contextUser);
+    if (deliveryHints) {
+      this.hintsByEntity.set(notification, deliveryHints);
+    }
 
     notification.UserID = params.userId!;
     notification.NotificationTypeID = type.ID;
@@ -1427,7 +1420,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   ): Promise<UserNotificationDeliveryPreferences> {
     try {
       const rv = this.ProviderToUse ? RunView.FromMetadataProvider(this.ProviderToUse) : new RunView();
-      const result = await rv.RunView<{ Value: string | null }>(
+      const result = await rv.RunView<Pick<MJUserSettingEntity, 'Value'>>(
         {
           EntityName: 'MJ: User Settings',
           ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND Setting='${EscapeSQLString(USER_NOTIFICATION_DELIVERY_PREFS_SETTING_KEY)}'`,
@@ -1525,7 +1518,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     deliveryUser: UserInfo,
   ): Promise<boolean> {
     const rv = this.ProviderToUse ? RunView.FromMetadataProvider(this.ProviderToUse) : new RunView();
-    const result = await rv.RunView<{ Unread: boolean; ActionCompletedAt: Date | string | null }>(
+    const result = await rv.RunView<Pick<MJUserNotificationEntity, 'Unread' | 'ActionCompletedAt'>>(
       {
         EntityName: 'MJ: User Notifications',
         ExtraFilter: `ID='${EscapeSQLString(notificationId)}'`,
@@ -1540,32 +1533,6 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     }
     const row = result.Results[0];
     return row.Unread === true && row.ActionCompletedAt == null;
-  }
-
-  private enqueueDeliveryHint(
-    key: string,
-    entry: { Hints: NotificationDeliveryHints; ExpiresAt: number },
-  ): void {
-    const queue = this.pendingDeliveryHints.get(key) ?? [];
-    queue.push(entry);
-    this.pendingDeliveryHints.set(key, queue);
-  }
-
-  private removeDeliveryHintIfUnconsumed(
-    key: string,
-    entry: { Hints: NotificationDeliveryHints; ExpiresAt: number },
-  ): void {
-    const queue = this.pendingDeliveryHints.get(key);
-    if (!queue) {
-      return;
-    }
-    const idx = queue.indexOf(entry);
-    if (idx >= 0) {
-      queue.splice(idx, 1);
-    }
-    if (queue.length === 0) {
-      this.pendingDeliveryHints.delete(key);
-    }
   }
 
   /**
@@ -1595,7 +1562,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
    */
   private async loadLegacyPushTokens(userId: string, deliveryUser: UserInfo): Promise<string[]> {
     const rv = this.ProviderToUse ? RunView.FromMetadataProvider(this.ProviderToUse) : new RunView();
-    const result = await rv.RunView<{ Value: string | null }>(
+    const result = await rv.RunView<Pick<MJUserSettingEntity, 'Value'>>(
       {
         EntityName: 'MJ: User Settings',
         ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND Setting='mobile.pushDeviceToken'`,
@@ -1710,9 +1677,11 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     message.Subject = projected.Title;
     message.Body = projected.Body;
     const pushData: Record<string, unknown> = {
-      notificationType: type.Name,
       notificationTypeId: type.ID,
     };
+    if (privacyMode !== 'Generic') {
+      pushData.notificationType = type.Name;
+    }
     if (inAppNotificationId) {
       pushData.notificationId = inAppNotificationId;
     }
@@ -1720,7 +1689,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     if (inboxUrl) {
       pushData.inboxUrl = inboxUrl;
     }
-    if (privacyMode !== 'Generic') {
+    if (privacyMode === 'Full') {
       if (params.resourceEntityName) {
         pushData.resourceEntityName = params.resourceEntityName;
       }
@@ -1901,14 +1870,6 @@ function normalizePriorityForSave(raw: string | null | undefined): MJUserNotific
   if (lower === 'high') return 'High';
   if (lower === 'low') return 'Low';
   return 'Normal';
-}
-
-function buildDeliveryHintKey(
-  userId: string | null | undefined,
-  notificationTypeId: string | null | undefined,
-  title: string | null | undefined,
-): string {
-  return `${(userId ?? '').trim().toLowerCase()}|${(notificationTypeId ?? '').trim().toLowerCase()}|${(title ?? '').trim()}`;
 }
 
 function defaultUnrefScheduler(delayMs: number, callback: () => void): () => void {
