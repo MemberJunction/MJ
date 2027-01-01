@@ -1,5 +1,5 @@
-import { LogError } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { LogError, RunView, WellKnownUserSource } from '@memberjunction/core';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import { CompareSlackTs } from '@memberjunction/communication-engine';
 import {
@@ -22,6 +22,7 @@ import {
   type InboxChannelCapabilities,
   type InboxChannelProviderContext,
   type InboxChannelSyncResult,
+  type InboxDiscoverableChannelsProviderResult,
   type InboxDispatchInput,
   type InboxDispatchReceipt,
   type InboxMessageReaction,
@@ -32,7 +33,9 @@ import {
 import { ParseSlackThreadProviderId } from './local-json-multisource-helpers.js';
 import {
   ExtractSlackErrorCode,
+  ExtractSlackMissingScope,
   FetchSlackChannelHistory,
+  FetchSlackDiscoverableChannels,
   FetchSlackSelfIdentity,
   FetchSlackThreadReplies,
   ListSlackConversations,
@@ -54,8 +57,10 @@ import {
   ParseSlackReactionTarget,
   ParseSlackSyncCursor,
   PruneSlackThreadCursors,
+  ResolveSlackMessagePlainText,
   SerializeSlackCursorJson,
   ShouldSyncSlackChannel,
+  SLACK_MAX_TRACKED_THREADS_POLLED_PER_SWEEP,
   SlackTsToEpochMs,
   TextMentionsSlackUser,
   type SlackChannelPendingBackfill,
@@ -135,13 +140,28 @@ interface SlackConversationSyncOutcome {
   NextChannelTs: string | null;
   PendingBackfill: SlackChannelPendingBackfill | null;
   NextThreadCursors: Record<string, string>;
+  NextThreadPollOffset: number;
+}
+
+function isSlackAuthError(errorCode: string | undefined): boolean {
+  return (
+    errorCode === 'invalid_auth' ||
+    errorCode === 'token_revoked' ||
+    errorCode === 'account_inactive' ||
+    errorCode === 'not_authed' ||
+    errorCode === 'token_expired'
+  );
 }
 
 /**
- * First-party Slack channel provider supporting live incremental inbound sync
- * (`conversations.list`, `conversations.history`, `conversations.replies` with resumable
- * backfills and active-thread reply polling), outbound `chat.postMessage`, and unrestricted
- * emoji reactions (`reactions.add` / `reactions.remove`).
+ * First-party Slack channel provider supporting:
+ * - Unified channel discovery (`conversations.list`) via {@link ListDiscoverableChannels}
+ *   and shared `ChannelSubscriptionConfig` (`all_except_suppressed` / `selected_only` / `none` + `FilterMode`)
+ * - Live incremental inbound sync (`conversations.list`, `conversations.history`, `conversations.replies`
+ *   with resumable backfills, `thread_broadcast` parent attachment, rotated active-thread reply polling,
+ *   and Tier-0 sanitization for external Slack Connect / guest messages)
+ * - Outbound posting/replies (`chat.postMessage`)
+ * - Full unrestricted emoji reactions (`AllowedEmojis: null`) via `reactions.add` / `reactions.remove`
  */
 @RegisterClass(BaseInboxChannelProvider, 'Slack')
 export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
@@ -198,6 +218,23 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
     return this.toggleSlackReaction(ctx, input, 'remove');
   }
 
+  /**
+   * Discover Slack channels the user belongs to via `conversations.list` (public + private,
+   * gracefully falling back to public-only when `groups:read` has not been granted).
+   */
+  public override async ListDiscoverableChannels(
+    ctx: InboxChannelProviderContext,
+  ): Promise<InboxDiscoverableChannelsProviderResult> {
+    const token = await this.resolveSlackAccessToken(ctx);
+    const auth = await FetchSlackSelfIdentity(token, ctx.AbortSignal);
+    const listRes = await FetchSlackDiscoverableChannels(token, auth.TeamID, auth.TeamName, ctx.AbortSignal);
+    return {
+      Channels: listRes.Channels,
+      ...(listRes.MissingScopes.length > 0 ? { MissingScopes: listRes.MissingScopes } : {}),
+      ...(listRes.WarningMessage ? { WarningMessage: listRes.WarningMessage } : {}),
+    };
+  }
+
   public async SyncAccount(
     ctx: InboxChannelProviderContext,
     forceFullSync: boolean,
@@ -232,11 +269,31 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
       ? { ChannelCursors: {}, PendingBackfills: {}, ThreadCursors: {} }
       : ParseSlackSyncCursor(ctx.Account.SyncCursorJSON);
 
-    const conversations = await ListSlackConversations(
-      identity.AccessToken,
-      policy.ConversationTypes,
-      ctx.AbortSignal,
-    );
+    let conversations: SlackConversation[];
+    try {
+      conversations = await ListSlackConversations(
+        identity.AccessToken,
+        policy.ConversationTypes,
+        ctx.AbortSignal,
+      );
+    } catch (err) {
+      if (ExtractSlackErrorCode(err) === 'missing_scope') {
+        const needed = ExtractSlackMissingScope(err) ?? 'channels:read';
+        const msg = `Slack channel sync requires the ${needed} scope. Reconnect your Slack account in My Connected Accounts.`;
+        return {
+          SyncedThreads: 0,
+          SyncedMessages: 0,
+          NextCursorJSON: ctx.Account.SyncCursorJSON ?? null,
+          NewMessageIDs: [],
+          ErrorMessage: msg,
+          ErrorHealthStatus: 'Reauth Required',
+          MissingScopes: [needed],
+          ScopeStatusMessage: msg,
+        };
+      }
+      throw err;
+    }
+
     const eligibleBase = conversations.filter((conv) => {
       if (conv.IsArchived) return false;
       if (!conv.IsIm && !conv.IsMpim && conv.IsMember === false) return false;
@@ -309,7 +366,7 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
       const retryAfterSeconds = isThrottled ? ParseRetryAfterSeconds(res.headers.get('retry-after')) : undefined;
       const health = isThrottled
         ? 'Throttled'
-        : payload.error === 'invalid_auth' || payload.error === 'token_revoked'
+        : isSlackAuthError(payload.error)
           ? 'Reauth Required'
           : 'Disconnected';
       throw new InboxChannelError(
@@ -319,9 +376,10 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
         retryAfterSeconds,
       );
     }
+    const effectiveThreadId = input.ThreadProviderID?.trim() || `slack-${channelId}::${threadTs ?? payload.ts}`;
     return {
       ProviderMessageID: `slack-${channelId}-${payload.ts}`,
-      ProviderThreadID: input.ThreadProviderID?.trim() || `slack-${channelId}`,
+      ProviderThreadID: effectiveThreadId,
       SentAt: new Date().toISOString(),
     };
   }
@@ -348,6 +406,7 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
       ChannelCursors: { ...storedCursor.ChannelCursors },
       PendingBackfills: { ...storedCursor.PendingBackfills },
       ThreadCursors: { ...storedCursor.ThreadCursors },
+      ThreadPollOffsets: { ...(storedCursor.ThreadPollOffsets ?? {}) },
     };
     const collectedItems: NormalizedSyncItem[] = [];
     const missingScopeChannels: string[] = [];
@@ -362,10 +421,20 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
         storedChannelTs && CompareSlackTs(storedChannelTs, lookbackFloorTs) > 0 ? storedChannelTs : lookbackFloorTs;
       const pendingBackfill = !forceFullSync ? storedCursor.PendingBackfills[conv.ChannelID] ?? null : null;
       const trackedThreads = !forceFullSync ? storedCursor.ThreadCursors[conv.ChannelID] ?? {} : {};
+      const priorPollOffset = !forceFullSync ? (storedCursor.ThreadPollOffsets?.[conv.ChannelID] ?? 0) : 0;
 
       try {
         const outcome = await this.syncSingleSlackConversation(
-          ctx, identity, selfIdentity, conv, effectiveOldestTs, pendingBackfill, trackedThreads, filterMode, userState,
+          ctx,
+          identity,
+          selfIdentity,
+          conv,
+          effectiveOldestTs,
+          pendingBackfill,
+          trackedThreads,
+          priorPollOffset,
+          filterMode,
+          userState,
         );
         succeededChannels++;
         collectedItems.push(...outcome.Items);
@@ -417,8 +486,16 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
     }
     if (Object.keys(outcome.NextThreadCursors).length > 0) {
       state.ThreadCursors[channelId] = outcome.NextThreadCursors;
+      if (state.ThreadPollOffsets) {
+        if (outcome.NextThreadPollOffset > 0) {
+          state.ThreadPollOffsets[channelId] = outcome.NextThreadPollOffset;
+        } else {
+          delete state.ThreadPollOffsets[channelId];
+        }
+      }
     } else {
       delete state.ThreadCursors[channelId];
+      if (state.ThreadPollOffsets) delete state.ThreadPollOffsets[channelId];
     }
   }
 
@@ -471,28 +548,84 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
       ...persisted,
       NextCursorJSON: mergedCursorJson,
       ...(errors.length > 0 ? { ErrorMessage: errors.join('; '), ErrorHealthStatus: effectiveHealth } : {}),
+      ...(allFailedMissingScope ? { MissingScopes: ['channels:history'] } : {}),
       ...(effectiveRetryAfter !== undefined ? { RetryAfterSeconds: effectiveRetryAfter } : {}),
     };
   }
 
-  private filterChannelMessagesByMode(
+  private async filterChannelMessagesByMode(
+    ctx: InboxChannelProviderContext,
     conv: SlackConversation,
     messages: ReadonlyArray<SlackMessage>,
     filterMode: SlackMessageFilterMode,
     selfSlackUserId: string | null,
-  ): SlackMessage[] {
+  ): Promise<SlackMessage[]> {
     if (filterMode === 'all_messages' || conv.IsIm || conv.IsMpim) return [...messages];
     if (!selfSlackUserId) return [];
 
     const matchingThreadKeys = new Set<string>();
+    const unmatchedThreadKeys = new Set<string>();
     for (const msg of messages) {
+      const key = msg.ThreadTs || msg.Ts;
       const isMatch =
         msg.UserID === selfSlackUserId ||
         TextMentionsSlackUser(msg.Text, selfSlackUserId) ||
         msg.ReplyUsers.includes(selfSlackUserId);
-      if (isMatch) matchingThreadKeys.add(msg.ThreadTs || msg.Ts);
+      if (isMatch) {
+        matchingThreadKeys.add(key);
+        unmatchedThreadKeys.delete(key);
+      } else if (!matchingThreadKeys.has(key)) {
+        unmatchedThreadKeys.add(key);
+      }
     }
+
+    // Also include replies belonging to threads that already exist in the user's Inbox.
+    if (unmatchedThreadKeys.size > 0) {
+      const existingKeys = await this.findExistingSyncedThreadKeys(ctx, conv.ChannelID, unmatchedThreadKeys);
+      for (const k of existingKeys) matchingThreadKeys.add(k);
+    }
+
     return messages.filter((msg) => matchingThreadKeys.has(msg.ThreadTs || msg.Ts));
+  }
+
+  private async findExistingSyncedThreadKeys(
+    ctx: InboxChannelProviderContext,
+    channelId: string,
+    candidateThreadKeys: ReadonlySet<string>,
+  ): Promise<Set<string>> {
+    const matched = new Set<string>();
+    const providerIdsByKey = new Map<string, string>();
+    for (const key of candidateThreadKeys) {
+      providerIdsByKey.set(`slack-${channelId}::${key}`, key);
+    }
+    if (providerIdsByKey.size === 0) return matched;
+    try {
+      const rv = RunView.FromMetadataProvider(ctx.Provider);
+      const isOrgShared = ctx.Account.AccountScope === 'Org Shared';
+      const lookupUser = isOrgShared
+        ? await WellKnownUserSource.Instance.GetSystemUserOr(ctx.Provider, ctx.Principal.ContextUser)
+        : ctx.Principal.ContextUser;
+      const idList = [...providerIdsByKey.keys()].map((id) => `'${EscapeSQLString(id)}'`).join(',');
+      const existing = await rv.RunView<{ ProviderThreadID: string }>(
+        {
+          EntityName: 'MJ: Inbox Threads',
+          Fields: ['ProviderThreadID'],
+          ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ProviderThreadID IN (${idList})`,
+          MaxRows: providerIdsByKey.size,
+          ResultType: 'simple',
+        },
+        lookupUser,
+      );
+      if (existing.Success) {
+        for (const row of existing.Results) {
+          const key = providerIdsByKey.get(row.ProviderThreadID);
+          if (key) matched.add(key);
+        }
+      }
+    } catch {
+      // Non-fatal fallback: keep direct mention/participation matches only.
+    }
+    return matched;
   }
 
   private async expandSlackThreadsForConversation(
@@ -501,16 +634,33 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
     byTs: Map<string, SlackMessage>,
     historyThreadRoots: ReadonlyArray<SlackMessage>,
     trackedThreadCursors: Readonly<Record<string, string>>,
+    priorPollOffset: number,
     abortSignal?: AbortSignal,
-  ): Promise<Record<string, string>> {
+  ): Promise<{ NextThreadCursors: Record<string, string>; NextPollOffset: number }> {
     const nextThreadCursors: Record<string, string> = { ...trackedThreadCursors };
     const threadsToPoll = new Map<string, string | null>();
     for (const root of historyThreadRoots) {
       const threadTs = root.ThreadTs || root.Ts;
       threadsToPoll.set(threadTs, trackedThreadCursors[threadTs] ?? null);
     }
-    for (const [trackedTs, lastReplyTs] of Object.entries(trackedThreadCursors)) {
-      if (!threadsToPoll.has(trackedTs)) threadsToPoll.set(trackedTs, lastReplyTs);
+
+    // Rotate through previously tracked active roots not seen in conversations.history so
+    // channels with >10 active threads poll every tracked root fairly across sweeps (Opus N2).
+    const remainingTracked = Object.entries(trackedThreadCursors)
+      .filter(([trackedTs]) => !threadsToPoll.has(trackedTs))
+      .sort((a, b) => CompareSlackTs(a[0], b[0]));
+
+    let nextPollOffset = 0;
+    if (remainingTracked.length > 0) {
+      const startIdx = priorPollOffset % remainingTracked.length;
+      const pollCount = Math.min(SLACK_MAX_TRACKED_THREADS_POLLED_PER_SWEEP, remainingTracked.length);
+      for (let i = 0; i < pollCount; i++) {
+        const [trackedTs, lastReplyTs] = remainingTracked[(startIdx + i) % remainingTracked.length]!;
+        threadsToPoll.set(trackedTs, lastReplyTs);
+      }
+      if (remainingTracked.length > SLACK_MAX_TRACKED_THREADS_POLLED_PER_SWEEP) {
+        nextPollOffset = (startIdx + pollCount) % remainingTracked.length;
+      }
     }
 
     for (const [threadTs, replyOldest] of threadsToPoll.entries()) {
@@ -521,9 +671,16 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
         if (reply.Subtype && SLACK_IGNORED_MESSAGE_SUBTYPES.has(reply.Subtype)) continue;
         if (replyOldest && reply.Ts === threadTs && CompareSlackTs(reply.Ts, replyOldest) <= 0 && !byTs.has(reply.Ts)) continue;
         const existing = byTs.get(reply.Ts);
+        const mergedReplyCount = Math.max(
+          existing?.ReplyCount ?? 0,
+          reply.ReplyCount,
+          reply.Ts === threadTs && replies.Messages.length > 1 ? replies.Messages.length - 1 : 0,
+        );
         byTs.set(
           reply.Ts,
-          existing ? { ...existing, ...reply, ThreadTs: reply.ThreadTs || threadTs } : { ...reply, ThreadTs: reply.ThreadTs || threadTs },
+          existing
+            ? { ...existing, ...reply, ThreadTs: reply.ThreadTs || threadTs, ReplyCount: mergedReplyCount }
+            : { ...reply, ThreadTs: reply.ThreadTs || threadTs, ReplyCount: mergedReplyCount },
         );
         newestInThread = MaxSlackTs(newestInThread, reply.Ts);
       }
@@ -531,7 +688,7 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
       if (newestInThread) nextThreadCursors[threadTs] = newestInThread;
       else if (!nextThreadCursors[threadTs]) nextThreadCursors[threadTs] = threadTs;
     }
-    return PruneSlackThreadCursors(nextThreadCursors);
+    return { NextThreadCursors: PruneSlackThreadCursors(nextThreadCursors), NextPollOffset: nextPollOffset };
   }
 
   private async syncSingleSlackConversation(
@@ -542,6 +699,7 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
     effectiveOldestTs: string,
     pendingBackfill: SlackChannelPendingBackfill | null,
     trackedThreadCursors: Readonly<Record<string, string>>,
+    priorPollOffset: number,
     filterMode: SlackMessageFilterMode,
     userState: SlackUserLookupState,
   ): Promise<SlackConversationSyncOutcome> {
@@ -557,12 +715,22 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
       historyHighestTs = MaxSlackTs(historyHighestTs, msg.Ts);
       if (msg.Subtype && SLACK_IGNORED_MESSAGE_SUBTYPES.has(msg.Subtype)) continue;
       byTs.set(msg.Ts, msg);
-      if (msg.ReplyCount > 0) historyThreadRoots.push(msg);
+      const isBroadcastReply = Boolean(msg.ThreadTs && msg.ThreadTs !== msg.Ts);
+      if (msg.ReplyCount > 0 || isBroadcastReply) {
+        historyThreadRoots.push(msg);
+      }
     }
 
-    const nextThreadCursors = await this.expandSlackThreadsForConversation(
-      identity.AccessToken, conv.ChannelID, byTs, historyThreadRoots, trackedThreadCursors, ctx.AbortSignal,
-    );
+    const { NextThreadCursors: nextThreadCursors, NextPollOffset: nextPollOffset } =
+      await this.expandSlackThreadsForConversation(
+        identity.AccessToken,
+        conv.ChannelID,
+        byTs,
+        historyThreadRoots,
+        trackedThreadCursors,
+        priorPollOffset,
+        ctx.AbortSignal,
+      );
     const nextPendingBackfill: SlackChannelPendingBackfill | null =
       history.NextCursor && !history.Aborted
         ? {
@@ -574,13 +742,20 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
           ? pendingBackfill
           : null;
 
-    const keptMessages = this.filterChannelMessagesByMode(conv, [...byTs.values()], filterMode, selfIdentity.UserID);
+    const keptMessages = await this.filterChannelMessagesByMode(
+      ctx,
+      conv,
+      [...byTs.values()],
+      filterMode,
+      selfIdentity.UserID,
+    );
     if (keptMessages.length === 0) {
       return {
         Items: [],
         NextChannelTs: history.Aborted ? null : historyHighestTs,
         PendingBackfill: nextPendingBackfill,
         NextThreadCursors: nextThreadCursors,
+        NextThreadPollOffset: nextPollOffset,
       };
     }
 
@@ -599,6 +774,7 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
       NextChannelTs: history.Aborted ? null : historyHighestTs,
       PendingBackfill: nextPendingBackfill,
       NextThreadCursors: nextThreadCursors,
+      NextThreadPollOffset: nextPollOffset,
     };
   }
 
@@ -645,13 +821,17 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
     const isExternalDm =
       conv.IsIm &&
       (dmPartnerProfile?.IsStranger === true ||
+        dmPartnerProfile?.IsRestricted === true ||
         Boolean(selfIdentity.TeamID && dmPartnerProfile?.TeamID && dmPartnerProfile.TeamID !== selfIdentity.TeamID));
     const isExternalSlackMessage =
       conv.IsExtShared ||
+      conv.IsShared ||
       isExternalDm ||
       senderProfile?.IsStranger === true ||
+      senderProfile?.IsRestricted === true ||
       Boolean(selfIdentity.TeamID && senderProfile?.TeamID && senderProfile.TeamID !== selfIdentity.TeamID);
 
+    const plainText = ResolveSlackMessagePlainText(msg);
     const tsMs = SlackTsToEpochMs(msg.Ts);
     const eventDate = new Date(tsMs);
     const hasChannelCursorRead = Boolean(!isThreaded && conv.LastReadTs);
@@ -660,7 +840,7 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
     const reactions = ParseSlackReactionEntries(msg.Reactions, selfIdentity.UserID, userState.DisplayNames);
     const shouldSanitizeExternalInbound = isExternalSlackMessage && !isOutbound;
     const externalSanitizer = shouldSanitizeExternalInbound
-      ? SanitizeInboundInboxMessageTier0({ Subject: subject, BodyPlainText: msg.Text, BodyHTML: null })
+      ? SanitizeInboundInboxMessageTier0({ Subject: subject, BodyPlainText: plainText, BodyHTML: null })
       : null;
 
     return {
@@ -672,7 +852,7 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
       SenderAddress: senderAddress,
       Recipients: this.buildSlackMessageRecipients(ctx, identity, conv, dmPartnerProfile, isOutbound),
       Subject: subject,
-      BodyPlainText: msg.Text,
+      BodyPlainText: plainText,
       BodyHTML: null,
       ...(attachments.length > 0 ? { Attachments: attachments } : {}),
       SentAt: isOutbound ? eventDate : null,

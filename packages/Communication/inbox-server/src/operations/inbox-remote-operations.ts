@@ -1,4 +1,5 @@
 import { UUIDMap } from '@memberjunction/global';
+import type { ChannelSubscriptionConfig } from '@memberjunction/inbox-core';
 import { StripSenderCandidatesFromMetadataJSON } from '../front-door/front-door-context.js';
 import { ResolveEffectiveInboxCachePolicy } from '../registries/base-channel-provider.js';
 import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
@@ -1328,7 +1329,17 @@ function normalizeComposeTargetInput(
     }
     return { Ok: true, Target: { Source: 'Teams', ChatID: target.ChatID.trim() } };
   }
-  return { Ok: false, Error: 'Unsupported ComposeTarget.Source. Expected Email, Slack, or Teams.' };
+  if ((target as { Source?: string }).Source === 'TeamsChannel') {
+    const tc = target as unknown as { TeamID?: unknown; ChannelID?: unknown };
+    if (typeof tc.TeamID !== 'string' || !tc.TeamID.trim() || typeof tc.ChannelID !== 'string' || !tc.ChannelID.trim()) {
+      return { Ok: false, Error: 'TeamsChannel ComposeTarget requires non-empty TeamID and ChannelID.' };
+    }
+    return {
+      Ok: true,
+      Target: { Source: 'TeamsChannel', TeamID: tc.TeamID.trim(), ChannelID: tc.ChannelID.trim() },
+    };
+  }
+  return { Ok: false, Error: 'Unsupported ComposeTarget.Source. Expected Email, Slack, Teams, or TeamsChannel.' };
 }
 
 function normalizeCalendarResponseInput(
@@ -2232,6 +2243,101 @@ export class InboxSearchRecipientsServerOperation extends BaseRemotableOperation
     return {
       Success: res.Success,
       CandidatesJSON: JSON.stringify(res.Candidates),
+      ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
+    };
+  }
+}
+
+export interface InboxListDiscoverableChannelsOpInput {
+  AccountID: string;
+}
+
+export interface InboxListDiscoverableChannelsOpOutput {
+  Success: boolean;
+  AccountID: string;
+  ChannelsJSON: string;
+  SubscriptionJSON: string;
+  AdminConsentRequired?: boolean;
+  MissingScopesJSON?: string;
+  WarningMessage?: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ListDiscoverableChannels')
+export class InboxListDiscoverableChannelsServerOperation extends BaseRemotableOperation<
+  InboxListDiscoverableChannelsOpInput,
+  InboxListDiscoverableChannelsOpOutput
+> {
+  public readonly OperationKey = 'Inbox.ListDiscoverableChannels';
+
+  protected override async InternalExecute(
+    input: InboxListDiscoverableChannelsOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxListDiscoverableChannelsOpOutput> {
+    const res = await getSharedInboxService().ListDiscoverableChannels(provider, user, input.AccountID);
+    return {
+      Success: res.Success,
+      AccountID: res.AccountID,
+      ChannelsJSON: JSON.stringify(res.Channels),
+      SubscriptionJSON: JSON.stringify(res.Subscription),
+      ...(res.AdminConsentRequired ? { AdminConsentRequired: true } : {}),
+      ...(res.MissingScopes && res.MissingScopes.length > 0
+        ? { MissingScopesJSON: JSON.stringify(res.MissingScopes) }
+        : {}),
+      ...(res.WarningMessage ? { WarningMessage: res.WarningMessage } : {}),
+      ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
+    };
+  }
+}
+
+export interface InboxUpdateChannelSubscriptionOpInput {
+  AccountID: string;
+  SubscriptionJSON?: string;
+  Subscription?: ChannelSubscriptionConfig;
+  ResetCursor?: boolean;
+}
+
+export interface InboxUpdateChannelSubscriptionOpOutput {
+  Success: boolean;
+  AccountID: string;
+  SubscriptionJSON?: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.UpdateChannelSubscription')
+export class InboxUpdateChannelSubscriptionServerOperation extends BaseRemotableOperation<
+  InboxUpdateChannelSubscriptionOpInput,
+  InboxUpdateChannelSubscriptionOpOutput
+> {
+  public readonly OperationKey = 'Inbox.UpdateChannelSubscription';
+
+  protected override async InternalExecute(
+    input: InboxUpdateChannelSubscriptionOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxUpdateChannelSubscriptionOpOutput> {
+    let parsedSubscription: unknown = input.Subscription;
+    if (parsedSubscription === undefined && typeof input.SubscriptionJSON === 'string') {
+      try {
+        parsedSubscription = JSON.parse(input.SubscriptionJSON) as unknown;
+      } catch {
+        return {
+          Success: false,
+          AccountID: input.AccountID,
+          ErrorMessage: 'SubscriptionJSON is not valid JSON.',
+        };
+      }
+    }
+    const res = await getSharedInboxService().UpdateChannelSubscription(provider, user, {
+      AccountID: input.AccountID,
+      Subscription: parsedSubscription,
+      ResetCursor: Boolean(input.ResetCursor),
+    });
+    return {
+      Success: res.Success,
+      AccountID: res.AccountID,
+      ...(res.Subscription ? { SubscriptionJSON: JSON.stringify(res.Subscription) } : {}),
       ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
     };
   }

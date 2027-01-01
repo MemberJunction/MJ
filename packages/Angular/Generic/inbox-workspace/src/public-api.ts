@@ -61,3 +61,6 @@ export {
   type InboxNotificationDetailCallbacks,
   type InboxNotificationDetailRenderInput,
 } from './lib/inbox-notification-detail-renderer';
+export {
+  MJInboxChannelSubscriptionPickerComponent,
+} from './lib/mj-inbox-channel-subscription-picker.component';

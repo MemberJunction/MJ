@@ -137,6 +137,50 @@
   },
   {
     "fields": {
+      "Name": "TeamsDelegatedChannels",
+      "DisplayName": "Teams Channels",
+      "Description": "First-party Microsoft Teams channels via delegated Microsoft Graph OAuth (reuses existing Microsoft 365 connection; supports joined team/channel discovery, subscription filtering, delta sync, and 2-level thread replies).",
+      "DriverClass": "TeamsDelegatedChannels",
+      "Category": "First Party",
+      "AuthMode": "OAuth Delegated",
+      "UserConnectedAccountTypeID": "@lookup:MJ: User Connected Account Types.Code=microsoft365",
+      "CapabilitiesJSON": {
+        "Shape": "Conversation",
+        "ConversationModel": "channel-threaded",
+        "SupportsRichHtml": true,
+        "SupportsThreads": true,
+        "ReadState": {
+          "Granularity": "Message",
+          "Bidirectional": false
+        },
+        "SupportsDraftSync": false,
+        "SupportsAttachments": true,
+        "SupportsOutboundAttachments": false,
+        "SupportsNewConversation": true,
+        "SupportsCalendar": false,
+        "SupportsSharedMailbox": false,
+        "EditableMessages": true,
+        "PushTransport": "PollOnly",
+        "CachePolicy": "EncryptedBodyCache",
+        "MaxCacheDays": 90,
+        "DeletionSemantics": "NativeSoftDelete",
+        "ExternalAudienceAware": true,
+        "SupportsProviderSearch": true,
+        "SupportsReactions": true,
+        "SupportsSnoozeFolderMirror": false
+      },
+      "Icon": "fa-solid fa-hashtag",
+      "BrandToken": "--mj-inbox-channel-teams",
+      "DefaultRetentionDays": 90,
+      "MaxCacheDays": 90,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "89522004-0FD8-4189-AF52-1467BB84DC69"
+    }
+  },
+  {
+    "fields": {
       "Name": "MJCollaboration",
       "DisplayName": "MJ Collaboration",
       "Description": "Native MemberJunction collaboration spaces and direct conversations (zero OAuth, zero body cache).",

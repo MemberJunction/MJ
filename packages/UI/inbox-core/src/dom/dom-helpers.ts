@@ -929,6 +929,9 @@ export function NormalizeVendorChannelDisplayName(
   if (driverClass === 'OutlookGraph' || lower === 'microsoft outlook' || lower === 'outlook mail') {
     return 'Outlook';
   }
+  if (driverClass === 'TeamsDelegatedChannels' || lower === 'teams channels' || lower === 'microsoft teams channels') {
+    return 'Teams Channels';
+  }
   if (
     driverClass === 'TeamsDelegatedChat' ||
     lower === 'microsoft teams' ||
@@ -1018,7 +1021,7 @@ export function GetChannelDeclaredActions(
       },
     ];
   }
-  if (dc === 'TeamsDelegatedChat') {
+  if (dc === 'TeamsDelegatedChat' || dc === 'TeamsDelegatedChannels') {
     return [
       {
         ActionKey: 'teams.addReaction',
@@ -1098,7 +1101,7 @@ export function ResolveVendorIconKind(input: {
   const label = (input.ChannelDisplayName ?? input.DisplayName ?? '').trim().toLowerCase();
   const kind = input.SourceChannelKind;
   if (kind === 'Notifications' || dc === INBOX_NOTIFICATIONS_DRIVER_CLASS || label === 'notifications') return 'notifications';
-  if (kind === 'Teams' || dc === 'TeamsDelegatedChat' || label.includes('teams')) return 'teams';
+  if (kind === 'Teams' || dc === 'TeamsDelegatedChat' || dc === 'TeamsDelegatedChannels' || label.includes('teams')) return 'teams';
   if (kind === 'Slack' || label.includes('slack')) return 'slack';
   if (kind === 'Calendar' || label.includes('calendar')) return 'calendar';
   if (kind === 'Collaboration' || dc === 'MJCollaboration' || label.includes('collaboration')) return 'collab';

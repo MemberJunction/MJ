@@ -39,6 +39,7 @@ import {
   InboxSubmitLinkFeedbackOperation,
   InboxSyncAccountOperation,
   type InboxSaveGovernancePolicyInput,
+  type InboxSyncAccountOutput,
   type MJAIPromptEntity,
   type MJCompanyEntity,
   type MJEmployeeEntity,
@@ -74,13 +75,21 @@ import {
   CreateFailClosedGovernancePolicy,
   InferAttachmentMimeType,
   InferAttachmentSourceLabel,
+  IsChannelSubscriptionSupportedDriver,
   IsEligibleReplyAnchorMessage,
+  NormalizeChannelSubscriptionConfig,
   NormalizeMessageReactions,
+  ParseChannelSubscriptionFromSyncPolicy,
   ValidateSafeHttpsUrl,
+  type ChannelSubscriptionConfig,
   type InboxAccountFolderModel,
   type InboxAccountFoldersResult,
   type InboxAccountHealth,
   type InboxAccountModel,
+  type InboxDiscoverableChannelModel,
+  type InboxListDiscoverableChannelsResult,
+  type InboxUpdateChannelSubscriptionRequest,
+  type InboxUpdateChannelSubscriptionResult,
   type InboxApplyTriagePlanRequest,
   type InboxApplyTriagePlanResult,
   type InboxAvailableProviderActionModel,
@@ -1074,6 +1083,31 @@ class InboxListAccountFoldersClientOperation extends BaseRemotableOperation<
   { Success: boolean; FoldersJSON: string; IncludedFoldersJSON: string; ErrorMessage?: string }
 > {
   public readonly OperationKey = 'Inbox.ListAccountFolders';
+}
+
+/** Lightweight client proxy for `Inbox.ListDiscoverableChannels` server operation. */
+class InboxListDiscoverableChannelsClientOperation extends BaseRemotableOperation<
+  { AccountID: string },
+  {
+    Success: boolean;
+    AccountID: string;
+    ChannelsJSON: string;
+    SubscriptionJSON: string;
+    AdminConsentRequired?: boolean;
+    MissingScopesJSON?: string;
+    WarningMessage?: string;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.ListDiscoverableChannels';
+}
+
+/** Lightweight client proxy for `Inbox.UpdateChannelSubscription` server operation. */
+class InboxUpdateChannelSubscriptionClientOperation extends BaseRemotableOperation<
+  { AccountID: string; SubscriptionJSON: string; ResetCursor?: boolean },
+  { Success: boolean; AccountID: string; SubscriptionJSON?: string; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Inbox.UpdateChannelSubscription';
 }
 
 /** Lightweight client proxy for `Inbox.UpdateAccountSyncPolicy` server operation. */
@@ -2256,17 +2290,29 @@ export class InboxRemoteDataAdapter {
         ErrorMessage: res.ErrorMessage ?? 'Failed to sync account.',
       };
     }
+    const output: InboxSyncAccountOutput & {
+      AdminConsentRequired?: boolean;
+      MissingScopes?: string[];
+      ScopeStatusMessage?: string;
+    } = res.Output;
     return {
-      Success: Boolean(res.Output.Success),
-      AccountID: res.Output.AccountID || accountID,
-      SyncedThreads: typeof res.Output.SyncedThreads === 'number' ? res.Output.SyncedThreads : 0,
-      SyncedMessages: typeof res.Output.SyncedMessages === 'number' ? res.Output.SyncedMessages : 0,
-      ...(typeof res.Output.AlreadyInProgress === 'boolean' ? { AlreadyInProgress: res.Output.AlreadyInProgress } : {}),
-      ...(res.Output.HealthStatus ? { HealthStatus: MapAccountHealth(res.Output.HealthStatus as MJInboxAccountEntity['HealthStatus']) } : {}),
-      ...(typeof res.Output.RetryAfterSeconds === 'number' ? { RetryAfterSeconds: res.Output.RetryAfterSeconds } : {}),
-      ...(typeof res.Output.ReauthNotified === 'boolean' ? { ReauthNotified: res.Output.ReauthNotified } : {}),
-      ...(res.Output.NextBackgroundSyncAt !== undefined ? { NextBackgroundSyncAt: res.Output.NextBackgroundSyncAt } : {}),
-      ErrorMessage: res.Output.ErrorMessage ?? null,
+      Success: Boolean(output.Success),
+      AccountID: output.AccountID || accountID,
+      SyncedThreads: typeof output.SyncedThreads === 'number' ? output.SyncedThreads : 0,
+      SyncedMessages: typeof output.SyncedMessages === 'number' ? output.SyncedMessages : 0,
+      ...(typeof output.AlreadyInProgress === 'boolean' ? { AlreadyInProgress: output.AlreadyInProgress } : {}),
+      ...(output.HealthStatus ? { HealthStatus: MapAccountHealth(output.HealthStatus as MJInboxAccountEntity['HealthStatus']) } : {}),
+      ...(typeof output.RetryAfterSeconds === 'number' ? { RetryAfterSeconds: output.RetryAfterSeconds } : {}),
+      ...(typeof output.ReauthNotified === 'boolean' ? { ReauthNotified: output.ReauthNotified } : {}),
+      ...(typeof output.AdminConsentRequired === 'boolean'
+        ? { AdminConsentRequired: output.AdminConsentRequired }
+        : {}),
+      ...(Array.isArray(output.MissingScopes) ? { MissingScopes: output.MissingScopes } : {}),
+      ...(typeof output.ScopeStatusMessage === 'string'
+        ? { ScopeStatusMessage: output.ScopeStatusMessage }
+        : {}),
+      ...(output.NextBackgroundSyncAt !== undefined ? { NextBackgroundSyncAt: output.NextBackgroundSyncAt } : {}),
+      ErrorMessage: output.ErrorMessage ?? null,
     };
   }
 
@@ -2309,6 +2355,76 @@ export class InboxRemoteDataAdapter {
     attachmentID: string,
   ): Promise<InboxAttachmentContentResult> {
     return this.GetAttachmentContent(messageID, attachmentID, 'thumbnail');
+  }
+
+  /** List discoverable Teams/Slack channels and current subscription via `Inbox.ListDiscoverableChannels`. */
+  public async ListDiscoverableChannels(accountID: string): Promise<InboxListDiscoverableChannelsResult> {
+    const res = await new InboxListDiscoverableChannelsClientOperation().Execute(
+      { AccountID: accountID },
+      { provider: this.provider },
+    );
+    if (!res.Success || !res.Output) {
+      return {
+        Success: false,
+        AccountID: accountID,
+        Channels: [],
+        Subscription: ParseChannelSubscriptionFromSyncPolicy(null),
+        ErrorMessage: res.ErrorMessage ?? 'Failed to list discoverable channels.',
+      };
+    }
+    let subscription: ChannelSubscriptionConfig;
+    try {
+      subscription = NormalizeChannelSubscriptionConfig(JSON.parse(res.Output.SubscriptionJSON));
+    } catch {
+      subscription = ParseChannelSubscriptionFromSyncPolicy(null);
+    }
+    return {
+      Success: Boolean(res.Output.Success),
+      AccountID: res.Output.AccountID || accountID,
+      Channels: safeParseArray<InboxDiscoverableChannelModel>(res.Output.ChannelsJSON),
+      Subscription: subscription,
+      ...(res.Output.AdminConsentRequired ? { AdminConsentRequired: true } : {}),
+      ...(res.Output.MissingScopesJSON
+        ? { MissingScopes: safeParseArray<string>(res.Output.MissingScopesJSON) }
+        : {}),
+      ...(res.Output.WarningMessage ? { WarningMessage: res.Output.WarningMessage } : {}),
+      ErrorMessage: res.Output.ErrorMessage ?? null,
+    };
+  }
+
+  /** Persist channel subscription settings (`Mode`, `SuppressedChannelIDs`, `SelectedChannelIDs`, `FilterMode`) via `Inbox.UpdateChannelSubscription`. */
+  public async UpdateChannelSubscription(
+    request: InboxUpdateChannelSubscriptionRequest,
+  ): Promise<InboxUpdateChannelSubscriptionResult> {
+    const res = await new InboxUpdateChannelSubscriptionClientOperation().Execute(
+      {
+        AccountID: request.AccountID,
+        SubscriptionJSON: JSON.stringify(request.Subscription),
+        ...(request.ResetCursor ? { ResetCursor: true } : {}),
+      },
+      { provider: this.provider },
+    );
+    if (!res.Success || !res.Output) {
+      return {
+        Success: false,
+        AccountID: request.AccountID,
+        ErrorMessage: res.ErrorMessage ?? 'Failed to update channel subscription.',
+      };
+    }
+    let savedSub: ChannelSubscriptionConfig | undefined;
+    if (res.Output.SubscriptionJSON) {
+      try {
+        savedSub = NormalizeChannelSubscriptionConfig(JSON.parse(res.Output.SubscriptionJSON));
+      } catch {
+        savedSub = undefined;
+      }
+    }
+    return {
+      Success: Boolean(res.Output.Success),
+      AccountID: res.Output.AccountID || request.AccountID,
+      ...(savedSub ? { Subscription: savedSub } : {}),
+      ErrorMessage: res.Output.ErrorMessage ?? null,
+    };
   }
 
   /** List selectable mail folders for an account via `Inbox.ListAccountFolders`. */
@@ -5177,6 +5293,9 @@ export class InboxRemoteDataAdapter {
         : {}),
       ...(rawGroupLabel ? { GroupLabel: rawGroupLabel } : {}),
       ...(includedFolders && includedFolders.length > 0 ? { IncludedFolders: includedFolders } : {}),
+      ...(IsChannelSubscriptionSupportedDriver(driverClass)
+        ? { ChannelSubscription: ParseChannelSubscriptionFromSyncPolicy(row.SyncPolicyJSON) }
+        : {}),
       ...(rawLookback !== undefined ? { SyncLookbackDays: rawLookback } : {}),
       ...(rawMaxLookback !== undefined ? { MaxSyncLookbackDays: rawMaxLookback } : {}),
       ...(row.AgentID ? { AgentID: row.AgentID } : {}),
@@ -5586,6 +5705,7 @@ function resolveFriendlyThreadChannelDisplayName(
   }
   const lower = rawDisplayName.trim().toLowerCase();
   if (driverClass === 'OutlookGraph' || lower === 'microsoft outlook') return 'Outlook';
+  if (driverClass === 'TeamsDelegatedChannels' || lower === 'teams channels' || lower === 'microsoft teams channels') return 'Teams Channels';
   if (driverClass === 'TeamsDelegatedChat' || lower === 'microsoft teams' || lower === 'microsoft teams chat') return 'Teams';
   return rawDisplayName;
 }

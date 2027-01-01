@@ -382,7 +382,7 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
         }
     });
 
-    it('H10/H12/H13/M02: includes inbound-capable Slack in SQL filter, isolates owner lookup failures, and redacts quoted JSON secrets', async () => {
+    it('H10/H12/H13/M02: includes inbound-capable TeamsDelegatedChannels and Slack in SQL filter, isolates owner lookup failures, and redacts quoted JSON secrets', async () => {
         const systemUser = makeUser(SYSTEM_USER_ID, 'System');
         const userA = makeUser(USER_A_ID, 'Alice');
         const fakeProvider = {
@@ -392,6 +392,7 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
                         Success: true,
                         Results: [
                             { ID: CH_OUTLOOK_ID, DriverClass: 'OutlookGraph' },
+                            { ID: 'ch-teams-channels-id', DriverClass: 'TeamsDelegatedChannels' },
                             { ID: 'ch-slack-id', DriverClass: 'Slack' },
                         ],
                     };
@@ -411,6 +412,7 @@ describe('InboxBackgroundSyncScheduledJobDriver', () => {
         );
         expect(acctCall).toBeDefined();
         expect(String((acctCall![0] as { ExtraFilter: string }).ExtraFilter)).toContain(CH_OUTLOOK_ID);
+        expect(String((acctCall![0] as { ExtraFilter: string }).ExtraFilter)).toContain('ch-teams-channels-id');
         expect(String((acctCall![0] as { ExtraFilter: string }).ExtraFilter)).toContain('ch-slack-id');
 
         const synced: string[] = [];

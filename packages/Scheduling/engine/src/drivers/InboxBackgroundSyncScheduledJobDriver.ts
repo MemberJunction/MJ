@@ -68,7 +68,7 @@ export const INBOX_SERVICE_BACKGROUND_SYNC_EXECUTOR_KEY = 'InboxServiceBackgroun
 export const INBOX_BACKGROUND_SYNC_JOB_DRIVER_CLASS = 'InboxBackgroundSyncScheduledJobDriver';
 /** Lowercased channel driver classes lacking live inbound SyncAccount (H10). */
 export const INBOX_NON_INBOUND_DRIVER_CLASSES: ReadonlySet<string> = new Set([
-    // All active first-party drivers (including Slack) now implement inbound SyncAccount.
+    // All active first-party drivers (including TeamsDelegatedChannels and Slack) now implement live inbound SyncAccount.
 ]);
 
 const REDACT_JSON_SECRET_REGEX =
@@ -514,6 +514,10 @@ export interface InboxBackgroundAccountSyncOutcome {
     HealthStatus?: 'Healthy' | 'Reauth Required' | 'Throttled' | 'Disconnected';
     RetryAfterSeconds?: number;
     ReauthNotified?: boolean;
+    /** True when the provider lacks tenant-admin-consented OAuth scopes (non-fatal graceful degradation). */
+    AdminConsentRequired?: boolean;
+    /** Missing delegated OAuth scopes when {@link AdminConsentRequired} is true. */
+    MissingScopes?: string[];
     NextBackgroundSyncAt?: string | null;
     ErrorMessage?: string;
 }
@@ -600,6 +604,7 @@ interface BackgroundSyncBatchTotals {
     AccountsSkippedNoEligiblePrincipal: number;
     AccountsLeaseLost: number;
     AccountsReauthRequired: number;
+    AccountsAdminConsentRequired: number;
     AccountsThrottled: number;
     AccountsFailed: number;
     ReauthAccountsReset: number;
@@ -789,6 +794,7 @@ export class InboxBackgroundSyncScheduledJobDriver extends BaseScheduledJob {
             `Accounts Skipped (No Eligible Principal): ${d.AccountsSkippedNoEligiblePrincipal ?? 0}`,
             `Accounts Lease Lost: ${d.AccountsLeaseLost ?? 0}`,
             `Accounts Reauth Required: ${d.AccountsReauthRequired ?? 0}`,
+            `Accounts Admin Consent Required: ${d.AccountsAdminConsentRequired ?? 0}`,
             `Accounts Throttled: ${d.AccountsThrottled ?? 0}`,
             `Accounts Failed: ${d.AccountsFailed ?? 0}`,
             `Reauth Accounts Reset: ${d.ReauthAccountsReset ?? 0}`,
@@ -1185,6 +1191,7 @@ function createEmptyTotals(): BackgroundSyncBatchTotals {
         AccountsSkippedNoEligiblePrincipal: 0,
         AccountsLeaseLost: 0,
         AccountsReauthRequired: 0,
+        AccountsAdminConsentRequired: 0,
         AccountsThrottled: 0,
         AccountsFailed: 0,
         ReauthAccountsReset: 0,
@@ -1217,6 +1224,10 @@ function recordAccountOutcome(
     totals.SyncedMessages += outcome.SyncedMessages ?? 0;
     if (outcome.ReauthNotified) {
         totals.ReauthNotificationsSent++;
+    }
+    if (outcome.AdminConsentRequired) {
+        totals.AccountsAdminConsentRequired++;
+        return;
     }
     if (outcome.Success) {
         totals.AccountsSucceeded++;

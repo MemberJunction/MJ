@@ -713,6 +713,167 @@ describe('WorkSurfacePollScheduledJob (ScheduledJobWorkSurfacePoll)', () => {
         });
         expect(res.CoveredSurfacesByUser.Get(aliceId)?.has('MicrosoftMail') ?? false).toBe(false);
     });
+
+    it('suppresses TeamsChat work surface ONLY when TeamsDelegatedChannels is active (not paused) alongside TeamsDelegatedChat', async () => {
+        const sysUser = { ID: 'sys', Name: 'System', Email: 'sys@example.com' } as unknown as UserInfo;
+        const aliceId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000801';
+        const msTypeId = 'bbbbbbbb-bbbb-4bbb-8bbb-000000000801';
+        const ucaId = 'cccccccc-cccc-4ccc-8ccc-000000000801';
+        const chChatId = 'dddddddd-dddd-4ddd-8ddd-000000000801';
+        const chChannelsId = 'dddddddd-dddd-4ddd-8ddd-000000000802';
+
+        const makeTeamsProvider = (accounts: Array<Record<string, unknown>>) =>
+            ({
+                ProviderType: 'InMemory',
+                RunView: vi.fn(async (params: { EntityName: string }) => {
+                    if (params.EntityName === 'MJ: Scheduled Job Types') {
+                        return { Success: true, Results: [{ ID: 'jt-bg' }] };
+                    }
+                    if (params.EntityName === 'MJ: Scheduled Jobs') {
+                        return { Success: true, Results: [{ ID: 'job-bg', Configuration: null }] };
+                    }
+                    if (params.EntityName === 'MJ: Inbox Channel Types') {
+                        return {
+                            Success: true,
+                            Results: [
+                                { ID: chChatId, DriverClass: 'TeamsDelegatedChat', IsActive: true },
+                                { ID: chChannelsId, DriverClass: 'TeamsDelegatedChannels', IsActive: true },
+                            ],
+                        };
+                    }
+                    if (params.EntityName === 'MJ: Inbox Accounts') {
+                        return { Success: true, Results: accounts };
+                    }
+                    if (params.EntityName === 'MJ: User Connected Account Types') {
+                        return { Success: true, Results: [{ ID: msTypeId, Name: 'Microsoft 365', Code: 'microsoft365' }] };
+                    }
+                    if (params.EntityName === 'MJ: User Connected Accounts') {
+                        return { Success: true, Results: [{ ID: ucaId, UserID: aliceId, TypeID: msTypeId, Status: 'Connected' }] };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            }) as unknown as IMetadataProvider;
+
+        // 1. TeamsDelegatedChat ONLY must NOT suppress TeamsChat (channel polling would be dropped!)
+        const chatOnlyRes = await DiscoverInboxCoveredWorkSurfaces({
+            Provider: makeTeamsProvider([
+                { ID: 'acct-chat', OwnerUserID: aliceId, ChannelTypeID: chChatId, UserConnectedAccountID: ucaId, SyncPolicyJSON: null },
+            ]),
+            ContextUser: sysUser,
+            EligibleUserIDs: [aliceId],
+        });
+        expect(chatOnlyRes.CoveredSurfacesByUser.Get(aliceId)?.has('teamschat') ?? false).toBe(false);
+
+        // 2. TeamsDelegatedChat + TeamsDelegatedChannels with Mode='none' must NOT suppress TeamsChat
+        const pausedChannelsRes = await DiscoverInboxCoveredWorkSurfaces({
+            Provider: makeTeamsProvider([
+                { ID: 'acct-chat', OwnerUserID: aliceId, ChannelTypeID: chChatId, UserConnectedAccountID: ucaId, SyncPolicyJSON: null },
+                {
+                    ID: 'acct-ch',
+                    OwnerUserID: aliceId,
+                    ChannelTypeID: chChannelsId,
+                    UserConnectedAccountID: ucaId,
+                    SyncPolicyJSON: JSON.stringify({ channelSubscription: { Mode: 'none', SuppressedChannelIDs: [], SelectedChannelIDs: [], FilterMode: 'all_messages' } }),
+                },
+            ]),
+            ContextUser: sysUser,
+            EligibleUserIDs: [aliceId],
+        });
+        expect(pausedChannelsRes.CoveredSurfacesByUser.Get(aliceId)?.has('teamschat') ?? false).toBe(false);
+
+        // 3. Partial subscriptions (selected_only, suppressed channels, mentions_and_participating)
+        //    and accounts blocked on admin consent MUST keep TeamsChat work-surface polling active (Opus H5).
+        for (const partialAcct of [
+            {
+                ID: 'acct-ch-sel',
+                OwnerUserID: aliceId,
+                ChannelTypeID: chChannelsId,
+                UserConnectedAccountID: ucaId,
+                SyncPolicyJSON: JSON.stringify({
+                    channelSubscription: {
+                        Mode: 'selected_only',
+                        SuppressedChannelIDs: [],
+                        SelectedChannelIDs: ['team-1::ch-1'],
+                        FilterMode: 'all_messages',
+                    },
+                }),
+                LastSyncError: null,
+            },
+            {
+                ID: 'acct-ch-supp',
+                OwnerUserID: aliceId,
+                ChannelTypeID: chChannelsId,
+                UserConnectedAccountID: ucaId,
+                SyncPolicyJSON: JSON.stringify({
+                    channelSubscription: {
+                        Mode: 'all_except_suppressed',
+                        SuppressedChannelIDs: ['team-1::ch-noisy'],
+                        SelectedChannelIDs: [],
+                        FilterMode: 'all_messages',
+                    },
+                }),
+                LastSyncError: null,
+            },
+            {
+                ID: 'acct-ch-mentions',
+                OwnerUserID: aliceId,
+                ChannelTypeID: chChannelsId,
+                UserConnectedAccountID: ucaId,
+                SyncPolicyJSON: JSON.stringify({
+                    channelSubscription: {
+                        Mode: 'all_except_suppressed',
+                        SuppressedChannelIDs: [],
+                        SelectedChannelIDs: [],
+                        FilterMode: 'mentions_and_participating',
+                    },
+                }),
+                LastSyncError: null,
+            },
+            {
+                ID: 'acct-ch-consent',
+                OwnerUserID: aliceId,
+                ChannelTypeID: chChannelsId,
+                UserConnectedAccountID: ucaId,
+                SyncPolicyJSON: JSON.stringify({
+                    channelSubscription: {
+                        Mode: 'all_except_suppressed',
+                        SuppressedChannelIDs: [],
+                        SelectedChannelIDs: [],
+                        FilterMode: 'all_messages',
+                    },
+                }),
+                LastSyncError: 'Microsoft Entra Tenant Admin Consent is required for Teams Channels permissions (ChannelMessage.Read.All).',
+            },
+        ]) {
+            const partialRes = await DiscoverInboxCoveredWorkSurfaces({
+                Provider: makeTeamsProvider([
+                    { ID: 'acct-chat', OwnerUserID: aliceId, ChannelTypeID: chChatId, UserConnectedAccountID: ucaId, SyncPolicyJSON: null },
+                    partialAcct,
+                ]),
+                ContextUser: sysUser,
+                EligibleUserIDs: [aliceId],
+            });
+            expect(partialRes.CoveredSurfacesByUser.Get(aliceId)?.has('teamschat') ?? false).toBe(false);
+        }
+
+        // 4. TeamsDelegatedChat + full-coverage healthy TeamsDelegatedChannels DOES suppress TeamsChat
+        const bothActiveRes = await DiscoverInboxCoveredWorkSurfaces({
+            Provider: makeTeamsProvider([
+                { ID: 'acct-chat', OwnerUserID: aliceId, ChannelTypeID: chChatId, UserConnectedAccountID: ucaId, SyncPolicyJSON: null },
+                {
+                    ID: 'acct-ch',
+                    OwnerUserID: aliceId,
+                    ChannelTypeID: chChannelsId,
+                    UserConnectedAccountID: ucaId,
+                    SyncPolicyJSON: JSON.stringify({ channelSubscription: { Mode: 'all_except_suppressed', SuppressedChannelIDs: [], SelectedChannelIDs: [], FilterMode: 'all_messages' } }),
+                    LastSyncError: null,
+                },
+            ]),
+            ContextUser: sysUser,
+            EligibleUserIDs: [aliceId],
+        });
+        expect(bothActiveRes.CoveredSurfacesByUser.Get(aliceId)?.has('teamschat')).toBe(true);
+    });
 });
 
 afterEach(() => {

@@ -21,6 +21,7 @@ export * from './engines/outbound-attachments.engine.js';
 export * from './engines/markdown-preview.engine.js';
 export * from './engines/spreadsheet-preview.engine.js';
 export * from './engines/channel-capabilities.engine.js';
+export * from './engines/channel-subscription.engine.js';
 export * from './engines/fingerprint.engine.js';
 export * from './engines/message-format.engine.js';
 export * from './engines/email-dark-mode.engine.js';
