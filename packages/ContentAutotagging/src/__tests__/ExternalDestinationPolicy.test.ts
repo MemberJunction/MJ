@@ -777,4 +777,215 @@ describe('WebsiteCrawl — bounded single-hop external destination crawling', ()
         ]);
         expect(reads).not.toContain('https://boards.greenhouse.io/embed/job_board?for=other');
     });
+
+    it('F-8 regression: same-vendor ATS alias redirects (boards.greenhouse.io -> job-boards.greenhouse.io & SmartRecruiters) keep crawling same tenant while blocking other tenants and cross-vendor redirects', async () => {
+        const extOpts = CreateSingleOrgExternalDestinationOptions(undefined, { UrlValidator: mockPublicValidator });
+
+        // (a) Board-root 301 redirect boards.greenhouse.io/acme -> job-boards.greenhouse.io/acme then crawls /acme/jobs/1
+        const boardReads: string[] = [];
+        const boardSite: Record<string, CrawlPage> = {
+            'https://org.test/': { Html: '<a href="https://boards.greenhouse.io/acme">Jobs</a>', FinalURL: 'https://org.test/', Status: 200 },
+            'https://boards.greenhouse.io/acme': {
+                Html: '<a href="/acme/jobs/1">Acme Job 1</a><a href="/partner/jobs/9">Sibling</a>',
+                FinalURL: 'https://job-boards.greenhouse.io/acme',
+                Status: 200,
+            },
+            'https://job-boards.greenhouse.io/acme/jobs/1': {
+                Html: '<h1>Acme Job 1</h1>',
+                FinalURL: 'https://job-boards.greenhouse.io/acme/jobs/1',
+                Status: 200,
+            },
+        };
+        const boardRes = await drain(
+            new WebsiteCrawl(makeOptions({ ExternalDestination: extOpts }), {
+                Page: async (url) => {
+                    boardReads.push(url);
+                    return boardSite[url] ?? { Html: '', FinalURL: url, Status: 404 };
+                },
+                Text: async () => null,
+            }),
+        );
+        expect(boardRes.found).toEqual([
+            'https://org.test/',
+            'https://boards.greenhouse.io/acme',
+            'https://job-boards.greenhouse.io/acme/jobs/1',
+        ]);
+        expect(boardReads).not.toContain('https://job-boards.greenhouse.io/partner/jobs/9');
+
+        // (b) Redirected /embed/job_board?for=acme iframe -> job-boards.greenhouse.io/embed/job_board?for=acme
+        const embedSite: Record<string, CrawlPage> = {
+            'https://org.test/': { Html: '<iframe src="https://boards.greenhouse.io/embed/job_board?for=acme"></iframe>', FinalURL: 'https://org.test/', Status: 200 },
+            'https://boards.greenhouse.io/embed/job_board?for=acme': {
+                Html: '<a href="https://job-boards.greenhouse.io/acme/jobs/2">Acme Job 2</a>',
+                FinalURL: 'https://job-boards.greenhouse.io/embed/job_board?for=acme',
+                Status: 200,
+            },
+            'https://job-boards.greenhouse.io/acme/jobs/2': {
+                Html: '<h1>Acme Job 2</h1>',
+                FinalURL: 'https://job-boards.greenhouse.io/acme/jobs/2',
+                Status: 200,
+            },
+        };
+        const embedRes = await drain(
+            new WebsiteCrawl(makeOptions({ ExternalDestination: extOpts }), {
+                Page: async (url) => embedSite[url] ?? { Html: '', FinalURL: url, Status: 404 },
+                Text: async () => null,
+            }),
+        );
+        expect(embedRes.found).toEqual([
+            'https://org.test/',
+            'https://boards.greenhouse.io/embed/job_board?for=acme',
+            'https://job-boards.greenhouse.io/acme/jobs/2',
+        ]);
+
+        // (c) Alias redirect to a DIFFERENT tenant (/acme -> /other) MUST be blocked
+        const otherTenantSite: Record<string, CrawlPage> = {
+            'https://org.test/': { Html: '<a href="https://boards.greenhouse.io/acme">Jobs</a>', FinalURL: 'https://org.test/', Status: 200 },
+            'https://boards.greenhouse.io/acme': {
+                Html: '<a href="/other/jobs/1">Other Job</a>',
+                FinalURL: 'https://job-boards.greenhouse.io/other',
+                Status: 200,
+            },
+        };
+        const otherRes = await drain(
+            new WebsiteCrawl(makeOptions({ ExternalDestination: extOpts }), {
+                Page: async (url) => otherTenantSite[url] ?? { Html: '', FinalURL: url, Status: 404 },
+                Text: async () => null,
+            }),
+        );
+        expect(otherRes.found).toEqual(['https://org.test/']);
+
+        // (d) Cross-vendor redirect (Greenhouse -> Lever) MUST still be blocked
+        const crossVendorSite: Record<string, CrawlPage> = {
+            'https://org.test/': { Html: '<a href="https://boards.greenhouse.io/acme">Jobs</a>', FinalURL: 'https://org.test/', Status: 200 },
+            'https://boards.greenhouse.io/acme': {
+                Html: '<h1>Lever</h1>',
+                FinalURL: 'https://jobs.lever.co/acme',
+                Status: 200,
+            },
+        };
+        const crossRes = await drain(
+            new WebsiteCrawl(makeOptions({ ExternalDestination: extOpts }), {
+                Page: async (url) => crossVendorSite[url] ?? { Html: '', FinalURL: url, Status: 404 },
+                Text: async () => null,
+            }),
+        );
+        expect(crossRes.found).toEqual(['https://org.test/']);
+
+        // (e) SmartRecruiters alias redirect (jobs.smartrecruiters.com -> careers.smartrecruiters.com) works for same tenant
+        const srSite: Record<string, CrawlPage> = {
+            'https://org.test/': { Html: '<a href="https://jobs.smartrecruiters.com/AcmeOrg">Jobs</a>', FinalURL: 'https://org.test/', Status: 200 },
+            'https://jobs.smartrecruiters.com/AcmeOrg': {
+                Html: '<a href="/AcmeOrg/12345">Role</a>',
+                FinalURL: 'https://careers.smartrecruiters.com/AcmeOrg',
+                Status: 200,
+            },
+            'https://careers.smartrecruiters.com/AcmeOrg/12345': {
+                Html: '<h1>Role</h1>',
+                FinalURL: 'https://careers.smartrecruiters.com/AcmeOrg/12345',
+                Status: 200,
+            },
+        };
+        const srRes = await drain(
+            new WebsiteCrawl(makeOptions({ ExternalDestination: extOpts }), {
+                Page: async (url) => srSite[url] ?? { Html: '', FinalURL: url, Status: 404 },
+                Text: async () => null,
+            }),
+        );
+        expect(srRes.found).toEqual([
+            'https://org.test/',
+            'https://jobs.smartrecruiters.com/AcmeOrg',
+            'https://careers.smartrecruiters.com/AcmeOrg/12345',
+        ]);
+    });
+
+    it('F-9, F-10, F-11, F-12 regressions: dedicated exact host override, undefined isolation overrides, wildcard shared host guard, and Workable /j/ short-link rejection', async () => {
+        // F-9: dedicated exact host with RequireNonRootPathOnExactHosts: false allows landing at '/'
+        const dedicatedPolicy = new ExternalDestinationPolicy(
+            CreateSingleOrgExternalDestinationOptions(['careers.acme.test'], {
+                RequireNonRootPathOnExactHosts: false,
+                UrlValidator: mockPublicValidator,
+            }),
+        );
+        const dedicatedRes = await dedicatedPolicy.EvaluateTransition(
+            'https://org.test/careers',
+            'https://careers.acme.test/',
+            {
+                SeedURL: 'https://org.test/careers',
+                RootURL: 'https://org.test/',
+                CurrentExternalHops: 0,
+                NextExternalHops: 1,
+                TransitionKind: 'link',
+                AdmittedExternalOrigins: [],
+            },
+        );
+        expect(dedicatedRes.Allowed).toBe(true);
+        expect(dedicatedRes.ExternalRootURL).toBe('https://careers.acme.test/');
+
+        // F-10: explicit undefined overrides do NOT erase isolation defaults; negative MaxExternalRoots fails closed
+        const undefOpts = CreateSingleOrgExternalDestinationOptions(undefined, {
+            MaxExternalRoots: undefined,
+            RequireNonRootPathOnExactHosts: undefined,
+            UrlValidator: mockPublicValidator,
+        });
+        expect(undefOpts.MaxExternalRoots).toBe(1);
+        expect(undefOpts.RequireNonRootPathOnExactHosts).toBe(true);
+        const negativeRootPolicy = new ExternalDestinationPolicy({
+            AllowedHostPatterns: ['boards.greenhouse.io'],
+            MaxExternalRoots: -1,
+            UrlValidator: mockPublicValidator,
+        });
+        expect(negativeRootPolicy.MaxExternalRoots).toBe(0);
+        const negRes = await negativeRootPolicy.EvaluateTransition(
+            'https://org.test/careers',
+            'https://boards.greenhouse.io/acme',
+            {
+                SeedURL: 'https://org.test/careers',
+                RootURL: 'https://org.test/',
+                CurrentExternalHops: 0,
+                NextExternalHops: 1,
+                TransitionKind: 'link',
+                AdmittedExternalOrigins: [],
+                AdmittedExternalRoots: [],
+            },
+        );
+        expect(negRes.Allowed).toBe(false);
+
+        // F-11: wildcard pattern covering a known shared path-tenant host (*.greenhouse.io) still scopes to /<tenant>
+        const wildcardGhPolicy = new ExternalDestinationPolicy(
+            CreateSingleOrgExternalDestinationOptions(['*.greenhouse.io'], { UrlValidator: mockPublicValidator }),
+        );
+        const wildcardGhRes = await wildcardGhPolicy.EvaluateTransition(
+            'https://org.test/careers',
+            'https://boards.greenhouse.io/acme/jobs/1',
+            {
+                SeedURL: 'https://org.test/careers',
+                RootURL: 'https://org.test/',
+                CurrentExternalHops: 0,
+                NextExternalHops: 1,
+                TransitionKind: 'link',
+                AdmittedExternalOrigins: [],
+            },
+        );
+        expect(wildcardGhRes.Allowed).toBe(true);
+        expect(wildcardGhRes.ExternalRootURL).toBe('https://boards.greenhouse.io/acme');
+
+        // F-12: Workable tenant-less /j/<code> short link is rejected rather than consuming root slot '/j'
+        const defaultPolicy = new ExternalDestinationPolicy(
+            CreateSingleOrgExternalDestinationOptions(undefined, { UrlValidator: mockPublicValidator }),
+        );
+        const workableShort = await defaultPolicy.EvaluateTransition(
+            'https://org.test/careers',
+            'https://apply.workable.com/j/ABC12345',
+            {
+                SeedURL: 'https://org.test/careers',
+                RootURL: 'https://org.test/',
+                CurrentExternalHops: 0,
+                NextExternalHops: 1,
+                TransitionKind: 'link',
+                AdmittedExternalOrigins: [],
+            },
+        );
+        expect(workableShort.Allowed).toBe(false);
+    });
 });

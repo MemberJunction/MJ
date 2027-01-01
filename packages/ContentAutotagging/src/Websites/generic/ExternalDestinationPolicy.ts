@@ -40,6 +40,7 @@ export const COMMON_PUBLIC_ATS_HOST_PATTERNS: readonly string[] = Object.freeze(
     'jobs.ashbyhq.com',
     'apply.workable.com',
     'jobs.smartrecruiters.com',
+    'careers.smartrecruiters.com',
     'jobs.jobvite.com',
     '*.bamboohr.com',
     '*.myworkdayjobs.com',
@@ -50,6 +51,21 @@ export const COMMON_PUBLIC_ATS_HOST_PATTERNS: readonly string[] = Object.freeze(
     '*.applicantpro.com',
     '*.clearcompany.com',
 ]);
+
+/**
+ * Known same-vendor ATS host alias groups where one hostname canonically 301-redirects to another
+ * for the exact same tenant (e.g. `boards.greenhouse.io/<org>` → `job-boards.greenhouse.io/<org>`).
+ * Redirects within a group that preserve the tenant path do not consume an extra hop, host, or root slot.
+ */
+export const COMMON_PUBLIC_ATS_ALIAS_HOST_GROUPS: ReadonlyArray<readonly string[]> = Object.freeze([
+    Object.freeze(['boards.greenhouse.io', 'job-boards.greenhouse.io']),
+    Object.freeze(['jobs.smartrecruiters.com', 'careers.smartrecruiters.com']),
+]);
+
+/** Exact shared path-tenant hosts from {@link COMMON_PUBLIC_ATS_HOST_PATTERNS} (never scoped to `'/'` even under wildcard patterns). */
+const KNOWN_SHARED_PATH_TENANT_HOSTS: ReadonlySet<string> = new Set(
+    COMMON_PUBLIC_ATS_HOST_PATTERNS.filter((p) => !p.startsWith('*.')),
+);
 
 /** Valid tenant slug characters accepted in Greenhouse embed `?for=<tenant>` query parameters. */
 const GREENHOUSE_TENANT_SLUG = /^[a-z0-9][a-z0-9_-]*$/i;
@@ -104,6 +120,11 @@ const SHARED_HOST_FIXED_PREFIXES: Readonly<Record<string, readonly string[]>> = 
     'jobs.jobvite.com': ['careers'],
 };
 
+/** Shared exact hosts where a first path segment is a tenant-less short-link prefix (never a valid tenant slug). */
+const SHARED_HOST_RESERVED_FIRST_SEGMENTS: Readonly<Record<string, readonly string[]>> = {
+    'apply.workable.com': ['j'],
+};
+
 /**
  * Derives the organization-level tenant root URL for a single-org external destination crawl:
  * - Greenhouse `/embed/job_board?for=<tenant>` → `https://<host>/<tenant>`
@@ -132,14 +153,18 @@ function resolveSingleOrgTenantRoot(
         return null;
     }
 
+    const host = normalizeHostname(parsed.hostname);
     const matchedPatterns = allowedPatterns.filter((pattern) => HostMatchesPattern(parsed, pattern));
-    const hasWildcardMatch = matchedPatterns.some((pattern) => pattern.trim().toLowerCase().startsWith('*.'));
+    const isKnownSharedPathHost = KNOWN_SHARED_PATH_TENANT_HOSTS.has(host);
+    const hasWildcardMatch = !isKnownSharedPathHost && matchedPatterns.some((pattern) => pattern.trim().toLowerCase().startsWith('*.'));
     if (hasWildcardMatch) {
         // Subdomain itself isolates the tenant (e.g. <tenant>.bamboohr.com, careers-<tenant>.icims.com).
         return `${parsed.origin}/`;
     }
 
-    const isExactOnlyMatch = matchedPatterns.length > 0 && matchedPatterns.every((pattern) => !pattern.trim().toLowerCase().startsWith('*.'));
+    const isExactOnlyMatch =
+        isKnownSharedPathHost ||
+        (matchedPatterns.length > 0 && matchedPatterns.every((pattern) => !pattern.trim().toLowerCase().startsWith('*.')));
     if (!isExactOnlyMatch) {
         return DeriveExternalRootURL(landingUrl, true);
     }
@@ -148,9 +173,13 @@ function resolveSingleOrgTenantRoot(
     if (segments.length === 0) {
         return null;
     }
-    const host = normalizeHostname(parsed.hostname);
+    const firstLower = segments[0].toLowerCase();
+    const reservedSegments = SHARED_HOST_RESERVED_FIRST_SEGMENTS[host];
+    if (reservedSegments && reservedSegments.includes(firstLower)) {
+        return null;
+    }
     const fixedPrefixes = SHARED_HOST_FIXED_PREFIXES[host];
-    if (fixedPrefixes && fixedPrefixes.includes(segments[0].toLowerCase())) {
+    if (fixedPrefixes && fixedPrefixes.includes(firstLower)) {
         if (segments.length < 2) {
             return null;
         }
@@ -189,19 +218,21 @@ export function CreateSingleOrgExternalDestinationOptions(
 
     const callerAllow = overrides?.AllowExternalHost;
     const callerResolveRoot = overrides?.ResolveExternalRootURL;
-    const scopeToPrefix = overrides?.ScopeToLandingPathPrefix !== false;
+    const scopeToPrefix = overrides?.ScopeToLandingPathPrefix ?? true;
+    const requireNonRootOnExact = overrides?.RequireNonRootPathOnExactHosts ?? true;
     const hasAnyAuthorizedHostRule =
         resolvedPatterns.length > 0 || Boolean(callerAllow) || overrides?.AllowAnyPublicExternalHost === true;
 
     return {
-        MaxExternalHops: 1,
-        MaxExternalHosts: 1,
-        MaxExternalRoots: 1,
-        ScopeToLandingPathPrefix: true,
-        RequireNonRootPathOnExactHosts: true,
-        IncludeIframeSources: true,
-        EnforceSSRFGuard: true,
         ...overrides,
+        MaxExternalHops: overrides?.MaxExternalHops ?? 1,
+        MaxExternalHosts: overrides?.MaxExternalHosts ?? 1,
+        MaxExternalRoots: overrides?.MaxExternalRoots ?? 1,
+        ScopeToLandingPathPrefix: scopeToPrefix,
+        RequireNonRootPathOnExactHosts: requireNonRootOnExact,
+        IncludeIframeSources: overrides?.IncludeIframeSources ?? true,
+        EnforceSSRFGuard: overrides?.EnforceSSRFGuard ?? true,
+        AliasHostGroups: overrides?.AliasHostGroups ?? COMMON_PUBLIC_ATS_ALIAS_HOST_GROUPS,
         AllowedHostPatterns: resolvedPatterns,
         ResolveExternalRootURL: (landingUrl: string) => {
             if (callerResolveRoot) {
@@ -217,7 +248,7 @@ export function CreateSingleOrgExternalDestinationOptions(
                           if (isGreenhouseEmbedPath(toUrl) && !resolveGreenhouseEmbedRoot(toUrl)) {
                               return false;
                           }
-                          if (scopeToPrefix && resolveSingleOrgTenantRoot(toUrl, resolvedPatterns, true) === null) {
+                          if (scopeToPrefix && requireNonRootOnExact && resolveSingleOrgTenantRoot(toUrl, resolvedPatterns, true) === null) {
                               return false;
                           }
                       }
@@ -273,6 +304,12 @@ export interface ExternalDestinationOptions {
      */
     RequireNonRootPathOnExactHosts?: boolean;
     /**
+     * Optional groups of same-vendor alias hostnames (e.g. `[['boards.greenhouse.io', 'job-boards.greenhouse.io']]`).
+     * A redirect between two hosts in the same group whose derived tenant path is identical is treated as the
+     * same destination (no extra hop, host, or root slot consumed; SSRF and robots checks still run).
+     */
+    AliasHostGroups?: ReadonlyArray<readonly string[]>;
+    /**
      * Hostname patterns permitted as external destinations. Supports:
      * - Exact hostnames: `'boards.greenhouse.io'` (standard port only unless `host:port` is specified).
      * - Subdomain wildcards: `'*.bamboohr.com'` (requires at least one subdomain label; never matches the apex or suffix spoofs).
@@ -326,6 +363,10 @@ export interface ExternalDestinationDecision {
     ExternalHops?: number;
     /** Normalized target origin (`scheme://host[:port]`) when parsed. */
     TargetOrigin?: string;
+    /** When a same-vendor alias redirect rebases an admitted external origin, names the prior origin it replaces. */
+    ReplacesOrigin?: string;
+    /** When a same-vendor alias redirect rebases an admitted external tenant root, names the prior root it replaces. */
+    ReplacesRoot?: string;
     /** Diagnostic reason when rejected. */
     Reason?: string;
 }
@@ -468,6 +509,7 @@ export class ExternalDestinationPolicy {
     private readonly allowAnyPublicExternalHost: boolean;
     private readonly scopeToLandingPathPrefix: boolean;
     private readonly requireNonRootPathOnExactHosts: boolean;
+    private readonly aliasHostGroups: ReadonlyArray<ReadonlySet<string>>;
     private readonly resolveExternalRootURL?: (landingUrl: string) => string;
     private readonly enforceSSRFGuard: boolean;
     private readonly urlValidator: (url: string) => Promise<void> | void;
@@ -476,15 +518,20 @@ export class ExternalDestinationPolicy {
         this.MaxExternalHops = nonNegativeInt(options.MaxExternalHops, DEFAULT_MAX_EXTERNAL_HOPS);
         this.MaxExternalHosts = nonNegativeInt(options.MaxExternalHosts, DEFAULT_MAX_EXTERNAL_HOSTS);
         this.MaxExternalRoots =
-            typeof options.MaxExternalRoots === 'number' && Number.isFinite(options.MaxExternalRoots) && options.MaxExternalRoots >= 0
-                ? Math.floor(options.MaxExternalRoots)
-                : null;
+            options.MaxExternalRoots === undefined
+                ? null
+                : typeof options.MaxExternalRoots === 'number' && Number.isFinite(options.MaxExternalRoots) && options.MaxExternalRoots >= 0
+                  ? Math.floor(options.MaxExternalRoots)
+                  : 0;
         this.IncludeIframeSources = options.IncludeIframeSources === true;
         this.allowedHostPatterns = (options.AllowedHostPatterns ?? []).filter((p) => typeof p === 'string' && p.trim().length > 0);
         this.allowExternalHost = options.AllowExternalHost;
         this.allowAnyPublicExternalHost = options.AllowAnyPublicExternalHost === true;
         this.scopeToLandingPathPrefix = options.ScopeToLandingPathPrefix !== false;
         this.requireNonRootPathOnExactHosts = options.RequireNonRootPathOnExactHosts === true;
+        this.aliasHostGroups = (options.AliasHostGroups ?? [])
+            .map((group) => new Set(group.map((h) => normalizeHostname(h.trim())).filter((h) => h.length > 0)))
+            .filter((set) => set.size > 1);
         this.resolveExternalRootURL = options.ResolveExternalRootURL;
         this.enforceSSRFGuard = options.EnforceSSRFGuard !== false;
         this.urlValidator = options.UrlValidator ?? (async (url) => { await AssertPublicUrl(url); });
@@ -504,17 +551,19 @@ export class ExternalDestinationPolicy {
             return { Allowed: false, Reason: syntax.Reason };
         }
         const targetOrigin = syntax.Parsed.origin;
+        const aliasRedirect = this.matchSameTenantAliasRedirect(fromUrl, syntax.Parsed, context);
+        const effectiveNextHops = aliasRedirect ? context.CurrentExternalHops : context.NextExternalHops;
 
-        if (context.NextExternalHops > this.MaxExternalHops) {
+        if (effectiveNextHops > this.MaxExternalHops) {
             return {
                 Allowed: false,
                 TargetOrigin: targetOrigin,
-                Reason: `external hop count ${context.NextExternalHops} exceeds MaxExternalHops (${this.MaxExternalHops})`,
+                Reason: `external hop count ${effectiveNextHops} exceeds MaxExternalHops (${this.MaxExternalHops})`,
             };
         }
 
         const alreadyAdmitted = context.AdmittedExternalOrigins.includes(targetOrigin);
-        if (!alreadyAdmitted && context.AdmittedExternalOrigins.length >= this.MaxExternalHosts) {
+        if (!aliasRedirect && !alreadyAdmitted && context.AdmittedExternalOrigins.length >= this.MaxExternalHosts) {
             return {
                 Allowed: false,
                 TargetOrigin: targetOrigin,
@@ -556,7 +605,7 @@ export class ExternalDestinationPolicy {
         }
 
         let effectiveRootURL = derivedRootURL;
-        if (this.MaxExternalRoots !== null) {
+        if (!aliasRedirect && this.MaxExternalRoots !== null) {
             const admittedRoots = context.AdmittedExternalRoots ?? [];
             const matchingAdmittedRoot = admittedRoots.find((admitted) => isSameOrSubRoot(derivedRootURL, admitted));
             if (matchingAdmittedRoot) {
@@ -573,9 +622,47 @@ export class ExternalDestinationPolicy {
         return {
             Allowed: true,
             ExternalRootURL: effectiveRootURL,
-            ExternalHops: context.NextExternalHops,
+            ExternalHops: effectiveNextHops,
             TargetOrigin: targetOrigin,
+            ...(aliasRedirect ? { ReplacesOrigin: aliasRedirect.FromOrigin, ReplacesRoot: aliasRedirect.FromRoot } : {}),
         };
+    }
+
+    /**
+     * Checks whether a `redirect` transition moves between two hostnames in the same configured
+     * `AliasHostGroups` group while preserving the exact tenant root path (never matching sibling tenants).
+     */
+    private matchSameTenantAliasRedirect(
+        fromUrl: string,
+        targetParsed: URL,
+        context: ExternalDestinationContext,
+    ): { FromOrigin: string; FromRoot: string } | null {
+        if (context.TransitionKind !== 'redirect' || context.CurrentExternalHops <= 0 || this.aliasHostGroups.length === 0) {
+            return null;
+        }
+        let fromParsed: URL;
+        try {
+            fromParsed = new URL(fromUrl);
+        } catch {
+            return null;
+        }
+        const fromHost = normalizeHostname(fromParsed.hostname);
+        const toHost = normalizeHostname(targetParsed.hostname);
+        if (fromHost === toHost) {
+            return null;
+        }
+        const sameVendorGroup = this.aliasHostGroups.some((group) => group.has(fromHost) && group.has(toHost));
+        if (!sameVendorGroup) {
+            return null;
+        }
+        const fromRoot = this.resolveRootForLanding(fromParsed.href);
+        const toRoot = this.resolveRootForLanding(targetParsed.href);
+        const fromPath = normalizedRootPath(fromRoot);
+        const toPath = normalizedRootPath(toRoot);
+        if (!fromPath || !toPath || fromPath === '/' || fromPath.toLowerCase() !== toPath.toLowerCase()) {
+            return null;
+        }
+        return { FromOrigin: fromParsed.origin, FromRoot: fromRoot };
     }
 
     /** Checks whether `parsedUrl` is permitted by `AllowedHostPatterns` or explicit opt-in flags. */
@@ -620,6 +707,16 @@ export class ExternalDestinationPolicy {
             }
         }
         return DeriveExternalRootURL(landingUrl, this.scopeToLandingPathPrefix);
+    }
+}
+
+/** Returns the normalized pathname of `rootUrl` without trailing slashes (except `'/'`). */
+function normalizedRootPath(rootUrl: string): string | null {
+    try {
+        const parsed = new URL(rootUrl);
+        return parsed.pathname.replace(/\/+$/, '') || '/';
+    } catch {
+        return null;
     }
 }
 
