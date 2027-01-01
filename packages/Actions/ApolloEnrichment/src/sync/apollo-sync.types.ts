@@ -255,9 +255,10 @@ export interface PersonSyncOptions {
     /** Callback invoked after an atomic employer move transaction commits. */
     OnMove?: (event: PersonMoveEvent) => void | Promise<void>;
     /**
-     * Callback invoked after a non-move sync commits a real title change at the same organization
-     * (e.g., an internal promotion). Never fired on cross-organization moves (which emit `OnMove`
-     * with `PreviousTitle` and `NewTitle`) or on zero-write no-ops.
+     * Callback invoked after a non-move sync commits a real title change to a non-empty title at the
+     * same organization (e.g., an internal promotion). Never fired on cross-organization moves (which
+     * emit `OnMove` with `PreviousTitle` and `NewTitle`), on title clears (`OverwriteAll` with a null
+     * incoming title), or on zero-write no-ops.
      */
     OnTitleChange?: (event: PersonTitleChangeEvent) => void | Promise<void>;
 }
@@ -276,8 +277,9 @@ export interface PersonSyncResult {
     NoOp: boolean;
     MoveEvent: PersonMoveEvent | null;
     /**
-     * Populated when a non-move existing-person sync commits a real change in effective title
-     * (even when additional fields or history also updated). Null on moves, creates, and no-ops.
+     * Populated when a non-move existing-person sync commits a real change in effective title to a
+     * non-empty title (even when additional fields or history also updated). Null on moves, creates,
+     * title clears (`OverwriteAll` with null), and no-ops.
      */
     TitleChangeEvent: PersonTitleChangeEvent | null;
     /** Non-null when persistence committed cleanly but a post-commit `OnMove` or `OnTitleChange` hook threw. */

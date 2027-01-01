@@ -923,11 +923,14 @@ export class ApolloPersonSyncEngine {
             ? buildTitleChangeEvent(
                   committedResult.FinalExisting,
                   matchedBy,
+                  match,
                   finalPlan,
                   targetOrgName,
+                  explicitTargetOrgName,
+                  explicitTargetOrgDomain,
                   policy,
                   canUpdateRelationshipTitle,
-                  committedResult.EffectiveDate,
+                  observedAt,
               )
             : null;
 
@@ -1373,8 +1376,10 @@ function buildPersonUpdatePlan(
 
     if (isMove) changedFields.push('OrganizationMove');
     else if (shouldCreateRelationship) changedFields.push('ActiveRelationship');
-    else if (shouldEndOtherActiveAtSameTime) changedFields.push('EndCompetingRelationships');
-    else if (shouldUpdateRelationshipTitle) changedFields.push('RelationshipTitle');
+    else {
+        if (shouldEndOtherActiveAtSameTime) changedFields.push('EndCompetingRelationships');
+        if (shouldUpdateRelationshipTitle) changedFields.push('RelationshipTitle');
+    }
 
     return {
         ScalarPatch: scalarPatch,
@@ -1496,60 +1501,123 @@ function buildMoveEvent(
     };
 }
 
+function nonBlankTitle(value: string | null | undefined): string | null {
+    return typeof value === 'string' && value.trim().length > 0 ? value : null;
+}
+
+/**
+ * Resolves the effective date for a same-organization title change / promotion.
+ * Uses the `StartDate` of a current Apollo employment entry at the target organization ONLY when that
+ * entry's normalized title matches `newTitle` (preventing backdating a new promotion to an older
+ * position's start date). Falls back to `observedAt`.
+ */
+function resolveEffectiveTitleChangeDate(
+    match: ApolloPersonMatch,
+    newTitle: string,
+    observedAt: Date,
+    targetOrgName: string | null,
+    targetOrgDomain: string | null,
+): Date {
+    const normalizedNewTitle = NormalizeTitle(newTitle);
+    if (!normalizedNewTitle) return observedAt;
+
+    const targetNameNorm = targetOrgName?.trim().toLowerCase() || null;
+    const targetDomainNorm = targetOrgDomain?.trim().toLowerCase() || null;
+    const responseNameNorm = match.Organization?.Name?.trim().toLowerCase() || null;
+    const responseDomainNorm = match.Organization?.Domain?.trim().toLowerCase() || null;
+    const expectedOrgName = targetNameNorm ?? responseNameNorm;
+    const expectedOrgDomain = targetDomainNorm ?? responseDomainNorm;
+
+    let latestMatchingStart: Date | null = null;
+    for (const entry of match.Employment) {
+        if (!entry.IsCurrent || !entry.StartDate) continue;
+        if (NormalizeTitle(entry.Title) !== normalizedNewTitle) continue;
+
+        const entryOrgName = entry.OrganizationName?.trim().toLowerCase() || null;
+        const entryOrgDomain = entry.OrganizationDomain?.trim().toLowerCase() || null;
+        const orgMatches =
+            (expectedOrgDomain !== null && entryOrgDomain !== null && entryOrgDomain === expectedOrgDomain) ||
+            (expectedOrgName !== null && entryOrgName !== null && entryOrgName === expectedOrgName) ||
+            (expectedOrgDomain !== null && entryOrgName !== null && entryOrgName.includes(expectedOrgDomain.split('.')[0])) ||
+            (expectedOrgName === null && expectedOrgDomain === null);
+        if (!orgMatches) continue;
+
+        const parsedStart = new Date(entry.StartDate);
+        if (Number.isNaN(parsedStart.getTime())) continue;
+        if (!latestMatchingStart || parsedStart.getTime() > latestMatchingStart.getTime()) {
+            latestMatchingStart = parsedStart;
+        }
+    }
+
+    return latestMatchingStart ?? observedAt;
+}
+
 function buildTitleChangeEvent(
     existing: StoredPersonRecord,
     matchedBy: PersonMatchChannel,
+    match: ApolloPersonMatch,
     plan: PersonUpdatePlan,
     targetOrgName: string | null,
+    explicitTargetOrgName: string | null,
+    explicitTargetOrgDomain: string | null,
     policy: FieldMergePolicy,
     canUpdateRelationshipTitle: boolean,
-    effectiveDate: Date,
+    observedAt: Date,
 ): PersonTitleChangeEvent | null {
     // Only emit when same-organization employment is firmly established (never on unresolved-org moves or initial org joins).
     if (plan.IsMove || plan.ShouldCreateRelationship || !plan.ActiveAtTargetOrg) {
         return null;
     }
 
-    const titleFieldTouched =
-        plan.ChangedFields.includes('Title') || plan.ChangedFields.includes('RelationshipTitle');
+    const titleFieldTouched = plan.ChangedFields.includes('Title') || plan.ShouldUpdateRelationshipTitle;
     if (!titleFieldTouched) {
         return null;
     }
 
     const activeRel = plan.ActiveAtTargetOrg;
-    const hasExistingPersonTitle = Boolean(existing.Title && existing.Title.trim().length > 0);
-    const hasExistingRelTitle = Boolean(activeRel.Title && activeRel.Title.trim().length > 0);
+    const existingPersonTitle = nonBlankTitle(existing.Title);
+    const existingRelTitle = nonBlankTitle(activeRel.Title);
 
     // Under FillEmptyOnly, filling one blank title column while a curated non-empty title already exists on the
     // companion column (Person.Title vs ActiveRelationship.Title) is a backfill, never a title promotion.
-    if (policy === 'FillEmptyOnly' && (hasExistingPersonTitle || hasExistingRelTitle)) {
+    if (policy === 'FillEmptyOnly' && (existingPersonTitle !== null || existingRelTitle !== null)) {
         return null;
     }
 
     const committedPersonTitle = plan.ChangedFields.includes('Title')
-        ? (plan.ScalarPatch.Title ?? null)
-        : (existing.Title ?? null);
+        ? nonBlankTitle(plan.ScalarPatch.Title)
+        : existingPersonTitle;
 
     // Compare effective before/after titles actually persisted by this sync (respecting adapter capabilities).
     let previousTitle: string | null;
     let newTitle: string | null;
     if (canUpdateRelationshipTitle) {
-        previousTitle = activeRel.Title ?? existing.Title ?? null;
-        const committedRelTitle = plan.ShouldUpdateRelationshipTitle ? plan.NextTitle : activeRel.Title;
-        newTitle = committedRelTitle ?? committedPersonTitle ?? null;
+        previousTitle = existingRelTitle ?? existingPersonTitle;
+        const committedRelTitle = plan.ShouldUpdateRelationshipTitle ? nonBlankTitle(plan.NextTitle) : existingRelTitle;
+        newTitle = committedRelTitle ?? committedPersonTitle;
     } else {
-        previousTitle = existing.Title ?? activeRel.Title ?? null;
+        previousTitle = existingPersonTitle ?? existingRelTitle;
         newTitle = committedPersonTitle;
     }
 
-    if (NormalizeTitle(previousTitle) === NormalizeTitle(newTitle)) {
+    // Clearing a title (e.g. OverwriteAll with a null incoming title) does not emit a promotion/title-change event.
+    if (newTitle === null || NormalizeTitle(previousTitle) === NormalizeTitle(newTitle)) {
         return null;
     }
+
+    const effectiveOrgName = activeRel.OrganizationName ?? targetOrgName;
+    const effectiveDate = resolveEffectiveTitleChangeDate(
+        match,
+        newTitle,
+        observedAt,
+        explicitTargetOrgName ?? effectiveOrgName,
+        explicitTargetOrgDomain ?? activeRel.OrganizationDomain ?? null,
+    );
 
     return {
         PersonID: existing.PersonID,
         OrganizationID: activeRel.OrganizationID,
-        OrganizationName: activeRel.OrganizationName ?? targetOrgName,
+        OrganizationName: effectiveOrgName,
         RelationshipID: activeRel.RelationshipID,
         PreviousTitle: previousTitle,
         NewTitle: newTitle,
