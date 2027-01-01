@@ -147,6 +147,30 @@ async function createAgentRow(
     return agent;
 }
 
+async function grantEveryoneAgentPermission(
+    ctx: IntegrationCheckContext,
+    agentId: string,
+    opts: { canInstantiate?: boolean } = {}
+): Promise<void> {
+    const f = fx();
+    const perm = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
+    perm.NewRecord();
+    perm.AgentID = agentId;
+    perm.Type = 'Everyone';
+    perm.CanView = true;
+    perm.CanRun = true;
+    perm.CanEdit = false;
+    perm.CanDelete = false;
+    if (opts.canInstantiate) {
+        perm.CanInstantiate = true;
+    }
+    Assert(
+        await perm.Save(),
+        `failed to grant Everyone permission on agent ${agentId}: ${perm.LatestResult?.CompleteMessage ?? 'unknown error'}`
+    );
+    f.CreatedPermIDs.push(perm.ID);
+}
+
 async function checkAii1ThreeLevelHierarchyAndViewColumns(ctx: IntegrationCheckContext): Promise<void> {
     const f = fx();
     const l0 = await createAgentRow(ctx, ctx.User, {
@@ -305,7 +329,10 @@ async function checkAii3TwoByTwoRbacAncestorInvariantAndRls(ctx: IntegrationChec
     const f = fx();
     Assert(Boolean(f.L0_ID && f.L1_ID && f.L2_ID), 'AII3 requires AII1 fixtures');
 
-    // Restrict L1 to SalesRole only
+    // Root L0 is an org-wide template (explicit Everyone grant required under default-deny RBAC);
+    // restrict L1 to SalesRole only so L2's ancestor CanRun invariant hinges on L1.
+    await grantEveryoneAgentPermission(ctx, f.L0_ID!);
+
     const perm = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
     perm.NewRecord();
     perm.AgentID = f.L1_ID!;
@@ -376,6 +403,7 @@ async function checkAii4MultipleInstancesPolicyCeilingAndNoteIsolation(ctx: Inte
         Name: `${f.Prefix}-MultiRoot`,
         InstantiationMode: 'Optional',
     });
+    await grantEveryoneAgentPermission(ctx, multiRoot.ID, { canInstantiate: true });
 
     // Create two sibling instances for Alice under multiRoot: Pepper (first -> auto primary) and Cato
     const pepper = await createAgentRow(ctx, f.AliceUser, {
