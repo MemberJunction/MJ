@@ -5290,7 +5290,7 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../../Generic/pages
       '@memberjunction/ng-projects':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../Generic/projects
       '@memberjunction/ng-query-viewer':
         specifier: 6.3.0-edge.9
@@ -5341,7 +5341,7 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../../../AI/PredictiveStudio/Core
       '@memberjunction/projects-core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../UI/projects-core
       '@memberjunction/record-cloning-base':
         specifier: 6.3.0-edge.9
@@ -5618,7 +5618,7 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../../Generic/pages
       '@memberjunction/ng-projects':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../Generic/projects
       '@memberjunction/ng-query-viewer':
         specifier: 6.3.0-edge.9
@@ -5681,13 +5681,13 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../../Generic/workflow-studio
       '@memberjunction/notifications-core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../UI/notifications-core
       '@memberjunction/predictive-studio-core':
         specifier: 6.3.0-edge.9
         version: link:../../../AI/PredictiveStudio/Core
       '@memberjunction/projects-core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../UI/projects-core
       '@memberjunction/public-pages-core':
         specifier: 6.3.0-edge.9
@@ -5942,7 +5942,7 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../workspace-initializer
       '@memberjunction/projects-core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../UI/projects-core
       '@memberjunction/record-preview-core':
         specifier: 6.3.0-edge.9
@@ -6129,7 +6129,7 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../../Generic/pagination
       '@memberjunction/ng-projects':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../Generic/projects
       '@memberjunction/ng-query-viewer':
         specifier: 6.3.0-edge.9
@@ -6174,10 +6174,10 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../../Generic/word-cloud
       '@memberjunction/notifications-core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../UI/notifications-core
       '@memberjunction/projects-core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../UI/projects-core
       '@memberjunction/templates-base-types':
         specifier: 6.3.0-edge.9
@@ -7482,7 +7482,7 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../../../MJCoreEntities
       '@memberjunction/entity-forms-core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../UI/entity-forms-core
       '@memberjunction/forms-core':
         specifier: 6.3.0-edge.9
@@ -7494,7 +7494,7 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../../../GraphQLDataProvider
       '@memberjunction/inline-links-core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../UI/inline-links-core
       '@memberjunction/interactive-component-types':
         specifier: 6.3.0-edge.9
@@ -8353,7 +8353,7 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../notifications
       '@memberjunction/ng-projects':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../projects
       '@memberjunction/ng-react':
         specifier: 6.3.0-edge.9
@@ -8389,7 +8389,7 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../whiteboard
       '@memberjunction/projects-core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../UI/projects-core
       '@memberjunction/realtime-runtime':
         specifier: 6.3.0-edge.9
@@ -9912,16 +9912,16 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../inbox
       '@memberjunction/ng-notifications':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../notifications
       '@memberjunction/ng-projects':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../projects
       '@memberjunction/notifications-core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../UI/notifications-core
       '@memberjunction/projects-core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../UI/projects-core
       '@memberjunction/record-preview-core':
         specifier: 6.3.0-edge.9
@@ -10414,7 +10414,7 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../media-player
       '@memberjunction/ng-projects':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../projects
       '@memberjunction/ng-realtime-media':
         specifier: 6.3.0-edge.9
@@ -10524,7 +10524,7 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../base-types
       '@memberjunction/notifications-core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../UI/notifications-core
       rxjs:
         specifier: ^7.8.2
@@ -10540,7 +10540,7 @@ importers:
         specifier: 21.2.22
         version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
       '@memberjunction/ng-test-utils':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../test-utils
       vitest:
         specifier: ^4.0.18
@@ -10669,31 +10669,31 @@ importers:
         specifier: ^21.2.22
         version: 21.2.22(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(@angular/platform-browser@21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(rxjs@7.8.2)
       '@memberjunction/core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../MJCore
       '@memberjunction/core-entities':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../MJCoreEntities
       '@memberjunction/global':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../MJGlobal
       '@memberjunction/ng-base-types':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../base-types
       '@memberjunction/ng-notifications':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../notifications
       '@memberjunction/ng-resource-permissions':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../resource-permissions
       '@memberjunction/ng-shared-generic':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../shared
       '@memberjunction/ng-ui-components':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../ui-components
       '@memberjunction/projects-core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../UI/projects-core
       rxjs:
         specifier: ^7.8.2
@@ -10709,7 +10709,7 @@ importers:
         specifier: 21.2.22
         version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
       '@memberjunction/ng-test-utils':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../test-utils
       vitest:
         specifier: ^4.0.18
@@ -13176,7 +13176,7 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../notifications
       '@memberjunction/notifications-core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../UI/notifications-core
       '@memberjunction/pii-protection':
         specifier: 6.3.0-edge.9
@@ -13501,13 +13501,13 @@ importers:
   packages/Communication/providers/web-push:
     dependencies:
       '@memberjunction/communication-types':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../base-types
       '@memberjunction/core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../MJCore
       '@memberjunction/global':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../../MJGlobal
       dotenv:
         specifier: ^17.2.4
@@ -16138,7 +16138,7 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../Angular/Explorer/workspace-initializer
       '@memberjunction/notifications-core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../UI/notifications-core
       '@memberjunction/record-digests-core':
         specifier: 6.3.0-edge.9
@@ -16700,7 +16700,7 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../Communication/base-types
       '@memberjunction/communication-web-push':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../Communication/providers/web-push
       '@memberjunction/component-registry-client-sdk':
         specifier: 6.3.0-edge.9
@@ -17517,7 +17517,7 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../MJLiveKitCore
       '@memberjunction/notifications-core':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../UI/notifications-core
       '@memberjunction/react-runtime':
         specifier: 6.3.0-edge.9
@@ -19431,7 +19431,7 @@ importers:
         specifier: 6.3.0-edge.9
         version: link:../Communication/base-types
       '@memberjunction/communication-web-push':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../Communication/providers/web-push
       '@memberjunction/computer-use-engine':
         specifier: 6.3.0-edge.9
@@ -21762,7 +21762,7 @@ importers:
   packages/UI/inline-links-core:
     dependencies:
       '@memberjunction/global':
-        specifier: 6.3.0-edge.8
+        specifier: 6.3.0-edge.9
         version: link:../../MJGlobal
     devDependencies:
       '@types/node':

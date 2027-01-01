@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/projects-core",
-  "version": "6.3.0-edge.8",
+  "version": "6.3.0-edge.9",
   "description": "Framework-agnostic headless L0 core and L1 vanilla DOM widgets for MemberJunction Cross-App Projects.",
   "type": "module",
   "mjUILayer": "L0",

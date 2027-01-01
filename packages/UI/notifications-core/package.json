@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/notifications-core",
-  "version": "6.3.0-edge.8",
+  "version": "6.3.0-edge.9",
   "description": "Pure L0 headless notification domain logic, card plugin contracts, and L1 framework-agnostic Vanilla DOM controllers (@memberjunction/notifications-core/dom). Zero Angular, React, or MJ runtime dependencies.",
   "type": "module",
   "mjUILayer": "L0",
